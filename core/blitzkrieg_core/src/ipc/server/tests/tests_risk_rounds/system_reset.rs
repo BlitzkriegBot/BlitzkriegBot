@@ -120,7 +120,7 @@ async fn system_reset_trading_wipes_and_reseeds_with_audit() {
     assert!(reset.get("error").is_none(), "the reset lands: {reset}");
     assert_eq!(
         reset["result"]["balances"][0][1],
-        serde_json::json!("10000"),
+        serde_json::json!("1000"),
         "the cash is re-seeded to the configured seed: {reset}"
     );
     // issue 561: the reply names the reset scope — an omitted accountId

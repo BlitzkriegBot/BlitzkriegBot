@@ -19,7 +19,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
     let mut mode = Mode::Dry;
     let mut readonly = false;
     let mut tick_ms = 10u64;
-    let mut seed_balance = Decimal::from(10_000);
+    let mut seed_balance: Option<Decimal> = None;
     let mut max_order_notional = Decimal::from(100);
     let mut max_open_notional = Decimal::ZERO;
     let mut min_shares: Option<Decimal> = None;
@@ -203,7 +203,11 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
                 tick_ms = num_value!(it, "--tick-ms", u64, "want a whole number of milliseconds")
             }
             "--seed-balance" => {
-                seed_balance = dec_value!(it, "--seed-balance", "want a USD amount (e.g. 10000)")
+                seed_balance = Some(dec_value!(
+                    it,
+                    "--seed-balance",
+                    "want a USD amount (e.g. 1000)"
+                ))
             }
             "--max-order-notional" => {
                 max_order_notional =
@@ -795,6 +799,12 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         }};
     }
 
+    let seed_balance = resolve!(
+        "ledger.dry_seed_balance",
+        seed_balance,
+        "BK_SEED_BALANCE",
+        Decimal::from(1_000)
+    );
     let round_sec = resolve!(
         "engine.round_sec",
         round_sec,

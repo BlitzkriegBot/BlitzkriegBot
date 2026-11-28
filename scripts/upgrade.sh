@@ -105,8 +105,10 @@ ARTIFACTS="blitzkrieg blitzkrieg-core libpolymarket_extension.dylib ui_kit_panel
 # reference C ABI v2 implementation the loader tests load, and it is the cdylib
 # this release ships.
 DYLIB_DIRS="user_layer/parity_strategy/target/release"
+RUST_STRATEGY_ROOTS="user_layer/strategies"
 CONFIG_DIR="user_layer/configs"
 DIST_DIR="ui/webapp/webui/dist"
+LUA_STRATEGIES_DIR="user_layer/strategies_lua"
 
 step() { printf '\n==> %s\n' "$1"; }
 die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
@@ -162,7 +164,7 @@ cd "$repo_root"
 # variables here is what makes them testable on their own.
 REPO_ROOT="$repo_root"
 BUILD_WT="$build_wt"
-export REPO_ROOT BUILD_WT ARTIFACTS DYLIB_DIRS CONFIG_DIR DIST_DIR
+export REPO_ROOT BUILD_WT ARTIFACTS DYLIB_DIRS RUST_STRATEGY_ROOTS CONFIG_DIR DIST_DIR LUA_STRATEGIES_DIR
 lib="$repo_root/scripts/lib/upgrade-artifacts.sh"
 [ -f "$lib" ] || die "$lib is missing — this checkout is incomplete"
 . "$lib"
@@ -200,6 +202,10 @@ git -C "$build_wt" clean -fd --quiet
 step "2. build (release workspace + reference strategy cdylib + panel bin + webui bundle)"
 ( cd "$build_wt" && cargo build --release --workspace --locked )
 ( cd "$build_wt/user_layer/parity_strategy" && cargo build --release --locked )
+for crate_toml in "$build_wt/user_layer/strategies"/*/Cargo.toml; do
+  [ -f "$crate_toml" ] || continue
+  ( cd "$(dirname "$crate_toml")" && cargo build --release --locked )
+done
 (
   cd "$build_wt/ui/webapp/webui"
   # The panel serves whatever dist/ the build writes, and step 4 installs it into

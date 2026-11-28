@@ -185,6 +185,18 @@ ua_stage() {
     done
   fi
 
+  # Full mode: also propagate the upgrade scripts themselves into the running
+  # checkout so future `blitzkrieg upgrade` runs execute the updated scripts.
+  if [ "${UPGRADE_MODE:-ship}" = "full" ] && [ -n "${UPGRADE_SCRIPTS:-}" ]; then
+    : > "$STAGE/scripts.list"
+    for rel in $UPGRADE_SCRIPTS; do
+      [ -f "$BUILD_WT/$rel" ] || ua_die "full mode: missing upgrade script $rel in $BUILD_WT"
+      mkdir -p "$STAGE/scripts/$(dirname "$rel")"
+      cp -a "$BUILD_WT/$rel" "$STAGE/scripts/$rel"
+      printf '%s\n' "$rel" >> "$STAGE/scripts.list"
+    done
+  fi
+
   # No factory toml is carried: `.env` is the sole configuration source (issue
   # 751), so shipping $CONFIG_DIR/*.toml would only resurrect stale factory
   # values over the operator's live state on upgrade.
@@ -258,6 +270,21 @@ ua_drift() {
       fi
     done < "$STAGE/lua_strategies.list"
   fi
+
+  if [ -s "$STAGE/scripts.list" ]; then
+    printf '  upgrade scripts (--full):\n'
+    while read -r rel; do
+      [ -n "$rel" ] || continue
+      live="$REPO_ROOT/$rel"
+      if [ ! -f "$live" ]; then
+        printf '    + %s (new)\n' "$rel"
+      elif cmp -s "$STAGE/scripts/$rel" "$live"; then
+        printf '    = %s\n' "$rel"
+      else
+        printf '    ~ %s (updated)\n' "$rel"
+      fi
+    done < "$STAGE/scripts.list"
+  fi
 }
 
 # `rm -rf` is the one irreversible step in here, so it never sees a bare variable:
@@ -325,6 +352,22 @@ ua_install() {
     done < "$STAGE/lua_strategies.list"
   fi
 
+  if [ -s "$STAGE/scripts.list" ]; then
+    while read -r rel; do
+      [ -n "$rel" ] || continue
+      live="$REPO_ROOT/$rel"
+      mkdir -p "$(dirname "$live")"
+      if [ -f "$live" ]; then
+        mkdir -p "$ROLLBACK/scripts/$(dirname "$rel")"
+        cp -a "$live" "$ROLLBACK/scripts/$rel"
+      else
+        printf '%s\n' "$rel" >> "$ROLLBACK/added.list"
+      fi
+      cp -a "$STAGE/scripts/$rel" "$live.new"
+      mv "$live.new" "$live"
+    done < "$STAGE/scripts.list"
+  fi
+
   # No factory toml is carried or installed by ua_stage (see ua_stage): `.env`
   # is the sole configuration source, so a normal upgrade never touches
   # $CONFIG_DIR. If a caller DOES stage configs/ (an older bundle, or the #758
@@ -390,6 +433,14 @@ ua_verify() {
     done < "$STAGE/lua_strategies.list"
   fi
 
+  if [ -s "$STAGE/scripts.list" ]; then
+    while read -r rel; do
+      [ -n "$rel" ] || continue
+      cmp -s "$STAGE/scripts/$rel" "$REPO_ROOT/$rel" ||
+        ua_die "upgrade script $rel did not land intact"
+    done < "$STAGE/scripts.list"
+  fi
+
   for f in "$STAGE/configs"/*.toml; do
     [ -f "$f" ] || continue
     name=$(basename "$f")
@@ -431,6 +482,15 @@ ua_rollback() {
       ua_rm_tree "$REPO_ROOT/$LUA_STRATEGIES_DIR/$pkg"
       cp -a "$rb_pkg" "$REPO_ROOT/$LUA_STRATEGIES_DIR/$pkg"
     done
+  fi
+
+  if [ -s "$STAGE/scripts.list" ]; then
+    while read -r rel; do
+      [ -n "$rel" ] || continue
+      if [ -f "$ROLLBACK/scripts/$rel" ]; then
+        cp -a "$ROLLBACK/scripts/$rel" "$REPO_ROOT/$rel"
+      fi
+    done < "$STAGE/scripts.list"
   fi
 
   for f in "$ROLLBACK/configs"/*.toml; do

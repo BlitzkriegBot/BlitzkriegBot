@@ -629,7 +629,7 @@ impl Default for CoreConfig {
             default_maker_timeout_ms: 5000,
             exit_taker_slip_ticks: 2,
             risk: RiskConfig::default(),
-            dry_seed_balance: Decimal::from(10_000),
+            dry_seed_balance: Decimal::from(1_000),
             markets: Vec::new(),
             positions: PositionConfig::default(),
             max_consecutive_losses: 3,

@@ -58,7 +58,7 @@ FLAGS (for blitzkrieg / blitzkrieg run / core):
   --readonly            Disable order egress structurally (local settlement only)
   --assets <list>       Comma-separated asset list (default: BTC,ETH,SOL,XRP)
   --tick-ms <N>         Engine tick interval in ms (default: 10)
-  --seed-balance <N>    Initial seed balance (default: 1000)
+  --seed-balance <N>    Initial seed balance (default: 1000; beats BK_SEED_BALANCE)
   --max-order-notional <N> Maximum notional per order
   --round-sec <N>       Round duration in seconds (default 900; beats HFT_ROUND_SEC)
   --min-round-age <N>   Minimum round age before entering (default 30)

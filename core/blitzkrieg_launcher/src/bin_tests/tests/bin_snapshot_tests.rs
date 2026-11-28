@@ -272,7 +272,7 @@ socket=blitzkrieg-core (suffix)\n\
 mode=Dry\n\
 readonly=false\n\
 tick_ms=10\n\
-seed_balance=10000\n\
+seed_balance=1000\n\
 max_order_notional=100\n\
 max_open_notional=0\n\
 min_shares=None\n\
@@ -648,4 +648,25 @@ fn snapshot_backtest_knobs_render_indexed_and_ordered() {
         "{got}"
     );
     assert!(!got.contains("backtest_knobs[2]"), "{got}");
+}
+
+#[test]
+fn snapshot_bk_seed_balance_env_and_cli_precedence() {
+    let env = env_of(&[("BK_SEED_BALANCE", "2500")]);
+    let from_env = parse_args(&[], &env);
+    assert_eq!(from_env.seed_balance, dec!(2500));
+    assert!(from_env
+        .config_report
+        .iter()
+        .any(|l| l == "ledger.dry_seed_balance=2500 (env)"));
+
+    let from_cli = parse_args(
+        &["--seed-balance".to_string(), "500".to_string()],
+        &env,
+    );
+    assert_eq!(from_cli.seed_balance, dec!(500));
+    assert!(from_cli
+        .config_report
+        .iter()
+        .any(|l| l == "ledger.dry_seed_balance=500 (cli)"));
 }

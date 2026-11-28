@@ -158,6 +158,19 @@ ua_stage() {
   fi
   cp -a "$BUILD_WT/$DIST_DIR/." "$STAGE/dist/"
 
+  # Shipped Lua strategy packages. Staged per-package so install only updates
+  # shipped packages and NEVER removes operator-created blueprint packages.
+  if [ -n "${LUA_STRATEGIES_DIR:-}" ] && [ -d "$BUILD_WT/$LUA_STRATEGIES_DIR" ]; then
+    : > "$STAGE/lua_strategies.list"
+    mkdir -p "$STAGE/lua_strategies"
+    for pkg_dir in "$BUILD_WT/$LUA_STRATEGIES_DIR"/*; do
+      [ -d "$pkg_dir" ] || continue
+      pkg=$(basename "$pkg_dir")
+      cp -a "$pkg_dir" "$STAGE/lua_strategies/$pkg"
+      printf '%s\n' "$pkg" >> "$STAGE/lua_strategies.list"
+    done
+  fi
+
   # No factory toml is carried: `.env` is the sole configuration source (issue
   # 751), so shipping $CONFIG_DIR/*.toml would only resurrect stale factory
   # values over the operator's live state on upgrade.
@@ -216,6 +229,21 @@ ua_drift() {
   else
     printf '    ~ the bundle differs from the running one\n'
   fi
+
+  if [ -s "$STAGE/lua_strategies.list" ]; then
+    printf '  %s:\n' "$LUA_STRATEGIES_DIR"
+    while read -r pkg; do
+      [ -n "$pkg" ] || continue
+      live_pkg="$REPO_ROOT/$LUA_STRATEGIES_DIR/$pkg"
+      if [ ! -d "$live_pkg" ]; then
+        printf '    + %s (new)\n' "$pkg"
+      elif diff -rq "$STAGE/lua_strategies/$pkg" "$live_pkg" >/dev/null 2>&1; then
+        printf '    = %s\n' "$pkg"
+      else
+        printf '    ~ %s (updated — the kernel has been running the previous Lua package)\n' "$pkg"
+      fi
+    done < "$STAGE/lua_strategies.list"
+  fi
 }
 
 # `rm -rf` is the one irreversible step in here, so it never sees a bare variable:
@@ -266,6 +294,22 @@ ua_install() {
   ua_rm_tree "$REPO_ROOT/$DIST_DIR"
   mkdir -p "$REPO_ROOT/$DIST_DIR"
   cp -a "$STAGE/dist/." "$REPO_ROOT/$DIST_DIR/"
+
+  # Overlay shipped Lua strategy packages only (operator-created packages stay untouched).
+  if [ -s "$STAGE/lua_strategies.list" ]; then
+    mkdir -p "$REPO_ROOT/$LUA_STRATEGIES_DIR" "$ROLLBACK/lua_strategies"
+    while read -r pkg; do
+      [ -n "$pkg" ] || continue
+      live_pkg="$REPO_ROOT/$LUA_STRATEGIES_DIR/$pkg"
+      if [ -d "$live_pkg" ]; then
+        cp -a "$live_pkg" "$ROLLBACK/lua_strategies/$pkg"
+        ua_rm_tree "$live_pkg"
+      else
+        printf '%s\n' "$LUA_STRATEGIES_DIR/$pkg" >> "$ROLLBACK/added.list"
+      fi
+      cp -a "$STAGE/lua_strategies/$pkg" "$live_pkg"
+    done < "$STAGE/lua_strategies.list"
+  fi
 
   # No factory toml is carried or installed by ua_stage (see ua_stage): `.env`
   # is the sole configuration source, so a normal upgrade never touches
@@ -324,6 +368,14 @@ ua_verify() {
   cmp -s "$STAGE/dist/index.html" "$REPO_ROOT/$DIST_DIR/index.html" ||
     ua_die "the panel bundle did not land intact"
 
+  if [ -s "$STAGE/lua_strategies.list" ]; then
+    while read -r pkg; do
+      [ -n "$pkg" ] || continue
+      diff -rq "$STAGE/lua_strategies/$pkg" "$REPO_ROOT/$LUA_STRATEGIES_DIR/$pkg" >/dev/null 2>&1 ||
+        ua_die "lua strategy package $pkg did not land intact"
+    done < "$STAGE/lua_strategies.list"
+  fi
+
   for f in "$STAGE/configs"/*.toml; do
     [ -f "$f" ] || continue
     name=$(basename "$f")
@@ -356,6 +408,15 @@ ua_rollback() {
   if [ -d "$ROLLBACK/dist" ]; then
     ua_rm_tree "$REPO_ROOT/$DIST_DIR"
     cp -a "$ROLLBACK/dist" "$REPO_ROOT/$DIST_DIR"
+  fi
+
+  if [ -d "$ROLLBACK/lua_strategies" ]; then
+    for rb_pkg in "$ROLLBACK/lua_strategies"/*; do
+      [ -d "$rb_pkg" ] || continue
+      pkg=$(basename "$rb_pkg")
+      ua_rm_tree "$REPO_ROOT/$LUA_STRATEGIES_DIR/$pkg"
+      cp -a "$rb_pkg" "$REPO_ROOT/$LUA_STRATEGIES_DIR/$pkg"
+    done
   fi
 
   for f in "$ROLLBACK/configs"/*.toml; do

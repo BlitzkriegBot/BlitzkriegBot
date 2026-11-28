@@ -107,6 +107,7 @@ ARTIFACTS="blitzkrieg blitzkrieg-core libpolymarket_extension.dylib ui_kit_panel
 DYLIB_DIRS="user_layer/parity_strategy/target/release"
 CONFIG_DIR="user_layer/configs"
 DIST_DIR="ui/webapp/webui/dist"
+LUA_STRATEGIES_DIR="user_layer/strategies_lua"
 
 step() { printf '\n==> %s\n' "$1"; }
 die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
@@ -162,7 +163,7 @@ cd "$repo_root"
 # variables here is what makes them testable on their own.
 REPO_ROOT="$repo_root"
 BUILD_WT="$build_wt"
-export REPO_ROOT BUILD_WT ARTIFACTS DYLIB_DIRS CONFIG_DIR DIST_DIR
+export REPO_ROOT BUILD_WT ARTIFACTS DYLIB_DIRS CONFIG_DIR DIST_DIR LUA_STRATEGIES_DIR
 lib="$repo_root/scripts/lib/upgrade-artifacts.sh"
 [ -f "$lib" ] || die "$lib is missing — this checkout is incomplete"
 . "$lib"

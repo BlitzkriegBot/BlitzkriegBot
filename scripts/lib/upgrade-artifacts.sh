@@ -151,6 +151,20 @@ ua_stage() {
       printf '%s %s\n' "$d" "$name" >> "$STAGE/dylibs.list"
     done
   done
+  for root in ${RUST_STRATEGY_ROOTS:-}; do
+    [ -d "$BUILD_WT/$root" ] || continue
+    for d_abs in "$BUILD_WT/$root/target/release" "$BUILD_WT/$root"/*/target/release; do
+      [ -d "$d_abs" ] || continue
+      d="${d_abs#"$BUILD_WT/"}"
+      for src in "$d_abs"/*.dylib "$d_abs"/*.so; do
+        [ -f "$src" ] || continue
+        name=$(basename "$src")
+        mkdir -p "$STAGE/dylibs/$d"
+        cp "$src" "$STAGE/dylibs/$d/$name"
+        printf '%s %s\n' "$d" "$name" >> "$STAGE/dylibs.list"
+      done
+    done
+  done
   [ -s "$STAGE/dylibs.list" ] || ua_die "no strategy cdylib was built under: $DYLIB_DIRS"
 
   if [ ! -d "$BUILD_WT/$DIST_DIR" ]; then

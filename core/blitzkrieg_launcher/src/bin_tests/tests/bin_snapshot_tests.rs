@@ -655,18 +655,19 @@ fn snapshot_bk_seed_balance_env_and_cli_precedence() {
     let env = env_of(&[("BK_SEED_BALANCE", "2500")]);
     let from_env = parse_args(&[], &env);
     assert_eq!(from_env.seed_balance, dec!(2500));
-    assert!(from_env
-        .config_report
-        .iter()
-        .any(|l| l == "ledger.dry_seed_balance=2500 (env)"));
-
-    let from_cli = parse_args(
-        &["--seed-balance".to_string(), "500".to_string()],
-        &env,
+    assert!(
+        from_env
+            .config_report
+            .iter()
+            .any(|l| l == "ledger.dry_seed_balance=2500 (env)")
     );
+
+    let from_cli = parse_args(&["--seed-balance".to_string(), "500".to_string()], &env);
     assert_eq!(from_cli.seed_balance, dec!(500));
-    assert!(from_cli
-        .config_report
-        .iter()
-        .any(|l| l == "ledger.dry_seed_balance=500 (cli)"));
+    assert!(
+        from_cli
+            .config_report
+            .iter()
+            .any(|l| l == "ledger.dry_seed_balance=500 (cli)")
+    );
 }

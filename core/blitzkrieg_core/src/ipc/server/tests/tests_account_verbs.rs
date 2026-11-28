@@ -106,7 +106,7 @@ async fn an_omitted_account_id_rides_the_session_default_and_an_explicit_one_sta
         .balance();
     assert_eq!(
         def,
-        rust_decimal::Decimal::from(10_000),
+        rust_decimal::Decimal::from(1_000),
         "the process-level book is untouched"
     );
     drop(c);

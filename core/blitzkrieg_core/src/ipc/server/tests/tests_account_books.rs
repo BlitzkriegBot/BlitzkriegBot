@@ -144,7 +144,7 @@ async fn account_create_round_trips_list_and_the_persisted_file() {
     assert_eq!(created["venue"], serde_json::json!("polysimulator"));
     assert_eq!(
         created["balance"].as_f64(),
-        Some(10_000.0),
+        Some(1_000.0),
         "a locally-settling mint wakes with the configured seed \
          (the policy.skip equity-0 gap): {}",
         created

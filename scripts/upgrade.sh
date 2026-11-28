@@ -109,6 +109,7 @@ RUST_STRATEGY_ROOTS="user_layer/strategies"
 CONFIG_DIR="user_layer/configs"
 DIST_DIR="ui/webapp/webui/dist"
 LUA_STRATEGIES_DIR="user_layer/strategies_lua"
+UPGRADE_SCRIPTS="scripts/upgrade.sh scripts/lib/upgrade-artifacts.sh scripts/lib/upgrade-worktree.sh"
 
 step() { printf '\n==> %s\n' "$1"; }
 die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
@@ -154,7 +155,8 @@ mode="ship"
 case "${1:-}" in
   "") ;;
   --check) mode="check" ;;
-  -h|--help) echo "usage: blitzkrieg upgrade [--check]" >&2; exit 0 ;;
+  --full|full) mode="full" ;;
+  -h|--help) echo "usage: blitzkrieg upgrade [--check | --full]" >&2; exit 0 ;;
   *) echo "error: unknown option: $1" >&2; exit 2 ;;
 esac
 
@@ -164,7 +166,8 @@ cd "$repo_root"
 # variables here is what makes them testable on their own.
 REPO_ROOT="$repo_root"
 BUILD_WT="$build_wt"
-export REPO_ROOT BUILD_WT ARTIFACTS DYLIB_DIRS RUST_STRATEGY_ROOTS CONFIG_DIR DIST_DIR LUA_STRATEGIES_DIR
+UPGRADE_MODE="$mode"
+export REPO_ROOT BUILD_WT UPGRADE_MODE ARTIFACTS DYLIB_DIRS RUST_STRATEGY_ROOTS CONFIG_DIR DIST_DIR LUA_STRATEGIES_DIR UPGRADE_SCRIPTS
 lib="$repo_root/scripts/lib/upgrade-artifacts.sh"
 [ -f "$lib" ] || die "$lib is missing — this checkout is incomplete"
 . "$lib"
@@ -199,7 +202,11 @@ git -C "$build_wt" checkout --detach "$SRC_SHA"
 git -C "$build_wt" reset --hard --quiet
 git -C "$build_wt" clean -fd --quiet
 
-step "2. build (release workspace + reference strategy cdylib + panel bin + webui bundle)"
+step "2. build (release workspace + strategy cdylibs + panel bin + webui bundle; mode=$mode)"
+if [ "$mode" = "full" ]; then
+  echo "full mode: forcing clean workspace binaries + fresh webui npm ci + full script/strategy propagation"
+  ( cd "$build_wt" && cargo clean --release -p blitzkrieg-core -p blitzkrieg-launcher -p polymarket-extension -p blitzkrieg-ui-panel 2>/dev/null || true )
+fi
 ( cd "$build_wt" && cargo build --release --workspace --locked )
 ( cd "$build_wt/user_layer/parity_strategy" && cargo build --release --locked )
 for crate_toml in "$build_wt/user_layer/strategies"/*/Cargo.toml; do
@@ -215,7 +222,7 @@ done
   # the build worktree and the upgrade died at this build (2026-10-06: Rollup
   # could not resolve @vue-flow/core). The verdict is the propagation library's
   # file-mtime test — this script still touches no npm internals itself.
-  if ua_node_modules_stale "$build_wt/ui/webapp/webui"; then
+  if [ "$mode" = "full" ] || ua_node_modules_stale "$build_wt/ui/webapp/webui"; then
     npm ci
   fi
   npm run build

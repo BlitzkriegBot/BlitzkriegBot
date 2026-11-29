@@ -87,7 +87,7 @@ fn arb_adapter() -> LuaEngineAdapter {
     a
 }
 
-fn listing(venue: Venue, cond: &str, up: &str, down: &str) -> PlatformListing {
+fn listing(venue: Venue, cond: &str, up: &str, down: &str, now: i64) -> PlatformListing {
     PlatformListing {
         venue,
         condition_id: cond.into(),
@@ -97,12 +97,12 @@ fn listing(venue: Venue, cond: &str, up: &str, down: &str) -> PlatformListing {
         title: "Bitcoin Up or Down 2PM ET".into(),
         settlement_rules: "Binance 1m candle".into(),
         settlement_source: SettlementSource::Chainlink,
-        expires_at_ms: NOW + 900_000,
+        expires_at_ms: now + 900_000,
         status: ListingStatus::Active,
     }
 }
 
-fn paired_event() -> UnifiedEvent {
+fn paired_event(now: i64) -> UnifiedEvent {
     let mut e = UnifiedEvent {
         id: "evt-1".into(),
         title: "Bitcoin Up or Down 2PM ET".into(),
@@ -114,10 +114,12 @@ fn paired_event() -> UnifiedEvent {
     };
     e.listings.insert(
         Venue::Polymarket,
-        listing(Venue::Polymarket, PM, PM_UP, PM_DOWN),
+        listing(Venue::Polymarket, PM, PM_UP, PM_DOWN, now),
     );
-    e.listings
-        .insert(Venue::Kalshi, listing(Venue::Kalshi, KX, KX_UP, KX_DOWN));
+    e.listings.insert(
+        Venue::Kalshi,
+        listing(Venue::Kalshi, KX, KX_UP, KX_DOWN, now),
+    );
     e
 }
 
@@ -126,6 +128,7 @@ fn market(
     token_down: &str,
     cond: &str,
     venue: &str,
+    now: i64,
 ) -> blitzkrieg_core::model::CryptoMarket {
     blitzkrieg_core::model::CryptoMarket {
         asset: "BTC".into(),
@@ -135,8 +138,8 @@ fn market(
         down_token_id: token_down.into(),
         up_price: dec!(0.48),
         down_price: dec!(0.45),
-        expires_at_ms: NOW + 900_000,
-        round_slot: NOW / 1000 / 900,
+        expires_at_ms: now + 900_000,
+        round_slot: now / 1000 / 900,
         round_duration_sec: 900,
         archive_verdict: false,
         venue: venue.to_string(),
@@ -171,8 +174,8 @@ fn pair_market_data(c: &mut Core, now: i64) {
     c.engine_on_data(
         DataEvent::RoundMarkets {
             markets: vec![
-                market(PM_UP, PM_DOWN, PM, POLYMARKET),
-                market(KX_UP, KX_DOWN, KX, KALSHI),
+                market(PM_UP, PM_DOWN, PM, POLYMARKET, now),
+                market(KX_UP, KX_DOWN, KX, KALSHI, now),
             ],
             now_ms: now,
         },
@@ -180,7 +183,7 @@ fn pair_market_data(c: &mut Core, now: i64) {
     );
     c.engine_on_data(
         DataEvent::UnifiedMapping {
-            event: paired_event(),
+            event: paired_event(now),
             now_ms: now,
         },
         now,
@@ -560,8 +563,8 @@ fn undeclared_strategy_keeps_the_per_leg_path() {
     let now = NOW;
     e.on_data(DataEvent::RoundMarkets {
         markets: vec![
-            market(PM_UP, PM_DOWN, PM, POLYMARKET),
-            market(KX_UP, KX_DOWN, KX, KALSHI),
+            market(PM_UP, PM_DOWN, PM, POLYMARKET, now),
+            market(KX_UP, KX_DOWN, KX, KALSHI, now),
         ],
         now_ms: now,
     });

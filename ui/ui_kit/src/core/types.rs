@@ -550,6 +550,9 @@ pub struct EngineStatsView {
     pub signals: u64,
     #[serde(default)]
     pub place_rejected: u64,
+    /// #277: fail-closed persistence fault block emitted by `engine.stats`.
+    #[serde(default)]
+    pub persistence_fault: Option<serde_json::Value>,
     /// #406: entry intents refused fail-closed for a non-positive price
     /// (older cores omit the key — the default keeps old panels working).
     #[serde(default)]

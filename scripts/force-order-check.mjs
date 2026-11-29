@@ -172,10 +172,12 @@ try {
 
   // 4. 审计：sweep 的那一行在 reconcile.jsonl（该文件还含 #189 的周期会计
   //    行，auditLines 已按 kind=force_close 过滤）。拒绝路径不写 force_close 行。
+  //    4e93f267 后落盘订单的 round_slot 为 venue 开始时间戳（slot2 * duration）。
   const lines = auditLines(core2.cwd);
   const fc = lines.filter((r) => r.order_id === orderId2);
+  const expectedVenueRoundSlot = slot2 * 60;
   check('the audit trail names the force_close with order and reason',
-    fc.length === 1 && typeof fc[0].reason === 'string' && fc[0].round_slot === slot2,
+    fc.length === 1 && typeof fc[0].reason === 'string' && fc[0].round_slot === expectedVenueRoundSlot,
     JSON.stringify(lines));
 
   // 5. 手动正向路径（轮次已过、扫描未跑的窗口）抖动难控：判定与 sweep 完全

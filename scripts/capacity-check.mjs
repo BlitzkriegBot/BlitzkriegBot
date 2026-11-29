@@ -153,15 +153,20 @@ const ASSETS = ['BTC', 'ETH', 'SOL', 'XRP', 'ADA', 'DOT', 'LINK', 'AVAX', 'MATIC
  * ("SELL is bounded by position"). The caps comparison the gate prints is
  * therefore DERIVED arithmetic on both sides, and the risk layer itself bounds
  * only the buy path — the sell curve is a pure liquidity measurement.
+ * For a BUY, the ladder's highest ask (`ladder[ladder.length - 1][0]`) plays the
+ * exact same role: every level on the ladder is marketable and walked (so the
+ * walk is still bounded purely by DEPTH, never by the limit), without placing a
+ * synthetic `1.0` taker buy above a `0.40` best ask that trips the kernel's
+ * high-price falling-knife entry guardrail (`adverse_book_collapse`).
  */
-const MARKETABLE_LIMIT = SIDE === 'buy' ? 1.0 : ladder[ladder.length - 1][0];
+const MARKETABLE_LIMIT = ladder[ladder.length - 1][0];
 if (!(MARKETABLE_LIMIT > 0)) {
   console.error(`a ${SIDE} limit of ${MARKETABLE_LIMIT} would be refused by the risk layer (price <= min_price); ` +
     'the ladder has no positive price to stand at');
   process.exit(2);
 }
 const order = (asset, price, size, key) => ({
-  tokenId: `cap-${asset}`, conditionId: 'cond', side: SIDE, mode: 'taker', price, size,
+  tokenId: `cap-${asset}`, conditionId: `cond-${asset}`, side: SIDE, mode: 'taker', price, size,
   internalKey: key, strategy: 'operator', asset, direction: 'up',
   roundSlot: liveSlot(),
 });

@@ -126,37 +126,174 @@ ua_config_is_retired_legacy() {
   return 1
 }
 
-# Stage everything the release carries. Fails loudly on an empty set: "the build
-# produced nothing here" must never be read as "nothing to ship".
-ua_stage() {
-  mkdir -p "$STAGE/bin" "$STAGE/dist"
+# Classify changed repo-relative paths into the 5 upgrade buckets.
+# Reads INCLUDE_STRATEGIES (0/1) and CLEAN_BUILD (0/1); sets NEED_CORE,
+# NEED_WEBUI, NEED_RUST_STRATEGIES, NEED_LUA_STRATEGIES, NEED_SCRIPTS.
+# An empty/missing path-list argument fails closed to building all in-scope
+# buckets (used for --clean and missing/unreachable baseline SHAs).
+ua_plan_from_files() {
+  core_files="${1:-}"
+  strat_files="${2:-$core_files}"
+  inc_strat="${INCLUDE_STRATEGIES:-0}"
+  clean="${CLEAN_BUILD:-0}"
 
-  for f in $ARTIFACTS; do
-    if [ ! -f "$BUILD_WT/target/release/$f" ]; then
-      ua_die "the build produced no $f at $BUILD_WT/target/release/$f"
+  NEED_CORE=0
+  NEED_WEBUI=0
+  NEED_RUST_STRATEGIES=0
+  NEED_LUA_STRATEGIES=0
+  NEED_SCRIPTS=0
+
+  if [ "$clean" = "1" ]; then
+    NEED_CORE=1
+    NEED_WEBUI=1
+    NEED_SCRIPTS=1
+    if [ "$inc_strat" = "1" ]; then
+      NEED_RUST_STRATEGIES=1
+      NEED_LUA_STRATEGIES=1
     fi
-    cp "$BUILD_WT/target/release/$f" "$STAGE/bin/$f"
-  done
+    return 0
+  fi
+
+  if [ -z "$core_files" ] || [ ! -f "$core_files" ]; then
+    NEED_CORE=1
+    NEED_WEBUI=1
+    NEED_SCRIPTS=1
+  else
+    while IFS= read -r p; do
+      [ -n "$p" ] || continue
+      case "$p" in
+        Cargo.toml|Cargo.lock|core/*|user_layer/strategy_api/*)
+          NEED_CORE=1
+          ;;
+        ui/webapp/webui/*)
+          NEED_WEBUI=1
+          ;;
+        scripts/upgrade.sh|scripts/lib/upgrade-artifacts.sh|scripts/lib/upgrade-worktree.sh)
+          NEED_SCRIPTS=1
+          ;;
+      esac
+    done < "$core_files"
+  fi
+
+  if [ "$inc_strat" = "1" ]; then
+    if [ -z "$strat_files" ] || [ ! -f "$strat_files" ]; then
+      NEED_RUST_STRATEGIES=1
+      NEED_LUA_STRATEGIES=1
+    else
+      while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        case "$p" in
+          Cargo.toml|Cargo.lock|core/bk_contract/*|core/data_model/*|core/market_api/*|user_layer/strategy_api/*|user_layer/parity_strategy/*|user_layer/strategies/*)
+            NEED_RUST_STRATEGIES=1
+            ;;
+          user_layer/strategies_lua/*)
+            NEED_LUA_STRATEGIES=1
+            ;;
+        esac
+      done < "$strat_files"
+    fi
+  fi
+
+  # Fail closed if any in-scope artifact is missing from the running checkout.
+  if [ -n "${REPO_ROOT:-}" ]; then
+    if [ "$NEED_CORE" = "0" ]; then
+      for f in ${ARTIFACTS:-}; do
+        [ -f "$REPO_ROOT/target/release/$f" ] || { NEED_CORE=1; break; }
+      done
+    fi
+    if [ "$NEED_WEBUI" = "0" ] && [ -n "${DIST_DIR:-}" ]; then
+      [ -f "$REPO_ROOT/$DIST_DIR/index.html" ] || NEED_WEBUI=1
+    fi
+    if [ "$NEED_SCRIPTS" = "0" ] && [ -n "${UPGRADE_SCRIPTS:-}" ]; then
+      for rel in $UPGRADE_SCRIPTS; do
+        [ -f "$REPO_ROOT/$rel" ] || { NEED_SCRIPTS=1; break; }
+      done
+    fi
+    if [ "$inc_strat" = "1" ]; then
+      if [ "$NEED_RUST_STRATEGIES" = "0" ] && [ -n "${DYLIB_DIRS:-}" ]; then
+        found_dylib=0
+        for d in $DYLIB_DIRS; do
+          for f in "$REPO_ROOT/$d"/*.dylib "$REPO_ROOT/$d"/*.so; do
+            if [ -f "$f" ]; then found_dylib=1; break; fi
+          done
+          [ "$found_dylib" = "1" ] && break
+        done
+        [ "$found_dylib" = "1" ] || NEED_RUST_STRATEGIES=1
+      fi
+      if [ "$NEED_LUA_STRATEGIES" = "0" ] && [ -n "${LUA_STRATEGIES_DIR:-}" ]; then
+        [ -d "$REPO_ROOT/$LUA_STRATEGIES_DIR" ] || NEED_LUA_STRATEGIES=1
+      fi
+    fi
+  fi
+}
+
+# Compute the incremental/clean build plan from git history in <wt_dir>.
+# Args: <wt_dir> <old_core_sha> <old_strat_sha> <new_sha>
+# Sets PLAN_REASON and NEED_* variables.
+ua_compute_plan() {
+  wt_dir="$1"
+  old_core="$2"
+  old_strat="$3"
+  new_sha="$4"
+
+  if [ "${CLEAN_BUILD:-0}" = "1" ]; then
+    PLAN_REASON="clean rebuild requested (--clean)"
+    ua_plan_from_files "" ""
+    return 0
+  fi
+
+  plan_tmp=$(mktemp -d "${TMPDIR:-/tmp}/bk-plan-XXXXXX")
+  core_list=""
+  strat_list=""
+  reasons=""
+
+  if [ -n "$old_core" ] && git -C "$wt_dir" cat-file -e "$old_core^{commit}" 2>/dev/null; then
+    core_list="$plan_tmp/core.diff"
+    git -C "$wt_dir" diff --name-only "$old_core" "$new_sha" > "$core_list"
+    reasons="core diff ${old_core%"${old_core#????????????}"}..${new_sha%"${new_sha#????????????}"}"
+  else
+    reasons="no reachable deployed-sha baseline (core fail-closed)"
+  fi
+
+  if [ "${INCLUDE_STRATEGIES:-0}" = "1" ]; then
+    if [ -n "$old_strat" ] && git -C "$wt_dir" cat-file -e "$old_strat^{commit}" 2>/dev/null; then
+      strat_list="$plan_tmp/strat.diff"
+      git -C "$wt_dir" diff --name-only "$old_strat" "$new_sha" > "$strat_list"
+      reasons="$reasons; strategies diff ${old_strat%"${old_strat#????????????}"}..${new_sha%"${new_sha#????????????}"}"
+    else
+      reasons="$reasons; no reachable deployed-strategies-sha baseline (strategies fail-closed)"
+    fi
+  fi
+
+  PLAN_REASON="$reasons"
+  ua_plan_from_files "$core_list" "$strat_list"
+  rm -rf "$plan_tmp"
+}
+
+# Stage everything the release plan carries. Fails loudly when a requested
+# bucket produced nothing: "the build produced nothing here" must never be read
+# as "nothing to ship".
+ua_stage() {
+  mkdir -p "$STAGE"
+
+  if [ "${NEED_CORE:-1}" = "1" ]; then
+    mkdir -p "$STAGE/bin"
+    for f in $ARTIFACTS; do
+      if [ ! -f "$BUILD_WT/target/release/$f" ]; then
+        ua_die "the build produced no $f at $BUILD_WT/target/release/$f"
+      fi
+      cp "$BUILD_WT/target/release/$f" "$STAGE/bin/$f"
+    done
+  fi
+
+  : > "$STAGE/dylibs.list"
 
   # Strategy cdylibs. The kernel scans its approved roots recursively for
   # *.dylib/*.so, so these are code, not build residue: a stale cdylib means the
   # running kernel executes a previous build.
-  : > "$STAGE/dylibs.list"
-  for d in $DYLIB_DIRS; do
-    for src in "$BUILD_WT/$d"/*.dylib "$BUILD_WT/$d"/*.so; do
-      [ -f "$src" ] || continue
-      name=$(basename "$src")
-      mkdir -p "$STAGE/dylibs/$d"
-      cp "$src" "$STAGE/dylibs/$d/$name"
-      printf '%s %s\n' "$d" "$name" >> "$STAGE/dylibs.list"
-    done
-  done
-  for root in ${RUST_STRATEGY_ROOTS:-}; do
-    [ -d "$BUILD_WT/$root" ] || continue
-    for d_abs in "$BUILD_WT/$root/target/release" "$BUILD_WT/$root"/*/target/release; do
-      [ -d "$d_abs" ] || continue
-      d="${d_abs#"$BUILD_WT/"}"
-      for src in "$d_abs"/*.dylib "$d_abs"/*.so; do
+  if [ "${NEED_RUST_STRATEGIES:-1}" = "1" ]; then
+    for d in $DYLIB_DIRS; do
+      for src in "$BUILD_WT/$d"/*.dylib "$BUILD_WT/$d"/*.so; do
         [ -f "$src" ] || continue
         name=$(basename "$src")
         mkdir -p "$STAGE/dylibs/$d"
@@ -164,17 +301,35 @@ ua_stage() {
         printf '%s %s\n' "$d" "$name" >> "$STAGE/dylibs.list"
       done
     done
-  done
-  [ -s "$STAGE/dylibs.list" ] || ua_die "no strategy cdylib was built under: $DYLIB_DIRS"
-
-  if [ ! -d "$BUILD_WT/$DIST_DIR" ]; then
-    ua_die "the panel build produced no $DIST_DIR"
+    for root in ${RUST_STRATEGY_ROOTS:-}; do
+      [ -d "$BUILD_WT/$root" ] || continue
+      for d_abs in "$BUILD_WT/$root/target/release" "$BUILD_WT/$root"/*/target/release; do
+        [ -d "$d_abs" ] || continue
+        d="${d_abs#"$BUILD_WT/"}"
+        for src in "$d_abs"/*.dylib "$d_abs"/*.so; do
+          [ -f "$src" ] || continue
+          name=$(basename "$src")
+          mkdir -p "$STAGE/dylibs/$d"
+          cp "$src" "$STAGE/dylibs/$d/$name"
+          printf '%s %s\n' "$d" "$name" >> "$STAGE/dylibs.list"
+        done
+      done
+    done
+    [ -s "$STAGE/dylibs.list" ] || ua_die "no strategy cdylib was built under: $DYLIB_DIRS"
   fi
-  cp -a "$BUILD_WT/$DIST_DIR/." "$STAGE/dist/"
 
-  # Shipped Lua strategy packages. Staged per-package so install only updates
-  # shipped packages and NEVER removes operator-created blueprint packages.
-  if [ -n "${LUA_STRATEGIES_DIR:-}" ] && [ -d "$BUILD_WT/$LUA_STRATEGIES_DIR" ]; then
+  if [ "${NEED_WEBUI:-1}" = "1" ]; then
+    if [ ! -d "$BUILD_WT/$DIST_DIR" ]; then
+      ua_die "the panel build produced no $DIST_DIR"
+    fi
+    mkdir -p "$STAGE/dist"
+    cp -a "$BUILD_WT/$DIST_DIR/." "$STAGE/dist/"
+  fi
+
+  # Shipped Lua strategy packages (only when included by --full and needed).
+  # Staged per-package so install only updates shipped packages and NEVER
+  # removes operator-created blueprint packages.
+  if [ "${NEED_LUA_STRATEGIES:-1}" = "1" ] && [ -n "${LUA_STRATEGIES_DIR:-}" ] && [ -d "$BUILD_WT/$LUA_STRATEGIES_DIR" ]; then
     : > "$STAGE/lua_strategies.list"
     mkdir -p "$STAGE/lua_strategies"
     for pkg_dir in "$BUILD_WT/$LUA_STRATEGIES_DIR"/*; do
@@ -185,12 +340,12 @@ ua_stage() {
     done
   fi
 
-  # Full mode: also propagate the upgrade scripts themselves into the running
-  # checkout so future `blitzkrieg upgrade` runs execute the updated scripts.
-  if [ "${UPGRADE_MODE:-ship}" = "full" ] && [ -n "${UPGRADE_SCRIPTS:-}" ]; then
+  # Propagate upgrade scripts whenever they changed (or in --clean mode) so
+  # future `blitzkrieg upgrade` runs execute the updated scripts.
+  if [ "${NEED_SCRIPTS:-0}" = "1" ] && [ -n "${UPGRADE_SCRIPTS:-}" ]; then
     : > "$STAGE/scripts.list"
     for rel in $UPGRADE_SCRIPTS; do
-      [ -f "$BUILD_WT/$rel" ] || ua_die "full mode: missing upgrade script $rel in $BUILD_WT"
+      [ -f "$BUILD_WT/$rel" ] || ua_die "missing upgrade script $rel in $BUILD_WT"
       mkdir -p "$STAGE/scripts/$(dirname "$rel")"
       cp -a "$BUILD_WT/$rel" "$STAGE/scripts/$rel"
       printf '%s\n' "$rel" >> "$STAGE/scripts.list"
@@ -235,25 +390,44 @@ ua_drift() {
     done
   fi
 
-  printf '  strategy cdylibs:\n'
-  while read -r d name; do
-    live="$REPO_ROOT/$d/$name"
-    if [ ! -f "$live" ]; then
-      printf '    + %s (new)\n' "$name"
-    elif cmp -s "$STAGE/dylibs/$d/$name" "$live"; then
-      printf '    = %s\n' "$name"
-    else
-      printf '    ~ %s (rebuilt — the kernel has been running the previous build)\n' "$name"
-    fi
-  done < "$STAGE/dylibs.list"
+  if [ -d "$STAGE/bin" ]; then
+    printf '  core binaries:\n'
+    for f in $ARTIFACTS; do
+      [ -f "$STAGE/bin/$f" ] || continue
+      live="$REPO_ROOT/target/release/$f"
+      if [ ! -f "$live" ]; then
+        printf '    + %s (new)\n' "$f"
+      elif cmp -s "$STAGE/bin/$f" "$live"; then
+        printf '    = %s\n' "$f"
+      else
+        printf '    ~ %s (updated)\n' "$f"
+      fi
+    done
+  fi
 
-  printf '  %s:\n' "$DIST_DIR"
-  if [ ! -d "$REPO_ROOT/$DIST_DIR" ]; then
-    printf '    + the running checkout has no bundle\n'
-  elif cmp -s "$STAGE/dist/index.html" "$REPO_ROOT/$DIST_DIR/index.html"; then
-    printf '    = the bundle matches\n'
-  else
-    printf '    ~ the bundle differs from the running one\n'
+  if [ -s "$STAGE/dylibs.list" ]; then
+    printf '  strategy cdylibs:\n'
+    while read -r d name; do
+      live="$REPO_ROOT/$d/$name"
+      if [ ! -f "$live" ]; then
+        printf '    + %s (new)\n' "$name"
+      elif cmp -s "$STAGE/dylibs/$d/$name" "$live"; then
+        printf '    = %s\n' "$name"
+      else
+        printf '    ~ %s (rebuilt — the kernel has been running the previous build)\n' "$name"
+      fi
+    done < "$STAGE/dylibs.list"
+  fi
+
+  if [ -d "$STAGE/dist" ]; then
+    printf '  %s:\n' "$DIST_DIR"
+    if [ ! -d "$REPO_ROOT/$DIST_DIR" ]; then
+      printf '    + the running checkout has no bundle\n'
+    elif cmp -s "$STAGE/dist/index.html" "$REPO_ROOT/$DIST_DIR/index.html"; then
+      printf '    = the bundle matches\n'
+    else
+      printf '    ~ the bundle differs from the running one\n'
+    fi
   fi
 
   if [ -s "$STAGE/lua_strategies.list" ]; then
@@ -272,7 +446,7 @@ ua_drift() {
   fi
 
   if [ -s "$STAGE/scripts.list" ]; then
-    printf '  upgrade scripts (--full):\n'
+    printf '  upgrade scripts:\n'
     while read -r rel; do
       [ -n "$rel" ] || continue
       live="$REPO_ROOT/$rel"
@@ -299,7 +473,7 @@ ua_rm_tree() {
 # Install the staged set, keeping every replaced file under ROLLBACK first.
 # Callers stop the stack before this and verify after it.
 ua_install() {
-  mkdir -p "$ROLLBACK/bin" "$ROLLBACK/dylibs"
+  mkdir -p "$ROLLBACK"
   # Configs this install deliberately did NOT touch (operator state on an
   # unmigrated deployment, or a legacy toml on a migrated one). ua_verify
   # skips them; ua_rollback leaves them alone.
@@ -309,32 +483,43 @@ ua_install() {
   # them here is what keeps that list exact instead of guessed.
   : > "$ROLLBACK/added.list"
 
-  for f in $ARTIFACTS; do
-    if [ -f "$REPO_ROOT/target/release/$f" ]; then
-      cp -a "$REPO_ROOT/target/release/$f" "$ROLLBACK/bin/$f"
-    fi
-    cp "$STAGE/bin/$f" "$REPO_ROOT/target/release/$f.new"
-    mv "$REPO_ROOT/target/release/$f.new" "$REPO_ROOT/target/release/$f"
-  done
-
-  while read -r d name; do
-    live="$REPO_ROOT/$d/$name"
-    if [ -f "$live" ]; then
-      cp -a "$live" "$ROLLBACK/dylibs/$name"
-    else
-      printf '%s\n' "$d/$name" >> "$ROLLBACK/added.list"
-    fi
-    mkdir -p "$REPO_ROOT/$d"
-    cp "$STAGE/dylibs/$d/$name" "$live.new"
-    mv "$live.new" "$live"
-  done < "$STAGE/dylibs.list"
-
-  if [ -d "$REPO_ROOT/$DIST_DIR" ]; then
-    cp -a "$REPO_ROOT/$DIST_DIR" "$ROLLBACK/dist"
+  if [ -d "$STAGE/bin" ]; then
+    mkdir -p "$ROLLBACK/bin" "$REPO_ROOT/target/release"
+    for f in $ARTIFACTS; do
+      [ -f "$STAGE/bin/$f" ] || continue
+      if [ -f "$REPO_ROOT/target/release/$f" ]; then
+        cp -a "$REPO_ROOT/target/release/$f" "$ROLLBACK/bin/$f"
+      else
+        printf '%s\n' "target/release/$f" >> "$ROLLBACK/added.list"
+      fi
+      cp "$STAGE/bin/$f" "$REPO_ROOT/target/release/$f.new"
+      mv "$REPO_ROOT/target/release/$f.new" "$REPO_ROOT/target/release/$f"
+    done
   fi
-  ua_rm_tree "$REPO_ROOT/$DIST_DIR"
-  mkdir -p "$REPO_ROOT/$DIST_DIR"
-  cp -a "$STAGE/dist/." "$REPO_ROOT/$DIST_DIR/"
+
+  if [ -s "$STAGE/dylibs.list" ]; then
+    mkdir -p "$ROLLBACK/dylibs"
+    while read -r d name; do
+      live="$REPO_ROOT/$d/$name"
+      if [ -f "$live" ]; then
+        cp -a "$live" "$ROLLBACK/dylibs/$name"
+      else
+        printf '%s\n' "$d/$name" >> "$ROLLBACK/added.list"
+      fi
+      mkdir -p "$REPO_ROOT/$d"
+      cp "$STAGE/dylibs/$d/$name" "$live.new"
+      mv "$live.new" "$live"
+    done < "$STAGE/dylibs.list"
+  fi
+
+  if [ -d "$STAGE/dist" ]; then
+    if [ -d "$REPO_ROOT/$DIST_DIR" ]; then
+      cp -a "$REPO_ROOT/$DIST_DIR" "$ROLLBACK/dist"
+    fi
+    ua_rm_tree "$REPO_ROOT/$DIST_DIR"
+    mkdir -p "$REPO_ROOT/$DIST_DIR"
+    cp -a "$STAGE/dist/." "$REPO_ROOT/$DIST_DIR/"
+  fi
 
   # Overlay shipped Lua strategy packages only (operator-created packages stay untouched).
   if [ -s "$STAGE/lua_strategies.list" ]; then
@@ -411,19 +596,26 @@ ua_install() {
 # ran out of disk is the failure this catches, and it must be caught BEFORE the
 # stack is restarted on the half-written set.
 ua_verify() {
-  for f in $ARTIFACTS; do
-    want=$(shasum -a 256 "$STAGE/bin/$f" | awk '{print $1}')
-    got=$(shasum -a 256 "$REPO_ROOT/target/release/$f" | awk '{print $1}')
-    [ "$want" = "$got" ] || ua_die "$f did not land intact in target/release"
-  done
+  if [ -d "$STAGE/bin" ]; then
+    for f in $ARTIFACTS; do
+      [ -f "$STAGE/bin/$f" ] || continue
+      want=$(shasum -a 256 "$STAGE/bin/$f" | awk '{print $1}')
+      got=$(shasum -a 256 "$REPO_ROOT/target/release/$f" | awk '{print $1}')
+      [ "$want" = "$got" ] || ua_die "$f did not land intact in target/release"
+    done
+  fi
 
-  while read -r d name; do
-    cmp -s "$STAGE/dylibs/$d/$name" "$REPO_ROOT/$d/$name" ||
-      ua_die "$d/$name did not land intact"
-  done < "$STAGE/dylibs.list"
+  if [ -s "$STAGE/dylibs.list" ]; then
+    while read -r d name; do
+      cmp -s "$STAGE/dylibs/$d/$name" "$REPO_ROOT/$d/$name" ||
+        ua_die "$d/$name did not land intact"
+    done < "$STAGE/dylibs.list"
+  fi
 
-  cmp -s "$STAGE/dist/index.html" "$REPO_ROOT/$DIST_DIR/index.html" ||
-    ua_die "the panel bundle did not land intact"
+  if [ -d "$STAGE/dist" ]; then
+    cmp -s "$STAGE/dist/index.html" "$REPO_ROOT/$DIST_DIR/index.html" ||
+      ua_die "the panel bundle did not land intact"
+  fi
 
   if [ -s "$STAGE/lua_strategies.list" ]; then
     while read -r pkg; do

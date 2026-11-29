@@ -599,9 +599,9 @@ fn thesis_death_exit_sweeps_deeper_bids_on_thin_top_of_book() {
     );
 }
 
-/// #332 (Direction A): a `thesis_death_exit` on a dislocated bid (`bid=0.305`
-/// far below live `mid`) still fills unconditionally at `0.305`, and emits a
-/// rate-limited dislocated-bid warning (counted once per cooldown window).
+/// A `thesis_death_exit` on a dislocated bid (`bid=0.305` far below live
+/// `mid`) still fills unconditionally at `0.305`, and emits a rate-limited
+/// dislocated-bid warning (counted once per cooldown window).
 #[test]
 fn thesis_death_exit_warns_on_dislocated_bid_while_closing_unconditionally() {
     let mut c = core();
@@ -639,8 +639,8 @@ fn thesis_death_exit_warns_on_dislocated_bid_while_closing_unconditionally() {
     );
 }
 
-/// #329 P2: an account missing its ledger must fail closed
-/// (`ledger_balanced = false`) rather than silently passing accounting audit.
+/// An account missing its ledger must fail closed (`ledger_balanced = false`)
+/// rather than silently passing accounting audit.
 #[test]
 fn missing_ledger_fails_accounting_audit_closed() {
     let c = core();

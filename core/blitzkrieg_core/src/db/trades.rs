@@ -1012,12 +1012,11 @@ impl TotalsAccumulator {
         }
         self.best = Some(self.best.map_or(net, |b| b.max(net)));
         self.worst = Some(self.worst.map_or(net, |w| w.min(net)));
-        // R7.1「未核实敞口」单列 (#329, #991): BOTH `fallback` and `reconciled`
-        // rows still carry the fallback-estimated exit price (venue cash truth
-        // arrived for `reconciled`, but exit_price/net_pnl were never rewritten
-        // to venue fill prices). Keep `TradeTotals.unverified` aligned with
-        // `PositionManager::unverified_exposure_report` so the two views never
-        // split-brain. Still counted INSIDE `net` above — never subtracted (L3).
+        // R7.1「未核实敞口」单列：`fallback` 与 `reconciled` 行均仍携带
+        // fallback 估计出场价（`reconciled` 仅表示场馆现金真相已到达，并未按
+        // 场馆成交价回填 exit_price/net_pnl），因此必须继续计入
+        // `TradeTotals.unverified`，与 `PositionManager::unverified_exposure_report`
+        // 保持同口径，且仍包含在上方 `net` 总额中、绝不扣减（L3）。
         if source == "fallback" || source == "reconciled" {
             self.unverified_count += 1;
             self.unverified_net += net;
@@ -1881,7 +1880,7 @@ mod tests {
             .trade_totals(TradeScope::AllAccounts)
             .unwrap()
             .unverified
-            .expect("reconciled rows keep fallback-estimated prices and stay in unverified (#329)");
+            .expect("reconciled rows keep fallback-estimated prices and stay in unverified");
         assert_eq!(u.trades, 2);
         assert_eq!(u.net_pnl, dec!(-11.92));
     }

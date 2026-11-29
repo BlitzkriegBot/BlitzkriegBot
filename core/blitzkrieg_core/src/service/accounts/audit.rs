@@ -127,6 +127,9 @@ impl Core {
                 realized,
                 spent,
                 received,
+                model_fees: ledger
+                    .map(|l| l.model_fees_charged())
+                    .unwrap_or(Decimal::ZERO),
             },
             reserved: ledger.map(|l| l.reserved()).unwrap_or(Decimal::ZERO),
             ledger_balanced: ledger.map(|l| l.is_balanced()).unwrap_or(false),
@@ -216,19 +219,30 @@ impl Core {
                 if is_active {
                     self.audit.anchor = Some(input.identity);
                 }
-                let surplus_usd = report
+                let drift_usd = report
                     .checks
                     .iter()
                     .find(|c| c.name == "trade_ledger_identity")
                     .map(|c| c.drift)
                     .unwrap_or(Decimal::ZERO);
-                tracing::info!(
-                    account = %acct_key,
-                    venue = %account_venue,
-                    surplus = %surplus_usd,
-                    new_balance = %input.identity.balance,
-                    "accounting audit: live positive surplus (lower venue fee / rebate) — re-anchored without halting"
-                );
+                if drift_usd < Decimal::ZERO {
+                    tracing::warn!(
+                        account = %acct_key,
+                        venue = %account_venue,
+                        drift = %drift_usd,
+                        model_fees = %input.identity.model_fees,
+                        new_balance = %input.identity.balance,
+                        "accounting audit: live fee-model drift — re-anchored to venue cash without halting (set BK_TAKER_FEE_RATE to tune pre-trade estimate)"
+                    );
+                } else {
+                    tracing::info!(
+                        account = %acct_key,
+                        venue = %account_venue,
+                        surplus = %drift_usd,
+                        new_balance = %input.identity.balance,
+                        "accounting audit: live positive surplus (lower venue fee / rebate) — re-anchored without halting"
+                    );
+                }
             } else if !self.audit.anchors_by_account.contains_key(&acct_key)
                 && !report.structural_failure
             {

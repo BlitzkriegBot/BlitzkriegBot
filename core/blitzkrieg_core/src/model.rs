@@ -203,6 +203,14 @@ pub struct Fill {
     /// on every new fill (read old, write new).
     #[serde(default = "default_account_id")]
     pub account_id: AccountId,
+    /// Authoritative venue fee in USD for this fill when reported by the venue.
+    /// `None` falls back to the kernel's taker-fee schedule.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "decimal::opt"
+    )]
+    pub venue_fee_usd: Option<Decimal>,
 }
 
 /// A core-side tracked order. Mirrors the Node TrackedOrder but is authoritative.

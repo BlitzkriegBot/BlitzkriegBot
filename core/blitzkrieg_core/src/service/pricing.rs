@@ -24,11 +24,22 @@ impl Core {
     /// legitimately needs another schedule, that is a design change to the charge
     /// path, not a flag flip.
     pub(super) fn live_taker_fee_pct(&self, price: Decimal) -> Decimal {
+        if let Some(rate) = self
+            .config
+            .live_taker_fee_rate
+            .filter(|r| *r >= Decimal::ZERO && *r <= Decimal::ONE)
+        {
+            let override_schedule = crate::exit_policy::FeeSchedule {
+                rate,
+                ..crate::exit_policy::official_schedule()
+            };
+            return override_schedule.fee_pct(price);
+        }
         let schedule = crate::exit_policy::fee_schedule();
         assert!(
             self.may_charge(schedule),
             "non-replay core would charge the '{}' taker-fee schedule: --fee-model is \
-             replay-only (set CoreConfig::fee_schedule_replay only in a backtest) (#234)",
+             replay-only (set CoreConfig::fee_schedule_replay only in a backtest)",
             schedule.name
         );
         schedule.fee_pct(price)

@@ -159,3 +159,22 @@ fn only_a_replay_may_charge_a_counterfactual_schedule() {
     assert_eq!(live.live_taker_fee_pct(dec!(0.5)), dec!(3.5));
     assert_eq!(replay.live_taker_fee_pct(dec!(0.5)), dec!(3.5));
 }
+
+/// Live taker-fee rate override (`BK_TAKER_FEE_RATE` -> `CoreConfig::live_taker_fee_rate`)
+/// lets an operator match higher-fee market families (e.g. 0.20 on 5-minute
+/// crypto markets) without changing the default pinned schedule.
+#[test]
+fn live_taker_fee_rate_override_prices_custom_rate() {
+    let custom = Core::new(CoreConfig {
+        live_taker_fee_rate: Some(dec!(0.20)),
+        ..CoreConfig::default()
+    });
+    // 4 shares @ 0.94 + 4 shares @ 0.99 under rate 0.20:
+    // entry fee = (pct/100) * 4 * 0.94 = 4 * 0.20 * 0.94 * 0.06 = 0.045120
+    // exit  fee = (pct/100) * 4 * 0.99 = 4 * 0.20 * 0.99 * 0.01 = 0.007920
+    let entry_fee = (custom.live_taker_fee_pct(dec!(0.94)) / Decimal::ONE_HUNDRED) * dec!(3.76);
+    let exit_fee = (custom.live_taker_fee_pct(dec!(0.99)) / Decimal::ONE_HUNDRED) * dec!(3.96);
+    assert_eq!(entry_fee.round_dp(6), dec!(0.045120));
+    assert_eq!(exit_fee.round_dp(6), dec!(0.007920));
+    assert_eq!((entry_fee + exit_fee).round_dp(6), dec!(0.053040));
+}

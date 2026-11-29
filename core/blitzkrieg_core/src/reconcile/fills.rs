@@ -40,8 +40,9 @@ pub(super) fn repair_missed_fills(
             status: FillStatus::Confirmed,
             ts_ms: t.ts_ms,
             tx_hash: t.tx_hash.clone(),
-            // Carry the venue's role through the gap fill.
+            // Carry the venue's role and receipt fee through the gap fill.
             maker: t.maker,
+            venue_fee_usd: t.venue_fee_usd,
         };
         // `apply_fill_report` (not `apply_fill`): a trade for an order that has
         // already ended is absorbed into a terminal status, and the sweep must

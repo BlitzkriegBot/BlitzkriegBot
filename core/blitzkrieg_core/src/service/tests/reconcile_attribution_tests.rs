@@ -97,6 +97,8 @@ fn fill_for(order_id: &str, trade: &str, account: &str, price: Decimal, size: De
         tx_hash: None,
         maker: None,
         account_id: crate::account::AccountId::from(account),
+
+        venue_fee_usd: None,
     }
 }
 
@@ -142,6 +144,8 @@ impl VenueTradeSpec<'_> {
             tx_hash: None,
             maker: Some(self.maker),
             account: self.account.map(crate::account::AccountId::from),
+
+            venue_fee_usd: None,
         }
     }
 }

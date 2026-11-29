@@ -547,6 +547,8 @@ fn an_absurd_fill_price_does_not_panic_the_avg_price_update() {
         tx_hash: None,
         maker: None,
         account_id: crate::model::default_account_id(),
+
+        venue_fee_usd: None,
     };
     // A normal partial fill: the average is 0.40.
     c.ome

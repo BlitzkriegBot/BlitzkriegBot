@@ -140,6 +140,8 @@ fn fill(
         // these fixtures are exactly what the policy would produce.
         maker: None,
         account_id: crate::model::default_account_id(),
+
+        venue_fee_usd: None,
     }
 }
 
@@ -174,6 +176,8 @@ fn external_sell(size: Decimal, price: Decimal, ts_ms: i64) -> crate::reconcile:
             // fixture folds into the default book, so that is the account —
             // now stated by the venue row instead of assumed by the core.
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: ts_ms + 1_000,
     }

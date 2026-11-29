@@ -78,7 +78,7 @@ pub struct CashIdentity {
     #[serde(with = "crate::decimal")]
     pub received: Decimal,
     /// Settled-but-unredeemed payout: collateral a resolved position has earned
-    /// but that is still conditional tokens on-chain, not cash (issue #175).
+    /// but that is still conditional tokens on-chain, not cash.
     ///
     /// It belongs to the identity's TOTAL, and moves into `balance` only when the
     /// redeem transaction confirms — crediting it before that would claim money
@@ -86,6 +86,10 @@ pub struct CashIdentity {
     /// exists to catch.
     #[serde(default, with = "crate::decimal")]
     pub receivable: Decimal,
+    /// Cumulative unverified model-estimated fees charged on this account.
+    /// Omitted from wire JSON to preserve frozen fixtures.
+    #[serde(skip)]
+    pub model_fees: Decimal,
 }
 
 impl CashIdentity {
@@ -435,12 +439,13 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                 )),
                 Some(a) => {
                     let expected = id.expected_after(a);
-                    let surplus = id.total() - expected;
-                    if input.live && surplus > AUDIT_TOL_USD {
+                    let diff = id.total() - expected;
+                    let model_fees_delta = (id.model_fees - a.model_fees).max(Decimal::ZERO);
+                    if input.live && diff > AUDIT_TOL_USD {
                         // Live positive surplus (actual balance+receivable > expected):
-                        // typically a lower real exchange fee, fee tier discount, or
-                        // rebate. This is favorable, NOT a cash leak — log and
-                        // re-anchor without failing, popping alerts, or halting.
+                        // venue cash is the source of truth (e.g. lower real exchange
+                        // fee, fee tier discount, or rebate). Log and re-anchor without
+                        // failing, popping alerts, or halting.
                         reanchor_needed = true;
                         checks.push(AuditCheck {
                             name: "trade_ledger_identity".into(),
@@ -448,12 +453,42 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                             structural: false,
                             expected,
                             actual: id.total(),
-                            drift: surplus,
+                            drift: diff,
                             detail: format!(
-                                "live positive surplus ({surplus:+} USD: actual {} > expected {} — \
-                                     lower venue fee / rebate); re-anchored without halting",
+                                "live positive surplus ({diff:+} USD: actual {} > expected {} — \
+                                     lower venue fee / rebate); re-anchored to venue cash without halting",
                                 id.total(),
                                 expected,
+                            ),
+                            offenders: Vec::new(),
+                        });
+                    } else if input.live
+                        && diff < -AUDIT_TOL_USD
+                        && model_fees_delta > Decimal::ZERO
+                    {
+                        // Live mode: the local fee model is only for pre-trade
+                        // estimation, never an audit gate against actual venue cash.
+                        // Whenever unverified model-estimated fees were booked since
+                        // anchor, treat venue cash as truth, log the observed fee-model
+                        // drift for tuning, and re-anchor without halting — even if the
+                        // venue changes its fee schedule or formula. Zero-model-fee
+                        // deficits (no unverified modeled fees) and dry-mode deficits
+                        // remain structural and fail closed.
+                        let deficit = -diff;
+                        let implied_mult =
+                            ((model_fees_delta + deficit) / model_fees_delta).round_dp(2);
+                        reanchor_needed = true;
+                        checks.push(AuditCheck {
+                            name: "trade_ledger_identity".into(),
+                            ok: true,
+                            structural: false,
+                            expected,
+                            actual: id.total(),
+                            drift: diff,
+                            detail: format!(
+                                "live fee-model drift ({diff:+} USD vs {model_fees_delta} USD \
+                                 modeled fees, ~{implied_mult}x model rate); re-anchored to \
+                                 venue cash without halting (set BK_TAKER_FEE_RATE to tune pre-trade estimate)"
                             ),
                             offenders: Vec::new(),
                         });

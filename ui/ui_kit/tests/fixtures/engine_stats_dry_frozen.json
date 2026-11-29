@@ -59,6 +59,13 @@
     "checkEnabled": true,
     "maxStaleMs": 8000
   },
+  "persistenceFault": {
+    "active": false,
+    "appliedFillLogWriteFailed": false,
+    "faultedAccounts": [],
+    "journalWriteFailed": false,
+    "orderLogWriteFailed": false
+  },
   "placeRejected": 0,
   "probe": {
     "fd": {
@@ -122,7 +129,7 @@
     "retryableRedemptions": 0,
     "settledPositions": 0,
     "trackedMarkets": 0,
-    "unverifiedExpiryPolicy": "receivable"
+    "unverifiedExpiryPolicy": "cash"
   },
   "signals": 0,
   "sizing": {

@@ -28,8 +28,7 @@ import SegmentedControl from './components/ui/segmented/SegmentedControl.vue'
 import Button from './components/ui/button/Button.vue'
 import AlertBanner from './components/ui/alert/AlertBanner.vue'
 import {
-  connectionBanner, freezeBanner, lastErrorBanner, selfCheckBanner, archiveStoppedBanner,
-  accountFreezeBanners, configGateBanners, overdueReceivableBanner,
+  freezeBanner, selfCheckBanner, accountFreezeBanners,
 } from '@/lib/safety'
 
 const store = usePanelStore()
@@ -108,58 +107,13 @@ const now = useNow({ interval: 1000 })
 const updatedAt = computed(() => (store.lastUpdated ? clockTime(store.lastUpdated) : '—'))
 const modeLabel = computed(() => (store.snapshot?.mode ?? '').toUpperCase())
 
-// ── trading-safety banners (顶部，任何页面均可见) ──────────────────────────
-// 冻结 / 最近拒绝 / 自检失败 / 归档停录 / 应收账款超龄 — 读统一的 reading 规则
-//（lib/safety.ts），这里只负责渲染与去重 dismiss。
-const OVERDUE_RECEIVABLE_MAX_AGE_MS = 172_800_000
+// ── trading-safety banners (顶部，仅展示紧急与危机信息) ──────────────────
+// 顶栏全局横幅只允许展示紧急/危机级事故（网关断连、全局冻结、账户冻结、自检失败），
+// 其余普通提示、瞬时拒单与配置态信息一律不弹顶部横幅。
 const stats = computed(() => store.snapshot?.stats ?? null)
-const connBanner = computed(() => connectionBanner(store.snapshot))
 const freeze = computed(() => freezeBanner(stats.value))
-	// 风控冻结（issue 943 / issue 1044）：唯一来源是内核 freeze book stats.accountFreezes。
-		// 配态停用（account.status === 'frozen'）与风控冻结是两回事，不得混入同一 red
-		// banner；配态停用在设置页单独呈现为「配置停用」，不提供面板解冻。
-		const accountFreezes = computed(() => accountFreezeBanners(stats.value))
-		// 配置态闸门（read_only / suspended / trading disabled）：由账户配置派生，
-		// 不提供面板解冻，呈现为可关闭的 amber 提示，不钉死在 cockpit。
-		const configGates = computed(() => configGateBanners(stats.value))
-	const lastError = computed(
-	  () => lastErrorBanner(stats.value, freeze.value !== null || accountFreezes.value.length > 0),
-	)
+const accountFreezes = computed(() => accountFreezeBanners(stats.value))
 const selfCheck = computed(() => selfCheckBanner(stats.value))
-const archiveStopped = computed(() => archiveStoppedBanner(stats.value))
-const overdueReceivable = computed(() =>
-  overdueReceivableBanner(stats.value, OVERDUE_RECEIVABLE_MAX_AGE_MS),
-)
-
-// Dismiss memory lives in sessionStorage, scoped to the tab session.
-const AUTO_DISMISS_MS = 40_000
-const DISMISS_KEY = 'overview.dismissed-banners'
-const loadDismissed = (): Set<string> => {
-  try {
-    const raw = sessionStorage.getItem(DISMISS_KEY)
-    return new Set(raw ? (JSON.parse(raw) as string[]) : [])
-  } catch { return new Set() }
-}
-const dismissed = ref(loadDismissed())
-const dismiss = (identity: string) => {
-  const next = new Set(dismissed.value)
-  next.add(identity)
-  dismissed.value = next
-  try { sessionStorage.setItem(DISMISS_KEY, JSON.stringify([...next])) } catch { /* private mode */ }
-}
-const bannerAutoKey = (identity?: string) => identity ?? ''
-const lastErrorVisible = computed(
-  () => lastError.value && !(lastError.value.identity && dismissed.value.has(lastError.value.identity)),
-)
-const connBannerVisible = computed(
-  () => connBanner.value && !(connBanner.value.identity && dismissed.value.has(connBanner.value.identity)),
-)
-const archiveStoppedVisible = computed(
-  () => archiveStopped.value && !(archiveStopped.value.identity && dismissed.value.has(archiveStopped.value.identity)),
-)
-const overdueReceivableVisible = computed(
-  () => overdueReceivable.value && !(overdueReceivable.value.identity && dismissed.value.has(overdueReceivable.value.identity)),
-)
 
 /**
  * A refused session drops us back to the login form, carrying the reason so the
@@ -377,82 +331,20 @@ onMounted(() => {
         >{{ store.error }}</AlertBanner>
       </div>
 
-	      <!-- trading-safety banners — 顶部，任何页面均可见：红色紧急（冻结/自检）
-	           钉住、无 ✕、不自动消失；琥珀（连接/归档/应收账款/其余拒单，含 RISK_REJECTED
-	           等瞬时拒单）可关 + 40s 自动消失，不出冻结文案、不指路解冻 -->
-      <div v-if="connBanner && connBannerVisible" class="mb-3.5">
-        <AlertBanner
-          tone="warn"
-          :title="connBanner.title"
-          :hint="connBanner.hint"
-          dismissible
-          :auto-dismiss-ms="AUTO_DISMISS_MS"
-          :auto-key="bannerAutoKey(connBanner.identity)"
-          @dismiss="connBanner.identity && dismiss(connBanner.identity)"
-        >{{ connBanner.body }}</AlertBanner>
-      </div>
+      <!-- trading-safety banners — 顶部仅展示紧急与危机信息（红色钉住） -->
       <div v-if="freeze" class="mb-3.5">
-        <!-- 紧急：交易此刻停了 —— 红色、钉住、无 ✕（藏掉唯一的红 = 藏掉事故） -->
         <AlertBanner tone="error" :title="freeze.title" :hint="freeze.hint">{{ freeze.body }}</AlertBanner>
       </div>
-      <div v-else-if="lastError && lastErrorVisible" class="mb-3.5">
-        <!-- 仅 accountGates[acct].blocked 的账户才出冻结红横幅（accountFreeze
-             循环下方）；RISK_REJECTED 等瞬时拒单在此处走普通琥珀警告，不出
-             冻结文案、不指路解冻。 -->
-        <AlertBanner
-          :tone="lastError.tone"
-          :title="lastError.title"
-          :hint="lastError.hint"
-          :dismissible="!lastError.urgent"
-          :auto-dismiss-ms="!lastError.urgent ? AUTO_DISMISS_MS : 0"
-          :auto-key="bannerAutoKey(lastError.identity)"
-          @dismiss="lastError.identity && dismiss(lastError.identity)"
-        >
-          <code v-if="lastError.code" class="mr-1.5 font-semibold">{{ lastError.code }}</code>{{ lastError.body }}
-        </AlertBanner>
-      </div>
       <div v-for="af in accountFreezes" :key="`account-freeze-${af.title}`" class="mb-3.5">
-        <!-- 紧急：单账户冻结不设全局 kill，藏掉它就是把事故说成正常。每冻结户一条红横幅 -->
         <AlertBanner tone="error" :title="af.title" :hint="af.hint">{{ af.body }}</AlertBanner>
       </div>
-      <div v-for="cg in configGates" :key="cg.identity" class="mb-3.5">
-        <!-- 配置态闸门：amber、可关、自动消失，无解冻门；改账户配置并重启即可恢复 -->
-        <AlertBanner tone="warn" :title="cg.title" :hint="cg.hint" dismissible :auto-dismiss-ms="AUTO_DISMISS_MS"
-          :auto-key="`config-${cg.identity}`" @dismiss="cg.identity && dismiss(cg.identity)"
-        >
-          {{ cg.body }}
-        </AlertBanner>
-      </div>
       <div v-if="selfCheck" class="mb-3.5">
-        <!-- 紧急：自检失败伴随冻结面 —— 同冻结一样钉住 -->
         <AlertBanner tone="error" :title="selfCheck.title">
           {{ selfCheck.body }}
           <span v-for="item in selfCheck.items" :key="item.name" class="block">
             {{ item.name }}：{{ item.detail }}
           </span>
         </AlertBanner>
-      </div>
-      <div v-if="archiveStopped && archiveStoppedVisible" class="mb-3.5">
-        <AlertBanner
-          tone="warn"
-          :title="archiveStopped.title"
-          :hint="archiveStopped.hint"
-          dismissible
-          :auto-dismiss-ms="AUTO_DISMISS_MS"
-          :auto-key="bannerAutoKey(archiveStopped.identity)"
-          @dismiss="archiveStopped.identity && dismiss(archiveStopped.identity)"
-        >{{ archiveStopped.body }}</AlertBanner>
-      </div>
-      <div v-if="overdueReceivable && overdueReceivableVisible" class="mb-3.5">
-        <AlertBanner
-          tone="warn"
-          :title="overdueReceivable.title"
-          :hint="overdueReceivable.hint"
-          dismissible
-          :auto-dismiss-ms="AUTO_DISMISS_MS"
-          :auto-key="bannerAutoKey(overdueReceivable.identity)"
-          @dismiss="overdueReceivable.identity && dismiss(overdueReceivable.identity)"
-        >{{ overdueReceivable.body }}</AlertBanner>
       </div>
 
       <!-- 组内叶子是页内 tab（SettingsPage 的域切换模式）：内容上方一排页签，

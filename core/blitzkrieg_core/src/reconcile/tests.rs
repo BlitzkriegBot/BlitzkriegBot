@@ -803,3 +803,48 @@ fn unbalanced_ledger_is_structural() {
     assert!(!c.ok);
     assert_eq!(c.drift, dec!(10));
 }
+
+/// On a SIMULATED venue in live mode (e.g. polysimulator), the executor books
+/// modeled official taker fees in TradeRecord while the paper site realigns
+/// cash under its own fee schedule (producing a recurring fee-level delta like
+/// +0.03466 USD). `trade_ledger_identity` must not halt entries there, while a
+/// real-money venue (`venue_simulated = false`) with the exact same drift must
+/// still fail structurally and halt.
+#[test]
+fn simulated_venue_skips_trade_ledger_identity_fee_drift() {
+    let anchor = clean_input().identity;
+    let mut sim = clean_input();
+    sim.live = true;
+    sim.venue_simulated = true;
+    sim.identity.realized += dec!(1.68534);
+    sim.identity.balance += dec!(1.72000); // +0.03466 modeled-vs-paper fee realign
+
+    let r_sim = audit_accounting(&sim, Some(&anchor));
+    assert!(
+        r_sim.ok,
+        "simulated venue fee realign must not fail audit: {r_sim:?}"
+    );
+    assert!(!r_sim.halt_entries);
+    let c_sim = r_sim
+        .checks
+        .iter()
+        .find(|c| c.name == "trade_ledger_identity")
+        .unwrap();
+    assert!(c_sim.ok);
+    assert!(c_sim.detail.contains("simulated venue"));
+
+    // Exact same drift on a real-money venue MUST still fail structurally and halt.
+    let mut real = sim;
+    real.venue_simulated = false;
+    let r_real = audit_accounting(&real, Some(&anchor));
+    assert!(!r_real.ok);
+    assert!(r_real.structural_failure);
+    assert!(r_real.halt_entries);
+    let c_real = r_real
+        .checks
+        .iter()
+        .find(|c| c.name == "trade_ledger_identity")
+        .unwrap();
+    assert!(!c_real.ok);
+    assert_eq!(c_real.drift, dec!(0.03466));
+}

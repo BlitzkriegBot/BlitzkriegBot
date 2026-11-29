@@ -129,7 +129,9 @@ impl Core {
                 received,
             },
             reserved: ledger.map(|l| l.reserved()).unwrap_or(Decimal::ZERO),
-            ledger_balanced: ledger.map(|l| l.is_balanced()).unwrap_or(true),
+            // #329 P2: a missing ledger must fail closed (unbalanced) rather
+            // than silently passing accounting audit as `0 == 0`.
+            ledger_balanced: ledger.map(|l| l.is_balanced()).unwrap_or(false),
             unfunded_reserved: ledger
                 .map(|l| l.unfunded_reserved())
                 .unwrap_or(Decimal::ZERO),

@@ -599,6 +599,65 @@ fn thesis_death_exit_sweeps_deeper_bids_on_thin_top_of_book() {
     );
 }
 
+/// #332 (Direction A): a `thesis_death_exit` on a dislocated bid (`bid=0.305`
+/// far below live `mid`) still fills unconditionally at `0.305`, and emits a
+/// rate-limited dislocated-bid warning (counted once per cooldown window).
+#[test]
+fn thesis_death_exit_warns_on_dislocated_bid_while_closing_unconditionally() {
+    let mut c = core();
+    open_position(&mut c, "tok", 1_000);
+    // bid = 0.305, ask = 0.99 -> mid = 0.6475, wick = 52.9% > max_bid_wick_pct (8%).
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.305), dec!(500))],
+        vec![(dec!(0.99), dec!(500))],
+        2_000,
+    );
+    c.strategy_exits
+        .push(crate::strategies::StrategyExitIntent {
+            token_id: "tok".into(),
+            reason: "thesis_death_exit".into(),
+            account_id: crate::model::default_account_id().to_string(),
+            use_maker: false,
+            exit_price: None,
+        });
+    c.tick(2_000).unwrap();
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "thesis_death_exit must still close unconditionally on dislocated bid"
+    );
+    let closed = &c.positions().closed_positions()[0];
+    assert_eq!(closed.exit_reason, ExitReason::ThesisDeathExit);
+    assert_eq!(
+        closed.exit_price,
+        dec!(0.305),
+        "filled at actual dislocated bid 0.305"
+    );
+    assert_eq!(
+        c.thesis_wick_warn_count, 1,
+        "exactly one dislocated-bid warning emitted for the close"
+    );
+}
+
+/// #329 P2: an account missing its ledger must fail closed
+/// (`ledger_balanced = false`) rather than silently passing accounting audit.
+#[test]
+fn missing_ledger_fails_accounting_audit_closed() {
+    let c = core();
+    let ghost = crate::model::AccountId::from("nonexistent_account");
+    let input = c.build_audit_input_for(&ghost, 1_000);
+    assert!(
+        !input.ledger_balanced,
+        "missing ledger must not default to ledger_balanced = true"
+    );
+    let report = crate::reconcile::audit_accounting(&input, None);
+    assert!(!report.ok, "missing ledger must fail accounting audit");
+    assert!(
+        report.structural_failure,
+        "missing ledger is a structural failure"
+    );
+}
+
 /// #961: a thesis-death close can NEVER rest as a maker — even with the
 /// operator's maker-first gate ON and the advisory declared, the tag is not
 /// profit-side, so the close sweeps the touch instead of resting across it.

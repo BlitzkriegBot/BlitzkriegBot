@@ -1012,10 +1012,13 @@ impl TotalsAccumulator {
         }
         self.best = Some(self.best.map_or(net, |b| b.max(net)));
         self.worst = Some(self.worst.map_or(net, |w| w.min(net)));
-        // R7.1「未核实敞口」单列: a `fallback` close has no venue answer for its
-        // exit price. It is COUNTED INSIDE `net` above and reported separately
-        // here — never subtracted from the headline (that would be L3).
-        if source == "fallback" {
+        // R7.1「未核实敞口」单列 (#329, #991): BOTH `fallback` and `reconciled`
+        // rows still carry the fallback-estimated exit price (venue cash truth
+        // arrived for `reconciled`, but exit_price/net_pnl were never rewritten
+        // to venue fill prices). Keep `TradeTotals.unverified` aligned with
+        // `PositionManager::unverified_exposure_report` so the two views never
+        // split-brain. Still counted INSIDE `net` above — never subtracted (L3).
+        if source == "fallback" || source == "reconciled" {
             self.unverified_count += 1;
             self.unverified_net += net;
         }
@@ -1874,10 +1877,12 @@ mod tests {
         assert_eq!(by_id["hft-10"].net_pnl_usd, dec!(-8.59));
         assert_eq!(by_id["hft-11"].source, "reconciled");
         assert_eq!(by_id["hft-12"].source, "venue");
-        assert_eq!(
-            l.trade_totals(TradeScope::AllAccounts).unwrap().unverified,
-            None,
-            "reconciled rows are no longer counted as unverified fallback"
-        );
+        let u = l
+            .trade_totals(TradeScope::AllAccounts)
+            .unwrap()
+            .unverified
+            .expect("reconciled rows keep fallback-estimated prices and stay in unverified (#329)");
+        assert_eq!(u.trades, 2);
+        assert_eq!(u.net_pnl, dec!(-11.92));
     }
 }

@@ -836,6 +836,42 @@ impl Core {
                 .map(|r| r.summary())
                 .unwrap_or_default()
         );
+        let mut surplus_count: u64 = 0;
+        let mut surplus_consecutive: u32 = 0;
+        let mut surplus_total = Decimal::ZERO;
+        let mut surplus_last = Decimal::ZERO;
+        let mut surplus_last_at_ms: i64 = 0;
+        let mut by_account = serde_json::Map::new();
+        let mut acct_keys: Vec<&String> = self.audit.positive_surplus_by_account.keys().collect();
+        acct_keys.sort();
+        for acct in acct_keys {
+            let s = &self.audit.positive_surplus_by_account[acct];
+            surplus_count += s.count;
+            surplus_consecutive = surplus_consecutive.max(s.consecutive);
+            surplus_total += s.total_usd;
+            if s.last_at_ms >= surplus_last_at_ms {
+                surplus_last_at_ms = s.last_at_ms;
+                surplus_last = s.last_usd;
+            }
+            by_account.insert(
+                acct.clone(),
+                serde_json::json!({
+                    "count": s.count,
+                    "consecutive": s.consecutive,
+                    "totalUsd": dec_json(s.total_usd),
+                    "lastUsd": dec_json(s.last_usd),
+                    "lastAtMs": s.last_at_ms,
+                }),
+            );
+        }
+        v["positiveSurplusAbsorbed"] = serde_json::json!({
+            "count": surplus_count,
+            "consecutive": surplus_consecutive,
+            "totalUsd": dec_json(surplus_total),
+            "lastUsd": dec_json(surplus_last),
+            "lastAtMs": surplus_last_at_ms,
+            "byAccount": by_account,
+        });
         v
     }
 

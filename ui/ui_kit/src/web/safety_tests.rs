@@ -249,6 +249,7 @@ fn full_stats_view() -> EngineStatsView {
         evaluations: 1_234,
         signals: 55,
         place_rejected: 2,
+        persistence_fault: None,
         illegal_price_rejected: 1, // EXEMPT
         blocked: BlockedCounters {
             timing: 4,

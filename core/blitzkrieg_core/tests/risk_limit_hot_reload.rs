@@ -80,6 +80,7 @@ fn a_hot_limit_change_is_memory_only_and_a_restart_falls_back_to_the_startup_fla
     let update = live
         .apply_systemic_limits(
             &SetSystemicLimitsParams {
+                account_id: Some("default".into()),
                 max_order_notional_usd: Some(dec!(5)),
                 ..Default::default()
             },
@@ -133,6 +134,7 @@ fn an_unapplicable_patch_is_refused_whole_and_moves_nothing() {
 
     let negative = c.apply_systemic_limits(
         &SetSystemicLimitsParams {
+            account_id: Some("default".into()),
             max_order_notional_usd: Some(dec!(-1)),
             ..Default::default()
         },
@@ -148,7 +150,14 @@ fn an_unapplicable_patch_is_refused_whole_and_moves_nothing() {
 
     // An empty patch is a no-op the caller must be told about, not a silent
     // success that looks like a change.
-    let empty = c.apply_systemic_limits(&SetSystemicLimitsParams::default(), "uid:501", 1_000);
+    let empty = c.apply_systemic_limits(
+        &SetSystemicLimitsParams {
+            account_id: Some("default".into()),
+            ..Default::default()
+        },
+        "uid:501",
+        1_000,
+    );
     let err = empty.expect_err("an empty patch changes nothing and must say so");
     assert!(
         err.message.contains("at least one") && err.message.contains("systemic"),

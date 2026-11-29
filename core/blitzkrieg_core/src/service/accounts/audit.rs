@@ -232,7 +232,7 @@ impl Core {
                         drift = %drift_usd,
                         model_fees = %input.identity.model_fees,
                         new_balance = %input.identity.balance,
-                        "accounting audit: live fee-model deficit — re-anchored without halting (set BK_TAKER_FEE_RATE to match venue schedule)"
+                        "accounting audit: live fee-model drift — re-anchored to venue cash without halting (set BK_TAKER_FEE_RATE to tune pre-trade estimate)"
                     );
                 } else {
                     tracing::info!(

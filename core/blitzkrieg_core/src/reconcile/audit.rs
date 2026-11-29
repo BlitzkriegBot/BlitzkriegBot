@@ -62,14 +62,6 @@ pub const AUDIT_VENUE_TOL_USD: Decimal = Decimal::from_parts(2, 0, 0, false, 2);
 /// "standing green light" the one-shot attribution must not become.
 pub const REALIGN_EXPLAIN_TTL_MS: i64 = 120_000;
 
-/// Maximum extra unmodeled taker-fee multiple over the kernel's modeled fees
-/// since anchor that `trade_ledger_identity` treats as a live fee-schedule
-/// mismatch (warn + re-anchor) rather than a structural cash leak. A factor of
-/// 3 covers venue schedules up to 4x the default 0.07 rate (e.g. 5-minute
-/// crypto markets charging ~0.20-0.25) while keeping zero-fee or large
-/// unexplained deficits structural and fail-closed.
-pub const LIVE_FEE_MODEL_EXTRA_MULTIPLIER: Decimal = Decimal::from_parts(3, 0, 0, false, 0);
-
 /// The cash identity at one instant, for the anchor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct CashIdentity {
@@ -449,12 +441,11 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                     let expected = id.expected_after(a);
                     let diff = id.total() - expected;
                     let model_fees_delta = (id.model_fees - a.model_fees).max(Decimal::ZERO);
-                    let fee_model_deficit_cap = model_fees_delta * LIVE_FEE_MODEL_EXTRA_MULTIPLIER;
                     if input.live && diff > AUDIT_TOL_USD {
                         // Live positive surplus (actual balance+receivable > expected):
-                        // typically a lower real exchange fee, fee tier discount, or
-                        // rebate. This is favorable, NOT a cash leak — log and
-                        // re-anchor without failing, popping alerts, or halting.
+                        // venue cash is the source of truth (e.g. lower real exchange
+                        // fee, fee tier discount, or rebate). Log and re-anchor without
+                        // failing, popping alerts, or halting.
                         reanchor_needed = true;
                         checks.push(AuditCheck {
                             name: "trade_ledger_identity".into(),
@@ -465,7 +456,7 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                             drift: diff,
                             detail: format!(
                                 "live positive surplus ({diff:+} USD: actual {} > expected {} — \
-                                     lower venue fee / rebate); re-anchored without halting",
+                                     lower venue fee / rebate); re-anchored to venue cash without halting",
                                 id.total(),
                                 expected,
                             ),
@@ -474,13 +465,14 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                     } else if input.live
                         && diff < -AUDIT_TOL_USD
                         && model_fees_delta > Decimal::ZERO
-                        && (-diff) <= fee_model_deficit_cap
                     {
-                        // Live negative residual strictly bounded by unverified
-                        // model-estimated taker fees since anchor (e.g. a market
-                        // family whose real taker fee rate exceeds the default
-                        // 0.07 schedule). Warn and re-anchor instead of halting
-                        // every trade; larger deficits or zero-model-fee deficits
+                        // Live mode: the local fee model is only for pre-trade
+                        // estimation, never an audit gate against actual venue cash.
+                        // Whenever unverified model-estimated fees were booked since
+                        // anchor, treat venue cash as truth, log the observed fee-model
+                        // drift for tuning, and re-anchor without halting — even if the
+                        // venue changes its fee schedule or formula. Zero-model-fee
+                        // deficits (no unverified modeled fees) and dry-mode deficits
                         // remain structural and fail closed.
                         let deficit = -diff;
                         let implied_mult =
@@ -494,9 +486,9 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                             actual: id.total(),
                             drift: diff,
                             detail: format!(
-                                "live fee-model deficit ({diff:+} USD vs {model_fees_delta} USD \
-                                 modeled taker fees, ~{implied_mult}x model rate); re-anchored \
-                                 without halting — set BK_TAKER_FEE_RATE to match venue schedule"
+                                "live fee-model drift ({diff:+} USD vs {model_fees_delta} USD \
+                                 modeled fees, ~{implied_mult}x model rate); re-anchored to \
+                                 venue cash without halting (set BK_TAKER_FEE_RATE to tune pre-trade estimate)"
                             ),
                             offenders: Vec::new(),
                         });

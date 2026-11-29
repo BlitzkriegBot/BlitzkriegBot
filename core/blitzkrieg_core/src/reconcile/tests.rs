@@ -921,13 +921,14 @@ fn simulated_venue_skips_trade_ledger_identity_fee_drift() {
     assert_eq!(c_deficit.drift, dec!(-0.03466));
 }
 
-/// Live taker fills booked with an unverified model schedule (e.g. 0.07 default
-/// vs 0.20 actual on 5-minute crypto markets) produce a small negative residual
-/// bounded by `LIVE_FEE_MODEL_EXTRA_MULTIPLIER * model_fees_delta`. That
-/// residual must warn and re-anchor instead of halting every trade, whereas
-/// larger deficits or dry-mode deficits must still fail structurally.
+/// In live mode, the local fee model is only a pre-trade estimate — never an
+/// audit gate against actual venue cash. Whenever unverified model-estimated
+/// fees were booked since anchor, any fee-schedule discrepancy (2.88x, 6x+, or
+/// a changed venue formula) must log and re-anchor to venue cash without
+/// halting, whereas zero-model-fee deficits and dry-mode deficits still fail
+/// structurally.
 #[test]
-fn live_fee_model_deficit_reanchors_within_bound_and_halts_above_bound() {
+fn live_fee_model_deficit_reanchors_to_venue_cash_regardless_of_multiple() {
     let anchor = CashIdentity {
         balance: dec!(8.990581),
         realized: dec!(-1.714016),
@@ -948,7 +949,7 @@ fn live_fee_model_deficit_reanchors_within_bound_and_halts_above_bound() {
     };
     // Residual = 9.137214 - (8.990581 + 0.181436) = -0.034803 (~2.88x model fee).
     let r = audit_accounting(&input, Some(&anchor));
-    assert!(r.ok, "bounded live fee-model deficit must not halt: {r:?}");
+    assert!(r.ok, "live fee-model drift must not halt: {r:?}");
     assert!(!r.structural_failure);
     assert!(!r.halt_entries);
     assert!(r.reanchor_needed);
@@ -960,14 +961,29 @@ fn live_fee_model_deficit_reanchors_within_bound_and_halts_above_bound() {
     assert_eq!(c.drift, dec!(-0.034803));
     assert!(c.detail.contains("BK_TAKER_FEE_RATE"));
 
-    // Above 3x extra model-fee bound (0.10 > 3 * 0.018564 = 0.055692): must halt.
-    let mut large_deficit = input.clone();
-    large_deficit.identity.balance = dec!(9.072017);
-    let r_large = audit_accounting(&large_deficit, Some(&anchor));
-    assert!(!r_large.ok);
-    assert!(r_large.structural_failure);
-    assert!(r_large.halt_entries);
-    assert!(!r_large.reanchor_needed);
+    // Even if the venue changes its fee schedule far beyond 3x (e.g. -0.10 vs
+    // 0.018564 modeled, >6x), live mode still trusts venue cash and re-anchors
+    // instead of halting.
+    let mut schedule_change = input.clone();
+    schedule_change.identity.balance = dec!(9.072017);
+    let r_changed = audit_accounting(&schedule_change, Some(&anchor));
+    assert!(
+        r_changed.ok,
+        "venue fee schedule change must re-anchor rather than halt: {r_changed:?}"
+    );
+    assert!(!r_changed.structural_failure);
+    assert!(!r_changed.halt_entries);
+    assert!(r_changed.reanchor_needed);
+
+    // Zero unverified model fees since anchor: unexplained cash deficit remains
+    // structural and halts.
+    let mut no_model_fees = schedule_change;
+    no_model_fees.identity.model_fees = Decimal::ZERO;
+    let r_zero_model = audit_accounting(&no_model_fees, Some(&anchor));
+    assert!(!r_zero_model.ok);
+    assert!(r_zero_model.structural_failure);
+    assert!(r_zero_model.halt_entries);
+    assert!(!r_zero_model.reanchor_needed);
 
     // Dry mode settles locally against the same model: must still fail structurally.
     let mut dry = input;

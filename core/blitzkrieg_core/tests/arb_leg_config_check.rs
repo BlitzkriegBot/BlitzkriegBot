@@ -190,8 +190,27 @@ fn arb_core_atomic(accounts_path: &Path, virtual_pot: bool, atomic: bool) -> Cor
                 .into_owned(),
         ),
         // 持久化后端是 SQLite（`.env` 只读）：arb.config.set 的写面走 store。
-        // 与 accounts_path 同目录、同文件名，并行测试不互冲突。
+        // 与 accounts_path 同目录、同文件名，并行测试不互冲突（含 position/order/trade 日志，
+        // 防止并行测试共享默认相对路径 data/positions/positions.jsonl 触发 reset 自检竞态）。
         db_path: Some(accounts_path.with_extension("store.sqlite")),
+        position_log_path: Some(
+            accounts_path
+                .with_extension("positions.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        order_log_path: Some(
+            accounts_path
+                .with_extension("orders.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        trade_log_path: Some(
+            accounts_path
+                .with_extension("trades.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         manual_ops_audit_path: Some(
             accounts_path
                 .with_extension("ops.jsonl")
@@ -763,6 +782,21 @@ fn boot_install_engine_and_mixed_round_families_fill_both_legs_in_dry() {
         accounts_config_path: Some(path.to_string_lossy().into_owned()),
         env_file_path: Some(accounts_env_path(&path).to_string_lossy().into_owned()),
         db_path: Some(path.with_extension("store.sqlite")),
+        position_log_path: Some(
+            path.with_extension("positions.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        order_log_path: Some(
+            path.with_extension("orders.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        trade_log_path: Some(
+            path.with_extension("trades.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         ..Default::default()
     };
     let book = load_account_ledgers_single_source(

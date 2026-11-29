@@ -87,11 +87,13 @@ export default defineConfig(async () => {
     siteTitle: 'BlitzkriegBot',
     outline: { level: [2, 3], label: '本页目录' },
     nav: [
-      { text: '开始', link: '/getting-started' },
-      { text: '跨所套利', link: '/arbitrage' },
-      { text: '智能交易', link: '/smart-trading' },
-      { text: '文档', link: '/FEATURES' },
-      { text: '术语表', link: '/glossary' },
+      { text: '开始', link: '/getting-started', activeMatch: '^/getting-started' },
+      {
+        text: '文档',
+        link: '/FEATURES',
+        activeMatch: '^/(FEATURES|arbitrage|smart-trading|late-favorite|glossary|rust-core|VERSIONING|KNOWN_ISSUES)',
+      },
+      { text: '加入社群', link: '/community', activeMatch: '^/community' },
     ],
     docFooter: { prev: '上一篇', next: '下一篇' },
     sidebar: [
@@ -104,6 +106,7 @@ export default defineConfig(async () => {
       { text: '智能交易', link: '/smart-trading' },
           { text: '功能清单', link: '/FEATURES' },
           { text: '术语表', link: '/glossary' },
+          { text: '加入我们的社群', link: '/community' },
         ],
       },
       ...Array.from(groups, ([dir, items]) => ({ text: dir, collapsed: true, items })),

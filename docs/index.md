@@ -32,6 +32,28 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   <p class="bb-eyebrow">First strategy we will recommend for live</p>
   <h2 class="bb-h2">late_favorite</h2>
   <p class="bb-card-lead">Polymarket BTC 5 分钟和 15 分钟，结算前 45–120 秒，用 taker 买入卖价 0.80–0.90 的一边，持有到结算。这是目前唯一一组在未看过的窗口上同时达到胜率 ≥ 80% 和盈亏比 ≥ 1.2 的出厂参数。</p>
+  <div class="bb-kpi-strip" aria-label="late_favorite 样本外回放核心指标">
+    <div class="bb-kpi is-accent">
+      <span class="bb-kpi-label">样本外胜率</span>
+      <strong class="bb-kpi-val">97.72%</strong>
+      <span class="bb-kpi-sub">351 笔 · 09/26–09/30</span>
+    </div>
+    <div class="bb-kpi">
+      <span class="bb-kpi-label">盈亏比</span>
+      <strong class="bb-kpi-val">6.74×</strong>
+      <span class="bb-kpi-sub">门槛 ≥ 1.20×</span>
+    </div>
+    <div class="bb-kpi is-accent">
+      <span class="bb-kpi-label">窗口净利</span>
+      <strong class="bb-kpi-val">+$382.40</strong>
+      <span class="bb-kpi-sub">每笔 10 股 · 含滑点</span>
+    </div>
+    <div class="bb-kpi">
+      <span class="bb-kpi-label">最大回撤</span>
+      <strong class="bb-kpi-val">$15.67</strong>
+      <span class="bb-kpi-sub">结算真值回放</span>
+    </div>
+  </div>
   <ul class="bb-list">
     <li>决策窗口 2026-09-26 至 09-30：351 笔，胜率 97.72%，盈亏比 6.74，净利 +382.40 美元，最大回撤 15.67 美元</li>
     <li>同一规则在已经看过的 2026-10-12 至 10-26：1,510 笔，胜率 99.8% 左右，盈亏比远高于 1.2</li>
@@ -44,25 +66,95 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
 <section class="bb-sec" id="arbitrage">
   <p class="bb-eyebrow">Cross-Venue Arbitrage Workbench</p>
   <h2 class="bb-h2">跨所套利 · 独立双腿工作台</h2>
-  <p class="bb-card-lead">跨越两家交易所账户、自动锁定双方共同支持的时间轮次交集。实时核算双腿 Taker 手续费后的真实净套利空间，统一呈现运行就绪体检、PairBook 活跃配对与双腿合并盈亏。</p>
-  <ul class="bb-list">
-    <li><strong>共同轮次自动锁定</strong>：自动求取 A/B 交易所支持周期交集（如跟随单周期场地锁定 <code>15m</code>），杜绝跨周期错配</li>
-    <li><strong>6 项就绪体检与扣费扫盘</strong>：实时展示双腿盘口、毛空间与扣费净空间，并严格对照 <code>spread_open_pct</code> 阈值标示可触发机会</li>
-    <li><strong>双腿合并账务与原子预占</strong>：跨 A/B 账户聚合 PairBook、委托与历史成交，双腿原子预占额度避免单腿裸奔</li>
-  </ul>
-  <p class="bb-card-foot">套利工作台位于 <code>策略 → 套利</code>，与单交易所策略、智能交易平级。详见 <a href="./arbitrage">跨所套利使用指南</a>。</p>
+  <p class="bb-lede">跨越两家交易所账户、自动锁定双方共同支持的时间轮次交集。实时核算双腿 Taker 手续费后的真实净套利空间，统一呈现运行就绪体检、PairBook 活跃配对与双腿合并盈亏。</p>
+  <div class="bb-bento">
+    <article class="bb-bento-card bb-bento-visual bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">Real-Time Spread Scanner</span>
+          <h3>双腿盘口与扣费净套利空间</h3>
+        </div>
+        <span class="bb-bento-pill">A × B 独立双腿</span>
+      </div>
+      <div class="bb-bento-media">
+        <img src="./screenshots/panel-arbitrage.png" alt="跨所套利工作台：双腿盘口、6 项就绪体检与实时价差扫盘" loading="lazy" />
+      </div>
+    </article>
+    <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">
+      <span class="bb-bento-kicker">Round Intersection</span>
+      <div class="bb-bento-metric">5m ∩ 15m</div>
+      <h3>共同轮次自动锁定</h3>
+      <p>自动求取 A/B 交易所支持周期交集（如跟随单周期场地自动锁定 <code>15m</code>），从根源杜绝跨周期错配。</p>
+    </article>
+    <article class="bb-bento-card bb-span-5">
+      <span class="bb-bento-kicker">Pre-Flight Readiness</span>
+      <div class="bb-bento-metric-sm">6 / 6 就绪体检</div>
+      <h3>发单前全链路校验</h3>
+      <p>逐项检查双腿账户、盘口新鲜度与可用额度，严格对照 <code>spread_open_pct</code> 阈值标示可触发机会。</p>
+    </article>
+    <article class="bb-bento-card bb-bento-feature bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">Atomic Ledger · 策略 → 套利</span>
+          <h3>双腿合并账务与原子预占</h3>
+        </div>
+        <a class="bb-bento-link" href="./arbitrage">使用指南 →</a>
+      </div>
+      <p>跨 A/B 账户聚合 PairBook、委托与历史成交，双腿原子预占额度避免单腿裸奔，合并核算双边真实净盈亏。</p>
+      <div class="bb-bento-chips">
+        <span>双腿原子预占</span>
+        <span>PairBook 聚合</span>
+        <span>合并盈亏核算</span>
+      </div>
+    </article>
+  </div>
 </section>
 
 <section class="bb-sec" id="smart-trading">
   <p class="bb-eyebrow">New in v0.4.3 · Smart Money Reverse-to-Strategy</p>
   <h2 class="bb-h2">智能交易 · 聪明钱逆向工作台</h2>
-  <p class="bb-card-lead">不直接跟单，规避 5m / 15m 轮次的链上延迟与二手盘口滑点。通过「雷达扫榜 → 行为指纹逆向 → 蓝图策略合成 → 样本外带滑点回测验真」四步闭环，把头部地址的可复现交易逻辑转化为你自己的策略包。</p>
-  <ul class="bb-list">
-    <li><strong>聪明钱雷达（Polymarket Data API v2）</strong>：按 5m / 15m 轮次与时间窗口 6 并发扫榜，自动过滤非加密涨跌噪声市场</li>
-    <li><strong>行为指纹与原型归类</strong>：提取入场价带（p25–p90）、剩余时间窗（p10–p90）、双边配对率与持有到期率，按纪律拒收不可逆向样本</li>
-    <li><strong>蓝图合成与样本外验真</strong>：一键落盘 Blueprint JSON、进入蓝图画布可视化编辑，并直接以 <code>verify + 1 tick 滑点</code> 跑样本外回测验真</li>
-  </ul>
-  <p class="bb-card-foot">智能交易只生成与验证策略包，不自动开启实盘。详见 <a href="./smart-trading">智能交易使用指南</a>。</p>
+  <p class="bb-lede">不直接跟单，规避 5m / 15m 轮次的链上延迟与二手盘口滑点。通过「雷达扫榜 → 行为指纹逆向 → 蓝图策略合成 → 样本外带滑点回测验真」四步闭环，把头部地址的可复现交易逻辑转化为你自己的策略包。</p>
+  <div class="bb-bento">
+    <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">
+      <span class="bb-bento-kicker">Polymarket Data API v2</span>
+      <div class="bb-bento-metric">6× 并发</div>
+      <h3>聪明钱雷达扫榜</h3>
+      <p>按 <code>5m / 15m</code> 轮次与时间窗口 6 并发扫榜，自动过滤非加密涨跌噪声市场，锁定高纯度样本。</p>
+    </article>
+    <article class="bb-bento-card bb-bento-visual bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">Blueprint Synthesis</span>
+          <h3>一键合成可编辑蓝图策略</h3>
+        </div>
+        <span class="bb-bento-pill">Blueprint JSON</span>
+      </div>
+      <div class="bb-bento-media">
+        <img src="./screenshots/panel-smart-trading.png" alt="智能交易工作台：聪明钱雷达扫榜、行为指纹逆向与蓝图合成" loading="lazy" />
+      </div>
+    </article>
+    <article class="bb-bento-card bb-bento-feature bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">Out-of-Sample Verification</span>
+          <h3>样本外带滑点回测验真</h3>
+        </div>
+        <a class="bb-bento-link" href="./smart-trading">使用指南 →</a>
+      </div>
+      <p>智能交易只生成与验证策略包，绝不自动开启实盘；所有候选策略均以 <code>verify + 1 tick 滑点</code> 跑样本外验真。</p>
+      <div class="bb-bento-chips">
+        <span>verify + 1 tick 滑点</span>
+        <span>干跑隔离</span>
+        <span>蓝图可视化编辑</span>
+      </div>
+    </article>
+    <article class="bb-bento-card bb-span-5">
+      <span class="bb-bento-kicker">Behavior Fingerprint</span>
+      <div class="bb-bento-metric-sm">p25–p90 价带</div>
+      <h3>行为指纹与原型归类</h3>
+      <p>提取入场价带、剩余时间窗（p10–p90）、双边配对率与持有到期率，按纪律拒收不可逆向样本。</p>
+    </article>
+  </div>
 </section>
 
 <section class="bb-sec bb-brands">
@@ -263,9 +355,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
 <section class="bb-sec">
   <p class="bb-eyebrow">For developers</p>
   <h2 class="bb-h2">For Developers</h2>
-  <pre class="bb-code"><code>cargo build --release
-(cd ui/webapp/webui && npm ci && npm run build)
-blitzkrieg run</code></pre>
+  <CopyCodeBlock code="cargo build --release&#10;(cd ui/webapp/webui && npm ci && npm run build)&#10;blitzkrieg run" />
   <div class="bb-tags">
     <span>Blueprint</span><span>Lua</span><span>Market API</span><span>Plugin System</span><span>WebUI</span><span>TUI</span>
   </div>

@@ -3,6 +3,7 @@ import { inBrowser, useRoute } from 'vitepress'
 import { h, watch, nextTick } from 'vue'
 import ReleaseBanner from './ReleaseBanner.vue'
 import RepoStat from './RepoStat.vue'
+import CopyCodeBlock from './components/CopyCodeBlock.vue'
 import './custom.css'
 
 /**
@@ -76,6 +77,7 @@ export default {
   },
   enhanceApp({ app }) {
     app.component('RepoStat', RepoStat)
+    app.component('CopyCodeBlock', CopyCodeBlock)
   },
   setup() {
     if (!inBrowser) return

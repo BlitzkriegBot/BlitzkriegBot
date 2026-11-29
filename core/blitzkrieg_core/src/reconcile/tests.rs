@@ -66,6 +66,8 @@ fn repairs_missed_fill_from_rest_trade() {
             maker: Some(true),
             // #175: the venue row names the book this trade moved.
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: 3,
     };
@@ -101,6 +103,8 @@ fn repairs_only_the_missing_increment_of_a_partially_known_fill() {
                 tx_hash: None,
                 maker: Some(true),
                 account_id: crate::model::default_account_id(),
+
+                venue_fee_usd: None,
             },
             2,
         )
@@ -121,6 +125,8 @@ fn repairs_only_the_missing_increment_of_a_partially_known_fill() {
                 tx_hash: None,
                 maker: Some(true),
                 account: Some(crate::model::default_account_id()),
+
+                venue_fee_usd: None,
             },
             VenueTrade {
                 venue_order_id: "v1".into(),
@@ -133,6 +139,8 @@ fn repairs_only_the_missing_increment_of_a_partially_known_fill() {
                 tx_hash: None,
                 maker: Some(false),
                 account: Some(crate::model::default_account_id()),
+
+                venue_fee_usd: None,
             },
         ],
         now_ms: 5,
@@ -249,6 +257,8 @@ fn manual_close_trade_surfaces_as_unknown_fill() {
                 tx_hash: None,
                 maker: Some(false),
                 account: Some(crate::model::default_account_id()),
+
+                venue_fee_usd: None,
             },
             // Manual: an id the OME has never heard of.
             VenueTrade {
@@ -262,6 +272,8 @@ fn manual_close_trade_surfaces_as_unknown_fill() {
                 tx_hash: None,
                 maker: Some(false),
                 account: Some(crate::model::default_account_id()),
+
+                venue_fee_usd: None,
             },
         ],
         now_ms: 30,
@@ -300,6 +312,8 @@ fn sweep_reports_a_fill_absorbed_by_a_terminal_order() {
             tx_hash: None,
             maker: Some(true),
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: 4,
     };
@@ -340,6 +354,8 @@ fn ghost_with_fill_is_cancelled_through_core_cancel() {
             tx_hash: None,
             maker: Some(true),
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: 20_000,
     };
@@ -392,6 +408,8 @@ fn clean_input() -> AuditInput {
             spent: Decimal::ZERO,
             received: Decimal::ZERO,
             receivable: Decimal::ZERO,
+
+            model_fees: Decimal::ZERO,
         },
         reserved: Decimal::ZERO,
         ledger_balanced: true,
@@ -484,6 +502,8 @@ fn anchored_identity_catches_unexplained_cash() {
         spent: Decimal::ZERO,
         received: Decimal::ZERO,
         receivable: Decimal::ZERO,
+
+        model_fees: Decimal::ZERO,
     };
     // Since the anchor: a closed trade realized +4 (its entry cost and exit
     // proceeds live INSIDE `realized`; the two flow sums below belong to
@@ -496,6 +516,8 @@ fn anchored_identity_catches_unexplained_cash() {
         spent: dec!(6),
         received: dec!(10),
         receivable: Decimal::ZERO,
+
+        model_fees: Decimal::ZERO,
     };
     let r = audit_accounting(&input, Some(&anchor));
     assert!(r.ok, "{:?}", r.checks);
@@ -531,6 +553,8 @@ fn trade_leg_is_skipped_without_a_trade_log() {
         spent: Decimal::ZERO,
         received: Decimal::ZERO,
         receivable: Decimal::ZERO,
+
+        model_fees: Decimal::ZERO,
     };
     let mut input = clean_input();
     input.trade_log = TradeLogStatus::Unconfigured;
@@ -541,6 +565,8 @@ fn trade_leg_is_skipped_without_a_trade_log() {
         spent: Decimal::ZERO,
         received: Decimal::ZERO,
         receivable: Decimal::ZERO,
+
+        model_fees: Decimal::ZERO,
     };
     let r = audit_accounting(&input, Some(&anchor));
     assert!(r.ok, "{:?}", r.checks);
@@ -652,6 +678,8 @@ fn a_venue_correction_downgrades_the_trade_leg_to_cross_source() {
         spent: Decimal::ZERO,
         received: Decimal::ZERO,
         receivable: Decimal::ZERO,
+
+        model_fees: Decimal::ZERO,
     };
     let mut input = clean_input();
     // Cash is 5 short of what the trade records explain…
@@ -709,6 +737,8 @@ fn a_venue_correction_explains_a_residual_exactly_once() {
         spent: Decimal::ZERO,
         received: Decimal::ZERO,
         receivable: Decimal::ZERO,
+
+        model_fees: Decimal::ZERO,
     };
     let mut input = clean_input();
     input.identity.balance = dec!(95);
@@ -749,6 +779,8 @@ fn a_stale_correction_cannot_explain_a_residual() {
         spent: Decimal::ZERO,
         received: Decimal::ZERO,
         receivable: Decimal::ZERO,
+
+        model_fees: Decimal::ZERO,
     };
     let mut input = clean_input();
     input.identity.balance = dec!(95);
@@ -887,4 +919,106 @@ fn simulated_venue_skips_trade_ledger_identity_fee_drift() {
         .unwrap();
     assert!(!c_deficit.ok);
     assert_eq!(c_deficit.drift, dec!(-0.03466));
+}
+
+/// Live taker fills booked with an unverified model schedule (e.g. 0.07 default
+/// vs 0.20 actual on 5-minute crypto markets) produce a small negative residual
+/// bounded by `LIVE_FEE_MODEL_EXTRA_MULTIPLIER * model_fees_delta`. That
+/// residual must warn and re-anchor instead of halting every trade, whereas
+/// larger deficits or dry-mode deficits must still fail structurally.
+#[test]
+fn live_fee_model_deficit_reanchors_within_bound_and_halts_above_bound() {
+    let anchor = CashIdentity {
+        balance: dec!(8.990581),
+        realized: dec!(-1.714016),
+        spent: Decimal::ZERO,
+        received: Decimal::ZERO,
+        receivable: Decimal::ZERO,
+        model_fees: Decimal::ZERO,
+    };
+    let mut input = clean_input();
+    input.live = true;
+    input.identity = CashIdentity {
+        balance: dec!(9.137214),
+        realized: dec!(-1.532580),
+        spent: Decimal::ZERO,
+        received: Decimal::ZERO,
+        receivable: Decimal::ZERO,
+        model_fees: dec!(0.018564),
+    };
+    // Residual = 9.137214 - (8.990581 + 0.181436) = -0.034803 (~2.88x model fee).
+    let r = audit_accounting(&input, Some(&anchor));
+    assert!(r.ok, "bounded live fee-model deficit must not halt: {r:?}");
+    assert!(!r.structural_failure);
+    assert!(!r.halt_entries);
+    assert!(r.reanchor_needed);
+    let c = r
+        .checks
+        .iter()
+        .find(|c| c.name == "trade_ledger_identity")
+        .unwrap();
+    assert_eq!(c.drift, dec!(-0.034803));
+    assert!(c.detail.contains("BK_TAKER_FEE_RATE"));
+
+    // Above 3x extra model-fee bound (0.10 > 3 * 0.018564 = 0.055692): must halt.
+    let mut large_deficit = input.clone();
+    large_deficit.identity.balance = dec!(9.072017);
+    let r_large = audit_accounting(&large_deficit, Some(&anchor));
+    assert!(!r_large.ok);
+    assert!(r_large.structural_failure);
+    assert!(r_large.halt_entries);
+    assert!(!r_large.reanchor_needed);
+
+    // Dry mode settles locally against the same model: must still fail structurally.
+    let mut dry = input;
+    dry.live = false;
+    let r_dry = audit_accounting(&dry, Some(&anchor));
+    assert!(!r_dry.ok);
+    assert!(r_dry.structural_failure);
+    assert!(r_dry.halt_entries);
+    assert!(!r_dry.reanchor_needed);
+}
+
+/// Authoritative `venue_fee_usd` on a venue trade flows through `reconcile`
+/// into `FilledGap.delta.venue_fee_usd` and is booked verbatim on the ledger
+/// without incrementing unverified `model_fees_charged`.
+#[test]
+fn venue_fee_usd_propagates_through_reconcile_gap_and_books_verbatim() {
+    let mut core = new_core();
+    core.accounts.active_ledger_mut().seed(dec!(10));
+    live_order(&mut core, "k-fee", "c-fee", "v-fee", 1);
+    let snap = VenueSnapshot {
+        open_order_ids: vec![],
+        trades: vec![VenueTrade {
+            venue_order_id: "v-fee".into(),
+            trade_id: "t-fee".into(),
+            token_id: "tok".into(),
+            side: Side::Buy,
+            size: dec!(4),
+            price: dec!(0.94),
+            ts_ms: 2,
+            tx_hash: None,
+            maker: Some(false),
+            account: Some(crate::model::default_account_id()),
+            venue_fee_usd: Some(dec!(0.045120)),
+        }],
+        now_ms: 3,
+    };
+    let report = core.reconcile(snap).unwrap();
+    let gap = report
+        .actions
+        .iter()
+        .find_map(|a| match a {
+            ReconcileAction::FilledGap { delta, .. } => Some(delta),
+            _ => None,
+        })
+        .expect("gap fill applied");
+    assert_eq!(gap.venue_fee_usd, Some(dec!(0.045120)));
+    // 10.00 - (4 * 0.94 = 3.76) - 0.045120 = 6.194880
+    assert_eq!(core.accounts.active_ledger().balance(), dec!(6.194880));
+    // Receipt-confirmed fees do not count as unverified model fees.
+    assert_eq!(
+        core.accounts.active_ledger().model_fees_charged(),
+        Decimal::ZERO
+    );
 }

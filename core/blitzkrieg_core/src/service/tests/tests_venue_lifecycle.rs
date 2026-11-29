@@ -17,6 +17,8 @@ fn fill(order_id: &str, size: Decimal, price: Decimal, maker: Option<bool>) -> F
         tx_hash: None,
         maker,
         account_id: crate::model::default_account_id(),
+
+        venue_fee_usd: None,
     }
 }
 
@@ -311,6 +313,8 @@ fn a_fill_absent_from_the_open_list_is_persisted_as_filled() {
             maker: Some(false),
             // #175: the trade names the book it moved (the order's own).
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: 3,
     };
@@ -939,6 +943,8 @@ fn vanished_partial_sweep_releases_the_remaining_reservation() {
             tx_hash: None,
             maker: Some(true),
             account_id: crate::model::default_account_id(),
+
+            venue_fee_usd: None,
         },
         3,
     )

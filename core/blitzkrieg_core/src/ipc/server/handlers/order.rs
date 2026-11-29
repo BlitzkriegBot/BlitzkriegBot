@@ -159,6 +159,8 @@ pub(crate) async fn handle_order(
                                 // caller could not prove the owner) parks the
                                 // trade — the core never fills this blank in.
                                 account: t.account,
+
+                                venue_fee_usd: None,
                             })
                             .collect(),
                         now_ms: now_ms(),

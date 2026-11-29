@@ -394,6 +394,8 @@ async fn settlement_queues_drain_per_venue_bucket() {
         tx_hash: None,
         maker: Some(true),
         account_id: crate::model::default_account_id(),
+
+        venue_fee_usd: None,
     };
     c.ingest_fill(fill(&poly_id, "poly-up", "t1"), now + 4)
         .unwrap();

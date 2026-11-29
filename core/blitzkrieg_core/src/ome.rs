@@ -1199,8 +1199,14 @@ impl Ome {
                 Some(a) if a.applied > Decimal::ZERO => a.clone(),
                 _ => return Ok(FillOutcome::default()),
             };
-            let (mut delta, late) =
-                self.record_delta(&order_id, -prev.applied, prev.price, now_ms, fill.maker)?;
+            let (mut delta, late) = self.record_delta(
+                &order_id,
+                -prev.applied,
+                prev.price,
+                now_ms,
+                fill.maker,
+                None,
+            )?;
             // F4: the rollback delta carries the key of the provisional fill it
             // reverses, so the caller can pair the reversal with the close
             // bookkeeping that fill already drove.
@@ -1234,8 +1240,19 @@ impl Ome {
             return Ok(FillOutcome::default());
         }
 
-        let (mut delta, late) =
-            self.record_delta(&order_id, delta_raw, fill.price, now_ms, fill.maker)?;
+        let fill_fee = fill
+            .venue_fee_usd
+            .filter(|v| *v >= Decimal::ZERO)
+            .map(|vf| {
+                if reported > Decimal::ZERO && delta_raw < reported {
+                    vf * (delta_raw / reported)
+                } else {
+                    vf
+                }
+            });
+        let (mut delta, late) = self.record_delta(
+            &order_id, delta_raw, fill.price, now_ms, fill.maker, fill_fee,
+        )?;
         // F4: stamp the producing trade's ledger key on the delta so the caller
         // can pair it with the trade it came from.
         if let Some(d) = delta.as_mut() {
@@ -1270,6 +1287,7 @@ impl Ome {
         price: Decimal,
         now_ms: i64,
         reported_maker: Option<bool>,
+        venue_fee_usd: Option<Decimal>,
     ) -> CoreResult<(Option<FillDelta>, Option<LateFill>)> {
         let order = self.orders.get_mut(id).ok_or_else(|| {
             CoreError::new(CoreErrorCode::UnknownOrder, format!("unknown order: {id}"))
@@ -1406,6 +1424,17 @@ impl Ome {
             order_size,
             overfill,
         });
+        let delta_fee = if effective > Decimal::ZERO {
+            venue_fee_usd.filter(|v| *v >= Decimal::ZERO).map(|vf| {
+                if signed_delta > Decimal::ZERO && effective < signed_delta {
+                    vf * (effective / signed_delta)
+                } else {
+                    vf
+                }
+            })
+        } else {
+            None
+        };
         let delta = FillDelta {
             order_id: id.to_string(),
             token_id: order.token_id.clone(),
@@ -1421,7 +1450,7 @@ impl Ome {
             round_slot: order.round_slot,
             mode: order.mode,
             role,
-            venue_fee_usd: None,
+            venue_fee_usd: delta_fee,
             limit_price: order.price,
             // The caller (apply_fill) stamps the producing trade's ledger key
             // right after this returns — record_delta has no trade identity.

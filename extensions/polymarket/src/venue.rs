@@ -815,6 +815,9 @@ fn parse_trades(
         let ts_ms = ts_ms.saturating_mul(1000);
         let trade_id = str_field(t, "id").unwrap_or_default().to_string();
 
+        let explicit_fee_usd = dec_field(t, "fee_usd")
+            .or_else(|| dec_field(t, "fee"))
+            .filter(|v| *v >= Decimal::ZERO);
         let taker_ours =
             str_field(t, "trader_side").is_some_and(|s| s.eq_ignore_ascii_case("TAKER"));
         if taker_ours
@@ -834,11 +837,12 @@ fn parse_trades(
                 ts_ms,
                 tx_hash: None,
                 maker: Some(false),
-                // #175: this sweep is scoped to ONE account's credentials but
-                // the snapshot carries no account name on the wire; the kernel
+                // this sweep is scoped to ONE account's credentials but the
+                // snapshot carries no account name on the wire; the kernel
                 // resolves the venue's cash owner and parks the trade on the
                 // unverified report when that owner is not unique.
                 account: None,
+                venue_fee_usd: explicit_fee_usd,
             });
         }
         for m in as_slice(t.get("maker_orders")) {
@@ -868,9 +872,12 @@ fn parse_trades(
                 ts_ms,
                 tx_hash: None,
                 maker: Some(true),
-                // #175: see the taker leg above — identity comes from the
-                // kernel's venue-cash-owner binding, never from a default.
+                // see the taker leg above — identity comes from the kernel's
+                // venue-cash-owner binding, never from a default.
                 account: None,
+                venue_fee_usd: dec_field(m, "fee_usd")
+                    .or_else(|| dec_field(m, "fee"))
+                    .filter(|v| *v >= Decimal::ZERO),
             });
         }
     }
@@ -1101,6 +1108,7 @@ fn trade_fills(t: &TradeMessage, our_key: &ApiKey) -> Vec<MarketFill> {
             tx_hash: tx.clone(),
             // We crossed: our order is the one the venue names as the taker.
             maker: Some(false),
+            venue_fee_usd: None,
         });
     }
     for (ours, m) in maker_ours.into_iter().zip(&t.maker_orders) {
@@ -1119,6 +1127,7 @@ fn trade_fills(t: &TradeMessage, our_key: &ApiKey) -> Vec<MarketFill> {
             tx_hash: tx.clone(),
             // We rested and were hit, so no taker fee was charged.
             maker: Some(true),
+            venue_fee_usd: None,
         });
     }
     fills
@@ -1284,5 +1293,16 @@ mod tests {
                 .ts_ms,
             200_000
         );
+        assert_eq!(taker.venue_fee_usd, None);
+
+        // Explicit `fee_usd` on a trade row propagates into `venue_fee_usd`.
+        let with_fee = serde_json::json!({ "data": [{
+            "id": "t3", "status": "MATCHED", "side": "BUY", "match_time": "300",
+            "trader_side": "TAKER", "taker_order_id": "ord-fee",
+            "size": "4", "price": "0.94", "asset_id": "333", "fee_usd": "0.045120"
+        }]});
+        let (fee_trades, _) = parse_trades(&with_fee, OUR_KEY, FUNDER);
+        assert_eq!(fee_trades.len(), 1);
+        assert_eq!(fee_trades[0].venue_fee_usd, Some(dec!(0.045120)));
     }
 }

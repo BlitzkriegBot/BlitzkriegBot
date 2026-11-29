@@ -130,9 +130,12 @@ pub struct Ledger {
     /// Deliberately not serialized and not replayed — the first venue report
     /// after a boot re-establishes it, which is the honest answer for the gap.
     venue_reported: bool,
-    /// #277: latched true on any journal append or reset rewrite failure so
-    /// callers can detect durability loss and fail closed.
+    /// latched true on any journal append or reset rewrite failure so callers
+    /// can detect durability loss and fail closed.
     journal_write_failed: bool,
+    /// Cumulative unverified model-estimated fees charged on this book since
+    /// boot/reset (receipt-confirmed fees do not increment this counter).
+    model_fees_charged: Decimal,
 }
 
 /// The ONE net-PnL formula, `balance − opening_equity`, as a pure function.
@@ -314,6 +317,12 @@ impl Ledger {
 
     pub fn balance(&self) -> Decimal {
         self.balance
+    }
+
+    /// Cumulative model-estimated fees charged on this ledger (excludes
+    /// venue-receipt fees).
+    pub fn model_fees_charged(&self) -> Decimal {
+        self.model_fees_charged
     }
 
     /// 历史累计 Seed 入金（入金流水，审计用）。**不是**净利公式的减数：
@@ -541,16 +550,22 @@ impl Ledger {
     /// the row is tagged `fee_source = "model"` so reconciliation can list
     /// model-charged fees separately.
     pub fn settle_sell_fill(&mut self, proceeds: Decimal, fee_usd: Decimal) {
+        if fee_usd > Decimal::ZERO {
+            self.model_fees_charged += fee_usd;
+        }
         self.apply_tagged(JournalKind::SellFill, proceeds - fee_usd, "sell", "model");
     }
 
     /// Charge an entry-side cash fee (buy fills pay it on top of the cost).
     /// kind = `Fee`.
     ///
-    /// #995: the fee is the KERNEL SCHEDULE's number, not a venue receipt's —
-    /// the row is tagged `fee_source = "model"` so reconciliation can list
+    /// The fee is the kernel schedule's number, not a venue receipt's — the
+    /// row is tagged `fee_source = "model"` so reconciliation can list
     /// model-charged fees separately.
     pub fn charge_fee(&mut self, fee_usd: Decimal) {
+        if fee_usd > Decimal::ZERO {
+            self.model_fees_charged += fee_usd;
+        }
         self.apply_tagged(JournalKind::Fee, -fee_usd, "entry fee", "model");
     }
 
@@ -690,6 +705,7 @@ impl Ledger {
     /// kind = `Reset`, `ref` = `reset`.
     pub fn reset_to_seed(&mut self, seed: Decimal) {
         self.venue_reported = false;
+        self.model_fees_charged = Decimal::ZERO;
         let target = seed.max(Decimal::ZERO);
         self.apply(JournalKind::Reset, target - self.balance, "reset");
     }
@@ -749,6 +765,7 @@ impl Ledger {
         self.journal.clear();
         self.seeded_total = target;
         self.venue_reported = false;
+        self.model_fees_charged = Decimal::ZERO;
         self.journal_total += 1;
         self.journal.push_back(entry);
         true
@@ -766,9 +783,8 @@ impl Ledger {
     /// 败更糟（旧文件会复活），所以调用方在 false 时拒绝整个 remove。
     pub fn retire_journal_file(&mut self) -> bool {
         self.journal.clear();
-        // issue 749: the identity is gone; a survivor must not keep claiming
-        // venue-reported money.
         self.venue_reported = false;
+        self.model_fees_charged = Decimal::ZERO;
         match self.journal_path.clone() {
             Some(path) => match std::fs::remove_file(&path) {
                 Ok(()) => true,

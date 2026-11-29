@@ -62,6 +62,14 @@ pub const AUDIT_VENUE_TOL_USD: Decimal = Decimal::from_parts(2, 0, 0, false, 2);
 /// "standing green light" the one-shot attribution must not become.
 pub const REALIGN_EXPLAIN_TTL_MS: i64 = 120_000;
 
+/// Maximum extra unmodeled taker-fee multiple over the kernel's modeled fees
+/// since anchor that `trade_ledger_identity` treats as a live fee-schedule
+/// mismatch (warn + re-anchor) rather than a structural cash leak. A factor of
+/// 3 covers venue schedules up to 4x the default 0.07 rate (e.g. 5-minute
+/// crypto markets charging ~0.20-0.25) while keeping zero-fee or large
+/// unexplained deficits structural and fail-closed.
+pub const LIVE_FEE_MODEL_EXTRA_MULTIPLIER: Decimal = Decimal::from_parts(3, 0, 0, false, 0);
+
 /// The cash identity at one instant, for the anchor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct CashIdentity {
@@ -78,7 +86,7 @@ pub struct CashIdentity {
     #[serde(with = "crate::decimal")]
     pub received: Decimal,
     /// Settled-but-unredeemed payout: collateral a resolved position has earned
-    /// but that is still conditional tokens on-chain, not cash (issue #175).
+    /// but that is still conditional tokens on-chain, not cash.
     ///
     /// It belongs to the identity's TOTAL, and moves into `balance` only when the
     /// redeem transaction confirms — crediting it before that would claim money
@@ -86,6 +94,10 @@ pub struct CashIdentity {
     /// exists to catch.
     #[serde(default, with = "crate::decimal")]
     pub receivable: Decimal,
+    /// Cumulative unverified model-estimated fees charged on this account.
+    /// Omitted from wire JSON to preserve frozen fixtures.
+    #[serde(skip)]
+    pub model_fees: Decimal,
 }
 
 impl CashIdentity {
@@ -435,8 +447,10 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                 )),
                 Some(a) => {
                     let expected = id.expected_after(a);
-                    let surplus = id.total() - expected;
-                    if input.live && surplus > AUDIT_TOL_USD {
+                    let diff = id.total() - expected;
+                    let model_fees_delta = (id.model_fees - a.model_fees).max(Decimal::ZERO);
+                    let fee_model_deficit_cap = model_fees_delta * LIVE_FEE_MODEL_EXTRA_MULTIPLIER;
+                    if input.live && diff > AUDIT_TOL_USD {
                         // Live positive surplus (actual balance+receivable > expected):
                         // typically a lower real exchange fee, fee tier discount, or
                         // rebate. This is favorable, NOT a cash leak — log and
@@ -448,12 +462,41 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                             structural: false,
                             expected,
                             actual: id.total(),
-                            drift: surplus,
+                            drift: diff,
                             detail: format!(
-                                "live positive surplus ({surplus:+} USD: actual {} > expected {} — \
+                                "live positive surplus ({diff:+} USD: actual {} > expected {} — \
                                      lower venue fee / rebate); re-anchored without halting",
                                 id.total(),
                                 expected,
+                            ),
+                            offenders: Vec::new(),
+                        });
+                    } else if input.live
+                        && diff < -AUDIT_TOL_USD
+                        && model_fees_delta > Decimal::ZERO
+                        && (-diff) <= fee_model_deficit_cap
+                    {
+                        // Live negative residual strictly bounded by unverified
+                        // model-estimated taker fees since anchor (e.g. a market
+                        // family whose real taker fee rate exceeds the default
+                        // 0.07 schedule). Warn and re-anchor instead of halting
+                        // every trade; larger deficits or zero-model-fee deficits
+                        // remain structural and fail closed.
+                        let deficit = -diff;
+                        let implied_mult =
+                            ((model_fees_delta + deficit) / model_fees_delta).round_dp(2);
+                        reanchor_needed = true;
+                        checks.push(AuditCheck {
+                            name: "trade_ledger_identity".into(),
+                            ok: true,
+                            structural: false,
+                            expected,
+                            actual: id.total(),
+                            drift: diff,
+                            detail: format!(
+                                "live fee-model deficit ({diff:+} USD vs {model_fees_delta} USD \
+                                 modeled taker fees, ~{implied_mult}x model rate); re-anchored \
+                                 without halting — set BK_TAKER_FEE_RATE to match venue schedule"
                             ),
                             offenders: Vec::new(),
                         });

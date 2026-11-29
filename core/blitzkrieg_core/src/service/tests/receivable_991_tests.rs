@@ -383,6 +383,8 @@ fn reconcile_sell_fill_redeems_the_claim_at_the_fill_price() {
             // `unknown_position` — the RECEIVABLE path below (claim
             // redemption) is what books cash here, and it is token-scoped.
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: bound + 2_000,
     };

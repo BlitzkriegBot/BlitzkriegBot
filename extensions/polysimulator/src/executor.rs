@@ -767,6 +767,7 @@ fn to_venue_trade(
         // #175: the row cannot name an account; attribution comes from the
         // kernel's venue-cash-owner binding or the fill is parked.
         account: None,
+        venue_fee_usd: None,
     })
 }
 
@@ -782,6 +783,7 @@ fn to_fill(order_id: &str, trade: &VenueTradeInfo) -> MarketFill {
         ts_ms: trade.ts_ms,
         tx_hash: trade.tx_hash.clone(),
         maker: trade.maker,
+        venue_fee_usd: trade.venue_fee_usd,
     }
 }
 
@@ -961,6 +963,7 @@ async fn sweep(
                 // #175: the FILLED row does not name an account; the kernel
                 // attributes by the venue's cash owner or parks the fill.
                 account: None,
+                venue_fee_usd: None,
             });
         }
     }

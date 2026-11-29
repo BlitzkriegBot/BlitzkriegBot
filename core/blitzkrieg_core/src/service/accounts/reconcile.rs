@@ -942,19 +942,29 @@ impl Core {
             });
         }
         let notional = t.price * size;
-        let fee_usd = if t.maker == Some(true) {
+        let model_fee_usd = if t.maker == Some(true) {
             Decimal::ZERO
         } else {
-            // The fee follows the schedule in force, under the same
-            // replay-only guard the fill choke point uses (#234, item 4).
             (self.live_taker_fee_pct(t.price) / Decimal::ONE_HUNDRED) * notional
         };
+        let receipt_fee_usd = t.venue_fee_usd.filter(|v| *v >= Decimal::ZERO).map(|vf| {
+            if t.size > Decimal::ZERO && size < t.size {
+                vf * (size / t.size)
+            } else {
+                vf
+            }
+        });
+        let fee_usd = receipt_fee_usd.unwrap_or(model_fee_usd);
         // E28: a manual (external) close settles into the POSITION'S OWN book —
         // the proceeds belong to the account that paid for the shares. The
         // account here came from the venue row and was proven to own the
         // position above, so this settle cannot land in a sibling's book.
         if let Ok(l) = self.accounts.get_mut(account) {
-            l.settle_sell_fill(notional, fee_usd);
+            if let Some(vf) = receipt_fee_usd {
+                l.settle_sell_fill_from_receipt(notional, vf, model_fee_usd);
+            } else {
+                l.settle_sell_fill(notional, fee_usd);
+            }
         } else {
             tracing::error!(
                 token = %t.token_id,
@@ -1085,7 +1095,7 @@ impl Core {
             round_slot: market.round_slot,
             mode: crate::model::FillPolicy::Taker,
             role,
-            venue_fee_usd: None,
+            venue_fee_usd: t.venue_fee_usd,
             limit_price: t.price,
             trade_id: t.trade_id.clone(),
         };

@@ -490,6 +490,8 @@ fn a_mirror_bound_account_places_orders_on_mirror_tokens() {
             tx_hash: None,
             maker: Some(false),
             account_id: crate::account::AccountId::from("sim"),
+
+            venue_fee_usd: None,
         },
         now + 4,
     )
@@ -607,6 +609,8 @@ fn a_polysimulator_executed_polymarket_token_stamps_execution_identity_end_to_en
             tx_hash: None,
             maker: Some(false),
             account_id: crate::account::AccountId::from("sim"),
+
+            venue_fee_usd: None,
         },
         now + 4,
     )

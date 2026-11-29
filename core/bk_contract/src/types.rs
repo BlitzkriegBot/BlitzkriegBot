@@ -477,6 +477,14 @@ pub struct MarketFill {
     /// fall back to the order's own fill policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub maker: Option<bool>,
+    /// Authoritative venue fee in USD for this execution when reported by the
+    /// venue. `None` falls back to the kernel's taker-fee schedule.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "decimal::opt"
+    )]
+    pub venue_fee_usd: Option<Decimal>,
 }
 
 /// A single venue trade used for reconciliation (per-trade size, not cumulative).
@@ -512,6 +520,14 @@ pub struct VenueTradeInfo {
     /// `None` and the core refuses to fold (see `FoldVerdict`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<crate::account::AccountId>,
+    /// Authoritative venue fee in USD for this trade when reported by the
+    /// venue. `None` falls back to the kernel's taker-fee schedule.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "decimal::opt"
+    )]
+    pub venue_fee_usd: Option<Decimal>,
 }
 
 /// Authoritative venue snapshot for the periodic reconciliation sweep.

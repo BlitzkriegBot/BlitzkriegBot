@@ -931,6 +931,8 @@ async fn issue_277_persistence_write_failures_fail_closed_and_surface_in_risk_an
                 tx_hash: None,
                 maker: Some(false),
                 account_id: AccountId::from("default"),
+
+                venue_fee_usd: None,
             },
             now_ms + 10,
         )

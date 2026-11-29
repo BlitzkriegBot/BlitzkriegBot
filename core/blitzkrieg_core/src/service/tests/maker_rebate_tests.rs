@@ -77,6 +77,8 @@ fn fill_as(
         tx_hash: None,
         maker: Some(maker),
         account_id: crate::model::default_account_id(),
+
+        venue_fee_usd: None,
     }
 }
 

@@ -153,6 +153,7 @@ fn to_venue_trade(fill: &crate::rest::KalshiFill) -> Option<VenueTradeInfo> {
         // #175: the fill row cannot name an account; the kernel attributes it
         // by the venue's cash owner or parks it for reconciliation.
         account: None,
+        venue_fee_usd: None,
     })
 }
 
@@ -168,6 +169,7 @@ fn to_fill(order_id: &str, trade: &VenueTradeInfo) -> MarketFill {
         ts_ms: trade.ts_ms,
         tx_hash: None,
         maker: trade.maker,
+        venue_fee_usd: trade.venue_fee_usd,
     }
 }
 

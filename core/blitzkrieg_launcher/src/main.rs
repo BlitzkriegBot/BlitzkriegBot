@@ -789,6 +789,23 @@ async fn main() -> anyhow::Result<()> {
         // flag is given (see `CoreConfig::dry_redeem_fail`).
         dry_redeem_fail: args.dry_redeem_fail,
         dry_redeem_manual: args.dry_redeem_manual,
+        live_taker_fee_rate: match std::env::var("BK_TAKER_FEE_RATE") {
+            Ok(raw) if !raw.trim().is_empty() => match raw.trim().parse::<Decimal>() {
+                Ok(rate) if rate >= Decimal::ZERO && rate <= Decimal::ONE => {
+                    eprintln!(
+                        "blitzkrieg-core: live taker-fee rate override={rate} (BK_TAKER_FEE_RATE env)"
+                    );
+                    Some(rate)
+                }
+                _ => {
+                    eprintln!(
+                        "blitzkrieg-core: BK_TAKER_FEE_RATE={raw:?} is invalid; expected a decimal in [0, 1] (e.g. 0.20)"
+                    );
+                    std::process::exit(2);
+                }
+            },
+            _ => None,
+        },
         ..Default::default()
     };
 

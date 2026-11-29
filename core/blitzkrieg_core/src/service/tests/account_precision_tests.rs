@@ -73,6 +73,8 @@ fn fill(order_id: &str, trade: &str, side: Side, price: Decimal, size: Decimal) 
         // policy uses `fill_as` below.
         maker: None,
         account_id: crate::model::default_account_id(),
+
+        venue_fee_usd: None,
     }
 }
 

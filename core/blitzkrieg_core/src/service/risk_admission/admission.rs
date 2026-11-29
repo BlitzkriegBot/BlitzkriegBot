@@ -1219,6 +1219,8 @@ impl Core {
             ts_ms: now_ms,
             tx_hash: None,
             maker: Some(maker),
+
+            venue_fee_usd: None,
         };
         if let Some(d) = self.ome.apply_fill(fill, now_ms)? {
             self.apply_delta_effects(d, now_ms);

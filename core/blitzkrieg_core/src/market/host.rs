@@ -269,6 +269,7 @@ fn fill_from_api(f: &api::MarketFill, account: m::AccountId) -> m::Fill {
         // account was booked into the default book, and the two books' cash
         // never met again.
         account_id: account,
+        venue_fee_usd: f.venue_fee_usd,
     }
 }
 
@@ -300,6 +301,7 @@ fn snapshot_from_api(
                 // whenever the venue has no unique owner, in which case the
                 // trade stays unattributed and the fold parks it.
                 account: t.account.clone().or_else(|| cash_owner.cloned()),
+                venue_fee_usd: t.venue_fee_usd,
             })
             .collect(),
         now_ms: s.now_ms,

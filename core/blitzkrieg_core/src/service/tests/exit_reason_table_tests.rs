@@ -83,6 +83,8 @@ fn venue_close(c: &mut Core, token: &str, at_ms: i64) {
             maker: Some(false),
             // #175: the manual venue close names the account that held it.
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: at_ms + 100,
     };

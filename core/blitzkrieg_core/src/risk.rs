@@ -382,6 +382,12 @@ impl LossBreakers {
             .map_or(0, |b| b.consecutive_losses())
     }
 
+    /// Clear any active halt/streak for `strategy` (used when an operator
+    /// explicitly unfreezes an account-level breaker gate).
+    pub fn clear(&mut self, strategy: &str) {
+        self.per_strategy.remove(strategy);
+    }
+
     /// Clear the halts whose cooldown elapsed; returns the strategies that just
     /// resumed, so the caller can log/report one resume per strategy.
     pub fn maybe_resume_all(&mut self, now_ms: i64) -> Vec<String> {

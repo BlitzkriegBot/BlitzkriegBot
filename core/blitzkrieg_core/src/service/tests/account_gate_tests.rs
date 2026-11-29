@@ -697,10 +697,36 @@ fn run_accounting_audit_catches_drift_on_non_active_account() {
         c.audit_entry_gate_for(&poly_id).is_err(),
         "polysimulator entries must be halted"
     );
+    // No ghost freeze: an audit halt MUST set the visible AccountGate on that
+    // account, while leaving the clean sibling account unfrozen.
+    assert!(
+        c.account_gate_blocked("polysimulator", t0 + 1_100),
+        "audit halt must engage the real AccountGate (no ghost freeze)"
+    );
+    assert_eq!(
+        c.account_gate("polysimulator").map(|g| &g.reason_kind),
+        Some(&crate::service::GateReason::AuditHalt)
+    );
+    assert!(
+        !c.account_gate_blocked("default", t0 + 1_100),
+        "clean default account stays unfrozen"
+    );
     assert!(
         c.audit_entry_gate_for(&default_id).is_ok(),
         "clean default account stays unblocked"
     );
+    // Rejection classification buckets audit halts into `risk.auditHalt`.
+    let err = c.audit_entry_gate_for(&poly_id).unwrap_err();
+    assert_eq!(crate::service::classify_rejection(&err), "risk.auditHalt");
+
+    // Unfreezing the account clears both the AccountGate and the audit halt.
+    let res = c
+        .unfreeze_account("polysimulator", "op", t0 + 1_200)
+        .expect("unfreeze audit-halted account");
+    assert!(res.unfrozen);
+    assert!(res.entries_allowed);
+    assert!(!c.account_gate_blocked("polysimulator", t0 + 1_300));
+    assert!(c.audit_entry_gate_for(&poly_id).is_ok());
 }
 
 /// Audit finding #3: a high-price Taker BUY (>= 0.70) must be refused when

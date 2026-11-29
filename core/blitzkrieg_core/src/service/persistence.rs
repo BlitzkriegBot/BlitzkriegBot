@@ -164,7 +164,11 @@ impl Core {
             return true;
         }
         if let Some(log) = self.applied_log.as_ref() {
-            return log.append(&records);
+            let ok = log.append(&records);
+            if !ok {
+                self.sync_persistence_fault_gates(blitzkrieg_market_api::net::now_ms());
+            }
+            return ok;
         }
         true
     }
@@ -207,6 +211,31 @@ impl Core {
             parts.push("applied-fill idempotency log");
         }
         Some(parts.join(", "))
+    }
+
+    /// 禁止幽灵冻结：把任何持久化落盘故障（账本/订单/成交幂等日志写入失败）
+    /// 同步升格为账户冻结门（`GateReason::PersistenceFault`），确保面板清晰展示
+    /// 冻结状态，而非账户表面正常却静默拒单。
+    pub(crate) fn sync_persistence_fault_gates(&mut self, now_ms: i64) {
+        let ids: Vec<String> = self
+            .accounts
+            .account_list()
+            .iter()
+            .map(|a| a.id.as_str().to_string())
+            .collect();
+        for acct in ids {
+            if let Some(fault) = self.persistence_fault_reason(&acct) {
+                let _ = self.set_account_gate(
+                    &acct,
+                    format!("{fault} write failed"),
+                    crate::service::GateReason::PersistenceFault,
+                    None,
+                    "persistence",
+                    now_ms,
+                    None,
+                );
+            }
+        }
     }
 
     /// #277: process-wide durability fault summary for `engine.stats`.

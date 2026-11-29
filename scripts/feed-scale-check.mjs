@@ -147,8 +147,11 @@ const rejectReasons = new Map();
 async function runStream() {
   for (let r = 0; r < rounds; r++) {
     const seat = r % CONNS;
+    // Unique conditionId per round prevents the #185 durable intent gate
+    // (`(account, strategy, condition_id, round_slot, direction)`) from
+    // collapsing rounds 1..N into idempotent replays of round 0's order.
     const msg = await rpcOn(seat, 'orders.place', {
-      tokenId: 'SCALETOKEN', conditionId: '0x-scale', side: 'buy',
+      tokenId: 'SCALETOKEN', conditionId: `0x-scale-${r}`, side: 'buy',
       mode: 'maker', price: 0.4, size: 1, internalKey: `scale-${r}`,
       strategy: 'scale_probe', asset: 'BTC', direction: 'up', roundSlot: 0,
     });

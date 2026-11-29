@@ -201,8 +201,17 @@ pub(crate) struct AccountGate {
 pub(crate) enum GateReason {
     /// 场地拒单/自检失败/sweep 连击造成的自动冻结：场地健康探针可自愈。
     VenueRejection,
+    /// 执行策略冷却（PolicyOutput::Cooldown）：显式挂入账户冻结门并带自动过期点。
+    PolicyCooldown,
+    /// 账户级连亏熔断（max_consecutive_losses）：显式挂入账户冻结门并带自动过期点。
+    AccountBreaker,
     /// 日内亏损熔断：UTC 日边界自动到期，无需操作。
     DailyLoss,
+    /// 内核对账失败停机（真实负偏差/结构性异常）：显式挂入账户冻结门，
+    /// 杜绝“未显示冻结却静默拒单”的幽灵冻结；对账恢复或操作员解冻后清除。
+    AuditHalt,
+    /// 持久化落盘故障（账本/订单/成交幂等日志写入失败）：显式挂入账户冻结门。
+    PersistenceFault,
     /// 账户配置为 read_only：交易开关关，新单拒、平仓放行。
     ConfigReadOnly,
     /// 账户配置为 suspended：同上，且带运营原因。
@@ -226,13 +235,17 @@ impl GateReason {
     pub(crate) fn priority(&self) -> u8 {
         match self {
             GateReason::VenueRejection => 0,
-            GateReason::DailyLoss => 1,
-            GateReason::ConfigReadOnly => 2,
-            GateReason::ConfigSuspended => 3,
-            GateReason::TradingDisabled => 4,
-            GateReason::Manual => 5,
-            GateReason::KillSwitch => 6,
-            GateReason::BootUnverifiable => 7,
+            GateReason::PolicyCooldown => 1,
+            GateReason::AccountBreaker => 2,
+            GateReason::DailyLoss => 3,
+            GateReason::AuditHalt => 4,
+            GateReason::PersistenceFault => 5,
+            GateReason::ConfigReadOnly => 6,
+            GateReason::ConfigSuspended => 7,
+            GateReason::TradingDisabled => 8,
+            GateReason::Manual => 9,
+            GateReason::KillSwitch => 10,
+            GateReason::BootUnverifiable => 11,
         }
     }
 
@@ -241,7 +254,11 @@ impl GateReason {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             GateReason::VenueRejection => "venue rejection",
+            GateReason::PolicyCooldown => "policy cooldown",
+            GateReason::AccountBreaker => "account loss breaker",
             GateReason::DailyLoss => "daily loss limit",
+            GateReason::AuditHalt => "accounting audit halt",
+            GateReason::PersistenceFault => "persistence fault",
             GateReason::ConfigReadOnly => "account read-only",
             GateReason::ConfigSuspended => "account suspended",
             GateReason::TradingDisabled => "trading disabled",
@@ -449,24 +466,53 @@ impl Core {
             // 均放行平仓，绝不因闸门而困仓。
             let blocks_closes = matches!(gate.reason_kind, GateReason::ConfigReadOnly);
             if !is_close || blocks_closes {
-                let message = match gate.reason_kind {
-                    GateReason::DailyLoss => format!(
-                        "Daily loss limit for account {} - entries frozen until the next UTC day (exits keep flowing)",
-                        account_id
+                let (code, message) = match gate.reason_kind {
+                    GateReason::DailyLoss => (
+                        CoreErrorCode::AccountLimit,
+                        format!(
+                            "Daily loss limit for account {} - entries frozen until the next UTC day (exits keep flowing)",
+                            account_id
+                        ),
                     ),
-                    _ => format!(
-                        "account `{}` is frozen (account-scoped gate, {}): {} - {}",
-                        account_id,
-                        gate.reason_kind.label(),
-                        gate.reason,
-                        if is_close {
-                            "closes refused too (read_only)"
-                        } else {
-                            "new orders refused, exits keep flowing"
-                        }
+                    GateReason::AuditHalt => (
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "accounting audit halted new entries [{}]: {} - new orders refused, exits keep flowing",
+                            account_id, gate.reason
+                        ),
+                    ),
+                    GateReason::PersistenceFault => (
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "account `{account_id}` persistence fault ({}) — new entries refused (fail-closed, exits keep flowing)",
+                            gate.reason
+                        ),
+                    ),
+                    GateReason::AccountBreaker => (
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "breaker active until {} for account {} ({})",
+                            gate.expires_at_ms.unwrap_or(0),
+                            account_id,
+                            gate.reason
+                        ),
+                    ),
+                    _ => (
+                        CoreErrorCode::AccountLimit,
+                        format!(
+                            "account `{}` is frozen (account-scoped gate, {}): {} - {}",
+                            account_id,
+                            gate.reason_kind.label(),
+                            gate.reason,
+                            if is_close {
+                                "closes refused too (read_only)"
+                            } else {
+                                "new orders refused, exits keep flowing"
+                            }
+                        ),
                     ),
                 };
-                return Err(CoreError::new(CoreErrorCode::AccountLimit, message));
+                return Err(CoreError::new(code, message));
             }
         }
 
@@ -633,6 +679,25 @@ impl Core {
         }
         let previous = self.clear_account_gate(account);
         let previous_reason = previous.as_ref().map(|g| g.reason.clone());
+
+        // 如果账户此前处于对账停机冻结，解冻时同步清除对账停机态并重置锚点，
+        // 避免下一轮 30s 对账立刻用旧锚点重冻。
+        if previous
+            .as_ref()
+            .is_some_and(|g| g.reason_kind == GateReason::AuditHalt)
+            || self.audit.halted_accounts.contains_key(account)
+        {
+            self.audit.halted_accounts.remove(account);
+            self.audit.anchors_by_account.remove(account);
+            if account == self.accounts.active_id().as_str() {
+                self.audit.anchor = None;
+            }
+            self.sync_audit_halt_summary();
+        }
+        // 同步清除账户级连亏熔断与策略冷却，防止解冻后被旧冷却重新挡单。
+        let account_breaker = crate::risk::limits::account_breaker_key(account);
+        self.breaker.clear(&account_breaker);
+        self.policy_cooldowns.remove(account);
 
         // 清 session trip latch 并重置风控基线（保留当日真实 realized_pnl_usd 账本）：
         // 解冻后从当前总权益与当前已实现盈亏重新起算完整风控额度，不再在下一笔

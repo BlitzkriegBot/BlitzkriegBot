@@ -280,6 +280,12 @@ pub struct AuditReport {
     pub open_buys: usize,
     pub seen_trades: u64,
     pub note: String,
+    /// True when `trade_ledger_identity` observed a favorable positive surplus
+    /// on a live venue (actual balance+receivable > expected — e.g. lower
+    /// actual exchange fee or rebate) and asks the caller to re-anchor without
+    /// failing or halting. Omitted from wire JSON to preserve frozen fixtures.
+    #[serde(skip)]
+    pub reanchor_needed: bool,
 }
 
 impl AuditReport {
@@ -329,6 +335,7 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
     // The instant whose correction, if any, is claimed by this report — None
     // until trade_leg settles (filled below out of the report assembly).
     let mut realign_spent: Option<i64> = None;
+    let mut reanchor_needed = false;
 
     // 1) The ledger's own cash identity. Structural: both sides are the same
     //    struct, so a failure is a bug in the ledger, not a stale read.
@@ -389,59 +396,70 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
     //    It stays a failure — the trade record genuinely disagrees with the
     //    money — but it halts on a repeat like the venue leg instead of on the
     //    first audit, because the correcting party is external.
-    // On a SIMULATED venue (`MarketCapabilities::SIMULATED`, e.g.
-    // polysimulator) in live mode, the executor intentionally books modeled
-    // Polymarket taker fees (`feeSource: "model"`) in `TradeRecord` while the
-    // paper site settles balances under its own schedule (so
-    // `realign_venue_cash` credits back the fee delta on every fill). Skip
-    // `trade_ledger_identity` for `live && venue_simulated` just like check #4
-    // (`venue_free_cash`) and `report_venue_cash_move` already do; real-money
-    // venues and dry mode keep full strictness.
-    if input.live && input.venue_simulated {
-        checks.push(AuditCheck::pass(
-            "trade_ledger_identity",
-            false,
-            "simulated venue: paper site balance uses its own fee schedule while trade records book modeled taker fees — trade-leg identity skipped".into(),
-            id.total(),
-        ));
-    } else {
-        match input.trade_log {
-            TradeLogStatus::Unconfigured => {
-                checks.push(AuditCheck::pass(
+    // Both real-money and simulated live venues run `trade_ledger_identity`:
+    // a favorable positive surplus (actual > expected — lower real/paper fee
+    // or rebate) logs and re-anchors without halting, whereas any negative
+    // cash deficit (missing funds) still fails structurally and halts.
+    match input.trade_log {
+        TradeLogStatus::Unconfigured => {
+            checks.push(AuditCheck::pass(
+                "trade_ledger_identity",
+                true,
+                "no trade log configured: not covered".into(),
+                id.balance,
+            ));
+        }
+        TradeLogStatus::Unreadable => {
+            // An unreadable ledger is not an empty one — returning PASS here
+            // would silently satisfy the cash identity. Fail-closed: the trade
+            // leg is UNVERIFIED, so the check fails and (structural) halts new
+            // entries until the operator reconciles (R7.1 L4).
+            checks.push(AuditCheck {
+                name: "trade_ledger_identity".into(),
+                ok: false,
+                structural: true,
+                expected: id.balance,
+                actual: id.balance,
+                drift: Decimal::ZERO,
+                detail: "trade ledger unreadable: trade leg UNVERIFIED — not covered".into(),
+                offenders: Vec::new(),
+            });
+        }
+        TradeLogStatus::Readable => {
+            match anchor {
+                None => checks.push(AuditCheck::pass(
                     "trade_ledger_identity",
                     true,
-                    "no trade log configured: not covered".into(),
+                    "anchor pending (first clean audit establishes the baseline)".into(),
                     id.balance,
-                ));
-            }
-            TradeLogStatus::Unreadable => {
-                // An unreadable ledger is not an empty one — returning PASS here
-                // would silently satisfy the cash identity. Fail-closed: the trade
-                // leg is UNVERIFIED, so the check fails and (structural) halts new
-                // entries until the operator reconciles (R7.1 L4).
-                checks.push(AuditCheck {
-                    name: "trade_ledger_identity".into(),
-                    ok: false,
-                    structural: true,
-                    expected: id.balance,
-                    actual: id.balance,
-                    drift: Decimal::ZERO,
-                    detail: "trade ledger unreadable: trade leg UNVERIFIED — not covered".into(),
-                    offenders: Vec::new(),
-                });
-            }
-            TradeLogStatus::Readable => {
-                match anchor {
-                    None => checks.push(AuditCheck::pass(
-                        "trade_ledger_identity",
-                        true,
-                        "anchor pending (first clean audit establishes the baseline)".into(),
-                        id.balance,
-                    )),
-                    Some(a) => {
-                        let expected = id.expected_after(a);
-                        // Issue #921: the venue's own correction explains a residual
-                        // ONCE, within a freshness window. The slot is never cleared by
+                )),
+                Some(a) => {
+                    let expected = id.expected_after(a);
+                    let surplus = id.total() - expected;
+                    if input.live && surplus > AUDIT_TOL_USD {
+                        // Live positive surplus (actual balance+receivable > expected):
+                        // typically a lower real exchange fee, fee tier discount, or
+                        // rebate. This is favorable, NOT a cash leak — log and
+                        // re-anchor without failing, popping alerts, or halting.
+                        reanchor_needed = true;
+                        checks.push(AuditCheck {
+                            name: "trade_ledger_identity".into(),
+                            ok: true,
+                            structural: false,
+                            expected,
+                            actual: id.total(),
+                            drift: surplus,
+                            detail: format!(
+                                "live positive surplus ({surplus:+} USD: actual {} > expected {} — \
+                                     lower venue fee / rebate); re-anchored without halting",
+                                id.total(),
+                                expected,
+                            ),
+                            offenders: Vec::new(),
+                        });
+                    } else {
+                        // The venue's own correction explains a residual ONCE,
+                        // within a freshness window. The slot is never cleared by
                         // its writer, so without the two brackets below any later
                         // residual that happens to equal the standing delta would keep
                         // borrowing it as an excuse — forever, and once per audit —
@@ -617,5 +635,6 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
         open_buys: input.open_buys,
         seen_trades: input.seen_trades,
         note,
+        reanchor_needed,
     }
 }

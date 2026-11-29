@@ -123,7 +123,7 @@ check('the buckets that classify_rejection actually emits are all representable'
     'risk:breaker': 5, 'positions.max_positions': 4, 'positions.already_in': 3,
     'positions.daily_loss': 2, 'positions.exitCooldown': 1, 'positions.lossCooldown': 1,
     'limit.positionCap': 1, 'limit.notionalCap': 1, 'limit.other': 1,
-    'risk.perOrderCap': 1, 'risk.priceBand': 1, 'risk.other': 1,
+    'risk.perOrderCap': 1, 'risk.priceBand': 1, 'risk.auditHalt': 1, 'risk.other': 1,
     'ledger.reserve.other': 1, 'ome.other': 1, 'other.other': 1, 'killswitch.other': 1,
   }
   const p = refusalProfile({ ordersRejected: 100, rejectionCauses: live })

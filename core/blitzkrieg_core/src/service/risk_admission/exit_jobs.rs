@@ -338,9 +338,9 @@ impl Core {
                     None => self.maker_exit_price(&job.token, job.price),
                 }
             };
-            // #332 (Direction A): preserve unconditional `thesis_death_exit`
-            // execution, but emit a rate-limited WARN when the executable bid
-            // is dislocated beyond `max_bid_wick_pct` below the live mid so
+            // Preserve unconditional `thesis_death_exit` execution, while
+            // emitting a rate-limited WARN when the executable bid is
+            // dislocated beyond `max_bid_wick_pct` below the live mid so
             // execution quality stays observable in logs and post-mortems.
             if job.reason == ExitReason::ThesisDeathExit
                 && let Some(book) = self.books.get(&job.token)
@@ -377,7 +377,7 @@ impl Core {
                                 mid = %view.mid_price,
                                 wick_pct = %wick_pct.round_dp(2),
                                 threshold_pct = %threshold,
-                                "thesis_death_exit executing on dislocated bid (unconditional close preserved; #332)"
+                                "thesis_death_exit executing on dislocated bid (unconditional close preserved)"
                             );
                         }
                     }

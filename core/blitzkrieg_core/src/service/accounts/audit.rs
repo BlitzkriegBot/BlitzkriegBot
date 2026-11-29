@@ -159,6 +159,7 @@ impl Core {
     /// Returns the active account's report (preserving the single-account
     /// return contract for callers and tests).
     pub fn run_accounting_audit(&mut self, now_ms: i64) -> AuditReport {
+        self.sync_persistence_fault_gates(now_ms);
         let active_id = self.accounts.active_id().clone();
         let mut target_ids: Vec<AccountId> = self
             .accounts
@@ -208,7 +209,28 @@ impl Core {
                 );
             }
 
-            if !self.audit.anchors_by_account.contains_key(&acct_key) && !report.structural_failure
+            if report.reanchor_needed {
+                self.audit
+                    .anchors_by_account
+                    .insert(acct_key.clone(), input.identity);
+                if is_active {
+                    self.audit.anchor = Some(input.identity);
+                }
+                let surplus_usd = report
+                    .checks
+                    .iter()
+                    .find(|c| c.name == "trade_ledger_identity")
+                    .map(|c| c.drift)
+                    .unwrap_or(Decimal::ZERO);
+                tracing::info!(
+                    account = %acct_key,
+                    venue = %account_venue,
+                    surplus = %surplus_usd,
+                    new_balance = %input.identity.balance,
+                    "accounting audit: live positive surplus (lower venue fee / rebate) — re-anchored without halting"
+                );
+            } else if !self.audit.anchors_by_account.contains_key(&acct_key)
+                && !report.structural_failure
             {
                 self.audit
                     .anchors_by_account
@@ -251,6 +273,17 @@ impl Core {
                 self.audit
                     .halted_accounts
                     .insert(acct_key.clone(), report.note.clone());
+                // 禁止幽灵冻结：凡是对账停机阻止新开仓，必须同步触发真实账户冻结门，
+                // 让面板清晰展示冻结状态且允许操作员通过 account.unfreeze 解冻。
+                let _ = self.set_account_gate(
+                    &acct_key,
+                    format!("accounting audit halted: {}", report.note),
+                    crate::service::GateReason::AuditHalt,
+                    None,
+                    "audit",
+                    now_ms,
+                    (!account_venue.is_empty()).then_some(account_venue.as_str()),
+                );
                 let message = format!(
                     "accounting audit FAILED [{}] — new entries blocked until it passes: {}",
                     acct_key, report.note
@@ -271,6 +304,12 @@ impl Core {
                     .insert(acct_key.clone(), report.note.clone());
             } else if was_halted {
                 self.audit.halted_accounts.remove(&acct_key);
+                if self
+                    .account_gate(&acct_key)
+                    .is_some_and(|g| g.reason_kind == crate::service::GateReason::AuditHalt)
+                {
+                    self.clear_account_gate(&acct_key);
+                }
                 resumed = true;
                 let message = format!(
                     "accounting audit recovered [{}] — new entries resumed ({})",
@@ -312,8 +351,18 @@ impl Core {
             }
         }
 
-        // Sync process-level halt view with per-account halt map.
-        if let Some(reason) = self.audit.halted_accounts.get(active_id.as_str()).cloned() {
+        self.sync_audit_halt_summary();
+
+        let report = active_report.expect("active account is always audited");
+        self.audit.report = Some(report.clone());
+        self.audit.last_at_ms = now_ms;
+        report
+    }
+
+    /// Sync process-level halt view with per-account halt map.
+    pub(crate) fn sync_audit_halt_summary(&mut self) {
+        let active_id = self.accounts.active_id().as_str().to_string();
+        if let Some(reason) = self.audit.halted_accounts.get(&active_id).cloned() {
             self.audit.halted = true;
             self.audit.halt_reason = reason;
         } else if let Some((acct, reason)) = self.audit.halted_accounts.iter().next() {
@@ -323,11 +372,6 @@ impl Core {
             self.audit.halted = false;
             self.audit.halt_reason.clear();
         }
-
-        let report = active_report.expect("active account is always audited");
-        self.audit.report = Some(report.clone());
-        self.audit.last_at_ms = now_ms;
-        report
     }
 
     /// The latest audit verdict, for the panel (and for a caller that wants the

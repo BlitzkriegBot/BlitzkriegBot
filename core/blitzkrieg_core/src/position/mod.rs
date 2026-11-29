@@ -1152,18 +1152,7 @@ impl PositionManager {
         // equity — that would erase realized losses through a half-written file.
         let (daily, daily_budget_unreadable) = match &daily_store {
             Some(store) => match store.load() {
-                Ok(mut loaded) => {
-                    // Restart resets the risk-gate baseline to the persisted
-                    // realized PnL and clears the cached opening equity so the
-                    // first `roll_daily_budget` tick re-anchors to current
-                    // total equity, while preserving `realized_pnl_usd` as the
-                    // honest full-day accounting total.
-                    for st in loaded.values_mut() {
-                        st.risk_baseline_pnl_usd = st.realized_pnl_usd;
-                        st.opening_equity_usd = Decimal::ZERO;
-                    }
-                    (loaded, false)
-                }
+                Ok(loaded) => (loaded, false),
                 Err(DailyLossLoadError::Missing) => (Default::default(), false),
                 Err(DailyLossLoadError::Corrupt(e)) => {
                     tracing::error!(
@@ -1210,11 +1199,7 @@ impl PositionManager {
             // keeping the in-memory state when the new file has none.
             if let Some(store) = &self.daily_store {
                 match store.load() {
-                    Ok(mut loaded) => {
-                        for st in loaded.values_mut() {
-                            st.risk_baseline_pnl_usd = st.realized_pnl_usd;
-                            st.opening_equity_usd = Decimal::ZERO;
-                        }
+                    Ok(loaded) => {
                         self.daily_by_account = loaded;
                         self.daily_budget_unreadable = false;
                     }

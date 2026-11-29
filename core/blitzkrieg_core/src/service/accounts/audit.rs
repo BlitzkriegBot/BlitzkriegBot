@@ -222,21 +222,70 @@ impl Core {
                     .find(|c| c.name == "trade_ledger_identity")
                     .map(|c| c.drift)
                     .unwrap_or(Decimal::ZERO);
-                tracing::info!(
-                    account = %acct_key,
-                    venue = %account_venue,
-                    surplus = %surplus_usd,
-                    new_balance = %input.identity.balance,
-                    "accounting audit: live positive surplus (lower venue fee / rebate) — re-anchored without halting"
-                );
-            } else if !self.audit.anchors_by_account.contains_key(&acct_key)
-                && !report.structural_failure
-            {
-                self.audit
-                    .anchors_by_account
-                    .insert(acct_key.clone(), input.identity);
-                if is_active {
-                    self.audit.anchor = Some(input.identity);
+                if surplus_usd > Decimal::ZERO {
+                    const POSITIVE_SURPLUS_WARN_CONSECUTIVE: u32 = 3;
+                    const POSITIVE_SURPLUS_WARN_SINGLE_USD: Decimal = Decimal::ONE;
+                    let stats = self
+                        .audit
+                        .positive_surplus_by_account
+                        .entry(acct_key.clone())
+                        .or_default();
+                    stats.count += 1;
+                    stats.consecutive += 1;
+                    stats.total_usd += surplus_usd;
+                    stats.last_usd = surplus_usd;
+                    stats.last_at_ms = now_ms;
+                    let count = stats.count;
+                    let consecutive = stats.consecutive;
+                    let total_usd = stats.total_usd;
+                    if consecutive >= POSITIVE_SURPLUS_WARN_CONSECUTIVE
+                        || surplus_usd >= POSITIVE_SURPLUS_WARN_SINGLE_USD
+                    {
+                        let message = format!(
+                            "accounting audit: absorbed live positive surplus [{acct_key}] \
+                             +{surplus_usd} USD (consecutive={consecutive}, count={count}, \
+                             cumulative=+{total_usd} USD); re-anchored without halting"
+                        );
+                        tracing::warn!(
+                            account = %acct_key,
+                            venue = %account_venue,
+                            surplus = %surplus_usd,
+                            consecutive,
+                            count,
+                            total_surplus_usd = %total_usd,
+                            new_balance = %input.identity.balance,
+                            "{message}"
+                        );
+                        self.emit(Event::RiskAlert {
+                            code: CoreErrorCode::Internal,
+                            message,
+                        });
+                    } else {
+                        tracing::info!(
+                            account = %acct_key,
+                            venue = %account_venue,
+                            surplus = %surplus_usd,
+                            consecutive,
+                            count,
+                            total_surplus_usd = %total_usd,
+                            new_balance = %input.identity.balance,
+                            "accounting audit: live positive surplus (lower venue fee / rebate) — re-anchored without halting"
+                        );
+                    }
+                }
+            } else {
+                if let Some(stats) = self.audit.positive_surplus_by_account.get_mut(&acct_key) {
+                    stats.consecutive = 0;
+                }
+                if !self.audit.anchors_by_account.contains_key(&acct_key)
+                    && !report.structural_failure
+                {
+                    self.audit
+                        .anchors_by_account
+                        .insert(acct_key.clone(), input.identity);
+                    if is_active {
+                        self.audit.anchor = Some(input.identity);
+                    }
                 }
             }
 
@@ -250,6 +299,9 @@ impl Core {
                 .or_insert(0);
             if report.ok {
                 *cross_failures = 0;
+                self.audit
+                    .audit_unfreeze_streak_by_account
+                    .remove(&acct_key);
             } else {
                 self.audit.failures += 1;
                 if report.structural_failure {

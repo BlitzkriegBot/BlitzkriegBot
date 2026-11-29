@@ -167,4 +167,19 @@ pub struct AuditRuntime {
     /// (which clears this entry below in `realign_venue_cash`). Mirrors
     /// `AuditInput.realign_explained_at` into the per-venue runtime state.
     pub realign_explained: HashMap<String, i64>,
+    /// Per-account count of consecutive `account.unfreeze` calls while an
+    /// accounting audit gap remained unresolved. Cleared once an audit passes.
+    pub audit_unfreeze_streak_by_account: HashMap<String, u32>,
+    /// Per-account telemetry of live positive surpluses absorbed via re-anchor.
+    pub positive_surplus_by_account: HashMap<String, PositiveSurplusStats>,
+}
+
+/// Cumulative positive-surplus re-anchor telemetry for one account.
+#[derive(Debug, Clone, Default)]
+pub struct PositiveSurplusStats {
+    pub count: u64,
+    pub consecutive: u32,
+    pub total_usd: Decimal,
+    pub last_usd: Decimal,
+    pub last_at_ms: i64,
 }

@@ -656,6 +656,8 @@ fn manual_venue_close_reconciles_the_position() {
             // #175: the venue row states the account whose cash moved; this
             // fixture's book is the default one.
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: 3_000,
     };
@@ -693,6 +695,8 @@ fn manual_venue_close_reconciles_the_position() {
             maker: Some(false),
             // #175: replay of the same venue row, same account.
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: 4_000,
     };

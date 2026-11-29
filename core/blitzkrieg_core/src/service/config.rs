@@ -459,6 +459,11 @@ pub struct CoreConfig {
     /// could have repriced live fills with no code objecting. Default `false`:
     /// only the backtester sets it.
     pub fee_schedule_replay: bool,
+    /// Optional live taker-fee rate override (`fee_per_share = rate * p * (1 - p)`)
+    /// sourced from `BK_TAKER_FEE_RATE` for market families whose actual venue
+    /// taker schedule differs from the default 0.07 rate (e.g. 0.20 on 5-minute
+    /// crypto markets). `None` keeps the shipped official schedule.
+    pub live_taker_fee_rate: Option<Decimal>,
     /// Model the venue's maker rebate in fills (almach-benchmark REPORT §5
     /// 失真点 5): the official rule pays a market's makers 20% of the taker
     /// fee that market accrued, pro-rata by maker share. A replay cannot see
@@ -739,8 +744,9 @@ impl Default for CoreConfig {
             settlement_log_path: None,
             dry_redeem_fail: 0,
             dry_redeem_manual: false,
-            // #234: nothing but the backtester may charge a counterfactual fee.
+            // nothing but the backtester may charge a counterfactual fee.
             fee_schedule_replay: false,
+            live_taker_fee_rate: None,
             model_maker_rebate: false,
             // Replay fast path: off by default — historical tick behaviour is
             // byte-for-byte until the operator opts in with --backtest-fast.

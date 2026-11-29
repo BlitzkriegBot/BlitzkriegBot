@@ -84,6 +84,8 @@ fn venue_fill(order_id: &str, trade: &str, size: Decimal, price: Decimal) -> Fil
         tx_hash: None,
         maker: Some(true),
         account_id: default_account_id(),
+
+        venue_fee_usd: None,
     }
 }
 

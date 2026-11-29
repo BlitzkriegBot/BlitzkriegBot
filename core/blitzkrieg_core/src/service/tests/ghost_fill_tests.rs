@@ -55,6 +55,8 @@ fn venue_fill(order_id: &str, trade: &str, size: Decimal, price: Decimal) -> Fil
         tx_hash: None,
         maker: None,
         account_id: crate::model::default_account_id(),
+
+        venue_fee_usd: None,
     }
 }
 

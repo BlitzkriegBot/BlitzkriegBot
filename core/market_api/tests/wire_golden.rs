@@ -233,6 +233,8 @@ fn market_fill_golden() {
         ts_ms: TS,
         tx_hash: Some("0xabc".into()),
         maker: Some(true),
+
+        venue_fee_usd: None,
     };
     assert_round_trip(
         &fill,
@@ -256,6 +258,8 @@ fn market_fill_golden() {
         ts_ms: TS,
         tx_hash: None,
         maker: None,
+
+        venue_fee_usd: None,
     };
     assert_round_trip(
         &dry,
@@ -412,6 +416,8 @@ fn reconcile_and_self_check_golden() {
             // the wire — the golden bytes below stay untouched for plugins
             // that cannot prove attribution.
             account: None,
+
+            venue_fee_usd: None,
         }],
         now_ms: TS,
     };

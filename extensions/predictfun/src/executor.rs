@@ -485,6 +485,7 @@ async fn sweep(
                     // credentials) but the wire row does not name it; the
                     // kernel binds it via the venue's cash owner or parks it.
                     account: None,
+                    venue_fee_usd: None,
                 });
             }
         }
@@ -551,6 +552,7 @@ async fn sweep(
             ts_ms: t.ts_ms,
             tx_hash: None,
             maker: t.maker,
+            venue_fee_usd: t.venue_fee_usd,
         })
         .await;
     }

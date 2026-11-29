@@ -757,6 +757,8 @@ fn reconcile_backfill_flips_fallback_to_venue() {
             // (nothing to reduce); the #991 backfill below is what flips the
             // closed row — it is token-scoped on purpose.
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: bound + 2_000,
     };

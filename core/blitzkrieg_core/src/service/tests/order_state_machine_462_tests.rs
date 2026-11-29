@@ -338,6 +338,8 @@ fn an_external_buy_from_a_timed_out_place_rebuilds_the_position() {
             // fixture drives the default book, so that is the account here —
             // and it is now stated rather than assumed by the core.
             account: Some(crate::model::default_account_id()),
+
+            venue_fee_usd: None,
         }],
         now_ms: now + 2,
     })

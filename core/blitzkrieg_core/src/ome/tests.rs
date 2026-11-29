@@ -32,6 +32,8 @@ fn fill(order_id: &str, trade: &str, size: Decimal, price: Decimal, status: Fill
         // No venue report: the order's own fill policy decides the role.
         maker: None,
         account_id: crate::model::default_account_id(),
+
+        venue_fee_usd: None,
     }
 }
 
@@ -376,6 +378,8 @@ fn late_fill_after_switch_is_not_rebound_to_sibling_account() {
         tx_hash: None,
         maker: None,
         account_id: AccountId::from("acct-a"),
+
+        venue_fee_usd: None,
     };
     let out = ome.apply_fill_report(fill, 101).unwrap();
 

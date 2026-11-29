@@ -26,6 +26,8 @@ pub struct VenueTrade {
     /// external fill attributable. An unattributed fill is parked and
     /// reported (see [`FoldVerdict`]).
     pub account: Option<AccountId>,
+    /// Authoritative venue fee in USD for this trade when reported by the venue.
+    pub venue_fee_usd: Option<rust_decimal::Decimal>,
 }
 
 /// #175: what happened to ONE venue trade during the fold.

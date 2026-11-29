@@ -334,6 +334,8 @@ fn project_fill_delta_projects_expiry_on_the_order_s_own_family() {
             tx_hash: None,
             maker: None,
             account_id: crate::model::default_account_id(),
+
+            venue_fee_usd: None,
         },
         901_500,
     )
@@ -411,6 +413,8 @@ fn single_family_deployment_matches_the_pre_b1b_verdicts() {
             tx_hash: None,
             maker: None,
             account_id: crate::model::default_account_id(),
+
+            venue_fee_usd: None,
         },
         901_500,
     )

@@ -127,6 +127,9 @@ impl Core {
                 realized,
                 spent,
                 received,
+                model_fees: ledger
+                    .map(|l| l.model_fees_charged())
+                    .unwrap_or(Decimal::ZERO),
             },
             reserved: ledger.map(|l| l.reserved()).unwrap_or(Decimal::ZERO),
             ledger_balanced: ledger.map(|l| l.is_balanced()).unwrap_or(false),
@@ -216,13 +219,25 @@ impl Core {
                 if is_active {
                     self.audit.anchor = Some(input.identity);
                 }
-                let surplus_usd = report
+                let drift_usd = report
                     .checks
                     .iter()
                     .find(|c| c.name == "trade_ledger_identity")
                     .map(|c| c.drift)
                     .unwrap_or(Decimal::ZERO);
-                if surplus_usd > Decimal::ZERO {
+                if drift_usd < Decimal::ZERO {
+                    if let Some(stats) = self.audit.positive_surplus_by_account.get_mut(&acct_key) {
+                        stats.consecutive = 0;
+                    }
+                    tracing::warn!(
+                        account = %acct_key,
+                        venue = %account_venue,
+                        drift = %drift_usd,
+                        model_fees = %input.identity.model_fees,
+                        new_balance = %input.identity.balance,
+                        "accounting audit: live fee-model drift — re-anchored to venue cash without halting (set BK_TAKER_FEE_RATE to tune pre-trade estimate)"
+                    );
+                } else if drift_usd > Decimal::ZERO {
                     const POSITIVE_SURPLUS_WARN_CONSECUTIVE: u32 = 3;
                     const POSITIVE_SURPLUS_WARN_SINGLE_USD: Decimal = Decimal::ONE;
                     let stats = self
@@ -232,24 +247,24 @@ impl Core {
                         .or_default();
                     stats.count += 1;
                     stats.consecutive += 1;
-                    stats.total_usd += surplus_usd;
-                    stats.last_usd = surplus_usd;
+                    stats.total_usd += drift_usd;
+                    stats.last_usd = drift_usd;
                     stats.last_at_ms = now_ms;
                     let count = stats.count;
                     let consecutive = stats.consecutive;
                     let total_usd = stats.total_usd;
                     if consecutive >= POSITIVE_SURPLUS_WARN_CONSECUTIVE
-                        || surplus_usd >= POSITIVE_SURPLUS_WARN_SINGLE_USD
+                        || drift_usd >= POSITIVE_SURPLUS_WARN_SINGLE_USD
                     {
                         let message = format!(
                             "accounting audit: absorbed live positive surplus [{acct_key}] \
-                             +{surplus_usd} USD (consecutive={consecutive}, count={count}, \
+                             +{drift_usd} USD (consecutive={consecutive}, count={count}, \
                              cumulative=+{total_usd} USD); re-anchored without halting"
                         );
                         tracing::warn!(
                             account = %acct_key,
                             venue = %account_venue,
-                            surplus = %surplus_usd,
+                            surplus = %drift_usd,
                             consecutive,
                             count,
                             total_surplus_usd = %total_usd,
@@ -264,7 +279,7 @@ impl Core {
                         tracing::info!(
                             account = %acct_key,
                             venue = %account_venue,
-                            surplus = %surplus_usd,
+                            surplus = %drift_usd,
                             consecutive,
                             count,
                             total_surplus_usd = %total_usd,

@@ -97,6 +97,8 @@ fn place_and_fill(c: &mut Core, price: Decimal, size: Decimal, ts: i64) {
             tx_hash: None,
             maker: None,
             account_id: crate::model::default_account_id(),
+
+            venue_fee_usd: None,
         },
         ts + 3,
     )
@@ -386,6 +388,8 @@ fn a_sibling_venues_facts_do_not_explain_this_venues_residual() {
             tx_hash: None,
             maker: None,
             account_id: crate::account::AccountId::from("poly-acct"),
+
+            venue_fee_usd: None,
         },
         3,
     )
@@ -522,6 +526,8 @@ fn a_sibling_venues_fills_do_not_mute_this_venues_ghost_alert() {
             tx_hash: None,
             maker: None,
             account_id: crate::account::AccountId::from("poly-acct"),
+
+            venue_fee_usd: None,
         },
         3,
     )

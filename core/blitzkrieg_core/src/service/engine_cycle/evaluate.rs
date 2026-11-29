@@ -76,7 +76,9 @@ impl Core {
             engine.set_account_trading(id, a.trading_enabled);
             engine.set_account_venue(id, &a.venue);
             let blocked = self.account_gates.get(id).is_some_and(|g| {
-                g.blocked && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
+                g.blocked
+                    && g.reason_kind != crate::service::GateReason::AccountBreaker
+                    && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
             });
             engine.set_account_frozen(id, blocked);
         }
@@ -215,7 +217,9 @@ impl Core {
             // borrowed at field level (disjoint from `engine`'s mutable borrow
             // of self.engine).
             let blocked = self.account_gates.get(id).is_some_and(|g| {
-                g.blocked && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
+                g.blocked
+                    && g.reason_kind != crate::service::GateReason::AccountBreaker
+                    && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
             });
             engine.set_account_frozen(id, blocked);
         }
@@ -687,7 +691,13 @@ impl Core {
             // retired; config posture is derived into AccountGates at boot and
             // on every config write (`reconcile_config_gate_for`), so
             // `account_gate_permits` is the sole entry enforcement.
-            if self.account_gate_permits(&req, now_ms).is_err() {
+            let is_account_breaker_only =
+                self.account_gate(req.account_id.as_str()).is_some_and(|g| {
+                    g.blocked
+                        && g.reason_kind == crate::service::GateReason::AccountBreaker
+                        && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
+                });
+            if !is_account_breaker_only && self.account_gate_permits(&req, now_ms).is_err() {
                 self.stats.place_rejected += 1;
                 continue;
             }
@@ -1045,7 +1055,9 @@ impl Core {
                     // borrowed at field level (disjoint from `e`'s mutable borrow
                     // of self.engine).
                     let blocked = self.account_gates.get(id).is_some_and(|g| {
-                        g.blocked && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
+                        g.blocked
+                            && g.reason_kind != crate::service::GateReason::AccountBreaker
+                            && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
                     });
                     e.set_account_frozen(id, blocked);
                 }
@@ -1235,7 +1247,13 @@ impl Core {
             // retired; config posture is derived into AccountGates at boot and
             // on every config write (`reconcile_config_gate_for`), so
             // `account_gate_permits` is the sole entry enforcement.
-            if let Err(e) = self.account_gate_permits(&req, now_ms) {
+            let is_account_breaker_only =
+                self.account_gate(req.account_id.as_str()).is_some_and(|g| {
+                    g.blocked
+                        && g.reason_kind == crate::service::GateReason::AccountBreaker
+                        && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
+                });
+            if !is_account_breaker_only && let Err(e) = self.account_gate_permits(&req, now_ms) {
                 tracing::warn!(target: "strategy",
                     "entry refused: account={} gate refusal: {}",
                     account_id, e.message);

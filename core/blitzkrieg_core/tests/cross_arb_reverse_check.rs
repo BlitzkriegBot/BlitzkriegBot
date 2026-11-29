@@ -83,7 +83,7 @@ fn arb_adapter() -> LuaEngineAdapter {
     a
 }
 
-fn listing(venue: Venue, cond: &str, up: &str, down: &str) -> PlatformListing {
+fn listing(now: i64, venue: Venue, cond: &str, up: &str, down: &str) -> PlatformListing {
     PlatformListing {
         venue,
         condition_id: cond.into(),
@@ -93,12 +93,12 @@ fn listing(venue: Venue, cond: &str, up: &str, down: &str) -> PlatformListing {
         title: "Bitcoin Up or Down 2PM ET".into(),
         settlement_rules: "Binance 1m candle".into(),
         settlement_source: SettlementSource::Chainlink,
-        expires_at_ms: NOW + 900_000,
+        expires_at_ms: now + 900_000,
         status: ListingStatus::Active,
     }
 }
 
-fn paired_event() -> UnifiedEvent {
+fn paired_event(now: i64) -> UnifiedEvent {
     let mut e = UnifiedEvent {
         id: "evt-1".into(),
         title: "Bitcoin Up or Down 2PM ET".into(),
@@ -110,14 +110,16 @@ fn paired_event() -> UnifiedEvent {
     };
     e.listings.insert(
         Venue::Polymarket,
-        listing(Venue::Polymarket, PM, PM_UP, PM_DOWN),
+        listing(now, Venue::Polymarket, PM, PM_UP, PM_DOWN),
     );
-    e.listings
-        .insert(Venue::Kalshi, listing(Venue::Kalshi, KX, KX_UP, KX_DOWN));
+    e.listings.insert(
+        Venue::Kalshi,
+        listing(now, Venue::Kalshi, KX, KX_UP, KX_DOWN),
+    );
     e
 }
 
-fn market(token_up: &str, token_down: &str, cond: &str, venue: &str) -> CryptoMarket {
+fn market(now: i64, token_up: &str, token_down: &str, cond: &str, venue: &str) -> CryptoMarket {
     CryptoMarket {
         asset: "BTC".into(),
         condition_id: cond.into(),
@@ -126,8 +128,8 @@ fn market(token_up: &str, token_down: &str, cond: &str, venue: &str) -> CryptoMa
         down_token_id: token_down.into(),
         up_price: dec!(0.48),
         down_price: dec!(0.45),
-        expires_at_ms: NOW + 900_000,
-        round_slot: NOW / 1000 / 900,
+        expires_at_ms: now + 900_000,
+        round_slot: now / 1000 / 900,
         round_duration_sec: 900,
         archive_verdict: false,
         venue: venue.to_string(),
@@ -315,8 +317,8 @@ fn atomic_batch_refuses_the_whole_pair_when_pot_is_too_small() {
     c.engine_on_data(
         DataEvent::RoundMarkets {
             markets: vec![
-                market(PM_UP, PM_DOWN, PM, "polymarket"),
-                market(KX_UP, KX_DOWN, KX, "kalshi"),
+                market(now, PM_UP, PM_DOWN, PM, "polymarket"),
+                market(now, KX_UP, KX_DOWN, KX, "kalshi"),
             ],
             now_ms: now,
         },
@@ -324,7 +326,7 @@ fn atomic_batch_refuses_the_whole_pair_when_pot_is_too_small() {
     );
     c.engine_on_data(
         DataEvent::UnifiedMapping {
-            event: paired_event(),
+            event: paired_event(now),
             now_ms: now,
         },
         now,
@@ -364,8 +366,8 @@ fn atomic_batch_refuses_the_whole_pair_when_pot_is_too_small() {
     c2.engine_on_data(
         DataEvent::RoundMarkets {
             markets: vec![
-                market(PM_UP, PM_DOWN, PM, "polymarket"),
-                market(KX_UP, KX_DOWN, KX, "kalshi"),
+                market(now2, PM_UP, PM_DOWN, PM, "polymarket"),
+                market(now2, KX_UP, KX_DOWN, KX, "kalshi"),
             ],
             now_ms: now2,
         },
@@ -373,7 +375,7 @@ fn atomic_batch_refuses_the_whole_pair_when_pot_is_too_small() {
     );
     c2.engine_on_data(
         DataEvent::UnifiedMapping {
-            event: paired_event(),
+            event: paired_event(now2),
             now_ms: now2,
         },
         now2,
@@ -424,8 +426,8 @@ fn orphan_sweep_flattens_a_naked_leg_after_the_grace_window() {
     c.engine_on_data(
         DataEvent::RoundMarkets {
             markets: vec![
-                market(PM_UP, PM_DOWN, PM, "polymarket"),
-                market(KX_UP, KX_DOWN, KX, "kalshi"),
+                market(now, PM_UP, PM_DOWN, PM, "polymarket"),
+                market(now, KX_UP, KX_DOWN, KX, "kalshi"),
             ],
             now_ms: now,
         },
@@ -433,7 +435,7 @@ fn orphan_sweep_flattens_a_naked_leg_after_the_grace_window() {
     );
     c.engine_on_data(
         DataEvent::UnifiedMapping {
-            event: paired_event(),
+            event: paired_event(now),
             now_ms: now,
         },
         now,
@@ -522,8 +524,8 @@ fn dry_run_precheck_never_holds_the_pot() {
     c.engine_on_data(
         DataEvent::RoundMarkets {
             markets: vec![
-                market(PM_UP, PM_DOWN, PM, "polymarket"),
-                market(KX_UP, KX_DOWN, KX, "kalshi"),
+                market(now, PM_UP, PM_DOWN, PM, "polymarket"),
+                market(now, KX_UP, KX_DOWN, KX, "kalshi"),
             ],
             now_ms: now,
         },
@@ -531,7 +533,7 @@ fn dry_run_precheck_never_holds_the_pot() {
     );
     c.engine_on_data(
         DataEvent::UnifiedMapping {
-            event: paired_event(),
+            event: paired_event(now),
             now_ms: now,
         },
         now,

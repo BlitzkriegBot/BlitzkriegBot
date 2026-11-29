@@ -1044,19 +1044,20 @@ fn a_dry_to_live_rebase_trips_the_day_and_still_lets_the_position_out() {
         "before the first tick the day still carries the dry base"
     );
 
-    // (3) The first tick re-anchors the day onto the live book, and the day's
-    //     realized loss is already past the $10 cap that book allows.
+    // (3) The first tick re-anchors the day onto the live book's total equity
+    //     ($50 cash + $4 restored open position = $54 → 20% cap = $10.80), and
+    //     the day's realized loss (~ -$30) is already past that tightened cap.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     c.set_event_sink(tx);
     c.tick(NOW + 60_000).unwrap();
     assert_eq!(
         c.positions()
             .effective_daily_loss_limit_for_public("default"),
-        dec!(10)
+        dec!(10.80)
     );
     assert_eq!(
         c.positions().daily_state_for("default").opening_equity_usd,
-        dec!(50)
+        dec!(54)
     );
     assert_eq!(
         c.positions().daily_state_for("default").equity_basis,
@@ -1073,18 +1074,18 @@ fn a_dry_to_live_rebase_trips_the_day_and_still_lets_the_position_out() {
             .any(|m| m.contains("DAILY LOSS LIMIT REACHED")),
         "the freeze must reach the operator: {alerts:?}"
     );
-    // The panel states the fact too: a $10 cap measured against a LIVE book.
+    // The panel states the fact too: a $10.80 cap measured against a $54 LIVE book.
     let stats = c.engine_stats_at(NOW + 60_000);
     assert_eq!(stats["dailyLoss"]["equityBasis"].as_str(), Some("live"));
     assert_eq!(
         stats["dailyLoss"]["openingEquityUsd"]
             .to_string()
             .trim_matches('"'),
-        "50"
+        "54.00"
     );
     assert_eq!(
         stats["dailyLoss"]["limitUsd"].to_string().trim_matches('"'),
-        "10"
+        "10.80"
     );
 
     // (4) A new entry is refused…

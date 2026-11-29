@@ -900,12 +900,12 @@ fn unfreeze_resets_risk_baseline_so_winning_close_does_not_refreeze() {
     );
 }
 
-/// Restarting on a persisted same-day `daily-loss.json` resets the risk
-/// baseline to the persisted realized PnL and re-anchors opening equity on the
-/// first `roll_daily_budget` tick, so a fresh restart followed by winning
-/// trades never self-freezes on earlier-in-the-day losses.
+/// Restarting on a persisted same-day `daily-loss.json` MUST preserve the
+/// day's realized PnL and tighter opening equity cap (never loosening the cap
+/// or erasing the day's losses on restart), while clearing the session trip
+/// latch until a fresh loss or explicit operator unfreeze acts.
 #[test]
-fn restart_resets_risk_baseline_and_reanchors_opening_equity() {
+fn restart_preserves_daily_loss_cap_and_realized_loss() {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
@@ -919,7 +919,6 @@ fn restart_resets_risk_baseline_and_reanchors_opening_equity() {
     let daily_path = dir.join("positions.daily-loss.json");
     let t0 = 1_700_000_000_000;
     let day = crate::position::utc_day_index(t0);
-    // Simulate a prior run that ended at -$14.22 realized and a crushed $20.71 opening equity.
     std::fs::write(
         &daily_path,
         format!(
@@ -953,57 +952,16 @@ fn restart_resets_risk_baseline_and_reanchors_opening_equity() {
 
     let st = c.positions.daily_state_for("default");
     assert_eq!(st.realized_pnl_usd, dec!(-14.22));
-    assert_eq!(st.risk_baseline_pnl_usd, dec!(-14.22));
+    assert_eq!(st.risk_baseline_pnl_usd, Decimal::ZERO);
     assert_eq!(
         st.opening_equity_usd,
-        dec!(48),
-        "restart must re-anchor opening equity to current total equity"
+        dec!(20.71),
+        "restart must never loosen the tighter opening equity cap upward"
     );
-    assert!(!c.positions.daily_loss_tripped_for("default"));
-
-    // Close a winning trade after restart: must NOT freeze!
-    let pos = c.positions.open(
-        crate::position::OpenParams {
-            strategy: "s1".into(),
-            asset: "SOL".into(),
-            direction: SignalDirection::Down,
-            token_id: "tok_sol".into(),
-            condition_id: "cond_sol".into(),
-            account_id: acct.clone(),
-            venue: "polymarket".into(),
-            partner_token_id: String::new(),
-            entry_price: dec!(0.78),
-            expires_at_ms: t0 + 300_000,
-            was_maker: true,
-            target_exit_price: None,
-            round_duration_sec: 300,
-            round_slot: 1,
-        },
-        t0 + 2_000,
-    );
-    c.positions.apply_entry_fill(
-        &pos.id,
-        dec!(10),
-        dec!(0.78),
-        Decimal::ZERO,
-        OrderRole::Maker,
-    );
-    c.positions
-        .close(
-            &pos.id,
-            dec!(0.99),
-            ExitReason::TakeProfit,
-            true,
-            t0 + 3_000,
-            "venue",
-        )
-        .unwrap();
-    c.emit_daily_trip();
     assert!(
-        !c.account_gate_blocked("default", t0 + 4_000),
-        "winning trades after a fresh restart must not self-freeze on pre-restart losses"
+        c.positions.daily_loss_tripped_for("default"),
+        "the day's realized loss remains spent on the books after restart"
     );
-    assert_eq!(c.positions.daily_pnl_for("default"), dec!(-12.12));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

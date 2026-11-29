@@ -58,7 +58,7 @@ function bk_thesis_death(h)
         return false
     end
     local confirm_ms = tonumber(params["thesis_exit_confirm_ms"])
-    if confirm_ms == nil then confirm_ms = 500 end
+    if confirm_ms == nil then confirm_ms = 0 end
     local now_ms = bk.now_ms and bk.now_ms() or nil
     if confirm_ms <= 0 or now_ms == nil then
         return true

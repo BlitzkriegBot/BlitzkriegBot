@@ -289,7 +289,22 @@ impl Core {
             // maker pricing: the advisory can choose where to rest among the
             // legal grid points, it cannot widen what the kernel pays for.
             let price = if mode == FillPolicy::Taker {
-                marketable_exit_price(job.price, self.config.exit_taker_slip_ticks)
+                let base = marketable_exit_price(job.price, self.config.exit_taker_slip_ticks);
+                if matches!(
+                    job.reason,
+                    ExitReason::ThesisDeathExit | ExitReason::StopLoss | ExitReason::ForceExit
+                ) {
+                    // Protective stops must not stall on a thin top-of-book
+                    // (taker_insufficient_depth rejection storm): walk the bid
+                    // book to the level that covers `size`, keeping at least
+                    // the slip-tick cushion when top-of-book is already deep.
+                    self.marketable_walk(Side::Sell, &job.token, size, Decimal::new(1, 2), now_ms)
+                        .map(|(_, worst)| worst.min(base))
+                        .filter(|p| *p > Decimal::ZERO)
+                        .unwrap_or(base)
+                } else {
+                    base
+                }
             } else {
                 match job.exit_price {
                     Some(quoted) => {

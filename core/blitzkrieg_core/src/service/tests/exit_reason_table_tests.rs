@@ -561,6 +561,44 @@ fn thesis_death_exit_closes_same_tick_with_no_residual() {
     );
 }
 
+/// Protective stops (`thesis_death_exit`) must walk deeper bids when the top
+/// bid is too thin to cover the position, instead of capping at
+/// `best_bid - slip_ticks` and getting rejected by `taker_insufficient_depth`.
+#[test]
+fn thesis_death_exit_sweeps_deeper_bids_on_thin_top_of_book() {
+    let mut c = core();
+    open_position(&mut c, "tok", 1_000);
+    // Exact shape of the 2026-11-29 10:49 incident: 10-share position, top bid
+    // 0.24 holds only 4.99 shares while 0.20 holds 650.49 shares. A 2-tick
+    // slip limit (0.22) had insufficient depth and stalled the exit.
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.24), dec!(4.99)), (dec!(0.20), dec!(650.49))],
+        vec![(dec!(0.36), dec!(365))],
+        2_000,
+    );
+    c.strategy_exits
+        .push(crate::strategies::StrategyExitIntent {
+            token_id: "tok".into(),
+            reason: "thesis_death_exit".into(),
+            account_id: crate::model::default_account_id().to_string(),
+            use_maker: false,
+            exit_price: None,
+        });
+    c.tick(2_000).unwrap();
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "protective thesis_death_exit must sweep through 0.20 and close immediately"
+    );
+    let closed = &c.positions().closed_positions()[0];
+    assert_eq!(closed.exit_reason, ExitReason::ThesisDeathExit);
+    assert!(
+        closed.exit_price >= dec!(0.20),
+        "filled across 0.24 + 0.20 bids, got {}",
+        closed.exit_price
+    );
+}
+
 /// #961: a thesis-death close can NEVER rest as a maker — even with the
 /// operator's maker-first gate ON and the advisory declared, the tag is not
 /// profit-side, so the close sweeps the touch instead of resting across it.

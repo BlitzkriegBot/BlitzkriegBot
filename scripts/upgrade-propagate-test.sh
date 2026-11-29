@@ -503,5 +503,121 @@ srv.serve_forever()
   wait "$fixture_pid" 2>/dev/null || true
 fi
 
+# ── 9. incremental planner, scope isolation (--full) & clean mode (--clean) ──
+printf '\nincremental planner & scope/mode orthogonality\n'
+LUA_STRATEGIES_DIR="user_layer/strategies_lua"
+UPGRADE_SCRIPTS="scripts/upgrade.sh scripts/lib/upgrade-artifacts.sh scripts/lib/upgrade-worktree.sh"
+export LUA_STRATEGIES_DIR UPGRADE_SCRIPTS
+
+# Prepare full on-disk fixtures in REPO_ROOT and BUILD_WT so disk-presence
+# fail-closed checks pass when testing pure diff classification.
+mkdir -p "$REPO_ROOT/$LUA_STRATEGIES_DIR/official_strat" \
+  "$REPO_ROOT/$LUA_STRATEGIES_DIR/sm_user_custom" \
+  "$BUILD_WT/$LUA_STRATEGIES_DIR/official_strat" \
+  "$REPO_ROOT/scripts/lib" "$BUILD_WT/scripts/lib"
+printf 'OLD lua\n' > "$REPO_ROOT/$LUA_STRATEGIES_DIR/official_strat/strategy.lua"
+printf 'USER custom\n' > "$REPO_ROOT/$LUA_STRATEGIES_DIR/sm_user_custom/strategy.lua"
+printf 'NEW lua\n' > "$BUILD_WT/$LUA_STRATEGIES_DIR/official_strat/strategy.lua"
+for rel in $UPGRADE_SCRIPTS; do
+  printf 'OLD %s\n' "$rel" > "$REPO_ROOT/$rel"
+  printf 'NEW %s\n' "$rel" > "$BUILD_WT/$rel"
+done
+
+plan_sig() {
+  printf '%s%s%s%s%s' "$NEED_CORE" "$NEED_WEBUI" "$NEED_RUST_STRATEGIES" "$NEED_LUA_STRATEGIES" "$NEED_SCRIPTS"
+}
+
+# 9a. Default scope (INCLUDE_STRATEGIES=0, CLEAN_BUILD=0): never touches strategies
+INCLUDE_STRATEGIES=0 CLEAN_BUILD=0
+printf 'user_layer/strategies_lua/late_favorite/strategy.lua\n' > "$tmp/diff-lua.txt"
+ua_plan_from_files "$tmp/diff-lua.txt"
+check "default scope ignores Lua strategy diff" "00000" "$(plan_sig)"
+
+printf 'user_layer/parity_strategy/src/lib.rs\n' > "$tmp/diff-rstrat.txt"
+ua_plan_from_files "$tmp/diff-rstrat.txt"
+check "default scope ignores Rust strategy diff" "00000" "$(plan_sig)"
+
+printf 'ui/webapp/webui/src/App.vue\n' > "$tmp/diff-ui.txt"
+ua_plan_from_files "$tmp/diff-ui.txt"
+check "default scope WebUI-only diff" "01000" "$(plan_sig)"
+
+printf 'scripts/upgrade.sh\n' > "$tmp/diff-script.txt"
+ua_plan_from_files "$tmp/diff-script.txt"
+check "default scope script-only diff self-updates" "00001" "$(plan_sig)"
+
+printf 'core/blitzkrieg_core/src/lib.rs\n' > "$tmp/diff-core.txt"
+ua_plan_from_files "$tmp/diff-core.txt"
+check "default scope core-only diff" "10000" "$(plan_sig)"
+
+printf 'user_layer/strategy_api/src/lib.rs\n' > "$tmp/diff-api.txt"
+ua_plan_from_files "$tmp/diff-api.txt"
+check "default scope shared API triggers core only" "10000" "$(plan_sig)"
+
+ua_plan_from_files ""
+check "default scope missing baseline fails closed (no strategies)" "11001" "$(plan_sig)"
+
+# 9b. --full scope (INCLUDE_STRATEGIES=1, CLEAN_BUILD=0)
+INCLUDE_STRATEGIES=1 CLEAN_BUILD=0
+ua_plan_from_files "$tmp/diff-lua.txt"
+check "full scope Lua-only diff skips core & webui" "00010" "$(plan_sig)"
+
+ua_plan_from_files "$tmp/diff-api.txt"
+check "full scope shared API triggers core + Rust strategies" "10100" "$(plan_sig)"
+
+: > "$tmp/diff-empty.txt"
+ua_plan_from_files "$tmp/diff-empty.txt" "$tmp/diff-lua.txt"
+check "full scope two-SHA: core unchanged + strategies Lua changed" "00010" "$(plan_sig)"
+
+# 9c. --clean mode (CLEAN_BUILD=1) composable with scope
+INCLUDE_STRATEGIES=0 CLEAN_BUILD=1
+ua_plan_from_files "$tmp/diff-empty.txt"
+check "clean without --full rebuilds core+webui+scripts only" "11001" "$(plan_sig)"
+
+INCLUDE_STRATEGIES=1 CLEAN_BUILD=1
+ua_plan_from_files "$tmp/diff-empty.txt"
+check "clean with --full rebuilds all 5 buckets" "11111" "$(plan_sig)"
+
+# 9d. Partial staging/install/verify/rollback: Lua-only incremental (--full)
+STAGE="$tmp/stage-lua-only"
+ROLLBACK="$tmp/rb-lua-only"
+NEED_CORE=0 NEED_WEBUI=0 NEED_RUST_STRATEGIES=0 NEED_LUA_STRATEGIES=1 NEED_SCRIPTS=0
+export STAGE ROLLBACK NEED_CORE NEED_WEBUI NEED_RUST_STRATEGIES NEED_LUA_STRATEGIES NEED_SCRIPTS
+cp "$REPO_ROOT/target/release/blitzkrieg" "$tmp/pre-lua-bin"
+ua_stage
+check "lua-only stage skips binaries" "0" "$([ -d "$STAGE/bin" ] && echo 1 || echo 0)"
+check "lua-only stage skips webui" "0" "$([ -d "$STAGE/dist" ] && echo 1 || echo 0)"
+check "lua-only stage has 1 official pkg" "1" "$(wc -l < "$STAGE/lua_strategies.list" | tr -d ' ')"
+ua_install
+ua_verify
+check "lua-only install updates official Lua package" "NEW lua" \
+  "$(cat "$REPO_ROOT/$LUA_STRATEGIES_DIR/official_strat/strategy.lua")"
+check "lua-only install preserves user custom package" "USER custom" \
+  "$(cat "$REPO_ROOT/$LUA_STRATEGIES_DIR/sm_user_custom/strategy.lua")"
+check_same "lua-only install leaves core binary untouched" "$tmp/pre-lua-bin" \
+  "$REPO_ROOT/target/release/blitzkrieg"
+ua_rollback
+check "lua-only rollback restores official Lua package" "OLD lua" \
+  "$(cat "$REPO_ROOT/$LUA_STRATEGIES_DIR/official_strat/strategy.lua")"
+check "lua-only rollback keeps user custom package" "USER custom" \
+  "$(cat "$REPO_ROOT/$LUA_STRATEGIES_DIR/sm_user_custom/strategy.lua")"
+
+# 9e. CLI option parsing on upgrade.sh
+if sh "$here/upgrade.sh" --help 2>&1 | grep -q -- '--full.*--clean'; then
+  ok "cli: --help documents --full and --clean"
+else
+  no "cli: --help documents --full and --clean" "usage with --full and --clean" "missing"
+fi
+if sh "$here/upgrade.sh" --full --clean --help >/dev/null 2>&1 && \
+   sh "$here/upgrade.sh" --clean --full --check --help >/dev/null 2>&1; then
+  ok "cli: --full, --clean, --check compose in any order"
+else
+  no "cli: --full, --clean, --check compose in any order" "exit 0" "non-zero"
+fi
+set +e
+sh "$here/upgrade.sh" --bogus >/dev/null 2>&1
+rc=$?
+set -e
+check "cli: unknown option exits 2" "2" "$rc"
+
 printf '\n%s\n' "upgrade-propagate: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] || exit 1

@@ -151,14 +151,25 @@ rotate_run_log() {
   : > "$RUN_LOG"
 }
 
-mode="ship"
-case "${1:-}" in
-  "") ;;
-  --check) mode="check" ;;
-  --full|full) mode="full" ;;
-  -h|--help) echo "usage: blitzkrieg upgrade [--check | --full]" >&2; exit 0 ;;
-  *) echo "error: unknown option: $1" >&2; exit 2 ;;
-esac
+CHECK_ONLY=0
+INCLUDE_STRATEGIES=0
+CLEAN_BUILD=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) CHECK_ONLY=1 ;;
+    --full|full) INCLUDE_STRATEGIES=1 ;;
+    --clean|clean) CLEAN_BUILD=1 ;;
+    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean]" >&2; exit 0 ;;
+    *) echo "error: unknown option: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+scope_label="core"
+[ "$INCLUDE_STRATEGIES" = "1" ] && scope_label="full"
+mode_label="incremental"
+[ "$CLEAN_BUILD" = "1" ] && mode_label="clean"
 
 cd "$repo_root"
 
@@ -166,8 +177,7 @@ cd "$repo_root"
 # variables here is what makes them testable on their own.
 REPO_ROOT="$repo_root"
 BUILD_WT="$build_wt"
-UPGRADE_MODE="$mode"
-export REPO_ROOT BUILD_WT UPGRADE_MODE ARTIFACTS DYLIB_DIRS RUST_STRATEGY_ROOTS CONFIG_DIR DIST_DIR LUA_STRATEGIES_DIR UPGRADE_SCRIPTS
+export REPO_ROOT BUILD_WT INCLUDE_STRATEGIES CLEAN_BUILD ARTIFACTS DYLIB_DIRS RUST_STRATEGY_ROOTS CONFIG_DIR DIST_DIR LUA_STRATEGIES_DIR UPGRADE_SCRIPTS
 lib="$repo_root/scripts/lib/upgrade-artifacts.sh"
 [ -f "$lib" ] || die "$lib is missing — this checkout is incomplete"
 . "$lib"
@@ -184,7 +194,7 @@ SRC_SHA=$(git -C "$repo_root" rev-parse "$UPGRADE_REMOTE_NAME/$SOURCE_REF")
 # `g<sha>` in `.core-lock`, which would turn the identity check in step 7 into a
 # guaranteed failure — every upgrade would build, install, then roll itself back.
 SRC_SHORT=$(git rev-parse --short=12 "$SRC_SHA")
-echo "source: $UPGRADE_REMOTE_NAME/$SOURCE_REF @ $SRC_SHORT"
+echo "source: $UPGRADE_REMOTE_NAME/$SOURCE_REF @ $SRC_SHORT (scope=$scope_label, mode=$mode_label)"
 
 step "1. production build worktree → source"
 # Create it when it is gone (or recreate a broken one) before touching it: the
@@ -202,49 +212,101 @@ git -C "$build_wt" checkout --detach "$SRC_SHA"
 git -C "$build_wt" reset --hard --quiet
 git -C "$build_wt" clean -fd --quiet
 
-step "2. build (release workspace + strategy cdylibs + panel bin + webui bundle; mode=$mode)"
-if [ "$mode" = "full" ]; then
-  echo "full mode: forcing clean workspace binaries + fresh webui npm ci + full script/strategy propagation"
-  ( cd "$build_wt" && cargo clean --release -p blitzkrieg-core -p blitzkrieg-launcher -p polymarket-extension -p blitzkrieg-ui-panel 2>/dev/null || true )
-fi
-( cd "$build_wt" && cargo build --release --workspace --locked )
-( cd "$build_wt/user_layer/parity_strategy" && cargo build --release --locked )
-for crate_toml in "$build_wt/user_layer/strategies"/*/Cargo.toml; do
-  [ -f "$crate_toml" ] || continue
-  ( cd "$(dirname "$crate_toml")" && cargo build --release --locked )
-done
-(
-  cd "$build_wt/ui/webapp/webui"
-  # The panel serves whatever dist/ the build writes, and step 4 installs it into
-  # the running checkout — a Rust-only upgrade shipped a stale panel (#244).
-  # The bare `[ -d node_modules ]` this replaces skipped the install forever
-  # after the first one, so a dependency ADDED to package.json never landed in
-  # the build worktree and the upgrade died at this build (2026-10-06: Rollup
-  # could not resolve @vue-flow/core). The verdict is the propagation library's
-  # file-mtime test — this script still touches no npm internals itself.
-  if [ "$mode" = "full" ] || ua_node_modules_stale "$build_wt/ui/webapp/webui"; then
-    npm ci
+step "1b. plan ($scope_label / $mode_label)"
+DEPLOYED_SHA_FILE="$repo_root/data/update/deployed-sha"
+DEPLOYED_STRAT_SHA_FILE="$repo_root/data/update/deployed-strategies-sha"
+old_core_sha=""
+old_strat_sha=""
+[ -f "$DEPLOYED_SHA_FILE" ] && old_core_sha=$(tr -d '[:space:]' < "$DEPLOYED_SHA_FILE")
+[ -f "$DEPLOYED_STRAT_SHA_FILE" ] && old_strat_sha=$(tr -d '[:space:]' < "$DEPLOYED_STRAT_SHA_FILE")
+
+ua_compute_plan "$build_wt" "$old_core_sha" "$old_strat_sha" "$SRC_SHA"
+export NEED_CORE NEED_WEBUI NEED_RUST_STRATEGIES NEED_LUA_STRATEGIES NEED_SCRIPTS
+echo "reason: $PLAN_REASON"
+echo "buckets: core=$NEED_CORE webui=$NEED_WEBUI rust_strategies=$NEED_RUST_STRATEGIES lua_strategies=$NEED_LUA_STRATEGIES scripts=$NEED_SCRIPTS"
+
+if [ "$NEED_CORE" = "0" ] && [ "$NEED_WEBUI" = "0" ] && \
+   [ "$NEED_RUST_STRATEGIES" = "0" ] && [ "$NEED_LUA_STRATEGIES" = "0" ] && \
+   [ "$NEED_SCRIPTS" = "0" ]; then
+  if [ "$CHECK_ONLY" = "1" ]; then
+    printf '\nUPGRADE --check OK (already up to date at %s for scope=%s; nothing to build or install)\n' \
+      "$SRC_SHORT" "$scope_label"
+  else
+    mkdir -p "$repo_root/data/update"
+    printf '%s\n' "$SRC_SHA" > "$DEPLOYED_SHA_FILE"
+    [ "$INCLUDE_STRATEGIES" = "1" ] && printf '%s\n' "$SRC_SHA" > "$DEPLOYED_STRAT_SHA_FILE"
+    printf '\nUPGRADE OK — already up to date at %s (scope=%s; nothing changed, live stack untouched)\n' \
+      "$SRC_SHORT" "$scope_label"
   fi
-  npm run build
-)
+  exit 0
+fi
+
+step "2. build (scope=$scope_label, mode=$mode_label)"
+if [ "$NEED_CORE" = "1" ]; then
+  if [ "$CLEAN_BUILD" = "1" ]; then
+    echo "clean mode: cleaning workspace release crates"
+    ( cd "$build_wt" && cargo clean --release -p blitzkrieg-core -p blitzkrieg-launcher -p polymarket-extension -p blitzkrieg-ui-panel 2>/dev/null || true )
+  fi
+  ( cd "$build_wt" && cargo build --release --workspace --locked )
+else
+  echo "skipping workspace Rust build (unchanged)"
+fi
+
+if [ "$NEED_RUST_STRATEGIES" = "1" ]; then
+  if [ "$CLEAN_BUILD" = "1" ]; then
+    echo "clean mode: cleaning Rust strategy release crates"
+    ( cd "$build_wt/user_layer/parity_strategy" && cargo clean --release 2>/dev/null || true )
+    for crate_toml in "$build_wt/user_layer/strategies"/*/Cargo.toml; do
+      [ -f "$crate_toml" ] || continue
+      ( cd "$(dirname "$crate_toml")" && cargo clean --release 2>/dev/null || true )
+    done
+  fi
+  ( cd "$build_wt/user_layer/parity_strategy" && cargo build --release --locked )
+  for crate_toml in "$build_wt/user_layer/strategies"/*/Cargo.toml; do
+    [ -f "$crate_toml" ] || continue
+    ( cd "$(dirname "$crate_toml")" && cargo build --release --locked )
+  done
+else
+  echo "skipping Rust strategy cdylib build (scope=$scope_label, unchanged)"
+fi
+
+if [ "$NEED_WEBUI" = "1" ]; then
+  (
+    cd "$build_wt/ui/webapp/webui"
+    if [ "$CLEAN_BUILD" = "1" ] || ua_node_modules_stale "$build_wt/ui/webapp/webui"; then
+      npm ci
+    fi
+    npm run build
+  )
+else
+  echo "skipping WebUI build (unchanged)"
+fi
 
 step "3a. local gate: blitzkrieg-core lib tests"
-# NO pipeline: the status must be cargo's own. `| tail -1` reports tail's status,
-# which is how a red suite shipped (#244).
-if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
-    cargo test -p blitzkrieg-core --lib 2>&1); then
-  printf '%s\n' "$gate_out" | tail -40 >&2
-  die "blitzkrieg-core lib tests failed — nothing was stopped or shipped"
+if [ "$NEED_CORE" = "1" ] || [ "$NEED_RUST_STRATEGIES" = "1" ]; then
+  # NO pipeline: the status must be cargo's own. `| tail -1` reports tail's status,
+  # which is how a red suite shipped (#244).
+  if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
+      cargo test -p blitzkrieg-core --lib 2>&1); then
+    printf '%s\n' "$gate_out" | tail -40 >&2
+    die "blitzkrieg-core lib tests failed — nothing was stopped or shipped"
+  fi
+  printf '%s\n' "$gate_out" | grep -E '^test result' | tail -3
+else
+  echo "skipped (no Rust changes in plan)"
 fi
-printf '%s\n' "$gate_out" | grep -E '^test result' | tail -3
 
 step "3b. local gate: panel check:all"
-if ! panel_out=$(cd "$build_wt/ui/webapp/webui" && npm run check:all 2>&1); then
-  printf '%s\n' "$panel_out" | grep -E 'RESULT: FAIL|error|✗' | head -20 >&2
-  printf '%s\n' "$panel_out" | tail -20 >&2
-  die "panel gates failed — nothing was stopped or shipped"
+if [ "$NEED_WEBUI" = "1" ]; then
+  if ! panel_out=$(cd "$build_wt/ui/webapp/webui" && npm run check:all 2>&1); then
+    printf '%s\n' "$panel_out" | grep -E 'RESULT: FAIL|error|✗' | head -20 >&2
+    printf '%s\n' "$panel_out" | tail -20 >&2
+    die "panel gates failed — nothing was stopped or shipped"
+  fi
+  printf '%s\n' "$panel_out" | grep -c 'RESULT: PASS' | sed 's/^/panel gates passed: /'
+else
+  echo "skipped (no WebUI changes in plan)"
 fi
-printf '%s\n' "$panel_out" | grep -c 'RESULT: PASS' | sed 's/^/panel gates passed: /'
 
 step "4. stage the release and report what it changes"
 STAGE="$repo_root/target/upgrade-stage-$(date +%Y%m%dT%H%M%S)"
@@ -253,25 +315,35 @@ ua_stage
 ua_drift
 echo "staged $(wc -l < "$STAGE/SHA256SUMS" | tr -d ' ') files at $STAGE"
 
-if [ "$mode" = "check" ]; then
-  printf '\nUPGRADE --check OK (built %s, gates green, release staged; live stack untouched)\n' \
-    "$SRC_SHORT"
+if [ "$CHECK_ONLY" = "1" ]; then
+  printf '\nUPGRADE --check OK (built %s, scope=%s, mode=%s, gates green, release staged; live stack untouched)\n' \
+    "$SRC_SHORT" "$scope_label" "$mode_label"
   exit 0
 fi
 
-step "5. stop the running stack (idempotent) and wait for the core to exit"
-"$release/blitzkrieg" stop || true
+NEED_RESTART=0
+if [ "$NEED_CORE" = "1" ] || [ "$NEED_WEBUI" = "1" ] || \
+   [ "$NEED_RUST_STRATEGIES" = "1" ] || [ "$NEED_LUA_STRATEGIES" = "1" ]; then
+  NEED_RESTART=1
+fi
+
 lock="$repo_root/data/trades/.core-lock"
-pid=""
-i=0
-while [ "$i" -lt 30 ]; do
-  pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$lock" 2>/dev/null || true)
-  if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then break; fi
-  sleep 1
-  i=$((i + 1))
-done
-[ "$i" -lt 30 ] || die "the previous core is still alive after 30s (pid $pid) — refusing to swap under a running stack"
-echo "stack stopped"
+if [ "$NEED_RESTART" = "1" ]; then
+  step "5. stop the running stack (idempotent) and wait for the core to exit"
+  "$release/blitzkrieg" stop || true
+  pid=""
+  i=0
+  while [ "$i" -lt 30 ]; do
+    pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$lock" 2>/dev/null || true)
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 1
+    i=$((i + 1))
+  done
+  [ "$i" -lt 30 ] || die "the previous core is still alive after 30s (pid $pid) — refusing to swap under a running stack"
+  echo "stack stopped"
+else
+  step "5. skip stack stop (scripts-only upgrade; live stack stays running)"
+fi
 
 step "6. install the release (previous versions kept as the rollback point)"
 ROLLBACK="$repo_root/target/rollback-$(date +%Y%m%dT%H%M%S)"
@@ -281,8 +353,22 @@ printf '%s\n' "$ROLLBACK" > "$repo_root/target/.last-rollback"
 ua_prune_rollbacks
 ua_install
 ua_verify
-echo "installed: $(echo $ARTIFACTS | tr ' ' ',') + $(wc -l < "$STAGE/dylibs.list" | tr -d ' ') cdylibs + the panel bundle + $CONFIG_DIR"
+dylib_cnt=$(wc -l < "$STAGE/dylibs.list" | tr -d ' ')
+lua_cnt=0
+[ -f "$STAGE/lua_strategies.list" ] && lua_cnt=$(wc -l < "$STAGE/lua_strategies.list" | tr -d ' ')
+script_cnt=0
+[ -f "$STAGE/scripts.list" ] && script_cnt=$(wc -l < "$STAGE/scripts.list" | tr -d ' ')
+echo "installed: core=$NEED_CORE dylibs=$dylib_cnt webui=$NEED_WEBUI lua_packages=$lua_cnt scripts=$script_cnt"
 echo "rollback point: $ROLLBACK"
+
+if [ "$NEED_RESTART" = "0" ]; then
+  mkdir -p "$repo_root/data/update"
+  printf '%s\n' "$SRC_SHA" > "$DEPLOYED_SHA_FILE"
+  [ "$INCLUDE_STRATEGIES" = "1" ] && printf '%s\n' "$SRC_SHA" > "$DEPLOYED_STRAT_SHA_FILE"
+  printf '\nUPGRADE OK — scripts updated to %s (live stack untouched; rollback: %s)\n' \
+    "$SRC_SHORT" "$ROLLBACK"
+  exit 0
+fi
 
 # Restore the previous set and bring it back up. Used by every failure from here
 # on: the stack must never be left stopped by a failed upgrade (#244).
@@ -314,9 +400,18 @@ while [ "$i" -lt "$READY_DEADLINE" ]; do
   # `[0-9a-f]*` after the token keeps this a prefix match on the sha rather than an
   # exact-length one: a future change to the stamp length must not be able to
   # silently turn this gate back into a guaranteed failure.
-  if grep -q "\"version\":\"[^\"]*g$SRC_SHORT[0-9a-f]*\"" "$lock" 2>/dev/null; then
-    ready="$SRC_SHORT"
-    break
+  if [ "$NEED_CORE" = "1" ]; then
+    if grep -q "\"version\":\"[^\"]*g$SRC_SHORT[0-9a-f]*\"" "$lock" 2>/dev/null; then
+      ready="$SRC_SHORT"
+      break
+    fi
+  else
+    live_pid=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$lock" 2>/dev/null || true)
+    live_ver=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$lock" 2>/dev/null || true)
+    if [ -n "$live_pid" ] && [ -n "$live_ver" ] && kill -0 "$live_pid" 2>/dev/null; then
+      ready="$live_ver"
+      break
+    fi
   fi
   sleep 2
   i=$((i + 2))
@@ -371,4 +466,11 @@ case "$code" in
     ;;
 esac
 
-printf '\nUPGRADE OK — production now runs %s (rollback: %s)\n' "$SRC_SHORT" "$ROLLBACK"
+mkdir -p "$repo_root/data/update"
+printf '%s\n' "$SRC_SHA" > "$DEPLOYED_SHA_FILE"
+if [ "$INCLUDE_STRATEGIES" = "1" ]; then
+  printf '%s\n' "$SRC_SHA" > "$DEPLOYED_STRAT_SHA_FILE"
+fi
+
+printf '\nUPGRADE OK — production now runs %s (scope=%s, mode=%s, rollback: %s)\n' \
+  "$SRC_SHORT" "$scope_label" "$mode_label" "$ROLLBACK"

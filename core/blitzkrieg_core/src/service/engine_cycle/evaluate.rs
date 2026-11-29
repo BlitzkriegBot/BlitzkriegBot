@@ -579,6 +579,16 @@ impl Core {
                     let until = now_ms + seconds * 1000;
                     self.policy_cooldowns
                         .insert(req.account_id.to_string(), until);
+                    // 禁止幽灵冻结：执行策略冷却同步写入带到期点的账户冻结门。
+                    let _ = self.set_account_gate(
+                        req.account_id.as_str(),
+                        format!("execution policy cooldown ({seconds}s)"),
+                        crate::service::GateReason::PolicyCooldown,
+                        Some(until),
+                        "policy",
+                        now_ms,
+                        None,
+                    );
                     tracing::info!(target: "strategy",
                         "policy cooldown: account={} {}s (entries resume at {})",
                         req.account_id, seconds, until);
@@ -1137,6 +1147,16 @@ impl Core {
                     let until = now_ms + seconds * 1000;
                     self.policy_cooldowns
                         .insert(req.account_id.to_string(), until);
+                    // 禁止幽灵冻结：执行策略冷却同步写入带到期点的账户冻结门。
+                    let _ = self.set_account_gate(
+                        req.account_id.as_str(),
+                        format!("execution policy cooldown ({seconds}s)"),
+                        crate::service::GateReason::PolicyCooldown,
+                        Some(until),
+                        "policy",
+                        now_ms,
+                        None,
+                    );
                     tracing::info!(target: "strategy",
                         "policy cooldown: account={} {}s (entries resume at {})",
                         req.account_id, seconds, until);

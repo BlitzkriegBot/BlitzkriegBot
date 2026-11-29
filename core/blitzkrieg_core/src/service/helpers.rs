@@ -444,6 +444,10 @@ pub(super) fn classify_rejection(err: &crate::model::CoreError) -> String {
         // the same family the per-order cap uses, so a chaos run's "why"
         // answer names the cap that bit instead of an other.other shrug.
         "risk.accountLimit".to_string()
+    } else if msg.starts_with("accounting audit halted") {
+        "risk.auditHalt".to_string()
+    } else if msg.contains("persistence fault") {
+        "risk.persistenceFault".to_string()
     } else {
         format!("{}.{}", code_label(err.code), "other")
     }

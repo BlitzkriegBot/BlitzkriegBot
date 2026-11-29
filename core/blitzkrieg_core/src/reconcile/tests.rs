@@ -807,9 +807,11 @@ fn unbalanced_ledger_is_structural() {
 /// On a SIMULATED venue in live mode (e.g. polysimulator), the executor books
 /// modeled official taker fees in TradeRecord while the paper site realigns
 /// cash under its own fee schedule (producing a recurring fee-level delta like
-/// +0.03466 USD). `trade_ledger_identity` must not halt entries there, while a
-/// real-money venue (`venue_simulated = false`) with the exact same drift must
-/// still fail structurally and halt.
+/// +0.03466 USD). `trade_ledger_identity` must not halt entries there.
+/// On a real-money live venue (`venue_simulated = false`), a POSITIVE surplus
+/// (actual > expected — lower real exchange fee or rebate) logs and asks to
+/// re-anchor without failing or halting, whereas a NEGATIVE deficit (actual <
+/// expected — missing cash) MUST still fail structurally and halt.
 #[test]
 fn simulated_venue_skips_trade_ledger_identity_fee_drift() {
     let anchor = clean_input().identity;
@@ -833,18 +835,41 @@ fn simulated_venue_skips_trade_ledger_identity_fee_drift() {
     assert!(c_sim.ok);
     assert!(c_sim.detail.contains("simulated venue"));
 
-    // Exact same drift on a real-money venue MUST still fail structurally and halt.
-    let mut real = sim;
-    real.venue_simulated = false;
-    let r_real = audit_accounting(&real, Some(&anchor));
-    assert!(!r_real.ok);
-    assert!(r_real.structural_failure);
-    assert!(r_real.halt_entries);
-    let c_real = r_real
+    // Real-money live venue with POSITIVE surplus (cheaper fee / rebate):
+    // must PASS and signal re-anchor, never fail or halt.
+    let mut real_surplus = sim.clone();
+    real_surplus.venue_simulated = false;
+    let r_surplus = audit_accounting(&real_surplus, Some(&anchor));
+    assert!(
+        r_surplus.ok,
+        "live positive surplus (lower exchange fee) must not fail: {r_surplus:?}"
+    );
+    assert!(!r_surplus.structural_failure);
+    assert!(!r_surplus.halt_entries);
+    assert!(r_surplus.reanchor_needed);
+    let c_surplus = r_surplus
         .checks
         .iter()
         .find(|c| c.name == "trade_ledger_identity")
         .unwrap();
-    assert!(!c_real.ok);
-    assert_eq!(c_real.drift, dec!(0.03466));
+    assert!(c_surplus.ok);
+    assert_eq!(c_surplus.drift, dec!(0.03466));
+
+    // Real-money live venue with NEGATIVE deficit (missing cash):
+    // MUST still fail structurally and halt.
+    let mut real_deficit = sim;
+    real_deficit.venue_simulated = false;
+    real_deficit.identity.balance = anchor.balance + dec!(1.68534) - dec!(0.03466);
+    let r_deficit = audit_accounting(&real_deficit, Some(&anchor));
+    assert!(!r_deficit.ok);
+    assert!(r_deficit.structural_failure);
+    assert!(r_deficit.halt_entries);
+    assert!(!r_deficit.reanchor_needed);
+    let c_deficit = r_deficit
+        .checks
+        .iter()
+        .find(|c| c.name == "trade_ledger_identity")
+        .unwrap();
+    assert!(!c_deficit.ok);
+    assert_eq!(c_deficit.drift, dec!(-0.03466));
 }

@@ -280,6 +280,12 @@ pub struct AuditReport {
     pub open_buys: usize,
     pub seen_trades: u64,
     pub note: String,
+    /// True when `trade_ledger_identity` observed a favorable positive surplus
+    /// on a live venue (actual balance+receivable > expected — e.g. lower
+    /// actual exchange fee or rebate) and asks the caller to re-anchor without
+    /// failing or halting. Omitted from wire JSON to preserve frozen fixtures.
+    #[serde(skip)]
+    pub reanchor_needed: bool,
 }
 
 impl AuditReport {
@@ -329,6 +335,7 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
     // The instant whose correction, if any, is claimed by this report — None
     // until trade_leg settles (filled below out of the report assembly).
     let mut realign_spent: Option<i64> = None;
+    let mut reanchor_needed = false;
 
     // 1) The ledger's own cash identity. Structural: both sides are the same
     //    struct, so a failure is a bug in the ledger, not a stale read.
@@ -440,30 +447,53 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                     )),
                     Some(a) => {
                         let expected = id.expected_after(a);
-                        // Issue #921: the venue's own correction explains a residual
-                        // ONCE, within a freshness window. The slot is never cleared by
-                        // its writer, so without the two brackets below any later
-                        // residual that happens to equal the standing delta would keep
-                        // borrowing it as an excuse — forever, and once per audit —
-                        // and the cross-source "repeat to halt" would never strike.
-                        // Two brackets:
-                        //  - one-shot: the attribution mark (`realign_explained_at`,
-                        //    set by the caller after a previous audit that used this
-                        //    correction) declines a second use;
-                        //  - fresh: a correction older than REALIGN_EXPLAIN_TTL_MS is
-                        //    declined too (the venue reports every sweep, so the
-                        //    standing truth is always reapplied in practice).
-                        //
-                        // A DECLINED matcher is still a failure and now STRUCTURAL:
-                        // the residual is no longer believed to be the venue's number,
-                        // so there is "no fetch race to forgive" and entries halt at
-                        // once instead of on a repeat that explained-away would never
-                        // let arrive. Either way the detail states the offered
-                        // correction and the refusal reason — loud, not silent.
-                        let matcher = input
-                            .ledger_realigned
-                            .filter(|(_, d)| (id.total() - expected - d).abs() <= AUDIT_TOL_USD);
-                        let declined: Option<&str> = matcher.as_ref().and_then(|(at_ms, _)| {
+                        let surplus = id.total() - expected;
+                        if input.live && surplus > AUDIT_TOL_USD {
+                            // Live positive surplus (actual balance+receivable > expected):
+                            // typically a lower real exchange fee, fee tier discount, or
+                            // rebate. This is favorable, NOT a cash leak — log and
+                            // re-anchor without failing, popping alerts, or halting.
+                            reanchor_needed = true;
+                            checks.push(AuditCheck {
+                                name: "trade_ledger_identity".into(),
+                                ok: true,
+                                structural: false,
+                                expected,
+                                actual: id.total(),
+                                drift: surplus,
+                                detail: format!(
+                                    "live positive surplus ({surplus:+} USD: actual {} > expected {} — \
+                                     lower venue fee / rebate); re-anchored without halting",
+                                    id.total(),
+                                    expected,
+                                ),
+                                offenders: Vec::new(),
+                            });
+                        } else {
+                            // Issue #921: the venue's own correction explains a residual
+                            // ONCE, within a freshness window. The slot is never cleared by
+                            // its writer, so without the two brackets below any later
+                            // residual that happens to equal the standing delta would keep
+                            // borrowing it as an excuse — forever, and once per audit —
+                            // and the cross-source "repeat to halt" would never strike.
+                            // Two brackets:
+                            //  - one-shot: the attribution mark (`realign_explained_at`,
+                            //    set by the caller after a previous audit that used this
+                            //    correction) declines a second use;
+                            //  - fresh: a correction older than REALIGN_EXPLAIN_TTL_MS is
+                            //    declined too (the venue reports every sweep, so the
+                            //    standing truth is always reapplied in practice).
+                            //
+                            // A DECLINED matcher is still a failure and now STRUCTURAL:
+                            // the residual is no longer believed to be the venue's number,
+                            // so there is "no fetch race to forgive" and entries halt at
+                            // once instead of on a repeat that explained-away would never
+                            // let arrive. Either way the detail states the offered
+                            // correction and the refusal reason — loud, not silent.
+                            let matcher = input.ledger_realigned.filter(|(_, d)| {
+                                (id.total() - expected - d).abs() <= AUDIT_TOL_USD
+                            });
+                            let declined: Option<&str> = matcher.as_ref().and_then(|(at_ms, _)| {
                             if input
                                 .realign_explained_at
                                 .map(|t| t >= *at_ms)
@@ -476,59 +506,60 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
                                 None
                             }
                         });
-                        let explained = matcher.is_some() && declined.is_none();
-                        let mut c = AuditCheck::new(
-                            "trade_ledger_identity",
-                            // Structural = NO acceptable explanation: the books are
-                            // local and same-source, halting at once is right. The
-                            // ONLY thing that downgrades to cross-source is an
-                            // accepted (one-shot, fresh) venue correction.
-                            !explained,
-                            expected,
-                            id.total(),
-                            format!(
-                                "balance+receivable ({}) since anchor vs trade records: realized {} → {} ({:+}), \
-                         open cash paid {} → {} ({:+}), returned {} → {} ({:+}), receivable {} → {} ({:+})",
+                            let explained = matcher.is_some() && declined.is_none();
+                            let mut c = AuditCheck::new(
+                                "trade_ledger_identity",
+                                // Structural = NO acceptable explanation: the books are
+                                // local and same-source, halting at once is right. The
+                                // ONLY thing that downgrades to cross-source is an
+                                // accepted (one-shot, fresh) venue correction.
+                                !explained,
+                                expected,
                                 id.total(),
-                                a.realized,
-                                id.realized,
-                                id.realized - a.realized,
-                                a.spent,
-                                id.spent,
-                                id.spent - a.spent,
-                                a.received,
-                                id.received,
-                                id.received - a.received,
-                                a.receivable,
-                                id.receivable,
-                                id.receivable - a.receivable,
-                            ),
-                        );
-                        if let Some((at_ms, d)) = matcher {
-                            if explained {
-                                c.detail.push_str(&format!(
+                                format!(
+                                    "balance+receivable ({}) since anchor vs trade records: realized {} → {} ({:+}), \
+                         open cash paid {} → {} ({:+}), returned {} → {} ({:+}), receivable {} → {} ({:+})",
+                                    id.total(),
+                                    a.realized,
+                                    id.realized,
+                                    id.realized - a.realized,
+                                    a.spent,
+                                    id.spent,
+                                    id.spent - a.spent,
+                                    a.received,
+                                    id.received,
+                                    id.received - a.received,
+                                    a.receivable,
+                                    id.receivable,
+                                    id.receivable - a.receivable,
+                                ),
+                            );
+                            if let Some((at_ms, d)) = matcher {
+                                if explained {
+                                    c.detail.push_str(&format!(
                             "; residual is the venue's own ledger correction ({d:+} at {at_ms}): \
                              cash was set from the venue, the trade record has not caught up — \
                              ONE-SHOT excuse: it is claimed for this audit (issue #921), \
                              the slot is marked spent and a lingering residual next audit \
                              comes back unexplained"
                         ));
-                                realign_spent = Some(at_ms);
-                            } else {
-                                c.detail.push_str(&format!(
+                                    realign_spent = Some(at_ms);
+                                } else {
+                                    c.detail.push_str(&format!(
                             "; residual matches the venue's ledger correction (Δ{d:+} at {at_ms}) \
                              but the excuse is REFUSED: {} — downgraded back to STRUCTURAL (issue #921)",
                             declined.unwrap_or_default()
                         ));
+                                }
                             }
+                            if input.seen_trades == 0 {
+                                // Nothing has been closed yet, so the trade record says nothing
+                                // about the cash beyond "no realized PnL" — still a real check
+                                // (an unexplained cash move shows up immediately), but say so.
+                                c.detail.push_str("; no closed trades yet");
+                            }
+                            checks.push(c);
                         }
-                        if input.seen_trades == 0 {
-                            // Nothing has been closed yet, so the trade record says nothing
-                            // about the cash beyond "no realized PnL" — still a real check
-                            // (an unexplained cash move shows up immediately), but say so.
-                            c.detail.push_str("; no closed trades yet");
-                        }
-                        checks.push(c);
                     }
                 }
             }
@@ -617,5 +648,6 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
         open_buys: input.open_buys,
         seen_trades: input.seen_trades,
         note,
+        reanchor_needed,
     }
 }

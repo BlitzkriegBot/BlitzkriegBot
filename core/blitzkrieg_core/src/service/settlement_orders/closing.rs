@@ -127,12 +127,26 @@ impl Core {
                     now_ms,
                 );
                 if account_tripped {
+                    let losses = self.breaker.consecutive_losses(&account_key);
+                    let until = self.breaker.halted_until_ms(&account_key);
+                    // 禁止幽灵冻结：账户级连亏熔断必须挂入账户冻结门并附带自动过期时间。
+                    let _ = self.set_account_gate(
+                        closed.account_id.as_str(),
+                        format!(
+                            "consecutive-loss breaker: {losses} losses ({cooldown_sec}s cooldown)"
+                        ),
+                        crate::service::GateReason::AccountBreaker,
+                        Some(until),
+                        "breaker",
+                        now_ms,
+                        None,
+                    );
                     self.emit(Event::RiskAlert {
                         code: CoreErrorCode::RiskRejected,
                         message: format!(
                             "consecutive-loss breaker tripped for account {}: {} losses, halting its new entries {}s",
                             closed.account_id.as_str(),
-                            self.breaker.consecutive_losses(&account_key),
+                            losses,
                             cooldown_sec
                         ),
                     });
@@ -441,11 +455,16 @@ impl Core {
         // count captured before the close. A reversed loss drops the account
         // streak (lifting a halt its own threshold caused); a reversed win
         // restores the streak the win had reset.
-        self.breaker.retract(
-            &crate::risk::limits::account_breaker_key(closed.account_id.as_str()),
-            closed.net_pnl_usd,
-            cred.account_streak_before,
-        );
+        let acct_key = crate::risk::limits::account_breaker_key(closed.account_id.as_str());
+        self.breaker
+            .retract(&acct_key, closed.net_pnl_usd, cred.account_streak_before);
+        if !self.breaker.is_halted(&acct_key, now_ms)
+            && self
+                .account_gate(closed.account_id.as_str())
+                .is_some_and(|g| g.reason_kind == crate::service::GateReason::AccountBreaker)
+        {
+            self.clear_account_gate(closed.account_id.as_str());
+        }
         tracing::warn!(
             order_id = %d.order_id,
             token = %d.token_id,

@@ -143,6 +143,8 @@
 | `risk.setSystemic` | `{ maxSingleLossUsd?, maxDailyDrawdownUsd?, maxPositionSize?, maxConsecutiveLosses?, cooldownMinutes?, maxTotalPosition?, maxTotalExposureUsd?, maxCorrelationUsd?, globalKillSwitchLossUsd?, reason? }` —— 九项系统性限额，全部可选（只改点名的字段），金额/股数走 decimal-STRING（`"0"` = off） | `SystemicLimitUpdate`：`{ applied: [{field, from, to, effect}], atMs, actor, reason?, persisted: false, note }` —— `effect` ∈ `live`（六项限额，逐笔入场现场判读）/ `next_session`（回撤预算 + 连亏/冷静期对，启动才武装）；`persisted` = `true`（文件先落：`.env` 是唯一真值，落盘失败整体拒绝；无 env 层的测试/回测核如实报 `false`）。空 patch（不点任何字段）拒绝 |
 | `risk.setExit` | `{ stopLossPct?, takeProfitPct?, forceExitSec?, trailingEnabled?, reason? }` —— Gate 4 逐笔绑定的退出三项 + trailing 总开关。百分比走 decimal-STRING 且必须 > 0（≤0 拒绝）；`forceExitSec: 0` = **关闭强平**（合法的出厂开关位，负值拒绝） | `ExitSetUpdate`：`{ applied: [{field, from, to, effect: "live"}], atMs, actor, reason?, persisted: false, note }` —— 三项对**新入场**立即生效（Gate 4 每意图现场绑定），退出扫描读同一活配置，已开仓位同步跟随；`persisted` = `true`（文件先落 + 缓存从文件重派生；无 env 层如实报 `false`），重启回落启动 flag/env/TOML |
 | `risk.limits` | `{}` | `{ version, account: {id, limits}, global: {limits}, exit: {stopLossPct, takeProfitPct, forceExitSec, trailingEnabled} }` —— 生效矩阵 + 来源披露（E26 §4.4）。**取 Core 锁**逐次从活 risk config 组装（`risk.setLimits`/`risk.setSystemic` 热写矩阵，boot 冻结快照会答出已不在生效的值），非只读锁免 |
+| `risk.tradingWindows.get` | `{ account? }` —— 缺省回落默认账户 `default` | `{ version, accountId, windows: <AccountTradingWindows>, activeNow: { nowMs, accountAllowed, accountReason?, groups, strategies } }` —— **只读**（ReadOnly 放行）：返回该账户的账户级/分组级/策略级交易时间窗配置，以及当前时刻 `activeNow` 的实时准入求值 |
+| `risk.tradingWindows.set` | `{ account?, windows: <AccountTradingWindows> }` —— `account` 缺省回落 `default` | 同 `risk.tradingWindows.get` 返回形状（`{ version, accountId, windows, activeNow }`）—— **写方法**（ReadOnly 拒绝）：校验后热写引擎并持久化，失败返回 `INVALID_PARAMS` 且不动内存 |
 
 #### 2.5.2 轮次时间周期 / 行情插件 / 凭据：设置卡三对读写（next_session 族，2026-10-26 补册）
 
@@ -184,12 +186,14 @@
 | `unified.confirm` | `{ title, listings: [PlatformListing…≥2], actor? }` —— `listings` 必须来自**不同** venue；`actor` 缺省 `"panel"` | `{ version, event: {id, title, status, venues[]} }` —— 账本侧全部重校验（标题、资产、一挂牌一事件）；被拒的 confirm 原样报错、不动任何东西 |
 | `unified.revoke` | `{ eventId, actor? }` | `{ version, revoked: "&lt;eventId&gt;" }` —— 撤回已确认映射（账本审计 + Engine 副本同步移除，策略立即看不见） |
 
-#### 2.5.6 跨所套利腿配置：arb.config.set / arb.config.get（Wire contract v1，2026-10-26 补册）
+#### 2.5.6 跨所套利腿配置与状态：arb.config.* / arb.status（Wire contract v1）
 
 | method | params | result |
 |:---|:---|:---|
 | `arb.config.set` | `{ version: 1, legAVenue, legAAccount, legBVenue, legBAccount, pairs: [asset…], actor? }` —— fail-closed 逐字段校验：`version` 必须为 1、四腿字段非空、两 venue 必须不同、账户必须存在且（绑定时）覆盖本腿 venue、`pairs` 非空；每条拒绝都是 APPLICATION 错误**点名**出错字段 | `{ version, configured: true }` —— 写入 = accounts.toml `[cross_venue_arb]` + 内存镜像 + engine push **同一事务**（被拒的写什么都不动）；下次 boot 重读文件（手改坏文件 fail-closed） |
 | `arb.config.get` | `{}` | 配置态：`{ version, configured: true, legAVenue, legAAccount, legBVenue, legBAccount, pairs }`；未配置态：`{ version, configured: false, legAVenue: null, legAAccount: null, legBVenue: null, legBAccount: null, pairs: [] }` —— **永无部分形状** |
+| `arb.config.clear` | `{ actor? }` —— 缺省 `"panel"` | `{ version, configured: false }` —— **写方法**（ReadOnly 拒绝）：原子清除已持久化的跨所套利双腿配置与内存/引擎镜像；持久化失败报错且不动现状 |
+| `arb.status` | `{}` | `{ version, configured, running, config, readiness[], scanner[], activePairs[], summary: { netPnlUsd, wins, losses, closedTrades, activePairs, ordersCount }, orders[], trades[] }` —— **只读**（ReadOnly 放行）：返回跨所套利实时驾驶舱状态（双腿配置、就绪检查、价差扫描、活跃配对、汇总盈亏及近期委托/成交） |
 
 ### 2.10 账户簿运行时管理 + 显示指针（2026-10-26 补册）
 

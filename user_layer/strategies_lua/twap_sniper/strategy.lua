@@ -17,8 +17,21 @@ local thesis_slot_seen = nil
 function bk_thesis_death(h)
     local params = bk.params and bk.params() or {}
     local exit_bid = tonumber(params["thesis_exit_bid"])
-    if exit_bid == nil then exit_bid = 0.72 end
-    if exit_bid <= 0 or h == nil or h.token_id == nil then
+    if exit_bid == nil then exit_bid = 0 end
+    local drop_pct = tonumber(params["thesis_exit_drop_pct"])
+    if drop_pct == nil then drop_pct = 35 end
+    if h == nil or h.token_id == nil then
+        return false
+    end
+    local floor_px = (exit_bid > 0) and exit_bid or 0
+    local entry_px = tonumber(h.entry_price)
+    if drop_pct > 0 and entry_px ~= nil and entry_px > 0 then
+        local rel_floor = entry_px * (1 - drop_pct / 100)
+        if rel_floor > floor_px then
+            floor_px = rel_floor
+        end
+    end
+    if floor_px <= 0 then
         return false
     end
     local round = bk.round and bk.round() or nil
@@ -37,12 +50,12 @@ function bk_thesis_death(h)
     if px == nil or px <= 0 then
         return false
     end
-    if px > exit_bid then
+    if px > floor_px then
         thesis_breach_since[h.token_id] = nil
         return false
     end
     local confirm_ms = tonumber(params["thesis_exit_confirm_ms"])
-    if confirm_ms == nil then confirm_ms = 3000 end
+    if confirm_ms == nil then confirm_ms = 500 end
     local now_ms = bk.now_ms and bk.now_ms() or nil
     if confirm_ms <= 0 or now_ms == nil then
         return true

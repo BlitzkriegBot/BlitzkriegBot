@@ -19,8 +19,61 @@
 --   death cond 3 : not applied — there is no time-tightened reversal band
 --   enforcement  : bk_thesis_death returns false; the runtime injects no exit
 
-function bk_thesis_death(_h)
-    return false
+local thesis_breach_since = {}
+local thesis_slot_seen = nil
+
+function bk_thesis_death(h)
+    local params = bk.params and bk.params() or {}
+    local exit_bid = tonumber(params["thesis_exit_bid"])
+    if exit_bid == nil then exit_bid = 0 end
+    local drop_pct = tonumber(params["thesis_exit_drop_pct"])
+    if drop_pct == nil then drop_pct = 35 end
+    if h == nil or h.token_id == nil then
+        return false
+    end
+    local floor_px = (exit_bid > 0) and exit_bid or 0
+    local entry_px = tonumber(h.entry_price)
+    if drop_pct > 0 and entry_px ~= nil and entry_px > 0 then
+        local rel_floor = entry_px * (1 - drop_pct / 100)
+        if rel_floor > floor_px then
+            floor_px = rel_floor
+        end
+    end
+    if floor_px <= 0 then
+        return false
+    end
+    local round = bk.round and bk.round() or nil
+    if round ~= nil and round.slot ~= nil and round.slot ~= thesis_slot_seen then
+        thesis_breach_since = {}
+        thesis_slot_seen = round.slot
+    end
+    local book = bk.book and bk.book(h.token_id) or nil
+    if book == nil or book.fresh ~= true then
+        return false
+    end
+    local px = tonumber(book.best_bid)
+    if px == nil or px <= 0 then
+        px = tonumber(book.mid)
+    end
+    if px == nil or px <= 0 then
+        return false
+    end
+    if px > floor_px then
+        thesis_breach_since[h.token_id] = nil
+        return false
+    end
+    local confirm_ms = tonumber(params["thesis_exit_confirm_ms"])
+    if confirm_ms == nil then confirm_ms = 500 end
+    local now_ms = bk.now_ms and bk.now_ms() or nil
+    if confirm_ms <= 0 or now_ms == nil then
+        return true
+    end
+    local since = thesis_breach_since[h.token_id]
+    if since == nil then
+        thesis_breach_since[h.token_id] = now_ms
+        return false
+    end
+    return (now_ms - since) >= confirm_ms
 end
 
 -- BEGIN common/decimal.lua

@@ -129,7 +129,7 @@ impl Core {
                 received,
             },
             reserved: ledger.map(|l| l.reserved()).unwrap_or(Decimal::ZERO),
-            ledger_balanced: ledger.map(|l| l.is_balanced()).unwrap_or(true),
+            ledger_balanced: ledger.map(|l| l.is_balanced()).unwrap_or(false),
             unfunded_reserved: ledger
                 .map(|l| l.unfunded_reserved())
                 .unwrap_or(Decimal::ZERO),

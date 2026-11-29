@@ -338,6 +338,51 @@ impl Core {
                     None => self.maker_exit_price(&job.token, job.price),
                 }
             };
+            // #332 (Direction A): preserve unconditional `thesis_death_exit`
+            // execution, but emit a rate-limited WARN when the executable bid
+            // is dislocated beyond `max_bid_wick_pct` below the live mid so
+            // execution quality stays observable in logs and post-mortems.
+            if job.reason == ExitReason::ThesisDeathExit
+                && let Some(book) = self.books.get(&job.token)
+            {
+                let view = crate::exit_policy::BookView::from_book(book, book.received_ms);
+                let threshold = self.config.positions.exit.max_bid_wick_pct;
+                if view.mid_price > Decimal::ZERO
+                    && job.price > Decimal::ZERO
+                    && job.price < view.mid_price
+                {
+                    let wick_pct =
+                        (view.mid_price - job.price) / view.mid_price * Decimal::ONE_HUNDRED;
+                    if wick_pct > threshold {
+                        let repeat_ms = self
+                            .config
+                            .positions
+                            .stop_suppression_repeat_sec
+                            .max(1)
+                            .saturating_mul(1_000);
+                        let should_warn = self
+                            .thesis_wick_warned_at
+                            .get(&job.position_id)
+                            .is_none_or(|last| now_ms.saturating_sub(*last) >= repeat_ms);
+                        if should_warn {
+                            self.thesis_wick_warned_at
+                                .insert(job.position_id.clone(), now_ms);
+                            self.thesis_wick_warn_count += 1;
+                            tracing::warn!(
+                                target: "exit",
+                                position_id = %job.position_id,
+                                token = %job.token,
+                                strategy = %job.strategy,
+                                bid = %job.price,
+                                mid = %view.mid_price,
+                                wick_pct = %wick_pct.round_dp(2),
+                                threshold_pct = %threshold,
+                                "thesis_death_exit executing on dislocated bid (unconditional close preserved; #332)"
+                            );
+                        }
+                    }
+                }
+            }
             let order = OrderRequest {
                 token_id: job.token.clone(),
                 condition_id: job.condition_id,

@@ -170,6 +170,10 @@ pub struct Core {
     /// line when the withhold first hits a position, the entry cleared as
     /// soon as a fresh bid resolves it again.
     withheld_exit_logged: std::collections::HashSet<String>,
+    /// #332: per-position rate-limit timestamp (ms) and total count of
+    /// dislocated-bid warnings emitted on unconditional `thesis_death_exit`.
+    thesis_wick_warned_at: std::collections::HashMap<String, i64>,
+    thesis_wick_warn_count: u64,
     /// Entry-rejection tuples already logged (same 2026-11-08 find, entry
     /// side): while a gate holds (loss breaker, capacity, …) the strategy
     /// re-emits candidates every tick and the identical INFO line ran at

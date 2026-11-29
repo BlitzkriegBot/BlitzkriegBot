@@ -862,6 +862,8 @@ impl Core {
             },
             strategy_exits: Vec::new(),
             withheld_exit_logged: std::collections::HashSet::new(),
+            thesis_wick_warned_at: std::collections::HashMap::new(),
+            thesis_wick_warn_count: 0,
             entry_reject_logged: std::collections::HashSet::new(),
             engine: None,
             strategy_declarations: HashMap::new(),

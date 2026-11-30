@@ -204,7 +204,9 @@ impl KalshiRest {
             Some(creds) => Some(RequestSigner::from_pem(creds.key_id, &creds.key_pem)?),
             None => None,
         };
-        let mut builder = reqwest::Client::builder().timeout(config.timeout);
+        let mut builder = reqwest::Client::builder()
+            .timeout(config.timeout)
+            .tcp_nodelay(true);
         // reqwest reads env proxies AND (on macOS) the system proxy config;
         // when the operator's ambient proxy is down or refuses loopback,
         // every mock-server request dies through it. The tests opt out

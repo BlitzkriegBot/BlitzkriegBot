@@ -362,6 +362,7 @@ pub async fn spawn_from_env(
     // goes through this one so the two paths stay independent.
     let sweep_http = crate::proxy::apply_reqwest(
         reqwest::Client::builder()
+            .tcp_nodelay(true)
             .user_agent(SWEEP_UA)
             .default_headers({
                 let mut h = reqwest::header::HeaderMap::new();

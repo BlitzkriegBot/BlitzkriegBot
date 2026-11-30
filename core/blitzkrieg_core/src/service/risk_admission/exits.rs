@@ -423,7 +423,13 @@ impl Core {
             ));
         }
         self.pending_venue_cancels.push((venue, venue_order_id));
+        self.order_activity_notify.notify_waiters();
         Ok(())
+    }
+
+    /// Clone the event-driven wakeup notifier for live order executors.
+    pub fn order_activity_notify(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        std::sync::Arc::clone(&self.order_activity_notify)
     }
 
     /// Drain the venue-cancel queue: once. The bridge must forward each id as

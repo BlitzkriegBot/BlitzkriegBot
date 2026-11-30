@@ -262,7 +262,9 @@ impl PredictRest {
     pub fn new(config: RestConfig, credentials: Option<Credentials>) -> Result<Self, PredictError> {
         Self::validate_base_url(&config.base_url)?;
         let creds = credentials.unwrap_or_default();
-        let mut builder = reqwest::Client::builder().timeout(config.timeout);
+        let mut builder = reqwest::Client::builder()
+            .timeout(config.timeout)
+            .tcp_nodelay(true);
         // reqwest reads env proxies AND (on macOS) the system proxy config;
         // when the operator's ambient proxy is down or refuses loopback,
         // every mock-server request dies through it. The tests opt out

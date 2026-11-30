@@ -82,12 +82,16 @@ const SWEEP_FAILURE_FREEZE: u32 = 3;
 /// of letting the freeze rest on inference.
 const PLACE_FAILURE_PROBE: u32 = 3;
 
-/// The fill-confirmation window: one active sweep period (~2s). A placement
-/// whose fill the sweep observes INSIDE this window does not book yet — the
-/// order stays non-terminal (reported OPEN) and the fill confirms at the NEXT
-/// sweep so instant simulated matches still model queue delay without
-/// stalling the panel for 10+ seconds.
-const FILL_CONFIRM_MS: i64 = (EXECUTOR_TICK_MS * ACTIVE_SWEEP_EVERY_TICKS) as i64;
+/// Fetch `/v1/data/trades` once every 5 reconciliation sweeps instead of every
+/// sweep: live trade rows omit our order ids, so routine fill attribution uses
+/// immediate matched POST acks plus `filled_orders`, while periodic trade
+/// fetches still keep `outcome_polarity` fresh for settlement fallback.
+const TRADES_SWEEP_EVERY: u64 = 5;
+
+/// Fill-confirmation deferral window in milliseconds. Zero so matched acks book
+/// immediately at POST time and resting maker fills confirm on the very next
+/// reconciliation sweep without artificial lag.
+const FILL_CONFIRM_MS: i64 = 0;
 
 /// Sweep cadence in ticks: accelerated while unconfirmed placements exist,
 /// idle cadence otherwise.
@@ -404,6 +408,7 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut since_sweep: u64 = 0;
+    let mut sweep_count: u64 = 0;
     let mut sweep_failures: u32 = 0;
     let mut place_failures: u32 = 0;
     // Trade rows already reported to the host (dedup by trade id so a sweep
@@ -411,9 +416,7 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
     let mut seen_trades: std::collections::HashSet<String> = std::collections::HashSet::new();
     // Orders this process placed, keyed by venue id: the place ack's fill
     // verdict (maker/taker at place time) + when. Serves the orphan sweep's
-    // grace window AND the #876 fill-confirmation window (a just-placed
-    // order stays non-terminal for one sweep cycle; its fill confirms at the
-    // next sweep, with the role the ack decided).
+    // grace window and maker/taker role attribution for resting fills.
     let mut placements: std::collections::HashMap<String, Placement> =
         std::collections::HashMap::new();
     // Token id → the venue's own outcome word for it ("Up"/"Down"), watched
@@ -472,7 +475,15 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
     }
 
     loop {
-        tick.tick().await;
+        let tick_fired = if let Some(wake) = host.wait_order_activity() {
+            tokio::select! {
+                _ = tick.tick() => true,
+                _ = wake => false,
+            }
+        } else {
+            tick.tick().await;
+            true
+        };
 
         // 1) Cancels first (same serialization rule as the sibling executors:
         //    the old order is gone before a replacement is submitted).
@@ -494,17 +505,50 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
         if cancel_strikes == 0 {
             for order in host.take_pending_orders("polysimulator").await {
                 match place(&client, &order).await {
-                    Ok((venue_id, crossed)) => {
+                    Ok(ack) => {
                         place_failures = 0;
-                        placements.insert(
-                            venue_id.clone(),
-                            Placement {
-                                crossed,
-                                placed_ms: now_ms(),
-                            },
-                        );
+                        let venue_id = ack.venue_id;
                         host.on_order_accepted(&order.core_order_id, &venue_id)
                             .await;
+                        if ack.crossed == Some(true) {
+                            let (price, size) = matched_ack_price_and_size(
+                                &order,
+                                ack.making_amount.as_deref(),
+                                ack.taking_amount.as_deref(),
+                            );
+                            let trade_id = format!("fill:{venue_id}");
+                            seen_trades.insert(trade_id.clone());
+                            let fee = official_taker_fee_usd(price, size);
+                            eprintln!(
+                                "polysimulator-extension: immediate matched fill {trade_id} {} {size}@{price} role=taker official_taker_fee_usd={fee}",
+                                match order.side {
+                                    Side::Buy => "BUY",
+                                    Side::Sell => "SELL",
+                                }
+                            );
+                            host.on_fill(MarketFill {
+                                order_id: venue_id,
+                                trade_id: Some(trade_id),
+                                token_id: order.token_id.clone(),
+                                side: order.side,
+                                price,
+                                size,
+                                status: FillStatus::Matched,
+                                ts_ms: now_ms(),
+                                tx_hash: None,
+                                maker: Some(false),
+                                venue_fee_usd: None,
+                            })
+                            .await;
+                        } else {
+                            placements.insert(
+                                venue_id,
+                                Placement {
+                                    crossed: ack.crossed,
+                                    placed_ms: now_ms(),
+                                },
+                            );
+                        }
                     }
                     Err(e) if e.code == CoreErrorCode::Timeout => {
                         place_failures += 1;
@@ -527,11 +571,16 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
         }
 
         // 3) Periodic reconciliation sweep (accelerated while placements await fill).
+        if !tick_fired {
+            continue;
+        }
         since_sweep += 1;
         if since_sweep < sweep_cadence_ticks(!placements.is_empty()) {
             continue;
         }
         since_sweep = 0;
+        let fetch_trades = sweep_count.is_multiple_of(TRADES_SWEEP_EVERY);
+        sweep_count = sweep_count.wrapping_add(1);
         match sweep(
             &host,
             &client,
@@ -539,6 +588,7 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
             &mut placements,
             &mut outcome_polarity,
             host.orphan_grace_ms(),
+            fetch_trades,
         )
         .await
         {
@@ -655,7 +705,41 @@ fn place_body_for(side: &Side, price: Decimal, shares: Decimal, token_id: &str) 
 /// crossed → taker; `live` → rested → maker; unreadable → unknown). The
 /// verdict is decided ONCE here: the venue's FILLED list carries no role, so
 /// this is what the sweep-confirmed fill later books from (#876).
-async fn place(client: &PolySimRest, order: &PendingOrder) -> CoreResult<(String, Option<bool>)> {
+struct PlaceAck {
+    venue_id: String,
+    crossed: Option<bool>,
+    making_amount: Option<String>,
+    taking_amount: Option<String>,
+}
+
+/// Derive `(fill_price, fill_size)` from a `matched` POST ack's 1e6-scaled
+/// `makingAmount` and `takingAmount` strings, falling back to the order's
+/// limit price and truncated share size if absent or malformed.
+fn matched_ack_price_and_size(
+    order: &PendingOrder,
+    making_amount: Option<&str>,
+    taking_amount: Option<&str>,
+) -> (Decimal, Decimal) {
+    let scale = Decimal::from(1_000_000u64);
+    let parsed = making_amount
+        .and_then(|m| m.trim().parse::<Decimal>().ok())
+        .zip(taking_amount.and_then(|t| t.trim().parse::<Decimal>().ok()));
+    if let Some((making, taking)) = parsed
+        && making > Decimal::ZERO
+        && taking > Decimal::ZERO
+    {
+        let (price, size) = match order.side {
+            Side::Buy => (making / taking, taking / scale),
+            Side::Sell => (taking / making, making / scale),
+        };
+        if price > Decimal::ZERO && price < Decimal::ONE && size > Decimal::ZERO {
+            return (price, size);
+        }
+    }
+    (order.price, order.size.trunc())
+}
+
+async fn place(client: &PolySimRest, order: &PendingOrder) -> CoreResult<PlaceAck> {
     if order.size < Decimal::ONE {
         return Err(CoreError::new(
             CoreErrorCode::InvalidParams,
@@ -689,7 +773,12 @@ async fn place(client: &PolySimRest, order: &PendingOrder) -> CoreResult<(String
                 eprintln!(
                     "polysimulator-extension: taker order {venue_id} was already terminal before cancel landed; keeping tracked for fill reconciliation"
                 );
-                return Ok((venue_id, None));
+                return Ok(PlaceAck {
+                    venue_id,
+                    crossed: None,
+                    making_amount: ack.making_amount,
+                    taking_amount: ack.taking_amount,
+                });
             }
             Err(e) => {
                 eprintln!(
@@ -698,7 +787,12 @@ async fn place(client: &PolySimRest, order: &PendingOrder) -> CoreResult<(String
             }
         }
     }
-    Ok((venue_id, crossed))
+    Ok(PlaceAck {
+        venue_id,
+        crossed,
+        making_amount: ack.making_amount,
+        taking_amount: ack.taking_amount,
+    })
 }
 
 fn should_cancel_unfilled_taker(
@@ -821,10 +915,17 @@ async fn sweep(
     placements: &mut std::collections::HashMap<String, Placement>,
     outcome_polarity: &mut std::collections::HashMap<String, String>,
     orphan_grace_ms: i64,
+    fetch_trades: bool,
 ) -> CoreResult<()> {
     let (open_res, trades_res, filled_res) = tokio::join!(
         client.open_orders(),
-        client.trades(),
+        async {
+            if fetch_trades {
+                client.trades().await
+            } else {
+                Ok(Vec::new())
+            }
+        },
         client.filled_orders()
     );
     let open = open_res.map_err(|e| into_core_error(&e))?;
@@ -1292,11 +1393,8 @@ mod tests {
     /// (order reports OPEN); at/after it the next sweep books. The window
     /// matches the active sweep cadence — one sweep period, no new timer.
     #[test]
-    fn fill_confirmation_window_is_one_sweep_period() {
-        assert_eq!(
-            FILL_CONFIRM_MS,
-            (EXECUTOR_TICK_MS * ACTIVE_SWEEP_EVERY_TICKS) as i64
-        );
+    fn fill_confirmation_window_is_zero_and_matched_ack_parses_price_size() {
+        assert_eq!(FILL_CONFIRM_MS, 0);
         assert_eq!(sweep_cadence_ticks(false), SWEEP_EVERY_TICKS);
         assert_eq!(sweep_cadence_ticks(true), ACTIVE_SWEEP_EVERY_TICKS);
         let placed = Placement {
@@ -1304,16 +1402,37 @@ mod tests {
             placed_ms: 10_000,
         };
         assert!(
-            in_confirm_window(&placed, 10_000),
-            "same instant: in window"
+            !in_confirm_window(&placed, 10_000),
+            "zero confirmation window: fills confirm immediately"
         );
-        assert!(
-            in_confirm_window(&placed, 10_000 + FILL_CONFIRM_MS - 1),
-            "just under one sweep period: still in window"
+
+        let buy = PendingOrder {
+            core_order_id: "c1".into(),
+            token_id: "tok".into(),
+            condition_id: String::new(),
+            side: Side::Buy,
+            fill_policy: blitzkrieg_bk_contract::FillPolicy::Taker,
+            price: Decimal::from_str("0.50").unwrap(),
+            size: Decimal::from(5),
+            internal_key: String::new(),
+            strategy: String::new(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            round_slot: 0,
+        };
+        assert_eq!(
+            matched_ack_price_and_size(&buy, Some("4950000"), Some("5000000")),
+            (Decimal::from_str("0.99").unwrap(), Decimal::from(5))
         );
-        assert!(
-            !in_confirm_window(&placed, 10_000 + FILL_CONFIRM_MS),
-            "at one sweep period: the next sweep may confirm FILLED"
+        let mut sell = buy.clone();
+        sell.side = Side::Sell;
+        assert_eq!(
+            matched_ack_price_and_size(&sell, Some("5000000"), Some("4500000")),
+            (Decimal::from_str("0.90").unwrap(), Decimal::from(5))
+        );
+        assert_eq!(
+            matched_ack_price_and_size(&buy, None, None),
+            (Decimal::from_str("0.50").unwrap(), Decimal::from(5))
         );
     }
 

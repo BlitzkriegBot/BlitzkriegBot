@@ -257,7 +257,15 @@ pub(crate) async fn executor_loop(
     startup_orphan_sweep(&host, &client).await;
 
     loop {
-        tick.tick().await;
+        let tick_fired = if let Some(wake) = host.wait_order_activity() {
+            tokio::select! {
+                _ = tick.tick() => true,
+                _ = wake => false,
+            }
+        } else {
+            tick.tick().await;
+            true
+        };
 
         // 1) Cancels first (same serialization rule as the sibling executors:
         //    the old order is gone before a replacement is submitted).
@@ -316,6 +324,9 @@ pub(crate) async fn executor_loop(
         }
 
         // 3) Periodic reconciliation sweep.
+        if !tick_fired {
+            continue;
+        }
         since_sweep += 1;
         if since_sweep < SWEEP_EVERY_TICKS {
             continue;

@@ -118,6 +118,14 @@ pub trait MarketHost: Send + Sync {
     /// must drain only ITS venue's ids — a sibling draining them first would
     /// swallow the cancel forever (the orphan the rule above forbids).
     fn take_pending_cancels<'a>(&'a self, plugin: &str) -> BoxFuture<'a, Vec<String>>;
+    /// Optional event-driven wakeup future that resolves as soon as the core
+    /// enqueues a pending order or venue cancel. Returning `None` (the default)
+    /// lets executors fall back to their fixed polling tick so all existing and
+    /// test hosts remain source-compatible without pulling async runtime types
+    /// into this contract crate.
+    fn wait_order_activity(&self) -> Option<BoxFuture<'_, ()>> {
+        None
+    }
     fn on_order_accepted(&self, core_order_id: &str, venue_order_id: &str) -> BoxFuture<'_, ()>;
     /// The venue refused a locally-accepted order. `error` carries the venue's
     /// own failure text when the POST returned one, so the core can classify

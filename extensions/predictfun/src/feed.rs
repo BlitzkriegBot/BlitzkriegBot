@@ -28,7 +28,7 @@ use tokio::sync::mpsc;
 
 /// Default interval between orderbook polls per token, in milliseconds.
 /// `PREDICT_POLL_MS` overrides.
-pub(crate) const DEFAULT_POLL_MS: u64 = 1_000;
+pub(crate) const DEFAULT_POLL_MS: u64 = 500;
 
 /// Floor on the poll interval — a typo must not become a busy loop against
 /// the venue.

@@ -824,6 +824,9 @@ impl Core {
             .map(|o| o.status)
             .unwrap_or(OrderStatus::Pending);
         self.emit_order(&id);
+        if !self.config.mode.settles_locally() {
+            self.order_activity_notify.notify_waiters();
+        }
         let outcome = PlaceOutcome {
             order_id: id,
             status,

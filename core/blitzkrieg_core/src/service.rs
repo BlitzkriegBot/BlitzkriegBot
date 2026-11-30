@@ -324,6 +324,9 @@ pub struct Core {
     /// sibling executor swallowing another venue's id would strand the cancel
     /// forever.
     pending_venue_cancels: Vec<(String, String)>,
+    /// Event-driven wakeup for live order executors whenever a pending order or
+    /// venue cancel is enqueued, eliminating the fixed tick wait on egress.
+    order_activity_notify: Arc<tokio::sync::Notify>,
     /// 冻结/熔断状态簿（#834，Core 上帝结构第一环）：account-scoped kill
     /// book（account id → reason）、#685 冻结自愈簿、venue 拒单连击（全局
     /// +按账户）、venue 维 sweep 连败（全局+按场地）、venue 自由现金簿。

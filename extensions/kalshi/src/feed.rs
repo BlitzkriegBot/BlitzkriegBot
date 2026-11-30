@@ -38,7 +38,7 @@ use tokio::sync::mpsc;
 /// Default interval between orderbook polls per market, in milliseconds.
 /// Kalshi's public rate limit for market data is generous (10 read/s
 /// sustained); at 1000ms one market costs 1 read/s. `KALSHI_POLL_MS` overrides.
-pub(crate) const DEFAULT_POLL_MS: u64 = 1_000;
+pub(crate) const DEFAULT_POLL_MS: u64 = 500;
 
 /// Floor on the poll interval — a typo must not become a busy loop against
 /// the venue.

@@ -182,7 +182,7 @@ async fn main() -> anyhow::Result<()> {
     // effective level is echoed below so the run log states it.
     tracing_subscriber::fmt()
         .with_env_filter(blitzkrieg_core::logging::log_filter())
-        .with_writer(std::io::stderr)
+        .with_writer(blitzkrieg_core::logging::NonBlockingStderr::spawn(4096))
         .with_ansi(false)
         .init();
     eprintln!(

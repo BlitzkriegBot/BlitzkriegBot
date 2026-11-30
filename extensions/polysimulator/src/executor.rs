@@ -404,28 +404,17 @@ async fn self_check(client: &PolySimRest) -> SelfCheckReport {
     }
 }
 
+#[derive(Default)]
+struct ExecutorShared {
+    seen_trades: std::collections::HashSet<String>,
+    placements: std::collections::HashMap<String, Placement>,
+}
+
 pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySimRest>) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut since_sweep: u64 = 0;
-    let mut sweep_count: u64 = 0;
-    let mut sweep_failures: u32 = 0;
     let mut place_failures: u32 = 0;
-    // Trade rows already reported to the host (dedup by trade id so a sweep
-    // overlap never double-books).
-    let mut seen_trades: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Orders this process placed, keyed by venue id: the place ack's fill
-    // verdict (maker/taker at place time) + when. Serves the orphan sweep's
-    // grace window and maker/taker role attribution for resting fills.
-    let mut placements: std::collections::HashMap<String, Placement> =
-        std::collections::HashMap::new();
-    // Token id → the venue's own outcome word for it ("Up"/"Down"), watched
-    // from every trade row the reconciles sweep sees. This is the POLARITY
-    // side of the single-market verdict fallback: that endpoint names the
-    // winning outcome word but not the token ids, so the trade row's outcome
-    // label is the only honest (venue-sourced) mapping we have.
-    let mut outcome_polarity: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
+    let shared = Arc::new(std::sync::Mutex::new(ExecutorShared::default()));
 
     // Seed the ledger from the venue so the reserve gate reflects real
     // money. #877: the seed is the venue's account EQUITY (cash + open
@@ -474,16 +463,23 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
         Err(e) => eprintln!("polysimulator-extension: startup orphan sweep failed: {e}"),
     }
 
+    // Decouple slow reconciliation & settlement REST sweeps onto a dedicated
+    // background task so order egress never stalls behind periodic GETs.
+    tokio::spawn(reconcile_loop(
+        Arc::clone(&host),
+        Arc::clone(&client),
+        Arc::clone(&shared),
+    ));
+
     loop {
-        let tick_fired = if let Some(wake) = host.wait_order_activity() {
+        if let Some(wake) = host.wait_order_activity_for("polysimulator") {
             tokio::select! {
-                _ = tick.tick() => true,
-                _ = wake => false,
+                _ = wake => {}
+                _ = tick.tick() => {}
             }
         } else {
             tick.tick().await;
-            true
-        };
+        }
 
         // 1) Cancels first (same serialization rule as the sibling executors:
         //    the old order is gone before a replacement is submitted).
@@ -517,7 +513,9 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
                                 ack.taking_amount.as_deref(),
                             );
                             let trade_id = format!("fill:{venue_id}");
-                            seen_trades.insert(trade_id.clone());
+                            if let Ok(mut guard) = shared.lock() {
+                                guard.seen_trades.insert(trade_id.clone());
+                            }
                             let fee = official_taker_fee_usd(price, size);
                             eprintln!(
                                 "polysimulator-extension: immediate matched fill {trade_id} {} {size}@{price} role=taker official_taker_fee_usd={fee}",
@@ -540,8 +538,8 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
                                 venue_fee_usd: None,
                             })
                             .await;
-                        } else {
-                            placements.insert(
+                        } else if let Ok(mut guard) = shared.lock() {
+                            guard.placements.insert(
                                 venue_id,
                                 Placement {
                                     crossed: ack.crossed,
@@ -569,13 +567,30 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
                 }
             }
         }
+    }
+}
 
-        // 3) Periodic reconciliation sweep (accelerated while placements await fill).
-        if !tick_fired {
-            continue;
-        }
+async fn reconcile_loop(
+    host: Arc<dyn MarketHost>,
+    client: Arc<PolySimRest>,
+    shared: Arc<std::sync::Mutex<ExecutorShared>>,
+) {
+    let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut since_sweep: u64 = 0;
+    let mut sweep_count: u64 = 0;
+    let mut sweep_failures: u32 = 0;
+    let mut outcome_polarity: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+
+    loop {
+        tick.tick().await;
         since_sweep += 1;
-        if since_sweep < sweep_cadence_ticks(!placements.is_empty()) {
+        let has_active_placements = shared
+            .lock()
+            .map(|g| !g.placements.is_empty())
+            .unwrap_or(false);
+        if since_sweep < sweep_cadence_ticks(has_active_placements) {
             continue;
         }
         since_sweep = 0;
@@ -584,8 +599,7 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
         match sweep(
             &host,
             &client,
-            &mut seen_trades,
-            &mut placements,
+            &shared,
             &mut outcome_polarity,
             host.orphan_grace_ms(),
             fetch_trades,
@@ -604,29 +618,10 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
             }
         }
 
-        // 4) Settlements (root cause C): the core asks what happened to every
-        //    market it still holds a position in; without an answer a
-        //    held-to-expiry position stays a ghost (proceeds 0, expiry past),
-        //    the exit ladder keeps re-emitting SELLs for a dead token, the
-        //    venue rejects with "Insufficient position", and the rejection
-        //    streak freezes the account. The updown list already carries the
-        //    verdict: resolved=true with terminal 1/0 outcome prices. One
-        //    fetch per sweep cycle, only when there ARE queries; a query the
-        //    list does not name or has not resolved yet answers nothing — the
-        //    core re-asks on its own cadence, and payouts are never invented.
-        //    Full page on purpose: settlement needs the whole list as its
-        //    bottom line.
         let queries = host.take_settlement_queries().await;
         if queries.is_empty() {
             continue;
         }
-        // The list carries only rounds ending in the future; an already-
-        // resolved condition rotates out within an hour, so every query the
-        // list does not name falls through to the single-market verdict
-        // endpoint. A failed list fetch must NOT short-circuit that fallback
-        // — previously an updown-list network error skipped every query and
-        // let them expire unverifiable (-99%). Now we treat an empty list as
-        // "no matches" and let each query try the single-market path.
         let rows = match client.updown_markets(None, None).await {
             Ok(rows) => rows,
             Err(e) => {
@@ -945,13 +940,12 @@ fn to_fill(order_id: &str, trade: &VenueTradeInfo) -> MarketFill {
 async fn sweep(
     host: &Arc<dyn MarketHost>,
     client: &PolySimRest,
-    seen_trades: &mut std::collections::HashSet<String>,
-    placements: &mut std::collections::HashMap<String, Placement>,
+    shared: &Arc<std::sync::Mutex<ExecutorShared>>,
     outcome_polarity: &mut std::collections::HashMap<String, String>,
     orphan_grace_ms: i64,
     fetch_trades: bool,
 ) -> CoreResult<()> {
-    let (open_res, trades_res, filled_res) = tokio::join!(
+    let (open_res, trades_res, filled_res, balance_res) = tokio::join!(
         client.open_orders(),
         async {
             if fetch_trades {
@@ -960,27 +954,34 @@ async fn sweep(
                 Ok(Vec::new())
             }
         },
-        client.filled_orders()
+        client.filled_orders(),
+        client.balance()
     );
     let open = open_res.map_err(|e| into_core_error(&e))?;
     let trades = trades_res.map_err(|e| into_core_error(&e))?;
 
-    // Orphan sweep: a venue-open id the core has never heard of gets cancelled
-    // (a POST accepted after our timeout, or a resting order whose cancel
-    // failed). Fresh placements ride out a grace window.
     let known: std::collections::HashSet<String> =
         host.known_venue_order_ids().await.into_iter().collect();
     let now = now_ms();
-    placements.retain(|_, p| now - p.placed_ms < PLACEMENT_TTL_MS);
-    for o in &open {
-        let vid = o.venue_id();
-        if known.contains(&vid)
-            || placements
-                .get(&vid)
-                .is_some_and(|p| now - p.placed_ms < orphan_grace_ms)
-        {
-            continue;
-        }
+    let orphans: Vec<String> = {
+        let mut guard = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .placements
+            .retain(|_, p| now - p.placed_ms < PLACEMENT_TTL_MS);
+        open.iter()
+            .map(|o| o.venue_id())
+            .filter(|vid| {
+                !known.contains(vid)
+                    && !guard
+                        .placements
+                        .get(vid)
+                        .is_some_and(|p| now - p.placed_ms < orphan_grace_ms)
+            })
+            .collect()
+    };
+    for vid in orphans {
         match client.cancel_order(&vid).await {
             Ok(_) => {
                 eprintln!("polysimulator-extension: cancelled orphan order {vid}");
@@ -997,141 +998,111 @@ async fn sweep(
         }
     }
 
-    // Trades → reconcile snapshot; the core matches them to its own orders
-    // and books what it owns. OUR fills are attributed through both leg
-    // sides (taker + maker); rows that are not ours and rows we cannot read
-    // are silent or logged, never forwarded as garbage. A row attributed to
-    // an order still inside its confirmation window waits for the next sweep
-    // — and is deliberately NOT marked seen, so the same row books then.
-    let mut matched = Vec::new();
-    for row in &trades {
-        if seen_trades.contains(&row.id) {
-            continue;
-        }
-        // Polarity watch (the single-market verdict's counterpart): the trade
-        // row's own `outcome` label names which side of the market this
-        // TOKEN is. Every readable row feeds the map, ours or not — the
-        // verdict endpoint will pair against whichever token the settlement
-        // query carries.
-        match (&row.asset_id, &row.outcome) {
-            (Some(token), Some(word)) if !token.is_empty() && !word.is_empty() => {
-                outcome_polarity.insert(token.clone(), word.clone());
-            }
-            _ => {}
-        }
-        if let Some((vid, maker)) = our_leg(row, &known) {
-            if placements
-                .get(&vid)
-                .is_some_and(|p| in_confirm_window(p, now))
-            {
-                eprintln!(
-                    "polysimulator-extension: trade row {} for {vid} deferred — inside the fill-confirmation window, books at the next sweep",
-                    row.id
-                );
+    let (matched, open_ids) = {
+        let mut guard = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut matched = Vec::new();
+        for row in &trades {
+            if guard.seen_trades.contains(&row.id) {
                 continue;
             }
-            seen_trades.insert(row.id.clone());
-            match to_venue_trade(row, vid, maker) {
-                Some(trade) => matched.push(trade),
-                None => eprintln!(
-                    "polysimulator-extension: unreadable trade row {} (market {}) — skipped",
-                    row.id, row.market
-                ),
+            match (&row.asset_id, &row.outcome) {
+                (Some(token), Some(word)) if !token.is_empty() && !word.is_empty() => {
+                    outcome_polarity.insert(token.clone(), word.clone());
+                }
+                _ => {}
             }
-        } else {
-            // Mark seen regardless: an unreadable row must not be re-parsed
-            // every sweep (it would spam the log forever).
-            seen_trades.insert(row.id.clone());
+            if let Some((vid, maker)) = our_leg(row, &known) {
+                if guard
+                    .placements
+                    .get(&vid)
+                    .is_some_and(|p| in_confirm_window(p, now))
+                {
+                    eprintln!(
+                        "polysimulator-extension: trade row {} for {vid} deferred — inside the fill-confirmation window, books at the next sweep",
+                        row.id
+                    );
+                    continue;
+                }
+                guard.seen_trades.insert(row.id.clone());
+                match to_venue_trade(row, vid, maker) {
+                    Some(trade) => matched.push(trade),
+                    None => eprintln!(
+                        "polysimulator-extension: unreadable trade row {} (market {}) — skipped",
+                        row.id, row.market
+                    ),
+                }
+            } else {
+                guard.seen_trades.insert(row.id.clone());
+            }
         }
-    }
 
-    // FILLED-orders attribution (live venue 2026-10-26): the trade rows' leg
-    // fields NEVER name our orders here — `taker_order_id` repeats the trade's
-    // own id and `maker_orders` is absent — so the stream above cannot match a
-    // single fill on this venue. The FILLED orders list does: each row names
-    // its own order id, executed price and fill time. Every FILLED row whose
-    // id the core knows becomes a synthetic reconcile trade; dedup key
-    // `fill:{order_id}` (a limit order fills once at `fill_price`, so the
-    // order id alone identifies the fill event).
-    //
-    // #876: a FILLED row for an order inside its confirmation window waits
-    // for the next sweep (unmarked, so it books then), and the fill books
-    // with the role the PLACE ack decided — `live` → maker (official maker
-    // fee 0), `matched` → taker. The venue's FILLED list carries no role, so
-    // "everything taker" was exactly its missing-queue optimism. An order
-    // this process never placed (restart recovery) has no record: the role
-    // stays `None` and the core falls back to the order's own fill policy.
-    if let Ok(filled) = filled_res {
-        for o in &filled {
-            let vid = o.venue_id();
-            let key = format!("fill:{}", vid);
-            if !known.contains(&vid) || seen_trades.contains(&key) {
-                continue;
+        if let Ok(filled) = filled_res {
+            for o in &filled {
+                let vid = o.venue_id();
+                let key = format!("fill:{}", vid);
+                if !known.contains(&vid) || guard.seen_trades.contains(&key) {
+                    continue;
+                }
+                if guard
+                    .placements
+                    .get(&vid)
+                    .is_some_and(|p| in_confirm_window(p, now))
+                {
+                    eprintln!(
+                        "polysimulator-extension: FILLED order {vid} deferred — inside the fill-confirmation window, books at the next sweep"
+                    );
+                    continue;
+                }
+                guard.seen_trades.insert(key);
+                let crossed = guard.placements.remove(&vid).and_then(|p| p.crossed);
+                let (Some(price), Some(size)) = (o.fill_price, o.quantity) else {
+                    eprintln!(
+                        "polysimulator-extension: FILLED order {} lacks fill_price/quantity — skipped",
+                        vid
+                    );
+                    continue;
+                };
+                if size <= Decimal::ZERO || price <= Decimal::ZERO || price >= Decimal::ONE {
+                    eprintln!(
+                        "polysimulator-extension: FILLED order {} out-of-band price/size ({price}×{size}) — skipped",
+                        vid
+                    );
+                    continue;
+                }
+                let ts_ms = o
+                    .filled_at
+                    .as_deref()
+                    .and_then(crate::types::iso_to_ms)
+                    .unwrap_or_else(now_ms);
+                matched.push(VenueTradeInfo {
+                    venue_order_id: vid,
+                    trade_id: format!("fill:{}", o.venue_id()),
+                    token_id: o.market_id.clone(),
+                    side: match o.side.as_deref().map(str::to_ascii_uppercase).as_deref() {
+                        Some("SELL") => Side::Sell,
+                        _ => Side::Buy,
+                    },
+                    size,
+                    price,
+                    ts_ms,
+                    tx_hash: None,
+                    maker: fill_role(crossed),
+                    account: None,
+                    venue_fee_usd: None,
+                });
             }
-            if placements
-                .get(&vid)
-                .is_some_and(|p| in_confirm_window(p, now))
-            {
-                eprintln!(
-                    "polysimulator-extension: FILLED order {vid} deferred — inside the fill-confirmation window, books at the next sweep"
-                );
-                continue;
-            }
-            seen_trades.insert(key);
-            // The record is consumed with the row it decided: booked or
-            // skipped-as-unreadable either way, the order is terminal at the
-            // venue and must not keep reporting OPEN.
-            let crossed = placements.remove(&vid).and_then(|p| p.crossed);
-            let (Some(price), Some(size)) = (o.fill_price, o.quantity) else {
-                eprintln!(
-                    "polysimulator-extension: FILLED order {} lacks fill_price/quantity — skipped",
-                    vid
-                );
-                continue;
-            };
-            if size <= Decimal::ZERO || price <= Decimal::ZERO || price >= Decimal::ONE {
-                eprintln!(
-                    "polysimulator-extension: FILLED order {} out-of-band price/size ({price}×{size}) — skipped",
-                    vid
-                );
-                continue;
-            }
-            let ts_ms = o
-                .filled_at
-                .as_deref()
-                .and_then(crate::types::iso_to_ms)
-                .unwrap_or_else(now_ms);
-            matched.push(VenueTradeInfo {
-                venue_order_id: vid,
-                trade_id: format!("fill:{}", o.venue_id()),
-                token_id: o.market_id.clone(),
-                side: match o.side.as_deref().map(str::to_ascii_uppercase).as_deref() {
-                    Some("SELL") => Side::Sell,
-                    _ => Side::Buy,
-                },
-                size,
-                price,
-                ts_ms,
-                tx_hash: None,
-                maker: fill_role(crossed),
-                // #175: the FILLED row does not name an account; the kernel
-                // attributes by the venue's cash owner or parks the fill.
-                account: None,
-                venue_fee_usd: None,
-            });
         }
-    }
 
-    // The snapshot's open list: the venue's own PENDING rows PLUS every
-    // placement still inside its confirmation window (#876) — a just-placed
-    // order stays non-terminal (OPEN/resting) toward the core even when the
-    // venue has already matched it, until the next sweep confirms FILLED.
-    let mut open_ids: Vec<String> = open.iter().map(|o| o.venue_id()).collect();
-    for (vid, p) in placements.iter() {
-        if in_confirm_window(p, now) && !open_ids.iter().any(|listed| listed == vid) {
-            open_ids.push(vid.clone());
+        let mut open_ids: Vec<String> = open.iter().map(|o| o.venue_id()).collect();
+        for (vid, p) in guard.placements.iter() {
+            if in_confirm_window(p, now) && !open_ids.iter().any(|listed| listed == vid) {
+                open_ids.push(vid.clone());
+            }
         }
-    }
+        (matched, open_ids)
+    };
 
     // Fee evidence (#876): the fee a fill carries under the official crypto
     // schedule, on the record next to the fill row. The maker/taker role is
@@ -1174,7 +1145,7 @@ async fn sweep(
     // floor when the venue does not state a cash figure. The kernel folds this
     // through its reserved-aware venue-cash semantics (`fold_venue_free`):
     // resting commitments still surface as drift warnings, never auto-corrected.
-    match client.balance().await {
+    match balance_res {
         Ok(b) => {
             let equity = ledger_equity(&b);
             if let Some(reason) = equity.degraded() {

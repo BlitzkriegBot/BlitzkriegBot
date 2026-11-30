@@ -253,15 +253,9 @@ async fn self_check(client: &KalshiRest) -> SelfCheckReport {
 pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiRest>) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut since_sweep: u64 = 0;
-    let mut sweep_failures: u32 = 0;
     let mut place_failures: u32 = 0;
-    // Fill rows already reported to the host (the fills endpoint pages by
-    // timestamp; dedup by trade id so a sweep overlap never double-books).
-    let mut seen_trades: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // Orders just placed, still absent from the venue's open-order list (the
-    // orphan sweep's grace window).
-    let mut recent_placements: Vec<(String, i64)> = Vec::new();
+    let recent_placements: Arc<std::sync::Mutex<Vec<(String, i64)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
 
     // Seed the ledger from the venue so the reserve gate reflects real cash.
     match client.balance().await {
@@ -297,19 +291,22 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiR
         Err(e) => eprintln!("kalshi-extension: startup orphan sweep failed: {e}"),
     }
 
+    tokio::spawn(reconcile_loop(
+        Arc::clone(&host),
+        Arc::clone(&client),
+        Arc::clone(&recent_placements),
+    ));
+
     loop {
-        let tick_fired = if let Some(wake) = host.wait_order_activity_for("kalshi") {
+        if let Some(wake) = host.wait_order_activity_for("kalshi") {
             tokio::select! {
-                _ = tick.tick() => true,
-                _ = wake => false,
+                _ = wake => {}
+                _ = tick.tick() => {}
             }
         } else {
             tick.tick().await;
-            true
-        };
+        }
 
-        // 1) Cancels first (same serialization rule as the polymarket bridge:
-        //    the old order is gone before a replacement is submitted).
         let mut cancel_strikes = 0u32;
         for id in host.take_pending_cancels("kalshi").await {
             match client.cancel_order(&id).await {
@@ -322,15 +319,14 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiR
             }
         }
 
-        // 2) Submit locally-accepted orders. `take_pending_orders` routes by
-        //    this plugin's venue name — with multiple executors running, each
-        //    drains only ITS venue's orders.
         if cancel_strikes == 0 {
             for order in host.take_pending_orders("kalshi").await {
                 match place(&client, &order).await {
                     Ok(venue_id) => {
                         place_failures = 0;
-                        recent_placements.push((venue_id.clone(), now_ms()));
+                        if let Ok(mut guard) = recent_placements.lock() {
+                            guard.push((venue_id.clone(), now_ms()));
+                        }
                         host.on_order_accepted(&order.core_order_id, &venue_id)
                             .await;
                     }
@@ -353,11 +349,22 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiR
                 }
             }
         }
+    }
+}
 
-        // 3) Periodic reconciliation sweep.
-        if !tick_fired {
-            continue;
-        }
+async fn reconcile_loop(
+    host: Arc<dyn MarketHost>,
+    client: Arc<KalshiRest>,
+    recent_placements: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
+) {
+    let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut since_sweep: u64 = 0;
+    let mut sweep_failures: u32 = 0;
+    let mut seen_trades: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    loop {
+        tick.tick().await;
         since_sweep += 1;
         if since_sweep < SWEEP_EVERY_TICKS {
             continue;
@@ -367,7 +374,7 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiR
             &host,
             &client,
             &mut seen_trades,
-            &mut recent_placements,
+            &recent_placements,
             host.orphan_grace_ms(),
         )
         .await
@@ -422,39 +429,40 @@ async fn sweep(
     host: &Arc<dyn MarketHost>,
     client: &KalshiRest,
     seen_trades: &mut std::collections::HashSet<String>,
-    recent_placements: &mut Vec<(String, i64)>,
+    recent_placements: &Arc<std::sync::Mutex<Vec<(String, i64)>>>,
     orphan_grace_ms: i64,
 ) -> CoreResult<()> {
-    let (open_res, fills_res) = tokio::join!(client.orders(None), client.fills(None));
+    let (open_res, fills_res, balance_res) =
+        tokio::join!(client.orders(None), client.fills(None), client.balance());
     let open = open_res.map_err(|e| into_core_error(&e))?;
     let fills = fills_res.map_err(|e| into_core_error(&e))?;
 
-    // Orphan sweep: a venue-open id the core has never heard of gets cancelled
-    // (a POST accepted after our timeout, or a resting order whose cancel
-    // failed). Fresh placements ride out a grace window.
     let known: std::collections::HashSet<String> =
         host.known_venue_order_ids().await.into_iter().collect();
     let now = now_ms();
-    recent_placements.retain(|(_, at)| now - *at < orphan_grace_ms);
-    for o in &open {
-        if known.contains(&o.order_id)
-            || recent_placements.iter().any(|(rid, _)| *rid == o.order_id)
-        {
-            continue;
-        }
-        match client.cancel_order(&o.order_id).await {
+    let orphans: Vec<String> = {
+        let mut guard = recent_placements
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|(_, at)| now - *at < orphan_grace_ms);
+        open.iter()
+            .filter(|o| {
+                !known.contains(&o.order_id) && !guard.iter().any(|(rid, _)| *rid == o.order_id)
+            })
+            .map(|o| o.order_id.clone())
+            .collect()
+    };
+    for order_id in orphans {
+        match client.cancel_order(&order_id).await {
             Ok(_) => {
-                eprintln!("kalshi-extension: cancelled orphan order {}", o.order_id);
-                host.note_orphan_cancelled(&o.order_id).await;
+                eprintln!("kalshi-extension: cancelled orphan order {order_id}");
+                host.note_orphan_cancelled(&order_id).await;
             }
             Err(e) => {
-                eprintln!(
-                    "kalshi-extension: failed to cancel orphan {}: {e}",
-                    o.order_id
-                );
+                eprintln!("kalshi-extension: failed to cancel orphan {order_id}: {e}");
                 host.report_error(CoreError::new(
                     CoreErrorCode::VenueError,
-                    format!("orphan cancel failed for {}: {e}", o.order_id),
+                    format!("orphan cancel failed for {order_id}: {e}"),
                 ))
                 .await;
             }
@@ -493,7 +501,7 @@ async fn sweep(
     }
 
     // Cash truth: re-align the ledger's free view every sweep.
-    match client.balance().await {
+    match balance_res {
         Ok(b) => host.venue_free_balance("kalshi", b.balance).await,
         Err(e) => host.report_error(into_core_error(&e)).await,
     }

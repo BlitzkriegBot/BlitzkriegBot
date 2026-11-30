@@ -214,6 +214,12 @@ struct Tracked {
     filled_so_far: Decimal,
 }
 
+#[derive(Default)]
+struct PredictShared {
+    in_flight: HashMap<String, Tracked>,
+    recent_placements: Vec<(String, i64)>,
+}
+
 pub(crate) async fn executor_loop(
     host: Arc<dyn MarketHost>,
     client: Arc<PredictRest>,
@@ -221,16 +227,8 @@ pub(crate) async fn executor_loop(
 ) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut since_sweep: u64 = 0;
-    let mut sweep_failures: u32 = 0;
     let mut place_failures: u32 = 0;
-    // (order hash → tracked state) for everything we signed; the venue's
-    // order hash is the only stable key across its id renames.
-    let mut in_flight: HashMap<String, Tracked> = HashMap::new();
-    // Orders just placed, still absent from the venue's order list (the
-    // orphan sweep's grace window).
-    let mut recent_placements: Vec<(String, i64)> = Vec::new();
-    // Token → (contract, fee) cache; the market row also routes identity.
+    let shared = Arc::new(std::sync::Mutex::new(PredictShared::default()));
     let mut token_idsentities: HashMap<String, TokenIdentity> = HashMap::new();
 
     // Auth: the operator's JWT when the environment handed one over, else
@@ -256,19 +254,22 @@ pub(crate) async fn executor_loop(
     // in flight, so every unknown open order is an orphan.)
     startup_orphan_sweep(&host, &client).await;
 
+    tokio::spawn(reconcile_loop(
+        Arc::clone(&host),
+        Arc::clone(&client),
+        Arc::clone(&shared),
+    ));
+
     loop {
-        let tick_fired = if let Some(wake) = host.wait_order_activity_for("predictfun") {
+        if let Some(wake) = host.wait_order_activity_for("predictfun") {
             tokio::select! {
-                _ = tick.tick() => true,
-                _ = wake => false,
+                _ = wake => {}
+                _ = tick.tick() => {}
             }
         } else {
             tick.tick().await;
-            true
-        };
+        }
 
-        // 1) Cancels first (same serialization rule as the sibling executors:
-        //    the old order is gone before a replacement is submitted).
         let mut cancel_strikes = 0u32;
         for id in host.take_pending_cancels("predictfun").await {
             match client.cancel_orders(&[&id]).await {
@@ -281,21 +282,22 @@ pub(crate) async fn executor_loop(
             }
         }
 
-        // 2) Submit locally-accepted orders. `take_pending_orders` routes by
-        //    this plugin's venue name — with multiple executors running, each
-        //    drains only ITS venue's orders.
         if cancel_strikes == 0 {
             for order in host.take_pending_orders("predictfun").await {
                 match place(&client, &signer, &order, &mut token_idsentities).await {
                     Ok((placed, order_hash)) => {
                         place_failures = 0;
-                        recent_placements.push((placed.venue_id.clone(), now_ms()));
-                        in_flight.insert(
-                            order_hash,
-                            Tracked {
-                                filled_so_far: Decimal::ZERO,
-                            },
-                        );
+                        if let Ok(mut guard) = shared.lock() {
+                            guard
+                                .recent_placements
+                                .push((placed.venue_id.clone(), now_ms()));
+                            guard.in_flight.insert(
+                                order_hash,
+                                Tracked {
+                                    filled_so_far: Decimal::ZERO,
+                                },
+                            );
+                        }
                         host.on_order_accepted(&order.core_order_id, &placed.venue_id)
                             .await;
                     }
@@ -322,25 +324,27 @@ pub(crate) async fn executor_loop(
                 }
             }
         }
+    }
+}
 
-        // 3) Periodic reconciliation sweep.
-        if !tick_fired {
-            continue;
-        }
+async fn reconcile_loop(
+    host: Arc<dyn MarketHost>,
+    client: Arc<PredictRest>,
+    shared: Arc<std::sync::Mutex<PredictShared>>,
+) {
+    let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
+    tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut since_sweep: u64 = 0;
+    let mut sweep_failures: u32 = 0;
+
+    loop {
+        tick.tick().await;
         since_sweep += 1;
         if since_sweep < SWEEP_EVERY_TICKS {
             continue;
         }
         since_sweep = 0;
-        match sweep(
-            &host,
-            &client,
-            &mut in_flight,
-            &mut recent_placements,
-            host.orphan_grace_ms(),
-        )
-        .await
-        {
+        match sweep(&host, &client, &shared, host.orphan_grace_ms()).await {
             Ok(()) => sweep_failures = 0,
             Err(e) => {
                 sweep_failures += 1;
@@ -448,87 +452,90 @@ fn venue_order_id(o: &crate::types::PredictOrder) -> Option<String> {
 async fn sweep(
     host: &Arc<dyn MarketHost>,
     client: &PredictRest,
-    in_flight: &mut HashMap<String, Tracked>,
-    recent_placements: &mut Vec<(String, i64)>,
+    shared: &Arc<std::sync::Mutex<PredictShared>>,
     orphan_grace_ms: i64,
 ) -> CoreResult<()> {
-    let open = client.orders(None).await.map_err(|e| into_core_error(&e))?;
+    let (open_res, balance_res) = tokio::join!(client.orders(None), client.balance());
+    let open = open_res.map_err(|e| into_core_error(&e))?;
 
-    // Adopt / track / fill-diff over the venue's rows. A row whose hash we
-    // signed is ours whether or not its ack ever reached us (timeout case);
-    // its cumulative `amountFilled` watermark yields per-sweep fill deltas.
-    let mut trades: Vec<VenueTradeInfo> = Vec::new();
-    let mut open_ids: Vec<String> = Vec::new();
-    for o in &open {
-        let Some(row_id) = venue_order_id(o) else {
-            continue;
-        };
-        if !o.is_terminal() {
-            open_ids.push(row_id.clone());
-        }
-        let Some(hash) = o.order_hash.clone() else {
-            continue;
-        };
-        let Some(tracked) = in_flight.get_mut(&hash) else {
-            continue;
-        };
-        let cumulative = o.amount_filled.unwrap_or(Decimal::ZERO);
-        if cumulative > tracked.filled_so_far {
-            let delta = cumulative - tracked.filled_so_far;
-            tracked.filled_so_far = cumulative;
-            if delta > Decimal::ZERO && o.price > Decimal::ZERO {
-                trades.push(VenueTradeInfo {
-                    venue_order_id: row_id.clone(),
-                    // Deterministic dedup key: id + the watermark it was seen at.
-                    trade_id: format!("{row_id}:{cumulative}"),
-                    token_id: o.token_id.clone(),
-                    side: if o.side.as_deref() == Some("SELL") {
-                        Side::Sell
-                    } else {
-                        Side::Buy
-                    },
-                    size: delta,
-                    price: o.price,
-                    ts_ms: o.timestamp.unwrap_or_else(now_ms),
-                    tx_hash: None,
-                    maker: None,
-                    // #175: this snapshot is per-executor (one account's
-                    // credentials) but the wire row does not name it; the
-                    // kernel binds it via the venue's cash owner or parks it.
-                    account: None,
-                    venue_fee_usd: None,
-                });
+    let (trades, open_ids, in_flight_ids) = {
+        let mut guard = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut trades: Vec<VenueTradeInfo> = Vec::new();
+        let mut open_ids: Vec<String> = Vec::new();
+        let mut in_flight_ids: Vec<String> = Vec::new();
+        for o in &open {
+            let Some(row_id) = venue_order_id(o) else {
+                continue;
+            };
+            if !o.is_terminal() {
+                open_ids.push(row_id.clone());
+            }
+            let Some(hash) = o.order_hash.as_deref() else {
+                continue;
+            };
+            let Some(tracked) = guard.in_flight.get_mut(hash) else {
+                continue;
+            };
+            in_flight_ids.push(row_id.clone());
+            let cumulative = o.amount_filled.unwrap_or(Decimal::ZERO);
+            if cumulative > tracked.filled_so_far {
+                let delta = cumulative - tracked.filled_so_far;
+                tracked.filled_so_far = cumulative;
+                if delta > Decimal::ZERO && o.price > Decimal::ZERO {
+                    trades.push(VenueTradeInfo {
+                        venue_order_id: row_id.clone(),
+                        trade_id: format!("{row_id}:{cumulative}"),
+                        token_id: o.token_id.clone(),
+                        side: if o.side.as_deref() == Some("SELL") {
+                            Side::Sell
+                        } else {
+                            Side::Buy
+                        },
+                        size: delta,
+                        price: o.price,
+                        ts_ms: o.timestamp.unwrap_or_else(now_ms),
+                        tx_hash: None,
+                        maker: None,
+                        account: None,
+                        venue_fee_usd: None,
+                    });
+                }
             }
         }
-    }
-
-    // Orphan sweep: a venue-open id the core has never heard of gets cancelled
-    // (a POST accepted after our timeout — adopted above by hash — or a
-    // resting order whose cancel failed). Fresh placements ride out a grace
-    // window. Known = adopted in-flight ids + the host's own + fresh ones.
-    let known: std::collections::HashSet<String> = {
-        let mut known: std::collections::HashSet<String> =
-            host.known_venue_order_ids().await.into_iter().collect();
-        known.extend(open.iter().filter_map(|o| {
-            o.order_hash
-                .as_deref()
-                .and_then(|h| in_flight.get(h))
-                .and_then(|_| venue_order_id(o))
-        }));
-        known
+        (trades, open_ids, in_flight_ids)
     };
+
+    let mut known: std::collections::HashSet<String> =
+        host.known_venue_order_ids().await.into_iter().collect();
+    known.extend(in_flight_ids);
     let now = now_ms();
-    recent_placements.retain(|(_, at)| now - *at < orphan_grace_ms);
-    for o in &open {
-        let Some(row_id) = venue_order_id(o) else {
-            continue;
-        };
-        if o.is_terminal()
-            || known.contains(&row_id)
-            || recent_placements.iter().any(|(rid, _)| *rid == row_id)
-        {
-            continue;
-        }
+    let orphans: Vec<String> = {
+        let mut guard = shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .recent_placements
+            .retain(|(_, at)| now - *at < orphan_grace_ms);
+        open.iter()
+            .filter_map(|o| {
+                let row_id = venue_order_id(o)?;
+                if o.is_terminal()
+                    || known.contains(&row_id)
+                    || guard
+                        .recent_placements
+                        .iter()
+                        .any(|(rid, _)| *rid == row_id)
+                {
+                    None
+                } else {
+                    Some(row_id)
+                }
+            })
+            .collect()
+    };
+    for row_id in orphans {
         match client.cancel_orders(&[&row_id]).await {
             Ok(_) => {
                 eprintln!("predictfun-extension: cancelled orphan order {row_id}");
@@ -569,7 +576,7 @@ async fn sweep(
     }
 
     // Cash truth: re-align the ledger's free view every sweep.
-    match client.balance().await {
+    match balance_res {
         Ok(b) => host.venue_free_balance("predictfun", b.balance).await,
         Err(e) => host.report_error(into_core_error(&e)).await,
     }

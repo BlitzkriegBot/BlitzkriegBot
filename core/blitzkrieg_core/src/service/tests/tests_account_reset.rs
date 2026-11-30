@@ -731,8 +731,8 @@ fn account_scoped_reset_refuses_an_unknown_account() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// (d) 三道门在账户维同样竖着：显式 accountId + 错误确认词照样红；
-/// Live 模式连账户维重置也整个拒绝（不因范围变小而放水）。
+/// (d) 确认词与审计路径两道门在账户维与实盘同样竖着：错误确认词照样红；
+/// 实盘模式没有配置审计路径或目标账户未知时同样拒绝。
 #[test]
 fn account_scoped_reset_keeps_the_three_gates() {
     let (mut c, dir) = two_account_reset_fixture("scoped-gates");
@@ -758,13 +758,17 @@ fn account_scoped_reset_keeps_the_three_gates() {
             &crate::schema::ResetTradingParams {
                 confirm: "RESET".into(),
                 reason: Some("unit".into()),
-                account_id: Some("paper".into()),
+                account_id: None,
             },
             "uid:t",
             3,
         )
-        .expect_err("live refuses even an account-scoped wipe");
-    assert_eq!(err.code, CoreErrorCode::RiskRejected);
+        .expect_err("live without audit path still refuses the wipe");
+    assert_eq!(err.code, CoreErrorCode::InvalidParams);
+    assert!(
+        err.message.contains("no manual-ops audit path"),
+        "live refusal without audit path names why: {err}"
+    );
 }
 
 /// (e) 裁决 3 端到端：挂单 + 已平仓亏损 → 账户维重置 → 「真实余额 =

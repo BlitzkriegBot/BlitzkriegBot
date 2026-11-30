@@ -134,8 +134,8 @@ pub struct ResetPreSummary {
     pub balance: Decimal,
 }
 
-/// `system.reset_trading` refuses LIVE mode with this exact reason — real
-/// money records are append-only evidence, not a demo to wipe.
+/// Historical refusal constant retained for API compatibility; `system.reset_trading`
+/// now supports both Dry and Live modes with verbatim `"RESET"` confirmation and audit.
 pub const RESET_TRADING_LIVE_REFUSAL: &str = "system.reset_trading is refused in live mode: real-money records are \
      append-only evidence and are never wiped by a UI action";
 

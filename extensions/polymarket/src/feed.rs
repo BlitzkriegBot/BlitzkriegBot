@@ -323,6 +323,7 @@ impl FeedHandle {
             }
             *guard = Some(tokens.clone());
         }
+        crate::venue::prewarm_hint(&tokens);
         let _ = self.tx.send(tokens).await;
     }
 }
@@ -332,10 +333,10 @@ impl blitzkrieg_bk_contract::SubscriptionControl for FeedHandle {
         // Non-async control surface: `try_send` avoids blocking the host's tick.
         // Unchanged sets are dropped so a discovery republish cannot fill the
         // channel or cut the poll interval (a real rollover still goes through).
-        try_send_if_changed(&self.tx, &self.last_live, tokens);
+        try_send_if_changed(&self.tx, &self.last_live, tokens, true);
     }
     fn set_placeholder_tokens(&self, tokens: Vec<String>) {
-        try_send_if_changed(&self.placeholder_tx, &self.last_placeholder, tokens);
+        try_send_if_changed(&self.placeholder_tx, &self.last_placeholder, tokens, false);
     }
 }
 
@@ -399,6 +400,7 @@ fn try_send_if_changed(
     tx: &mpsc::Sender<Vec<String>>,
     last: &std::sync::Mutex<Option<Vec<String>>>,
     tokens: Vec<String>,
+    prewarm: bool,
 ) {
     let mut guard = last.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(prev) = guard.as_ref()
@@ -407,7 +409,12 @@ fn try_send_if_changed(
         return;
     }
     match tx.try_send(tokens.clone()) {
-        Ok(()) => *guard = Some(tokens),
+        Ok(()) => {
+            if prewarm {
+                crate::venue::prewarm_hint(&tokens);
+            }
+            *guard = Some(tokens)
+        }
         Err(e) => {
             // Leave the cache untouched so the next republish retries, and make
             // the drop visible: a silently unsent subscription means the feed
@@ -523,7 +530,9 @@ async fn poly_rest_loop(
                     clock_offsets.push_back(med);
                     let mut sorted: Vec<i64> = clock_offsets.iter().copied().collect();
                     sorted.sort_unstable();
-                    Some(sorted[sorted.len() / 2])
+                    let offset = sorted[sorted.len() / 2];
+                    crate::clock_guard::CLOCK_GUARD.record_offset_ms(offset);
+                    Some(offset)
                 } else {
                     None
                 };

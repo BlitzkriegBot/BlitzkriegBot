@@ -27,7 +27,7 @@ pub async fn connect_with(
     active: Option<ProxyEndpoint>,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), String> {
     let Some(ep) = active else {
-        return tokio_tungstenite::connect_async(url)
+        return tokio_tungstenite::connect_async_with_config(url, None, true)
             .await
             .map_err(|e| error_chain(&e));
     };
@@ -52,6 +52,7 @@ async fn tunnel(ep: &ProxyEndpoint, url: &str) -> Result<TcpStream, String> {
         .await
         .map_err(|_| format!("proxy {} timed out", ep.display()))?
         .map_err(|e| format!("proxy {} unreachable: {e}", ep.display()))?;
+    let _ = stream.set_nodelay(true);
     match ep.scheme.as_str() {
         "http" => http_connect(&mut stream, ep, &host, port).await?,
         "socks5" | "socks5h" => socks5_connect(&mut stream, ep, &host, port).await?,

@@ -51,7 +51,7 @@ pub async fn spawn_if_configured(
     }
 
     let (evt_tx, mut evt_rx) = mpsc::channel::<VenueEvent>(256);
-    let venue = spawn_from_env(markets, evt_tx).await?;
+    let venue = Arc::new(spawn_from_env(markets, evt_tx).await?);
     let (signer, funder) = (venue.signer.clone(), venue.funder.clone());
 
     // Redemption config, read once: a settled claim is redeemed on-chain by the
@@ -143,76 +143,44 @@ pub async fn spawn_if_configured(
         ),
     }
 
+    let recent_placements: Arc<std::sync::Mutex<Vec<(String, i64)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+
+    // Decouple periodic REST reconciliation, settlements, redemptions, and merges
+    // onto a dedicated background task so order egress never stalls behind slow GETs.
+    tokio::spawn(polymarket_reconcile_loop(
+        Arc::clone(&host),
+        Arc::clone(&venue),
+        Arc::clone(&recent_placements),
+        redeem_cfg,
+    ));
+
     let handle = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut since_reconcile = 0u32;
         let mut place_failures: u32 = 0;
-        let mut sweep_failures: u32 = 0;
         let mut next_probe_ok_ms: i64 = 0;
-        // Venue ids the bridge placed recently (orphan-sweep grace window).
-        let mut recent_placements: Vec<(String, i64)> = Vec::new();
-        // Redemptions in flight (each one a signed transaction) and the claims
-        // that could not get a slot yet.
-        let mut redeems: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
-        let mut redeem_queue: std::collections::VecDeque<RedemptionRequest> =
-            std::collections::VecDeque::new();
-        // Merge claims queued behind a full in-flight window (same nonce rule).
-        let mut merge_queue: std::collections::VecDeque<blitzkrieg_bk_contract::MergeRequest> =
-            std::collections::VecDeque::new();
+        let mut rate_limit_until_ms: i64 = 0;
+
         loop {
-            let mut tick_fired = false;
             if let Some(wake) = host.wait_order_activity_for("polymarket") {
                 tokio::select! {
-                    _ = tick.tick() => { tick_fired = true; }
                     _ = wake => {}
+                    _ = tick.tick() => {}
                     Some(ev) = evt_rx.recv() => {
-                        match ev {
-                            VenueEvent::Fill(fill) => host.on_fill(fill).await,
-                            VenueEvent::OrderLive { venue_order_id } => {
-                                host.on_order_live(&venue_order_id).await
-                            }
-                            VenueEvent::OrderCancelled { venue_order_id } => {
-                                host.on_order_cancelled(&venue_order_id).await
-                            }
-                            VenueEvent::ReconcileReport(_) => {}
-                            VenueEvent::Fatal(msg) => {
-                                eprintln!("polymarket-extension: venue fatal: {msg}");
-                                host.report_error(CoreError::new(CoreErrorCode::VenueError, msg))
-                                    .await;
-                            }
-                        }
+                        dispatch_venue_event(&host, ev).await;
                     }
                 }
             } else {
                 tokio::select! {
-                    _ = tick.tick() => { tick_fired = true; }
+                    _ = tick.tick() => {}
                     Some(ev) = evt_rx.recv() => {
-                        match ev {
-                            VenueEvent::Fill(fill) => host.on_fill(fill).await,
-                            VenueEvent::OrderLive { venue_order_id } => {
-                                host.on_order_live(&venue_order_id).await
-                            }
-                            VenueEvent::OrderCancelled { venue_order_id } => {
-                                host.on_order_cancelled(&venue_order_id).await
-                            }
-                            VenueEvent::ReconcileReport(_) => {}
-                            VenueEvent::Fatal(msg) => {
-                                eprintln!("polymarket-extension: venue fatal: {msg}");
-                                host.report_error(CoreError::new(CoreErrorCode::VenueError, msg))
-                                    .await;
-                            }
-                        }
+                        dispatch_venue_event(&host, ev).await;
                     }
                 }
             }
 
-            // 1) Retire core-side cancels at the venue FIRST (#462): the
-            // previous order sent new POSTs before the DELETEs, so an
-            // escalation's cancel raced its replacement and both orders could
-            // rest on the book together (the double-buy window). Cancelling
-            // first serializes it: the old order is gone (or provably still
-            // failing) before anything new is submitted.
+            // 1) Cancels always run immediately (never throttled by 429 entry backoff).
             let mut cancel_strikes = 0u32;
             for id in host.take_pending_cancels("polymarket").await {
                 match venue.cancel(id.clone()).await {
@@ -225,59 +193,36 @@ pub async fn spawn_if_configured(
                 }
             }
 
-            // 1b) Submit locally-accepted orders not yet on the venue. A venue
-            // rejection rides to the host WITH its error text (cooldowns,
-            // panel visibility, consecutive-failure freeze all key off it).
-            // A cancel that JUST failed holds new submissions for this tick:
-            // the failed order may still be resting at the venue, and piling
-            // a replacement onto it is exactly the double-exposure the
-            // reordering above exists to prevent. The pending queue is
-            // re-read from the core next tick (500 ms), so the hold is one
-            // tick wide and the cancel is retried first. `take_pending_orders`
-            // routes by this plugin's venue name — with multiple executors
-            // running, each drains only ITS venue's orders.
-            if cancel_strikes == 0 {
+            // 1b) Submit locally-accepted orders (non-blocking 429 cooldown).
+            if cancel_strikes == 0 && now_ms() >= rate_limit_until_ms {
                 for order in host.take_pending_orders("polymarket").await {
                     let core_order_id = order.core_order_id.clone();
                     match venue.place(order).await {
                         Ok(p) => {
                             place_failures = 0;
-                            recent_placements.push((p.venue_order_id.clone(), now_ms()));
+                            if let Ok(mut guard) = recent_placements.lock() {
+                                guard.push((p.venue_order_id.clone(), now_ms()));
+                            }
                             host.on_order_accepted(&core_order_id, &p.venue_order_id)
                                 .await
                         }
-                        // A TIMEOUT is NOT a rejection (#462): the venue may
-                        // have accepted the order, so releasing the cash
-                        // reservation would free money the venue can already
-                        // have spent, and the real BUY would strand as an
-                        // unmanaged position. Hand the order to the periodic
-                        // reconciliation sweep — resting → adopted, filled →
-                        // gap-fill, absent → retired — and count it as a
-                        // venue failure for the probe/freeze logic.
                         Err(e) if e.code == CoreErrorCode::Timeout => {
                             place_failures = place_failures.saturating_add(1);
                             host.on_place_timeout(&core_order_id).await;
                             host.report_error(e).await;
                         }
                         Err(e) if e.code == CoreErrorCode::RateLimited => {
-                            // 429 rate-limit is transient burst pressure, not a
-                            // broken channel: reject cleanly, back off briefly,
-                            // and do NOT count toward the 3-strike channel freeze.
                             host.on_order_rejected(&core_order_id, Some(e.clone()))
                                 .await;
                             host.report_error(e).await;
-                            // hft-allow-sleep: rate-limit-backoff
-                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            rate_limit_until_ms = now_ms() + 250;
+                            break;
                         }
                         Err(e) => {
                             place_failures = place_failures.saturating_add(1);
                             host.on_order_rejected(&core_order_id, Some(e.clone()))
                                 .await;
                             host.report_error(e).await;
-                            // A streak of venue rejections is the trading-error
-                            // signal the capability self-check exists for: probe
-                            // the venue directly (rate-limited) so the freeze
-                            // decision rests on fresh evidence, not inference.
                             if place_failures >= 3 && now_ms() >= next_probe_ok_ms {
                                 next_probe_ok_ms = now_ms() + PROBE_COOLDOWN_MS;
                                 match venue.self_check().await {
@@ -288,211 +233,202 @@ pub async fn spawn_if_configured(
                         }
                     }
                 }
-            } else {
+            } else if cancel_strikes > 0 {
                 eprintln!(
-                    "polymarket-extension: {cancel_strikes} venue cancel(s) failed — order placement held this tick (#462)"
+                    "polymarket-extension: {cancel_strikes} venue cancel(s) failed — order placement held this tick"
                 );
             }
 
-            // 1c) Settlements: ask the venue what happened to every market the
-            // core still holds. A resolved market closes its positions in the
-            // core, which books the payout as a receivable; step 1d turns that
-            // into cash. For a market that has not resolved the venue answers
-            // "not resolved", which is what keeps the core's silence detection
-            // measuring a live channel.
-            let queries = host.take_settlement_queries().await;
-            if !queries.is_empty() {
-                match venue.resolutions(queries).await {
-                    Ok(resolutions) => {
-                        for resolution in resolutions {
-                            host.on_market_resolution(resolution).await;
-                        }
+            // 2) Drain any buffered venue WS events without blocking.
+            while let Ok(ev) = evt_rx.try_recv() {
+                dispatch_venue_event(&host, ev).await;
+            }
+        }
+    });
+
+    Ok(Some(handle))
+}
+
+async fn dispatch_venue_event(host: &Arc<dyn MarketHost>, ev: VenueEvent) {
+    match ev {
+        VenueEvent::Fill(fill) => host.on_fill(fill).await,
+        VenueEvent::OrderLive { venue_order_id } => host.on_order_live(&venue_order_id).await,
+        VenueEvent::OrderCancelled { venue_order_id } => {
+            host.on_order_cancelled(&venue_order_id).await
+        }
+        VenueEvent::ReconcileReport(_) => {}
+        VenueEvent::Fatal(msg) => {
+            eprintln!("polymarket-extension: venue fatal: {msg}");
+            host.report_error(CoreError::new(CoreErrorCode::VenueError, msg))
+                .await;
+        }
+    }
+}
+
+async fn polymarket_reconcile_loop(
+    host: Arc<dyn MarketHost>,
+    venue: Arc<crate::venue::LiveVenue>,
+    recent_placements: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
+    redeem_cfg: Result<RedeemConfig, RedemptionFailure>,
+) {
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut since_reconcile = 0u32;
+    let mut sweep_failures: u32 = 0;
+    let mut redeems: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+    let mut redeem_queue: std::collections::VecDeque<RedemptionRequest> =
+        std::collections::VecDeque::new();
+    let mut merge_queue: std::collections::VecDeque<blitzkrieg_bk_contract::MergeRequest> =
+        std::collections::VecDeque::new();
+
+    loop {
+        tick.tick().await;
+
+        let queries = host.take_settlement_queries().await;
+        if !queries.is_empty() {
+            match venue.resolutions(queries).await {
+                Ok(resolutions) => {
+                    for resolution in resolutions {
+                        host.on_market_resolution(resolution).await;
                     }
-                    // Loud, but never fatal: a Gamma outage must not stop
-                    // trading, and the core alerts on its own once it has waited
-                    // too long for an answer.
-                    Err(e) => eprintln!(
-                        "polymarket-extension: settlement query failed: {e} (raw={:?})",
-                        e.raw
-                    ),
                 }
+                Err(e) => eprintln!(
+                    "polymarket-extension: settlement query failed: {e} (raw={:?})",
+                    e.raw
+                ),
             }
+        }
 
-            // 1d) Redemptions. Each attempt signs and mines a real transaction,
-            // so it runs OFF this loop (a receipt wait can outlast a block time,
-            // and stalling here would stall order placement) and never more than
-            // REDEEM_MAX_IN_FLIGHT at a time (one wallet, one nonce). A claim
-            // that cannot run now is left for the core, which re-arms it on its
-            // backoff — nothing is dropped.
-            while redeems.len() < REDEEM_MAX_IN_FLIGHT && redeem_queue.is_empty() {
-                let due = host.take_pending_redemptions().await;
-                if due.is_empty() {
-                    break;
-                }
-                redeem_queue.extend(due);
+        while redeems.len() < REDEEM_MAX_IN_FLIGHT && redeem_queue.is_empty() {
+            let due = host.take_pending_redemptions().await;
+            if due.is_empty() {
+                break;
             }
-            while redeems.len() < REDEEM_MAX_IN_FLIGHT {
-                let Some(request) = redeem_queue.pop_front() else {
-                    break;
+            redeem_queue.extend(due);
+        }
+        while redeems.len() < REDEEM_MAX_IN_FLIGHT {
+            let Some(request) = redeem_queue.pop_front() else {
+                break;
+            };
+            let host = Arc::clone(&host);
+            let redeem_cfg = redeem_cfg.clone();
+            redeems.spawn(async move {
+                let outcome = match &redeem_cfg {
+                    Ok(config) => redeem::redeem_claim(config, &request).await,
+                    Err(failure) => RedeemOutcome::Failed {
+                        message: failure.message.clone(),
+                        manual: failure.manual,
+                    },
                 };
-                let host = Arc::clone(&host);
-                let redeem_cfg = redeem_cfg.clone();
-                redeems.spawn(async move {
-                    let outcome = match &redeem_cfg {
-                        Ok(config) => redeem::redeem_claim(config, &request).await,
-                        // Redemption cannot run in this process at all (no
-                        // endpoint, or a holder the signer cannot move): say so
-                        // as a MANUAL failure, which the core reports once and
-                        // then leaves to the operator.
-                        Err(failure) => RedeemOutcome::Failed {
-                            message: failure.message.clone(),
-                            manual: failure.manual,
-                        },
-                    };
-                    let result = redeem::to_result(&request, outcome, now_ms());
-                    host.on_redemption_result(result).await;
-                });
-            }
-            while redeems.try_join_next().is_some() {}
+                let result = redeem::to_result(&request, outcome, now_ms());
+                host.on_redemption_result(result).await;
+            });
+        }
+        while redeems.try_join_next().is_some() {}
 
-            // 1e) Merges: burn complete UP+DOWN pairs back into collateral. Same
-            // shape as 1d — a signed, mined transaction, run OFF this loop with
-            // the same in-flight cap (one wallet, one nonce), left queued when
-            // no slot is free (the core re-arms on its backoff).
-            while redeems.len() < REDEEM_MAX_IN_FLIGHT && merge_queue.is_empty() {
-                let due = host.take_pending_merges().await;
-                if due.is_empty() {
-                    break;
-                }
-                merge_queue.extend(due);
+        while redeems.len() < REDEEM_MAX_IN_FLIGHT && merge_queue.is_empty() {
+            let due = host.take_pending_merges().await;
+            if due.is_empty() {
+                break;
             }
-            while redeems.len() < REDEEM_MAX_IN_FLIGHT {
-                let Some(request) = merge_queue.pop_front() else {
-                    break;
-                };
-                let host = Arc::clone(&host);
-                let redeem_cfg = redeem_cfg.clone();
-                redeems.spawn(async move {
-                    let result = match &redeem_cfg {
-                        Ok(config) => match redeem::merge_pairs(config, &request).await {
-                            Ok(receipt) => blitzkrieg_bk_contract::MergeResult::success(
-                                &request,
-                                &receipt.tx_hash,
-                                receipt.block_number,
-                                now_ms(),
-                            ),
-                            Err(failure) => blitzkrieg_bk_contract::MergeResult::failure(
-                                &request,
-                                &failure.message,
-                                failure.manual,
-                                now_ms(),
-                            ),
-                        },
+            merge_queue.extend(due);
+        }
+        while redeems.len() < REDEEM_MAX_IN_FLIGHT {
+            let Some(request) = merge_queue.pop_front() else {
+                break;
+            };
+            let host = Arc::clone(&host);
+            let redeem_cfg = redeem_cfg.clone();
+            redeems.spawn(async move {
+                let result = match &redeem_cfg {
+                    Ok(config) => match redeem::merge_pairs(config, &request).await {
+                        Ok(receipt) => blitzkrieg_bk_contract::MergeResult::success(
+                            &request,
+                            &receipt.tx_hash,
+                            receipt.block_number,
+                            now_ms(),
+                        ),
                         Err(failure) => blitzkrieg_bk_contract::MergeResult::failure(
                             &request,
                             &failure.message,
                             failure.manual,
                             now_ms(),
                         ),
+                    },
+                    Err(failure) => blitzkrieg_bk_contract::MergeResult::failure(
+                        &request,
+                        &failure.message,
+                        failure.manual,
+                        now_ms(),
+                    ),
+                };
+                host.on_merge_result(result).await;
+            });
+        }
+        while redeems.try_join_next().is_some() {}
+
+        since_reconcile += 1;
+        if since_reconcile >= 10 {
+            since_reconcile = 0;
+            let (snap_res, bal_res) = tokio::join!(venue.snapshot(), venue.balance());
+            match snap_res {
+                Ok((open_order_ids, trades)) => {
+                    sweep_failures = 0;
+                    let known: std::collections::HashSet<String> =
+                        host.known_venue_order_ids().await.into_iter().collect();
+                    let now = now_ms();
+                    let orphans: Vec<String> = {
+                        let mut guard = recent_placements
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.retain(|(_, at)| now - *at < host.orphan_grace_ms());
+                        open_order_ids
+                            .iter()
+                            .filter(|id| {
+                                !known.contains(*id) && !guard.iter().any(|(rid, _)| rid == *id)
+                            })
+                            .cloned()
+                            .collect()
                     };
-                    host.on_merge_result(result).await;
-                });
-            }
-            while redeems.try_join_next().is_some() {}
-
-            // 2) Drain venue events into the host.
-            while let Ok(ev) = evt_rx.try_recv() {
-                match ev {
-                    VenueEvent::Fill(fill) => host.on_fill(fill).await,
-                    VenueEvent::OrderLive { venue_order_id } => {
-                        host.on_order_live(&venue_order_id).await
-                    }
-                    VenueEvent::OrderCancelled { venue_order_id } => {
-                        host.on_order_cancelled(&venue_order_id).await
-                    }
-                    VenueEvent::ReconcileReport(_) => {}
-                    VenueEvent::Fatal(msg) => {
-                        eprintln!("polymarket-extension: venue fatal: {msg}");
-                        host.report_error(CoreError::new(CoreErrorCode::VenueError, msg))
-                            .await;
-                    }
-                }
-            }
-
-            // 3) Periodic REST reconciliation (every ~5s).
-            if !tick_fired {
-                continue;
-            }
-            since_reconcile += 1;
-            if since_reconcile >= 10 {
-                since_reconcile = 0;
-                match venue.snapshot().await {
-                    Ok((open_order_ids, trades)) => {
-                        sweep_failures = 0;
-                        // Orphan sweep: a venue-open id the core has never
-                        // heard of (a POST the venue accepted but the bridge
-                        // timed out on, or a resting order the core retired
-                        // while the venue-side cancel failed) gets cancelled
-                        // here — every sweep, not just at startup.
-                        let known: std::collections::HashSet<String> =
-                            host.known_venue_order_ids().await.into_iter().collect();
-                        let now = now_ms();
-                        recent_placements.retain(|(_, at)| now - *at < host.orphan_grace_ms());
-                        for id in open_order_ids.clone() {
-                            if known.contains(&id)
-                                || recent_placements.iter().any(|(rid, _)| *rid == id)
-                            {
-                                continue; // ours and tracked / just placed
+                    for id in orphans {
+                        match venue.cancel(id.clone()).await {
+                            Ok(()) => {
+                                eprintln!("polymarket-extension: cancelled orphan order {id}");
+                                host.note_orphan_cancelled(&id).await;
                             }
-                            match venue.cancel(id.clone()).await {
-                                Ok(()) => {
-                                    eprintln!("polymarket-extension: cancelled orphan order {id}");
-                                    host.note_orphan_cancelled(&id).await;
-                                }
-                                Err(e) => {
-                                    eprintln!(
-                                        "polymarket-extension: failed to cancel orphan {id}: {e}"
-                                    );
-                                    host.report_error(CoreError::new(
-                                        CoreErrorCode::VenueError,
-                                        format!("orphan cancel failed for {id}: {e}"),
-                                    ))
-                                    .await;
-                                }
+                            Err(e) => {
+                                eprintln!(
+                                    "polymarket-extension: failed to cancel orphan {id}: {e}"
+                                );
+                                host.report_error(CoreError::new(
+                                    CoreErrorCode::VenueError,
+                                    format!("orphan cancel failed for {id}: {e}"),
+                                ))
+                                .await;
                             }
                         }
-                        host.on_reconcile(ReconcileSnapshot {
-                            open_order_ids,
-                            trades,
-                            now_ms: now_ms(),
-                        })
-                        .await;
                     }
-                    // Always loud on failure — a silent sweep is exactly the
-                    // blind-safety-net failure mode this loop exists to catch.
-                    // Three in a row means the sweep channel itself is broken:
-                    // the host freezes trading on it (E31-b).
-                    Err(e) => {
-                        sweep_failures = sweep_failures.saturating_add(1);
-                        eprintln!("polymarket-extension: sweep failed ({sweep_failures}): {e}");
-                        if sweep_failures >= SWEEP_FAILURE_FREEZE {
-                            host.on_reconcile_failed("polymarket", e.clone()).await;
-                        } else {
-                            host.report_error(e).await;
-                        }
+                    host.on_reconcile(ReconcileSnapshot {
+                        open_order_ids,
+                        trades,
+                        now_ms: now_ms(),
+                    })
+                    .await;
+                }
+                Err(e) => {
+                    sweep_failures = sweep_failures.saturating_add(1);
+                    eprintln!("polymarket-extension: sweep failed ({sweep_failures}): {e}");
+                    if sweep_failures >= SWEEP_FAILURE_FREEZE {
+                        host.on_reconcile_failed("polymarket", e.clone()).await;
+                    } else {
+                        host.report_error(e).await;
                     }
                 }
-                // Cash truth: the ledger runs on fill deltas, so a fill the
-                // bot misses also leaves the balance silently stale. Re-align
-                // against the venue's free cash every sweep (the host gates
-                // the correction on its own reserved amount).
-                match venue.balance().await {
-                    Ok(free) => host.venue_free_balance("polymarket", free).await,
-                    Err(e) => host.report_error(e).await,
-                }
+            }
+            match bal_res {
+                Ok(free) => host.venue_free_balance("polymarket", free).await,
+                Err(e) => host.report_error(e).await,
             }
         }
-    });
-
-    Ok(Some(handle))
+    }
 }

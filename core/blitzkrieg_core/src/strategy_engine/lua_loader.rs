@@ -592,6 +592,8 @@ pub struct LuaEngineAdapter {
     /// pairing logic reads. `None` = unconfigured: every stamp falls back and
     /// no arb entries are merged (the pre-v2 behaviour, byte-identical).
     arb_leg_config: Option<crate::account::CrossVenueArbConfig>,
+    books_buf: Vec<FreshBook>,
+    held_buf: Vec<HoldingView>,
 }
 
 impl LuaEngineAdapter {
@@ -642,6 +644,8 @@ impl LuaEngineAdapter {
             specs,
             fee_cell: Arc::new(Mutex::new(None)),
             arb_leg_config: None,
+            books_buf: Vec::with_capacity(16),
+            held_buf: Vec::with_capacity(8),
         }
     }
 
@@ -677,6 +681,8 @@ impl LuaEngineAdapter {
             specs: Vec::new(),
             fee_cell,
             arb_leg_config: None,
+            books_buf: Vec::with_capacity(16),
+            held_buf: Vec::with_capacity(8),
         }
     }
 
@@ -844,7 +850,7 @@ impl EngineStrategy for LuaEngineAdapter {
         // freshness verdict per token is the data form of the host's
         // `fresh_book` gate (§6.6) — fresh rows carry the live snapshot,
         // stale rows carry the last known book stamped `fresh = false`.
-        let mut books: Vec<FreshBook> = Vec::new();
+        self.books_buf.clear();
         for m in ctx.markets() {
             self.assets.insert(m.up_token_id.clone(), m.asset.clone());
             self.assets.insert(m.down_token_id.clone(), m.asset.clone());
@@ -853,7 +859,7 @@ impl EngineStrategy for LuaEngineAdapter {
                     Some(snap) => {
                         let update = self.book_update(token, &snap);
                         self.last_books.insert(token.to_string(), update.clone());
-                        books.push(FreshBook {
+                        self.books_buf.push(FreshBook {
                             book: update,
                             fresh: true,
                         });
@@ -864,7 +870,7 @@ impl EngineStrategy for LuaEngineAdapter {
                             asset: self.assets.get(token).cloned().unwrap_or_default(),
                             ..Default::default()
                         });
-                        books.push(FreshBook {
+                        self.books_buf.push(FreshBook {
                             book: update,
                             fresh: false,
                         });
@@ -901,24 +907,24 @@ impl EngineStrategy for LuaEngineAdapter {
                 }
             }
         }
-        self.inner.on_eval_books(&books);
+        self.inner.on_eval_books(&self.books_buf);
         // THIS strategy's open positions, so `bk.holdings()` sees a gap-fill
         // opportunity (a partially-filled pair leg). The host already sliced
         // the view per strategy (engine.rs filters by name) — replay verbatim.
-        let held: Vec<HoldingView> = ctx
-            .held_positions()
-            .iter()
-            .map(|p| HoldingView {
-                strategy: self.name().to_string(),
+        self.held_buf.clear();
+        let strat_name = self.inner.name().to_string();
+        for p in ctx.held_positions() {
+            self.held_buf.push(HoldingView {
+                strategy: strat_name.clone(),
                 condition_id: p.condition_id.clone(),
                 token_id: p.token_id.clone(),
                 direction: p.direction.clone(),
                 shares: p.shares.clone(),
                 entry_price: p.entry_price.clone(),
                 round_slot: p.round_slot,
-            })
-            .collect();
-        self.inner.on_holdings(&held);
+            });
+        }
+        self.inner.on_holdings(&self.held_buf);
 
         // #427: the confirmed cross-venue mappings, so `bk.unified_events()`
         // sees this cycle's world state. Same push pattern as holdings — the

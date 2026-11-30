@@ -310,6 +310,7 @@ fn mock_server(routes: Routes) -> (String, Arc<StdMutex<Vec<Recorded>>>) {
                 .split_once("\r\n\r\n")
                 .map(|(_, b)| b.to_string())
                 .unwrap_or_default();
+            let req_body = body.clone();
             rec.lock().unwrap().push(Recorded {
                 method: method.clone(),
                 path: path.clone(),
@@ -345,17 +346,24 @@ fn mock_server(routes: Routes) -> (String, Arc<StdMutex<Vec<Recorded>>>) {
                 }
                 ("POST", "/v1/order") => {
                     let ack = routes.place_acks.lock().unwrap().pop();
-                    let ack = ack.as_deref().unwrap_or(r#"{"error":"no ack queued"}"#);
+                    let raw_ack = ack.as_deref().unwrap_or(r#"{"error":"no ack queued"}"#);
+                    let echoed = if raw_ack.contains("__POST_MAKER_AMOUNT__") {
+                        let posted =
+                            extract_json_str_field(&req_body, "makerAmount").unwrap_or("0");
+                        raw_ack.replace("__POST_MAKER_AMOUNT__", posted)
+                    } else {
+                        raw_ack.to_string()
+                    };
                     // A "NNN:" prefix models a non-200 venue answer with a
                     // structured body (the refusal paths the plugin must
                     // classify — a 200 body is parsed as a success ack).
-                    match ack.split_once(':') {
+                    match echoed.split_once(':') {
                         Some((code, body))
                             if code.len() == 3 && code.bytes().all(|b| b.is_ascii_digit()) =>
                         {
                             http_status(code.parse().unwrap(), body)
                         }
-                        _ => http_ok(ack),
+                        _ => http_ok(&echoed),
                     }
                 }
                 ("DELETE", "/v1/order") => {
@@ -369,6 +377,12 @@ fn mock_server(routes: Routes) -> (String, Arc<StdMutex<Vec<Recorded>>>) {
         }
     });
     (format!("http://{}", addr), recorded)
+}
+
+fn extract_json_str_field<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!(r#""{key}":""#);
+    let rest = body.split_once(&pat)?.1;
+    rest.split_once('"').map(|(v, _)| v)
 }
 
 fn http_ok(body: &str) -> Vec<u8> {
@@ -500,7 +514,7 @@ async fn a_pending_order_resolves_then_posts_the_native_mapping() {
         vec![
             // First ack: the place POST. The venue id is an INTEGER on the
             // wire, camelCase, live shape.
-            r#"{"orderID":77,"status":"live","makingAmount":"4350000","takingAmount":"10000000","tradeIDs":null,"errorMsg":""}"#.to_string(),
+            r#"{"orderID":77,"status":"live","makingAmount":"__POST_MAKER_AMOUNT__","takingAmount":"10000000","tradeIDs":null,"errorMsg":""}"#.to_string(),
         ],
         vec![],
     ));
@@ -531,9 +545,10 @@ async fn a_pending_order_resolves_then_posts_the_native_mapping() {
 
     // The POST must have gone out in the venue's native envelope:
     // {"order":{tokenId, side, makerAmount, takerAmount}} with 1e6-scaled
-    // integer strings — price = maker/taker for BUY (0.435·10 shares =
-    // 4.35 USDC → 4350000; 10 shares → 10000000). Cloned out of the
-    // std-mutex guard so no guard crosses an await point.
+    // integer strings — price = maker/taker for BUY; FillPolicy::Taker applies
+    // the default 1-tick crossing buffer (strategy price 0.435 + 1 tick =
+    // 0.445; 0.445·10 shares = 4.45 USDC → 4450000; 10 shares → 10000000).
+    // Cloned out of the std-mutex guard so no guard crosses an await point.
     let place_body = {
         let posts = recorded.lock().unwrap();
         posts
@@ -547,7 +562,7 @@ async fn a_pending_order_resolves_then_posts_the_native_mapping() {
         r#""order":{"#,
         r#""tokenId":"71321""#,
         r#""side":"BUY""#,
-        r#""makerAmount":"4350000""#,
+        r#""makerAmount":"4450000""#,
         r#""takerAmount":"10000000""#,
     ] {
         assert!(
@@ -1157,4 +1172,161 @@ async fn a_balance_report_without_total_value_degrades_to_the_cash_floor() {
         balances.iter().all(|b| *b == cash),
         "degraded reads must carry the cash floor and nothing else, got {balances:?}"
     );
+}
+
+// ── 10. taker-slippage guardrails: maker untouched + boundary clamping ──
+
+#[tokio::test]
+async fn maker_orders_are_not_shifted_by_taker_slippage() {
+    let (url, recorded) = mock_server(routes_for(
+        r#"{"balance":"500.00","currency":"USDC"}"#,
+        r#"{"orders":[]}"#,
+        r#"{"data":[]}"#,
+        RESOLVE_BODY,
+        vec![
+            r#"{"orderID":881,"status":"live","makingAmount":"__POST_MAKER_AMOUNT__","takingAmount":"10000000","tradeIDs":null,"errorMsg":""}"#.to_string(),
+        ],
+        vec![],
+    ));
+    let sink = ExecSink::default();
+    let mut order = pending_order("core-maker", "71321", "0.435", "10");
+    order.fill_policy = FillPolicy::Maker;
+    sink.push_pending(order).await;
+    executor::executor_tests_only_spawn(
+        Arc::new(sink.clone()) as Arc<dyn MarketHost>,
+        client_for(&url),
+    );
+
+    wait_until(10_000, || {
+        sink.accepted
+            .try_lock()
+            .map(|a| a.len() == 1)
+            .unwrap_or(false)
+    })
+    .await;
+
+    let place_body = {
+        let posts = recorded.lock().unwrap();
+        posts
+            .iter()
+            .find(|r| r.method == "POST" && r.path == "/v1/order")
+            .expect("a place POST must have been sent")
+            .body
+            .clone()
+    };
+    for needle in [
+        r#""side":"BUY""#,
+        r#""makerAmount":"4350000""#,
+        r#""takerAmount":"10000000""#,
+    ] {
+        assert!(
+            place_body.contains(needle),
+            "maker order must stay at exact strategy price without taker slippage; missing {needle}; body was: {place_body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn taker_buy_slippage_clamps_at_99_cents() {
+    let (url, recorded) = mock_server(routes_for(
+        r#"{"balance":"500.00","currency":"USDC"}"#,
+        r#"{"orders":[]}"#,
+        r#"{"data":[]}"#,
+        RESOLVE_BODY,
+        vec![
+            r#"{"orderID":882,"status":"matched","makingAmount":"__POST_MAKER_AMOUNT__","takingAmount":"10000000","tradeIDs":["1"],"errorMsg":""}"#.to_string(),
+        ],
+        vec![],
+    ));
+    let sink = ExecSink::default();
+    sink.push_pending(pending_order("core-buy-cap", "71321", "0.99", "10"))
+        .await;
+    executor::executor_tests_only_spawn(
+        Arc::new(sink.clone()) as Arc<dyn MarketHost>,
+        client_for(&url),
+    );
+
+    wait_until(10_000, || {
+        sink.accepted
+            .try_lock()
+            .map(|a| a.len() == 1)
+            .unwrap_or(false)
+    })
+    .await;
+
+    let place_body = {
+        let posts = recorded.lock().unwrap();
+        posts
+            .iter()
+            .find(|r| r.method == "POST" && r.path == "/v1/order")
+            .expect("a place POST must have been sent")
+            .body
+            .clone()
+    };
+    for needle in [
+        r#""side":"BUY""#,
+        r#""makerAmount":"9900000""#,
+        r#""takerAmount":"10000000""#,
+    ] {
+        assert!(
+            place_body.contains(needle),
+            "BUY 0.99 + 1 tick must clamp to 0.99; missing {needle}; body was: {place_body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn taker_sell_slippage_clamps_at_1_cent() {
+    let (url, recorded) = mock_server(routes_for(
+        r#"{"balance":"500.00","currency":"USDC"}"#,
+        r#"{"orders":[]}"#,
+        r#"{"data":[]}"#,
+        RESOLVE_BODY,
+        vec![
+            r#"{"orderID":884,"status":"matched","makingAmount":"__POST_MAKER_AMOUNT__","takingAmount":"100000","tradeIDs":["2"],"errorMsg":""}"#.to_string(),
+            r#"{"orderID":883,"status":"matched","makingAmount":"__POST_MAKER_AMOUNT__","takingAmount":"100000","tradeIDs":["1"],"errorMsg":""}"#.to_string(),
+        ],
+        vec![],
+    ));
+    let sink = ExecSink::default();
+    let mut sell_2c = pending_order("core-sell-2c", "71321", "0.02", "10");
+    sell_2c.side = Side::Sell;
+    let mut sell_1c = pending_order("core-sell-1c", "71321", "0.01", "10");
+    sell_1c.side = Side::Sell;
+    sink.push_pending(sell_2c).await;
+    sink.push_pending(sell_1c).await;
+    executor::executor_tests_only_spawn(
+        Arc::new(sink.clone()) as Arc<dyn MarketHost>,
+        client_for(&url),
+    );
+
+    wait_until(10_000, || {
+        sink.accepted
+            .try_lock()
+            .map(|a| a.len() == 2)
+            .unwrap_or(false)
+    })
+    .await;
+
+    let place_bodies: Vec<String> = {
+        let posts = recorded.lock().unwrap();
+        posts
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/v1/order")
+            .map(|r| r.body.clone())
+            .collect()
+    };
+    assert_eq!(place_bodies.len(), 2, "both SELL orders must be posted");
+    for place_body in &place_bodies {
+        for needle in [
+            r#""side":"SELL""#,
+            r#""makerAmount":"10000000""#,
+            r#""takerAmount":"100000""#,
+        ] {
+            assert!(
+                place_body.contains(needle),
+                "SELL 0.02/0.01 minus 1 tick must floor at 0.01; missing {needle}; body was: {place_body}"
+            );
+        }
+    }
 }

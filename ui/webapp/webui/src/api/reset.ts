@@ -45,10 +45,10 @@ export interface ResetTradingResultDoc {
 
 export const resetApi = {
   /**
-   * 交易环境重置的写路径（`system.reset_trading`，#458）：确认词逐字
-   * "RESET"；Live 模式内核拒绝；重置动作写 `data/audit/manual-ops.jsonl`
-   * 审计行（含重置前状态快照）。停策略、撤挂单、清订单/成交/持仓记录、
-   * 按 seed 复原现金 —— 一次调用全部完成。
+   * 还原当前账户到初始状态的写路径（`system.reset_trading`）：确认词逐字
+   * "RESET"；模拟盘与实盘均支持；还原动作写 `data/audit/manual-ops.jsonl`
+   * 审计行（含还原前状态快照）。停策略、撤挂单、清订单/成交/持仓记录、
+   * 复原模拟资金或重新锚定实盘期初权益 —— 一次调用全部完成。
    */
   systemResetTrading: (body: ResetTradingBody) =>
     request<ResetTradingResultDoc>('/system/reset-trading', {

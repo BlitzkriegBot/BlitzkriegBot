@@ -13,20 +13,18 @@ use super::config::{AuditRuntime, LastError};
 use super::{Core, GateReason};
 
 impl Core {
-    /// #458: 交易环境重置（`system.reset_trading`，UI 设置卡 + 确认词）。
-    /// 把本核拥有的交易状态整表清零并重新 seed —— 停用全部已启用策略、撤销
-    /// 全部 resting 挂单、清空订单/成交/持仓记录（内存 + 磁盘）、按
-    /// `dry_seed_balance` 复原每个账户现金、重置连亏熔断。
+    /// 还原当前账户到初始状态（`system.reset_trading`，UI 设置卡 + 确认词）。
+    /// 支持模拟盘与实盘：停用目标账户已启用策略、撤销其全部 resting 挂单、
+    /// 清空其订单/成交/持仓记录（内存 + 磁盘）、重置连亏熔断与记账审计锚点；
+    /// 模拟盘按 `dry_seed_balance` 复原虚拟资金，实盘保留当前账本余额并清空
+    /// `opening_equity` 以便下次交易所同步重新锚定期初权益。
     ///
-    /// 三道门：Live 拒绝（真实资金记录是 append-only 证据，不是 UI 可擦的
-    /// 演示盘）；`confirm` 必须逐字等于 `RESET`（自由文本确认门，不是勾选框
+    /// 两道门：`confirm` 必须逐字等于 `RESET`（自由文本确认门，不是勾选框
     /// —— 误触必须不可能被归咎于双击）；`manual_ops_audit_path: None`
-    /// （回测器/进程内测试）拒绝 —— manual-ops 审计行是重置留下的唯一痕迹，
+    /// （回测器/进程内测试）拒绝 —— manual-ops 审计行是还原留下的唯一痕迹，
     /// 无处审计的擦除必须失败而不是静默发生。
     ///
-    /// 保留（显式不动）：配置、策略文件、全部既有审计流、
-    /// strategy-state.json（停用策略会走 `set_strategy_enabled` 的既有持久化
-    /// 路径重写 enabled 集 —— 这是行为语义的一部分，不是泄漏）。
+    /// 保留（显式不动）：配置、策略文件、全部既有审计流、其他账户数据。
     pub fn reset_trading(
         &mut self,
         params: &crate::schema::ResetTradingParams,
@@ -34,14 +32,7 @@ impl Core {
         now_ms: i64,
     ) -> CoreResult<crate::schema::ResetTradingResult> {
         use crate::runtime_config::append_manual_op;
-        use crate::schema::{RESET_TRADING_LIVE_REFUSAL, ResetPreSummary, ResetTradingResult};
-
-        if self.config.mode == Mode::Live {
-            return Err(CoreError::new(
-                CoreErrorCode::RiskRejected,
-                RESET_TRADING_LIVE_REFUSAL.to_string(),
-            ));
-        }
+        use crate::schema::{ResetPreSummary, ResetTradingResult};
         if params.confirm != "RESET" {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
@@ -401,41 +392,67 @@ impl Core {
             ..Default::default()
         };
 
-        // 5) 重新 seed 目标账户到配置值（issue 561 账户维原语）。语义与
-        //    启动 seed 一致（余额回到种子值），journal 重写为单行 `Reset`
-        //    行 —— boot 回放后 balance == 种子（与自检断言一致，裁决 3 修
-        //    复），其他账户的 journal 一字不动。
+        // 5) 还原目标账户账本：模拟盘回到 `dry_seed_balance`，实盘保留当前
+        //    余额（不以模拟初始资金覆盖真实余额）并清空 `opening_equity`，
+        //    让下次交易所余额同步重新锚定期初权益。journal 重写为单行 `Reset`
+        //    行，其他账户的 journal 一字不动。
+        let reset_balance = if self.config.mode.settles_locally() {
+            self.config.dry_seed_balance
+        } else {
+            pre.balance.max(Decimal::ZERO)
+        };
         let journal_rewrote = self
             .accounts
-            .reset_account_to_seed(&account_id, self.config.dry_seed_balance)?;
+            .reset_account_to_seed(&account_id, reset_balance)?;
         if !journal_rewrote {
             tracing::warn!(
                 account = %account_id.as_str(),
-                "issue 561: account journal rewrite failed at reset — the \
+                "account journal rewrite failed at reset — the \
                  next boot may replay pre-reset rows"
             );
         }
-        // #1253: the ledger was re-seeded above — re-open the day's loss book
-        // on that same seed number, or the breaker keeps enforcing against
-        // the pre-reset day (ledger said 0, the book said −7.33: two truths).
+        if self.config.mode == Mode::Live {
+            if let Some(db) = self.account_risk_db.as_ref() {
+                crate::store::clear_account_opening_equity(db.db(), account_id.as_str()).map_err(
+                    |e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "system.reset_trading: failed to clear opening_equity for account \
+                                 \"{account_id}\": {e}"
+                            ),
+                        )
+                    },
+                )?;
+            }
+            if let Some(a) = self.accounts.account_mut(&account_id) {
+                a.opening_equity = None;
+            }
+        }
+        // Re-open the day's loss book on the post-reset balance so the breaker
+        // never enforces pre-reset realized losses against a clean account.
         self.positions.reset_daily_for_account(
             account_id.as_str(),
             now_ms,
-            self.config.dry_seed_balance,
+            reset_balance,
             self.equity_basis(),
         );
-        // issue 723: the reset rewrote this account's journal into a single
-        // `Reset` row — a NEW evidence generation with its own row-seq space.
-        // The bound venues' cursors die here: the pre-reset numbers must
-        // never judge post-reset facts.
-        for v in self
+        // The reset rewrote this account's journal into a single `Reset` row —
+        // a new evidence generation with its own row-seq space. Drop bound
+        // venues' cursors and truth baselines so the next venue report adopts
+        // cleanly without flagging pre-reset deltas.
+        let bound_venues: Vec<String> = self
             .venue_fact_cursor
             .keys()
+            .chain(self.venue_truth_last.keys())
+            .chain(self.ghost_cash_alerted.keys())
             .filter(|v| self.venue_cash_account(v.as_str()).as_ref() == Some(&account_id))
             .cloned()
-            .collect::<Vec<_>>()
-        {
+            .collect();
+        for v in bound_venues {
             self.venue_fact_cursor.remove(&v);
+            self.venue_truth_last.remove(&v);
+            self.ghost_cash_alerted.remove(&v);
         }
 
         // 6) 自校验：目标账户 live 索引空 / 该账户 open 持仓空 / 该账户在
@@ -514,10 +531,10 @@ impl Core {
                 .unwrap_or(Decimal::ZERO),
         )];
         for (id, bal) in &balances {
-            if *bal != self.config.dry_seed_balance {
+            if *bal != reset_balance {
                 problems.push(format!(
-                    "account {id} balance {bal} != seed {} after reset",
-                    self.config.dry_seed_balance
+                    "account {id} balance {bal} != expected {} after reset",
+                    reset_balance
                 ));
             }
         }

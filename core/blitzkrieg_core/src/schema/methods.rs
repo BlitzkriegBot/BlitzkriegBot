@@ -212,12 +212,12 @@ pub mod method {
     /// this arm only advances the state machine to "restart-ready", it never
     /// touches a running binary.
     pub const SYSTEM_UPDATE_STAGE: &str = "system.update.stage";
-    /// #458: wipe this core's trading state and re-seed — stop enabled
-    /// strategies, cancel resting orders, clear the order/trade/position
-    /// records and the in-memory books, re-seed the cash to
-    /// `dry_seed_balance`. Refused in Live mode (see
-    /// `RESET_TRADING_LIVE_REFUSAL`); requires `confirm: "RESET"`. Every
-    /// invocation appends a record to the manual-ops audit file.
+    /// Wipe the target account's trading state and restore it to its initial
+    /// state — stop enabled strategies, cancel resting orders, clear the
+    /// order/trade/position records and in-memory books, re-seed dry cash to
+    /// `dry_seed_balance` (or clear live `opening_equity` while preserving
+    /// current balance). Supported in both Dry and Live modes; requires
+    /// `confirm: "RESET"` and a configured manual-ops audit path.
     pub const SYSTEM_RESET_TRADING: &str = "system.reset_trading";
 
     // ── v0.3 Wave 0 (#329) — the two read-only envelope freezes ─────────────

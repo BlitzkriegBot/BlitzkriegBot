@@ -185,36 +185,13 @@ impl AuditSink {
                 writer.enqueue_io(move || append_line_then_rotate(&path, &buf, rotate_to));
                 return record;
             }
-            if let Some(parent) = self.path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let appended = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
-                .and_then(|mut f| f.write_all(&buf));
-            if let Err(e) = appended {
-                tracing::warn!(
-                    target: "strategy",
-                    error = %e,
-                    path = %self.path.display(),
-                    "intent audit append failed (trading continues): {}",
-                    self.path.display()
-                );
+            if !append_line(&self.path, &buf) {
                 return record;
             }
             // Same O_APPEND single-write contract as `crate::jsonl::append`
             // (#386): one write() lands at the current end atomically. We write
             // directly instead of via `jsonl::append` so the byte count feeds
             // the rotation ceiling below without a second serialization.
-            // Lazily seed the segment size from the actual file on the first
-            // write (a pre-oversized segment rotates on the very first record);
-            // seeding in `new` would stat the default relative path, which a
-            // test may override afterwards.
-            if !self.segment_seeded {
-                self.segment_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-                self.segment_seeded = true;
-            }
             self.segment_bytes += n;
             if self.rotate_bytes > 0 && self.segment_bytes >= self.rotate_bytes {
                 self.rotate(ts_ms);
@@ -302,10 +279,11 @@ impl AuditSink {
     }
 }
 
-/// The background half of [`AuditSink::record`]: one `write_all` of one line
-/// (`O_APPEND`), then the segment rotation the sink decided on, if any. A
-/// failure warns and never reaches the trade.
-fn append_line_then_rotate(path: &std::path::Path, line: &[u8], rotate_to: Option<PathBuf>) {
+/// One `write_all` of one line with `O_APPEND`, creating the directory first.
+/// Shared by the inline and the background path so both keep the same
+/// single-write contract. A failure warns and returns `false`; it never
+/// reaches the trade.
+fn append_line(path: &std::path::Path, line: &[u8]) -> bool {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -322,6 +300,16 @@ fn append_line_then_rotate(path: &std::path::Path, line: &[u8], rotate_to: Optio
             "intent audit append failed (trading continues): {}",
             path.display()
         );
+        return false;
+    }
+    true
+}
+
+/// The background half of [`AuditSink::record`]: one `write_all` of one line
+/// (`O_APPEND`), then the segment rotation the sink decided on, if any. A
+/// failure warns and never reaches the trade.
+fn append_line_then_rotate(path: &std::path::Path, line: &[u8], rotate_to: Option<PathBuf>) {
+    if !append_line(path, line) {
         return;
     }
     if let Some(rotated) = rotate_to {

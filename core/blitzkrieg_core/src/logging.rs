@@ -22,15 +22,26 @@ use tracing_subscriber::EnvFilter;
 /// The level a run records when `RUST_LOG` says nothing.
 pub const DEFAULT_LEVEL: LevelFilter = LevelFilter::INFO;
 
+/// Default filter directives when `RUST_LOG` is unset: INFO globally, while
+/// per-tick strategy decision logs (`target: "strategy"`) stay quiet until
+/// WARN so the CLI does not flood with repeated policy or gate rejections. An
+/// explicit `RUST_LOG` (such as `RUST_LOG=info,strategy=info`) still wins.
+pub const DEFAULT_DIRECTIVES: &str = "info,strategy=warn";
+
 /// The filter this process logs through: `RUST_LOG` when set, else
-/// [`DEFAULT_LEVEL`].
+/// [`DEFAULT_DIRECTIVES`].
 ///
-/// `from_env_lossy` ignores a malformed directive instead of failing: a typo in
+/// `parse_lossy` ignores a malformed directive instead of failing: a typo in
 /// an environment variable must not stop a trading process from booting.
 pub fn log_filter() -> EnvFilter {
-    EnvFilter::builder()
-        .with_default_directive(DEFAULT_LEVEL.into())
-        .from_env_lossy()
+    match std::env::var("RUST_LOG") {
+        Ok(v) if !v.trim().is_empty() => EnvFilter::builder()
+            .with_default_directive(DEFAULT_LEVEL.into())
+            .parse_lossy(v),
+        _ => EnvFilter::builder()
+            .with_default_directive(DEFAULT_LEVEL.into())
+            .parse_lossy(DEFAULT_DIRECTIVES),
+    }
 }
 
 /// Where the effective level came from, for the startup echo.
@@ -62,16 +73,37 @@ fn effective_level_of(filter: &EnvFilter) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+    use tracing_subscriber::fmt::MakeWriter;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Capture {
+        type Writer = CaptureWriter;
+        fn make_writer(&'a self) -> Self::Writer {
+            CaptureWriter(self.0.clone())
+        }
+    }
 
     #[test]
     fn the_shipped_default_is_info() {
-        // The regression this guards (#184): a default of ERROR is what made a
-        // production run's log look empty. Asserted on the CONSTANT, not on the
-        // environment, so the check means the same thing under any RUST_LOG.
         assert_eq!(DEFAULT_LEVEL, LevelFilter::INFO);
         let filter = EnvFilter::builder()
             .with_default_directive(DEFAULT_LEVEL.into())
-            .from_env_lossy();
+            .parse_lossy(DEFAULT_DIRECTIVES);
         assert_eq!(effective_level_of(&filter), "info");
         // A directive that only raises the ceiling is reported as the ceiling.
         let verbose = EnvFilter::builder()
@@ -81,5 +113,36 @@ mod tests {
         // And "off" is reported as off rather than as an empty string.
         let silent = EnvFilter::builder().parse_lossy("off");
         assert_eq!(effective_level_of(&silent), "off");
+    }
+
+    #[test]
+    fn default_filter_quiets_strategy_info_but_keeps_warn_and_other_info() {
+        let cap = Capture::default();
+        let filter = EnvFilter::builder()
+            .with_default_directive(DEFAULT_LEVEL.into())
+            .parse_lossy(DEFAULT_DIRECTIVES);
+        let sub = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(cap.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(sub, || {
+            tracing::info!(target: "strategy", "entry rejected: noisy per-tick spam");
+            tracing::warn!(target: "strategy", "strategy warning survives");
+            tracing::info!(target: "other", "general info survives");
+        });
+        let text = String::from_utf8(cap.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            !text.contains("noisy per-tick spam"),
+            "default filter must silence INFO strategy logs, got: {text}"
+        );
+        assert!(
+            text.contains("strategy warning survives"),
+            "default filter must keep WARN strategy logs, got: {text}"
+        );
+        assert!(
+            text.contains("general info survives"),
+            "default filter must keep general INFO logs, got: {text}"
+        );
     }
 }

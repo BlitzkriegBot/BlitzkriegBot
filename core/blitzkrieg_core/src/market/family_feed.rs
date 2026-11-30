@@ -163,6 +163,15 @@ impl FamilyFeedPlane {
         }
     }
 
+    /// The round durations `venue` currently polls at high frequency. No
+    /// allocation: the feed-cadence check runs on every maintenance pass.
+    pub fn live_durations_for<'a>(&'a self, venue: &'a str) -> impl Iterator<Item = i64> + 'a {
+        self.live_refs
+            .iter()
+            .filter(move |(key, refs)| key.venue == venue && !refs.is_empty())
+            .map(|(key, _)| key.duration_sec)
+    }
+
     pub fn is_live(&self, venue: &str, duration_sec: i64) -> bool {
         self.live_refs
             .get(&FamilyKey::new(venue, duration_sec))

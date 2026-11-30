@@ -17,7 +17,7 @@
 //! rather than on a poll boundary.
 
 use blitzkrieg_bk_contract::net::now_ms;
-use blitzkrieg_bk_contract::{BookUpdate, MarketHost};
+use blitzkrieg_bk_contract::{BookUpdate, MarketHost, PollUrgency};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -56,6 +56,43 @@ const MIN_POLL_MS: u64 = 250;
 
 /// Ceiling on the poll interval, and the cap for the 429 backoff below.
 const MAX_POLL_MS: u64 = 60_000;
+
+/// Live-set interval while the kernel is [`PollUrgency::Relaxed`]: nothing
+/// held and no live round near its end. A slower configured cadence is kept.
+const RELAXED_POLL_MS: u64 = 1_000;
+
+/// Live-set interval while the kernel is [`PollUrgency::Critical`]: a taker
+/// leg in flight or a round in its final seconds. Never below the floor, and
+/// a faster configured cadence is kept.
+const CRITICAL_POLL_MS: u64 = 250;
+
+/// The live-set interval for one urgency tier on top of the configured
+/// cadence `base_ms`: Relaxed slows to [`RELAXED_POLL_MS`], Active is the
+/// configured cadence, Critical speeds up to [`CRITICAL_POLL_MS`].
+fn cadence_ms(base_ms: u64, urgency: PollUrgency) -> u64 {
+    match urgency {
+        PollUrgency::Relaxed => base_ms.max(RELAXED_POLL_MS),
+        PollUrgency::Active => base_ms,
+        PollUrgency::Critical => base_ms.clamp(MIN_POLL_MS, CRITICAL_POLL_MS),
+    }
+}
+
+fn urgency_name(urgency: PollUrgency) -> &'static str {
+    match urgency {
+        PollUrgency::Relaxed => "relaxed",
+        PollUrgency::Active => "active",
+        PollUrgency::Critical => "critical",
+    }
+}
+
+/// Resolves when the kernel publishes a different urgency; never resolves
+/// for a loop without one (the placeholder poller, tests).
+async fn urgency_changed(rx: &mut Option<tokio::sync::watch::Receiver<PollUrgency>>) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
 
 /// Bound on a single poll. A request that never returns would silently stop the
 /// book advancing, which the engine reports only as an unpricable market; a
@@ -252,12 +289,13 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
     let rest_url =
         std::env::var("CLOB_API_URL").unwrap_or_else(|_| crate::venue::DEFAULT_CLOB_URL.into());
     let poll_ms = parse_poll_ms(std::env::var("POLYMARKET_POLL_MS").ok().as_deref());
+    let (urgency_tx, urgency_rx) = tokio::sync::watch::channel(PollUrgency::default());
     {
         let ev_tx = ev_tx.clone();
         let tokens = token_ids.clone();
         let rest_url = rest_url.clone();
         tokio::spawn(async move {
-            poly_rest_loop(tokens, ev_tx, ctl_rx, rest_url, poll_ms).await;
+            poly_rest_loop_paced(tokens, ev_tx, ctl_rx, rest_url, poll_ms, Some(urgency_rx)).await;
         });
     }
 
@@ -284,6 +322,7 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
     FeedHandle {
         tx: ctl_tx,
         placeholder_tx: ph_tx,
+        urgency_tx: Arc::new(urgency_tx),
         last_live: std::sync::Arc::new(std::sync::Mutex::new(None)),
         last_placeholder: std::sync::Arc::new(std::sync::Mutex::new(None)),
         _ev: ev_tx,
@@ -295,6 +334,7 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
 pub struct FeedHandle {
     tx: mpsc::Sender<Vec<String>>,
     placeholder_tx: mpsc::Sender<Vec<String>>,
+    urgency_tx: Arc<tokio::sync::watch::Sender<PollUrgency>>,
     last_live: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
     last_placeholder: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
     _ev: mpsc::Sender<FeedEvent>,
@@ -326,6 +366,16 @@ impl blitzkrieg_bk_contract::SubscriptionControl for FeedHandle {
     }
     fn set_placeholder_tokens(&self, tokens: Vec<String>) {
         try_send_if_changed(&self.placeholder_tx, &self.last_placeholder, tokens, false);
+    }
+    fn set_poll_urgency(&self, urgency: PollUrgency) {
+        // Published on every maintenance pass: only a change wakes the poller.
+        self.urgency_tx.send_if_modified(|current| {
+            if *current == urgency {
+                return false;
+            }
+            *current = urgency;
+            true
+        });
     }
 }
 
@@ -435,11 +485,26 @@ fn try_send_if_changed(
 ///   time-weighted average of "is the mid above the threshold"; it is not a
 ///   sample-count gate that a lower rate could starve.
 async fn poly_rest_loop(
+    tokens: Vec<String>,
+    ev_tx: mpsc::Sender<FeedEvent>,
+    ctl_rx: mpsc::Receiver<Vec<String>>,
+    host: String,
+    base_ms: u64,
+) {
+    poly_rest_loop_paced(tokens, ev_tx, ctl_rx, host, base_ms, None).await;
+}
+
+/// [`poly_rest_loop`] with the kernel's urgency: the interval follows
+/// [`cadence_ms`] for the published tier. A faster tier cuts the current wait
+/// at once; a slower one applies from the next poll. A 429 backoff is never
+/// cut short by a tier change.
+async fn poly_rest_loop_paced(
     mut tokens: Vec<String>,
     ev_tx: mpsc::Sender<FeedEvent>,
     mut ctl_rx: mpsc::Receiver<Vec<String>>,
     host: String,
     base_ms: u64,
+    mut urgency_rx: Option<tokio::sync::watch::Receiver<PollUrgency>>,
 ) {
     use crate::books_fetch::{BandwidthMeter, BooksClient, Fetched};
     use polymarket_client_sdk_v2::clob::types::request::OrderBookSummaryRequest;
@@ -463,7 +528,12 @@ async fn poly_rest_loop(
     const MAX_VENUE_BOOK_LAG_MS: i64 = 5_000;
     let mut clock_offsets: std::collections::VecDeque<i64> =
         std::collections::VecDeque::with_capacity(20);
-    let mut interval_ms = base_ms;
+    let tier_ms = |rx: &Option<tokio::sync::watch::Receiver<PollUrgency>>| match rx {
+        Some(rx) => cadence_ms(base_ms, *rx.borrow()),
+        None => base_ms,
+    };
+    let mut interval_ms = tier_ms(&urgency_rx);
+    let mut rate_limited = false;
     let mut meter = BandwidthMeter::new(
         if base_ms >= PLACEHOLDER_POLL_MS {
             "placeholder"
@@ -508,7 +578,9 @@ async fn poly_rest_loop(
             })) => {
                 let lat_ms = started.elapsed().as_millis();
                 let bandwidth_line = meter.record(wire_bytes, decoded_bytes, now_ms());
-                interval_ms = base_ms; // recovered: back to the configured cadence
+                // Recovered: back to the cadence for the current tier.
+                interval_ms = tier_ms(&urgency_rx);
+                rate_limited = false;
                 // 盘口批次原子化：先收集整批，再一次 send —— 批内共享一个
                 // 本地时钟时间戳，pump 侧一次 `on_books` 整批进核。逐 token
                 // send 的旧路径会在两次持锁的间隙把撕裂快照暴露给策略评估
@@ -613,6 +685,7 @@ async fn poly_rest_loop(
                     )))
                     .await;
                 if limited {
+                    rate_limited = true;
                     interval_ms = interval_ms.saturating_mul(2).min(MAX_POLL_MS);
                 } else {
                     // Not a 429: the socket, not the venue's limiter, failed.
@@ -657,7 +730,7 @@ async fn poly_rest_loop(
         // Anchor cadence to request start so HTTP RTT does not stack on top of
         // `interval_ms`, while keeping a 50 ms floor against tight-loop bursts.
         let min_next = std::time::Instant::now() + Duration::from_millis(50);
-        let deadline = (started + Duration::from_millis(interval_ms)).max(min_next);
+        let mut deadline = (started + Duration::from_millis(interval_ms)).max(min_next);
         loop {
             let remain = deadline.saturating_duration_since(std::time::Instant::now());
             if remain.is_zero() {
@@ -665,6 +738,27 @@ async fn poly_rest_loop(
             }
             tokio::select! {
                 _ = tokio::time::sleep(remain) => { break; }
+                alive = urgency_changed(&mut urgency_rx) => {
+                    if !alive {
+                        // The kernel side is gone: keep the configured cadence.
+                        urgency_rx = None;
+                        continue;
+                    }
+                    let urgency = urgency_rx
+                        .as_ref()
+                        .map_or(PollUrgency::default(), |rx| *rx.borrow());
+                    let next = cadence_ms(base_ms, urgency);
+                    let _ = ev_tx
+                        .send(FeedEvent::Info(format!(
+                            "poly rest cadence urgency={} interval_ms={next}",
+                            urgency_name(urgency)
+                        )))
+                        .await;
+                    if !rate_limited && next < interval_ms {
+                        interval_ms = next;
+                        deadline = (started + Duration::from_millis(next)).max(min_next);
+                    }
+                }
                 update = ctl_rx.recv() => match update {
                     Some(t) => {
                         if same_token_set(&tokens, &t) {
@@ -706,6 +800,14 @@ const _: () = {
         "the ceiling must not override the default"
     );
     assert!(MIN_POLL_MS > 0, "zero would be a busy loop, not a floor");
+    assert!(
+        RELAXED_POLL_MS * 4 <= ENGINE_MAX_ORDERBOOK_STALE_MS,
+        "the relaxed cadence must stay well inside the engine's staleness budget"
+    );
+    assert!(
+        CRITICAL_POLL_MS >= MIN_POLL_MS,
+        "the critical cadence may not undercut the floor"
+    );
 };
 
 #[cfg(test)]
@@ -1069,6 +1171,50 @@ mod tests {
         assert_eq!(token_id, &a);
         assert_eq!(bids, &vec![(dec("0.40"), dec("10"))]);
         assert_eq!(asks, &vec![(dec("0.50"), dec("5"))]);
+    }
+
+    #[test]
+    fn the_urgency_tiers_map_onto_the_configured_cadence() {
+        assert_eq!(cadence_ms(300, PollUrgency::Relaxed), 1_000);
+        assert_eq!(cadence_ms(300, PollUrgency::Active), 300);
+        assert_eq!(cadence_ms(300, PollUrgency::Critical), 250);
+        // A slower configured cadence is never sped up by Relaxed or Active.
+        assert_eq!(cadence_ms(2_000, PollUrgency::Relaxed), 2_000);
+        assert_eq!(cadence_ms(2_000, PollUrgency::Active), 2_000);
+        // The floor holds for Critical.
+        assert_eq!(cadence_ms(MIN_POLL_MS, PollUrgency::Critical), MIN_POLL_MS);
+    }
+
+    /// A relaxed poller waits the relaxed interval; a switch to Critical cuts
+    /// the wait at once instead of finishing the slow sleep.
+    #[tokio::test]
+    async fn a_faster_urgency_cuts_the_relaxed_wait() {
+        let srv = FakeClob::start(200).await;
+        let (ev_tx, mut ev_rx) = mpsc::channel::<FeedEvent>(64);
+        let (_ctl_tx, ctl_rx) = mpsc::channel::<Vec<String>>(4);
+        let (urgency_tx, urgency_rx) = tokio::sync::watch::channel(PollUrgency::Relaxed);
+        let handle = tokio::spawn(poly_rest_loop_paced(
+            vec![token(1)],
+            ev_tx,
+            ctl_rx,
+            srv.url.clone(),
+            300,
+            Some(urgency_rx),
+        ));
+        tokio::spawn(async move { while ev_rx.recv().await.is_some() {} });
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let first = srv.wait_for_requests(1).await[0].0;
+        // Still relaxed 400 ms later: no second poll yet (1 s interval).
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(srv.seen().await.len(), 1, "relaxed must not poll at 300 ms");
+        urgency_tx.send(PollUrgency::Critical).unwrap();
+        let seen = srv.wait_for_requests(2).await;
+        handle.abort();
+        let gap = seen[1].0.duration_since(first);
+        assert!(
+            gap < Duration::from_millis(800),
+            "Critical must cut the 1 s relaxed wait; the gap was {gap:?}"
+        );
     }
 
     /// A round rollover must switch the polled set over, and must not keep asking

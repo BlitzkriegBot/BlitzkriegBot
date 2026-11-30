@@ -24,6 +24,29 @@ pub trait SubscriptionControl: Send + Sync {
     fn set_placeholder_tokens(&self, tokens: Vec<TokenId>) {
         let _ = tokens;
     }
+    /// How urgently the host needs fresh books from the live set. A polled
+    /// feed may slow down while the host is [`PollUrgency::Relaxed`] and must
+    /// return to its configured cadence (or faster) as soon as it is not.
+    /// Default is a no-op: a feed that ignores it keeps its fixed cadence.
+    fn set_poll_urgency(&self, urgency: PollUrgency) {
+        let _ = urgency;
+    }
+}
+
+/// The host's need for fresh books, published to polled feeds so they can
+/// spend bandwidth where a decision can still change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PollUrgency {
+    /// Nothing held and no live round near its end: a slower poll loses no
+    /// decision.
+    Relaxed,
+    /// Orders or positions held, or a live round inside its closing stretch:
+    /// the configured cadence.
+    #[default]
+    Active,
+    /// A taker leg in flight, or a live round in its final seconds: the
+    /// fastest cadence the feed allows.
+    Critical,
 }
 
 /// How the host wants discovery and the high-freq feed to treat one venue's

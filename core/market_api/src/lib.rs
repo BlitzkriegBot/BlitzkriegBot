@@ -38,7 +38,7 @@ pub use blitzkrieg_bk_contract::modes::{
 };
 pub use blitzkrieg_bk_contract::plugin::{
     BoxFuture, DataFamilyPlan, DataFeed, MarketDiscovery, MarketHost, MarketPlugin, OrderExecutor,
-    SubscriptionControl,
+    PollUrgency, SubscriptionControl,
 };
 pub use blitzkrieg_bk_contract::types::*;
 pub use unified::{HedgeVerdict, UnifiedEvent};

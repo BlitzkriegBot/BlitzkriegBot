@@ -32,6 +32,7 @@ mod daily_loss_gate;
 mod engine_cycle;
 mod extensions;
 mod family_feed_sync;
+mod feed_cadence;
 mod helpers;
 pub(crate) mod intent_gate;
 mod live_wake;

@@ -58,13 +58,13 @@
     },
     "thesis_exit_confirm_ms": {
       "type": "int",
-      "default": "0",
+      "default": "3000",
       "min": "0",
       "max": "30000"
     },
     "thesis_exit_drop_pct": {
       "type": "decimal",
-      "default": "35",
+      "default": "42",
       "min": "0",
       "max": "50"
     }

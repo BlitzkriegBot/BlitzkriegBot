@@ -407,6 +407,22 @@ impl Core {
     pub(super) fn persist_positions(&self) {
         let positions = self.positions.open_positions();
         if let Some(worker) = self.async_persist.as_ref() {
+            // The background writer owns the save, so its verdict cannot come
+            // back on this call. It shares the failure streak: a degraded
+            // store is raised here, on the next persist, with the same
+            // message prefix the inline path uses — never swallowed.
+            let streak = self
+                .persist_positions_failures
+                .load(std::sync::atomic::Ordering::Acquire);
+            if streak >= 2 {
+                self.emit_risk_alert(
+                    CoreErrorCode::Internal,
+                    format!(
+                        "persist_positions_failed_repeatedly: StoreApi::save_positions failed \
+                         {streak} times in a row (background writer) — disk/SQLite persistence degraded"
+                    ),
+                );
+            }
             worker.enqueue_positions(
                 self.position_db.clone(),
                 self.store.clone(),
@@ -423,5 +439,46 @@ impl Core {
         ) {
             self.emit_risk_alert(CoreErrorCode::Internal, msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod async_persist_tests {
+    use crate::model::CoreErrorCode;
+    use crate::schema::Event;
+    use crate::service::{Core, CoreConfig};
+    use tokio::sync::mpsc;
+
+    fn risk_alerts(rx: &mut mpsc::UnboundedReceiver<Event>) -> Vec<String> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let Event::RiskAlert { code, message } = ev {
+                assert_eq!(code, CoreErrorCode::Internal);
+                out.push(message);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_degraded_store_is_alerted_with_the_background_writer_on() {
+        let mut c = Core::new(CoreConfig::default());
+        c.enable_async_persistence();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        c.set_event_sink(tx);
+
+        // Healthy streak: nothing to say.
+        c.persist_positions();
+        c.flush_persistence();
+        assert!(risk_alerts(&mut rx).is_empty());
+
+        // The writer recorded two failed saves in a row.
+        c.persist_positions_failures
+            .store(2, std::sync::atomic::Ordering::Release);
+        c.persist_positions();
+        c.flush_persistence();
+        let alerts = risk_alerts(&mut rx);
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert!(alerts[0].starts_with("persist_positions_failed_repeatedly"));
     }
 }

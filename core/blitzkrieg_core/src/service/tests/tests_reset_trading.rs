@@ -186,6 +186,61 @@ fn reset_trading_is_allowed_in_live_mode_and_clears_history_and_opening_equity()
 }
 
 #[test]
+fn live_opening_equity_includes_open_position_cost_basis() {
+    use crate::position::{CashFlows, OpenPosition};
+
+    let dir = reset_audit_dir("live-opening-equity-open-pos");
+    let db_path = dir.join("store.sqlite");
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Live,
+        db_path: Some(db_path),
+        ..Default::default()
+    });
+    // Account already holds a $18.22 open position when the first venue cash
+    // report ($20.69 bare cash) arrives. Opening equity must anchor at
+    // $20.69 + $18.22 = $38.91, never bare cash $20.69.
+    let held = OpenPosition {
+        id: "pos-1".into(),
+        strategy: "consensus_favorite".into(),
+        asset: "ETH".into(),
+        direction: crate::model::SignalDirection::Up,
+        token_id: "tok".into(),
+        condition_id: "cond".into(),
+        entry_price: dec!(0.911),
+        price_state: crate::price_state::PriceState::observed_bid(dec!(0.911), 0),
+        shares: dec!(20),
+        cost_usd: dec!(18.22),
+        was_maker_entry: false,
+        entry_fee_pct: Decimal::ZERO,
+        entry_role: crate::model::OrderRole::Taker,
+        exit_role: crate::model::OrderRole::Taker,
+        target_exit_price: None,
+        entered_at_ms: 0,
+        expires_at_ms: 60_000,
+        account_id: crate::model::default_account_id(),
+        venue: "polymarket".into(),
+        partner_token_id: String::new(),
+        last_book_ts: 0,
+        round_duration_sec: 300,
+        round_slot: 1,
+        state: crate::exit_policy::ExitState::new(dec!(0.911), 0),
+        flows: CashFlows::default(),
+    };
+    c.positions.restore_open(vec![held], None);
+
+    c.realign_venue_cash("polymarket", dec!(20.69));
+
+    assert_eq!(
+        c.accounts
+            .account(&crate::model::default_account_id())
+            .and_then(|a| a.opening_equity),
+        Some(dec!(38.91)),
+        "opening_equity must include open position cost basis"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn reset_trading_requires_the_verbatim_confirm_word() {
     let mut c = dry_core(dec!(10));
     for bad in ["", "reset", "RESET ", "confirm"] {

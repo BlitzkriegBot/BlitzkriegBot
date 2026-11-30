@@ -689,6 +689,10 @@ async fn run_rtds_session(
                     tracing::warn!(target: "chainlink", "rtds PING failed: {e}");
                     break;
                 }
+                if let Err(e) = write.send(Message::Ping(Vec::new().into())).await {
+                    tracing::warn!(target: "chainlink", "rtds ws ping failed: {e}");
+                    break;
+                }
             }
             _ = tokio::time::sleep(idle) => {
                 tracing::warn!(
@@ -700,9 +704,15 @@ async fn run_rtds_session(
             next = read.next() => {
                 match next {
                     Some(Ok(Message::Text(txt))) => {
-                        if txt == "PONG" || txt == "PING" {
+                        let trimmed = txt.trim();
+                        if trimmed.eq_ignore_ascii_case("PONG")
+                            || trimmed.eq_ignore_ascii_case("PING")
+                        {
                             last_rx = Instant::now();
                             continue;
+                        }
+                        if !trimmed.is_empty() {
+                            last_rx = Instant::now();
                         }
                         if let Some(parsed) = parse_rtds_frame(&txt) {
                             let tick_asset = match &parsed {

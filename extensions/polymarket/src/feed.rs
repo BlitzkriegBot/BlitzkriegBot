@@ -42,7 +42,7 @@ use tokio::sync::mpsc;
 /// 1.75 GB/day at this interval against 33-40 GB/day, and it is a *snapshot*
 /// API, so there is no subscription to release and therefore nothing that can
 /// leak on a round rollover. Interval is `POLYMARKET_POLL_MS`.
-const DEFAULT_POLL_MS: u64 = 400;
+const DEFAULT_POLL_MS: u64 = 300;
 
 /// Inactive-family snapshot poll. Matches the kernel family-feed plane
 /// (`PLACEHOLDER_REFRESH_MS`): 5 minutes, plus an immediate poll whenever
@@ -638,7 +638,10 @@ async fn poly_rest_loop(
         // immediately. An unchanged republish must not: the placeholder
         // poller is on a 300 s cadence, and the host re-publishes the same
         // set on every discovery tick.
-        let deadline = std::time::Instant::now() + Duration::from_millis(interval_ms);
+        // Anchor cadence to request start so HTTP RTT does not stack on top of
+        // `interval_ms`, while keeping a 50 ms floor against tight-loop bursts.
+        let min_next = std::time::Instant::now() + Duration::from_millis(50);
+        let deadline = (started + Duration::from_millis(interval_ms)).max(min_next);
         loop {
             let remain = deadline.saturating_duration_since(std::time::Instant::now());
             if remain.is_zero() {

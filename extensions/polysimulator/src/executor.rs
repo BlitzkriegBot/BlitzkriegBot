@@ -70,11 +70,12 @@ use tokio::time::{MissedTickBehavior, interval};
 /// Executor tick: pending-order/cancel drain cadence. The venue is REST and
 /// per-user serializes order writes; a faster tick buys nothing.
 const EXECUTOR_TICK_MS: u64 = 500;
-/// Idle reconciliation sweep every 10 ticks (~5s), keeping REST quota gentle.
-const SWEEP_EVERY_TICKS: u64 = 10;
-/// Active reconciliation sweep every 4 ticks (~2s) while newly placed orders
-/// are awaiting fill confirmation, matching the 2 req/s read refill budget.
-const ACTIVE_SWEEP_EVERY_TICKS: u64 = 4;
+/// Idle reconciliation sweep every 40 ticks (~20s) so background polling never
+/// starves PolySimulator's 2 req/s free-tier quota needed by order placement.
+const SWEEP_EVERY_TICKS: u64 = 40;
+/// Active reconciliation sweep every 6 ticks (~3s) while newly placed orders
+/// are awaiting fill confirmation, staying strictly under the 2 req/s budget.
+const ACTIVE_SWEEP_EVERY_TICKS: u64 = 6;
 /// Consecutive sweep failures before the host freezes trading (E31-b: the
 /// safety net being blind is worse than it being slow).
 const SWEEP_FAILURE_FREEZE: u32 = 3;
@@ -86,7 +87,7 @@ const PLACE_FAILURE_PROBE: u32 = 3;
 /// sweep: live trade rows omit our order ids, so routine fill attribution uses
 /// immediate matched POST acks plus `filled_orders`, while periodic trade
 /// fetches still keep `outcome_polarity` fresh for settlement fallback.
-const TRADES_SWEEP_EVERY: u64 = 5;
+const TRADES_SWEEP_EVERY: u64 = 15;
 
 /// Fill-confirmation deferral window in milliseconds. Zero so matched acks book
 /// immediately at POST time and resting maker fills confirm on the very next
@@ -577,7 +578,7 @@ async fn reconcile_loop(
 ) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut since_sweep: u64 = 0;
+    let mut since_sweep: u64 = SWEEP_EVERY_TICKS.saturating_sub(1);
     let mut sweep_count: u64 = 0;
     let mut sweep_failures: u32 = 0;
     let mut outcome_polarity: std::collections::HashMap<String, String> =
@@ -738,7 +739,7 @@ fn matched_ack_price_and_size(
 /// Real orderbooks move by 1 tick during HTTP RTT; adding a small crossing
 /// buffer lets the venue match at best available price (with price improvement)
 /// instead of resting `live` and getting cancelled as `WouldCross`.
-const DEFAULT_TAKER_SLIPPAGE_CENTS: i64 = 1;
+const DEFAULT_TAKER_SLIPPAGE_CENTS: i64 = 3;
 const MAX_TAKER_SLIPPAGE_CENTS: i64 = 5;
 
 fn taker_slippage() -> Decimal {
@@ -945,23 +946,30 @@ async fn sweep(
     orphan_grace_ms: i64,
     fetch_trades: bool,
 ) -> CoreResult<()> {
-    let (open_res, trades_res, filled_res, balance_res) = tokio::join!(
-        client.open_orders(),
-        async {
-            if fetch_trades {
-                client.trades().await
-            } else {
-                Ok(Vec::new())
-            }
-        },
-        client.filled_orders(),
-        client.balance()
-    );
-    let open = open_res.map_err(|e| into_core_error(&e))?;
-    let trades = trades_res.map_err(|e| into_core_error(&e))?;
-
+    // Stagger reconciliation reads instead of firing a 4-way burst into the
+    // venue's 2 req/s free-tier bucket, and skip `filled_orders` when idle
+    // (no known orders and no active placements) to reserve quota for egress.
     let known: std::collections::HashSet<String> =
         host.known_venue_order_ids().await.into_iter().collect();
+    let has_active_placements = shared
+        .lock()
+        .map(|g| !g.placements.is_empty())
+        .unwrap_or(false);
+    let open = client
+        .open_orders()
+        .await
+        .map_err(|e| into_core_error(&e))?;
+    let trades = if fetch_trades {
+        client.trades().await.map_err(|e| into_core_error(&e))?
+    } else {
+        Vec::new()
+    };
+    let filled_res = if has_active_placements || !known.is_empty() || !open.is_empty() {
+        client.filled_orders().await
+    } else {
+        Ok(Vec::new())
+    };
+    let balance_res = client.balance().await;
     let now = now_ms();
     let orphans: Vec<String> = {
         let mut guard = shared

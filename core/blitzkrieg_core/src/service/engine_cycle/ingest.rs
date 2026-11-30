@@ -405,9 +405,9 @@ impl Core {
             for (token, _) in &mirrored_tokens {
                 let ids: Vec<String> = self
                     .ome
-                    .live_orders()
+                    .live_on_token(token)
                     .into_iter()
-                    .filter(|o| o.token_id == *token && rests_on_book(o.mode))
+                    .filter(|o| rests_on_book(o.mode))
                     .map(|o| o.order_id.clone())
                     .collect();
                 for id in ids {
@@ -468,9 +468,8 @@ impl Core {
                 // Regime change: pull resting entry bids for this token.
                 let ids: Vec<String> = self
                     .ome
-                    .live_orders()
+                    .live_for(&token, Side::Buy)
                     .into_iter()
-                    .filter(|o| o.side == Side::Buy && o.token_id == token)
                     .map(|o| o.order_id.clone())
                     .collect();
                 for id in ids {
@@ -596,9 +595,9 @@ impl Core {
             for (token_id, _, _) in &books {
                 let ids: Vec<String> = self
                     .ome
-                    .live_orders()
+                    .live_on_token(token_id)
                     .into_iter()
-                    .filter(|o| o.token_id == *token_id && rests_on_book(o.mode))
+                    .filter(|o| rests_on_book(o.mode))
                     .map(|o| o.order_id.clone())
                     .collect();
                 for id in ids {
@@ -616,9 +615,8 @@ impl Core {
                 // Regime change: pull resting entry bids for this token.
                 let ids: Vec<String> = self
                     .ome
-                    .live_orders()
+                    .live_for(&token, Side::Buy)
                     .into_iter()
-                    .filter(|o| o.side == Side::Buy && o.token_id == token)
                     .map(|o| o.order_id.clone())
                     .collect();
                 for id in ids {

@@ -653,6 +653,18 @@ impl Ome {
             .filter(|o| o.status.is_live())
             .collect()
     }
+    /// Live orders on one token, both sides, in the same submission order
+    /// `live_orders()` yields — read from the per-token index instead of a
+    /// scan over every live order.
+    pub fn live_on_token(&self, token_id: &str) -> Vec<&TrackedOrder> {
+        self.live_by_token
+            .get(token_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, id)| self.orders.get(id))
+            .filter(|o| o.status.is_live())
+            .collect()
+    }
     pub fn live_for(&self, token_id: &str, side: Side) -> Vec<&TrackedOrder> {
         self.live_by_token
             .get(token_id)

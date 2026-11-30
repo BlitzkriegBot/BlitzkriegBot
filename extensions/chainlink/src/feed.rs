@@ -37,6 +37,11 @@ const DRAIN_RECONNECT_SEC: u64 = 3;
 const READ_IDLE_TIMEOUT_SEC: u64 = 45;
 const POLYBOLT_PING_SEC: u64 = 30;
 const RTDS_PING_SEC: u64 = 5;
+/// Maximum silence without a real price tick on the public RTDS stream before
+/// forcing a reconnect + resubscribe. Transport PONGs or non-tick frames must
+/// NOT reset this deadline, otherwise a zombie subscription that answers PONG
+/// while emitting zero price ticks stalls spot-dependent strategies forever.
+const RTDS_DATA_IDLE_TIMEOUT_SEC: u64 = 20;
 const WS_SILENCE_LOG_MS: u128 = 5_000;
 /// Prefer native RTDS `crypto_prices_twap_sixty` when it ticked within this window.
 const NATIVE_TWAP_PRECEDENCE_MS: i64 = 10_000;
@@ -680,15 +685,15 @@ async fn run_rtds_session(
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
 
-    let mut last_rx = Instant::now();
+    let mut last_data_rx = Instant::now();
     let mut saw_tick = false;
     let allowed_assets = rtds_allowed_assets(assets);
     let mut twap_windows: HashMap<String, TwapWindow> = HashMap::new();
     let mut last_native_twap_ms: HashMap<String, i64> = HashMap::new();
 
     loop {
-        let idle = Duration::from_secs(READ_IDLE_TIMEOUT_SEC)
-            .checked_sub(last_rx.elapsed())
+        let idle = Duration::from_secs(RTDS_DATA_IDLE_TIMEOUT_SEC)
+            .checked_sub(last_data_rx.elapsed())
             .unwrap_or(Duration::ZERO);
         tokio::select! {
             _ = ping.tick() => {
@@ -696,15 +701,11 @@ async fn run_rtds_session(
                     tracing::warn!(target: "chainlink", "rtds PING failed: {e}");
                     break;
                 }
-                if let Err(e) = write.send(Message::Ping(Vec::new().into())).await {
-                    tracing::warn!(target: "chainlink", "rtds ws ping failed: {e}");
-                    break;
-                }
             }
             _ = tokio::time::sleep(idle) => {
                 tracing::warn!(
                     target: "chainlink",
-                    "rtds read idle timeout after {READ_IDLE_TIMEOUT_SEC}s — reconnecting"
+                    "rtds data idle timeout after {RTDS_DATA_IDLE_TIMEOUT_SEC}s (no price ticks) — reconnecting"
                 );
                 break;
             }
@@ -715,18 +716,15 @@ async fn run_rtds_session(
                         if trimmed.eq_ignore_ascii_case("PONG")
                             || trimmed.eq_ignore_ascii_case("PING")
                         {
-                            last_rx = Instant::now();
                             continue;
                         }
-                        if !trimmed.is_empty() {
-                            last_rx = Instant::now();
-                        }
                         if let Some(parsed) = parse_rtds_frame(&txt) {
+                            let silence_ms = last_data_rx.elapsed().as_millis();
+                            last_data_rx = Instant::now();
                             let tick_asset = match &parsed {
                                 RtdsTick::Twap60(t) | RtdsTick::RawChainlink(t) => &t.asset,
                             };
                             if !allowed_assets.is_empty() && !allowed_assets.contains(tick_asset) {
-                                last_rx = Instant::now();
                                 continue;
                             }
                             let now = blitzkrieg_bk_contract::net::now_ms();
@@ -754,7 +752,6 @@ async fn run_rtds_session(
                                 }
                             };
                             if let Some(tick) = emit {
-                                let silence_ms = last_rx.elapsed().as_millis();
                                 if saw_tick && silence_ms >= WS_SILENCE_LOG_MS {
                                     tracing::warn!(
                                         target: "chainlink",
@@ -763,7 +760,6 @@ async fn run_rtds_session(
                                     );
                                 }
                                 saw_tick = true;
-                                last_rx = Instant::now();
                                 host.on_spot(SpotUpdate {
                                     asset: tick.asset,
                                     price: tick.price,
@@ -775,12 +771,9 @@ async fn run_rtds_session(
                         }
                     }
                     Some(Ok(Message::Ping(p))) => {
-                        last_rx = Instant::now();
                         let _ = write.send(Message::Pong(p)).await;
                     }
-                    Some(Ok(Message::Pong(_))) => {
-                        last_rx = Instant::now();
-                    }
+                    Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                     Some(Ok(_)) => {}
                 }

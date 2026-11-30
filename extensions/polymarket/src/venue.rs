@@ -340,6 +340,19 @@ pub async fn spawn_from_env(
     })?;
 
     let client_unauth = Client::new(&url, Config::builder().use_server_time(true).build())?;
+    // Boot clock probe for the trade lane's local-clock signing guard: one
+    // `/time` (the derivation below already speaks to the same host). The
+    // book poller keeps the measurement current afterwards at no extra cost.
+    let sent_ms = local_now_ms();
+    match client_unauth.server_time().await {
+        Ok(server_s) => crate::clock_guard::CLOCK_GUARD.record_offset_ms(
+            crate::clock_guard::offset_from_server_time(sent_ms, local_now_ms(), server_s),
+        ),
+        Err(e) => tracing::warn!(
+            error = %e,
+            "venue /time probe failed — trade lane signs with server time until the book poller measures the clock"
+        ),
+    }
     // L2 credentials for the user WebSocket — and, when a dedicated nonce is
     // configured, for the TRADING client too: the authenticated builder would
     // otherwise re-derive at nonce 0 (`None`) and undo Plan A. Deriving once
@@ -356,6 +369,21 @@ pub async fn spawn_from_env(
         .salt_generator(crate::fingerprint::salt_generator)
         .authenticate()
         .await?;
+    // The trade lane's local-clock twin: same credentials (no new
+    // derivation, no request), `use_server_time(false)`, so a place/cancel
+    // costs one round trip instead of `/time` + the request.
+    let local_clock = Client::new(&url, Config::builder().use_server_time(false).build())?
+        .authentication_builder(&signer)
+        .credentials(ws_credentials.clone())
+        .funder(funder)
+        .signature_type(SignatureType::Poly1271)
+        .salt_generator(crate::fingerprint::salt_generator)
+        .authenticate()
+        .await?;
+    let trade_clients = TradeClients {
+        local_clock,
+        server_time: client.clone(),
+    };
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<VenueCmd>(64);
     let (trade_tx, trade_rx) = mpsc::channel::<VenueCmd>(64);
@@ -388,7 +416,12 @@ pub async fn spawn_from_env(
     // The trade lane runs on its own task with a clone of the authenticated
     // client (an Arc-backed handle: one connection pool, one tick-size and
     // neg-risk cache), so order egress never queues behind the query lane.
-    tokio::spawn(trade_loop(client.clone(), signer.clone(), trade_rx));
+    tokio::spawn(trade_loop(trade_clients.clone(), signer.clone(), trade_rx));
+    // New-round tokens: warm the trade client's tick-size / neg-risk caches
+    // in the background so the round's first order skips those two lookups.
+    let (prewarm_tx, prewarm_rx) = mpsc::channel::<Vec<String>>(8);
+    let _ = PREWARM_TX.set(prewarm_tx);
+    tokio::spawn(prewarm_loop(trade_clients, prewarm_rx));
 
     tokio::spawn(async move {
         actor_loop(
@@ -514,14 +547,84 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
 }
 
 /// The order-egress lane: place and cancel only, served in arrival order.
+/// The trade lane's two signing clocks over one identity. Which one signs is
+/// [`crate::clock_guard::CLOCK_GUARD`]'s call, per request.
+#[derive(Clone)]
+struct TradeClients {
+    local_clock: Client<Authenticated<Normal>>,
+    server_time: Client<Authenticated<Normal>>,
+}
+
+impl TradeClients {
+    fn pick(&self, guard: &crate::clock_guard::ClockGuard) -> &Client<Authenticated<Normal>> {
+        if guard.use_server_time() {
+            &self.server_time
+        } else {
+            &self.local_clock
+        }
+    }
+}
+
 async fn trade_loop<S: alloy::signers::Signer + Sync>(
-    client: Client<Authenticated<Normal>>,
+    clients: TradeClients,
     signer: S,
     mut trade_rx: mpsc::Receiver<VenueCmd>,
 ) {
     while let Some(cmd) = trade_rx.recv().await {
-        serve_trade_cmd(&client, &signer, cmd).await;
+        let client = clients.pick(&crate::clock_guard::CLOCK_GUARD);
+        serve_trade_cmd(client, &signer, cmd).await;
     }
+}
+
+/// Set once by the live venue; the book feed hints new round tokens here.
+static PREWARM_TX: std::sync::OnceLock<mpsc::Sender<Vec<String>>> = std::sync::OnceLock::new();
+
+/// Hint the live venue that `tokens` are about to be traded. A no-op when no
+/// live venue runs in this process; never blocks (a full queue drops the hint,
+/// the order path then simply looks the values up itself).
+pub fn prewarm_hint(tokens: &[String]) {
+    if let Some(tx) = PREWARM_TX.get() {
+        let _ = tx.try_send(tokens.to_vec());
+    }
+}
+
+/// Parse a token set into the ids worth warming (unparseable ids skipped).
+fn prewarm_ids(tokens: &[String]) -> Vec<U256> {
+    tokens
+        .iter()
+        .filter_map(|t| U256::from_str(t).ok())
+        .collect()
+}
+
+async fn prewarm_loop(clients: TradeClients, mut rx: mpsc::Receiver<Vec<String>>) {
+    while let Some(tokens) = rx.recv().await {
+        let client = clients.pick(&crate::clock_guard::CLOCK_GUARD);
+        prewarm_tokens(client, &prewarm_ids(&tokens)).await;
+    }
+}
+
+/// One tick-size and one neg-risk lookup per token, which the SDK caches for
+/// the order builder. Already-cached tokens cost nothing.
+async fn prewarm_tokens<St: polymarket_client_sdk_v2::auth::state::State>(
+    client: &Client<St>,
+    ids: &[U256],
+) {
+    for id in ids {
+        let (tick, neg) = tokio::join!(client.tick_size(*id), client.neg_risk(*id));
+        if let Err(e) = tick {
+            tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
+        }
+        if let Err(e) = neg {
+            tracing::debug!(token = %id, error = %e, "neg_risk prewarm failed");
+        }
+    }
+}
+
+fn local_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
@@ -1247,6 +1350,55 @@ fn _kind_is_used<K: Kind>(_: &K) {}
 
 #[cfg(test)]
 mod tests {
+
+    /// A fake CLOB answering only `/tick-size` and `/neg-risk`, counting hits.
+    async fn lookup_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let srv_hits = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut tcp, _)) = listener.accept().await {
+                let hits = srv_hits.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = tcp.read(&mut buf).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let body = if head.contains("/tick-size") {
+                        r#"{"minimum_tick_size":0.01}"#
+                    } else {
+                        r#"{"neg_risk":false}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = tcp.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{addr}/"), hits)
+    }
+
+    #[tokio::test]
+    async fn prewarmed_token_needs_no_lookup_on_the_order_path() {
+        let (url, hits) = lookup_server().await;
+        let client = Client::new(&url, Config::default()).unwrap();
+        let ids = super::prewarm_ids(&["12345".to_string(), "not-a-token".to_string()]);
+        assert_eq!(ids.len(), 1, "unparseable ids are skipped");
+        super::prewarm_tokens(&client, &ids).await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // What the order builder asks for at placement: served from cache.
+        client.tick_size(ids[0]).await.unwrap();
+        client.neg_risk(ids[0]).await.unwrap();
+        assert_eq!(
+            hits.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "a warmed token must not cost the first order a round trip"
+        );
+    }
     #[tokio::test]
     async fn cancel_takes_the_trade_lane_past_a_stuck_query() {
         use super::{LiveVenue, VenueCmd};

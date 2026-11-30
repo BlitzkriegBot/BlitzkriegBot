@@ -39,6 +39,8 @@ jobs:
           node scripts/contract-tree-check.mjs
           node scripts/store-layer-check.mjs --self-test
           node scripts/store-layer-check.mjs
+          node scripts/hft-hotpath-lint.mjs --self-test
+          node scripts/hft-hotpath-lint.mjs
           node scripts/schema-drift-check.mjs
 
       - name: core gates (teeth)

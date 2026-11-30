@@ -747,6 +747,16 @@ impl MarketHost for CoreHost {
         })
     }
 
+    fn wait_order_activity(&self) -> Option<BoxFuture<'_, ()>> {
+        Some(Box::pin(async move {
+            let notify = {
+                let c = self.core.lock().await;
+                c.order_activity_notify()
+            };
+            notify.notified().await;
+        }))
+    }
+
     fn on_order_accepted(&self, core_order_id: &str, venue_order_id: &str) -> BoxFuture<'_, ()> {
         let (core_id, venue_id) = (core_order_id.to_string(), venue_order_id.to_string());
         Box::pin(async move {

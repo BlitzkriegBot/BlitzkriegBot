@@ -42,7 +42,7 @@ use tokio::sync::mpsc;
 /// 1.75 GB/day at this interval against 33-40 GB/day, and it is a *snapshot*
 /// API, so there is no subscription to release and therefore nothing that can
 /// leak on a round rollover. Interval is `POLYMARKET_POLL_MS`.
-const DEFAULT_POLL_MS: u64 = 1_000;
+const DEFAULT_POLL_MS: u64 = 400;
 
 /// Inactive-family snapshot poll. Matches the kernel family-feed plane
 /// (`PLACEHOLDER_REFRESH_MS`): 5 minutes, plus an immediate poll whenever

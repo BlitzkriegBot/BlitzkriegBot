@@ -274,6 +274,10 @@ pub struct OrderResponse {
     #[serde(rename = "orderID", deserialize_with = "deserialize_order_id")]
     pub order_id: i64,
     pub status: Option<String>,
+    #[serde(rename = "makingAmount", default)]
+    pub making_amount: Option<String>,
+    #[serde(rename = "takingAmount", default)]
+    pub taking_amount: Option<String>,
     #[serde(rename = "errorMsg", default)]
     pub error_msg: Option<String>,
     #[serde(rename = "tradeIDs", default)]

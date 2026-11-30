@@ -70,6 +70,75 @@ fn effective_level_of(filter: &EnvFilter) -> String {
     }
 }
 
+/// Bounded non-blocking writer for `tracing_subscriber`: hot-path threads
+/// push formatted log lines into a bounded `sync_channel` (`try_send`, never
+/// blocking on `write(2)` to stderr) while a single background thread drains
+/// them to stderr. Drops on overflow rather than stalling trading.
+#[derive(Clone)]
+pub struct NonBlockingStderr {
+    tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+}
+
+/// Per-event buffer flushed on drop into the background writer channel.
+pub struct NonBlockingStderrGuard {
+    tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+    buf: Vec<u8>,
+}
+
+impl NonBlockingStderr {
+    /// Spawn the background stderr drain thread with a bounded queue.
+    pub fn spawn(capacity: usize) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(capacity.max(64));
+        let _ = std::thread::Builder::new()
+            .name("bk-log-writer".into())
+            .spawn(move || {
+                use std::io::Write as _;
+                let stderr = std::io::stderr();
+                let mut handle = stderr.lock();
+                while let Ok(bytes) = rx.recv() {
+                    let _ = handle.write_all(&bytes);
+                }
+                let _ = handle.flush();
+            });
+        Self { tx }
+    }
+}
+
+impl std::io::Write for NonBlockingStderrGuard {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if !self.buf.is_empty() {
+            let chunk = std::mem::take(&mut self.buf);
+            let _ = self.tx.try_send(chunk);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for NonBlockingStderrGuard {
+    fn drop(&mut self) {
+        if !self.buf.is_empty() {
+            let chunk = std::mem::take(&mut self.buf);
+            let _ = self.tx.try_send(chunk);
+        }
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for NonBlockingStderr {
+    type Writer = NonBlockingStderrGuard;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        NonBlockingStderrGuard {
+            tx: self.tx.clone(),
+            buf: Vec::with_capacity(256),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

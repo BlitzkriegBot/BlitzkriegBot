@@ -935,6 +935,7 @@ impl Core {
             place_cooldowns: HashMap::new(),
             escalation_skips: HashSet::new(),
             pending_venue_cancels: Vec::new(),
+            order_activity_notify: Arc::new(tokio::sync::Notify::new()),
             freeze_book: FreezeBook::default(),
             account_gates: HashMap::new(),
             venue_halts: VenueHalts::default(),

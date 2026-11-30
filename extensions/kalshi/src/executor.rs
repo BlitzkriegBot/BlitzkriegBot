@@ -298,7 +298,15 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiR
     }
 
     loop {
-        tick.tick().await;
+        let tick_fired = if let Some(wake) = host.wait_order_activity() {
+            tokio::select! {
+                _ = tick.tick() => true,
+                _ = wake => false,
+            }
+        } else {
+            tick.tick().await;
+            true
+        };
 
         // 1) Cancels first (same serialization rule as the polymarket bridge:
         //    the old order is gone before a replacement is submitted).
@@ -347,6 +355,9 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiR
         }
 
         // 3) Periodic reconciliation sweep.
+        if !tick_fired {
+            continue;
+        }
         since_sweep += 1;
         if since_sweep < SWEEP_EVERY_TICKS {
             continue;
@@ -414,8 +425,9 @@ async fn sweep(
     recent_placements: &mut Vec<(String, i64)>,
     orphan_grace_ms: i64,
 ) -> CoreResult<()> {
-    let open = client.orders(None).await.map_err(|e| into_core_error(&e))?;
-    let fills = client.fills(None).await.map_err(|e| into_core_error(&e))?;
+    let (open_res, fills_res) = tokio::join!(client.orders(None), client.fills(None));
+    let open = open_res.map_err(|e| into_core_error(&e))?;
+    let fills = fills_res.map_err(|e| into_core_error(&e))?;
 
     // Orphan sweep: a venue-open id the core has never heard of gets cancelled
     // (a POST accepted after our timeout, or a resting order whose cancel

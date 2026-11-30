@@ -145,6 +145,7 @@ pub async fn spawn_if_configured(
 
     let handle = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut since_reconcile = 0u32;
         let mut place_failures: u32 = 0;
         let mut sweep_failures: u32 = 0;
@@ -160,7 +161,51 @@ pub async fn spawn_if_configured(
         let mut merge_queue: std::collections::VecDeque<blitzkrieg_bk_contract::MergeRequest> =
             std::collections::VecDeque::new();
         loop {
-            tick.tick().await;
+            let mut tick_fired = false;
+            if let Some(wake) = host.wait_order_activity() {
+                tokio::select! {
+                    _ = tick.tick() => { tick_fired = true; }
+                    _ = wake => {}
+                    Some(ev) = evt_rx.recv() => {
+                        match ev {
+                            VenueEvent::Fill(fill) => host.on_fill(fill).await,
+                            VenueEvent::OrderLive { venue_order_id } => {
+                                host.on_order_live(&venue_order_id).await
+                            }
+                            VenueEvent::OrderCancelled { venue_order_id } => {
+                                host.on_order_cancelled(&venue_order_id).await
+                            }
+                            VenueEvent::ReconcileReport(_) => {}
+                            VenueEvent::Fatal(msg) => {
+                                eprintln!("polymarket-extension: venue fatal: {msg}");
+                                host.report_error(CoreError::new(CoreErrorCode::VenueError, msg))
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            } else {
+                tokio::select! {
+                    _ = tick.tick() => { tick_fired = true; }
+                    Some(ev) = evt_rx.recv() => {
+                        match ev {
+                            VenueEvent::Fill(fill) => host.on_fill(fill).await,
+                            VenueEvent::OrderLive { venue_order_id } => {
+                                host.on_order_live(&venue_order_id).await
+                            }
+                            VenueEvent::OrderCancelled { venue_order_id } => {
+                                host.on_order_cancelled(&venue_order_id).await
+                            }
+                            VenueEvent::ReconcileReport(_) => {}
+                            VenueEvent::Fatal(msg) => {
+                                eprintln!("polymarket-extension: venue fatal: {msg}");
+                                host.report_error(CoreError::new(CoreErrorCode::VenueError, msg))
+                                    .await;
+                            }
+                        }
+                    }
+                }
+            }
 
             // 1) Retire core-side cancels at the venue FIRST (#462): the
             // previous order sent new POSTs before the DELETEs, so an
@@ -221,6 +266,7 @@ pub async fn spawn_if_configured(
                             host.on_order_rejected(&core_order_id, Some(e.clone()))
                                 .await;
                             host.report_error(e).await;
+                            // hft-allow-sleep: rate-limit-backoff
                             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                         }
                         Err(e) => {
@@ -374,6 +420,9 @@ pub async fn spawn_if_configured(
             }
 
             // 3) Periodic REST reconciliation (every ~5s).
+            if !tick_fired {
+                continue;
+            }
             since_reconcile += 1;
             if since_reconcile >= 10 {
                 since_reconcile = 0;

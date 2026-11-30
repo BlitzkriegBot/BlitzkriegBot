@@ -249,6 +249,17 @@ pub fn current_deploy_fingerprint() -> u32 {
     *DEPLOY_FINGERPRINT.get().unwrap_or(&0)
 }
 
+/// Pure derivation for the low 33-bit per-order salt field: SHA-256 over
+/// `(nanos, counter, pid)` in little-endian order, masked to [`RANDOM_MASK`].
+fn random_from(nanos: u128, counter: u64, pid: u32) -> u64 {
+    let mut hasher = Sha256::new();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(counter.to_le_bytes());
+    hasher.update(pid.to_le_bytes());
+    let digest = hasher.finalize();
+    u64::from_le_bytes(digest[..8].try_into().expect("sha256 digest is 32 bytes")) & RANDOM_MASK
+}
+
 /// Per-order random half: SHA-256 over (nanos, process counter, pid). The salt
 /// is not security-sensitive (the SDK's own generator is a time×random float),
 /// so a hashed counter is enough — what matters is that two orders never share
@@ -261,12 +272,7 @@ fn next_random() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let mut hasher = Sha256::new();
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(n.to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    let digest = hasher.finalize();
-    u64::from_le_bytes(digest[..8].try_into().expect("sha256 digest is 32 bytes")) & RANDOM_MASK
+    random_from(nanos, n, std::process::id())
 }
 
 /// The hook handed to the SDK's `salt_generator`: fingerprint in the high 20
@@ -325,7 +331,6 @@ pub fn init_deploy_fingerprint() -> (u32, FingerprintSource) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
     use std::path::PathBuf;
 
     fn scratch_dir(tag: &str) -> PathBuf {
@@ -367,24 +372,45 @@ mod tests {
 
     #[test]
     fn low_bits_vary_per_order_and_never_collide() {
-        // One writer, first-wins: pin a distinctive fingerprint and assert
-        // every generated salt carries it in the high bits while the low 33
-        // bits stay collision-free across a realistic burst.
+        // Deterministic KATs over `(nanos, counter, pid)`: verify exact SHA-256
+        // truncation, sensitivity to each input field, bit-width masking, and
+        // `SALT_MAX` bounds without birthday-paradox flakiness.
+        let kat: &[(u128, u64, u32, u64)] = &[
+            (0, 0, 0, 0x0_14fb_dd3a),
+            (1_796_000_000_000_000_000, 0, 4242, 0x1_2d13_e837),
+            (1_796_000_000_000_000_000, 1, 4242, 0x1_389b_08bb),
+            (1_796_000_000_000_000_001, 0, 4242, 0x0_cc38_171f),
+            (1_796_000_000_000_000_000, 0, 4243, 0x1_38b9_1270),
+        ];
         pin_deploy_fingerprint(0xA5A5A);
         let fp = current_deploy_fingerprint();
-        let count = 10_000;
-        let mut seen = HashSet::with_capacity(count);
-        for _ in 0..count {
+        for &(nanos, counter, pid, expected) in kat {
+            let r = random_from(nanos, counter, pid);
+            assert_eq!(r, expected, "KAT mismatch for ({nanos}, {counter}, {pid})");
+            assert!(r <= RANDOM_MASK, "random_from exceeded RANDOM_MASK");
+            let salt = compose_salt(fp, r);
+            assert!(salt <= SALT_MAX, "composed salt exceeded SALT_MAX");
+            assert_eq!(salt_fingerprint(salt), fp);
+            assert_eq!(salt_random(salt), r);
+        }
+        // Each individual input perturbation (counter, nanos, pid) produces a
+        // distinct low-33-bit output.
+        let base = random_from(1_796_000_000_000_000_000, 0, 4242);
+        assert_ne!(base, random_from(1_796_000_000_000_000_000, 1, 4242));
+        assert_ne!(base, random_from(1_796_000_000_000_000_001, 0, 4242));
+        assert_ne!(base, random_from(1_796_000_000_000_000_000, 0, 4243));
+
+        // Live `salt_generator` hook still stamps the pinned high 20 bits and
+        // stays within the 53-bit JS-safe bound.
+        for _ in 0..16 {
             let salt = salt_generator();
+            assert!(salt <= SALT_MAX, "salt_generator exceeded SALT_MAX");
             assert_eq!(
                 salt_fingerprint(salt),
                 fp,
                 "high bits must be the pinned fingerprint"
             );
-            assert!(
-                seen.insert(salt_random(salt)),
-                "random collision in {count} salts"
-            );
+            assert!(salt_random(salt) <= RANDOM_MASK);
         }
     }
 

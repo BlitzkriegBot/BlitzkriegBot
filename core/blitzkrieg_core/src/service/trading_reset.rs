@@ -86,6 +86,10 @@ impl Core {
         };
         let audit_path = std::path::Path::new(audit_path);
 
+        // Drain any queued background persistence writes before reading or
+        // truncating on-disk order/position logs.
+        self.flush_persistence();
+
         // 重置前快照：行数 + 余额 + 活跃集合。这是审计行与回执里唯一存活的
         // 「删了什么」的证据 —— 记录本身不会留下。issue 561: 全部行数按
         // 账户过滤 —— 全局数会谎报清洗范围（重置 B 不删 A 的行）。

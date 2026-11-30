@@ -23,10 +23,16 @@ pub(crate) async fn handle_misc(
     match method {
         method::PING => Ok(serde_json::json!({ "pong": true, "ts": now_ms() })),
         method::READY => {
-            let c = core.lock().await;
+            let (mode, started_at_ms) = match session.read_cache.ready_meta() {
+                Some(meta) => (meta.mode, meta.started_at_ms),
+                None => {
+                    let c = core.lock().await;
+                    (c.mode(), c.started_at_ms())
+                }
+            };
             Ok(serde_json::json!({
                 "version": crate::CORE_VERSION,
-                "mode": c.mode(),
+                "mode": mode,
                 // WHICH PROCESS is answering (issue #200): an out-of-process
                 // audit writes one line per poll, and two cores can be alive on
                 // the same host (a fixture, a supervisor restart, the production
@@ -35,7 +41,7 @@ pub(crate) async fn handle_misc(
                 // travels with every audit line needs the pid and the session
                 // clock as well.
                 "pid": std::process::id(),
-                "startedAtMs": c.started_at_ms(),
+                "startedAtMs": started_at_ms,
                 // Venue-side authentication (wallet signer/funder), NOT the IPC
                 // peer check — that one is `peerVerified` below. Kept `false`
                 // here so existing clients keep their meaning for this field.

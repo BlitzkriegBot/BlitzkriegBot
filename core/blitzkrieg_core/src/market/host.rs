@@ -474,6 +474,7 @@ impl MarketHost for CoreHost {
                 },
                 now,
             );
+            c.notify_eval();
         })
     }
 
@@ -503,6 +504,7 @@ impl MarketHost for CoreHost {
                     .collect(),
                 ts_ms,
             );
+            c.notify_eval();
         })
     }
 
@@ -519,6 +521,7 @@ impl MarketHost for CoreHost {
                 },
                 now,
             );
+            c.notify_eval();
         })
     }
 
@@ -534,7 +537,8 @@ impl MarketHost for CoreHost {
                     trade_time: update.trade_time,
                 },
                 now,
-            )
+            );
+            c.notify_eval();
         })
     }
 
@@ -600,6 +604,7 @@ impl MarketHost for CoreHost {
                 },
                 now,
             );
+            c.notify_eval();
             drop(c);
             // RFC-661 M2 (feed_source 复用管道): one upstream round batch feeds
             // every consumer venue. Each consumer re-registers the SAME batch

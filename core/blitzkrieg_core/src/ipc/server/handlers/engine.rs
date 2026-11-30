@@ -1,4 +1,4 @@
-use super::super::typed;
+use super::super::{SessionState, typed};
 use super::prelude::*;
 use crate::schema::*;
 
@@ -13,6 +13,7 @@ pub(crate) async fn handle_engine(
     method: &str,
     core: &Arc<AsyncMutex<Core>>,
     registry: &crate::market::registry::MarketPluginRegistry,
+    session: &SessionState,
     params: Value,
 ) -> Result<Value, (i32, String, Option<ErrorData>)> {
     match method {
@@ -46,9 +47,6 @@ pub(crate) async fn handle_engine(
             .await
         }
         method::ENGINE_STATS => {
-            // PR H (账户筛选修复)：可选 `accountId` 把 per-strategy 计数行
-            // 切到单个账户（`strategy_stats_for_account` — 同形状，counters
-            // 只读该账户 slice）。缺席 = 全局 fold，老客户端逐字节不变。
             let account = params.get("accountId").and_then(|v| v.as_str());
             match account {
                 Some(a) => {
@@ -57,10 +55,22 @@ pub(crate) async fn handle_engine(
                     stats["strategies"] = serde_json::json!(c.strategy_stats_for_account(a));
                     Ok(stats)
                 }
-                None => Ok(core.lock().await.engine_stats()),
+                None => {
+                    let now = now_ms();
+                    if let Some(cached) = session.read_cache.get_stats(now) {
+                        return Ok(cached);
+                    }
+                    let stats = core.lock().await.engine_stats();
+                    session.read_cache.put_stats(now, stats.clone());
+                    Ok(stats)
+                }
             }
         }
         method::ENGINE_ROUND => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get_round(now) {
+                return Ok(cached);
+            }
             let c = core.lock().await;
             let mut doc = serde_json::to_value(c.round_view()).unwrap_or(Value::Null);
             // 逐市场行（venue 维度），替代 view 里按 asset 去重的
@@ -170,16 +180,19 @@ pub(crate) async fn handle_engine(
                 .unwrap_or_else(|_| serde_json::json!([]));
             doc["feedEconomy"] = serde_json::to_value(c.family_feed_inspect())
                 .unwrap_or_else(|_| serde_json::json!({}));
+            drop(c);
+            session.read_cache.put_round(now, doc.clone());
             Ok(doc)
         }
         method::ENGINE_BOOKS => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get_books(now) {
+                return Ok(cached);
+            }
             let c = core.lock().await;
-            let mut view = serde_json::to_value(c.books_view(15, now_ms())).unwrap_or(Value::Null);
+            let mut view = serde_json::to_value(c.books_view(15, now)).unwrap_or(Value::Null);
             if let Some(rows) = view.as_array_mut() {
                 for row in rows.iter_mut() {
-                    // 行自带 venue（books_view 填的，含镜像盘合成行）就用
-                    // 行的；只有无标签行（老语料/旧路径）才按 token 反查。
-                    // 镜像行与被镜像所共享 token，反查会首中被镜像所。
                     let venue = match row.get("venue").and_then(Value::as_str) {
                         Some(v) if !v.is_empty() => v.to_string(),
                         _ => row
@@ -191,6 +204,8 @@ pub(crate) async fn handle_engine(
                     row["venue"] = serde_json::json!(venue);
                 }
             }
+            drop(c);
+            session.read_cache.put_books(now, view.clone());
             Ok(view)
         }
         method::ENGINE_MARKETS => {

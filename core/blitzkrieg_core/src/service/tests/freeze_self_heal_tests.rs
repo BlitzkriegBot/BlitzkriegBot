@@ -194,7 +194,10 @@ fn pending_entry_venue_rejection_reverts_speculative_placed_count() {
     }
     let key = crate::service::strategy_acc_key("s1", "default");
     let acc = c.strategy_accounting.get(&key).expect("accounting present");
-    assert_eq!(acc.placed, 0, "rejected pending entries must not remain in placed");
+    assert_eq!(
+        acc.placed, 0,
+        "rejected pending entries must not remain in placed"
+    );
     assert_eq!(acc.rejected, 3, "all three rejections are counted once");
 }
 

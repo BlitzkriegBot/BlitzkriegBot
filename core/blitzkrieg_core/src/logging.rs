@@ -73,16 +73,44 @@ fn effective_level_of(filter: &EnvFilter) -> String {
 /// Bounded non-blocking writer for `tracing_subscriber`: hot-path threads
 /// push formatted log lines into a bounded `sync_channel` (`try_send`, never
 /// blocking on `write(2)` to stderr) while a single background thread drains
-/// them to stderr. Drops on overflow rather than stalling trading.
+/// them to stderr. Drops on overflow rather than stalling trading — but never
+/// silently: dropped lines are counted, and the next line that gets through
+/// is preceded by a `dropped N log line(s)` notice.
 #[derive(Clone)]
 pub struct NonBlockingStderr {
     tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Per-event buffer flushed on drop into the background writer channel.
 pub struct NonBlockingStderrGuard {
     tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+    dropped: std::sync::Arc<std::sync::atomic::AtomicU64>,
     buf: Vec<u8>,
+}
+
+impl NonBlockingStderrGuard {
+    /// Hand the buffered line to the writer thread without blocking. A full
+    /// queue counts the line as dropped; a line that gets through first
+    /// carries the notice for every line dropped before it.
+    fn send_buffered(&mut self) {
+        use std::sync::atomic::Ordering;
+        if self.buf.is_empty() {
+            return;
+        }
+        let mut chunk = std::mem::take(&mut self.buf);
+        let owed = self.dropped.swap(0, Ordering::AcqRel);
+        if owed > 0 {
+            let mut notice =
+                format!("bk-log-writer: dropped {owed} log line(s) (log queue full)\n")
+                    .into_bytes();
+            notice.extend_from_slice(&chunk);
+            chunk = notice;
+        }
+        if self.tx.try_send(chunk).is_err() {
+            self.dropped.fetch_add(owed + 1, Ordering::AcqRel);
+        }
+    }
 }
 
 impl NonBlockingStderr {
@@ -107,7 +135,15 @@ impl NonBlockingStderr {
                     let _ = handle.flush();
                 }
             });
-        Self { tx }
+        Self {
+            tx,
+            dropped: Default::default(),
+        }
+    }
+
+    /// Lines dropped on a full queue and not yet reported.
+    pub fn dropped_unreported(&self) -> u64 {
+        self.dropped.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -118,20 +154,14 @@ impl std::io::Write for NonBlockingStderrGuard {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if !self.buf.is_empty() {
-            let chunk = std::mem::take(&mut self.buf);
-            let _ = self.tx.try_send(chunk);
-        }
+        self.send_buffered();
         Ok(())
     }
 }
 
 impl Drop for NonBlockingStderrGuard {
     fn drop(&mut self) {
-        if !self.buf.is_empty() {
-            let chunk = std::mem::take(&mut self.buf);
-            let _ = self.tx.try_send(chunk);
-        }
+        self.send_buffered();
     }
 }
 
@@ -141,6 +171,7 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for NonBlockingStderr {
     fn make_writer(&'a self) -> Self::Writer {
         NonBlockingStderrGuard {
             tx: self.tx.clone(),
+            dropped: self.dropped.clone(),
             buf: Vec::with_capacity(256),
         }
     }
@@ -220,6 +251,32 @@ mod tests {
             text.contains("general info survives"),
             "default filter must keep general INFO logs, got: {text}"
         );
+    }
+
+    #[test]
+    fn a_full_log_queue_counts_drops_and_reports_them_on_the_next_line() {
+        use std::io::Write as _;
+        // A writer whose queue nobody drains: capacity 1, receiver held here.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+        let w = NonBlockingStderr {
+            tx,
+            dropped: Default::default(),
+        };
+        for line in ["first\n", "second\n", "third\n"] {
+            let mut g = w.make_writer();
+            g.write_all(line.as_bytes()).unwrap();
+        }
+        assert_eq!(rx.try_recv().unwrap(), b"first\n");
+        assert_eq!(w.dropped_unreported(), 2, "two lines hit a full queue");
+        let mut g = w.make_writer();
+        g.write_all(b"fourth\n").unwrap();
+        drop(g);
+        let got = String::from_utf8(rx.try_recv().unwrap()).unwrap();
+        assert_eq!(
+            got,
+            "bk-log-writer: dropped 2 log line(s) (log queue full)\nfourth\n"
+        );
+        assert_eq!(w.dropped_unreported(), 0);
     }
 
     #[test]

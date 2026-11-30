@@ -76,6 +76,10 @@ pub struct AuditSink {
     segment_seeded: bool,
     /// Per-segment ceiling: 256 MB (see `INTENT_ROTATE_BYTES`).
     rotate_bytes: u64,
+    /// Background writer (live/dry server): the append and any rotation run
+    /// off the trading lock, in record order. `None` = inline (CLI, replay,
+    /// tests).
+    writer: Option<std::sync::Arc<crate::async_persist::AsyncPersistWorker>>,
 }
 
 /// The one push the throttle lets through, ready for the `INTENT_DECISION`
@@ -104,7 +108,14 @@ impl AuditSink {
             segment_bytes: 0,
             segment_seeded: false,
             rotate_bytes: INTENT_ROTATE_BYTES,
+            writer: None,
         }
+    }
+
+    /// Route this sink's file writes through the background writer. Every
+    /// record is still one `write_all` of one line, in order.
+    pub fn set_writer(&mut self, writer: std::sync::Arc<crate::async_persist::AsyncPersistWorker>) {
+        self.writer = Some(writer);
     }
 
     /// One intent id per audited suggestion (unique within the process).
@@ -163,36 +174,24 @@ impl AuditSink {
                 self.segment_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
                 self.segment_seeded = true;
             }
-            if let Some(parent) = self.path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+            if let Some(writer) = self.writer.clone() {
+                self.segment_bytes += n;
+                let rotate_to = (self.rotate_bytes > 0 && self.segment_bytes >= self.rotate_bytes)
+                    .then(|| next_segment_path(&self.path, ts_ms));
+                if rotate_to.is_some() {
+                    self.segment_bytes = 0;
+                }
+                let path = self.path.clone();
+                writer.enqueue_io(move || append_line_then_rotate(&path, &buf, rotate_to));
+                return record;
             }
-            let appended = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
-                .and_then(|mut f| f.write_all(&buf));
-            if let Err(e) = appended {
-                tracing::warn!(
-                    target: "strategy",
-                    error = %e,
-                    path = %self.path.display(),
-                    "intent audit append failed (trading continues): {}",
-                    self.path.display()
-                );
+            if !append_line(&self.path, &buf) {
                 return record;
             }
             // Same O_APPEND single-write contract as `crate::jsonl::append`
             // (#386): one write() lands at the current end atomically. We write
             // directly instead of via `jsonl::append` so the byte count feeds
             // the rotation ceiling below without a second serialization.
-            // Lazily seed the segment size from the actual file on the first
-            // write (a pre-oversized segment rotates on the very first record);
-            // seeding in `new` would stat the default relative path, which a
-            // test may override afterwards.
-            if !self.segment_seeded {
-                self.segment_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-                self.segment_seeded = true;
-            }
             self.segment_bytes += n;
             if self.rotate_bytes > 0 && self.segment_bytes >= self.rotate_bytes {
                 self.rotate(ts_ms);
@@ -223,6 +222,11 @@ impl AuditSink {
             bytes = wrote,
             "intent audit rotated"
         );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_rotate_bytes_for_test(&mut self, bytes: u64) {
+        self.rotate_bytes = bytes;
     }
 
     /// Fold pushes for `(strategy, gate, reason)`: at most ONE per second per
@@ -275,11 +279,130 @@ impl AuditSink {
     }
 }
 
+/// One `write_all` of one line with `O_APPEND`, creating the directory first.
+/// Shared by the inline and the background path so both keep the same
+/// single-write contract. A failure warns and returns `false`; it never
+/// reaches the trade.
+fn append_line(path: &std::path::Path, line: &[u8]) -> bool {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let appended = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut f| f.write_all(line));
+    if let Err(e) = appended {
+        tracing::warn!(
+            target: "strategy",
+            error = %e,
+            path = %path.display(),
+            "intent audit append failed (trading continues): {}",
+            path.display()
+        );
+        return false;
+    }
+    true
+}
+
+/// The background half of [`AuditSink::record`]: one `write_all` of one line
+/// (`O_APPEND`), then the segment rotation the sink decided on, if any. A
+/// failure warns and never reaches the trade.
+fn append_line_then_rotate(path: &std::path::Path, line: &[u8], rotate_to: Option<PathBuf>) {
+    if !append_line(path, line) {
+        return;
+    }
+    if let Some(rotated) = rotate_to {
+        match std::fs::rename(path, &rotated) {
+            Ok(()) => tracing::info!(
+                path = %path.display(),
+                rotated = %rotated.display(),
+                "intent audit rotated"
+            ),
+            Err(e) => tracing::warn!(
+                path = %path.display(),
+                target = %rotated.display(),
+                error = %e,
+                "intent audit: rotate failed; keeping the current segment"
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::arbitration::{GateId, GateOutcome, GateTrace, RejectReason};
     use rust_decimal_macros::dec;
+
+    #[test]
+    fn the_background_writer_keeps_one_line_per_intent_in_order_and_rotates() {
+        let dir = std::env::temp_dir().join(format!(
+            "bk-intent-audit-offload-{}-{}",
+            std::process::id(),
+            blitzkrieg_market_api::net::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut sink = AuditSink::new("default");
+        sink.path = dir.join("intents.jsonl");
+        let worker = std::sync::Arc::new(crate::async_persist::AsyncPersistWorker::spawn());
+        sink.set_writer(std::sync::Arc::clone(&worker));
+        let rec = rejected_record(1);
+        for i in 0..5 {
+            sink.record(
+                1_700_000_000_000 + i,
+                "default",
+                "probe",
+                &rec.intent,
+                &rec.decision,
+                &rec.gates,
+                1,
+            );
+        }
+        worker.flush();
+        let text = std::fs::read_to_string(&sink.path).unwrap();
+        let ids: Vec<String> = text
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<serde_json::Value>(l).unwrap()["intentId"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "i00000001",
+                "i00000002",
+                "i00000003",
+                "i00000004",
+                "i00000005"
+            ]
+        );
+
+        // A tiny ceiling: the next record lands, then its segment is renamed away.
+        sink.set_rotate_bytes_for_test(1);
+        sink.record(
+            1_700_000_100_000,
+            "default",
+            "probe",
+            &rec.intent,
+            &rec.decision,
+            &rec.gates,
+            1,
+        );
+        worker.flush();
+        assert!(!sink.path.exists(), "the full segment was rotated away");
+        let rotated: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(rotated.len(), 1);
+        let kept = std::fs::read_to_string(rotated[0].path()).unwrap();
+        assert_eq!(kept.lines().count(), 6, "rotation renames, never rewrites");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn rejected_record(ts_ms: i64) -> IntentAuditRecord {
         IntentAuditRecord {

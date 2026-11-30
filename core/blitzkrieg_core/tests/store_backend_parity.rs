@@ -1420,6 +1420,7 @@ fn apply_systemic_limits_drives_the_store_seam_branch() {
     let reply = core
         .apply_systemic_limits(
             &SetSystemicLimitsParams {
+                account_id: Some(default_account_id().as_str().to_string()),
                 max_position_size: Some(dec!(5)),
                 ..Default::default()
             },

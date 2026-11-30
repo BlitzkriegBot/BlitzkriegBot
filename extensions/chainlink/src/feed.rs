@@ -213,6 +213,12 @@ fn parse_decimal_value(v: &Value, allow_e18: bool) -> Option<Decimal> {
 /// `value` as documented by Polymarket PolyBolt.
 pub fn parse_polybolt_frame(text: &str) -> Option<ChainlinkTick> {
     let v: Value = serde_json::from_str(text).ok()?;
+    parse_polybolt_value(&v)
+}
+
+/// [`parse_polybolt_frame`] on an already-parsed frame, so the socket loop
+/// parses each text frame once.
+pub fn parse_polybolt_value(v: &Value) -> Option<ChainlinkTick> {
     if v.get("v").and_then(Value::as_u64) != Some(1) {
         return None;
     }
@@ -553,7 +559,8 @@ async fn run_polybolt_session(
             next = read.next() => {
                 match next {
                     Some(Ok(Message::Text(txt))) => {
-                        if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                        let parsed = serde_json::from_str::<Value>(&txt).ok();
+                        if let Some(v) = parsed.as_ref() {
                             if let Some(op) = v.get("op").and_then(Value::as_str) {
                                 match op {
                                     "subscribed" => {
@@ -584,7 +591,7 @@ async fn run_polybolt_session(
                                 tracing::warn!(target: "chainlink", "polybolt dropped={dropped} frames");
                             }
                         }
-                        if let Some(tick) = parse_polybolt_frame(&txt) {
+                        if let Some(tick) = parsed.as_ref().and_then(parse_polybolt_value) {
                             let silence_ms = last_rx.elapsed().as_millis();
                             if saw_tick && silence_ms >= WS_SILENCE_LOG_MS {
                                 tracing::warn!(

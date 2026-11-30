@@ -1038,3 +1038,37 @@ fn filled_sell_completion_index_answers_the_residual_backstop() {
     );
     assert!(!fresh.has_filled_sell_since("tok", 101));
 }
+
+#[test]
+fn live_on_token_matches_the_full_scan_in_order() {
+    let mut ome = Ome::new();
+    submit_at(&mut ome, "b2", req("kb2", dec!(10)), 5);
+    submit_at(&mut ome, "s1", sell_req("ks1", dec!(10), "tok"), 2);
+    submit_at(&mut ome, "b1", req("kb1", dec!(10)), 1);
+    let mut other = req("ko1", dec!(10));
+    other.token_id = "tok2".into();
+    submit_at(&mut ome, "o2", other, 3);
+    ome.mark_terminal("b2", OrderStatus::Cancelled, 6).unwrap();
+
+    let scan = |tok: &str| -> Vec<String> {
+        ome.live_orders()
+            .into_iter()
+            .filter(|o| o.token_id == tok)
+            .map(|o| o.order_id.clone())
+            .collect()
+    };
+    let indexed = |tok: &str| -> Vec<String> {
+        ome.live_on_token(tok)
+            .into_iter()
+            .map(|o| o.order_id.clone())
+            .collect()
+    };
+    for tok in ["tok", "tok2", "tok3"] {
+        assert_eq!(indexed(tok), scan(tok), "token {tok}");
+    }
+    assert_eq!(
+        indexed("tok"),
+        ["b1", "s1"],
+        "submission order, both sides, live only"
+    );
+}

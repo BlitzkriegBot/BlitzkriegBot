@@ -472,7 +472,7 @@ impl Core {
                 && let Some(account_grid) = self
                     .config
                     .account_round_durations
-                    .get(&req.account_id.to_string())
+                    .get(req.account_id.as_str())
                 && *account_grid > 0
                 && market_decl != *account_grid
             {

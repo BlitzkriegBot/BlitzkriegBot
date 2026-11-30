@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "4ba15704b56a50d62946ab20d5d5f0f2d3394247457f53aa2198e729515a5a2f",
+  "sha256": "3b9164fc9c5c4730792652289a7a95f847a54d6f9db7c1a7955ca353e27857b4",
   "author": "BlitzkriegBot",
-  "description": "Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.97 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite.",
+  "description": "Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.94-0.97 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.85",
+      "default": "0.94",
       "min": "0.50",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.97",
       "min": "0.55",
       "max": "0.99"
     },
@@ -43,24 +43,6 @@
       "default": "0",
       "min": "0",
       "max": "1"
-    },
-    "thesis_exit_bid": {
-      "type": "decimal",
-      "default": "0",
-      "min": "0",
-      "max": "0.95"
-    },
-    "thesis_exit_drop_pct": {
-      "type": "decimal",
-      "default": "42",
-      "min": "0",
-      "max": "50"
-    },
-    "thesis_exit_confirm_ms": {
-      "type": "int",
-      "default": "5000",
-      "min": "0",
-      "max": "30000"
     }
   }
 }

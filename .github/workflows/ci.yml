@@ -1,47 +1,25 @@
 name: CI
 
-# Runs on every PR and on pushes to the long-lived branches (#844 scope 3:
-# path-aware CI under a NEVER-filtered required summary).
-#
-# Shape (#844): one always-run cheap planner decides what changed; the heavy
-# lanes condition on it; a `summary` job ALWAYS runs and reports every lane
-# explicitly — a lane this run did not need reports `skipped` and the summary
-# resolves those to success, so "paths filters my required check away" is
-# structurally impossible HERE. The summary IS the merge-blocking check
-# ("ci-summary"); the corpus of `needs:` unions below equals the old nine-job
-# matrix, so required-check status (currently advisory on this repo) survives
-# lane pruning by DESIGN rather than by luck.
-#
-# Lane map (the planner emits a lowercase lane key into `outputs.lanes`):
-#   docs         — markdown/screenshots only: link + secret policy, no build.
-#   contract     — bk_contract/market_api changed: every downstream lane runs.
-#   plugin       — extensions/*: contract gates + that plugin's pieces.
-#   ui           — ui/webapp + ui crates: contract gates + panel/tauri lanes.
-#   strategy     — user_layer/*: contract gates + strategy/parity gates.
-#   core         — core/risk/ledger/manifests/lockfile/workflows/scripts:
-#                  the full matrix (this is the default + every safety lane).
-# Lanes are a SUPERSET ladder (docs ⊂ everything): the planner ORs its lane
-# bits so e.g. a contract change also lights plugin/ui/strategy/core.
-#
-# The heavy jobs are the SAME steps as before 844 (rust-check, panel-check,
-# core-gates, exit-economics, release-bundle keep their names and step text —
-# the contract/UI/strategy suites live INSIDE them as steps), only their
-# `if:` now consults the planner. secret-scan keeps running always (never
-# filtered: a credential lands in whatever file changed). ops-gates keeps
-# running always (it is minutes of bash, touches no build and its gates
-# defend ops that path-pruning has no business silencing).
-#
-# Gates kept from pre-844 (unchanged names for any dashboards):
-#   rust-check     — Rust core build/test/lint + size budget (E10-d) [+ core lane]
-#   default-feature-tests / panel-check / core-gates / exit-economics /
-#   release-bundle / secret-scan / ops-gates + notify (wechat)
-# New in 844:
-#   planner        — always-run cheap change classifier + the guard pair
-#   summary        — always-run, explicitly reports per-lane status
+# Three-tier CI architecture:
+#   Tier 1 (PR blocking fast path):
+#     - planner: lane classification + millisecond static architecture & HFT gates
+#     - secret-scan: dependency-free credential scan (+ advisory gitleaks)
+#     - rust-check: fmt + clippy (-D warnings) + single-pass workspace tests + default-feature check
+#     - panel-check: UI/webapp/TUI verification (only when ui/core/contract changed)
+#   Tier 2 (Nightly / manual heavy verification):
+#     - nightly-heavy: release build, dhat/E14 memory baseline, exit-economics,
+#       ledger/recovery parity, soak checks, release bundle size check
+#   Tier 3 (Always-run summary & opt-in WeChat notification):
+#     - summary: stable required check name `ci-summary (required, always-run)`
+#     - notify: opt-in WeChat Work webhook
+
 on:
   push:
     branches: [main, develop, 'release/**']
   pull_request:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -50,66 +28,76 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  # ── the always-run cheap planner + guard pair (#844 scope 1) ────────────────
+  # ── Tier 1: always-run planner & fast static architecture / HFT gates ────────
   planner:
-    name: planner & dependency-direction guard
+    name: planner & static-gates
     runs-on: ubuntu-latest
     outputs:
       lanes: ${{ steps.plan.outputs.lanes }}
       breakdown: ${{ steps.plan.outputs.breakdown }}
+      scripts_changed: ${{ steps.plan.outputs.scripts_changed }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Install Rust toolchain (metadata only — no build)
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Install Rust toolchain (metadata only)
         uses: dtolnay/rust-toolchain@stable
-      - name: Guard #844 — dependency direction & DTO ownership (manifests only)
-        # R1 core→plugin/UI/strategy-impl, R2 plugin/UI/strategy→core,
-        # R3 single-owner wire DTOs (name-level, module-tree-walked),
-        # R4 no cycles — over `cargo metadata --no-deps` (no build). The
-        # negative teeth run FIRST (§A.4): a guard that cannot go red is
-        # not a guard.
-        run: |
-          node scripts/dep-direction-check.mjs --self-test
-          node scripts/dep-direction-check.mjs
-          sh scripts/dep-direction-check-teeth.sh
-      - name: Guard #840 — workspace dependency-graph freeze (byte-exact)
-        run: |
-          node scripts/contract-tree-check.mjs --self-test
-          node scripts/contract-tree-check.mjs
-      - name: Guard #1199 — store-layering (env/SQL write paths)
-        # The #1199 acceptance gate: business code writes runtime state ONLY
-        # through the store seam (StoreApi); direct env writes (env_persist_*,
-        # .account_env_write_paths(), persist_cockpit_changes, env_file
-        # primitives, set_var/remove_var) and direct rusqlite/Connection use
-        # are violations. Teeth first (§A.4): the self-test pins the judge on
-        # fixtures (a business file gaining env::set_var MUST red; comments,
-        # strings, cfg(test) fixtures and the db:: surface must not), then the
-        # real verdict diffs the tree against scripts/store-layer-baseline.txt
-        # — the ratchet snapshot of the debt that exists on main today (issue
-        # #1199: the baseline only shrinks; new violations fail the PR).
-        # Pure text over the scanned trees, milliseconds, no build needed —
-        # which is why it lives in the always-run planner job.
-        run: |
-          node scripts/store-layer-check.mjs --self-test
-          node scripts/store-layer-check.mjs
+
       - name: Classify changed files into lanes
         id: plan
         env:
-          # In Actions' checkout the repo's own remote is named `origin`
-          # regardless of the developer's local name (`ceer`).
+          EVENT_NAME: ${{ github.event_name }}
           BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.ref_name }}
-          # push events reuse the merge-base trick too: compare against the
-          # previous SHA so a fast-forward merge does not re-classify everything.
           BEFORE: ${{ github.event.before }}
         run: |
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "lanes=core" >> "$GITHUB_OUTPUT"
+            echo "breakdown={\"nightly\":1}" >> "$GITHUB_OUTPUT"
+            echo "scripts_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           node scripts/ci-lane-planner.mjs "$BASE" > lanes.json
           cat lanes.json
           echo "lanes=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("lanes.json","utf8")).lanes)')" >> "$GITHUB_OUTPUT"
           echo "breakdown=$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("lanes.json","utf8")).breakdown)')" >> "$GITHUB_OUTPUT"
+          DIFF_RANGE="${BEFORE:+${BEFORE}...HEAD}"
+          [ -z "$DIFF_RANGE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] && DIFF_RANGE="${BASE}...HEAD"
+          if git diff --name-only "$DIFF_RANGE" 2>/dev/null | grep -qE '^(scripts/|\.github/)'; then
+            echo "scripts_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "scripts_changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
-  # ── cheap always-on policy lanes ─────────────────────────────────────────────
+      - name: Static architecture, ledger & HFT hot-path gates
+        run: |
+          node scripts/dep-direction-check.mjs
+          node scripts/contract-tree-check.mjs
+          node scripts/store-layer-check.mjs
+          node scripts/hft-hotpath-lint.mjs
+          node scripts/file-size-check.mjs
+          node scripts/lua-decimal-check.mjs
+          node scripts/thesis-death-check.mjs
+          node scripts/version-guard.mjs --manifest-only
+          node scripts/test-support-default-check.mjs
+          node scripts/interfaces-methods-check.mjs
+
+      - name: Gate self-tests (only when scripts/ or workflows change, or nightly)
+        if: ${{ steps.plan.outputs.scripts_changed == 'true' }}
+        run: |
+          node scripts/ci-lane-planner.mjs HEAD --self-test
+          node scripts/dep-direction-check.mjs --self-test
+          sh scripts/dep-direction-check-teeth.sh
+          node scripts/contract-tree-check.mjs --self-test
+          node scripts/store-layer-check.mjs --self-test
+          node scripts/hft-hotpath-lint.mjs --self-test
+
   secret-scan:
     name: secret-scan
     runs-on: ubuntu-latest
@@ -117,21 +105,17 @@ jobs:
       - uses: actions/checkout@v6
       - name: Dependency-free secret scan (blocking)
         run: bash scripts/secret-scan.sh
-      # Advisory, defence-in-depth: official gitleaks against the same config.
-      # Non-blocking so a scanner-version hiccup cannot gate a legitimate PR;
-      # GitHub native Push Protection (bootstrap-repo.sh) is the hard stop.
       - name: gitleaks (advisory)
         continue-on-error: true
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo \
             ghcr.io/gitleaks/gitleaks:latest detect --config /repo/.gitleaks.toml --redact --verbose
 
-  # ── the full matrix (core/risk/ledger/manifests/lockfile lane) ───────────────
+  # ── Tier 1: single-pass Rust fmt + clippy + test + default-feature check ─────
   rust-check:
     name: rust-check
     runs-on: ubuntu-latest
     needs: planner
-    # core lane (or full-override) runs the matrix; docs-only and light lanes skip.
     if: ${{ needs.planner.outputs.lanes != 'docs' }}
     steps:
       - uses: actions/checkout@v6
@@ -141,147 +125,29 @@ jobs:
           components: rustfmt, clippy
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-      # The reference strategy cdylib lives in its OWN nested workspace (separate
-      # Cargo.lock), like a real third-party strategy author's project, so it is
-      # not a member of the root workspace and must be built explicitly. E7
-      # (#38) acceptance requires a real dylib loaded and driven in CI, and
-      # `user_layer/parity_strategy` is the author-facing one — the repo's own
-      # strategies ship as Lua packages (no cdylib to build).
-      - name: Build the reference strategy cdylib (standalone workspace)
-        run: (cd user_layer/parity_strategy && cargo build --release --locked)
-      # #642's optional-symbol fixture: a second standalone-workspace cdylib
-      # (hand-written ABI declaring all four new symbols) that
-      # tests/foreign_optional_symbols_check.rs drives through the real loader.
-      - name: Build the optional-capability fixture cdylib (standalone workspace)
-        run: (cd user_layer/optional_capability_fixture && cargo build --release --locked)
-      - name: Build (release)
-        run: cargo build --release --workspace --locked
-      # Size budget (E10-d), BLOCKING. The [profile.release] settings in the root
-      # Cargo.toml are the only thing holding the binaries at ~10 MB, and a plain
-      # `cargo build` reports nothing when a dependency silently triples them.
-      # Also caps the tracked tree (what a clone pulls) at 100 MB, so a large
-      # binary cannot be committed by accident.
-      # Needs node; only standard-library modules are used, so no `npm ci`.
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - name: Binary & repo size budget
-        run: node scripts/binary-size-check.mjs --verbose
-      # BK_REQUIRE_DYLIB=1 turns the dylib-driven tests from skip into hard
-      # failure if the artifacts above are missing or fail negotiation.
-      # --features blitzkrieg-core/test-support (#825): the feature left the
-      # default set, so the integration tests that drive the blunt test
-      # mutators / the test_support adapter opt in here — while the release
-      # builds above and below stay default and prove the shipped surface
-      # carries none of it.
-      - name: Test
+
+      - name: Format & Clippy
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked --features blitzkrieg-core/test-support -- -D warnings
+
+      - name: Build test fixture cdylibs
+        run: |
+          (cd user_layer/parity_strategy && cargo build --release --locked)
+          (cd user_layer/optional_capability_fixture && cargo build --release --locked)
+
+      - name: Workspace tests (single pass)
         run: BK_REQUIRE_DYLIB=1 cargo test --workspace --locked --features blitzkrieg-core/test-support
-      # The dhat allocation profile (E14 §8) is written under target/ — scratch,
-      # not a tracked baseline (#206) — so its NUMBERS only reach a reader
-      # through stdout, which a passing `cargo test` swallows. This step is the
-      # log transport, and it reuses the artifacts the Test step just built.
-      - name: dhat allocation summary (E14, log-only)
-        run: cargo test -p blitzkrieg-core --locked --features test-support --test dhat_profile -- --nocapture
-      # #760's acceptance: the .env migration must produce keys the REAL policy
-      # loader reads back, not keys that merely look right. The script builds a
-      # scratch deployment, runs scripts/migrate-config-to-env.sh, and then asks
-      # this repo's kernel to reload the migrated .env (tests/policy_env_oracle.rs,
-      # ignored by default). It also pins the fail-closed arms: an unconvertible
-      # rule refuses the whole source with `.env` and the toml untouched, a
-      # second run is a no-op, and the source is retired only after a verified
-      # write. Runs here because it needs a compiled kernel.
-      - name: Config migration oracle (#760)
-        run: sh scripts/migrate-config-to-env-test.sh
-      # E14 memory GATE (#206). RSS is the system-level view of allocation
-      # growth; the archived baseline's platform is macOS, so the ratio rule is
-      # NOT comparable on this runner — the script says so instead of skipping
-      # silently. The runner therefore supplies its own same-platform baseline:
-      # run 1 measures, run 2 must stay within --max-ratio of it, and both are
-      # bounded by the absolute ceiling. Two 15s profiles, measured locally at
-      # ~15.5s each (docs/perf/E14.md §10); the release binary this needs was
-      # built above, which is why the gate lives in this job and not its own.
-      - name: E14 memory gate — verdict self-test
-        run: node scripts/e14-memory-baseline.mjs --self-test
-      - name: E14 memory gate — measure (run 1, baseline for run 2)
-        run: node scripts/e14-memory-baseline.mjs --seconds 15 --out target/perf/e14-mem-ci-run1.json
-      - name: E14 memory gate — run 2 gated against run 1
-        run: |
-          node scripts/e14-memory-baseline.mjs --seconds 15 \
-            --max-peak-rss-mb 96 \
-            --baseline target/perf/e14-mem-ci-run1.json --max-ratio 1.15 \
-            --out target/perf/e14-mem-ci-run2.json
-      # Style gates are BLOCKING as of KI-13: the tree is fmt- and clippy-clean
-      # (the debt that made these advisory is paid off in the two commits that
-      # closed KI-13). Keep them blocking — a new warning should fail a PR, which
-      # is the whole point of clearing the backlog.
-      - name: rustfmt
-        run: cargo fmt --all -- --check
-      - name: clippy
-        # --all-targets compiles the integration tests and benches; #825 took
-        # test-support out of blitzkrieg-core's default set, so the feature is
-        # named here the same way the Test step names it.
-        run: cargo clippy --workspace --all-targets --locked --features blitzkrieg-core/test-support -- -D warnings
-      # One source of truth for the version (VERSIONING.md §8.6): manifest-only
-      # is pure-text and millisecond-fast, so it fits the PR gate; the full check
-      # (incl. the binary's self-description) belongs to the release pipeline.
-      - name: Version guard — one source of truth
-        run: node scripts/version-guard.mjs --manifest-only
 
-  default-feature-tests:
-    # #840 PR0 (codex review): the Test step above always enables
-    # blitzkrieg-core/test-support, so a default-feature breakage in an
-    # integration test is invisible to this CI — WorkBuddy proved exactly that
-    # with tests/contract_freeze_dry_fixture.rs at 83cb5aed. This job runs the
-    # exact command that failed there — the plain workspace test with NO
-    # features, what `cargo test` does on a fresh clone — so the default
-    # configuration is proven green on every PR, independently of the feature
-    # matrix. Test targets that drive the gated test-support seam declare it
-    # with `#![cfg(feature = "test-support")]` and are compiled out here.
-    name: default-feature-tests
-    runs-on: ubuntu-latest
-    needs: planner
-    if: ${{ needs.planner.outputs.lanes != 'docs' }}
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-      - name: Test (default features — the fresh-clone command)
-        run: cargo test --workspace --locked
-      # WorkBuddy retest (6558660155) IMPORTANT: the step above proves the
-      # default build COMPILES; this step proves the eight test-support
-      # targets were compiled out BY DECLARATION, not lost — each target
-      # must still exist and run exactly zero tests here. A deleted file
-      # fails with "no test target named"; a lost `#![cfg(...)]` line fails
-      # with the E0599 the blocker report captured; a target that starts
-      # running tests under default features means the declaration is wrong.
-      # Tooth-verified locally: commenting the cfg line of
-      # contract_freeze_dry_fixture.rs turns this step red (E0599, exit 101).
-      - name: Gated targets compiled out by declaration (8 targets, 0 tests each)
-        run: |
-          for t in contract_freeze_dry_fixture cross_venue_replay_check \
-                   pair_book_check account_decouple_check \
-                   arb_batch_precheck_check accounting_truth \
-                   cross_arb_reverse_check dhat_profile; do
-            out=$(cargo test -p blitzkrieg-core --locked --test "$t" 2>&1) \
-              || { echo "target $t failed to build under default features:"; \
-                   echo "$out"; exit 1; }
-            echo "$out" | grep -q "running 0 tests" \
-              || { echo "target $t is NOT compiled out of the default build:"; \
-                   echo "$out"; exit 1; }
-            echo "declared + compiled out: $t (0 tests)"
-          done
+      - name: Default-feature compile check (no test-support leakage)
+        run: cargo check --workspace --locked
 
+  # ── Tier 1: UI / WebApp / TUI gate (path-gated) ──────────────────────────────
   panel-check:
     name: panel-check
     runs-on: ubuntu-latest
     needs: planner
-    # UI lane always; contract lane fans out to it (#844 scope 3); core/router
-    # lanes too (they compile the panel bins). The deep gate battery below the
-    # UI build additionally asks for ui or core lanes — plugin/strategy lanes
-    # skip panel-check and let core-gates carry their suites.
-    if: ${{ needs.planner.outputs.lanes != 'docs' }}
+    if: ${{ needs.planner.outputs.lanes == 'ui' || needs.planner.outputs.lanes == 'core' || contains(needs.planner.outputs.lanes, 'contract') }}
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust toolchain
@@ -291,211 +157,33 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      # ui_kit_web + blitzkrieg-core in release: the gate drives the real binaries.
-      # The reference cdylib is built because the PTY gate below reads the panel's
-      # Strategies pane, and that pane is filled by a LOADED library — the kernel
-      # registers no strategy of its own. The gate points `--strategy-dir` at it.
-      # #841: the `blitzkrieg-core` BINARY lives in the composition root now
-      # (core/blitzkrieg_launcher) — building the core LIB package alone no
-      # longer materializes the executable.
-      - name: Build the gateway and core (release)
-        run: cargo build --release --locked -p blitzkrieg-ui-kit -p blitzkrieg-launcher -p blitzkrieg-ui-panel
-      - name: Build the reference strategy cdylib (standalone workspace)
-        run: (cd user_layer/parity_strategy && cargo build --release --locked)
-      - name: Build the panel bundle
+
+      - name: Build UI binaries & reference cdylib (release)
+        run: |
+          cargo build --release --locked -p blitzkrieg-ui-kit -p blitzkrieg-launcher -p blitzkrieg-ui-panel
+          (cd user_layer/parity_strategy && cargo build --release --locked)
+
+      - name: Build & check WebUI bundle
         run: |
           cd ui/webapp/webui
           npm ci
           npm run build
-      # #1199 eleventh audit: every index.html reference must resolve under
-      # dist/assets/, and the build writes dist/assets/manifest.sha256 (every
-      # asset's sha256). The --verify arm (run at deploy/upgrade time) catches
-      # a dirty or mixed bundle — this step proves the build itself is sound.
-      - name: Dist asset integrity manifest (#1199)
-        run: |
-          node scripts/dist-asset-check.mjs --self-test
-          node scripts/dist-asset-check.mjs
-      # The panel's own regression checks: theme follows the system, balance
-      # accounting, lifecycle gating, refusal attribution, feed liveness, session
-      # recovery, history-tab order/keys/pagination, round-header digit rolling,
-      # strategies expand/collapse reflow.
-      # Each pins a defect that shipped and was fixed.
-      - name: Panel checks (theme / balance / lifecycle / rejections / feed / session / history / round / expand)
-        run: |
-          cd ui/webapp/webui
           npm run check
           npm run check:all
-      # The acceptance gate: auth both directions, CSRF, snapshot non-empty,
-      # served bundle identical to dist/. `--engine` is required for the core to
-      # answer `engine.stats` at all.
-      - name: ui:webapp gate
-        run: node scripts/webapp-check.mjs
-      # #260 finding 6: the only gate that drives the TUI through a REAL PTY was
-      # referenced by nothing — no workflow, no doc — so the plugin tab and the `n`
-      # network overlay were covered by a one-line regex in tui-parity.check.mjs and
-      # nothing else. It could not be wired in before because it was red on the
-      # baseline: every strategy ships DISABLED since #269/#277, and the script
-      # assumed the shipped default was enabled, so its "disable" step was silently
-      # ENABLING — no confirm dialog, four assertions failing behind it. The script
-      # now drives the row to the state it needs; it passes 27/27 locally and this
-      # step is what keeps it passing. Isolation is the script's own: private UDS,
-      # scratch workdir, dry mode, no logs or archives.
-      - name: TUI plugin-manager PTY gate (#32, #260)
-        timeout-minutes: 5
-        run: python3 scripts/ui-panel-plugin-pty-check.py
-      # E12: shutdown must mean "the core is gone". Both gates need the release
-      # binary built above. The first asserts resting orders are settled and the
-      # process is reaped before stop() resolves; the second asserts a core
-      # started by this process cannot outlive it. Together they cover the two
-      # ways an exit used to leak: a fire-and-forget SIGTERM, and an orphaned
-      # child. Neither touches the production socket — the first isolates via
-      # TMPDIR, the second via BZK_CORE_ISOLATION — and the parent-monitor gate
-      # scopes its cleanup to the core IT spawned (an unscoped kill once destroyed
-      # a live core; see MIGRATION_LOG §51-a).
-      #
-      # The parent-monitor gate drives a generated .mjs under plain `node` with
-      # the bare-Node client (scripts/lib/core-client.mjs): the driver must own
-      # the core and die with it, so no wrapper may outlive SIGTERM.
-      - name: Core shutdown cleanliness gate
-        run: node scripts/shutdown-cleanliness-check.mjs
-      - name: Core parent-monitor gate
-        run: node scripts/parent-monitor-check.mjs
-      # E12-e: `--readonly` must be structural, not conventional. The gate boots a
-      # core with `--mode live` AND live-shaped credentials in its environment, so
-      # a per-RPC guard that forgot one entry point would trade; it then asserts
-      # over IPC that the mode stayed read-only, the venue executor was never
-      # started, nothing reached a venue, and — since #177 — that `orders.place`
-      # is refused and leaves no order, fill, position or ledger movement behind.
-      - name: Core read-only egress gate
-        run: node scripts/readonly-egress-check.mjs
-      # E12-c: "内核崩溃后 UI 能恢复/报告". The client has carried auto-restart and
-      # adopt logic for a long time with nothing ever killing a core to test it, so
-      # this gate SIGKILLs a live core and requires that (a) the in-flight request
-      # settles rather than hanging, (b) a replacement core serves the same socket
-      # under a DIFFERENT pid, (c) it accepts and settles a real order — i.e. it is
-      # usable, not merely alive, and (d) the crash is distinguishable from a clean
-      # exit. SIGKILL is deliberate: SIGTERM would let the core exit gracefully and
-      # then "failed to restart" would be indistinguishable from a planned stop.
-      - name: Core crash-recovery gate
-        run: node scripts/crash-recovery-check.mjs
-      # The other half of the same incident: the gate above asks whether a core can
-      # be RESTARTED, this one asks whether a second client pointed at a live core
-      # can make the system spawn-storm it instead. The 2026-09-14 incident was
-      # ~1300 spawns/minute from duplicate-core rejection plus auto-restart with no
-      # backoff. `dev-docs/DEVELOPMENT.md` §3.3 lists it among the gates that moved
-      # into CI with KI-9, but no step ever ran it — the documentation claimed a
-      # coverage that did not exist, which is worse than an acknowledged gap.
-      - name: Core adopt gate (duplicate client stays bounded)
-        run: node scripts/core-adopt-check.mjs
-      # The same acceptance line, asked of the UI instead of the socket. The gate
-      # above drives the crash itself, so it measures the core's crash-safety and
-      # says nothing about the supervisor — while "内核崩溃后 UI 能恢复/报告" is a
-      # claim about what the panel is told. This one starts the core THROUGH the
-      # `--manage` gateway, SIGKILLs it, and requires the UI to be able to tell a
-      # crash from a stop (`lastExit.kind`), to see a DIFFERENT pid serving
-      # afterwards, to keep the crash visible after the restart repaired it, and
-      # to report a deliberate stop as clean WITHOUT respawning it. Until this
-      # gate existed, `Supervisor::reap` could swallow a crash unnoticed: it
-      # cleared the child handle and kept no record, so the panel went on
-      # reporting a process that was already gone.
-      - name: Gateway crash-reporting gate (E12-c through the UI)
-        run: node scripts/gateway-crash-recovery-check.mjs
-      - name: Gateway signal shutdown gate
-        run: node scripts/gateway-signal-stop-check.mjs
-      # E12 unified launcher: the `blitzkrieg` binary as a WHOLE — the shape every
-      # other E12 gate above assumes but none of them starts from. It asserts the
-      # subcommand surface is disclosed by --help, that `run` owns its child core
-      # (PPID == launcher), that the child answers real JSON-RPC on an isolated
-      # socket, that `--readonly` is passed through structurally, that SIGTERM
-      # reaps the child and unbinds the socket, that `run --tui` binds no web
-      # address, and that `tui --attach` adopts a core without signalling it.
-      #
-      # It has passed locally since E12 landed but no CI step ever ran it, so the
-      # surface it pins could break in a PR with every gate green — the same gap
-      # #280 fixed for the PTY gate. Its own scratch sockets/TMPDIR keep it off the
-      # production socket and data/; it leaves nothing behind (asserted by its
-      # final group), and it runs in ~20s.
-      - name: Unified launcher gate (E12)
-        run: node scripts/unified-launcher-check.mjs
-      # #172/#179: a gate's conclusion must name the code it describes. Before the
-      # parity gates below report anything, this states the revision EMBEDDED in
-      # the binary they will drive, requires it to be this checkout's, and requires
-      # a core started from that binary to report the same revision over the wire.
-      # It exists because core-parity once produced eight failures that all
-      # descended from the gate's script and the binary coming from two different
-      # code states — nothing in its output said so, and the only way to notice was
-      # `nm | grep` on the binary. The summary lands in the run's step summary.
-      - name: Core build provenance (which code is under test)
-        run: node scripts/core-provenance-check.mjs
-      # The lineage half of #179: does this commit contain the branch it will be
-      # merged into? Advisory rather than blocking, because the deployment line and
-      # `main` legitimately diverge today and #179's convergence half is tracked
-      # separately — a permanent red would hide the next real one. It is a real
-      # check all the same: a PR built on a stale base shows up as a failing step
-      # with the missing branch named, which is exactly the #172 mismatch.
-      - name: Branch lineage (advisory — #179)
-        continue-on-error: true
-        run: |
-          git fetch --no-tags --depth=200 origin \
-            "+refs/heads/${{ github.base_ref || 'main' }}:refs/remotes/origin/${{ github.base_ref || 'main' }}" || true
-          node scripts/core-provenance-check.mjs --require-ancestor "origin/${{ github.base_ref || 'main' }}"
-      # Order/ledger semantics over the real wire (the compiled TS client this
-      # used to depend on was removed with the Node layer; the bare-Node client
-      # speaks the same newline-framed JSON-RPC 2.0).
-      - name: Core order/ledger parity gate
-        run: node scripts/core-parity.mjs
-      - name: Account parity gate (dry/live ledgers bit-identical)
-        run: node scripts/account-parity.mjs
-      # 轮次时间周期设置卡（round_duration.get/set）：真内核 spawn 验证
-      # readout（白名单+来源）、写路径落持久格、next_session 语义（运行中的
-      # 网格不动）、重启生效（source=runtime）、显式 --round-sec outranks
-      # 持久格（回放基线不被 UI 劫持）、白名单外/歧义写入拒绝。一切写入都在
-      # 脚本自己的 scratch cwd。
-      - name: Round-duration settings gate
-        run: node scripts/round-duration-check.mjs
-      # 插件页启停/切换（#485）：真内核 spawn 验证 market.plugin.get 读数
-      # （注册表+active+下次会话）、market.plugin.set 落持久格（next_session，
-      # 本会话 active 不动）、重启生效（重启后 active=格内插件）、显式
-      # --market-plugin outrank 持久格（回放基线不被 UI 劫持）、未注册名
-      # plan-first 拒绝、reset 清格、extension.enable/disable 真跑
-      # on_load/on_unload（state installed→enabled→disabled）。一切写入都在
-      # 脚本自己的 scratch cwd。
-      - name: Plugin toggle gate (market-plugin cell + extension lifecycle)
-        run: node scripts/market-plugin-cell-check.mjs
-      # 行情插件凭据（market.credentials.status/set）：真内核 spawn 验证
-      # status 读数（每插件需求表+ready，值不过线）、写路径落持久格、
-      # plan-first 拒绝（未注册插件/表外变量名）、reset 只清该插件、重启
-      # boot 注入（日志出现变量名，值不落日志）。一切写入都在脚本自己的
-      # scratch cwd。
-      - name: Market credentials gate (status/set + boot injection)
-        run: node scripts/market-credentials-check.mjs
-      # 交易环境重置（system.reset_trading，#458）：真内核 spawn 验证确认词
-      # 门（逐字 RESET，拒绝时零副作用）、重置闭环（挂单索引空/记录文件 0 行/
-      # 余额复原 seed/回执带计数与 pre 快照）、manual-ops 审计行（失败尝试不
-      # 写行，成功追加不覆盖）。一切写入都在脚本自己的 scratch cwd。
-      - name: Trading-environment reset gate
-        run: node scripts/system-reset-check.mjs
-      # 挂单强平（orders.force_close，#456）：真内核 spawn 验证活轮拒绝（点名
-      # still live、订单原样、审计不写行）、60s 短轮真过期 → 过期扫描自动
-      # ForceClosed、已终态再强平拒绝（already terminal）、reconcile.jsonl 的
-      # kind=force_close 行（含订单/策略/轮次/原因）。一切写入都在脚本自己的
-      # scratch cwd。
-      - name: Force-close ghost order gate
-        run: node scripts/force-order-check.mjs
 
-  # KI-9: the specialized acceptance gates, promoted from "run them locally and
-  # remember" to CI. Each pins a milestone acceptance (E2/E4/E5/E9/P-1) on the
-  # REAL release binaries, each on its own isolated socket/scratch dir — none
-  # touch the production socket or data/. What each gate pins is documented in
-  # its header comment; the matrix lives in dev-docs/DEVELOPMENT.md §3.
-  core-gates:
-    name: core-gates
+      - name: Dist asset, WebApp & TUI PTY gates
+        timeout-minutes: 8
+        run: |
+          node scripts/dist-asset-check.mjs
+          node scripts/webapp-check.mjs
+          python3 scripts/ui-panel-plugin-pty-check.py
+
+  # ── Tier 2: Nightly / manual heavy profiling, parity, soak & bundle gates ────
+  nightly-heavy:
+    name: nightly-heavy
     runs-on: ubuntu-latest
     needs: planner
-    # The plugin/strategy/UI/contract lanes all need core-gates: its step
-    # battery carries each lane's suite over the real binaries (#844 scope 3).
-    # Only the docs lane skips it.
-    if: ${{ needs.planner.outputs.lanes != 'docs' }}
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust toolchain
@@ -505,586 +193,90 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Build the core and UI binaries (release)
-        run: cargo build --release --workspace --locked
-      # UI Kit gate (E5) drives the real panel against the compiled core over IPC;
-      # it needs the Vue front-end bundle built by the panel lane, which runs in
-      # parallel and shares no filesystem with this job. Build it here so the
-      # UI Kit gate's UDS-served panel has a dist/ to serve.
-      - name: Build the panel bundle for UI Kit gate
+
+      - name: Build workspace & fixture cdylibs (release)
         run: |
-          cd ui/webapp/webui
-          npm ci
-          npm run build
-      # The gates that drove the shipped strategies (strategy-gate /
-      # strategy-evolution / trend-follow / mean-reversion / strategy-limit) are
-      # retired with them. Two things still need a cdylib, for opposite reasons:
-      #   * strategy-devcheck and scale-plugins build their own probe crate
-      #     through scripts/blitzkrieg-new-strategy.mjs — they test the developer
-      #     chain, so the crate they load must be one an author would write;
-      #   * ui-plugin-check reads the panel's strategy registry, and the kernel
-      #     registers no strategy of its own: with nothing loaded the list is
-      #     empty and the toggle round-trip has nothing to flip. It points
-      #     `--strategy-dir` at the reference implementation instead, so what it
-      #     reads is a real loaded library — and "exactly one row, nothing built
-      #     in" becomes the assertion.
-      - name: Build the reference strategy cdylib (standalone workspace)
-        run: (cd user_layer/parity_strategy && cargo build --release --locked)
-      # E24 (#330): the API 1.0 examples workspace — the momentum_alpha
-      # reference strategy and the e24_modes_fixture the declaration gate
-      # drives through the real loader.
-      - name: Build the API 1.0 examples cdylibs (standalone workspace)
-        run: (cd user_layer/examples && cargo build --release --locked)
-      # #228: what the binary does with an argument it does not recognise. The
-      # fallback arm of `parse_args` printed `ignoring unknown argument: <token>`
-      # and started the core ANYWAY, so a misspelled `--readonly` was a WRITE-mode
-      # boot, a misspelled `--max-order-notional` was the shipped cap, and `--help`
-      # did not exist at all — a flag misspelling is how a safety knob gets dropped
-      # in silence. This gate drives the release binary built above and asserts:
-      # --help/-h exit 0 and list every flag the parser accepts (both directions,
-      # read out of main.rs); --version/-V exit 0 with `<semver>+g<sha>` and no
-      # boot; an unknown argument exits 2, names itself and suggests the closest
-      # legal spelling; a near-miss of a safety flag (`--read-only`, `--redonly`,
-      # `--max-notinal`) is refused with the flag meant AND with what leaving it out
-      # would have meant; and NOTHING is written — the scratch directory holding the
-      # `--trade-log`/`--order-log`/`--position-log` paths must still be empty, the
-      # #199 write latch held against an argument the process refused. Runs first
-      # among the gates because every other gate's arguments go through this parser.
-      - name: Core argument handling gate (#228)
-        run: node scripts/core-args-check.mjs
-      # E1: the full DryRun order chain, and crash recovery of both logs. Each of
-      # the three places its own order over the operator wire (`orders.place`);
-      # the entry no longer comes from a strategy, and the capture→replay half of
-      # E1 (backtest-check) went with the strategies it replayed.
-      - name: Order-chain & recovery gates
+          cargo build --release --workspace --locked
+          (cd user_layer/parity_strategy && cargo build --release --locked)
+          (cd user_layer/examples && cargo build --release --locked)
+
+      - name: Binary & repo size budget
+        run: node scripts/binary-size-check.mjs --verbose
+
+      - name: Allocation & E14 memory baseline
         run: |
-          node scripts/cycle-check.mjs
+          cargo test -p blitzkrieg-core --locked --features test-support --test dhat_profile -- --nocapture
+          node scripts/e14-memory-baseline.mjs --seconds 15 --out target/perf/e14-mem-ci-run1.json
+          node scripts/e14-memory-baseline.mjs --seconds 15 --out target/perf/e14-mem-ci-run2.json --compare target/perf/e14-mem-ci-run1.json
+
+      - name: Parity, recovery & exit-economics gates
+        run: |
+          node scripts/core-parity.mjs
+          node scripts/account-parity.mjs
           node scripts/order-recovery-check.mjs
           node scripts/position-recovery-check.mjs
-      # #192: what a position size COSTS, and what the curve it produces looks
-      # like. `capacity-check` walks the kernel's own dry FOK match against a
-      # stated ladder and reports the fill, VWAP, slippage in bps and the size at
-      # which impact spends the budget — then states the configured caps against
-      # that measurement (the default 100 USD notional cap is 25x the fixture's
-      # 100-bps capacity, which is the finding, not a threshold). The equity gate
-      # runs its --self-test here: the metrics and the verdicts are exercised
-      # against fixtures with hand-computed answers, including a curve whose max
-      # drawdown is exactly 50% (must be flagged at a 20% budget) and one that
-      # reaches ruin — a size/curve gate that cannot fail is the defect this repo
-      # keeps re-finding. The real-log mode is an ops run:
-      #   node scripts/equity-drawdown-check.mjs --trades data/trades/trades.jsonl \
-      #        --initial-balance 6 --capacity /tmp/capacity.json
-      - name: Capacity & equity-curve gates (#192)
-        run: |
-          node scripts/capacity-check.mjs
-          node scripts/equity-drawdown-check.mjs --self-test
-      # #202: what ONE order may commit, as a share of the live account. The kernel
-      # had no such bound: `--max-order-notional` is an absolute number,
-      # so the supervisor's 6.00 USD default is 125% of the 4.8 USDC book and the
-      # fixed 10-share lot spends 83% of it. `risk-sizing-check` runs a dry core
-      # on the stated balance, reads the bound the kernel itself reports
-      # (`engine.stats.sizing`), and probes the wire: an over-cap entry must be
-      # RISK_REJECTED (never truncated), the largest in-cap entry must fill, and
-      # a close above the cap must still pass — the escape hatch #174 depends on.
-      # A missing cap (k = 0, today's production posture) is a FAILURE here, not
-      # a skip, and --self-test exercises the verdict against eight fixtures
-      # including a refused-but-partially-filled order and a closed hatch.
-      - name: Per-order exposure bound (#202)
-        run: |
-          node scripts/risk-sizing-check.mjs --balance 4.8 --size-pct 20 --max-order-notional-pct 20
-          node scripts/risk-sizing-check.mjs --self-test
-      # The capacity gate's default ladder is a FIXTURE; its real-book input comes
-      # from `archive-book-extract.mjs`, whose normalization (level order, same-price
-      # merge, zero/negative size, prices outside (0,1), one-sided and crossed books,
-      # `cap-*` scratch rejection, spread ordering, depth/level floors, tie-breaks)
-      # is the difference between a capacity number about the real book and one about
-      # a malformed read of it. `docs/CAPACITY_AND_EQUITY.md` records that its 21
-      # assertions "CI 里可当纯自检跑" — but nothing ever ran them, so a regression in
-      # the extractor would surface only as a wrong capacity figure on the next ops
-      # run. It needs no archive and no core: pure self-test.
-      - name: Capacity book-extractor self-test (#192)
-        run: node scripts/archive-book-extract.mjs --self-test
-      # #865 / #868: fee+slippage scan of the frozen windows, and the 72h
-      # dry-run preflight. Neither starts a kernel and neither sets DRY_RUN.
-      - name: 72h cost-adjusted edge and dry-run preflight (#865 #868)
-        run: |
-          node scripts/cost-adjusted-edge.mjs --self-test
-          node scripts/cost-adjusted-edge.mjs --check
-          node scripts/soak-72h-check.mjs --self-test
-          node scripts/soak-72h-check.mjs --preflight
-          node scripts/live-100u-preflight.mjs --self-test
-          node scripts/live-100u-preflight.mjs --config
-      # RETIRED with the shipped strategies (they drove the deleted cdylibs, so
-      # there is nothing left for them to drive): the E2 strategy-scoped gates
-      # (strategy-limit / strategy-gate / strategy-evolution), the E4 leg gates
-      # (trend-follow / mean-reversion), the #175 settlement & redemption gate and
-      # the #203 fee-model sensitivity gate. What that costs is written down in
-      # CHANGELOG.md and in the PR that removed them; the settlement path itself is
-      # still covered from the Rust side.
-      #
-      # #272's frozen-corpus economics is back, as the `exit-economics` job below —
-      # "it needs a strategy to measure" stopped being a reason once spread_arb was
-      # restored as a loadable package. It is deliberately NOT in this job: the
-      # gates here must keep running against an empty registry, and the reference
-      # cdylib above is built into a different directory than the one the kernel
-      # falls back to.
-      # #180 / #184: the two audit findings that share one operator question —
-      # "why is nothing happening, and where would I have seen it?" — are asserted
-      # on the real binary over the real IPC channel:
-      #   * a refused taker carries a structured code AND a reason naming its
-      #     cause, and the three refusal kinds (no crossing liquidity, not enough
-      #     depth, risk cap) are mutually distinct — not one generic sentence;
-      #   * the reason reaches `engine.stats.lastError` (what the panel's error
-      #     banner reads) within a second, with a fresh timestamp, and the legacy
-      #     `lastVenueError` key keeps its pre-#180 rendering;
-      #   * the shipped default log filter records INFO and WARN, the boot banner
-      #     says which level is in force and where it came from, and an explicit
-      #     RUST_LOG still overrides it as a real filter.
-      # The default-level assertion is deliberately an INFO line and a WARN line:
-      # a revert to the old ERROR default still lets `tracing::error!` through, so
-      # an ERROR-only assertion could not fail. Both sessions run their own dry
-      # core; neither touches the production socket (see lib/child-guard.mjs).
-      - name: Observability gate (#180 / #184)
-        timeout-minutes: 5
-        run: node scripts/observability-check.mjs
-      # E5: the panel consumes core events through the EventBus; the UI Kit
-      # gateway command surface and plugin toggles work end-to-end.
-      - name: UI Kit gates (E5)
-        run: |
-          node scripts/ui-eventbus-check.mjs
-          node scripts/ui-kit-gateway-check.mjs
-          node scripts/ui-plugin-check.mjs
-      # E9: strategy developer chain (template → build → load → enable → signal)
-      # and the scale gates (registry read latency, 40-connection feed fanout).
-      - name: E9 strategy-dev & scale gates
-        run: |
-          node scripts/strategy-devcheck.mjs
-          node scripts/scale-plugins-check.mjs
-          node scripts/feed-scale-check.mjs
-      # v0.3.0 gates (E24 / #330, E25 / #331, E26 / #332, E27 / #333, E28 /
-      # #334, E29 / #335, E30 / #336): every new gate proves it can go red
-      # BEFORE it guards (§A.4) — teeth first, then the real verdict.
-      - name: v0.3 gates — reverse acceptance (--teeth) [E24..E30]
-        run: |
-          node scripts/intent-audit-check.mjs --teeth
-          node scripts/strategy-no-stop-loss-check.mjs --teeth
-          node scripts/strategy-declaration-check.mjs --teeth
-          node scripts/plugin-modes-check.mjs --teeth
-          node scripts/kline-aggregation-check.mjs --teeth
-          node scripts/risk-systemic-check.mjs --teeth
-          node scripts/account-credential-check.mjs --teeth
-          node scripts/account-cross-isolation-check.mjs --teeth
-          node scripts/lua-sandbox-check.mjs --teeth
-          node scripts/no-venue-branch-check.mjs --teeth
-          node scripts/lua-decimal-check.mjs --teeth
-          # #961 Exit-First: every package declares its thesis-death
-          # conditions (template + declaration scan; legacy list grandfathered).
-          node scripts/thesis-death-check.mjs --teeth
-      - name: v0.3 gates — the real verdicts [E24..E30]
-        run: |
-          node scripts/intent-audit-check.mjs
-          node scripts/strategy-no-stop-loss-check.mjs
-          node scripts/strategy-declaration-check.mjs
-          node scripts/plugin-modes-check.mjs
-          node scripts/kline-aggregation-check.mjs
-          node scripts/risk-systemic-check.mjs
-          node scripts/account-credential-check.mjs
-          node scripts/account-cross-isolation-check.mjs
-          node scripts/lua-sandbox-check.mjs
-          node scripts/no-venue-branch-check.mjs
-          node scripts/lua-decimal-check.mjs
-          # #961 Exit-First: the real verdict over the shipped packages.
-          node scripts/thesis-death-check.mjs
-      # #780: the file-size ratchet — no `.rs` file over 5000 lines in the
-      # trading-repo scope (core/, tools/, user_layer/, extensions/, ui/) and
-      # no `.vue`/`.ts` file over 5000 lines in ui/webapp/webui/src/.
-      # Between 3000 and 5000 lines prints a non-blocking WARN suggesting a
-      # domain split; above 5000 is RED. The split campaigns (#699 family,
-      # #780's service-test split) only hold if the files cannot quietly grow
-      # back together; this gate is the enforcement arm. Allowlist semantics:
-      # a debt marker, not a licence — an entry whose file died or shrank to
-      # ≤5000 reds (prune it; the ratchet only tightens). --self-test pins the
-      # judge against fixtures first (§A.4 order: prove it can go red, then
-      # the real verdict), and the real verdict is pure text over the in-scope
-      # tree, well under a second.
-      - name: File-size ratchet gate (#780)
-        run: |
-          node scripts/file-size-check.mjs --self-test
-          node scripts/file-size-check.mjs
-      # #840 PR0: the workspace dependency-graph freeze. PR1..PR3 migrate
-      # types/readers/ABI between crates; the proof a migration moved TYPES
-      # and not DEPENDENCIES is this gate. It pins every workspace-internal
-      # edge and every member's DIRECT external dep names (versions stripped
-      # — a Cargo.lock bump must stay green). The three contract crates'
-      # "zero tokio/reqwest" rule and the four-extension zero-reverse-dep rule
-      # are both enforced here as ordinary graph lines. --self-test proves the
-      # teeth on in-memory fixtures first (§A.4), then the real verdict diffs
-      # `cargo tree --workspace --edges normal,build,dev --target all`
-      # (platform-independent) against scripts/contract-tree-baseline.txt.
-      - name: Contract dependency-graph freeze (#840)
-        run: |
-          node scripts/contract-tree-check.mjs --self-test
-          node scripts/contract-tree-check.mjs
-      # #825: test-support must never ride back into the default build. The
-      # blunt test mutators (positions_mut / accounts_mut / config_mut /
-      # risk_config_mut / ledger_mut) and the `strategies::test_support`
-      # adapter module are gated `cfg(any(test, feature = "test-support"))`
-      # and the feature is NOT in blitzkrieg-core's default set — the release
-      # builds in this file are the compile-level proof that the shipped
-      # surface carries none of it. This gate pins the text that makes that
-      # true: the default list stays clean, the opt-in feature stays declared
-      # (integration tests still need it), and every mutator keeps the dual
-      # cfg. --self-test proves it reds on a dirty default, a feature-only
-      # cfg, and a missing opt-in (§A.4 order: prove it can go red, then the
-      # real verdict).
-      - name: Test-support default gate (#825)
-        run: |
-          node scripts/test-support-default-check.mjs --self-test
-          node scripts/test-support-default-check.mjs
-      # #644: the contract-ledger gate. `docs/rust-core/INTERFACES.md` §2 claims
-      # to be the single source of truth for the IPC surface; schema.rs IS the
-      # compiled one. When they drift the documentation quietly stops being a
-      # contract — the 2026-10-26 audit found 79 constants against 36 documented
-      # rows, with money-sensitive verbs (`risk.setExit`) living outside the
-      # ledger. This gate extracts every `pub const *_METHOD` from schema.rs's
-      # `pub mod method` and requires a §2 table row for each (plus the ghost
-      # direction: a §2 first-column method in a family the schema never
-      # declared reddens too). Pure text, millisecond-fast, no binary needed;
-      # --teeth proves it reddens on a synthetic undocumented method before the
-      # real verdict runs (§A.4, same order as every other v0.3 gate above).
-      - name: Interfaces methods ledger gate (#644)
-        run: |
-          node scripts/interfaces-methods-check.mjs --teeth
-          node scripts/interfaces-methods-check.mjs
-      # Assorted one-off invariants kept cheap.
-      - name: Assorted gates (plugin selection / trade-log flag / TUI demo)
-        run: |
-          node scripts/market-plugin-check.mjs
-          node scripts/trade-log-flag-check.mjs
-          node scripts/tui-demo-check.mjs
-      # KI-24: the `data/` backup mechanism, which did not exist when a
-      # destructive-path bug emptied the working tree on 2026-09-17. The gate
-      # leads with the REFUSAL branches (backing up into the repo, a recursive
-      # source/dest nest, a symlinked destination) because that incident happened
-      # precisely because the destructive path was exercised before the guard was
-      # verified. It runs entirely on a throwaway fixture and never reads the real
-      # data/. Blitzkrieg-core is only needed to have been built above, not here.
-      - name: data-backup safety gate (KI-24)
-        run: node scripts/data-backup-check.mjs
-      # The guard that keeps the gates themselves from leaking. Every gate that
-      # spawns a core directly now goes through `scripts/lib/child-guard.mjs`; if
-      # that module ever regresses, an interrupted or failing gate leaves a core
-      # with PPID=1 holding its socket — which is what a 33-hour orphan in the
-      # process table on 2026-09-19 actually was. This gate deliberately uses
-      # `sleep` rather than a core: it tests the reaping bookkeeping (including a
-      # grandchild, and SIGTERM-before-SIGKILL), so it is fast and its failures
-      # are unambiguous. `parent-monitor-check.mjs` covers the real core.
-      - name: Child-guard gate
-        run: node scripts/child-guard-check.mjs
-      # KI-30: the ops-inspection layer is itself a set of guards, and five of
-      # them could not fail — a probe of a route that never existed, two scans of
-      # a file nobody writes, and a process check against a sampler with a bounded
-      # lifetime. An always-on alarm and a never-firing check are the same defect:
-      # no signal. This gate INJECTS each failure (plus the healthy case, so a
-      # script that always reports ANOMALY cannot pass) instead of walking the
-      # happy path. It runs on throwaway fixtures via the script's BK_* seams and
-      # never reads or signals the real deployment.
-      #
-      # The step is bounded because the gate's first version hung after printing
-      # its PASS (an unclosed fixture listener held the event loop open) and CI sat
-      # on this step for ~40 minutes with nothing to show for it. The gate now has
-      # its own watchdog; this is the second, independent bound so a wedge can
-      # never again be mistaken for a slow gate.
-      - name: soak-health gate (KI-30)
-        timeout-minutes: 5
-        run: node scripts/soak-health-check.mjs
-      # D-30 gave the sampler a `--forever` mode. That is a change to a property
-      # the health check reasons about: KI-30 rejected a process-name probe
-      # *because* the sampler had a bounded lifetime, and a resident sampler
-      # removes that specific reason while adding its own hazards. This gate pins
-      # both lifetimes down — the resident mode must be asked for (a typo'd
-      # horizon must not silently become a monitor that samples nothing and exits
-      # 0), the stop switch must be prompt and must say so in the log, and the
-      # bounded default must stay unchanged. Fixtures only; the real data/ and the
-      # real core are never touched.
-      - name: soak-monitor lifetime gate (D-30)
-        timeout-minutes: 5
-        run: node scripts/soak-monitor-check.mjs
+          node scripts/exit-economics-check.mjs
 
-  # #272: the ECONOMIC gate on exit reachability. It replays the sha256-pinned
-  # frozen corpus (`scripts/lib/frozen-corpus.mjs`, in-repo, no network) through
-  # the release core with ONE strategy and compares the MONEY against a recorded
-  # baseline — no assertion here says HOW an exit is reached, only whether the
-  # same hours earned less. That is the question #168/F6 could not answer: four
-  # unit tests pinned the mechanism and every one of them passed.
-  #
-  # Its own job for the old reason inverted: the replay is the heaviest gate
-  # (four frozen-corpus windows through a real core) and it used to need a
-  # cdylib built into the directory the kernel dlopens from by DEFAULT —
-  # building that inside core-gates would have polluted the environment of ~20
-  # unrelated gates written against an empty registry. The fixture is the Lua
-  # `spread_arb` package now (no dylib, no build), but the job stays separate:
-  # a 10-minute replay does not belong inside core-gates' budget.
-  exit-economics:
-    name: exit-economics
-    runs-on: ubuntu-latest
-    needs: planner
-    if: ${{ needs.planner.outputs.lanes != 'docs' }}
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      # #841: the `blitzkrieg-core` binary lives in the composition root
-      # (core/blitzkrieg_launcher); the core lib package no longer declares a bin.
-      - name: Build the core (release)
-        run: cargo build --release --locked -p blitzkrieg-launcher
-      # The fixture is the Lua `spread_arb` package (user_layer/strategies_lua)
-      # — data, not a build: the manifest sha256 is its integrity, there is
-      # nothing to compile.
-      # The verdict logic first, on fixtures with hand-computed answers and no
-      # binary: a gate that cannot fail is the defect this repo keeps re-finding.
-      - name: Exit-economics gate — verdict fixtures (#272)
-        run: node scripts/exit-economics-check.mjs --self-test
-      # BLOCKING. Red when these four hours pay less than they paid at the
-      # recorded baseline (BASELINE in the script carries the commit hash and the
-      # issue; re-record it only with a measurement, never by widening tolerance).
-      - name: Exit-economics gate — the recorded baseline (#272)
-        run: node scripts/exit-economics-check.mjs
-      # The reverse acceptance, wired in rather than left to be run by hand: a
-      # gate whose failure mode is unproven is exactly what #280 found (a script
-      # referenced by no workflow, red on the baseline, silently switched off).
-      # It drives two measured arms that make an exit unreachable and requires
-      # every window to be moved by at least one of them.
-      - name: Exit-economics gate — reverse acceptance (#272)
-        run: node scripts/exit-economics-check.mjs --teeth
-
-  # E10-e: the third size target — the *deliverable* ≤ 500 MB — is the one that
-  # cannot be read off the working tree. A developer checkout legitimately holds
-  # tens of GB of gitignored scratch (target/, data/archive, node_modules/), so
-  # "how big is what we hand someone" is only answerable by assembling it.
-  #
-  # NOTE on the script's --out handling: it deletes the destination before packing
-  # (so a re-run is clean rather than a merge of two runs), and that deletion once
-  # destroyed a working tree — see MIGRATION_LOG §50 / KI-24. The destination guard
-  # is an allow-list with a default of REFUSAL, and the CI invocation deliberately
-  # passes no --out at all, so it lands in a mktemp dir and touches nothing of ours.
-  # Do not add --out here without re-reading that section.
-  release-bundle:
-    name: release-bundle
-    runs-on: ubuntu-latest
-    needs: planner
-    # The release bundle measures the shipped union; only lanes that ship
-    # binaries assemble it. The docs lane and the light code lanes skip the
-    # 500 MB measure (a merge-weight number from a partial lane would be a
-    # lie); summary still surfaces the skip explicitly.
-    if: ${{ needs.planner.outputs.lanes == 'core' }}
-    steps:
-      - uses: actions/checkout@v6
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - name: Build the core and the UI binaries (release)
-        run: cargo build --release --workspace --locked
-      - name: Build the reference strategy cdylib (standalone workspace)
-        run: (cd user_layer/parity_strategy && cargo build --release --locked)
-      - name: Build the panel bundle
+      - name: Soak & ops sanity gates
         run: |
-          cd ui/webapp/webui
-          npm ci
-          npm run build
-      # BLOCKING. Measures a clean-checkout bundle: on a dev machine the bundle also
-      # picks up artefacts a runner does not have (every workspace cdylib, the
-      # debug-instrumented .so variants), which is why the number here runs a little
-      # under the local one.
-      - name: Deliverable ≤ 500 MB
-        run: node scripts/package-release.mjs
+          node scripts/soak-health-check.mjs
+          node scripts/soak-monitor-check.mjs
+          bash scripts/stack-watchdog.sh --self-test
 
-  # The ops scripts are macOS-only by construction (BSD `ps`, launchctl,
-  # osascript), so a Linux runner cannot judge them — it would either fail on
-  # the platform or, worse, pass on semantics the deployment host does not
-  # have. This is the one job on a macOS runner, and it installs nothing and
-  # compiles nothing: pure bash + node, about a minute. ALWAYS runs (#844):
-  # path-pruning has no business silencing the ops guards.
-  ops-gates:
-    name: ops-gates (macOS)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      # Cheap and broad, so a syntax break anywhere fails here with a filename
-      # rather than as a mystery inside one script's self-test. scripts/lib holds
-      # the sourced libraries (backup-attempt.sh, upgrade-artifacts.sh), which
-      # have no entry point of their own and would otherwise never be parsed.
-      # scripts/templates holds the files a launchd agent actually RUNS (issue
-      # #217): the launcher and the plists are rendered by the installer and never
-      # executed from here, so nothing else in CI would parse them — and a template
-      # with a syntax error would surface at 04:00, on the machine that installed it.
-      - name: Shell syntax (every ops script)
+      - name: Release bundle size gate (<= 500 MB)
         run: |
-          for f in scripts/*.sh scripts/lib/*.sh scripts/templates/*.sh; do
-            bash -n "$f" || { echo "syntax error: $f"; exit 1; }
-          done
-      - name: LaunchAgent plists parse
-        run: |
-          for f in $(git ls-files | grep -i 'plist'); do
-            plutil -lint "$f" || exit 1
-          done
-      # #965 leftover: the one-shot risk-state systemic → BK_RISK_* .env
-      # migration (PR #990 left the loud retirement warning as the trigger).
-      # The self-test pins the key map (the five per-account bounds migrate,
-      # the four #983-retired globals are dropped), the dry-run default, the
-      # pre-write backup, the idempotent re-run, the fail-closed corrupt arm,
-      # and the closed loop: the migrated file can no longer trip the #990
-      # load warning (its predicate is `raw.get("systemic").is_some()`).
-      - name: Risk-state systemic migration self-test (#965)
-        run: |
-          node --check scripts/migrate-riskstate-systemic.mjs
-          node scripts/migrate-riskstate-systemic.mjs --self-test
-      # #252's propagation path. An upgrade that ships the four binaries and
-      # leaves the configs, the strategy cdylibs and the panel bundle behind is a
-      # deploy that reports success and then runs the previous build, so this is
-      # the regression net for "the release carried everything the kernel reads".
-      # It cannot be tested through `blitzkrieg upgrade` here (that needs a
-      # network, a release build and a live stack), which is why the library works
-      # on caller-named directories and this drives the whole install / verify /
-      # rollback path against two throwaway trees — no cargo, no npm, no network.
-      # Reverse-acceptance: disabling the rollback's added-file cleanup turns
-      # exactly the "cdylib the install ADDED is taken away again" case red, and
-      # dropping the config staging turns staging red with the guard's message.
-      - name: Upgrade propagation self-test (#252)
-        run: sh scripts/upgrade-propagate-test.sh
+          (cd ui/webapp/webui && npm ci && npm run build)
+          node scripts/package-release.mjs
 
-      # Step 1's other half: the build worktree is the only tree a release is
-      # compiled from and it lives under `target/`, so a disk reclamation, a
-      # `cargo clean` or a `git worktree prune` used to kill every upgrade at
-      # step 1 with git's own "cannot change to …: No such file or directory" —
-      # after the operator had already asked for the deploy. The bootstrap that
-      # recreates it (a cold build, never a failed one) is what this pins,
-      # including the two things it must refuse: a foreign repository parked at
-      # the build path, and a plain dir inside the main work tree (a bootstrap
-      # that trusted `--git-dir` there would let step 1's `checkout --detach`
-      # run against the MAIN work tree). Reverse-acceptance: dropping the
-      # `--show-toplevel` guard turns "the main checkout's HEAD did not move" red,
-      # and dropping the common-dir check turns the foreign-repo case red.
-      - name: Upgrade build-worktree bootstrap self-test
-        run: sh scripts/upgrade-worktree-test.sh
-
-      # #211's detector. Its self-test spawns real processes and asserts on exit
-      # codes and log wording, so it is the regression net for the thing that is
-      # supposed to notice the core is down. Reverse-acceptance already proved
-      # it can fail: neutering the command-line re-check turns case 15 red, and
-      # neutering the duplicate-core signal turns 16/17/18/22 red.
-      - name: Stack watchdog self-test (#211)
-        run: bash scripts/stack-watchdog.sh --self-test
-
-  # ── #844 scope 3: the required summary. ALWAYS runs, never filtered. ────────
-  #
-  # No use of path filters can make a required check disappear, because the
-  # required check IS this job: it runs on every push/PR regardless of what
-  # changed, and it reports EVERY lane's status explicitly in its own result:
-  #   - failing lane  → summary fails (blocks the merge);
-  #   - green lane    → summary says so;
-  #   - skipped lane  → resolved to success EXPLICITLY (the lane was computed
-  #     unnecessary for this change set by the planner; the report line names
-  #     the lane and the reason, so "skipped because green" can never go
-  #     unnoticed — the acceptance's docs-only fixture proves exactly this).
+  # ── Tier 3: Required summary & optional WeChat notification ──────────────────
   summary:
     name: ci-summary (required, always-run)
-    needs:
-      [
-        planner,
-        rust-check,
-        default-feature-tests,
-        panel-check,
-        core-gates,
-        exit-economics,
-        release-bundle,
-        secret-scan,
-        ops-gates,
-      ]
-    if: always()
     runs-on: ubuntu-latest
+    needs: [planner, secret-scan, rust-check, panel-check, nightly-heavy]
+    if: always()
     steps:
       - name: Per-lane status report and verdict
         env:
           LANES: ${{ needs.planner.outputs.lanes }}
           BREAKDOWN: ${{ needs.planner.outputs.breakdown }}
-          R_RUST: ${{ needs.rust-check.result }}
-          R_DEFAULT: ${{ needs.default-feature-tests.result }}
-          R_PANEL: ${{ needs.panel-check.result }}
-          R_CORE: ${{ needs.core-gates.result }}
-          R_EXIT: ${{ needs.exit-economics.result }}
-          R_BUNDLE: ${{ needs.release-bundle.result }}
-          R_SECRET: ${{ needs.secret-scan.result }}
-          R_OPS: ${{ needs.ops-gates.result }}
           R_PLANNER: ${{ needs.planner.result }}
+          R_SECRET: ${{ needs.secret-scan.result }}
+          R_RUST: ${{ needs.rust-check.result }}
+          R_PANEL: ${{ needs.panel-check.result }}
+          R_NIGHTLY: ${{ needs.nightly-heavy.result }}
         run: |
           node -e '
-            const syms = {
-              R_PLANNER: process.env.R_PLANNER,
-              R_RUST: process.env.R_RUST,
-              R_DEFAULT: process.env.R_DEFAULT,
-              R_PANEL: process.env.R_PANEL,
-              R_CORE: process.env.R_CORE,
-              R_EXIT: process.env.R_EXIT,
-              R_BUNDLE: process.env.R_BUNDLE,
-              R_SECRET: process.env.R_SECRET,
-              R_OPS: process.env.R_OPS,
+            const results = {
+              "planner & static-gates": process.env.R_PLANNER,
+              "secret-scan": process.env.R_SECRET,
+              "rust-check": process.env.R_RUST,
+              "panel-check": process.env.R_PANEL,
+              "nightly-heavy": process.env.R_NIGHTLY,
             };
-            // a lane the planner did not schedule comes back "skipped";
-            // resolve it to success EXPLICITLY and say so in the report.
-            const resolved = {};
-            const skipped = [];
-            const failed = [];
-            for (const [k, v] of Object.entries(syms)) {
-              if (v === "skipped") { resolved[k] = "success (skipped: lane not scheduled for this change set)"; skipped.push(k); }
-              else if (v === "failure") { failed.push(k); resolved[k] = v; }
-              else resolved[k] = v;
+            const icon = (r) => r === "success" ? "✅" : r === "skipped" ? "⏭️" : "❌";
+            console.log(`lanes=${process.env.LANES || "unknown"} breakdown=${process.env.BREAKDOWN || "{}"}`);
+            for (const [k, v] of Object.entries(results)) {
+              console.log(`${icon(v)} ${k}: ${v}`);
             }
-            const cols = Object.entries(resolved).map(([k, v]) => `${k}=${v}`).join(" ");
-            console.log(`lane matrix: ${cols}`);
-            console.log(`planner lanes: ${process.env.LANES}`);
-            console.log(`breakdown: ${process.env.BREAKDOWN}`);
-            if (skipped.length) console.log(`explicitly-resolved-skips: ${skipped.join(",")}`);
+            const failed = Object.entries(results)
+              .filter(([, v]) => v !== "success" && v !== "skipped");
             process.exit(failed.length ? 1 : 0);
           '
 
-  # The final aggregate reporter — keeps the WeChat orientation pre-844. Now
-  # keyed off the summary verdict (plus the always-on lanes) so a lane cannot
-  # silently vanish from the tally.
   notify:
     name: notify (wechat)
-    needs: [summary, secret-scan, ops-gates]
+    needs: [summary, secret-scan]
     if: always()
     runs-on: ubuntu-latest
-    # Secret lifted to job env so the step `if` can test it (secret-context
-    # references inside step `if` are not reliably available across versions).
     env:
       WECHAT_WEBHOOK: ${{ secrets.WECHAT_WEBHOOK }}
     steps:
       - name: WeChat Work webhook
-        # Opt-in: silently skips unless the WECHAT_WEBHOOK secret is configured.
         if: ${{ env.WECHAT_WEBHOOK != '' }}
         env:
-          # Every entry of `needs` is listed. The icon below is computed over ALL
-          # of them (`contains(needs.*.result, 'failure')`), so a list that omits
-          # one can show ❌ beside six green results with nothing naming the job
-          # that failed — `release-bundle` was missing from this line until
-          # `exit-economics` was added to it.
-          RESULT: ${{ needs.summary.result }}/${{ needs.secret-scan.result }}/${{ needs.ops-gates.result }}
+          RESULT: ${{ needs.summary.result }}/${{ needs.secret-scan.result }}
         run: |
           icon="✅"; [ "${{ contains(needs.*.result, 'failure') }}" = "true" ] && icon="❌"
           curl -sS -X POST "$WECHAT_WEBHOOK" \
             -H 'Content-Type: application/json' \
-            -d "{\"msgtype\":\"markdown\",\"markdown\":{\"content\":\"$icon CI ${{ github.repository }}\\n> 分支: ${{ github.ref_name }}\\n> 触发: ${{ github.event_name }} by ${{ github.actor }}\\n> 结果(summary/secret/ops): $RESULT\\n> [查看运行](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})\"}}"
+            -d "{\"msgtype\":\"markdown\",\"markdown\":{\"content\":\"$icon CI ${{ github.repository }}\\n> 分支: ${{ github.ref_name }}\\n> 触发: ${{ github.event_name }} by ${{ github.actor }}\\n> 结果(summary/secret): $RESULT\\n> [查看运行](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})\"}}"

@@ -215,7 +215,7 @@ impl IntentLedger {
                     .unchecked_transaction()
                     .map_err(|e| format!("intent claim: begin failed: {e}"))?;
                 let inserted = tx
-                    .execute(
+                    .execute_cached(
                         "INSERT OR IGNORE INTO order_intents \
                          (account_id, strategy, condition_id, round_slot, direction, \
                           state, order_id, reject_code, reject_message, order_status, \
@@ -252,7 +252,7 @@ impl IntentLedger {
                         // concurrent duplicate still loses the race below).
                         IntentState::Consumed | IntentState::Abandoned => {
                             let n = tx
-                                .execute(
+                                .execute_cached(
                                     "UPDATE order_intents SET state = 'reserved', order_id = NULL, \
                                      reject_code = NULL, reject_message = NULL, order_status = NULL, \
                                      created_at_ms = ?6, updated_at_ms = ?6 \
@@ -311,7 +311,7 @@ impl IntentLedger {
         };
         self.db.with_connection(|conn| {
             let n = conn
-                .execute(
+                .execute_cached(
                     "UPDATE order_intents SET state = 'ordered', order_id = ?6, \
                          order_status = ?7, reject_code = ?8, reject_message = ?9, \
                          updated_at_ms = ?10 \
@@ -352,7 +352,7 @@ impl IntentLedger {
     /// of that intent until a new claim supersedes it).
     pub fn mark_consumed(&self, key: &IntentKey, now_ms: i64) -> Result<(), String> {
         self.db.with_connection(|conn| {
-            conn.execute(
+            conn.execute_cached(
                 "UPDATE order_intents SET state = 'consumed', updated_at_ms = ?6 \
                  WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
                    AND round_slot = ?4 AND direction = ?5 AND state = 'ordered'",
@@ -378,7 +378,7 @@ impl IntentLedger {
     /// first result and must stay replayable.
     pub fn release(&self, key: &IntentKey, now_ms: i64) -> Result<(), String> {
         self.db.with_connection(|conn| {
-            conn.execute(
+            conn.execute_cached(
                 "UPDATE order_intents SET state = 'abandoned', updated_at_ms = ?6 \
                  WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
                    AND round_slot = ?4 AND direction = ?5 AND state = 'reserved'",
@@ -436,12 +436,36 @@ pub fn parse_wire_code(raw: &str) -> Option<CoreErrorCode> {
     serde_json::from_value(serde_json::Value::String(raw.to_string())).ok()
 }
 
+/// The ledger's statements run on every claim; SQLite re-parsing the same
+/// text each time is pure overhead. These go through the connection's
+/// prepared-statement cache — same SQL, same parameters, same results.
+trait CachedSql {
+    fn execute_cached<P: rusqlite::Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize>;
+    fn query_row_cached<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>;
+}
+
+impl CachedSql for rusqlite::Connection {
+    fn execute_cached<P: rusqlite::Params>(&self, sql: &str, params: P) -> rusqlite::Result<usize> {
+        self.prepare_cached(sql)?.execute(params)
+    }
+    fn query_row_cached<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<T>
+    where
+        P: rusqlite::Params,
+        F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    {
+        self.prepare_cached(sql)?.query_row(params, f)
+    }
+}
+
 fn read_state(
     conn: &rusqlite::Connection,
     key: &IntentKey,
 ) -> rusqlite::Result<Option<IntentState>> {
     let row = conn
-        .query_row(
+        .query_row_cached(
             "SELECT state, order_id, order_status, reject_code, reject_message \
              FROM order_intents \
              WHERE account_id = ?1 AND strategy = ?2 AND condition_id = ?3 \
@@ -494,12 +518,12 @@ fn read_state(
 /// Enforce the two capacity bounds. Runs inside the claim transaction so the
 /// table can never exceed them by more than the rows this transaction added.
 fn prune(conn: &rusqlite::Connection, now_ms: i64) -> Result<(), String> {
-    conn.execute(
+    conn.execute_cached(
         "DELETE FROM order_intents WHERE created_at_ms < ?1",
         params![now_ms.saturating_sub(INTENT_RETENTION_MS)],
     )
     .map_err(|e| format!("intent prune (age): {e}"))?;
-    conn.execute(
+    conn.execute_cached(
         "DELETE FROM order_intents WHERE rowid IN (
              SELECT rowid FROM order_intents
              ORDER BY created_at_ms ASC, rowid ASC
@@ -586,5 +610,66 @@ mod tests {
         assert_eq!(l.claim(&fresh, later).unwrap(), IntentClaim::Claimed);
         assert_eq!(l.len().unwrap(), 1, "the aged row left the window");
         assert_eq!(l.state(&key()).unwrap(), None);
+    }
+
+    /// Every ledger statement runs from the connection's statement cache; a
+    /// reused statement must not carry state from its previous run. Drive the
+    /// full lifecycle on one key several times so every cached statement is
+    /// executed again after a reset.
+    #[test]
+    fn the_cached_statements_replay_the_full_lifecycle_repeatedly() {
+        let (_db, l) = ledger("cached-lifecycle");
+        for round in 0..3_i64 {
+            let t = 10_000 + round * 100;
+            assert_eq!(
+                l.claim(&key(), t).unwrap(),
+                IntentClaim::Claimed,
+                "round {round}"
+            );
+            assert_eq!(
+                l.claim(&key(), t + 1).unwrap(),
+                IntentClaim::Existing(IntentState::Reserved)
+            );
+            let oid = format!("dry_{round}");
+            l.record_ordered(&key(), &oid, "Filled", None, t + 2)
+                .unwrap();
+            assert_eq!(
+                l.state(&key()).unwrap(),
+                Some(IntentState::Ordered {
+                    order_id: oid,
+                    status: "Filled".into(),
+                    rejection: None,
+                })
+            );
+            l.mark_consumed(&key(), t + 3).unwrap();
+            assert_eq!(l.state(&key()).unwrap(), Some(IntentState::Consumed));
+        }
+        assert_eq!(l.len().unwrap(), 1, "one intent, one row, every round");
+    }
+
+    /// The row cap is enforced inside every claim, unchanged by the statement
+    /// cache: after more distinct claims than the cap, exactly the cap remains
+    /// and the oldest rows are the ones that went.
+    #[test]
+    fn the_row_cap_still_holds_after_every_claim() {
+        let (_db, l) = ledger("cached-cap");
+        let extra = 25_i64;
+        let total = INTENT_MAX_ROWS + extra;
+        for i in 0..total {
+            let mut k = key();
+            k.round_slot += i;
+            assert_eq!(l.claim(&k, 1_000 + i).unwrap(), IntentClaim::Claimed);
+        }
+        assert_eq!(l.len().unwrap(), INTENT_MAX_ROWS);
+        let mut oldest = key();
+        oldest.round_slot += extra - 1;
+        assert_eq!(
+            l.state(&oldest).unwrap(),
+            None,
+            "the oldest rows were pruned"
+        );
+        let mut newest = key();
+        newest.round_slot += total - 1;
+        assert_eq!(l.state(&newest).unwrap(), Some(IntentState::Reserved));
     }
 }

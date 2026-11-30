@@ -138,9 +138,10 @@ mod tests {
 
     #[test]
     fn buffered_state_or_replay_keeps_the_fixed_cadence() {
-        let mut cfg = CoreConfig::default();
-        cfg.replay_scheduling = true;
-        let c = Core::new(cfg);
+        let c = Core::new(CoreConfig {
+            replay_scheduling: true,
+            ..CoreConfig::default()
+        });
         assert_eq!(c.next_live_maintenance_ms(1_700_000_000_000), None);
 
         let mut c = Core::new(CoreConfig::default());

@@ -162,7 +162,7 @@ pub async fn spawn_if_configured(
             std::collections::VecDeque::new();
         loop {
             let mut tick_fired = false;
-            if let Some(wake) = host.wait_order_activity() {
+            if let Some(wake) = host.wait_order_activity_for("polymarket") {
                 tokio::select! {
                     _ = tick.tick() => { tick_fired = true; }
                     _ = wake => {}

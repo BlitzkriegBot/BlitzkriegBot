@@ -754,11 +754,42 @@ impl MarketHost for CoreHost {
 
     fn wait_order_activity(&self) -> Option<BoxFuture<'_, ()>> {
         Some(Box::pin(async move {
-            let notify = {
+            let notified = {
                 let c = self.core.lock().await;
-                c.order_activity_notify()
+                let mut fut = Box::pin(c.order_activity_notify().notified_owned());
+                fut.as_mut().enable();
+                fut
             };
-            notify.notified().await;
+            notified.await;
+        }))
+    }
+
+    fn wait_order_activity_for<'a>(&'a self, plugin: &str) -> Option<BoxFuture<'a, ()>> {
+        let plugin = plugin.to_string();
+        Some(Box::pin(async move {
+            let active = self
+                .active_plugin
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            let untagged_fallback = plugin == active && !active.is_empty();
+            let legacy_all = active.is_empty();
+            let notified = {
+                let c = self.core.lock().await;
+                let has_orders = c.pending_unbound().iter().any(|o| {
+                    let venue = c.execution_venue_of(o.account_id.as_str(), &o.token_id);
+                    legacy_all || venue == plugin || (venue.is_empty() && plugin == active)
+                });
+                if has_orders
+                    || c.has_pending_venue_cancels_for_venue(&plugin, untagged_fallback, legacy_all)
+                {
+                    return;
+                }
+                let mut fut = Box::pin(c.order_activity_notify().notified_owned());
+                fut.as_mut().enable();
+                fut
+            };
+            notified.await;
         }))
     }
 

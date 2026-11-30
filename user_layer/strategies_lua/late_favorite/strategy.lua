@@ -1,4 +1,4 @@
--- late_favorite — buy the 0.94-0.97 favorite in the last 45-60 seconds
+-- late_favorite — buy the 0.85-0.96 favorite in the last 45-60 seconds
 -- and hold it to settlement. One attempt per condition per round. A
 -- cancelled or filled attempt is not re-entered.
 --
@@ -245,8 +245,8 @@ function bk_evaluate()
     end
     local params = bk.params()
     local maker = int_param(params, "maker_entry", 0) == 1
-    local lo = num_param(params, "min_px", 0.94)
-    local hi = num_param(params, "max_px", 0.97)
+    local lo = num_param(params, "min_px", 0.85)
+    local hi = num_param(params, "max_px", 0.96)
     local t_min = int_param(params, "min_time_left", 45)
     local t_max = int_param(params, "max_time_left", 60)
     local tl = round.time_left_sec

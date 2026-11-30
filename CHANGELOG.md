@@ -5,7 +5,7 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 
 ## [Unreleased]
 
-## [0.4.3] - 2026-11-27
+## [0.4.3] - 2026-11-30
 
 0.4.2 → 0.4.3 的核心升级主线：
 
@@ -21,6 +21,56 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 - **WebUI 组件系统化与移动端体验修复**：
   - 统一 `Button`、`Input`、`Select`、`SegmentedControl`、`FormField` 高度阶梯（`h-8 / h-9 / h-10`），保留经典大圆角胶囊导航。
   - 修复策略页 `CardHeader` 移动端标题挤压与工具栏溢出、重构行情页倒计时卡片桌面/移动端对称布局、修复设置页 Token 卡片宽度与移动端排版、移除表单弹窗灰色遮罩误触关闭。
+
+### 0.4.3 收口增量（11-27 → 11-30 · 218 提交 / 119 个合并 PR：#283–#379）
+
+- **HFT 延迟与执行热路径**（#363、#367、#372、#373、#377、#378、#379）：
+  - 下单出口改为场地事件驱动零丢唤醒、即时 polysim 成交、WS 全链路 `TCP_NODELAY`、非阻塞日志（#363、#373）；Phase 2 HFT 内核与 taker 滑点容忍、拒单历史隐藏、live 账户重置一次性并线（#364、#365、#366 经 #367）。
+  - 全四所执行器解耦后台对账、消除 429 阻塞 sleep、WS 强制 `TCP_NODELAY`、Lua 缓冲复用，并接入 7 项 HFT CI 硬门禁（#377）；审计与 near-miss 落盘全异步化、撤单队列零锁原子短路径（#378）；polysimulator 1-tick taker 滑点测试期望对齐并补三条护栏（#372）。
+  - CI 重构为三层架构并接入 HFT 热路径门禁、修复 clippy 警告（#379）。
+- **风控纪律**（#289、#308、#310、#312、#315、#318、#346、#351、#352、#354、#366、#369、#370）：
+  - 风控写入强制 `accountId`，非 default 账户定寸回放，日志/重置故障 fail-closed（#271、#272、#277；PR #289）。
+  - 账户级与单策略「交易时段门」+ DST 时区路由（#308、#310）。
+  - 日亏基线在重置/解冻/重启时按当前总权益重锚，`roll_daily_budget` 计入在途持仓成本（#312、#318），恢复日亏重启上限完整性（#351）。
+  - `WouldCross` 盘口踏空拒单豁免连续拒单冻结、消除幽灵冻结，新增 `risk.auditHalt` 分桶（#315、#346）。
+  - `venue_fee_usd` 全链路贯通、`BK_TAKER_FEE_RATE` 覆盖、live 费用模型赤字重锚（#352）；解冻保留审计锚点、暴露正剩余遥测（#347、#348 经 #354）。
+  - live 账户可重置回初始状态；重置后按 `fold_venue_free` 重锚场地余额与 opened equity，期初权益计入未平仓成本（#366、#369、#370）。
+- **结算与出场**（#291、#294、#311、#313、#316、#317、#321、#333、#336、#362、#371）：
+  - 到期兜底恢复直接现金入账（#294）；兜底等待从 60s 缩短至 20s（#333）；`settlement_key` 纳入 `account_id`，防跨账户同毫秒碰撞（#291）。
+  - 新增 0.98 价格天花板止盈（#316）；保护性止损扫 bid 深度、尾盘策略 `confirm_ms` 归零（#336）；`holds_to_settlement` 策略豁免 scanner `min_time_left_sec` TimeExit（#313）。
+  - WebUI 同步 `ExitConfig` 全部 35 项退出配置，支持热读写与持久化（#317）。
+  - 尾盘 `thesis_death_exit` 增加确认延迟并加速 active fill sweep（#362）；`bk.spot` 现货透传与 3s 防抖（#321）。
+- **策略参数与尾盘逻辑**（#305、#307、#309、#334、#338、#371）：
+  - late_favorite / fresh_breakout / twap_sniper 统一 -35% 宽止损（500ms 防抖），consensus_favorite 对齐同口径（0ms 确认）（#334、#338）。
+  - 尾盘策略恢复持有到结算并收紧入场价格带（#371）；`fresh_breakout` 窗口收紧至 45–60s 并要求 4s 突破确认驻留（#305）。
+  - 尾盘策略补 thesis-death 出场、方向性现货缓冲与更紧价格上限（#307）；亚洲时段 4 个 favorite/breakout 策略默认参数调优（#309）。
+- **跨所套利**（#295、#299、#301、#302、#303）：
+  - `cross_venue_arb` 端到端 boot replay、多族配对与准入修复（#295）；套利配置作用域、共享 token 槽位、journal 同步、按账户定寸（#299）。
+  - 新增独立套利工作台、公共轮次时长锁定与重置清理（#301）；移除策略页冗余的单腿/套利子菜单（#302）；arb 阈值对齐并补 arb 文档（#303）。
+- **账本、审计与持久化真相**（#286、#287、#288、#300、#319、#320、#324、#337、#341）：
+  - journal / order log / applied-fill log 走 fail-closed 持久化门（#277 系，PR #300）；`reset_trading` 在策略撤销时 fail-closed（#286）。
+  - DRY/ReadOnly 期初本金优先读账本 `seeded_total`（#320）；多账户记账审计盲区、fallback 对账 SQLite 持久化（#319）；已对账未核实总额对齐、账本缺失 fail-closed（#329、#332 经 #337）。
+  - 非 default 账户策略不再经 strategy-state 污染，重启时清理空策略账户僵尸 scope（#324）。
+  - 模拟场地跳过 `trade_ledger_identity` 费用漂移判定，仅显示紧急横幅（#341）。
+- **智能交易与蓝图运行时**（#287、#288、#293、#303、#326）：
+  - 原生 Rust blueprint runtime 接线，`budget_ratio` / `action_sell` 生效，缺失 tick 字段不再伪造（#274–#276 经 #287；#303）。
+  - WebUI 停止伪造未知值、权益曲线基准隔离（#278、#282 经 #288）；智能交易预载已保存策略后跳转 blueprint canvas（#293）。
+  - Smart Money 适配 15m 轮次尾盘分类阈值、并入成交量榜并自动翻页补齐样本（#326）。
+- **行情、venue 与订单**（#304、#306、#323、#358、#359、#360、#361）：
+  - WS 更新保留 venue `min_order_size` 并拦低于最小份额的申报（#306）；polysimulator 接受 trades 行的 `maker_orders` 对象映射（#304）。
+  - 现货/盘口新鲜度门、Taker FAK 与深度前置、429 退避、回执手续费通道及持久化告警（#323）。
+  - venue 拒单回滚 placed 计数、回传订单时间戳/原因、`filled-before-cancel` 竞态防护（#358）。
+  - Chainlink RTDS 主题改为不过滤订阅、本地按配置资产过滤（#359）；CLI 默认静音逐 tick 策略决策日志（#360）；fingerprint low-bit salt 测试改为确定性 KAT（#361）。
+- **升级与打包**（#283、#327、#330、#335、#368）：
+  - 升级按包同步官方 Lua 策略目录并保留用户自建蓝图策略（#327）；`--full` 全量重编译、`--full` scope 正交化与 `--clean` 增量构建（#330、#335）。
+  - NonBlockingStderr 启动死锁修复、升级产物补 commit/build date 戳（#368）；嵌套 workspace lock 刷新并加漂移守卫（#283）。
+- **配置与门禁**（#290、#314、#331、#345、#353、#355、#356、#357）：
+  - `BK_SEED_BALANCE` 模拟金额可配、默认 1000（#331）；启动器清除 `SupervisorConfig` 隐藏默认参数，内核完全遵循配置（#314）。
+  - 新增语句级 store/SQL 棘轮、`gate.yml` fmt+test、Rust-TS schema 漂移检查（#279–#281 经 #290）；`INTERFACES.md` 补 4 个 IPC 方法（#353）；CI 红灯修复链 F1–F15（#345、#355、#356、#357）。
+- **WebUI 与文档**（#292、#298、#301、#317、#322、#325、#340）：
+  - 倒计时卡场地名直接用 `identityVenue`、状态置于不换行的 age 之前（#325、#292）；倒计时轮次链接、Kalshi 15m 标签锁定与 5m 时间窗缩放（#298）。
+  - 前端手续费硬编码归零、空行情提示条件写反、策略注册现货补喂与均持仓分母修正（#322）。
+  - VitePress 站 Apple Pro × Fintech 视觉重构、Bento 栅格、CopyCodeBlock、`/community` 与截图更新（#340）。
 
 ## [0.4.2] - 2026-11-08
 

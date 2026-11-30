@@ -122,14 +122,26 @@ impl Core {
                 .is_none()
                 && let Some(store) = self.store.as_deref()
             {
-                if let Err(e) = store.save_account_opening_equity(target.as_str(), b, ts) {
+                // Opening equity is TOTAL equity (venue cash + open position cost
+                // basis), not bare cash. Anchoring to bare cash while positions are
+                // open omits the deployed principal and fabricates phantom profit
+                // equal to the position cost as soon as those positions close.
+                let open_cost: Decimal = self
+                    .positions
+                    .open_positions()
+                    .iter()
+                    .filter(|p| p.account_id == target && p.shares > Decimal::ZERO)
+                    .map(|p| p.cost_usd)
+                    .sum();
+                let opening_eq = b + open_cost;
+                if let Err(e) = store.save_account_opening_equity(target.as_str(), opening_eq, ts) {
                     tracing::warn!(
                         account = %target.as_str(),
                         %e,
                         "failed to persist opening equity"
                     );
                 } else if let Some(a) = self.accounts.account_mut(&target) {
-                    a.opening_equity = Some(b);
+                    a.opening_equity = Some(opening_eq);
                 }
             }
             if previous != b {

@@ -18,9 +18,6 @@
 
 use blitzkrieg_bk_contract::net::now_ms;
 use blitzkrieg_bk_contract::{BookUpdate, MarketHost};
-use polymarket_client_sdk_v2::error::{
-    Error as SdkError, Kind as SdkErrorKind, Status as SdkErrorStatus,
-};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -38,8 +35,11 @@ use tokio::sync::mpsc;
 /// the wire was re-sends. That is what put ~250 GB/day through the VPN.
 ///
 /// `POST /books` returns full depth for many tokens in a single request and
-/// carries a venue timestamp, measured at 20 KB for all 8 round tokens — about
-/// 1.75 GB/day at this interval against 33-40 GB/day, and it is a *snapshot*
+/// carries a venue timestamp. It was measured at 20 KB for all 8 round tokens
+/// uncompressed (1.75 GB/day at a 1 s poll, ~6 GB/day at 300 ms); the poll now
+/// asks for gzip (`books_fetch`), which the CLOB honours at roughly 5-6x, and
+/// logs its measured wire bytes once a minute. Against 33-40 GB/day for the
+/// socket either way, and it is a *snapshot*
 /// API, so there is no subscription to release and therefore nothing that can
 /// leak on a round rollover. Interval is `POLYMARKET_POLL_MS`.
 const DEFAULT_POLL_MS: u64 = 300;
@@ -100,17 +100,6 @@ fn parse_poll_ms(raw: Option<&str>) -> u64 {
         .filter(|ms| *ms > 0)
         .unwrap_or(DEFAULT_POLL_MS)
         .clamp(MIN_POLL_MS, MAX_POLL_MS)
-}
-
-/// Whether the venue refused the request with HTTP 429.
-///
-/// The SDK folds every non-2xx into one error kind and keeps the status in a
-/// downcastable source, so the rate limit has to be recovered from there rather
-/// than read off the top-level variant.
-fn is_rate_limited(e: &SdkError) -> bool {
-    e.kind() == SdkErrorKind::Status
-        && e.downcast_ref::<SdkErrorStatus>()
-            .is_some_and(|s| s.status_code == 429)
 }
 
 /// The engine's freshness budget in force, resolved from
@@ -452,15 +441,15 @@ async fn poly_rest_loop(
     host: String,
     base_ms: u64,
 ) {
+    use crate::books_fetch::{BandwidthMeter, BooksClient, Fetched};
     use polymarket_client_sdk_v2::clob::types::request::OrderBookSummaryRequest;
-    use polymarket_client_sdk_v2::clob::{Client, Config};
     use polymarket_client_sdk_v2::types::U256;
 
     // A fresh client is a fresh connection pool. Kept as a closure so a
     // timed-out poll can drop a wedged keep-alive: after a stall, the same
     // pool kept timing out at 5s while a brand-new connection to POST /books
     // answered in ~200ms. Rebuilding is what lets the next poll through.
-    let open_client = |host: &str| Client::new(host, Config::default());
+    let open_client = |host: &str| BooksClient::new(host);
     let mut client = match open_client(&host) {
         Ok(c) => c,
         Err(e) => {
@@ -475,6 +464,14 @@ async fn poly_rest_loop(
     let mut clock_offsets: std::collections::VecDeque<i64> =
         std::collections::VecDeque::with_capacity(20);
     let mut interval_ms = base_ms;
+    let mut meter = BandwidthMeter::new(
+        if base_ms >= PLACEHOLDER_POLL_MS {
+            "placeholder"
+        } else {
+            "live"
+        },
+        now_ms(),
+    );
     loop {
         // Parse the token set into ids. A set with nothing parseable in it is
         // treated exactly like an empty one: there is nothing to ask the venue
@@ -504,8 +501,13 @@ async fn poly_rest_loop(
         )
         .await
         {
-            Ok(Ok(books)) => {
+            Ok(Ok(Fetched {
+                books,
+                wire_bytes,
+                decoded_bytes,
+            })) => {
                 let lat_ms = started.elapsed().as_millis();
+                let bandwidth_line = meter.record(wire_bytes, decoded_bytes, now_ms());
                 interval_ms = base_ms; // recovered: back to the configured cadence
                 // 盘口批次原子化：先收集整批，再一次 send —— 批内共享一个
                 // 本地时钟时间戳，pump 侧一次 `on_books` 整批进核。逐 token
@@ -596,10 +598,15 @@ async fn poly_rest_loop(
                 {
                     return;
                 }
+                if let Some(line) = bandwidth_line
+                    && ev_tx.send(FeedEvent::Info(line)).await.is_err()
+                {
+                    return;
+                }
             }
             Ok(Err(e)) => {
                 let lat_ms = started.elapsed().as_millis();
-                let limited = is_rate_limited(&e);
+                let limited = e.is_rate_limited();
                 let _ = ev_tx
                     .send(FeedEvent::Info(format!(
                         "poly rest poll lat_ms={lat_ms}: {e}"
@@ -786,11 +793,19 @@ mod tests {
         /// requests inside a wall-clock window, a shape that reads a loaded
         /// scheduler as a broken limiter (#320).
         requests: Arc<tokio::sync::Mutex<Vec<SeenRequest>>>,
+        /// Whether any request offered `Accept-Encoding: gzip`.
+        offered_gzip: Arc<std::sync::atomic::AtomicBool>,
         _stop: tokio::sync::oneshot::Sender<()>,
     }
 
     impl FakeClob {
         async fn start(status: u16) -> Self {
+            Self::start_with(status, false).await
+        }
+
+        /// `gzip`: answer a request that offers gzip with a gzipped body and
+        /// `Content-Encoding: gzip`, as the real CLOB does.
+        async fn start_with(status: u16, gzip: bool) -> Self {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -802,6 +817,8 @@ mod tests {
             let (stop_tx, mut stop_rx) = tokio::sync::oneshot::channel::<()>();
             let srv_requests = Arc::clone(&requests);
             let srv_status = Arc::clone(&status);
+            let offered_gzip = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let srv_offered = Arc::clone(&offered_gzip);
             // Signal so `start()` does not return until the accept loop is actually
             // accepting: on a current_thread runtime, a `tokio::spawn`ed task does
             // not run until the spawning task yields, so without this the client
@@ -820,6 +837,7 @@ mod tests {
                         Ok((tcp, _peer)) => {
                             let reqs = Arc::clone(&srv_requests);
                             let status = Arc::clone(&srv_status);
+                            let offered = Arc::clone(&srv_offered);
                             tokio::spawn(async move {
                                 let mut tcp = tcp;
                                 // Headers first, then exactly `Content-Length` body bytes:
@@ -827,9 +845,10 @@ mod tests {
                                 // is not guaranteed to arrive in the same read.
                                 let mut buf: Vec<u8> = Vec::new();
                                 let mut tmp = [0u8; 4096];
+                                let mut head = String::new();
                                 let body = loop {
                                     if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
-                                        let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                                        head = String::from_utf8_lossy(&buf[..pos]).to_string();
                                         let len = content_length(&head);
                                         if buf.len() >= pos + 4 + len {
                                             break buf[pos + 4..pos + 4 + len].to_vec();
@@ -865,12 +884,34 @@ mod tests {
                                         String::from("{\"error\":\"rate limited\"}"),
                                     )
                                 };
-                                let resp = format!(
+                                let wants_gzip = head.lines().any(|l| {
+                                    l.split_once(':').is_some_and(|(k, v)| {
+                                        k.eq_ignore_ascii_case("accept-encoding")
+                                            && v.to_ascii_lowercase().contains("gzip")
+                                    })
+                                });
+                                if wants_gzip {
+                                    offered.store(true, Ordering::SeqCst);
+                                }
+                                let (encoding, payload): (&str, Vec<u8>) = if gzip && wants_gzip {
+                                    use std::io::Write;
+                                    let mut enc = flate2::write::GzEncoder::new(
+                                        Vec::new(),
+                                        flate2::Compression::default(),
+                                    );
+                                    enc.write_all(payload.as_bytes()).expect("gzip");
+                                    ("Content-Encoding: gzip\r\n", enc.finish().expect("gzip"))
+                                } else {
+                                    ("", payload.into_bytes())
+                                };
+                                let mut resp = format!(
                                     "HTTP/1.1 {reason}\r\nContent-Type: application/json\r\n\
-                                 Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                                 {encoding}Content-Length: {}\r\nConnection: close\r\n\r\n",
                                     payload.len()
-                                );
-                                let _ = tcp.write_all(resp.as_bytes()).await;
+                                )
+                                .into_bytes();
+                                resp.extend_from_slice(&payload);
+                                let _ = tcp.write_all(&resp).await;
                                 let _ = tcp.flush().await;
                             });
                         }
@@ -884,6 +925,7 @@ mod tests {
             Self {
                 url: format!("http://{addr}"),
                 requests,
+                offered_gzip,
                 _stop: stop_tx,
             }
         }
@@ -992,6 +1034,41 @@ mod tests {
             line,
             "poly poll ok lat_ms=42 venue_lag_ms=100 venue_lag_max_ms=100 tokens=1"
         );
+    }
+
+    /// The poll offers gzip and reads a gzipped answer: the books arrive intact
+    /// from a compressed body, which is what cuts the feed's wire bytes.
+    #[tokio::test]
+    async fn the_poll_asks_for_gzip_and_reads_a_gzipped_answer() {
+        let srv = FakeClob::start_with(200, true).await;
+        let a = token(1);
+        let (ev_tx, mut ev_rx) = mpsc::channel::<FeedEvent>(16);
+        let (_ctl_tx, ctl_rx) = mpsc::channel::<Vec<String>>(4);
+        let handle = tokio::spawn(poly_rest_loop(
+            vec![a.clone()],
+            ev_tx,
+            ctl_rx,
+            srv.url.clone(),
+            250,
+        ));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let ev = tokio::time::timeout(Duration::from_secs(5), ev_rx.recv())
+            .await
+            .expect("no book arrived within 5s")
+            .expect("feed closed");
+        handle.abort();
+        assert!(
+            srv.offered_gzip.load(Ordering::SeqCst),
+            "the poll must offer Accept-Encoding: gzip"
+        );
+        let FeedEvent::Books { books, .. } = ev else {
+            panic!("expected a batch Books event, got {ev:?}");
+        };
+        assert_eq!(books.len(), 1);
+        let (token_id, _min, bids, asks) = &books[0];
+        assert_eq!(token_id, &a);
+        assert_eq!(bids, &vec![(dec("0.40"), dec("10"))]);
+        assert_eq!(asks, &vec![(dec("0.50"), dec("5"))]);
     }
 
     /// A round rollover must switch the polled set over, and must not keep asking

@@ -11,6 +11,7 @@ use blitzkrieg_bk_contract::market_data_api::MarketDataApi;
 use blitzkrieg_bk_contract::{BoxFuture, CoreError, CoreErrorCode, TokenId, TopOfBookUpdate};
 use rust_decimal::Decimal;
 
+mod books_fetch;
 pub mod clock_guard;
 pub mod discovery;
 pub mod feed;

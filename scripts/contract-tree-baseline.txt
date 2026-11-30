@@ -154,6 +154,7 @@ polymarket-extension :: anyhow
 polymarket-extension :: base64
 polymarket-extension :: chrono
 polymarket-extension :: chrono-tz
+polymarket-extension :: flate2
 polymarket-extension :: futures-util
 polymarket-extension :: hmac
 polymarket-extension :: polymarket_client_sdk_v2

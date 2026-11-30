@@ -360,16 +360,23 @@ pub struct CoreHost {
     /// merge, so the consumer's token copies are engine-resident and each
     /// application lands on its own row).
     feed_reuse: std::sync::Arc<std::sync::Mutex<Option<FeedReuse>>>,
+    pending_cancels_len:
+        std::sync::Arc<std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicUsize>>>,
 }
 
 impl CoreHost {
     pub fn new(core: Arc<AsyncMutex<Core>>) -> Self {
+        let cell = std::sync::Arc::new(std::sync::OnceLock::new());
+        if let Ok(c) = core.try_lock() {
+            let _ = cell.set(c.pending_cancels_len());
+        }
         Self {
             core,
             own_plugin: String::new(),
             active_plugin: std::sync::Arc::new(std::sync::RwLock::new(String::new())),
             poll_admission: std::sync::Arc::new(std::sync::Mutex::new(None)),
             feed_reuse: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            pending_cancels_len: cell,
         }
     }
 
@@ -438,6 +445,7 @@ impl CoreHost {
             active_plugin: Arc::clone(&self.active_plugin),
             poll_admission: std::sync::Arc::clone(&self.poll_admission),
             feed_reuse: std::sync::Arc::clone(&self.feed_reuse),
+            pending_cancels_len: std::sync::Arc::clone(&self.pending_cancels_len),
         }
     }
 
@@ -726,9 +734,15 @@ impl MarketHost for CoreHost {
     }
 
     fn take_pending_cancels<'a>(&'a self, plugin: &str) -> BoxFuture<'a, Vec<String>> {
+        if let Some(len) = self.pending_cancels_len.get()
+            && len.load(std::sync::atomic::Ordering::Acquire) == 0
+        {
+            return Box::pin(std::future::ready(Vec::new()));
+        }
         let plugin = plugin.to_string();
         Box::pin(async move {
             let mut c = self.core.lock().await;
+            let _ = self.pending_cancels_len.set(c.pending_cancels_len());
             // Per-venue cancel drain: the queue is take-once, so with multiple
             // executors each must pull only ITS venue's ids — a sibling
             // swallowing them first would strand the cancel forever (the

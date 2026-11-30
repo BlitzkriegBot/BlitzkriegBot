@@ -938,11 +938,14 @@ impl Core {
                 .as_mut()
                 .map(|e| e.flush_near_misses())
                 .unwrap_or_default();
-            if !recs.is_empty()
-                && let Err(e) =
+            if !recs.is_empty() {
+                if let Some(worker) = self.async_persist.as_ref() {
+                    worker.enqueue_near_misses(std::path::PathBuf::from(&path), recs);
+                } else if let Err(e) =
                     crate::shadow::persist_near_misses(std::path::Path::new(&path), &recs)
-            {
-                tracing::warn!(error = %e, path = %path, "near-miss flush failed");
+                {
+                    tracing::warn!(error = %e, path = %path, "near-miss flush failed");
+                }
             }
         }
     }

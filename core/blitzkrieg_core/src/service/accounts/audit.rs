@@ -500,10 +500,17 @@ impl Core {
 
     /// Append one audit verdict (or a late-fill record) to the audit log.
     pub(crate) fn persist_audit_value(&self, value: serde_json::Value) {
-        let Some(path) = self.audit_log_path() else {
-            return;
-        };
-        crate::jsonl::append(std::path::Path::new(path), &value);
+        if let Some(path) = self.audit_log_path().map(str::to_owned) {
+            let write = move || {
+                let path = path.as_str();
+                crate::jsonl::append(std::path::Path::new(path), &value);
+            };
+            if let Some(worker) = self.async_persist.as_ref() {
+                worker.enqueue_io(write);
+            } else {
+                write();
+            }
+        }
     }
 
     pub(super) fn persist_audit_report(&self, report: &AuditReport) {

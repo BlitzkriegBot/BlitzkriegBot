@@ -26,6 +26,11 @@ enum PersistCmd {
         positions: Vec<OpenPosition>,
         failures: Arc<AtomicU32>,
     },
+    Run(Box<dyn FnOnce() + Send + 'static>),
+    AppendNearMisses {
+        path: std::path::PathBuf,
+        records: Vec<crate::shadow::NearMissRecord>,
+    },
     Flush(SyncSender<()>),
 }
 
@@ -89,6 +94,14 @@ impl AsyncPersistWorker {
                                 &failures,
                             );
                         }
+                        PersistCmd::Run(task) => {
+                            task();
+                        }
+                        PersistCmd::AppendNearMisses { path, records } => {
+                            if let Err(e) = crate::shadow::persist_near_misses(&path, &records) {
+                                tracing::warn!(error = %e, path = %path.display(), "async near-miss persist failed");
+                            }
+                        }
                         PersistCmd::Flush(ack) => {
                             let _ = ack.send(());
                         }
@@ -142,6 +155,43 @@ impl AsyncPersistWorker {
             };
             tracing::warn!("async persist queue saturated; falling back to sync position save");
             write_positions_sync(db.as_deref(), store.as_deref(), &positions, &failures);
+        }
+    }
+
+    /// Enqueue a one-shot durability closure off the `Core` mutex path.
+    /// Runs inline only if the bounded queue is full or disconnected.
+    pub fn enqueue_io(&self, task: impl FnOnce() + Send + 'static) {
+        let cmd = PersistCmd::Run(Box::new(task));
+        if let Err(err) = self.tx.try_send(cmd) {
+            if let TrySendError::Full(PersistCmd::Run(task))
+            | TrySendError::Disconnected(PersistCmd::Run(task)) = err
+            {
+                task();
+            }
+        }
+    }
+
+    /// Enqueue near-miss shadow records off the `Core` mutex path.
+    pub fn enqueue_near_misses(
+        &self,
+        path: std::path::PathBuf,
+        records: Vec<crate::shadow::NearMissRecord>,
+    ) {
+        let cmd = PersistCmd::AppendNearMisses {
+            path: path.clone(),
+            records,
+        };
+        if let Err(err) = self.tx.try_send(cmd) {
+            let records = match err {
+                TrySendError::Full(PersistCmd::AppendNearMisses { records, .. })
+                | TrySendError::Disconnected(PersistCmd::AppendNearMisses { records, .. }) => {
+                    records
+                }
+                _ => return,
+            };
+            if let Err(e) = crate::shadow::persist_near_misses(&path, &records) {
+                tracing::warn!(error = %e, path = %path.display(), "near-miss fallback persist failed");
+            }
         }
     }
 
@@ -315,6 +365,14 @@ mod tests {
         let loaded_positions = pos_db.load();
         assert_eq!(loaded_positions.len(), 2);
         assert_eq!(loaded_positions[1].id, "p2");
+
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ran_clone = Arc::clone(&ran);
+        worker.enqueue_io(move || {
+            ran_clone.store(true, Ordering::Release);
+        });
+        worker.flush();
+        assert!(ran.load(Ordering::Acquire));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

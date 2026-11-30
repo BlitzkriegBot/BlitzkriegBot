@@ -327,6 +327,7 @@ pub struct Core {
     /// sibling executor swallowing another venue's id would strand the cancel
     /// forever.
     pending_venue_cancels: Vec<(String, String)>,
+    pending_cancels_len: Arc<std::sync::atomic::AtomicUsize>,
     /// Event-driven wakeup for live order executors whenever a pending order or
     /// venue cancel is enqueued, eliminating the fixed tick wait on egress.
     order_activity_notify: Arc<tokio::sync::Notify>,

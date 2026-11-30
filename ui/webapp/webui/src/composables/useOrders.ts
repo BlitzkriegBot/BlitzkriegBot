@@ -42,10 +42,10 @@ export function useOrders(
   const openOrderRows = computed(() => orderRows.value.filter(isLiveOrder))
 
   // ── 终态死单自动落历史页签（裁决「过期轮次订单自动进入历史订单」）───────
-  // 历史页签的行源是 trades（成交流水），从未成交的死单在里面没有行 —— 35 行
-  // REJECTED/FORCE_CLOSED 曾经只能在挂单页签烂着。这里把 orderRows 里的终态
-  // 行合成 TradeRow 形状补进历史页签：
-  //   * 只并四种「无成交终态」（REJECTED/FAILED/FORCE_CLOSED/CANCELLED）。
+  // 历史页签的行源是 trades（成交流水），从未成交的死单在里面没有行。这里把
+  // orderRows 里的非拒单终态行合成 TradeRow 形状补进历史页签：
+  //   * 只并三种「无成交终态」（FAILED/FORCE_CLOSED/CANCELLED）；REJECTED 拒单
+  //     不写入历史订单表（拒单统计与原因仍保留在策略页/决策审计页）。
   //     FILLED 天然有成交，trades 里已有（或将有）对应行，并进去必然重复，
   //     故不合成 —— 这就是去重：按状态语义划界，不做 (asset, side, price,
   //     size, submittedAtMs) 的近似匹配（那是在给两个独立台账硬造一致性）。
@@ -64,7 +64,7 @@ export function useOrders(
   //     桶的边界之外（pnl > 0 才算盈），「全部」下总能看到。
   const terminalOrderRows = computed<TradeRow[]>(() =>
     orderRows.value
-      .filter((o) => o.status === 'REJECTED' || o.status === 'FAILED' || o.status === 'FORCE_CLOSED' || o.status === 'CANCELLED')
+      .filter((o) => o.status === 'FAILED' || o.status === 'FORCE_CLOSED' || o.status === 'CANCELLED')
       .map((o) => ({
         id: `order:${o.orderId}`,
         strategy: o.strategy || undefined,

@@ -739,6 +739,38 @@ fn matched_ack_price_and_size(
     (order.price, order.size.trunc())
 }
 
+/// Default crossing tolerance for `FillPolicy::Taker` orders (1 tick = 0.01).
+/// Real orderbooks move by 1 tick during HTTP RTT; adding a small crossing
+/// buffer lets the venue match at best available price (with price improvement)
+/// instead of resting `live` and getting cancelled as `WouldCross`.
+const DEFAULT_TAKER_SLIPPAGE_CENTS: i64 = 1;
+const MAX_TAKER_SLIPPAGE_CENTS: i64 = 5;
+
+fn taker_slippage() -> Decimal {
+    let default = Decimal::new(DEFAULT_TAKER_SLIPPAGE_CENTS, 2);
+    let max = Decimal::new(MAX_TAKER_SLIPPAGE_CENTS, 2);
+    std::env::var("POLYSIM_TAKER_SLIPPAGE")
+        .ok()
+        .and_then(|v| v.trim().parse::<Decimal>().ok())
+        .map(|d| d.max(Decimal::ZERO).min(max))
+        .unwrap_or(default)
+}
+
+fn execution_price_for(
+    side: Side,
+    fill_policy: blitzkrieg_bk_contract::FillPolicy,
+    price: Decimal,
+    slippage: Decimal,
+) -> Decimal {
+    if !fill_policy.immediate() || slippage <= Decimal::ZERO {
+        return price;
+    }
+    match side {
+        Side::Buy => (price + slippage).min(Decimal::new(99, 2)),
+        Side::Sell => (price - slippage).max(Decimal::new(1, 2)),
+    }
+}
+
 async fn place(client: &PolySimRest, order: &PendingOrder) -> CoreResult<PlaceAck> {
     if order.size < Decimal::ONE {
         return Err(CoreError::new(
@@ -747,7 +779,9 @@ async fn place(client: &PolySimRest, order: &PendingOrder) -> CoreResult<PlaceAc
         ));
     }
     let shares = order.size.trunc();
-    let body = place_body_for(&order.side, order.price, shares, &order.token_id);
+    let submit_price =
+        execution_price_for(order.side, order.fill_policy, order.price, taker_slippage());
+    let body = place_body_for(&order.side, submit_price, shares, &order.token_id);
     let ack = client
         .place_order(&body)
         .await
@@ -1545,5 +1579,40 @@ mod tests {
         assert!(eq.degraded().is_none());
         assert_eq!(eq.figure(), Decimal::from_str("100.00").unwrap());
         assert!(eq.to_string().contains("positions=0.00"));
+    }
+
+    #[test]
+    fn execution_price_applies_slippage_only_to_taker_orders_within_bounds() {
+        use blitzkrieg_bk_contract::FillPolicy;
+        let tick = Decimal::new(1, 2);
+        assert_eq!(
+            execution_price_for(Side::Buy, FillPolicy::Taker, Decimal::new(89, 2), tick),
+            Decimal::new(90, 2)
+        );
+        assert_eq!(
+            execution_price_for(Side::Buy, FillPolicy::Taker, Decimal::new(99, 2), tick),
+            Decimal::new(99, 2)
+        );
+        assert_eq!(
+            execution_price_for(Side::Sell, FillPolicy::Taker, Decimal::new(89, 2), tick),
+            Decimal::new(88, 2)
+        );
+        assert_eq!(
+            execution_price_for(Side::Sell, FillPolicy::Taker, Decimal::new(1, 2), tick),
+            Decimal::new(1, 2)
+        );
+        assert_eq!(
+            execution_price_for(Side::Buy, FillPolicy::Maker, Decimal::new(89, 2), tick),
+            Decimal::new(89, 2)
+        );
+        assert_eq!(
+            execution_price_for(
+                Side::Buy,
+                FillPolicy::MakerThenTaker,
+                Decimal::new(89, 2),
+                tick,
+            ),
+            Decimal::new(89, 2)
+        );
     }
 }

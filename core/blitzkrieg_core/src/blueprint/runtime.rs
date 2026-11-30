@@ -457,10 +457,7 @@ impl BlueprintStrategy {
 
         // Walk the guard chain feeding the wired action node.
         let mut cur = self.action_id.as_str();
-        loop {
-            let Some(ins) = self.graph.incoming.get(cur) else {
-                break;
-            };
+        while let Some(ins) = self.graph.incoming.get(cur) {
             let Some((src, when)) = ins
                 .iter()
                 .find(|(s, _)| self.graph.kind_by_id[s] != NodeKind::Source)

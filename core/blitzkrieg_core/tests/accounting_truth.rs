@@ -144,6 +144,7 @@ fn fill(order_id: &str, trade: &str, side: Side, price: Decimal, size: Decimal) 
         tx_hash: None,
         maker: Some(true),
         account_id: blitzkrieg_core::model::default_account_id(),
+        venue_fee_usd: None,
     }
 }
 

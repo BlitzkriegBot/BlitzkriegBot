@@ -8,6 +8,14 @@
     "mergeReceivableUsd": 0.0,
     "note": "audit not run yet",
     "ok": true,
+    "positiveSurplusAbsorbed": {
+      "byAccount": {},
+      "consecutive": 0,
+      "count": 0,
+      "lastAtMs": 0,
+      "lastUsd": 0.0,
+      "totalUsd": 0.0
+    },
     "receivableUsd": 0.0,
     "runs": 0,
     "summary": ""

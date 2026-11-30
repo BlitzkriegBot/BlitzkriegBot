@@ -18,7 +18,7 @@ use blitzkrieg_bk_contract::{MarketHost, SpotUpdate};
 use futures_util::{SinkExt, StreamExt};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
@@ -153,26 +153,34 @@ pub fn build_polybolt_twap_subscribe(assets: &[String]) -> String {
 
 /// Build an RTDS subscribe frame for `crypto_prices_twap_sixty` and
 /// `crypto_prices_chainlink`.
-pub fn build_rtds_subscribe(assets: &[String]) -> String {
-    let mut subs = Vec::with_capacity(assets.len() * 2);
-    for a in assets {
-        let filter = json!({ "symbol": rtds_symbol(a) }).to_string();
-        subs.push(json!({
-            "topic": "crypto_prices_twap_sixty",
-            "type": "*",
-            "filters": filter,
-        }));
-        subs.push(json!({
-            "topic": "crypto_prices_chainlink",
-            "type": "*",
-            "filters": filter,
-        }));
-    }
+///
+/// Public RTDS keys subscriptions per topic, so sending multiple per-symbol
+/// filter entries for the same topic collapses to a single symbol on the
+/// server (leaving ETH/SOL silent while BTC streams). Subscribe unfiltered per
+/// topic (`filters: ""`) and filter to the configured asset set locally.
+pub fn build_rtds_subscribe(_assets: &[String]) -> String {
     json!({
         "action": "subscribe",
-        "subscriptions": subs,
+        "subscriptions": [
+            {
+                "topic": "crypto_prices_twap_sixty",
+                "type": "*",
+                "filters": "",
+            },
+            {
+                "topic": "crypto_prices_chainlink",
+                "type": "*",
+                "filters": "",
+            },
+        ],
     })
     .to_string()
+}
+
+/// Normalize the configured asset list into the uppercase set accepted by the
+/// RTDS reader loop. An empty set admits every parsed asset.
+fn rtds_allowed_assets(assets: &[String]) -> HashSet<String> {
+    assets.iter().filter_map(|a| normalize_asset(a)).collect()
 }
 
 /// Parse a decimal from either a JSON string or JSON number. If `allow_e18` is
@@ -667,6 +675,7 @@ async fn run_rtds_session(
 
     let mut last_rx = Instant::now();
     let mut saw_tick = false;
+    let allowed_assets = rtds_allowed_assets(assets);
     let mut twap_windows: HashMap<String, TwapWindow> = HashMap::new();
     let mut last_native_twap_ms: HashMap<String, i64> = HashMap::new();
 
@@ -696,6 +705,13 @@ async fn run_rtds_session(
                             continue;
                         }
                         if let Some(parsed) = parse_rtds_frame(&txt) {
+                            let tick_asset = match &parsed {
+                                RtdsTick::Twap60(t) | RtdsTick::RawChainlink(t) => &t.asset,
+                            };
+                            if !allowed_assets.is_empty() && !allowed_assets.contains(tick_asset) {
+                                last_rx = Instant::now();
+                                continue;
+                            }
                             let now = blitzkrieg_bk_contract::net::now_ms();
                             let emit = match parsed {
                                 RtdsTick::Twap60(tick) => {
@@ -849,5 +865,29 @@ mod tests {
         assert_eq!(subs[0]["channel"], "price.crypto.twap");
         assert_eq!(subs[0]["filter"]["symbol"], "btcusd");
         assert_eq!(subs[0]["filter"]["window_seconds"], 60);
+    }
+
+    #[test]
+    fn builds_unfiltered_rtds_subscribe_for_multi_asset_sessions() {
+        let frame = build_rtds_subscribe(&["BTC".into(), "ETH".into(), "SOL".into(), "XRP".into()]);
+        let v: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(v["action"], "subscribe");
+        let subs = v["subscriptions"].as_array().unwrap();
+        assert_eq!(subs.len(), 2);
+        assert_eq!(subs[0]["topic"], "crypto_prices_twap_sixty");
+        assert_eq!(subs[0]["type"], "*");
+        assert_eq!(subs[0]["filters"], "");
+        assert_eq!(subs[1]["topic"], "crypto_prices_chainlink");
+        assert_eq!(subs[1]["type"], "*");
+        assert_eq!(subs[1]["filters"], "");
+    }
+
+    #[test]
+    fn rtds_allowed_assets_normalizes_and_filters_configured_symbols() {
+        let allowed = rtds_allowed_assets(&["btc".into(), "ETH/USD".into(), "solusd".into()]);
+        assert!(allowed.contains("BTC"));
+        assert!(allowed.contains("ETH"));
+        assert!(allowed.contains("SOL"));
+        assert!(!allowed.contains("DOGE"));
     }
 }

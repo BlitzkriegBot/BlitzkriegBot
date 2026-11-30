@@ -858,6 +858,12 @@ pub struct OrderView {
     /// row stays visible in the venue filter).
     #[serde(default)]
     pub venue: String,
+    /// Submission timestamp in milliseconds since epoch (older cores omit → 0).
+    #[serde(default)]
+    pub submitted_at_ms: i64,
+    /// Rejection detail stamped by the kernel when status is REJECTED.
+    #[serde(default)]
+    pub rejected_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

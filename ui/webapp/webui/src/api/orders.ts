@@ -26,6 +26,8 @@ export interface OrderRow {
    * 页签时要拿它当合成行的时间戳，按需声明即可，老读数不用动。
    */
   submittedAtMs?: number
+  /** 内核在 REJECTED 终态落盘的拒单原因（老内核缺省）。 */
+  rejectedReason?: string | null
   /**
    * E28 (§9.2): the account the order belongs to. Empty/absent = pre-E28
    * core — unattributed, shown regardless of the active account.

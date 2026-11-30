@@ -379,6 +379,8 @@ export interface TradeRow {
   orderStatus?: string
   /** 合成行的轮次（内核 TrackedOrder.roundSlot），真实成交行缺省。 */
   orderRoundSlot?: number
+  /** 合成死单行的拒单原因（内核 TrackedOrder.rejectedReason），真实成交行缺省。 */
+  orderRejectedReason?: string
 }
 
 export interface TradeSummary {

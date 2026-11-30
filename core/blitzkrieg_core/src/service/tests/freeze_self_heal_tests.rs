@@ -173,6 +173,34 @@ fn would_cross_rejections_do_not_feed_freeze_streak() {
     );
 }
 
+/// A live Pending entry rejected by the venue never landed on the book:
+/// reverting the speculative `placed` count keeps `placed` and `rejected`
+/// mutually exclusive so 3/3 rejections report 0 placed / 3 rejected (100%),
+/// not 3 placed / 3 rejected (50%).
+#[test]
+fn pending_entry_venue_rejection_reverts_speculative_placed_count() {
+    let mut c = core();
+    let err = crate::model::CoreError::new(
+        blitzkrieg_market_api::CoreErrorCode::WouldCross,
+        "polysimulator taker order 1736892 rested live instead of crossing immediately — cancelled",
+    );
+    for i in 0..3_i64 {
+        let req = open_req(&format!("entry-miss-{i}"));
+        let key = crate::service::strategy_acc_key(&req.strategy, req.account_id.as_str());
+        let (id, _) = c.place_pending(req, i * 1_000 + 1).unwrap();
+        c.strategy_accounting.entry(key).or_default().placed += 1;
+        c.reject_live_result(&id, Some(err.clone()), i * 1_000 + 100)
+            .unwrap();
+    }
+    let key = crate::service::strategy_acc_key("s1", "default");
+    let acc = c.strategy_accounting.get(&key).expect("accounting present");
+    assert_eq!(
+        acc.placed, 0,
+        "rejected pending entries must not remain in placed"
+    );
+    assert_eq!(acc.rejected, 3, "all three rejections are counted once");
+}
+
 /// Auto-frozen (sweep-failure streak on a venue-bound account) + the venue
 /// accepts an order again (`confirm_live` → mark_live): the freeze lifts
 /// itself, the auto ledger clears, and the account can place NEW orders again.

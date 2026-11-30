@@ -459,6 +459,16 @@ impl Core {
                     }
                 }
             }
+            if o.status == OrderStatus::Pending
+                && o.side == Side::Buy
+                && !is_close_intent(&o.internal_key)
+                && !o.internal_key.ends_with(":escalated")
+                && let Some(acc) = self
+                    .strategy_accounting
+                    .get_mut(&strategy_acc_key(&o.strategy, o.account_id.as_str()))
+            {
+                acc.placed = acc.placed.saturating_sub(1);
+            }
             self.note_venue_rejection(
                 &o.internal_key,
                 o.strategy.clone(),

@@ -333,9 +333,17 @@ const activePositions = computed(() => props.positions)
               <!-- 死单合成行：原因列 = 状态徽标 + 轮次 #slot + 来源「订单」；
                    成交行照旧 exitReason。 -->
               <template v-if="orderRowIsSynthetic(t)">
-                <Badge :variant="orderStatusTone(t.orderStatus ?? '')">{{ orderStatusLabel(t.orderStatus ?? '') }}</Badge>
+                <Badge
+                  :variant="orderStatusTone(t.orderStatus ?? '')"
+                  :title="t.orderRejectedReason || undefined"
+                >{{ orderStatusLabel(t.orderStatus ?? '') }}</Badge>
                 <RollingNumber class="ml-1.5 text-[11px] text-faint-fg" :value="`#${t.orderRoundSlot ?? 0}`" />
                 <span class="ml-1.5 text-[10.5px] text-faint-fg">订单</span>
+                <span
+                  v-if="t.orderRejectedReason"
+                  class="block max-w-[260px] truncate text-[10.5px] text-muted-fg"
+                  :title="t.orderRejectedReason"
+                >{{ t.orderRejectedReason }}</span>
               </template>
               <Badge v-else-if="t.exitReason === 'unverifiable_expiry'" variant="gold">到期结算</Badge>
               <Badge v-else-if="t.exitReason" :variant="exitReasonTone(t.exitReason)">{{ t.exitReason }}</Badge>

@@ -665,14 +665,20 @@ async fn place(client: &PolySimRest, order: &PendingOrder) -> CoreResult<(String
     // book causes adverse selection ("catching a falling knife" seconds later
     // when the market collapses). Cancel it immediately if it rested `live`.
     if should_cancel_unfilled_taker(order.fill_policy, crossed) {
-        match client.cancel_order(&venue_id).await {
-            Ok(_) => {
+        match client.cancel_order_confirmed(&venue_id).await {
+            Ok(true) => {
                 return Err(CoreError::new(
                     CoreErrorCode::WouldCross,
                     format!(
                         "polysimulator taker order {venue_id} rested live instead of crossing immediately — cancelled"
                     ),
                 ));
+            }
+            Ok(false) => {
+                eprintln!(
+                    "polysimulator-extension: taker order {venue_id} was already terminal before cancel landed; keeping tracked for fill reconciliation"
+                );
+                return Ok((venue_id, None));
             }
             Err(e) => {
                 eprintln!(

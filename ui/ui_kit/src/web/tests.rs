@@ -271,6 +271,8 @@ fn the_snapshot_carries_the_order_book() {
         round_slot: 123,
         account_id: "default".into(),
         venue: "polymarket".into(),
+        submitted_at_ms: 1_796_003_309_002,
+        rejected_reason: Some("venue rejected".into()),
     }];
     let doc: serde_json::Value = serde_json::from_str(&render_json(&snap, None)).unwrap();
     let row = &doc["orders"][0];
@@ -282,6 +284,11 @@ fn the_snapshot_carries_the_order_book() {
     assert_eq!(row["accountId"], serde_json::json!("default"));
     // The venue tag rides along too (empty = untagged, filter keeps the row).
     assert_eq!(row["venue"], serde_json::json!("polymarket"));
+    assert_eq!(
+        row["submittedAtMs"],
+        serde_json::json!(1_796_003_309_002i64)
+    );
+    assert_eq!(row["rejectedReason"], serde_json::json!("venue rejected"));
     assert_eq!(doc["orders"].as_array().map(|a| a.len()), Some(1));
 }
 

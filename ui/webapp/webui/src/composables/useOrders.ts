@@ -79,6 +79,7 @@ export function useOrders(
         venue: o.venue,
         orderStatus: o.status,
         orderRoundSlot: o.roundSlot,
+        orderRejectedReason: o.rejectedReason ?? undefined,
       })),
   )
 

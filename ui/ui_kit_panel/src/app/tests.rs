@@ -226,6 +226,8 @@ fn orders_tab_force_close_asks_and_names_the_row() {
         round_slot: 123,
         account_id: String::new(),
         venue: String::new(),
+        submitted_at_ms: 0,
+        rejected_reason: None,
     }];
     assert!(matches!(app.on_key(key('f')), Action::ConfirmToggle(_)));
     // The main loop sets the bar from a ConfirmToggle when the predicate

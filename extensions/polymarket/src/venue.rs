@@ -195,10 +195,17 @@ pub struct VenuePlace {
     pub status: String,
 }
 
-/// Handle to the running venue actor.
+/// Handle to the running venue actors.
+///
+/// Two lanes, two tasks: `trade_tx` carries order egress (place, cancel) and
+/// `tx` carries the read-only commands (balance, reconcile snapshot,
+/// self-check, settlement queries). A slow snapshot or Gamma batch on the
+/// query lane can never sit in front of an order. The trade lane is one FIFO
+/// channel, so a cancel sent before a place still reaches the venue first.
 #[derive(Debug, Clone)]
 pub struct LiveVenue {
     tx: mpsc::Sender<VenueCmd>,
+    trade_tx: mpsc::Sender<VenueCmd>,
     pub signer: String,
     pub funder: String,
 }
@@ -206,7 +213,7 @@ pub struct LiveVenue {
 impl LiveVenue {
     pub async fn place(&self, order: PendingOrder) -> CoreResult<VenuePlace> {
         let (tx, rx) = oneshot::channel();
-        self.tx
+        self.trade_tx
             .send(VenueCmd::Place { order, reply: tx })
             .await
             .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor stopped"))?;
@@ -216,7 +223,7 @@ impl LiveVenue {
 
     pub async fn cancel(&self, venue_order_id: String) -> CoreResult<()> {
         let (tx, rx) = oneshot::channel();
-        self.tx
+        self.trade_tx
             .send(VenueCmd::Cancel {
                 venue_order_id,
                 reply: tx,
@@ -351,8 +358,10 @@ pub async fn spawn_from_env(
         .await?;
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<VenueCmd>(64);
+    let (trade_tx, trade_rx) = mpsc::channel::<VenueCmd>(64);
     let handle = LiveVenue {
         tx: cmd_tx,
+        trade_tx,
         signer: signer_address.to_string(),
         funder: funder_str.clone(),
     };
@@ -375,6 +384,11 @@ pub async fn spawn_from_env(
     .build()
     .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?;
     let signer_checksum = signer_address.to_checksum(None);
+
+    // The trade lane runs on its own task with a clone of the authenticated
+    // client (an Arc-backed handle: one connection pool, one tick-size and
+    // neg-risk cache), so order egress never queues behind the query lane.
+    tokio::spawn(trade_loop(client.clone(), signer.clone(), trade_rx));
 
     tokio::spawn(async move {
         actor_loop(
@@ -443,20 +457,10 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     };
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
-            VenueCmd::Place { order, reply } => {
-                let res = sdk_place(&client, &signer, &order).await;
-                let _ = reply.send(res);
-            }
-            VenueCmd::Cancel {
-                venue_order_id,
-                reply,
-            } => {
-                let res = client
-                    .cancel_order(&venue_order_id)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| map_sdk_err(&e.to_string()));
-                let _ = reply.send(res);
+            cmd @ (VenueCmd::Place { .. } | VenueCmd::Cancel { .. }) => {
+                // `LiveVenue` routes these to the trade lane; serve a stray one
+                // anyway so its caller can never hang on a dropped reply.
+                serve_trade_cmd(&client, &signer, cmd).await;
             }
             VenueCmd::Balance { reply } => {
                 let res = sdk_balance(&client).await;
@@ -505,6 +509,73 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                 };
                 let _ = reply.send(res);
             }
+        }
+    }
+}
+
+/// The order-egress lane: place and cancel only, served in arrival order.
+async fn trade_loop<S: alloy::signers::Signer + Sync>(
+    client: Client<Authenticated<Normal>>,
+    signer: S,
+    mut trade_rx: mpsc::Receiver<VenueCmd>,
+) {
+    while let Some(cmd) = trade_rx.recv().await {
+        serve_trade_cmd(&client, &signer, cmd).await;
+    }
+}
+
+async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
+    client: &Client<Authenticated<Normal>>,
+    signer: &S,
+    cmd: VenueCmd,
+) {
+    match cmd {
+        VenueCmd::Place { order, reply } => {
+            let res = sdk_place(client, signer, &order).await;
+            let _ = reply.send(res);
+        }
+        VenueCmd::Cancel {
+            venue_order_id,
+            reply,
+        } => {
+            let res = client
+                .cancel_order(&venue_order_id)
+                .await
+                .map(|_| ())
+                .map_err(|e| map_sdk_err(&e.to_string()));
+            let _ = reply.send(res);
+        }
+        other => reject_misrouted(other),
+    }
+}
+
+/// Answer a command that reached a lane it does not belong to with an error,
+/// never by dropping its reply sender.
+fn reject_misrouted(cmd: VenueCmd) {
+    let err = || {
+        CoreError::new(
+            CoreErrorCode::Internal,
+            "venue command sent to the wrong lane",
+        )
+    };
+    match cmd {
+        VenueCmd::Place { reply, .. } => {
+            let _ = reply.send(Err(err()));
+        }
+        VenueCmd::Cancel { reply, .. } => {
+            let _ = reply.send(Err(err()));
+        }
+        VenueCmd::Balance { reply } => {
+            let _ = reply.send(Err(err()));
+        }
+        VenueCmd::Snapshot { reply } => {
+            let _ = reply.send(Err(err()));
+        }
+        VenueCmd::SelfCheck { reply } => {
+            let _ = reply.send(Err(err()));
+        }
+        VenueCmd::Resolutions { reply, .. } => {
+            let _ = reply.send(Err(err()));
         }
     }
 }
@@ -1176,6 +1247,53 @@ fn _kind_is_used<K: Kind>(_: &K) {}
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn cancel_takes_the_trade_lane_past_a_stuck_query() {
+        use super::{LiveVenue, VenueCmd};
+        let (q_tx, mut q_rx) = tokio::sync::mpsc::channel::<VenueCmd>(4);
+        let (t_tx, mut t_rx) = tokio::sync::mpsc::channel::<VenueCmd>(4);
+        let venue = LiveVenue {
+            tx: q_tx,
+            trade_tx: t_tx,
+            signer: String::new(),
+            funder: String::new(),
+        };
+        // A query nobody answers yet. On one shared channel it sat in front of
+        // every order; on its own lane it must not.
+        let v = venue.clone();
+        let stuck = tokio::spawn(async move { v.balance().await });
+        let v = venue.clone();
+        let cancel = tokio::spawn(async move { v.cancel("o-1".into()).await });
+        match tokio::time::timeout(std::time::Duration::from_secs(1), t_rx.recv()).await {
+            Ok(Some(VenueCmd::Cancel {
+                venue_order_id,
+                reply,
+            })) => {
+                assert_eq!(venue_order_id, "o-1");
+                let _ = reply.send(Ok(()));
+            }
+            other => panic!("cancel must arrive on the trade lane, got {other:?}"),
+        }
+        assert!(cancel.await.unwrap().is_ok());
+        // The query lane only ever saw the query.
+        match tokio::time::timeout(std::time::Duration::from_secs(1), q_rx.recv()).await {
+            Ok(Some(VenueCmd::Balance { reply })) => {
+                let _ = reply.send(Ok(rust_decimal::Decimal::ZERO));
+            }
+            other => panic!("only the balance query belongs on the query lane: {other:?}"),
+        }
+        assert!(q_rx.try_recv().is_err());
+        assert!(t_rx.try_recv().is_err());
+        assert!(stuck.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_misrouted_command_is_answered_not_dropped() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        super::reject_misrouted(super::VenueCmd::Balance { reply: tx });
+        assert!(rx.await.unwrap().is_err());
+    }
+
     use super::*;
     use rust_decimal_macros::dec;
 

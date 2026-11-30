@@ -155,6 +155,19 @@ pub async fn spawn_if_configured(
         redeem_cfg,
     ));
 
+    // Venue events (fills, order live/cancelled) get their own task: a fill is
+    // applied the moment the user stream delivers it instead of waiting for an
+    // in-flight `venue.place().await` on the egress loop. A fill that beats its
+    // order's acceptance is held by the OME's unknown-order buffer.
+    tokio::spawn({
+        let host = Arc::clone(&host);
+        async move {
+            while let Some(ev) = evt_rx.recv().await {
+                dispatch_venue_event(&host, ev).await;
+            }
+        }
+    });
+
     let handle = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -167,17 +180,9 @@ pub async fn spawn_if_configured(
                 tokio::select! {
                     _ = wake => {}
                     _ = tick.tick() => {}
-                    Some(ev) = evt_rx.recv() => {
-                        dispatch_venue_event(&host, ev).await;
-                    }
                 }
             } else {
-                tokio::select! {
-                    _ = tick.tick() => {}
-                    Some(ev) = evt_rx.recv() => {
-                        dispatch_venue_event(&host, ev).await;
-                    }
-                }
+                tick.tick().await;
             }
 
             // 1) Cancels always run immediately (never throttled by 429 entry backoff).
@@ -237,11 +242,6 @@ pub async fn spawn_if_configured(
                 eprintln!(
                     "polymarket-extension: {cancel_strikes} venue cancel(s) failed — order placement held this tick"
                 );
-            }
-
-            // 2) Drain any buffered venue WS events without blocking.
-            while let Ok(ev) = evt_rx.try_recv() {
-                dispatch_venue_event(&host, ev).await;
             }
         }
     });

@@ -65,6 +65,11 @@ function detailOf(r: IntentAuditRecordView): string {
           <td class="px-2 py-2.5 font-semibold">{{ r.strategy }}</td>
           <td class="px-2 py-2.5">
             <Badge :variant="statusMeta(r).tone" dot>{{ statusMeta(r).label }}</Badge>
+            <span
+              v-if="(r.repeat ?? 1) > 1"
+              class="ml-1.5 text-[11px] text-muted-fg"
+              :title="`${r.repeat} 次相同裁决`"
+            >×{{ r.repeat }}</span>
           </td>
           <td class="px-2 py-2.5 text-[12px] text-muted-fg">{{ gateOf(r) }}</td>
           <td class="px-2 py-2.5 text-[12px] text-muted-fg">{{ detailOf(r) }}</td>

@@ -51,6 +51,11 @@ export interface IntentAuditRecordView {
   decision: DecisionView
   gates: GateTraceView[]
   latencyUs: number
+  /** Summary line only: this row stands for `repeat` identical rejections
+   *  between `firstMs` and `lastMs` (absent = one). */
+  repeat?: number
+  firstMs?: number
+  lastMs?: number
 }
 
 export interface IntentAuditTailDoc {

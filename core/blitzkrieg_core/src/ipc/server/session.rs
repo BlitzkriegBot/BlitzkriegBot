@@ -1074,6 +1074,7 @@ pub async fn run(
     // Drain background persistence and near-miss records before exiting.
     {
         let mut c = core.lock().await;
+        c.flush_intent_audit();
         c.flush_persistence();
         c.flush_near_misses();
     }

@@ -1312,7 +1312,8 @@ pub enum Event {
     /// E25 (#331, §12.3): a suggestion was adjudicated by the four-gate
     /// pipeline. THROTTLED — pushes fold per `(strategy, gate, status)` to at
     /// most one per second; `count` is how many decisions one push summarizes.
-    /// The audit (`data/audit/intents.jsonl`) is NEVER folded.
+    /// The audit (`data/audit/intents.jsonl`) drops no intent: identical
+    /// rejections fold into summary lines whose `repeat` counts them.
     IntentDecision {
         #[serde(rename = "accountId")]
         account_id: String,

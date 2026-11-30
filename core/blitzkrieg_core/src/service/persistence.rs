@@ -279,6 +279,13 @@ impl Core {
         }
     }
 
+    /// Write the intent audit's pending repeat summary line, if any, so a
+    /// shutdown does not lose a folded run. Call before
+    /// [`Core::flush_persistence`], which drains the write.
+    pub fn flush_intent_audit(&mut self) {
+        self.intent_audit.flush_fold();
+    }
+
     /// Block until all queued background persistence writes have landed on disk.
     pub fn flush_persistence(&self) {
         if let Some(worker) = self.async_persist.as_ref() {

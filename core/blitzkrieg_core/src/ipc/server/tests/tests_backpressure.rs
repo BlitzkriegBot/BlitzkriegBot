@@ -6,7 +6,7 @@
 
 use super::*;
 
-use crate::ipc::server::session::{MAX_LINE_BYTES, spawn_session};
+use crate::ipc::server::session::{BroadcastFrame, MAX_LINE_BYTES, spawn_session};
 use crate::service::{Core, CoreConfig};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -15,7 +15,7 @@ use tokio::net::UnixStream;
 /// 打满 spawn_session 的最小 fixture：core + 事件 bus + 一对 tokio
 /// UnixStream（服务端一端进 spawn_session，客户端一端留在测试手里）。
 /// 数据面全关、无插件——背压语义不依赖任何挂载。
-async fn session_fixture() -> (UnixStream, broadcast::Sender<Event>) {
+async fn session_fixture() -> (UnixStream, broadcast::Sender<BroadcastFrame>) {
     let cfg = CoreConfig {
         trade_log_path: None,
         order_log_path: None,
@@ -40,7 +40,7 @@ async fn session_fixture() -> (UnixStream, broadcast::Sender<Event>) {
             std::collections::BTreeMap::new(),
         )),
     };
-    let (bus_tx, _) = broadcast::channel::<Event>(512);
+    let (bus_tx, _) = broadcast::channel::<BroadcastFrame>(512);
     // socketpair：std 一对 → 双端各包一层 tokio。服务端一端交给
     // spawn_session，客户端一端留在测试里读写。
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("socketpair");
@@ -58,6 +58,7 @@ async fn session_fixture() -> (UnixStream, broadcast::Sender<Event>) {
         jobs,
         host,
         data_plane,
+        Arc::new(ReadCache::disabled()),
     );
     (client, bus_tx)
 }
@@ -176,10 +177,13 @@ async fn a_stalled_writer_drops_notifications_without_losing_responses() {
     // 开始收：全部响应按序到达，且没有任何一条通知混进来。
     // 给服务端时间把队列灌满（写端停滞、读循环卡在响应 send 上）。
     tokio::time::sleep(Duration::from_millis(500)).await;
-    bus.send(Event::Ready {
-        version: "test".into(),
-        mode: Mode::Dry,
-    })
+    bus.send(
+        BroadcastFrame::from_event(Event::Ready {
+            version: "test".into(),
+            mode: Mode::Dry,
+        })
+        .expect("ready frame"),
+    )
     .expect("bus must stay alive");
     tokio::time::sleep(Duration::from_millis(200)).await;
     // 契约：全部 4000 条响应「最终」按序到达。会话流里还夹着服务端

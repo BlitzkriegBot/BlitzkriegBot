@@ -10,7 +10,7 @@
 //! - 读失败不得返回 stale 数据：读 EOF / 非法行即让会话收场，绝不编造响应行。
 
 use super::*;
-use crate::ipc::server::session::spawn_session;
+use crate::ipc::server::session::{BroadcastFrame, spawn_session};
 use crate::service::{Core, CoreConfig};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,7 +19,7 @@ use tokio::net::UnixStream;
 /// 最小会话 fixture：core + 事件 bus + 一对 tokio UnixStream（服务端一端进
 /// spawn_session，客户端一端留在测试里读写）。不依赖任何数据面挂载，与
 /// `tests_backpressure` 同构但不跨模块引用私有项。
-async fn core_and_bus() -> (Arc<AsyncMutex<Core>>, broadcast::Sender<Event>) {
+async fn core_and_bus() -> (Arc<AsyncMutex<Core>>, broadcast::Sender<BroadcastFrame>) {
     let cfg = CoreConfig {
         trade_log_path: None,
         order_log_path: None,
@@ -27,12 +27,15 @@ async fn core_and_bus() -> (Arc<AsyncMutex<Core>>, broadcast::Sender<Event>) {
         ..Default::default()
     };
     let core = Arc::new(AsyncMutex::new(Core::new(cfg)));
-    let bus_tx = broadcast::channel::<Event>(512).0;
+    let bus_tx = broadcast::channel::<BroadcastFrame>(512).0;
     (core, bus_tx)
 }
 
 /// 在给定 core/bus 上 spawn 一条 session，返回客户端句柄。
-async fn spawn_on(core: Arc<AsyncMutex<Core>>, bus_tx: &broadcast::Sender<Event>) -> UnixStream {
+async fn spawn_on(
+    core: Arc<AsyncMutex<Core>>,
+    bus_tx: &broadcast::Sender<BroadcastFrame>,
+) -> UnixStream {
     let registry = crate::market::registry::MarketPluginRegistry::new();
     let update_state = Arc::new(crate::ipc::version::UpdateState::new(false, false));
     let jobs = Arc::new(crate::backtest_jobs::BacktestJobs::new());
@@ -65,6 +68,7 @@ async fn spawn_on(core: Arc<AsyncMutex<Core>>, bus_tx: &broadcast::Sender<Event>
         jobs,
         host,
         data_plane,
+        Arc::new(ReadCache::disabled()),
     );
     client
 }

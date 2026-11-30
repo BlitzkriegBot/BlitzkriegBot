@@ -22,6 +22,7 @@ pub mod account;
 /// v0.3 E25 (#331): the four-gate suggestion→decision pipeline (§3). The
 /// strategy advises; the kernel adjudicates; every suggestion is audited.
 pub mod arbitration;
+pub mod async_persist;
 pub mod backtest;
 /// #353: the in-kernel backtest job registry — the WebUI's 拉数据→配置→回测→
 /// 看结果 flow runs as tokio tasks inside the core process, addressed over

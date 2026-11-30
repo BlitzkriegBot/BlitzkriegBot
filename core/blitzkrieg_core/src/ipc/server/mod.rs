@@ -22,8 +22,10 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 mod data_plane;
 /// #177: the IPC verb classification table the read-only gate derives from.
 pub(crate) mod method_spec;
+mod read_cache;
 mod session;
 use data_plane::{DataPlaneRuntime, enable_venue_at_runtime};
+pub(crate) use read_cache::{ReadCache, ReadyMeta};
 pub use session::run;
 
 /// Permission bits the IPC socket file carries: owner read/write only.
@@ -286,12 +288,22 @@ impl AcceptErrState {
 /// account; §12.2's K-line subscription set shares the same scope and dies
 /// with the same connection — the Arc lets the event-forwarding task read
 /// the set concurrently while `handle_line` mutates it).
-#[derive(Default)]
 struct SessionState {
     session_active: Option<AccountId>,
     kline_subs: std::sync::Arc<
         std::sync::Mutex<std::collections::HashSet<(String, crate::kline::KlineInterval)>>,
     >,
+    read_cache: Arc<ReadCache>,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            session_active: None,
+            kline_subs: Default::default(),
+            read_cache: Arc::new(ReadCache::disabled()),
+        }
+    }
 }
 
 /// The DEFAULT-account resolution chain for every wire verb that needs an
@@ -493,7 +505,7 @@ async fn handle_line(
                 .await
         }
         method::ENGINE_BOOK => {
-            handlers::engine::handle_engine(method, core, registry, params).await
+            handlers::engine::handle_engine(method, core, registry, session, params).await
         }
         method::TOP_OF_BOOK => {
             handlers::misc::handle_misc(method, core, registry, peer, data_plane, session, params)
@@ -504,7 +516,7 @@ async fn handle_line(
                 .await
         }
         method::ENGINE_STATS => {
-            handlers::engine::handle_engine(method, core, registry, params).await
+            handlers::engine::handle_engine(method, core, registry, session, params).await
         }
         method::STRATEGY_LIST => {
             handlers::strategy::handle_strategy(method, core, peer, params).await
@@ -562,13 +574,13 @@ async fn handle_line(
         method::SE_DECIDE => handlers::se::handle_se(method, core, params).await,
         method::SE_SET_AUTO => handlers::se::handle_se(method, core, params).await,
         method::ENGINE_ROUND => {
-            handlers::engine::handle_engine(method, core, registry, params).await
+            handlers::engine::handle_engine(method, core, registry, session, params).await
         }
         method::ENGINE_BOOKS => {
-            handlers::engine::handle_engine(method, core, registry, params).await
+            handlers::engine::handle_engine(method, core, registry, session, params).await
         }
         method::ENGINE_MARKETS => {
-            handlers::engine::handle_engine(method, core, registry, params).await
+            handlers::engine::handle_engine(method, core, registry, session, params).await
         }
         method::KLINE_HISTORY => handlers::kline::handle_kline(method, core, session, params).await,
         method::KLINE_SUBSCRIBE => {
@@ -831,7 +843,8 @@ pub(crate) async fn engine_handler_for_tests(
     registry: &crate::market::registry::MarketPluginRegistry,
     params: Value,
 ) -> Result<Value, (i32, String, Option<ErrorData>)> {
-    handlers::engine::handle_engine(method, core, registry, params).await
+    let session = SessionState::default();
+    handlers::engine::handle_engine(method, core, registry, &session, params).await
 }
 
 #[cfg(test)]

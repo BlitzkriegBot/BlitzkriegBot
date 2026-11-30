@@ -4,6 +4,16 @@
 use super::*;
 
 impl Core {
+    /// Shared wakeup handle notified whenever fresh market data lands.
+    pub fn eval_notify(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        std::sync::Arc::clone(&self.eval_notify)
+    }
+
+    /// Wake the event-driven evaluation loop immediately.
+    pub fn notify_eval(&self) {
+        self.eval_notify.notify_one();
+    }
+
     /// Run one evaluation cycle: engine produces entry orders, core places them.
     /// Entries go through the usual risk/capacity gates; rejections are skipped.
     /// A configured per-strategy cap (P-1.1) is checked before the order layer.
@@ -331,56 +341,42 @@ impl Core {
         // 整组丢、策略丢、去重吞掉的声明都不入账（配对簿只记将要发生的事
         // 实的配对骨架）；经济身份 (asset, slot) 在 pair_declare_leg 里从腿
         // token 经 scanner 派生。
-        let survived: HashSet<(String, String, String)> = tokens
-            .iter()
-            .map(|(_, req)| {
-                (
-                    req.strategy.clone(),
-                    req.account_id.to_string(),
-                    req.token_id.clone(),
-                )
-            })
-            .collect();
-        for d in pair_declarations {
-            if !survived.contains(&(
-                d.owner_strategy.clone(),
-                d.leg_account.clone(),
-                d.token_id.clone(),
-            )) {
-                continue;
+        if !pair_declarations.is_empty() {
+            let survived: HashSet<(&str, &str, &str)> = tokens
+                .iter()
+                .map(|(_, req)| {
+                    (
+                        req.strategy.as_str(),
+                        req.account_id.as_str(),
+                        req.token_id.as_str(),
+                    )
+                })
+                .collect();
+            for d in &pair_declarations {
+                if !survived.contains(&(
+                    d.owner_strategy.as_str(),
+                    d.leg_account.as_str(),
+                    d.token_id.as_str(),
+                )) {
+                    continue;
+                }
+                self.pair_declare_leg(d, now_ms);
             }
-            self.pair_declare_leg(&d, now_ms);
+        }
+        if tokens.is_empty() {
+            return 0;
         }
         let mut placed = 0;
-        // ── #363: the execution policy's account-level verdict, judged BEFORE
-        // arbitration. Two decisions ride here:
-        //
-        //   1. `Skip` (a rule hit or the equity floor) — the intent never
-        //      reaches `place()`, so it never reaches the RiskGate either;
-        //      the refusal is bucketed `policy.skip` and audited with the
-        //      rule's own reason. This is the ONLY place a policy verdict
-        //      removes an order: everything downstream (RiskGate, breakers,
-        //      capacity, reserve, OME) runs untouched — "规则不能绕过
-        //      RiskEngine" holds because the policy can only REMOVE an
-        //      intent, never relax a gate or resize past the risk cap.
-        //   2. `Place { budget_usd }` — the budget is an UPPER BOUND: the
-        //      request's own share band (min_shares/max_shares, engine
-        //      sizing) still decides the ticket, and the policy shrinks it
-        //      when the shares cost more than the budget allows. With the
-        //      shipped defaults (ratio 0.10, floor 1, ceiling 50) the bound
-        //      sits at or above every ticket the share band can produce, so
-        //      no order changes size — exit-economics parity by construction.
-        let policy_verdicts: HashMap<
-            String,
-            Result<crate::execution_policy::PolicyOutput, crate::execution_policy::PolicyRefusal>,
-        > = if self.execution_policy.is_some() {
-            // issue #983: the open_positions fact counts LIVE positions for the
-            // request's OWN account only — risk control follows the account's
-            // capital, not a global pool. An expired round's stuck position is
-            // settlement-dead (same rule as PositionManager::can_open) and must
-            // not trip the shipped `open_positions >= N` backstop. Counting
-            // globally would let one account's positions cap another account's
-            // entries — the opposite of per-account risk isolation.
+        // Precompute per-intent execution policy verdicts indexed by token slot
+        // (avoids per-intent HashMap String key formatting and hashing).
+        let mut policy_verdicts: Vec<
+            Option<
+                Result<
+                    crate::execution_policy::PolicyOutput,
+                    crate::execution_policy::PolicyRefusal,
+                >,
+            >,
+        > = if let Some(policy) = self.execution_policy.as_ref() {
             let open = self.positions.open_positions();
             tokens
                 .iter()
@@ -391,17 +387,14 @@ impl Core {
                         .filter(|p| p.account_id.as_str() == account_id)
                         .filter(|p| p.expires_at_ms > now_ms)
                         .count() as u32;
+                    let bal = self
+                        .accounts
+                        .ledger_of(&req.account_id)
+                        .map(|l| l.balance())
+                        .unwrap_or_default();
                     let facts = crate::execution_policy::PolicyInput {
-                        available_balance: self
-                            .accounts
-                            .ledger_of(&req.account_id)
-                            .map(|l| l.balance())
-                            .unwrap_or_default(),
-                        total_equity: self
-                            .accounts
-                            .ledger_of(&req.account_id)
-                            .map(|l| l.balance())
-                            .unwrap_or_default(),
+                        available_balance: bal,
+                        total_equity: bal,
                         open_positions: live,
                         current_price: req.price,
                         time_left_sec: policy_time_left_sec,
@@ -411,37 +404,29 @@ impl Core {
                             .recent_pnl_1h_for(req.account_id.as_str(), now_ms),
                         consecutive_losses: self.breaker.consecutive_losses(&req.strategy),
                     };
-                    let verdict = crate::execution_policy::evaluate(
-                        self.execution_policy.as_ref().expect("checked above"),
+                    Some(crate::execution_policy::evaluate(
+                        policy,
                         req.account_id.as_str(),
                         &facts,
-                    );
-                    (req.account_id.to_string() + ":" + &req.token_id, verdict)
+                    ))
                 })
                 .collect()
         } else {
-            HashMap::new()
+            Vec::new()
         };
-        // Issue #966 (八连发 root cause ②): the verdict map above judged every
-        // intent against the CYCLE-BEGIN book — N same-cycle intents for one
-        // account each checked `open_positions` without the N-1 buys the
-        // same cycle was placing, so a 2-cap backstop admitted 3+ orders in
-        // one tick (hft-43/44/44 same-millisecond 11-05 22:45). The spend
-        // loop below ADDS this cycle's placed BUY count onto the fact the
-        // map computed, so intent k+1 judges `open + k placed`. The verdicts
-        // map itself is NOT re-run (a re-run would re-order the budget
-        // shrink against admission — the skip arm reads this reopened fact,
-        // nothing else moves).
         let mut cycle_placed: HashMap<String, u32> = HashMap::new();
-        // ── v0.3 Wave 0 (#329): the E25 arbitration delegation seam ──────────
-        // E25 inserts its one-line per-intent delegation at the head of the
-        // loop below: `process_intent` (arbitration/) runs BEFORE the E16
-        // portfolio cap, so every strategy intent is arbitrated exactly once
-        // and the SAME Request that cleared the gates is the one handed to
-        // `self.place(...)`. Wave 0 lands the seam only — a comment, not a
-        // call: `arbitration/` does not exist yet and this PR is
-        // behavior-free by charter (deviation disclosed in the PR body).
-        for (token, mut req) in tokens {
+        // Hoist invariant per-cycle round token list and clock outside the intent loop.
+        let round_tokens = self
+            .engine
+            .as_ref()
+            .map(|e| e.round_token_ids())
+            .unwrap_or_default();
+        let time_left_sec = self
+            .engine
+            .as_ref()
+            .map(|e| e.last_time_left_sec())
+            .unwrap_or(0);
+        for (intent_idx, (token, mut req)) in tokens.into_iter().enumerate() {
             let name = req.strategy.clone();
             // ── #406: the zero/negative-price fail-closed guard — the FIRST
             // placement gate, before the policy arm. A strategy that names a
@@ -555,14 +540,10 @@ impl Core {
                             &facts,
                         ))
                     }
-                    None => policy_verdicts
-                        .get(&format!("{}:{}", req.account_id, req.token_id))
-                        .cloned(),
+                    None => policy_verdicts.get_mut(intent_idx).and_then(Option::take),
                 }
             } else {
-                policy_verdicts
-                    .get(&format!("{}:{}", req.account_id, req.token_id))
-                    .cloned()
+                policy_verdicts.get_mut(intent_idx).and_then(Option::take)
             };
             match verdict {
                 Some(Ok(crate::execution_policy::PolicyOutput::Skip { reason })) => {
@@ -730,16 +711,6 @@ impl Core {
             }
             let intent = crate::arbitration::StrategyIntent::from_request(req);
             let outcome = {
-                let round_tokens = self
-                    .engine
-                    .as_ref()
-                    .map(|e| e.round_token_ids())
-                    .unwrap_or_default();
-                let time_left_sec = self
-                    .engine
-                    .as_ref()
-                    .map(|e| e.last_time_left_sec())
-                    .unwrap_or(0);
                 // issue #983: systemic limits are per-account only — no
                 // process-wide aggregates needed.
                 // The PHYSICS projection needs the strategy's own doctrine:

@@ -496,11 +496,11 @@ impl Core {
         let order_db = config
             .order_log_path
             .as_ref()
-            .map(crate::order_db::OrderDb::new);
+            .map(|p| Arc::new(crate::order_db::OrderDb::new(p)));
         let position_db = config
             .position_log_path
             .as_ref()
-            .map(crate::position_db::PositionDb::new);
+            .map(|p| Arc::new(crate::position_db::PositionDb::new(p)));
         // Both side-log paths are derived from the order log's directory when not
         // set explicitly: they belong to the same durable state, and a deployment
         // that persists orders wants its idempotency table and audit trail on
@@ -909,6 +909,7 @@ impl Core {
             trade_log,
             order_db,
             position_db,
+            async_persist: None,
             stats: CoreStats::default(),
             // 探针从零开始：没有 tick/spot/NTP 历史（与 stats 同一生命期，
             // 会话作用域）。
@@ -936,11 +937,12 @@ impl Core {
             escalation_skips: HashSet::new(),
             pending_venue_cancels: Vec::new(),
             order_activity_notify: Arc::new(tokio::sync::Notify::new()),
+            eval_notify: Arc::new(tokio::sync::Notify::new()),
             freeze_book: FreezeBook::default(),
             account_gates: HashMap::new(),
             venue_halts: VenueHalts::default(),
             last_error: None,
-            persist_positions_failures: std::cell::Cell::new(0),
+            persist_positions_failures: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             recon_watermark_ms: 0,
             boot_replayed_journal,
             last_self_check: None,

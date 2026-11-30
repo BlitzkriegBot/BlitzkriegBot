@@ -267,12 +267,33 @@ impl Core {
         })
     }
 
-    /// Persist one order's current snapshot. The store write result is
-    /// returned explicitly; callers that cannot propagate (`emit_order`,
-    /// `emit_fill`) log the error instead of discarding it.
+    /// Enable the off-lock background persistence worker for live/dry server
+    /// runs so `OrderDb::append` and `PositionDb::save` / `StoreApi::save_positions`
+    /// never block `Core`'s mutex on disk `fsync` or SQLite transactions.
+    pub fn enable_async_persistence(&mut self) {
+        if self.async_persist.is_none() {
+            self.async_persist = Some(std::sync::Arc::new(
+                crate::async_persist::AsyncPersistWorker::spawn(),
+            ));
+        }
+    }
+
+    /// Block until all queued background persistence writes have landed on disk.
+    pub fn flush_persistence(&self) {
+        if let Some(worker) = self.async_persist.as_ref() {
+            worker.flush();
+        }
+    }
+
+    /// Persist one order's current snapshot. When the background persistence
+    /// worker is enabled, enqueue without blocking the `Core` lock on disk I/O.
     pub(super) fn persist_order(&self, id: &str) -> Result<(), CoreError> {
         if let (Some(db), Some(o)) = (self.order_db.as_ref(), self.ome.get(id)) {
-            db.append(o);
+            if let Some(worker) = self.async_persist.as_ref() {
+                worker.enqueue_order(std::sync::Arc::clone(db), o.clone());
+            } else {
+                db.append(o);
+            }
         }
         Ok(())
     }
@@ -385,40 +406,22 @@ impl Core {
     /// way.
     pub(super) fn persist_positions(&self) {
         let positions = self.positions.open_positions();
-        if let Some(db) = self.position_db.as_ref() {
-            db.save(positions);
+        if let Some(worker) = self.async_persist.as_ref() {
+            worker.enqueue_positions(
+                self.position_db.clone(),
+                self.store.clone(),
+                positions.to_vec(),
+                std::sync::Arc::clone(&self.persist_positions_failures),
+            );
+            return;
         }
-        if let Some(store) = self.store.as_ref() {
-            match store.save_positions(positions) {
-                Ok(true) => {
-                    self.persist_positions_failures.set(0);
-                    tracing::debug!(
-                        count = positions.len(),
-                        "open positions persisted via StoreApi"
-                    );
-                }
-                Ok(false) => {
-                    tracing::warn!("open positions not persisted: no StoreApi carrier configured");
-                }
-                Err(e) => {
-                    let streak = self.persist_positions_failures.get().saturating_add(1);
-                    self.persist_positions_failures.set(streak);
-                    if streak >= 2 {
-                        let msg = format!(
-                            "persist_positions_failed_repeatedly: StoreApi::save_positions failed                              {streak} times in a row ({}) — disk/SQLite persistence degraded",
-                            e.message
-                        );
-                        tracing::error!(streak, error = %e.message, "{msg}");
-                        self.emit_risk_alert(CoreErrorCode::Internal, msg);
-                    } else {
-                        tracing::warn!(
-                            streak,
-                            error = %e.message,
-                            "open positions persist via StoreApi failed"
-                        );
-                    }
-                }
-            }
+        if let Some((_streak, msg)) = crate::async_persist::write_positions_sync(
+            self.position_db.as_deref(),
+            self.store.as_deref(),
+            positions,
+            &self.persist_positions_failures,
+        ) {
+            self.emit_risk_alert(CoreErrorCode::Internal, msg);
         }
     }
 }

@@ -177,17 +177,29 @@ impl Engine {
     /// included — its value mirrors `set_equity_usd`). A scope without a push
     /// sizes against zero: fail-closed, no ticket.
     pub fn set_account_equity(&mut self, account: &str, equity: Decimal) {
-        if self.equity_by_account.insert(account.to_string(), equity) != Some(equity) {
-            self.bump_inputs();
+        if let Some(slot) = self.equity_by_account.get_mut(account) {
+            if *slot != equity {
+                *slot = equity;
+                self.bump_inputs();
+            }
+            return;
         }
+        self.equity_by_account.insert(account.to_string(), equity);
+        self.bump_inputs();
     }
 
     /// Mirror one account's trading switch (account book fact). OFF = the
     /// scope contributes no entry candidates; its exits keep flowing.
     pub fn set_account_trading(&mut self, account: &str, enabled: bool) {
-        if self.trading_by_account.insert(account.to_string(), enabled) != Some(enabled) {
-            self.bump_inputs();
+        if let Some(slot) = self.trading_by_account.get_mut(account) {
+            if *slot != enabled {
+                *slot = enabled;
+                self.bump_inputs();
+            }
+            return;
         }
+        self.trading_by_account.insert(account.to_string(), enabled);
+        self.bump_inputs();
     }
 
     /// Mirror one account's freeze (account-scoped kill switch). A frozen
@@ -195,22 +207,31 @@ impl Engine {
     /// exits flowing — so a venue outage that freezes account A no longer
     /// stops account B from trading. Service-owned fact, engine only reads.
     pub fn set_account_frozen(&mut self, account: &str, frozen: bool) {
-        if self.frozen_by_account.insert(account.to_string(), frozen) != Some(frozen) {
-            self.bump_inputs();
+        if let Some(slot) = self.frozen_by_account.get_mut(account) {
+            if *slot != frozen {
+                *slot = frozen;
+                self.bump_inputs();
+            }
+            return;
         }
+        self.frozen_by_account.insert(account.to_string(), frozen);
+        self.bump_inputs();
     }
 
     /// Mirror one account's venue binding (`account.venue.set`). Empty string
     /// = unbound (may trade any venue's tokens).
     pub fn set_account_venue(&mut self, account: &str, venue: &str) {
-        if self
-            .venue_by_account
-            .insert(account.to_string(), venue.to_string())
-            .as_deref()
-            != Some(venue)
-        {
-            self.bump_inputs();
+        if let Some(slot) = self.venue_by_account.get_mut(account) {
+            if slot.as_str() != venue {
+                slot.clear();
+                slot.push_str(venue);
+                self.bump_inputs();
+            }
+            return;
         }
+        self.venue_by_account
+            .insert(account.to_string(), venue.to_string());
+        self.bump_inputs();
     }
 
     /// #932: record one token's declared venue minimum order size (a
@@ -1258,94 +1279,75 @@ impl Engine {
         // the shadow log lacks and the --replay entry analysis needs.
         let mut candidates: Vec<TradeSignal> = Vec::new();
         let mut exit_intents: Vec<crate::strategies::StrategyExitIntent> = Vec::new();
-        // #427: the mapping snapshot for this cycle — every strategy sees the
-        // SAME confirmed events (state of the world, not per-strategy data).
+        // Confirmed cross-venue mappings snapshot for this cycle (avoid allocation when empty).
         let unified_snapshot: Vec<blitzkrieg_market_api::unified::UnifiedEvent> =
-            self.unified_mappings.values().cloned().collect();
+            if self.unified_mappings.is_empty() {
+                Vec::new()
+            } else {
+                self.unified_mappings.values().cloned().collect()
+            };
         {
             let fresh = |token: &str| {
                 fresh_book(&self.books, token, now_ms, self.cfg.max_orderbook_stale_ms)
             };
-            // #1170 (方案 A): per-bound-family ctx views, precomputed BEFORE the
-            // strategy loop (which borrows `self.strategies` mutably). A family
-            // instance's ctx carries ITS family's clock and ONLY its family's
-            // market rows — the table-wide clock (`table_round_timing`, first
-            // row's family) and the whole market list stay the UNBOUND read.
-            // Single-family tables (every corpus) resolve both shapes to the
-            // same numbers.
+            // Per-bound-family ctx views, precomputed only when family bindings exist.
             let global = self.cfg.scanner.round_duration_sec;
             let mut family_views: HashMap<i64, (RoundTiming, Vec<crate::model::CryptoMarket>)> =
                 HashMap::new();
-            let mut needed: HashSet<i64> = self.strategy_families.values().copied().collect();
-            needed.extend(
-                self.account_round_durations
-                    .values()
-                    .copied()
-                    .filter(|d| *d > 0),
-            );
-            for f in needed {
-                let markets: Vec<crate::model::CryptoMarket> = self
-                    .scanner
-                    .markets()
-                    .iter()
-                    .filter(|m| row_family_duration(m.round_duration_sec, global) == f)
-                    .cloned()
-                    .collect();
-                let clock = self.scanner.round_timing_legacy_at(f, now_ms);
-                family_views.insert(f, (clock, markets));
+            if !self.strategy_families.is_empty() || !self.account_round_durations.is_empty() {
+                let mut needed: HashSet<i64> = self.strategy_families.values().copied().collect();
+                needed.extend(
+                    self.account_round_durations
+                        .values()
+                        .copied()
+                        .filter(|d| *d > 0),
+                );
+                for f in needed {
+                    let markets: Vec<crate::model::CryptoMarket> = self
+                        .scanner
+                        .markets()
+                        .iter()
+                        .filter(|m| row_family_duration(m.round_duration_sec, global) == f)
+                        .cloned()
+                        .collect();
+                    let clock = self.scanner.round_timing_legacy_at(f, now_ms);
+                    family_views.insert(f, (clock, markets));
+                }
             }
-            // The host-pushed position snapshot, sliced per scope inside the
-            // loop: each scope's ctx carries ONLY its own positions — same
-            // strategy on two accounts is two independent books, and neither
-            // package may read the other's holdings through `bk.holdings()`.
-            // 跨所套利弹窗 v2 exception: a strategy that trades under the arb
-            // leg configuration STAMPS each leg to ITS OWN venue's account
-            // (entries and exits alike), so one instance's book legitimately
-            // spans the configured leg accounts — the release decision prices
-            // the WHOLE pair and must see both legs' held rows, or a B-leg
-            // exit would be suggested against a holding the instance cannot
-            // see (the leg would be trapped until settlement). The widening
-            // is bounded by the configuration itself: only rows whose account
-            // is one of the two leg accounts join the view, so unrelated
-            // scopes' books stay sealed.
+            // Reusable scratch buffers across strategies so per-scope filtering
+            // avoids repeated heap allocations on every evaluation cycle.
+            let mut held_buf: Vec<HeldPosition> = Vec::new();
+            let mut pair_buf: Vec<crate::pair::PairView> = Vec::new();
             for s in self.strategies.iter_mut() {
                 let leg_accounts = s.strategy.arb_leg_accounts();
                 if s.enabled {
-                    let held: Vec<HeldPosition> = self
-                        .positions_view
-                        .iter()
-                        .filter(|p| {
-                            p.strategy == s.strategy.name()
-                                && (p.account_id == s.account_id
-                                    || leg_accounts
-                                        .as_ref()
-                                        .is_some_and(|ls| ls.contains(&p.account_id)))
-                        })
-                        .cloned()
-                        .collect();
-                    // RFC 568 阶段一：同样的 per-scope 切片，配对簿视图 ——
-                    // 只按 owner 策略切（账户白名单过滤 Core 侧已做完）。
-                    let pair_views: Vec<crate::pair::PairView> = self
-                        .pair_views_snapshot
-                        .iter()
-                        .filter(|p| p.owner_strategy == s.strategy.name())
-                        .cloned()
-                        .collect();
-                    // #1170: the bound instance's clock and markets come from
-                    // ITS family's precomputed view; the unbound instance keeps
-                    // the table-wide read (`round` above).
-                    // Account anchor (panel round switch) outranks the
-                    // strategy-level family binding. When the family is
-                    // known, use that view even if it has zero rows — never
-                    // fall back to the whole table, or a 5m-anchored
-                    // account would still see 15m markets and trip the
-                    // admission conflict check.
+                    held_buf.clear();
+                    if !self.positions_view.is_empty() {
+                        let strat_name = s.strategy.name();
+                        held_buf.extend(
+                            self.positions_view
+                                .iter()
+                                .filter(|p| {
+                                    p.strategy == strat_name
+                                        && (p.account_id == s.account_id
+                                            || leg_accounts
+                                                .as_ref()
+                                                .is_some_and(|ls| ls.contains(&p.account_id)))
+                                })
+                                .cloned(),
+                        );
+                    }
+                    pair_buf.clear();
+                    if !self.pair_views_snapshot.is_empty() {
+                        let strat_name = s.strategy.name();
+                        pair_buf.extend(
+                            self.pair_views_snapshot
+                                .iter()
+                                .filter(|p| p.owner_strategy == strat_name)
+                                .cloned(),
+                        );
+                    }
                     let (slot, tleft, markets_ref) = if leg_accounts.is_some() {
-                        // Cross-venue arb spans two leg accounts that may be
-                        // anchored to different round durations (e.g. 5m vs 15m).
-                        // When a shared `round_duration_sec` is locked on
-                        // `arb_leg_config`, feed ONLY that shared family so both
-                        // venues always pair on the exact same round duration.
                         match self
                             .arb_leg_config
                             .as_ref()
@@ -1373,26 +1375,19 @@ impl Engine {
                         }
                     };
                     let ctx = StrategyCtx::new(markets_ref, slot, tleft, now_ms, &fresh)
-                        .with_positions(&held)
+                        .with_positions(&held_buf)
                         .with_unified_events(&unified_snapshot)
-                        .with_pair_views(&pair_views);
+                        .with_pair_views(&pair_buf);
                     candidates.extend(s.strategy.find_candidates(&ctx));
-                    // Close intents accumulate regardless of the entry timing
-                    // gate: an open position's exit is never round-timing-gated.
                     exit_intents.extend(s.strategy.take_exit_intents());
                 }
             }
         }
-        // Issue #390 (replay nofast): stage what this real evaluation
-        // produced, and decide the replay licence. The inputs behind the set
-        // are event-driven, so between events it cannot change — a stable
-        // set (identical to the previous real evaluation's) is the state a
-        // quiet replay cycle reproduces; a changed set is a phase transition
-        // (a latch fired, an emission was consumed) whose NEXT evaluation
-        // must be real, because the base's next collection would collect the
-        // post-transition output this cycle already produced.
+        // Stage candidates and skip cloning when the candidate set is unchanged.
         self.candidates_stable = self.last_candidates == candidates;
-        self.last_candidates = candidates.clone();
+        if !self.candidates_stable {
+            self.last_candidates = candidates.clone();
+        }
         self.strategy_exits.extend(exit_intents);
         self.submit_candidate_orders(candidates, now_ms)
     }

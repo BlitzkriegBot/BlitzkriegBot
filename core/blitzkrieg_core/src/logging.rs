@@ -93,12 +93,19 @@ impl NonBlockingStderr {
             .name("bk-log-writer".into())
             .spawn(move || {
                 use std::io::Write as _;
-                let stderr = std::io::stderr();
-                let mut handle = stderr.lock();
+                // Never hold `std::io::stderr().lock()` across `rx.recv()`: any
+                // `eprintln!` on the main or worker threads acquires the same
+                // global stderr mutex and would deadlock forever when the
+                // channel is idle.
                 while let Ok(bytes) = rx.recv() {
+                    let stderr = std::io::stderr();
+                    let mut handle = stderr.lock();
                     let _ = handle.write_all(&bytes);
+                    while let Ok(more) = rx.try_recv() {
+                        let _ = handle.write_all(&more);
+                    }
+                    let _ = handle.flush();
                 }
-                let _ = handle.flush();
             });
         Self { tx }
     }
@@ -213,5 +220,23 @@ mod tests {
             text.contains("general info survives"),
             "default filter must keep general INFO logs, got: {text}"
         );
+    }
+
+    #[test]
+    fn non_blocking_stderr_does_not_deadlock_eprintln_when_idle() {
+        let writer = NonBlockingStderr::spawn(64);
+        // Let the background thread enter `rx.recv()`.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Acquiring stderr lock via eprintln! must not block on the idle
+            // background writer thread.
+            eprintln!("non_blocking_stderr_does_not_deadlock_eprintln_when_idle probe");
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("eprintln! deadlocked against NonBlockingStderr background thread");
+        drop(writer);
     }
 }

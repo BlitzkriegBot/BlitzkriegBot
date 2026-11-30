@@ -162,7 +162,7 @@ ua_plan_from_files() {
     while IFS= read -r p; do
       [ -n "$p" ] || continue
       case "$p" in
-        Cargo.toml|Cargo.lock|core/*|user_layer/strategy_api/*)
+        Cargo.toml|Cargo.lock|core/*|extensions/*|tools/*|ui/ui_kit/*|ui/ui_kit_panel/*|user_layer/strategy_api/*|user_layer/strategy_logic/*|user_layer/parity_logic/*|user_layer/lua_runtime/*)
           NEED_CORE=1
           ;;
         ui/webapp/webui/*)

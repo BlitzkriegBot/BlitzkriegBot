@@ -522,12 +522,27 @@ impl Core {
         let Ok(ledger) = self.accounts.ledger_of(&target) else {
             return;
         };
-        let (balance, reserved) = (ledger.balance(), ledger.reserved());
+        let (balance, reserved, venue_reported) =
+            (ledger.balance(), ledger.reserved(), ledger.venue_reported());
+        let needs_reanchor = !venue_reported
+            || (self.config.mode == Mode::Live
+                && self
+                    .accounts
+                    .account(&target)
+                    .and_then(|a| a.opening_equity)
+                    .is_none());
         if reserved == Decimal::ZERO {
-            if balance != free {
+            if balance != free || needs_reanchor {
                 self.realign_venue_cash(venue, free);
-                tracing::warn!(venue = %venue, ledger = %balance, venue_free = %free, "venue cash reconciled to the venue's report");
-                eprintln!("core: venue cash reconcile — see the warn log line above");
+                if balance != free {
+                    tracing::warn!(
+                        venue = %venue,
+                        ledger = %balance,
+                        venue_free = %free,
+                        "venue cash reconciled to the venue's report"
+                    );
+                    eprintln!("core: venue cash reconcile — see the warn log line above");
+                }
             }
         } else {
             let expected_free = balance - reserved;

@@ -167,6 +167,22 @@ fn reset_trading_is_allowed_in_live_mode_and_clears_history_and_opening_equity()
     assert_eq!(rec["op"], serde_json::json!("reset_trading"));
     assert_eq!(rec["mode"], serde_json::json!("live"));
     assert_eq!(rec["pre"]["balance"], serde_json::json!("42.5"));
+
+    // Subsequent periodic venue balance poll reporting the SAME balance must
+    // still re-establish `venue_reported` and re-anchor `opening_equity` so the
+    // live panel does not stay stuck at $0.00 / unknown cumulative PnL.
+    c.fold_venue_free("polymarket", dec!(42.5));
+    let views = c.account_views(8);
+    assert_eq!(views[0].balance, dec!(42.5));
+    assert_eq!(views[0].equity, dec!(42.5));
+    assert_eq!(views[0].cumulative_net_pnl, Some(Decimal::ZERO));
+    assert_eq!(
+        c.accounts
+            .account(&crate::model::default_account_id())
+            .and_then(|a| a.opening_equity),
+        Some(dec!(42.5)),
+        "fold_venue_free must re-anchor opening_equity after live reset even when balance is unchanged"
+    );
 }
 
 #[test]

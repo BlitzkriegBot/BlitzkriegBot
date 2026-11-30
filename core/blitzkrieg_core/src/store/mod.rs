@@ -15,8 +15,8 @@
 
 mod sqlite;
 
-pub(crate) use sqlite::mark_fallback_trades_reconciled;
 pub use sqlite::{DEFAULTS_ACCOUNT_ID, SqliteStore};
+pub(crate) use sqlite::{clear_account_opening_equity, mark_fallback_trades_reconciled};
 
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;

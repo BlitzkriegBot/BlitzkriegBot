@@ -164,6 +164,23 @@ impl SqliteStore {
     }
 }
 
+/// Clear an account's persisted `opening_equity` so the next venue balance
+/// report re-anchors the live principal after a manual account reset.
+/// Lives inside `store/` to respect the raw-SQL storage boundary.
+pub(crate) fn clear_account_opening_equity(
+    db: &crate::db::Database,
+    account_id: &str,
+) -> Result<(), String> {
+    db.with_connection(|conn| {
+        conn.execute(
+            "UPDATE accounts SET opening_equity = NULL, updated_at_ms = ?2 WHERE id = ?1",
+            rusqlite::params![account_id, crate::db::now_ms()],
+        )
+        .map(|_| ())
+        .map_err(|e| format!("account opening_equity clear ({account_id}) failed: {e}"))
+    })
+}
+
 /// Persist `source = "reconciled"` for fallback-closed trade rows matching
 /// `predicate` in SQLite (living inside `store/` per #280 raw-SQL boundary).
 /// Keeps `exit_price` and `original_fallback_price` unchanged (issue #991).

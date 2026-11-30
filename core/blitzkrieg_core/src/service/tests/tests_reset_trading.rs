@@ -113,16 +113,60 @@ fn live_recent_trades_do_not_read_the_dry_ledger() {
 }
 
 #[test]
-fn reset_trading_is_refused_in_live_mode() {
-    let mut c = live_core(dec!(10));
-    let err = c
-        .reset_trading(&reset_params("RESET"), "uid:t", 1)
-        .expect_err("live refuses the wipe");
-    assert_eq!(err.code, CoreErrorCode::RiskRejected);
-    assert!(
-        err.message.contains("append-only evidence"),
-        "the refusal names why: {err}"
+fn reset_trading_is_allowed_in_live_mode_and_clears_history_and_opening_equity() {
+    let dir = reset_audit_dir("live-reset");
+    let db_path = dir.join("store.sqlite");
+    let audit = dir.join("manual-ops.jsonl");
+    let log = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Live,
+        manual_ops_audit_path: Some(audit.to_string_lossy().into_owned()),
+        db_path: Some(db_path.clone()),
+        trade_log_path: log("trades.jsonl"),
+        order_log_path: log("orders.jsonl"),
+        position_log_path: log("positions.jsonl"),
+        dry_seed_balance: Decimal::from(1_000),
+        ..Default::default()
+    });
+    // Live balance differs from dry_seed_balance; reset must preserve the live
+    // balance and clear opening_equity so the next venue sync re-anchors cleanly.
+    c.realign_venue_cash("polymarket", dec!(42.5));
+    assert_eq!(
+        c.accounts
+            .account(&crate::model::default_account_id())
+            .and_then(|a| a.opening_equity),
+        Some(dec!(42.5))
     );
+
+    let r = c
+        .reset_trading(&reset_params("RESET"), "uid:t", 7)
+        .expect("live reset succeeds with confirm word and audit path");
+    assert_eq!(r.balances, vec![("default".to_string(), dec!(42.5))]);
+    assert_eq!(
+        c.accounts
+            .account(&crate::model::default_account_id())
+            .and_then(|a| a.opening_equity),
+        None,
+        "live reset must clear opening_equity in memory"
+    );
+    let persisted_oe = c
+        .account_risk_db
+        .as_ref()
+        .expect("sqlite risk db")
+        .load_accounts()
+        .expect("load accounts")
+        .into_iter()
+        .find(|a| a.id == "default")
+        .and_then(|a| a.opening_equity);
+    assert_eq!(
+        persisted_oe, None,
+        "live reset must clear persisted opening_equity in SQLite"
+    );
+    let text = std::fs::read_to_string(&audit).unwrap();
+    let rec: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+    assert_eq!(rec["op"], serde_json::json!("reset_trading"));
+    assert_eq!(rec["mode"], serde_json::json!("live"));
+    assert_eq!(rec["pre"]["balance"], serde_json::json!("42.5"));
 }
 
 #[test]

@@ -247,11 +247,14 @@ pub struct Core {
     pub(crate) intent_ledger: Option<crate::db::intents::IntentLedger>,
     /// Durable order log, when `order_log_path` is set. Orders are restored from
     /// it at startup so a restart never forgets resting orders (orphan guard).
-    order_db: Option<crate::order_db::OrderDb>,
+    order_db: Option<Arc<crate::order_db::OrderDb>>,
     /// Durable snapshot of the OPEN position book, when `position_log_path` is
     /// set. Restored at startup so a restart never forgets open positions
     /// (unmanaged-exit guard; same failure class as the orphan-order bug).
-    position_db: Option<crate::position_db::PositionDb>,
+    position_db: Option<Arc<crate::position_db::PositionDb>>,
+    /// Off-lock background persistence worker enabled by the live/dry server.
+    /// `None` in unit tests so direct disk assertions stay synchronous.
+    async_persist: Option<Arc<crate::async_persist::AsyncPersistWorker>>,
     /// Feed/decision counters for observability (P4 diagnostics).
     stats: CoreStats,
     /// 环境差异排查探针（任务二 1-3）的全部内核侧记账，分组收拢（issue
@@ -327,6 +330,9 @@ pub struct Core {
     /// Event-driven wakeup for live order executors whenever a pending order or
     /// venue cancel is enqueued, eliminating the fixed tick wait on egress.
     order_activity_notify: Arc<tokio::sync::Notify>,
+    /// Event-driven wakeup for the engine evaluation loop whenever fresh book,
+    /// spot, or round-market data arrives, eliminating the 10ms fixed wait.
+    eval_notify: Arc<tokio::sync::Notify>,
     /// 冻结/熔断状态簿（#834，Core 上帝结构第一环）：account-scoped kill
     /// book（account id → reason）、#685 冻结自愈簿、venue 拒单连击（全局
     /// +按账户）、venue 维 sweep 连败（全局+按场地）、venue 自由现金簿。
@@ -359,7 +365,7 @@ pub struct Core {
     /// restart starts with no error, and nothing clears it but a new one.
     last_error: Option<LastError>,
     /// Consecutive `StoreApi::save_positions` failures (fail-visible alert at >= 2).
-    pub(super) persist_positions_failures: std::cell::Cell<u32>,
+    pub(super) persist_positions_failures: Arc<std::sync::atomic::AtomicU32>,
     /// Newest external (unknown-order) fill timestamp already folded into the
     /// position book; persisted next to the position log.
     recon_watermark_ms: i64,

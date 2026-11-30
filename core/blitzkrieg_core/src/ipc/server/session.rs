@@ -21,14 +21,17 @@ pub async fn run(
     // 面板首屏空白是否在内核 boot 阶段。
     let boot_start = now_ms();
     eprintln!("blitzkrieg-core: boot start t={boot_start}");
-    // Event plumbing: Core -> mpsc -> broadcast -> every session.
+    // Event plumbing: Core -> mpsc -> single JSON serialization into Arc<str>
+    // -> zero-copy broadcast to every connected IPC session.
     let (evt_tx, mut evt_rx) = mpsc::unbounded_channel::<Event>();
-    let (bus_tx, _) = broadcast::channel::<Event>(512);
+    let (bus_tx, _) = broadcast::channel::<BroadcastFrame>(512);
     {
         let bus_tx = bus_tx.clone();
         tokio::spawn(async move {
             while let Some(ev) = evt_rx.recv().await {
-                let _ = bus_tx.send(ev);
+                if let Some(frame) = BroadcastFrame::from_event(ev) {
+                    let _ = bus_tx.send(frame);
+                }
             }
         });
     }
@@ -220,6 +223,9 @@ pub async fn run(
             "blitzkrieg-core: restored {recovered_pos} open position(s) from the position log"
         );
     }
+    // Enable off-lock background persistence after crash recovery so disk fsync
+    // and SQLite position writes never block Core's mutex on the hot path.
+    core.enable_async_persistence();
     // Seed the simulated principal in every mode that settles locally.
     //
     // This site is why `Mode` is an enum and not a `readonly: bool`: as an `==`
@@ -367,6 +373,11 @@ pub async fn run(
         }
         eprintln!("blitzkrieg-core: self-driving engine enabled");
     }
+    let read_cache = Arc::new(ReadCache::with_ttl_ms(100));
+    read_cache.set_ready_meta(ReadyMeta {
+        mode: core.mode(),
+        started_at_ms: core.started_at_ms(),
+    });
     let core = Arc::new(AsyncMutex::new(core));
 
     // The env-file watcher (operator ruling 2026-11-08): an EXTERNAL hand
@@ -872,37 +883,35 @@ pub async fn run(
         config.default_maker_timeout_ms
     );
 
-    // Maintenance loop: maker→taker escalation + pending-fill retry, and (when
-    // the self-driving engine is enabled) a periodic evaluate→place cycle.
+    // Event-driven evaluation + periodic maintenance loop: fresh book/spot/round
+    // arrivals wake `engine_evaluate` immediately via `eval_notify` without waiting
+    // for the periodic `tick_ms` housekeeping interval.
     {
         let core = core.clone();
+        let eval_notify = core.lock().await.eval_notify();
         tokio::spawn(async move {
             let mut interval =
                 tokio::time::interval(std::time::Duration::from_millis(tick_ms.max(10)));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                interval.tick().await;
-                // One tick instant for both sections: the housekeeping path
-                // and the placement path judge the same clock.
+                let run_housekeeping = tokio::select! {
+                    _ = eval_notify.notified() => false,
+                    _ = interval.tick() => true,
+                };
                 let now = now_ms();
-                // §1: housekeeping + disk IO (archive flush, daily-loss gate,
-                // exit tuning). The lock is released BEFORE engine_evaluate so
-                // a slow fsync can never block venue fills, IPC reads, or
-                // market ingest — all of which serialize on this same lock
-                // (#13).
-                let tick_start = std::time::Instant::now();
-                {
-                    let mut c = core.lock().await;
-                    if let Err(e) = c.tick(now) {
-                        tracing::warn!(error = %e, "core tick failed");
+                if run_housekeeping {
+                    let tick_start = std::time::Instant::now();
+                    {
+                        let mut c = core.lock().await;
+                        if let Err(e) = c.tick(now) {
+                            tracing::warn!(error = %e, "core tick failed");
+                        }
                     }
+                    tracing::debug!(
+                        elapsed_ms = tick_start.elapsed().as_millis(),
+                        "maintenance tick housekeeping (lock released before placement)"
+                    );
                 }
-                tracing::debug!(
-                    elapsed_ms = tick_start.elapsed().as_millis(),
-                    "maintenance tick housekeeping (lock released before placement)"
-                );
-                // §2: strategy decision + placement stays atomic under one
-                // lock acquisition — nothing interleaves between deciding
-                // and placing (#13).
                 let eval_start = std::time::Instant::now();
                 let mut c = core.lock().await;
                 if c.has_engine() {
@@ -1011,6 +1020,7 @@ pub async fn run(
                         jobs.clone(),
                         host.clone(),
                         data_plane.clone(),
+                        read_cache.clone(),
                     )
                 }
                 Err(e) => {
@@ -1020,9 +1030,6 @@ pub async fn run(
                     if should_log {
                         tracing::warn!(error = %e, suppressed, "accept failed");
                     }
-                    // P0 #670: 命中 EMFILE 才广播 RiskAlert，且只在限速窗
-                    // 放行的那次（首命中必放行；其后 5s 内静默，绝不给自旋
-                    // 期间的每次失败各发一条）。
                     if e.raw_os_error() == Some(ACCEPT_EMFILE_ERRNO) && should_log {
                         let c = core.lock().await;
                         c.emit_risk_alert(
@@ -1030,7 +1037,7 @@ pub async fn run(
                             format!(
                                 "IPC accept hit EMFILE (fd exhaustion): open as many files as \
                                  allowed? suppressed {suppressed} repeat error(s) before this \
-                                 alert; details in the log (issue #670)"
+                                 alert; details in the log"
                             ),
                         );
                     }
@@ -1045,8 +1052,12 @@ pub async fn run(
             _ = &mut shutdown => break,
         }
     }
-    // Persist any pending near-miss records before exiting.
-    core.lock().await.flush_near_misses();
+    // Drain background persistence and near-miss records before exiting.
+    {
+        let mut c = core.lock().await;
+        c.flush_persistence();
+        c.flush_near_misses();
+    }
     let _ = std::fs::remove_file(&socket_path);
     Ok(())
 }
@@ -1082,103 +1093,116 @@ const READ_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60
 /// 慢客户端会持续触发 Full，逐条告警会把日志刷爆（#670 的自旋教训）。
 const NOTIFY_DROP_LOG_EVERY: u64 = 100;
 
+/// Pre-serialized IPC broadcast frame shared zero-copy across all connected
+/// sessions so `serde_json::to_string` runs once per event instead of N times.
+#[derive(Debug, Clone)]
+pub(super) struct BroadcastFrame {
+    payload: Arc<str>,
+    kline_key: Option<(Arc<str>, crate::kline::KlineInterval)>,
+}
+
+impl BroadcastFrame {
+    pub(super) fn from_event(ev: Event) -> Option<Self> {
+        let kline_key = match &ev {
+            Event::KlineUpdate { kline } => {
+                Some((Arc::from(kline.symbol.as_str()), kline.interval))
+            }
+            _ => None,
+        };
+        let mut json = serde_json::to_string(&Notification::new(ev)).ok()?;
+        json.push('\n');
+        Some(Self {
+            payload: Arc::from(json),
+            kline_key,
+        })
+    }
+}
+
+enum OutboundFrame {
+    Owned(String),
+    Shared(Arc<str>),
+}
+
+impl OutboundFrame {
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Owned(s) => s.as_bytes(),
+            Self::Shared(s) => s.as_bytes(),
+        }
+    }
+}
+
 /// `pub(super)` 仅为 tests/ 开放：背压语义（多行单 read、满队列丢通知）
 /// 只有对真实 socketpair 打满整个会话任务才观察得到，handle_line 级
-/// 的 rpc 助手够不着这些任务（#1282）。
+/// 的 rpc 助手够不着这些任务。
 #[allow(clippy::too_many_arguments)] // session wiring — each param has one job
 pub(super) fn spawn_session(
     stream: UnixStream,
     peer: PeerAuth,
     core: Arc<AsyncMutex<Core>>,
-    events: broadcast::Receiver<Event>,
+    events: broadcast::Receiver<BroadcastFrame>,
     registry: crate::market::registry::MarketPluginRegistry,
     update_state: Arc<crate::ipc::version::UpdateState>,
     jobs: Arc<crate::backtest_jobs::BacktestJobs>,
     host: std::sync::Arc<dyn blitzkrieg_market_api::MarketHost>,
     data_plane: DataPlaneRuntime,
+    read_cache: Arc<ReadCache>,
 ) {
     tokio::spawn(async move {
         let (mut read_half, write_half) = stream.into_split();
-        // #1282 契约 1：出站通道有界化。unbounded 在慢/离线客户端下让
-        // 出站缓冲无限增长；bounded 后两类消息分流——响应走带
-        // WRITE_STALL 超时的 send（满则等写端，等不到断开，绝不丢
-        // 响应），通知走 try_send（满即丢，见通知任务注释）。
-        let (out_tx, mut out_rx) = mpsc::channel::<String>(OUTBOUND_QUEUE_CAP);
+        let (out_tx, mut out_rx) = mpsc::channel::<OutboundFrame>(OUTBOUND_QUEUE_CAP);
 
         let writer = tokio::spawn(async move {
             let mut w = write_half;
-            while let Some(line) = out_rx.recv().await {
-                // #1282 契约 2：写端超时。write_all 卡满 WRITE_STALL（对端
-                // 不读、半开连接）即判客户端不可达，只断开本会话；写失败
-                // （EPIPE 等）同断。绝不无界阻塞内核或其他会话。
-                match tokio::time::timeout(WRITE_STALL, w.write_all(line.as_bytes())).await {
+            while let Some(frame) = out_rx.recv().await {
+                match tokio::time::timeout(WRITE_STALL, w.write_all(frame.as_bytes())).await {
                     Ok(Ok(())) => {}
                     _ => break,
                 }
             }
         });
 
-        // The connection-scoped state (§9.5 + §12.2): the session's default
-        // account (`account.switch` writes THIS cell — never Core's
-        // process-level one, so two connections can look at two accounts side
-        // by side) and the session's K-line subscription set (§12.2) —
-        // written by this connection's `kline.subscribe`/`kline.unsubscribe`
-        // arms, read by the event-forwarding task below, and dropped with the
-        // connection, which IS the auto-unsubscribe (a closed panel cannot
-        // keep receiving market pushes; a reconnect starts clean, so no
-        // double-push).
-        let mut session = SessionState::default();
+        let mut session = SessionState {
+            read_cache,
+            ..SessionState::default()
+        };
 
-        // Server -> client notifications.
-        // 句柄留给会话收场：连接一断（读循环退出），通知转发任务必须随
-        // 之 abort——它持有 out_tx 克隆，不终止则 writer 等 senders 归零、
-        // 会话任务等 writer，读半端永不 drop，死会话的 socket 拖到
-        // shutdown 才回收（断连即退订的字面落实，#1282）。
         let notifier = {
             let out_tx = out_tx.clone();
             let session_subs = session.kline_subs.clone();
             tokio::spawn(async move {
                 let mut events = events;
-                // #1282 契约 1：满队列丢通知不丢响应。通知是 best-effort 的
-                // 推送面（行情/事件），慢客户端不该让它拖垮内核——满即丢
-                // 并计数，首次及每 100 条限频告警一次；队列已关（会话已断）
-                // 则任务退出。决不阻塞等待。
                 let mut dropped: u64 = 0;
                 loop {
                     match events.recv().await {
-                        Ok(ev) => {
-                            // KLINE_UPDATE is the one event a session must
-                            // OPT INTO (§12.2): an unfiltered broadcast would
-                            // push every bucket's preview to every client —
-                            // nine intervals × every symbol at 1/s each.
-                            if let Event::KlineUpdate { kline } = &ev {
+                        Ok(frame) => {
+                            if let Some((sym, interval)) = &frame.kline_key {
                                 let subscribed = session_subs
                                     .lock()
                                     .map(|subs| {
-                                        subs.contains(&(kline.symbol.clone(), kline.interval))
+                                        subs.iter()
+                                            .any(|(s, iv)| s == sym.as_ref() && iv == interval)
                                     })
                                     .unwrap_or(false);
                                 if !subscribed {
                                     continue;
                                 }
                             }
-                            if let Ok(json) = serde_json::to_string(&Notification::new(ev)) {
-                                match out_tx.try_send(format!("{json}\n")) {
-                                    Ok(()) => {}
-                                    Err(mpsc::error::TrySendError::Full(_)) => {
-                                        dropped += 1;
-                                        if dropped == 1
-                                            || dropped.is_multiple_of(NOTIFY_DROP_LOG_EVERY)
-                                        {
-                                            tracing::warn!(
-                                                dropped,
-                                                "lagged notifications dropped: outbound \
-                                                 queue full (slow IPC client)"
-                                            );
-                                        }
+                            match out_tx.try_send(OutboundFrame::Shared(Arc::clone(&frame.payload)))
+                            {
+                                Ok(()) => {}
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    dropped += 1;
+                                    if dropped == 1 || dropped.is_multiple_of(NOTIFY_DROP_LOG_EVERY)
+                                    {
+                                        tracing::warn!(
+                                            dropped,
+                                            "lagged notifications dropped: outbound \
+                                             queue full (slow IPC client)"
+                                        );
                                     }
-                                    Err(mpsc::error::TrySendError::Closed(_)) => break,
                                 }
+                                Err(mpsc::error::TrySendError::Closed(_)) => break,
                             }
                         }
                         Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -1188,37 +1212,24 @@ pub(super) fn spawn_session(
             })
         };
 
-        // #1282 契约 3：读路径手动累积 + 预限长 + 读超时，替换
-        // BufReader::lines()。三条硬约束：
-        // 1) P1-12b 的教训：一次 read() 带出的多行必须全部按序处理，
-        //    剩余字节必须保留（drain 到 \n 为止、余量留在 pending）——
-        //    自定义循环曾因丢 leftover 无声丢掉并发连发的第 3 个请求，
-        //    CI risk-systemic-check 红过一次，本行为由 tests_backpressure
-        //    的多行单 read 用例钉死；
-        // 2) 无换行残留超过 MAX_LINE_BYTES 即截断断开，不缓冲无限长单行
-        //    （单行超限完整到达时同样断开——不再处理超长行，P1-20 语义）；
-        // 3) READ_IDLE_TIMEOUT 内一个字节都收不到即断开：半开连接没有
-        //    RST，不回收的会话会随断连客户端无限累积。
-        // 非法 UTF-8 → 断开（lines() 的 Err → break 语义）；空/纯空白行
-        // → 断开（基线 lines() 对 Ok(Some("")) 的 break 语义）。
         let mut pending: Vec<u8> = Vec::with_capacity(8 * 1024);
         let mut chunk = [0u8; 8 * 1024];
         'session: loop {
             let n = match tokio::time::timeout(READ_IDLE_TIMEOUT, read_half.read(&mut chunk)).await
             {
-                Ok(Ok(0)) | Err(_) => break 'session, // EOF / 读空闲超时
+                Ok(Ok(0)) | Err(_) => break 'session,
                 Ok(Ok(n)) => n,
-                Ok(Err(_)) => break 'session, // 读错误（对端已关）
+                Ok(Err(_)) => break 'session,
             };
             pending.extend_from_slice(&chunk[..n]);
             while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
                 let mut line_bytes: Vec<u8> = pending.drain(..=pos).collect();
-                line_bytes.pop(); // \n 已定位，pop 必命中
+                line_bytes.pop();
                 if line_bytes.last() == Some(&b'\r') {
-                    line_bytes.pop(); // lines() 同样吞 \r\n
+                    line_bytes.pop();
                 }
                 if line_bytes.len() > MAX_LINE_BYTES {
-                    break 'session; // 超长行断开（P1-20）
+                    break 'session;
                 }
                 let line = match String::from_utf8(line_bytes) {
                     Ok(line) => line,
@@ -1239,11 +1250,11 @@ pub(super) fn spawn_session(
                     &mut session,
                 )
                 .await;
-                // 响应路径（契约 1）：绝不丢响应。满队列时最多等
-                // WRITE_STALL——写端 30s 还消费不掉即客户端不可达，断开
-                // 该会话降级；通道关闭（写端已死）同断。
-                let sent =
-                    tokio::time::timeout(WRITE_STALL, out_tx.send(format!("{response}\n"))).await;
+                let sent = tokio::time::timeout(
+                    WRITE_STALL,
+                    out_tx.send(OutboundFrame::Owned(format!("{response}\n"))),
+                )
+                .await;
                 match sent {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => {

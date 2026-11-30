@@ -272,9 +272,10 @@ impl Core {
     /// never block `Core`'s mutex on disk `fsync` or SQLite transactions.
     pub fn enable_async_persistence(&mut self) {
         if self.async_persist.is_none() {
-            self.async_persist = Some(std::sync::Arc::new(
-                crate::async_persist::AsyncPersistWorker::spawn(),
-            ));
+            let worker = std::sync::Arc::new(crate::async_persist::AsyncPersistWorker::spawn());
+            // The intent audit's per-record append rides the same writer.
+            self.intent_audit.set_writer(std::sync::Arc::clone(&worker));
+            self.async_persist = Some(worker);
         }
     }
 

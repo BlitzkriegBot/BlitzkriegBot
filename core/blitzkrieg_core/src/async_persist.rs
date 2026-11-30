@@ -40,6 +40,12 @@ pub struct AsyncPersistWorker {
     tx: SyncSender<PersistCmd>,
 }
 
+impl std::fmt::Debug for AsyncPersistWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AsyncPersistWorker")
+    }
+}
+
 impl AsyncPersistWorker {
     pub fn spawn() -> Self {
         let (tx, rx) = mpsc::sync_channel::<PersistCmd>(QUEUE_CAP);

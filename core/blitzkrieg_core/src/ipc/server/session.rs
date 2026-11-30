@@ -890,13 +890,16 @@ pub async fn run(
         let core = core.clone();
         let eval_notify = core.lock().await.eval_notify();
         tokio::spawn(async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_millis(tick_ms.max(10)));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Maintenance is deadline-scheduled: a busy kernel keeps the plain
+            // `tick_ms` cadence, a quiet one sleeps to its next clock deadline
+            // (`Core::next_live_maintenance_ms`) instead of taking the lock
+            // every 10 ms for nothing.
+            let tick = tick_ms.max(10);
+            let mut next_housekeeping = tokio::time::Instant::now();
             loop {
                 let run_housekeeping = tokio::select! {
-                    _ = eval_notify.notified() => false,
-                    _ = interval.tick() => true,
+                    _ = eval_notify.notified() => tokio::time::Instant::now() >= next_housekeeping,
+                    _ = tokio::time::sleep_until(next_housekeeping) => true,
                 };
                 let now = now_ms();
                 if run_housekeeping {
@@ -919,6 +922,19 @@ pub async fn run(
                     if n > 0 {
                         tracing::info!(placed = n, "engine placed entries");
                     }
+                }
+                // Re-arm under the same lock: after a pass, sleep per the
+                // kernel's own deadline; after a data wake that left the
+                // kernel busy, never sleep past one plain cadence step.
+                let wake = c.next_live_maintenance_ms(now);
+                drop(c);
+                let at = tokio::time::Instant::now();
+                if run_housekeeping {
+                    let delay = crate::service::maintenance_delay_ms(tick, now, wake);
+                    next_housekeeping = at + std::time::Duration::from_millis(delay);
+                } else if wake.is_none() {
+                    next_housekeeping =
+                        next_housekeeping.min(at + std::time::Duration::from_millis(tick));
                 }
                 tracing::debug!(
                     elapsed_ms = eval_start.elapsed().as_millis(),

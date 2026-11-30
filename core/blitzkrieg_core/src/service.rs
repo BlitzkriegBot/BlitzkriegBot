@@ -34,6 +34,7 @@ mod extensions;
 mod family_feed_sync;
 mod helpers;
 pub(crate) mod intent_gate;
+mod live_wake;
 pub(crate) use intent_gate::IntentGate;
 mod persistence;
 mod pricing;
@@ -49,6 +50,7 @@ mod views;
 
 pub use config::*;
 pub(crate) use helpers::*;
+pub use live_wake::{QUIET_WAKE_CAP_MS, maintenance_delay_ms};
 pub use views::*;
 // #186: `ORDERS_DEFAULT_LIMIT` is the wire handler's bound; the two pure page
 // helpers below it back the pagination tests, so they are test-only here.

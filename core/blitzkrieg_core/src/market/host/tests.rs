@@ -874,3 +874,21 @@ async fn wait_order_activity_for_resolves_immediately_for_queued_venue_work_and_
         "sibling venue without pending work must remain parked"
     );
 }
+
+#[tokio::test]
+async fn take_pending_cancels_short_circuits_without_locking_core_when_empty() {
+    let core = std::sync::Arc::new(tokio::sync::Mutex::new(two_venue_live_core()));
+    let host = CoreHost::new(std::sync::Arc::clone(&core));
+    host.set_active_plugin("polymarket");
+
+    // Hold the core mutex exclusively: a lock-free empty check must still
+    // resolve immediately without contending on Mutex<Core>.
+    let _held = core.lock().await;
+    let drained = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        host.take_pending_cancels("kalshi"),
+    )
+    .await
+    .expect("empty cancel drain must short-circuit without acquiring Core lock");
+    assert!(drained.is_empty());
+}

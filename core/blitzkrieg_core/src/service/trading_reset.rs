@@ -289,6 +289,8 @@ impl Core {
         self.place_cooldowns.clear();
         self.escalation_skips.clear();
         self.pending_venue_cancels.clear();
+        self.pending_cancels_len
+            .store(0, std::sync::atomic::Ordering::Release);
         self.books.clear();
         // #834 cycle 1: the freeze/circuit-breaker five-liner collapsed into
         // the state book that owns it.

@@ -423,6 +423,10 @@ impl Core {
             ));
         }
         self.pending_venue_cancels.push((venue, venue_order_id));
+        self.pending_cancels_len.store(
+            self.pending_venue_cancels.len(),
+            std::sync::atomic::Ordering::Release,
+        );
         self.order_activity_notify.notify_waiters();
         Ok(())
     }
@@ -430,6 +434,10 @@ impl Core {
     /// Clone the event-driven wakeup notifier for live order executors.
     pub fn order_activity_notify(&self) -> std::sync::Arc<tokio::sync::Notify> {
         std::sync::Arc::clone(&self.order_activity_notify)
+    }
+
+    pub fn pending_cancels_len(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        std::sync::Arc::clone(&self.pending_cancels_len)
     }
 
     /// Drain the venue-cancel queue: once. The bridge must forward each id as
@@ -449,6 +457,8 @@ impl Core {
     }
 
     pub fn take_pending_venue_cancels(&mut self) -> Vec<String> {
+        self.pending_cancels_len
+            .store(0, std::sync::atomic::Ordering::Release);
         std::mem::take(&mut self.pending_venue_cancels)
             .into_iter()
             .map(|(_, id)| id)
@@ -474,6 +484,10 @@ impl Core {
             }
         }
         self.pending_venue_cancels = rest;
+        self.pending_cancels_len.store(
+            self.pending_venue_cancels.len(),
+            std::sync::atomic::Ordering::Release,
+        );
         taken
     }
 
@@ -842,11 +856,14 @@ impl Core {
                 .as_mut()
                 .map(|e| e.take_near_misses(now_ms))
                 .unwrap_or_default();
-            if !recs.is_empty()
-                && let Err(e) =
+            if !recs.is_empty() {
+                if let Some(worker) = self.async_persist.as_ref() {
+                    worker.enqueue_near_misses(std::path::PathBuf::from(&path), recs);
+                } else if let Err(e) =
                     crate::shadow::persist_near_misses(std::path::Path::new(&path), &recs)
-            {
-                tracing::warn!(error = %e, path = %path, "near-miss persist failed");
+                {
+                    tracing::warn!(error = %e, path = %path, "near-miss persist failed");
+                }
             }
         }
 

@@ -162,12 +162,12 @@ impl AsyncPersistWorker {
     /// Runs inline only if the bounded queue is full or disconnected.
     pub fn enqueue_io(&self, task: impl FnOnce() + Send + 'static) {
         let cmd = PersistCmd::Run(Box::new(task));
-        if let Err(err) = self.tx.try_send(cmd) {
-            if let TrySendError::Full(PersistCmd::Run(task))
-            | TrySendError::Disconnected(PersistCmd::Run(task)) = err
-            {
-                task();
-            }
+        if let Err(
+            TrySendError::Full(PersistCmd::Run(task))
+            | TrySendError::Disconnected(PersistCmd::Run(task)),
+        ) = self.tx.try_send(cmd)
+        {
+            task();
         }
     }
 

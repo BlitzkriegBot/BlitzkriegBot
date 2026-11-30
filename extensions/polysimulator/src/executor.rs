@@ -70,8 +70,11 @@ use tokio::time::{MissedTickBehavior, interval};
 /// Executor tick: pending-order/cancel drain cadence. The venue is REST and
 /// per-user serializes order writes; a faster tick buys nothing.
 const EXECUTOR_TICK_MS: u64 = 500;
-/// Reconciliation sweep every 10 ticks (~5s), the sibling executors' cadence.
+/// Idle reconciliation sweep every 10 ticks (~5s), keeping REST quota gentle.
 const SWEEP_EVERY_TICKS: u64 = 10;
+/// Active reconciliation sweep every 4 ticks (~2s) while newly placed orders
+/// are awaiting fill confirmation, matching the 2 req/s read refill budget.
+const ACTIVE_SWEEP_EVERY_TICKS: u64 = 4;
 /// Consecutive sweep failures before the host freezes trading (E31-b: the
 /// safety net being blind is worse than it being slow).
 const SWEEP_FAILURE_FREEZE: u32 = 3;
@@ -79,14 +82,22 @@ const SWEEP_FAILURE_FREEZE: u32 = 3;
 /// of letting the freeze rest on inference.
 const PLACE_FAILURE_PROBE: u32 = 3;
 
-/// The fill-confirmation window (#876): one sweep period. A placement whose
-/// fill the sweep observes INSIDE this window does not book yet — the order
-/// stays non-terminal (reported OPEN) and the fill confirms at the NEXT
-/// sweep. The venue matches marketable orders instantly (`status:"matched"`,
-/// FILLED within the same tick); booking that at the same tick's sweep would
-/// fold the venue's missing queue straight into the ledger. The existing
-/// sweep cadence models the delay; deliberately no new timer.
-const FILL_CONFIRM_MS: i64 = (EXECUTOR_TICK_MS * SWEEP_EVERY_TICKS) as i64;
+/// The fill-confirmation window: one active sweep period (~2s). A placement
+/// whose fill the sweep observes INSIDE this window does not book yet — the
+/// order stays non-terminal (reported OPEN) and the fill confirms at the NEXT
+/// sweep so instant simulated matches still model queue delay without
+/// stalling the panel for 10+ seconds.
+const FILL_CONFIRM_MS: i64 = (EXECUTOR_TICK_MS * ACTIVE_SWEEP_EVERY_TICKS) as i64;
+
+/// Sweep cadence in ticks: accelerated while unconfirmed placements exist,
+/// idle cadence otherwise.
+fn sweep_cadence_ticks(has_active_placements: bool) -> u64 {
+    if has_active_placements {
+        ACTIVE_SWEEP_EVERY_TICKS
+    } else {
+        SWEEP_EVERY_TICKS
+    }
+}
 /// How long a placement record outlives its confirmation window. The record
 /// carries the fill's role (maker/taker read off the place ack), so it must
 /// be there whenever the venue's FILLED list surfaces the order — bounded,
@@ -515,9 +526,9 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
             }
         }
 
-        // 3) Periodic reconciliation sweep.
+        // 3) Periodic reconciliation sweep (accelerated while placements await fill).
         since_sweep += 1;
-        if since_sweep < SWEEP_EVERY_TICKS {
+        if since_sweep < sweep_cadence_ticks(!placements.is_empty()) {
             continue;
         }
         since_sweep = 0;
@@ -811,11 +822,13 @@ async fn sweep(
     outcome_polarity: &mut std::collections::HashMap<String, String>,
     orphan_grace_ms: i64,
 ) -> CoreResult<()> {
-    let open = client
-        .open_orders()
-        .await
-        .map_err(|e| into_core_error(&e))?;
-    let trades = client.trades().await.map_err(|e| into_core_error(&e))?;
+    let (open_res, trades_res, filled_res) = tokio::join!(
+        client.open_orders(),
+        client.trades(),
+        client.filled_orders()
+    );
+    let open = open_res.map_err(|e| into_core_error(&e))?;
+    let trades = trades_res.map_err(|e| into_core_error(&e))?;
 
     // Orphan sweep: a venue-open id the core has never heard of gets cancelled
     // (a POST accepted after our timeout, or a resting order whose cancel
@@ -913,7 +926,7 @@ async fn sweep(
     // "everything taker" was exactly its missing-queue optimism. An order
     // this process never placed (restart recovery) has no record: the role
     // stays `None` and the core falls back to the order's own fill policy.
-    if let Ok(filled) = client.filled_orders().await {
+    if let Ok(filled) = filled_res {
         for o in &filled {
             let vid = o.venue_id();
             let key = format!("fill:{}", vid);
@@ -1275,15 +1288,17 @@ mod tests {
         assert_eq!(maker_fee, Decimal::ZERO, "official maker fee is 0");
     }
 
-    /// The confirmation window: inside one sweep period the fill waits
+    /// The confirmation window: inside one active sweep period the fill waits
     /// (order reports OPEN); at/after it the next sweep books. The window
-    /// is the sweep cadence — one sweep period, no new timer.
+    /// matches the active sweep cadence — one sweep period, no new timer.
     #[test]
     fn fill_confirmation_window_is_one_sweep_period() {
         assert_eq!(
             FILL_CONFIRM_MS,
-            (EXECUTOR_TICK_MS * SWEEP_EVERY_TICKS) as i64
+            (EXECUTOR_TICK_MS * ACTIVE_SWEEP_EVERY_TICKS) as i64
         );
+        assert_eq!(sweep_cadence_ticks(false), SWEEP_EVERY_TICKS);
+        assert_eq!(sweep_cadence_ticks(true), ACTIVE_SWEEP_EVERY_TICKS);
         let placed = Placement {
             crossed: Some(false),
             placed_ms: 10_000,

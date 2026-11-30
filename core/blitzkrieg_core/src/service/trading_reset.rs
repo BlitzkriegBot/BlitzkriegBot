@@ -413,15 +413,17 @@ impl Core {
         }
         if self.config.mode == Mode::Live {
             if let Some(db) = self.account_risk_db.as_ref() {
-                db.clear_opening_equity(account_id.as_str()).map_err(|e| {
-                    CoreError::new(
-                        CoreErrorCode::Internal,
-                        format!(
-                            "system.reset_trading: failed to clear opening_equity for account \
-                             \"{account_id}\": {e}"
-                        ),
-                    )
-                })?;
+                crate::store::clear_account_opening_equity(db.db(), account_id.as_str()).map_err(
+                    |e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "system.reset_trading: failed to clear opening_equity for account \
+                                 \"{account_id}\": {e}"
+                            ),
+                        )
+                    },
+                )?;
             }
             if let Some(a) = self.accounts.account_mut(&account_id) {
                 a.opening_equity = None;

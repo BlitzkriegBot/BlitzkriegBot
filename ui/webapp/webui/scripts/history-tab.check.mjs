@@ -197,5 +197,21 @@ check('the curve total equals the plain sum, whichever order it is fed', () => {
   assert.equal(cumulate(rows), cumulate(newestFirst(rows)), 'the endpoint is order-independent')
 })
 
+check('rejected orders are excluded from terminalOrderRows in history tab', () => {
+  const useOrdersSrc = readFileSync(
+    join(here, '..', 'src', 'composables', 'useOrders.ts'),
+    'utf8',
+  )
+  const block = useOrdersSrc.slice(
+    useOrdersSrc.indexOf('const terminalOrderRows'),
+    useOrdersSrc.indexOf('const accountBadge'),
+  )
+  assert.doesNotMatch(
+    block,
+    /o\.status\s*===\s*['"]REJECTED['"]/,
+    'REJECTED orders must not be merged into historical orders',
+  )
+})
+
 console.log(`\nRESULT: ${failures === 0 ? 'PASS' : `FAIL (${failures})`}`)
 process.exit(failures === 0 ? 0 : 1)

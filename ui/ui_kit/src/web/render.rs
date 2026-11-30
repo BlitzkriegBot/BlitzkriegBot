@@ -476,7 +476,9 @@ pub fn render_json_full(
             "accountId": o.account_id,
             // The order's venue tag (the account's binding; empty = untagged).
             "venue": o.venue,
-            "roundSlot": o.round_slot })).collect::<Vec<_>>(),
+            "roundSlot": o.round_slot,
+            "submittedAtMs": o.submitted_at_ms,
+            "rejectedReason": o.rejected_reason })).collect::<Vec<_>>(),
         "trades": {
             "count": s.trades.len(),
             "net": s.net_pnl(),

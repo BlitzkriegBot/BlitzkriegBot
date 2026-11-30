@@ -242,6 +242,14 @@ impl PolySimRest {
     /// Only an id named in neither set (malformed ack) errors as
     /// ORDER_NOT_FOUND; a genuine HTTP 404 keeps its own mapping.
     pub async fn cancel_order(&self, order_id: &str) -> Result<String, PolySimError> {
+        self.cancel_order_confirmed(order_id).await?;
+        Ok(order_id.to_string())
+    }
+
+    /// Cancel one order and distinguish a confirmed cancel (`Ok(true)`) from
+    /// an order that was already terminal at the venue (`Ok(false)`, e.g.
+    /// filled in the window before DELETE landed).
+    pub async fn cancel_order_confirmed(&self, order_id: &str) -> Result<bool, PolySimError> {
         self.require_key()?;
         let body = CancelOneBody {
             order_id: order_id.to_string(),
@@ -255,13 +263,13 @@ impl PolySimRest {
             )
             .await?;
         if ack.cancelled_id(order_id).is_some() {
-            return Ok(order_id.to_string());
+            return Ok(true);
         }
         if let Some(reason) = ack.rejection(order_id) {
             eprintln!(
                 "polysimulator-extension: cancel of {order_id} already terminal at the venue: {reason}"
             );
-            return Ok(order_id.to_string());
+            return Ok(false);
         }
         Err(PolySimError::Api {
             code: "ORDER_NOT_FOUND".into(),

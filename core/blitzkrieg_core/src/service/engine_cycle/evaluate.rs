@@ -934,11 +934,13 @@ impl Core {
                 self.config.entry_maker_timeout_ms
             };
             match self.place(req, maker_timeout, now_ms) {
-                Ok((_id, _)) => {
-                    self.strategy_accounting
-                        .entry(strategy_acc_key(&name, placed_account.as_str()))
-                        .or_default()
-                        .placed += 1;
+                Ok((_id, status)) => {
+                    if status != OrderStatus::Rejected {
+                        self.strategy_accounting
+                            .entry(strategy_acc_key(&name, placed_account.as_str()))
+                            .or_default()
+                            .placed += 1;
+                    }
                     if let Some(engine) = self.engine.as_mut() {
                         engine.note_scoped_order_placed(placed_account.as_str(), &token);
                     }
@@ -1460,11 +1462,13 @@ impl Core {
                 self.config.entry_maker_timeout_ms
             };
             match self.place(req, maker_timeout, now_ms) {
-                Ok((_id, _)) => {
-                    self.strategy_accounting
-                        .entry(strategy_acc_key(&name, placed_account.as_str()))
-                        .or_default()
-                        .placed += 1;
+                Ok((_id, status)) => {
+                    if status != OrderStatus::Rejected {
+                        self.strategy_accounting
+                            .entry(strategy_acc_key(&name, placed_account.as_str()))
+                            .or_default()
+                            .placed += 1;
+                    }
                     if let Some(engine) = self.engine.as_mut() {
                         engine.note_scoped_order_placed(placed_account.as_str(), &token);
                     }

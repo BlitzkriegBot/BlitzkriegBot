@@ -434,6 +434,20 @@ impl Core {
 
     /// Drain the venue-cancel queue: once. The bridge must forward each id as
     /// a real `DELETE /order` — see [`Self::cancel`].
+    pub fn has_pending_venue_cancels_for_venue(
+        &self,
+        venue: &str,
+        untagged_fallback: bool,
+        legacy_all: bool,
+    ) -> bool {
+        if legacy_all {
+            return !self.pending_venue_cancels.is_empty();
+        }
+        self.pending_venue_cancels
+            .iter()
+            .any(|(v, _)| v == venue || (untagged_fallback && v.is_empty()))
+    }
+
     pub fn take_pending_venue_cancels(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending_venue_cancels)
             .into_iter()

@@ -298,7 +298,7 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiR
     }
 
     loop {
-        let tick_fired = if let Some(wake) = host.wait_order_activity() {
+        let tick_fired = if let Some(wake) = host.wait_order_activity_for("kalshi") {
             tokio::select! {
                 _ = tick.tick() => true,
                 _ = wake => false,

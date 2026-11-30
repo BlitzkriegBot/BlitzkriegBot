@@ -843,3 +843,34 @@ async fn on_books_ws_delta_without_min_order_size_preserves_rest_floor() {
         Some(dec!(5))
     );
 }
+
+#[tokio::test]
+async fn wait_order_activity_for_resolves_immediately_for_queued_venue_work_and_parks_siblings() {
+    let mut c = two_venue_live_core();
+    let (kal_id, _) = c.place(live_order("kal-up", "k-wake"), 0, 1).unwrap();
+    c.bind_venue(&kal_id, "kal-v-wake".into(), 2).unwrap();
+    c.cancel(&kal_id, 3).unwrap();
+
+    let host = CoreHost::new(std::sync::Arc::new(tokio::sync::Mutex::new(c)));
+    host.set_active_plugin("polymarket");
+
+    // kalshi already has a queued cancel before registering any waiter:
+    // wait_order_activity_for("kalshi") must resolve immediately (zero lost wakeup).
+    let kal_wake = host
+        .wait_order_activity_for("kalshi")
+        .expect("host provides event wakeup");
+    tokio::time::timeout(std::time::Duration::from_millis(50), kal_wake)
+        .await
+        .expect("queued cancel for kalshi must resolve immediately");
+
+    // polymarket has no pending work, so it must stay parked (no cross-venue spin).
+    let poly_wake = host
+        .wait_order_activity_for("polymarket")
+        .expect("host provides event wakeup");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), poly_wake)
+            .await
+            .is_err(),
+        "sibling venue without pending work must remain parked"
+    );
+}

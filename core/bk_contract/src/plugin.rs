@@ -126,6 +126,15 @@ pub trait MarketHost: Send + Sync {
     fn wait_order_activity(&self) -> Option<BoxFuture<'_, ()>> {
         None
     }
+    /// Per-venue event-driven wakeup that resolves immediately when `plugin`
+    /// already has pending orders or cancels queued (eliminating the
+    /// lost-wakeup window between `notify_waiters()` and registering a waiter)
+    /// and otherwise parks until the next enqueue. Defaults to
+    /// [`Self::wait_order_activity`] for backward compatibility.
+    fn wait_order_activity_for<'a>(&'a self, plugin: &str) -> Option<BoxFuture<'a, ()>> {
+        let _ = plugin;
+        self.wait_order_activity()
+    }
     fn on_order_accepted(&self, core_order_id: &str, venue_order_id: &str) -> BoxFuture<'_, ()>;
     /// The venue refused a locally-accepted order. `error` carries the venue's
     /// own failure text when the POST returned one, so the core can classify

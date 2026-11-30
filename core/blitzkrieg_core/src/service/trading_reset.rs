@@ -428,6 +428,7 @@ impl Core {
             if let Some(a) = self.accounts.account_mut(&account_id) {
                 a.opening_equity = None;
             }
+            self.order_activity_notify.notify_waiters();
         }
         // Re-open the day's loss book on the post-reset balance so the breaker
         // never enforces pre-reset realized losses against a clean account.

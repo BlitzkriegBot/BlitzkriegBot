@@ -1126,16 +1126,27 @@ PY
     if [ -z "$script_form" ]; then
       echo "  SKIP: 没有可用的 script(1)（或路径含空格）——pty 路径未覆盖；本机应人工验证"
     else
-      inner="stty cols 60 2>/dev/null; exec env BK_REPO_ROOT='$ROOT' BK_CORE_PGREP='$long_tag' BK_ENV_FILE='$env_dry' BK_POSITIONS='$pos' BK_SETTLEMENTS='$settle' BK_NOTIFY=0 bash '$SELF' --status --state-dir '$st' --socket '$srv_sock'"
+      # 落成临时脚本文件再交给 /bin/sh 执行，彻底消灭 GNU `script -c "/bin/sh -c '...'"`
+      # 里的嵌套单引号截断问题（inner/probe 自身含单引号在 Ubuntu GNU script 下会被拆坏）。
+      local inner_sh="$ST_TMP/case21-inner.sh"
+      local probe_sh="$ST_TMP/case21-probe.sh"
+      cat > "$inner_sh" <<EOF
+stty cols 60 2>/dev/null
+exec env BK_REPO_ROOT="$ROOT" BK_CORE_PGREP="$long_tag" BK_ENV_FILE="$env_dry" BK_POSITIONS="$pos" BK_SETTLEMENTS="$settle" BK_NOTIFY=0 bash "$SELF" --status --state-dir "$st" --socket "$srv_sock"
+EOF
       # 同一个 pty 里量一次「ps 的输出宽度」：本脚本经管道取 ps，两个数应当相等。
       # 只打印，不断言——GNU ps 本来就不截断，把它写成断言会在 Linux CI 上变成假红。
-      probe="stty cols 60 2>/dev/null; echo INFO-ps=\$(ps -o command= -p $long_pid | wc -c | tr -d ' '); echo INFO-psww=\$(ps -ww -o command= -p $long_pid | wc -c | tr -d ' ')"
+      cat > "$probe_sh" <<EOF
+stty cols 60 2>/dev/null
+echo "INFO-ps=\$(ps -o command= -p $long_pid | wc -c | tr -d ' ')"
+echo "INFO-psww=\$(ps -ww -o command= -p $long_pid | wc -c | tr -d ' ')"
+EOF
       if [ "$script_form" = "bsd" ]; then
-        out=$(script -q /dev/null /bin/sh -c "$inner" 2>&1)
-        pty_info=$(script -q /dev/null /bin/sh -c "$probe" 2>&1 | tr -d '\r')
+        out=$(script -q /dev/null /bin/sh "$inner_sh" 2>&1)
+        pty_info=$(script -q /dev/null /bin/sh "$probe_sh" 2>&1 | tr -d '\r')
       else
-        out=$(script -q -c "/bin/sh -c '$inner'" /dev/null 2>&1)
-        pty_info=$(script -q -c "/bin/sh -c '$probe'" /dev/null 2>&1 | tr -d '\r')
+        out=$(script -q -c "/bin/sh $inner_sh" /dev/null 2>&1)
+        pty_info=$(script -q -c "/bin/sh $probe_sh" /dev/null 2>&1 | tr -d '\r')
       fi
       # `script -q` 会把 pty 上的 EOF 字符渲染成字面量 `^D` 加两个退格，粘在**第一行**
       # 输出前面（实测 od -c: `^ D \b \b I N F O - p s = 3 9`），所以这里用 `.*` 前缀
@@ -1145,6 +1156,10 @@ PY
       printf '  INFO: pty 下 ps 输出 %s 字节 / ps -ww %s 字节（该进程 argv 长度 >160；本脚本经管道取 ps，两者相等即未截断）\n' \
         "${info_a:-?}" "${info_b:-?}" >&2
       printf '%s\n' "$out" > "$ST_TMP/case21pty.out"
+      if ! grep -q -- "RUNNING（pid" "$ST_TMP/case21pty.out" 2>/dev/null; then
+        echo "  DEBUG: case21pty.out (od -c, first 512B):" >&2
+        head -c 512 "$ST_TMP/case21pty.out" | od -c >&2 || true
+      fi
       # 注意断言串带 `（pid`：`RUNNING` 是 `NOT RUNNING` 的子串，只断言 RUNNING
       # 等于没断言（变异 M2 下这条会假绿）。
       ck_contains "pty（60 列）下仍认得出内核" "$ST_TMP/case21pty.out" "RUNNING（pid"

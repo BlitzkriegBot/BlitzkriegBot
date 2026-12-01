@@ -72,7 +72,14 @@ blitzkrieg run
 
 更细的面板说明见 [面板与 API](/panel-and-api)。
 
-## 4. Windows（仅 WSL2）
+## 4. 后台运行与 VPS 7×24 托管
+
+- **本地/终端轻量后台**：使用 `blitzkrieg start --mode dry` 脱离终端运行，日志默认写入 `data/logs/blitzkrieg.log`（超过 10 MB 自动轮转），配合 `blitzkrieg status`、`blitzkrieg logs -f`、`blitzkrieg restart`、`blitzkrieg stop` 管理。
+- **VPS 一键系统服务**：执行 `blitzkrieg service install --mode dry --replace` 自动生成并启用系统服务（Linux 写入 `/etc/systemd/system/blitzkrieg.service` 或 `~/.config/systemd/user/blitzkrieg.service`，macOS 写入 `~/Library/LaunchAgents/com.blitzkrieg.bot.plist`），内置 `After=network-online.target`、`KillMode=control-group`、`TimeoutStopSec=15` 与 `LimitNOFILE=65535`。
+- **`--replace` 的作用**：启动或装机前若检测到机器上仍有旧内核占着 IPC socket，默认会直接报错；传入 `--replace` 会先优雅收掉旧进程组再拉起新内核，避免 WebUI 出现“内核由其他进程启动，本网关只接管读取”的只读状态。
+- **代理与环境变量**：后台守护与系统服务均自动读取工作目录下的 `.env`，不会继承交互式 shell 里临时 `export` 的变量；如需代理，请将 `HTTP_PROXY` / `HTTPS_PROXY` 写入 `.env`。
+
+## 5. Windows（仅 WSL2）
 
 本项目不提供原生 Windows 运行时，依赖 Unix 域套接字。请在 WSL2 的 Linux 文件系统里构建（不要放在 `/mnt/c/...`）。Windows 浏览器可直接打开 `http://127.0.0.1:51888/panel`。注意：最后一个 WSL 进程退出后，大约 8 秒会杀掉仍在 WSL 里跑的机器人，长跑时请保持发行版会话或改用任务计划拉起。
 

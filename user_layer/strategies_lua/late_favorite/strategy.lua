@@ -279,10 +279,10 @@ function bk_evaluate()
     local params = bk.params()
     local maker = int_param(params, "maker_entry", 0) == 1
     local lo = num_param(params, "min_px", 0.85)
-    local hi = num_param(params, "max_px", 0.96)
+    local hi = num_param(params, "max_px", 0.94)
     local t_min = int_param(params, "min_time_left", 45)
     local t_max = int_param(params, "max_time_left", 60)
-    local min_spot_bps = num_param(params, "min_spot_bps", 12)
+    local min_spot_bps = num_param(params, "min_spot_bps", 15)
     local confirm_ms = int_param(params, "confirm_ms", 1500)
     local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.02"
     local max_spread = dec_parse(max_spread_raw) or dec_parse("0.02")

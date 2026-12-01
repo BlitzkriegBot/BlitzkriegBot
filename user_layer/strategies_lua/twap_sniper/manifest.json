@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7e02776d5c2ca102f739748831b9109d0efa24a15d3857a78db7939f82843ac8",
+  "sha256": "0b6f3e47b7eac086be580e1f3d19e0a3fa5763379ee0c5fc2ce67004f2707901",
   "author": "BlitzkriegBot",
   "description": "Final-15s TWAP-lock sniper for 5m binary rounds. With 5-15s remaining, crosses asks inside 0.90-0.96 with >= min_spot_buffer_bps (default 5 bps) directional spot cushion beyond round open and holds to settlement.",
   "holds_to_settlement": true,
@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.96",
+      "default": "0.94",
       "min": "0.55",
       "max": "0.99"
     },
@@ -46,7 +46,7 @@
     },
     "min_spot_buffer_bps": {
       "type": "decimal",
-      "default": "5",
+      "default": "15",
       "min": "0",
       "max": "100"
     },
@@ -55,6 +55,12 @@
       "default": "0.02",
       "min": "0.00",
       "max": "0.20"
+    },
+    "confirm_ms": {
+      "type": "int",
+      "default": "1000",
+      "min": "0",
+      "max": "15000"
     }
   }
 }

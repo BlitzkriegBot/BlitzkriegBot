@@ -243,6 +243,19 @@ function bk_on_round(round)
     end
 end
 
+local function spread_ok_for(book, max_spread, zero_dec)
+    if max_spread == nil or zero_dec == nil or dec_cmp(max_spread, zero_dec) <= 0 then
+        return true
+    end
+    local bid_d = dec_from_str(book.best_bid)
+    local ask_d = dec_from_str(book.best_ask)
+    if bid_d == nil or ask_d == nil then
+        return false
+    end
+    local sp = dec_sub(ask_d, bid_d)
+    return dec_cmp(sp, zero_dec) >= 0 and dec_cmp(sp, max_spread) <= 0
+end
+
 function bk_evaluate()
     local out = { entries = {}, exits = {}, breaks = {} }
     local round = bk.round()
@@ -257,13 +270,16 @@ function bk_evaluate()
 
     local params = bk.params()
     local maker = int_p(params, "maker_entry", 0) == 1
-    local lo = num_p(params, "min_px", 0.90)
-    local hi = num_p(params, "max_px", 0.94)
+    local lo = num_p(params, "min_px", 0.85)
+    local hi = num_p(params, "max_px", 0.96)
     local t_min = int_p(params, "min_time_left", 30)
     local t_max = int_p(params, "max_time_left", 90)
-    local min_cons = int_p(params, "min_consensus", 3)
-    local peer_th = num_p(params, "peer_min_px", 0.88)
+    local min_cons = int_p(params, "min_consensus", 2)
+    local peer_th = num_p(params, "peer_min_px", 0.85)
     local min_spot_bps = num_p(params, "min_spot_buffer_bps", 8)
+    local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.02"
+    local max_spread = dec_from_str(max_spread_raw) or dec_from_str("0.02")
+    local zero_dec = dec_from_str("0")
     local tl = round.time_left_sec
     local held = held_index()
     local markets = bk.markets()
@@ -310,14 +326,14 @@ function bk_evaluate()
             elseif st == nil and not up_held and not dn_held then
                 local best = nil
                 local b = books[i]
-                if n_up >= min_cons and b.u ~= nil and b.u.fresh == true and spot_buffer_ok(market.asset, true, min_spot_bps) then
+                if n_up >= min_cons and b.u ~= nil and b.u.fresh == true and spread_ok_for(b.u, max_spread, zero_dec) and spot_buffer_ok(market.asset, true, min_spot_bps) then
                     local px = maker and b.u.best_bid or b.u.best_ask
                     local n = tonumber(px)
                     if n ~= nil and n >= lo and n <= hi then
                         best = { token = market.up_token, price = px, n = n }
                     end
                 end
-                if n_dn >= min_cons and b.d ~= nil and b.d.fresh == true and spot_buffer_ok(market.asset, false, min_spot_bps) then
+                if n_dn >= min_cons and b.d ~= nil and b.d.fresh == true and spread_ok_for(b.d, max_spread, zero_dec) and spot_buffer_ok(market.asset, false, min_spot_bps) then
                     local px = maker and b.d.best_bid or b.d.best_ask
                     local n = tonumber(px)
                     if n ~= nil and n >= lo and n <= hi and (best == nil or n > best.n) then

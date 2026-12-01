@@ -249,6 +249,19 @@ function bk_on_round(round)
     end
 end
 
+local function spread_ok_for(book, max_spread, zero_dec)
+    if max_spread == nil or zero_dec == nil or dec_cmp(max_spread, zero_dec) <= 0 then
+        return true
+    end
+    local bid_d = dec_from_str(book.best_bid)
+    local ask_d = dec_from_str(book.best_ask)
+    if bid_d == nil or ask_d == nil then
+        return false
+    end
+    local sp = dec_sub(ask_d, bid_d)
+    return dec_cmp(sp, zero_dec) >= 0 and dec_cmp(sp, max_spread) <= 0
+end
+
 function bk_evaluate()
     local out = { entries = {}, exits = {}, breaks = {} }
     local round = bk.round()
@@ -266,12 +279,15 @@ function bk_evaluate()
     local params = bk.params()
     local maker = int_p(params, "maker_entry", 0) == 1
     local cap = num_p(params, "neutral_cap", 0.55)
-    local lo = num_p(params, "min_px", 0.88)
-    local hi = num_p(params, "max_px", 0.94)
+    local lo = num_p(params, "min_px", 0.85)
+    local hi = num_p(params, "max_px", 0.96)
     local t_min = int_p(params, "min_time_left", 45)
     local t_max = int_p(params, "max_time_left", 60)
     local confirm_ms = int_p(params, "breakout_confirm_ms", 2000)
     local min_spot_bps = num_p(params, "min_spot_buffer_bps", 5)
+    local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.02"
+    local max_spread = dec_from_str(max_spread_raw) or dec_from_str("0.02")
+    local zero_dec = dec_from_str("0")
     local now_ms = bk.now_ms and bk.now_ms() or nil
     local tl = round.time_left_sec
     local held = held_index()
@@ -331,7 +347,7 @@ function bk_evaluate()
                             and (now_ms - breakout_since[tok_key]) >= confirm_ms)
                     if token ~= nil and seen_low[tok_key] == true and confirmed and spot_buffer_ok(market.asset, i == 1, min_spot_bps) then
                         local book = bk.book(token)
-                        if book ~= nil and book.fresh == true then
+                        if book ~= nil and book.fresh == true and spread_ok_for(book, max_spread, zero_dec) then
                             local px = maker and book.best_bid or book.best_ask
                             local n = tonumber(px)
                             if n ~= nil and n >= lo and n <= hi and (best == nil or n > best.n) then

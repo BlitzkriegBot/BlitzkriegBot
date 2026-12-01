@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e459a604d444ed99acd48e7e4f27365eff561c1c7346bfa8225c126cd33e3f61",
+  "sha256": "89411550d92c31c93f207092b5e60a3f282c6999652ecccbd3cd72904d4c93e8",
   "author": "BlitzkriegBot",
   "description": "Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite.",
   "holds_to_settlement": true,
@@ -11,30 +11,30 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": false,
-    "timing_min_time_left_sec": 45
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.85",
+      "default": "0.80",
       "min": "0.50",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.94",
+      "default": "0.95",
       "min": "0.55",
       "max": "0.99"
     },
     "min_time_left": {
       "type": "int",
-      "default": "45",
+      "default": "30",
       "min": "0",
       "max": "300"
     },
     "max_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "90",
       "min": "30",
       "max": "600"
     },
@@ -46,19 +46,19 @@
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.02",
+      "default": "0.03",
       "min": "0.00",
       "max": "0.20"
     },
     "min_spot_bps": {
       "type": "decimal",
-      "default": "5",
+      "default": "4",
       "min": "0",
       "max": "200"
     },
     "confirm_ms": {
       "type": "int",
-      "default": "1500",
+      "default": "1000",
       "min": "0",
       "max": "15000"
     }

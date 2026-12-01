@@ -278,14 +278,14 @@ function bk_evaluate()
     observe_spot("BTC")
     local params = bk.params()
     local maker = int_param(params, "maker_entry", 0) == 1
-    local lo = num_param(params, "min_px", 0.85)
-    local hi = num_param(params, "max_px", 0.94)
-    local t_min = int_param(params, "min_time_left", 45)
-    local t_max = int_param(params, "max_time_left", 60)
-    local min_spot_bps = num_param(params, "min_spot_bps", 5)
-    local confirm_ms = int_param(params, "confirm_ms", 1500)
-    local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.02"
-    local max_spread = dec_parse(max_spread_raw) or dec_parse("0.02")
+    local lo = num_param(params, "min_px", 0.80)
+    local hi = num_param(params, "max_px", 0.95)
+    local t_min = int_param(params, "min_time_left", 30)
+    local t_max = int_param(params, "max_time_left", 90)
+    local min_spot_bps = num_param(params, "min_spot_bps", 4)
+    local confirm_ms = int_param(params, "confirm_ms", 1000)
+    local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.03"
+    local max_spread = dec_parse(max_spread_raw) or dec_parse("0.03")
     local zero_dec = dec_parse("0")
     local tl = round.time_left_sec
     local held = held_index()

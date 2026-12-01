@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "1979d087cb28617365035158e0891b40e97c00ad1739e2b451a940dd5b4c379b",
+  "sha256": "9d75028ee00c2755d89686ed97aef6c08c36722aa5509449e0e056ae8bab8f9e",
   "author": "BlitzkriegBot",
   "description": "Late-mid fresh breakout favorite for 5m binary rounds. Tracks legs that traded <= neutral_cap (default 0.55) earlier in the round, and with 45-60s left buys a leg staying continuously inside 0.88-0.94 for >= breakout_confirm_ms (default 4000ms) with >= min_spot_buffer_bps (default 10 bps) directional spot cushion beyond round open, then holds to settlement.",
   "holds_to_settlement": true,
@@ -11,36 +11,36 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": false,
-    "timing_min_time_left_sec": 45
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "neutral_cap": {
       "type": "decimal",
-      "default": "0.55",
+      "default": "0.60",
       "min": "0.30",
       "max": "0.85"
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.85",
+      "default": "0.80",
       "min": "0.50",
       "max": "0.98"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.94",
+      "default": "0.95",
       "min": "0.55",
       "max": "0.99"
     },
     "min_time_left": {
       "type": "int",
-      "default": "45",
+      "default": "30",
       "min": "5",
       "max": "300"
     },
     "max_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "90",
       "min": "30",
       "max": "600"
     },
@@ -52,19 +52,19 @@
     },
     "breakout_confirm_ms": {
       "type": "int",
-      "default": "2000",
+      "default": "1500",
       "min": "0",
       "max": "30000"
     },
     "min_spot_buffer_bps": {
       "type": "decimal",
-      "default": "5",
+      "default": "4",
       "min": "0",
       "max": "100"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.02",
+      "default": "0.03",
       "min": "0.00",
       "max": "0.20"
     }

@@ -300,7 +300,9 @@ impl Core {
                 message: format!("lua strategy '{name}' poisoned: {alert}"),
             });
         }
-        self.stats.signals += orders.len() as u64;
+        for o in &orders {
+            self.stats.note_signal(o.account_id.as_str());
+        }
         let mut tokens: Vec<(String, crate::model::OrderRequest)> = orders
             .into_iter()
             .map(|o| (o.token_id.clone(), o))
@@ -449,8 +451,8 @@ impl Core {
                      non-positive entry price is refused fail-closed (#406): it would divide \
                      by zero in sizing/policy/physics",
                     req.token_id, req.price);
-                self.stats.place_rejected += 1;
-                self.stats.illegal_price_rejected += 1;
+                self.stats
+                    .note_illegal_price_rejected(req.account_id.as_str());
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -472,7 +474,7 @@ impl Core {
                     tracing::info!(target: "strategy",
                         "entry rejected: strategy={name} cause=policy.cooldown account={} \
                          {}s left", req.account_id, (until - now_ms + 999) / 1000);
-                    self.stats.place_rejected += 1;
+                    self.stats.note_place_rejected(req.account_id.as_str());
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -549,7 +551,7 @@ impl Core {
                 Some(Ok(crate::execution_policy::PolicyOutput::Skip { reason })) => {
                     tracing::info!(target: "strategy",
                         "entry rejected: strategy={name} cause=policy.skip reason={reason}");
-                    self.stats.place_rejected += 1;
+                    self.stats.note_place_rejected(req.account_id.as_str());
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -577,7 +579,7 @@ impl Core {
                     tracing::info!(target: "strategy",
                         "policy cooldown: account={} {}s (entries resume at {})",
                         req.account_id, seconds, until);
-                    self.stats.place_rejected += 1;
+                    self.stats.note_place_rejected(req.account_id.as_str());
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -624,7 +626,7 @@ impl Core {
                             "entry rejected: strategy={name} cause=policy.skip reason=\
                              budget {budget_usd} USD cannot buy one share at {}",
                             req.price);
-                        self.stats.place_rejected += 1;
+                        self.stats.note_place_rejected(req.account_id.as_str());
                         let acc = self
                             .strategy_accounting
                             .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -643,7 +645,7 @@ impl Core {
                     tracing::warn!(target: "strategy",
                         "entry refused: strategy={name} account={} policy refusal: {}",
                         req.account_id, refusal.reason);
-                    self.stats.place_rejected += 1;
+                    self.stats.note_place_rejected(req.account_id.as_str());
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -679,7 +681,7 @@ impl Core {
                         && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
                 });
             if !is_account_breaker_only && self.account_gate_permits(&req, now_ms).is_err() {
-                self.stats.place_rejected += 1;
+                self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
             // #1199: silent clamp to the account's per-order notional cap —
@@ -772,7 +774,8 @@ impl Core {
                 ..
             } = &outcome.decision
             {
-                self.stats.place_rejected += 1;
+                self.stats
+                    .note_place_rejected(intent.request.account_id.as_str());
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, intent.request.account_id.as_str()))
@@ -826,7 +829,8 @@ impl Core {
             // ceiling. The check ADDS a constraint; the RiskGate hard bounds
             // (kill switch, price band, per-order cap) are untouched.
             if let Err(reason) = self.portfolio_limit_ok(&req) {
-                self.stats.strategy_limit_rejected += 1;
+                self.stats
+                    .note_strategy_limit_rejected(req.account_id.as_str());
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -851,7 +855,8 @@ impl Core {
                 } else {
                     "limit.other"
                 };
-                self.stats.strategy_limit_rejected += 1;
+                self.stats
+                    .note_strategy_limit_rejected(req.account_id.as_str());
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -940,7 +945,7 @@ impl Core {
                             *_notional,
                         );
                     }
-                    self.stats.place_rejected += 1;
+                    self.stats.note_place_rejected(placed_account.as_str());
                     let bucket = classify_rejection(&err);
                     // E9-c: attach the live reason text verbatim to the receipt
                     // log line so per-strategy accounting and logs tell the
@@ -1046,7 +1051,9 @@ impl Core {
             })
             .unwrap_or_else(|| Some(Vec::new()))?;
         let orders = staged;
-        self.stats.signals += orders.len() as u64;
+        for o in &orders {
+            self.stats.note_signal(o.account_id.as_str());
+        }
         let mut tokens: Vec<(String, crate::model::OrderRequest)> = orders
             .into_iter()
             .map(|o| (o.token_id.clone(), o))
@@ -1117,7 +1124,7 @@ impl Core {
                 Some(Ok(crate::execution_policy::PolicyOutput::Skip { reason })) => {
                     tracing::info!(target: "strategy",
                         "entry rejected: strategy={name} cause=policy.skip reason={reason}");
-                    self.stats.place_rejected += 1;
+                    self.stats.note_place_rejected(req.account_id.as_str());
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -1145,7 +1152,7 @@ impl Core {
                     tracing::info!(target: "strategy",
                         "policy cooldown: account={} {}s (entries resume at {})",
                         req.account_id, seconds, until);
-                    self.stats.place_rejected += 1;
+                    self.stats.note_place_rejected(req.account_id.as_str());
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -1183,7 +1190,7 @@ impl Core {
                             "entry rejected: strategy={name} cause=policy.skip reason=\
                              budget {budget_usd} USD cannot buy one share at {}",
                             req.price);
-                        self.stats.place_rejected += 1;
+                        self.stats.note_place_rejected(req.account_id.as_str());
                         let acc = self
                             .strategy_accounting
                             .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -1199,7 +1206,7 @@ impl Core {
                     tracing::warn!(target: "strategy",
                         "entry refused: strategy={name} account={} policy refusal: {}",
                         req.account_id, refusal.reason);
-                    self.stats.place_rejected += 1;
+                    self.stats.note_place_rejected(req.account_id.as_str());
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -1230,7 +1237,7 @@ impl Core {
                 tracing::warn!(target: "strategy",
                     "entry refused: account={} gate refusal: {}",
                     account_id, e.message);
-                self.stats.place_rejected += 1;
+                self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
             // #1199: silent clamp to the per-order notional cap — the SAME
@@ -1316,7 +1323,8 @@ impl Core {
                 ..
             } = &outcome.decision
             {
-                self.stats.place_rejected += 1;
+                self.stats
+                    .note_place_rejected(intent.request.account_id.as_str());
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, intent.request.account_id.as_str()))
@@ -1357,7 +1365,8 @@ impl Core {
             }
             // E16/#98 portfolio-level exposure cap (0 = off).
             if let Err(reason) = self.portfolio_limit_ok(&req) {
-                self.stats.strategy_limit_rejected += 1;
+                self.stats
+                    .note_strategy_limit_rejected(req.account_id.as_str());
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -1379,7 +1388,8 @@ impl Core {
                 } else {
                     "limit.other"
                 };
-                self.stats.strategy_limit_rejected += 1;
+                self.stats
+                    .note_strategy_limit_rejected(req.account_id.as_str());
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -1462,7 +1472,7 @@ impl Core {
                             *_notional,
                         );
                     }
-                    self.stats.place_rejected += 1;
+                    self.stats.note_place_rejected(placed_account.as_str());
                     let bucket = classify_rejection(&err);
                     tracing::info!(target: "strategy",
                         "entry rejected: strategy={name} cause={bucket} reason={}",

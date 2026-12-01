@@ -331,7 +331,17 @@ impl Core {
         cause: &str,
         reason: &str,
     ) {
-        self.stats.strategy_limit_rejected += 1;
+        if legs.is_empty() {
+            self.stats.strategy_limit_rejected += 1;
+        } else {
+            let mut seen_accounts = std::collections::HashSet::new();
+            for leg in legs {
+                if seen_accounts.insert(leg.account.as_str()) {
+                    self.stats
+                        .note_strategy_limit_rejected(leg.account.as_str());
+                }
+            }
+        }
         for leg in legs {
             let acc = self
                 .strategy_accounting

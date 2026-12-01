@@ -1,3 +1,9 @@
+---
+title: 内核架构说明
+description: Rust 内核分层、市场插件契约与多账户账本。
+outline: [2, 3]
+---
+
 # Blitzkrieg Quant Core — 架构说明（ARCHITECTURE）
 
 > 版本：**P0.6**（市场插件化：内核零市场代码）

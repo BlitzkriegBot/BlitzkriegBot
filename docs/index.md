@@ -16,6 +16,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
     <p class="bb-hero-pitch">不是又一个量化框架。Market-Agnostic Core、Risk-First Engine 与 Order Flow Engine 拼在一起，让个人交易者拥有机构级的交易基础设施。</p>
     <div class="bb-actions">
       <a class="bb-btn bb-btn-brand" href="./getting-started">立即开始</a>
+      <a class="bb-btn" href="#docs-chapters">阅读文档</a>
       <a class="bb-btn" href="#architecture">查看架构</a>
       <a class="bb-btn" href="https://github.com/BlitzkriegBot/BlitzkriegBot" target="_blank" rel="noreferrer">GitHub</a>
     </div>
@@ -349,6 +350,21 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
         <li>Alpha Marketplace</li>
       </ul>
     </article>
+  </div>
+</section>
+
+<section class="bb-sec" id="docs-chapters">
+  <p class="bb-eyebrow">Documentation</p>
+  <h2 class="bb-h2">文档章节</h2>
+  <p class="bb-lede">文档按七个章节组织。从「快速开始」进入，研究报告、RFC 与验收矩阵收在附录，不再和主线混在一起。</p>
+  <div class="bb-cards">
+    <article class="bb-card"><h3>01 快速开始</h3><p class="bb-card-lead">安装、以 dry 模式启动，并查术语。</p><p class="bb-card-foot"><a href="./getting-started">快速开始</a> · <a href="./glossary">术语表</a> · <a href="./community">社群</a></p></article>
+    <article class="bb-card"><h3>02 核心架构与概念</h3><p class="bb-card-lead">内核、策略、场地插件和多账户如何共存。</p><p class="bb-card-foot"><a href="./architecture">架构与运行模型</a> · <a href="./accounts">多账户与隔离</a></p></article>
+    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">蓝图、late_favorite、智能交易与跨所套利。</p><p class="bb-card-foot"><a href="./late-favorite">late_favorite</a> · <a href="./smart-trading">智能交易</a> · <a href="./arbitrage">跨所套利</a></p></article>
+    <article class="bb-card"><h3>04 风控、账本与资金</h3><p class="bb-card-lead">官方资金口径，以及风控门如何拦住下单。</p><p class="bb-card-foot"><a href="./risk-and-ledger">账本与风控</a> · <a href="./CAPACITY_AND_EQUITY">容量与权益</a></p></article>
+    <article class="bb-card"><h3>05 运维、性能与带宽</h3><p class="bb-card-lead">升级、异步落盘，以及 0.4.3 的延迟与流量优化。</p><p class="bb-card-foot"><a href="./operations">运行与升级</a> · <a href="./latency-and-bandwidth">延迟与带宽</a></p></article>
+    <article class="bb-card"><h3>06 面板与 API</h3><p class="bb-card-lead">Vue 面板入口，以及本机网关如何接到内核。</p><p class="bb-card-foot"><a href="./panel-and-api">面板与 API</a></p></article>
+    <article class="bb-card"><h3>07 更新日志与发布</h3><p class="bb-card-lead">当前版本是 0.4.3。</p><p class="bb-card-foot"><a href="./release-notes-v0.4.3">0.4.3 发布说明</a> · <a href="./changelog">更新日志</a></p></article>
   </div>
 </section>
 

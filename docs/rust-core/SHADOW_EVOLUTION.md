@@ -1,3 +1,9 @@
+---
+title: 影子进化
+description: 在不影响实盘下单的前提下评估参数变化。
+outline: [2, 3]
+---
+
 # 影子进化（Shadow Evolution）
 
 > 模块：`core/blitzkrieg_core/src/shadow_evolution/`

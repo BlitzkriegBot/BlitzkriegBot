@@ -1,3 +1,9 @@
+---
+title: 内核接口契约
+description: 内核与用户层之间的 UDS JSON-RPC 契约。
+outline: [2, 3]
+---
+
 # 内核 ↔ 用户层接口（INTERFACES）
 
 > 传输：Unix Domain Socket，一行一个 JSON 对象（`\n` 分帧），JSON-RPC 2.0。
@@ -89,7 +95,7 @@
 
 **内核自身不注册任何策略**，因此出厂状态下 `strategy.list` 返回空数组，`engine.stats` 的
 `strategies[]` 也是空的。曾经自带的三个（`spread_arb` / `trend_follow` / `mean_reversion`，
-以及后来的 `pair_arb` / `dog`）已全部删除（见 [CHANGELOG.md](../../CHANGELOG.md)）；
+以及后来的 `pair_arb` / `dog`）已全部删除（见 [更新日志](/changelog)）；
 列表里出现的每一行都来自被加载的 cdylib，且**注册后默认 `enabled:false`**。
 门禁豁免声明因此不再是常驻项：`engine.stats.blocked.declaredExemptions` 只在某个已加载库
 声明了豁免时才出现（曾经的 `mean_reversion` 条目随之消失）。

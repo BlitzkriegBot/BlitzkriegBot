@@ -546,8 +546,9 @@ async fn a_pending_order_resolves_then_posts_the_native_mapping() {
     // The POST must have gone out in the venue's native envelope:
     // {"order":{tokenId, side, makerAmount, takerAmount}} with 1e6-scaled
     // integer strings — price = maker/taker for BUY; FillPolicy::Taker applies
-    // the default 3-tick crossing buffer (strategy price 0.435 + 3 ticks =
-    // 0.465; 0.465·10 shares = 4.65 USDC → 4650000; 10 shares → 10000000).
+    // the default 3-tick crossing buffer and aligns BUY outward to the 0.01
+    // tick grid (0.435 + 0.03 = 0.465 → round_dp(2, AwayFromZero) = 0.47;
+    // 0.47·10 shares = 4.70 USDC → 4700000; 10 shares → 10000000).
     // Cloned out of the std-mutex guard so no guard crosses an await point.
     let place_body = {
         let posts = recorded.lock().unwrap();
@@ -562,7 +563,7 @@ async fn a_pending_order_resolves_then_posts_the_native_mapping() {
         r#""order":{"#,
         r#""tokenId":"71321""#,
         r#""side":"BUY""#,
-        r#""makerAmount":"4650000""#,
+        r#""makerAmount":"4700000""#,
         r#""takerAmount":"10000000""#,
     ] {
         assert!(

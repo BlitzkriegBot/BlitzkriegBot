@@ -32,6 +32,9 @@ alloy = { version = "1.6.3", default-features = false, features = ["signer-local
 # decimal strings the venue legitimately sends on /data/* rows, so the sweep
 # fetches raw JSON itself (versions pinned to the SDK's tree to share builds).
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "socks"] }
+# Inflates the gzipped `POST /books` body (the feed asks for compression and
+# counts wire bytes itself; reqwest's own decompression stays off).
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 base64 = "0.22"
 hmac = "0.12"
 sha2 = "0.10"

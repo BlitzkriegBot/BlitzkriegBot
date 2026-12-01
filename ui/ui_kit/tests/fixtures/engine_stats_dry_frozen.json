@@ -23,6 +23,15 @@
   "archive": null,
   "blocked": null,
   "books": 0,
+  "byAccount": {
+    "default": {
+      "illegalPriceRejected": 0,
+      "placeRejected": 0,
+      "signals": 0,
+      "strategyLimitRejected": 0,
+      "venueRejected": 1
+    }
+  },
   "cashflowRebates": 0,
   "cashflowRebatesUsd": 0.0,
   "cashflowRewards": 0,

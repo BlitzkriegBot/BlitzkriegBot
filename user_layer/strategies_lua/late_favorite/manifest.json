@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "a8ef128f27c57fd11286113978a5313f9f5bfb774ac257cf7030fd9c8ff92a54",
+  "sha256": "92cd13d3773ce93e36443b5f9486ff7bf8b7a18af54122902f90c6ecea3afbf3",
   "author": "BlitzkriegBot",
   "description": "Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite.",
   "holds_to_settlement": true,
@@ -49,6 +49,18 @@
       "default": "0.02",
       "min": "0.00",
       "max": "0.20"
+    },
+    "min_spot_bps": {
+      "type": "decimal",
+      "default": "12",
+      "min": "0",
+      "max": "200"
+    },
+    "confirm_ms": {
+      "type": "int",
+      "default": "1500",
+      "min": "0",
+      "max": "15000"
     }
   }
 }

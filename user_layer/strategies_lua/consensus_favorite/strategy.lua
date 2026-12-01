@@ -277,7 +277,7 @@ function bk_evaluate()
     local t_max = int_p(params, "max_time_left", 60)
     local min_cons = int_p(params, "min_consensus", 2)
     local peer_th = num_p(params, "peer_min_px", 0.85)
-    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 15)
+    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 5)
     local confirm_ms = int_p(params, "confirm_ms", 1500)
     local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.02"
     local max_spread = dec_parse(max_spread_raw) or dec_parse("0.02")

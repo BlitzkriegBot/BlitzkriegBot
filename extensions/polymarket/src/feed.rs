@@ -94,6 +94,15 @@ async fn urgency_changed(rx: &mut Option<tokio::sync::watch::Receiver<PollUrgenc
     }
 }
 
+/// Resolves when the WebSocket stream health changes; never resolves when WS is
+/// disabled (placeholder poller, tests, or `POLYMARKET_BOOK_WS=0`).
+async fn ws_health_changed(rx: &mut Option<tokio::sync::watch::Receiver<bool>>) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
 /// Bound on a single poll. A request that never returns would silently stop the
 /// book advancing, which the engine reports only as an unpricable market; a
 /// timeout turns it into a logged event instead.
@@ -289,13 +298,48 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
     let rest_url =
         std::env::var("CLOB_API_URL").unwrap_or_else(|_| crate::venue::DEFAULT_CLOB_URL.into());
     let poll_ms = parse_poll_ms(std::env::var("POLYMARKET_POLL_MS").ok().as_deref());
+    let ws_enabled =
+        crate::ws_book::parse_book_ws_enabled(std::env::var("POLYMARKET_BOOK_WS").ok().as_deref());
+    let ws_url = std::env::var("POLYMARKET_WS_URL")
+        .unwrap_or_else(|_| crate::ws_book::DEFAULT_MARKET_WS_URL.into());
     let (urgency_tx, urgency_rx) = tokio::sync::watch::channel(PollUrgency::default());
+
+    let (ws_tx, ws_healthy_rx) = if ws_enabled {
+        let (ws_ctl_tx, ws_ctl_rx) = mpsc::channel::<Vec<String>>(16);
+        let (ws_healthy_tx, ws_healthy_rx) = tokio::sync::watch::channel(false);
+        let ev_tx_ws = ev_tx.clone();
+        let tokens_ws = token_ids.clone();
+        let ws_url_task = ws_url.clone();
+        tokio::spawn(async move {
+            crate::ws_book::poly_ws_loop(
+                tokens_ws,
+                ev_tx_ws,
+                ws_ctl_rx,
+                ws_url_task,
+                ws_healthy_tx,
+            )
+            .await;
+        });
+        (Some(ws_ctl_tx), Some(ws_healthy_rx))
+    } else {
+        (None, None)
+    };
+
     {
         let ev_tx = ev_tx.clone();
         let tokens = token_ids.clone();
         let rest_url = rest_url.clone();
         tokio::spawn(async move {
-            poly_rest_loop_paced(tokens, ev_tx, ctl_rx, rest_url, poll_ms, Some(urgency_rx)).await;
+            poly_rest_loop_with_ws(
+                tokens,
+                ev_tx,
+                ctl_rx,
+                rest_url,
+                poll_ms,
+                Some(urgency_rx),
+                ws_healthy_rx,
+            )
+            .await;
         });
     }
 
@@ -310,17 +354,22 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
         });
     }
 
-    let _ = ev_tx
-        .send(FeedEvent::Info(format!(
-            "poly rest feed polling every {poll_ms}ms"
-        )))
-        .await;
+    let start_msg = if ws_enabled {
+        format!(
+            "poly feed started: ws market stream + rest reconcile (ws_url={ws_url}, rest_fallback_ms={poll_ms}, reconcile_ms={})",
+            crate::ws_book::WS_REST_RECONCILE_MS
+        )
+    } else {
+        format!("poly rest feed polling every {poll_ms}ms (ws disabled)")
+    };
+    let _ = ev_tx.send(FeedEvent::Info(start_msg)).await;
     if let Some(warning) = cadence_warning(poll_ms) {
         let _ = ev_tx.send(FeedEvent::Info(warning)).await;
     }
 
     FeedHandle {
         tx: ctl_tx,
+        ws_tx,
         placeholder_tx: ph_tx,
         urgency_tx: Arc::new(urgency_tx),
         last_live: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -333,6 +382,7 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
 #[derive(Debug, Clone)]
 pub struct FeedHandle {
     tx: mpsc::Sender<Vec<String>>,
+    ws_tx: Option<mpsc::Sender<Vec<String>>>,
     placeholder_tx: mpsc::Sender<Vec<String>>,
     urgency_tx: Arc<tokio::sync::watch::Sender<PollUrgency>>,
     last_live: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
@@ -353,6 +403,9 @@ impl FeedHandle {
             *guard = Some(tokens.clone());
         }
         crate::venue::prewarm_hint(&tokens);
+        if let Some(ws_tx) = &self.ws_tx {
+            let _ = ws_tx.send(tokens.clone()).await;
+        }
         let _ = self.tx.send(tokens).await;
     }
 }
@@ -362,10 +415,16 @@ impl blitzkrieg_bk_contract::SubscriptionControl for FeedHandle {
         // Non-async control surface: `try_send` avoids blocking the host's tick.
         // Unchanged sets are dropped so a discovery republish cannot fill the
         // channel or cut the poll interval (a real rollover still goes through).
-        try_send_if_changed(&self.tx, &self.last_live, tokens, true);
+        try_send_if_changed(&self.tx, self.ws_tx.as_ref(), &self.last_live, tokens, true);
     }
     fn set_placeholder_tokens(&self, tokens: Vec<String>) {
-        try_send_if_changed(&self.placeholder_tx, &self.last_placeholder, tokens, false);
+        try_send_if_changed(
+            &self.placeholder_tx,
+            None,
+            &self.last_placeholder,
+            tokens,
+            false,
+        );
     }
     fn set_poll_urgency(&self, urgency: PollUrgency) {
         // Published on every maintenance pass: only a change wakes the poller.
@@ -416,7 +475,7 @@ fn poll_ok_line(lat_ms: u128, now_ms: i64, venue_ms: &[i64], tokens: usize) -> S
 /// retrigger a fetch. `publish_family_feed_subscriptions` re-sends the same
 /// placeholder tokens on every discovery tick; treating that as a rollover
 /// would cut the 300 s placeholder wait down to the discovery cadence.
-fn same_token_set(a: &[String], b: &[String]) -> bool {
+pub(crate) fn same_token_set(a: &[String], b: &[String]) -> bool {
     let mut a = a.to_vec();
     let mut b = b.to_vec();
     a.sort();
@@ -437,6 +496,7 @@ fn same_token_set(a: &[String], b: &[String]) -> bool {
 /// is a transient failure; the dedup cache must not record it as success.
 fn try_send_if_changed(
     tx: &mpsc::Sender<Vec<String>>,
+    ws_tx: Option<&mpsc::Sender<Vec<String>>>,
     last: &std::sync::Mutex<Option<Vec<String>>>,
     tokens: Vec<String>,
     prewarm: bool,
@@ -449,6 +509,9 @@ fn try_send_if_changed(
     }
     match tx.try_send(tokens.clone()) {
         Ok(()) => {
+            if let Some(ws_tx) = ws_tx {
+                let _ = ws_tx.try_send(tokens.clone());
+            }
             if prewarm {
                 crate::venue::prewarm_hint(&tokens);
             }
@@ -499,12 +562,28 @@ async fn poly_rest_loop(
 /// at once; a slower one applies from the next poll. A 429 backoff is never
 /// cut short by a tier change.
 async fn poly_rest_loop_paced(
+    tokens: Vec<String>,
+    ev_tx: mpsc::Sender<FeedEvent>,
+    ctl_rx: mpsc::Receiver<Vec<String>>,
+    host: String,
+    base_ms: u64,
+    urgency_rx: Option<tokio::sync::watch::Receiver<PollUrgency>>,
+) {
+    poly_rest_loop_with_ws(tokens, ev_tx, ctl_rx, host, base_ms, urgency_rx, None).await;
+}
+
+/// [`poly_rest_loop_paced`] coordinated with the WebSocket book stream: while
+/// `ws_healthy_rx` reports `true`, REST relaxes to low-frequency reconciliation
+/// (`WS_REST_RECONCILE_MS`); as soon as WS drops (`false`), REST immediately
+/// cuts the current wait and resumes fast adaptive polling.
+async fn poly_rest_loop_with_ws(
     mut tokens: Vec<String>,
     ev_tx: mpsc::Sender<FeedEvent>,
     mut ctl_rx: mpsc::Receiver<Vec<String>>,
     host: String,
     base_ms: u64,
     mut urgency_rx: Option<tokio::sync::watch::Receiver<PollUrgency>>,
+    mut ws_healthy_rx: Option<tokio::sync::watch::Receiver<bool>>,
 ) {
     use crate::books_fetch::{BandwidthMeter, BooksClient, Fetched};
     use polymarket_client_sdk_v2::clob::types::request::OrderBookSummaryRequest;
@@ -528,11 +607,18 @@ async fn poly_rest_loop_paced(
     const MAX_VENUE_BOOK_LAG_MS: i64 = 5_000;
     let mut clock_offsets: std::collections::VecDeque<i64> =
         std::collections::VecDeque::with_capacity(20);
-    let tier_ms = |rx: &Option<tokio::sync::watch::Receiver<PollUrgency>>| match rx {
-        Some(rx) => cadence_ms(base_ms, *rx.borrow()),
-        None => base_ms,
+    let tier_ms = |rx: &Option<tokio::sync::watch::Receiver<PollUrgency>>,
+                   ws_rx: &Option<tokio::sync::watch::Receiver<bool>>| {
+        if ws_rx.as_ref().is_some_and(|w| *w.borrow()) {
+            base_ms.max(crate::ws_book::WS_REST_RECONCILE_MS)
+        } else {
+            match rx {
+                Some(rx) => cadence_ms(base_ms, *rx.borrow()),
+                None => base_ms,
+            }
+        }
     };
-    let mut interval_ms = tier_ms(&urgency_rx);
+    let mut interval_ms = tier_ms(&urgency_rx, &ws_healthy_rx);
     let mut rate_limited = false;
     let mut meter = BandwidthMeter::new(
         if base_ms >= PLACEHOLDER_POLL_MS {
@@ -579,7 +665,7 @@ async fn poly_rest_loop_paced(
                 let lat_ms = started.elapsed().as_millis();
                 let bandwidth_line = meter.record(wire_bytes, decoded_bytes, now_ms());
                 // Recovered: back to the cadence for the current tier.
-                interval_ms = tier_ms(&urgency_rx);
+                interval_ms = tier_ms(&urgency_rx, &ws_healthy_rx);
                 rate_limited = false;
                 // 盘口批次原子化：先收集整批，再一次 send —— 批内共享一个
                 // 本地时钟时间戳，pump 侧一次 `on_books` 整批进核。逐 token
@@ -747,11 +833,27 @@ async fn poly_rest_loop_paced(
                     let urgency = urgency_rx
                         .as_ref()
                         .map_or(PollUrgency::default(), |rx| *rx.borrow());
-                    let next = cadence_ms(base_ms, urgency);
+                    let next = tier_ms(&urgency_rx, &ws_healthy_rx);
                     let _ = ev_tx
                         .send(FeedEvent::Info(format!(
                             "poly rest cadence urgency={} interval_ms={next}",
                             urgency_name(urgency)
+                        )))
+                        .await;
+                    if !rate_limited && next < interval_ms {
+                        interval_ms = next;
+                        deadline = (started + Duration::from_millis(next)).max(min_next);
+                    }
+                }
+                alive = ws_health_changed(&mut ws_healthy_rx) => {
+                    if !alive {
+                        ws_healthy_rx = None;
+                    }
+                    let ws_healthy = ws_healthy_rx.as_ref().is_some_and(|rx| *rx.borrow());
+                    let next = tier_ms(&urgency_rx, &ws_healthy_rx);
+                    let _ = ev_tx
+                        .send(FeedEvent::Info(format!(
+                            "poly rest cadence ws_healthy={ws_healthy} interval_ms={next}"
                         )))
                         .await;
                     if !rate_limited && next < interval_ms {
@@ -1535,6 +1637,47 @@ mod tests {
         assert_eq!(
             parse_poll_ms(Some(&DEFAULT_POLL_MS.to_string())),
             DEFAULT_POLL_MS
+        );
+    }
+
+    /// While WebSocket is healthy, REST relaxes to low-frequency reconciliation;
+    /// the moment WebSocket drops, REST immediately cuts the wait and resumes
+    /// fast polling with zero blind gap.
+    #[tokio::test]
+    async fn ws_health_relaxes_rest_and_disconnect_wakes_it_immediately() {
+        let srv = FakeClob::start(200).await;
+        let (ev_tx, mut ev_rx) = mpsc::channel::<FeedEvent>(64);
+        let (_ctl_tx, ctl_rx) = mpsc::channel::<Vec<String>>(4);
+        let (ws_tx, ws_rx) = tokio::sync::watch::channel(true);
+        let handle = tokio::spawn(poly_rest_loop_with_ws(
+            vec![token(1)],
+            ev_tx,
+            ctl_rx,
+            srv.url.clone(),
+            250,
+            None,
+            Some(ws_rx),
+        ));
+        tokio::spawn(async move { while ev_rx.recv().await.is_some() {} });
+        tokio::time::sleep(Duration::from_millis(5)).await;
+
+        let first = srv.wait_for_requests(1).await[0].0;
+        // WS is healthy -> REST must stay quiet at 500 ms (reconcile is 3000 ms).
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(
+            srv.seen().await.len(),
+            1,
+            "REST must relax while WS is healthy"
+        );
+
+        // WS drops -> REST must wake immediately and poll well under 1.2 s total.
+        ws_tx.send(false).unwrap();
+        let seen = srv.wait_for_requests(2).await;
+        handle.abort();
+        let gap = seen[1].0.duration_since(first);
+        assert!(
+            gap < Duration::from_millis(1_200),
+            "WS disconnect must immediately cut the 3 s reconcile wait; gap={gap:?}"
         );
     }
 }

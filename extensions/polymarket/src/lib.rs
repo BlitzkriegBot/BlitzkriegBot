@@ -23,6 +23,7 @@ pub mod plugin;
 mod proxy;
 pub mod redeem;
 pub mod venue;
+mod ws_book;
 
 pub use plugin::PolymarketPlugin;
 

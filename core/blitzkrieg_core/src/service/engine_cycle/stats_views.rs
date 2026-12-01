@@ -512,6 +512,7 @@ impl Core {
             "strategyLimitRejected": self.stats.strategy_limit_rejected,
             "venueRejected": self.stats.venue_rejected,
             "illegalPriceRejected": self.stats.illegal_price_rejected,
+            "byAccount": &self.stats.by_account,
             // #180: the ONE panel-visible error slot — structured (code + when +
             // what), written by every internal refusal path, and read by the
             // panel's error banner. `code` is the same `CoreErrorCode`

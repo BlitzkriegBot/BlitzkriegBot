@@ -325,6 +325,7 @@ check('Overview 引擎计数卡标注进程级口径与显示账户（进程量�
   assert.ok(scope, 'Overview 缺 engineCounterScope —— 引擎计数卡的归属标注被拆或写死')
   assert.match(scope[0], /store\.activeAccount/, 'engineCounterScope 未读显示账户 store.activeAccount')
   assert.match(scope[0], /进程级/, 'engineCounterScope 缺「进程级」字样 —— 口径不说就是谎报')
+  assert.match(overviewPage, /engine\.value\.byAccount/, 'Overview 未消费 stats.byAccount 按账户切片信号与拒单计数')
   const label = overviewPage.match(/const engineCounterLabel = computed\(\(\) => [\s\S]*?\n\}\)/) ??
     overviewPage.match(/const engineCounterLabel = computed\(\(\) => [^\n]*/)
   assert.ok(label, 'Overview 缺 engineCounterLabel —— 卡标题未携带口径标注')

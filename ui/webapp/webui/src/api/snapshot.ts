@@ -63,6 +63,14 @@ export interface StrategyStatsRow {
   arbActivePairs?: number
 }
 
+export interface AccountEngineCounters {
+  signals?: number
+  placeRejected?: number
+  strategyLimitRejected?: number
+  venueRejected?: number
+  illegalPriceRejected?: number
+}
+
 export interface EngineStats {
   books?: number
   tops?: number
@@ -71,6 +79,8 @@ export interface EngineStats {
   evaluations?: number
   signals?: number
   placeRejected?: number
+  /** Per-account decision & rejection counters sliced by account id. */
+  byAccount?: Record<string, AccountEngineCounters>
   /** Orders the live venue refused (session-scoped). Older cores omit. */
   venueRejected?: number
   /**

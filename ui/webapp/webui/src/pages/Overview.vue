@@ -284,8 +284,18 @@ const engine = computed(() => snap.value?.stats ?? {})
  *   拍）回落「进程级」——不猜。未平仓浮动合计仍是例外：读上方已按账户
  *   过滤的持仓集，是账户切片读数。
  */
+const hasAccountEngineSlice = computed(
+  () => Boolean(store.activeAccount && engine.value.byAccount != null),
+)
+const accountEngineCounters = computed(() => {
+  const id = store.activeAccount
+  const map = engine.value.byAccount
+  if (!id || !map) return null
+  return map[id] ?? { signals: 0, placeRejected: 0, venueRejected: 0 }
+})
 const engineCounterScope = computed(() => {
   const id = store.activeAccount
+  if (id && hasAccountEngineSlice.value) return `账户切片 · ${id}（行情进程级）`
   return id ? `进程级 · ${id}` : '进程级'
 })
 /** 卡标题：静态四字 + 口径尾巴，与 roundTileTitle 的「当前轮次 · {venue}」
@@ -293,31 +303,27 @@ const engineCounterScope = computed(() => {
 const engineCounterLabel = computed(() => `引擎计数 · ${engineCounterScope.value}`)
 
 /**
- * Feed counters, all cumulative since core boot.
- *
- * `tops` is deliberately absent. The wire format and the `market_api` ABI both
- * offer a `TopOfBook` event, but the only shipping market plugin (Polymarket,
- * `extensions/polymarket/src/feed.rs`) calls `on_book` / `on_spot` and never
- * `on_top_of_book` — so the counter is structurally 0, and a tile that always
- * reads 0 invites the question it cannot answer. It stays in the snapshot for
- * plugins that do emit it. `spots` IS live for the same reason (on_spot), and
- * the TUI's feed line has carried it from the start — shown here too.
+ * Feed counters (books/spots/rounds/evaluations) are shared process-wide;
+ * decision/rejection counters (signals/placeRejected) are sliced by the active
+ * account via `stats.byAccount[activeAccount]` when the core supplies it.
  */
-const counters = computed(() => [
-  { label: '订单簿', value: compact(engine.value.books), tone: 'default' as const },
-  { label: '现货价', value: compact(engine.value.spots), tone: 'default' as const },
-  { label: '轮次', value: num(engine.value.rounds), tone: 'default' as const },
-  { label: '评估', value: compact(engine.value.evaluations), tone: 'default' as const },
-  { label: '信号', value: compact(engine.value.signals), tone: 'gold' as const },
-  {
-    // `placeRejected`: refusals inside the order path, not the sum of the gate
-    // counters beside it — see `lib/rejections.ts`. Labelled by where it happens
-    // so it is not read as "risk control blocked everything else".
-    label: '下单被拒',
-    value: compact(engine.value.placeRejected),
-    tone: (engine.value.placeRejected ?? 0) > 0 ? ('down' as const) : ('default' as const),
-  },
-])
+const counters = computed(() => {
+  const scoped = accountEngineCounters.value
+  const signals = scoped ? (scoped.signals ?? 0) : engine.value.signals
+  const placeRejected = scoped ? (scoped.placeRejected ?? 0) : engine.value.placeRejected
+  return [
+    { label: '订单簿', value: compact(engine.value.books), tone: 'default' as const },
+    { label: '现货价', value: compact(engine.value.spots), tone: 'default' as const },
+    { label: '轮次', value: num(engine.value.rounds), tone: 'default' as const },
+    { label: '评估', value: compact(engine.value.evaluations), tone: 'default' as const },
+    { label: '信号', value: compact(signals), tone: 'gold' as const },
+    {
+      label: '下单被拒',
+      value: compact(placeRejected),
+      tone: (placeRejected ?? 0) > 0 ? ('down' as const) : ('default' as const),
+    },
+  ]
+})
 
 /**
  * 趋势确认 token（TUI Markets 卡 `trend confirmed:` 行的同源数据 —— 引擎

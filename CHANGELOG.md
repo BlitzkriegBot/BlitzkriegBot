@@ -85,6 +85,10 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 - **盘口 gzip 与线上字节计数**（#398，#389 P0+P1）：盘口 `POST /books` 开启 gzip；并加上真实字节计数（本身不耗额外流量）。实测单次响应从约 40 KB 降到约 7 KB（约 82%）。按 300ms 轮询估算，日流量从约 6 GB 降到约 0.6–1.2 GB（估算，上线后以计数为准）。
 - **自适应盘口轮询与审计折叠**（#399，#389 P3+P5）：按离回合结束的时间、是否有挂单和持仓自动调快或调慢轮询，在高频与流量之间折中；叠加 gzip 后日流量估算约 0.4–0.7 GB。未采用 WebSocket 全量行情（注释中的量级约为每天 33–40 GB）。相同决策被重复拒绝时，审计日志折叠为一条并记下重复次数。
 - **PolySimulator 拒单与行情滞后**（#380）：默认 Taker 滑点改为 3 ticks，空闲对账降频以避免 429 争抢，行情轮询锚定起点，并保持 RTDS 心跳。
+- **Chainlink 公共源双源兜底**（#402）：保留 PolyBolt 主通道并增加建连/鉴权失败自动降级，将已退役的公共 RTDS 替换为免凭证 Binance + Coinbase 现货 60s TWAP 双源兜底。
+- **尾盘策略价格带与价差过滤收口**（#403、#407、#409）：`late_favorite`、`consensus_favorite`、`fresh_breakout`、`twap_sniper` 统一默认价格带为 `0.85–0.96`，补齐 `max_spread`（默认 `0.02`）十进制价差过滤并修复 `dec_parse` 调用，`consensus_favorite` 共识门槛调优为 2。
+- **引擎计数按账户分桶展示**（#406）：`CoreStats.by_account` 按账户拆分信号与拒单统计，WebUI 总览页按当前选中账户筛选展示。
+- **文档站顶栏精简**（#405）：VitePress 顶栏收口为开始、文档、社群三个直链。
 
 ## [0.4.2] - 2026-11-08
 

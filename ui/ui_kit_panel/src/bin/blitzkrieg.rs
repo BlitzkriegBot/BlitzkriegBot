@@ -19,7 +19,7 @@ use blitzkrieg_ui_kit::gateway::{
 use blitzkrieg_ui_kit::web::{WebServer, PANEL_CREDENTIALS_MISSING};
 use blitzkrieg_ui_kit::{resolve_socket_path, IpcClient};
 use blitzkrieg_ui_panel::{
-    parse_args_from, run_panel, run_panel_with_dispatcher, stop_stack, PanelArgs, Tab,
+    daemon, parse_args_from, run_panel, run_panel_with_dispatcher, service, PanelArgs, Tab,
 };
 use std::io::IsTerminal;
 use std::os::unix::fs::PermissionsExt;
@@ -34,12 +34,19 @@ USAGE:
   blitzkrieg <SUBCOMMAND> [FLAGS]
 
 SUBCOMMANDS:
-  run            Start trading core and UI together (default if no subcommand given);
+  run            Start trading core and UI together in foreground (default)
                  choose the UI with --tui / --web (default: web)
+  start          Start in background (setsid detached, logs to data/logs/blitzkrieg.log)
+                 --mode <dry|live> (default: dry), --replace (stop existing stack first)
+  stop           Stop the background process group & core attached to the socket
+  restart        Restart background daemon (--mode <dry|live> optional)
+  status         Show daemon PID/PGID, mode, uptime, and IPC status
+  logs           View background logs (-f/--follow, -n/--lines <N>, default 100)
+  service        Manage OS service (Linux systemd / macOS launchd):
+                 install [--mode <dry|live>] [--replace] | uninstall | status | restart
   core           Run the trading core standalone
   tui [--attach] Run interactive terminal panel (attach to existing core or manage)
   web            Run web gateway / browser panel
-  stop           Stop the stack (UI + core) on one socket; also an orphaned core
   net-check      Ask the core on the socket to probe every network path the venue
                  uses (read-only; no order, no ledger). --json for scripts
   doctor         Read the environment probes (clock skew / feed health / spot
@@ -349,7 +356,7 @@ fn main() -> std::process::ExitCode {
     // (`stop`, `doctor`, `version`, …) must not touch the operator's `.env`.
     let runs_the_stack = argv
         .first()
-        .is_none_or(|a| a == "run" || a.starts_with('-'));
+        .is_none_or(|a| a == "run" || a == "start" || a == "restart" || a.starts_with('-'));
     if runs_the_stack {
         ensure_env_file_and_credentials();
     }
@@ -604,14 +611,65 @@ async fn tokio_main() -> std::process::ExitCode {
             raw_args.remove(0);
             report(run_web_subcommand(raw_args).await)
         }
+        Some("start") => {
+            raw_args.remove(0);
+            report(
+                tokio::task::spawn_blocking(move || run_start_subcommand(raw_args))
+                    .await
+                    .map_err(|e| std::io::Error::other(format!("start task failed: {e}")))
+                    .and_then(|r| r),
+            )
+        }
         Some("stop") => {
             raw_args.remove(0);
-            // stop_stack::run waits out the grace synchronously — blocking
+            // daemon::stop waits out the grace synchronously — blocking
             // pool so the runtime stays free (E14).
             report(
                 tokio::task::spawn_blocking(move || run_stop_subcommand(raw_args))
                     .await
                     .map_err(|e| std::io::Error::other(format!("stop task failed: {e}")))
+                    .and_then(|r| r),
+            )
+        }
+        Some("restart") => {
+            raw_args.remove(0);
+            report(
+                tokio::task::spawn_blocking(move || run_restart_subcommand(raw_args))
+                    .await
+                    .map_err(|e| std::io::Error::other(format!("restart task failed: {e}")))
+                    .and_then(|r| r),
+            )
+        }
+        Some("status") => {
+            raw_args.remove(0);
+            match tokio::task::spawn_blocking(move || run_status_subcommand(raw_args)).await {
+                Ok(Ok(true)) => std::process::ExitCode::SUCCESS,
+                Ok(Ok(false)) => std::process::ExitCode::FAILURE,
+                Ok(Err(e)) => {
+                    eprintln!("blitzkrieg: {e}");
+                    std::process::ExitCode::FAILURE
+                }
+                Err(e) => {
+                    eprintln!("blitzkrieg: status task failed: {e}");
+                    std::process::ExitCode::FAILURE
+                }
+            }
+        }
+        Some("logs") => {
+            raw_args.remove(0);
+            report(
+                tokio::task::spawn_blocking(move || run_logs_subcommand(raw_args))
+                    .await
+                    .map_err(|e| std::io::Error::other(format!("logs task failed: {e}")))
+                    .and_then(|r| r),
+            )
+        }
+        Some("service") => {
+            raw_args.remove(0);
+            report(
+                tokio::task::spawn_blocking(move || run_service_subcommand(raw_args))
+                    .await
+                    .map_err(|e| std::io::Error::other(format!("service task failed: {e}")))
                     .and_then(|r| r),
             )
         }
@@ -712,12 +770,11 @@ async fn run_web_subcommand(args: Vec<String>) -> std::io::Result<()> {
 }
 
 /// `blitzkrieg stop [--socket <path>] [--timeout <sec>]` — stop the stack on
-/// one socket. The heavy lifting (scanning, ownership, escalation, stale-socket
-/// cleanup) lives in [`stop_stack::run`] so it can be unit-tested; this wrapper
-/// only parses the two flags and maps the exit code.
+/// Stop the background process group (if any) and the stack attached to
+/// one socket.
 fn run_stop_subcommand(args: Vec<String>) -> std::io::Result<()> {
     let mut socket = resolve_socket_path();
-    let mut grace = Duration::from_secs(5);
+    let mut grace = Duration::from_secs(daemon::DEFAULT_STOP_GRACE_SECS);
     let mut iter = args.into_iter();
     while let Some(a) = iter.next() {
         match a.as_str() {
@@ -738,12 +795,166 @@ fn run_stop_subcommand(args: Vec<String>) -> std::io::Result<()> {
             other => eprintln!("ignoring unknown arg: {other}"),
         }
     }
-    let code = stop_stack::run(&socket, grace);
-    if code == 0 {
-        Ok(())
-    } else {
-        std::process::exit(code)
+    daemon::stop(&socket, grace)
+}
+
+fn run_start_subcommand(args: Vec<String>) -> std::io::Result<()> {
+    let mut mode = "dry".to_string();
+    let mut replace = false;
+    let mut socket = resolve_socket_path();
+    let mut passthrough = Vec::new();
+    let mut iter = args.into_iter();
+    while let Some(a) = iter.next() {
+        match a.as_str() {
+            "--mode" => {
+                if let Some(m) = iter.next() {
+                    mode = m;
+                }
+            }
+            "--replace" => replace = true,
+            "--socket" => {
+                if let Some(s) = iter.next() {
+                    socket = s;
+                }
+            }
+            "--help" | "-h" => {
+                println!(
+                    "blitzkrieg start [--mode <dry|live>] [--replace] [--socket <path>] [run flags...]"
+                );
+                return Ok(());
+            }
+            other => passthrough.push(other.to_string()),
+        }
     }
+    daemon::start(&daemon::StartOptions {
+        mode,
+        replace,
+        socket,
+        passthrough_args: passthrough,
+    })?;
+    Ok(())
+}
+
+fn run_restart_subcommand(args: Vec<String>) -> std::io::Result<()> {
+    let mut mode: Option<String> = None;
+    let mut socket = resolve_socket_path();
+    let mut passthrough = Vec::new();
+    let mut iter = args.into_iter();
+    while let Some(a) = iter.next() {
+        match a.as_str() {
+            "--mode" => {
+                if let Some(m) = iter.next() {
+                    mode = Some(m);
+                }
+            }
+            "--socket" => {
+                if let Some(s) = iter.next() {
+                    socket = s;
+                }
+            }
+            "--help" | "-h" => {
+                println!("blitzkrieg restart [--mode <dry|live>] [--socket <path>] [run flags...]");
+                return Ok(());
+            }
+            other => passthrough.push(other.to_string()),
+        }
+    }
+    daemon::restart(mode, socket, passthrough)?;
+    Ok(())
+}
+
+fn run_status_subcommand(args: Vec<String>) -> std::io::Result<bool> {
+    let mut socket = resolve_socket_path();
+    let mut iter = args.into_iter();
+    while let Some(a) = iter.next() {
+        match a.as_str() {
+            "--socket" => {
+                if let Some(s) = iter.next() {
+                    socket = s;
+                }
+            }
+            "--help" | "-h" => {
+                println!("blitzkrieg status [--socket <path>]");
+                return Ok(true);
+            }
+            other => eprintln!("ignoring unknown arg: {other}"),
+        }
+    }
+    daemon::status(&socket)
+}
+
+fn run_logs_subcommand(args: Vec<String>) -> std::io::Result<()> {
+    let mut follow = false;
+    let mut lines: usize = 100;
+    let mut iter = args.into_iter();
+    while let Some(a) = iter.next() {
+        match a.as_str() {
+            "-f" | "--follow" => follow = true,
+            "-n" | "--lines" => {
+                if let Some(v) = iter.next().and_then(|v| v.parse::<usize>().ok()) {
+                    lines = v;
+                }
+            }
+            "--help" | "-h" => {
+                println!("blitzkrieg logs [-f|--follow] [-n|--lines <N>]");
+                return Ok(());
+            }
+            other => eprintln!("ignoring unknown arg: {other}"),
+        }
+    }
+    daemon::logs(follow, lines)
+}
+
+fn run_service_subcommand(args: Vec<String>) -> std::io::Result<()> {
+    let mut iter = args.into_iter();
+    let Some(sub) = iter.next() else {
+        println!(
+            "USAGE: blitzkrieg service <install [--mode <dry|live>] [--replace] | uninstall | status | restart>"
+        );
+        return Ok(());
+    };
+    if sub == "--help" || sub == "-h" {
+        println!(
+            "USAGE: blitzkrieg service <install [--mode <dry|live>] [--replace] | uninstall | status | restart>"
+        );
+        return Ok(());
+    }
+    let mut socket = resolve_socket_path();
+    let action = match sub.as_str() {
+        "install" => {
+            let mut mode = "dry".to_string();
+            let mut replace = false;
+            while let Some(a) = iter.next() {
+                match a.as_str() {
+                    "--mode" => {
+                        if let Some(m) = iter.next() {
+                            mode = m;
+                        }
+                    }
+                    "--replace" => replace = true,
+                    "--socket" => {
+                        if let Some(s) = iter.next() {
+                            socket = s;
+                        }
+                    }
+                    other => eprintln!("ignoring unknown arg: {other}"),
+                }
+            }
+            service::ServiceAction::Install { mode, replace }
+        }
+        "uninstall" => service::ServiceAction::Uninstall,
+        "status" => service::ServiceAction::Status,
+        "restart" => service::ServiceAction::Restart,
+        other => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "unknown service action '{other}' (expected install|uninstall|status|restart)"
+                ),
+            ));
+        }
+    };
+    service::execute(action, &socket)
 }
 
 /// `blitzkrieg doctor [--json] [--socket <path>]` — is it the venue, the host,

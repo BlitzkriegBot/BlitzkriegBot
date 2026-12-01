@@ -143,6 +143,30 @@ blitzkrieg run
 
 **下一步**：创建或选择策略，确认账户绑定及 dry 模式，再按账户启用。
 
+### 后台运行与 VPS 7×24 托管
+
+**原生后台守护**（自动脱离终端、写 `data/blitzkrieg.pid`，日志输出至 `data/logs/blitzkrieg.log` 并自动轮转）：
+
+| 命令 | 说明 |
+| :--- | :--- |
+| `blitzkrieg start --mode dry` | 后台启动（检测到残留旧内核时默认报错拦截） |
+| `blitzkrieg start --mode dry --replace` | 先优雅停止残留旧内核/网关再后台启动，避免 WebUI 只读接管 |
+| `blitzkrieg status` | 查看网关与内核 PID/PGID、模式、运行时长与 IPC 状态 |
+| `blitzkrieg logs -f -n 100` | 实时跟踪最近 100 行后台日志 |
+| `blitzkrieg restart` | 沿用上次模式重启整个后台进程组（可加 `--mode live` 切换） |
+| `blitzkrieg stop` | 优雅停止后台进程组与残留内核（等待 15s 后兜底强杀并清理 PID 文件） |
+
+**VPS 7×24 系统服务托管**（Linux `systemd` / macOS `launchd` 一键装机，替代手动编写 unit 文件）：
+
+```bash
+blitzkrieg service install --mode dry --replace   # 安装并立即启动（内置 KillMode=control-group 与 LimitNOFILE=65535）
+blitzkrieg service status                         # 查看系统服务状态
+blitzkrieg service restart                        # 重启系统服务
+blitzkrieg service uninstall                      # 停止并移除系统服务
+```
+
+> **提示**：前台 `run`、后台 `start` 与 `service` 均自动读取工作目录下的 `.env`。如 VPS 需要代理（`HTTP_PROXY` / `HTTPS_PROXY`），请写入 `.env`，不要仅在交互式终端 `export`。
+
 <details>
 <summary><b>Windows 用户：用 WSL2 安装</b>（本平台原生不支持 Windows，依赖 Unix 域套接字）</summary>
 

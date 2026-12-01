@@ -761,9 +761,18 @@ fn execution_price_for(
     if !fill_policy.immediate() || slippage <= Decimal::ZERO {
         return price;
     }
+    use rust_decimal::RoundingStrategy;
+    // Align taker crossing limits to the 0.01 tick grid (valid under both 0.01
+    // and 0.001 regimes): e.g. a 0.971/0.979 TakeProfit sell with 0.03 slippage
+    // lands on 0.94 instead of 0.941/0.949, preventing INVALID_ORDER_MIN_TICK_SIZE
+    // rejections inside the 0.04..=0.96 cent-tick band.
     match side {
-        Side::Buy => (price + slippage).min(Decimal::new(99, 2)),
-        Side::Sell => (price - slippage).max(Decimal::new(1, 2)),
+        Side::Buy => (price + slippage)
+            .round_dp_with_strategy(2, RoundingStrategy::AwayFromZero)
+            .min(Decimal::new(99, 2)),
+        Side::Sell => (price - slippage)
+            .round_dp_with_strategy(2, RoundingStrategy::ToZero)
+            .max(Decimal::new(1, 2)),
     }
 }
 
@@ -1592,6 +1601,21 @@ mod tests {
                 tick,
             ),
             Decimal::new(89, 2)
+        );
+        // Sub-cent prices crossing into the 0.01 tick band align outward so
+        // PolySimulator never rejects with INVALID_ORDER_MIN_TICK_SIZE.
+        let slip3 = Decimal::new(3, 2);
+        assert_eq!(
+            execution_price_for(Side::Sell, FillPolicy::Taker, Decimal::new(971, 3), slip3),
+            Decimal::new(94, 2)
+        );
+        assert_eq!(
+            execution_price_for(Side::Sell, FillPolicy::Taker, Decimal::new(979, 3), slip3),
+            Decimal::new(94, 2)
+        );
+        assert_eq!(
+            execution_price_for(Side::Buy, FillPolicy::Taker, Decimal::new(31, 3), slip3),
+            Decimal::new(7, 2)
         );
     }
 }

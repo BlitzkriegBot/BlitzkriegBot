@@ -250,8 +250,8 @@ function bk_evaluate()
     local t_min = int_param(params, "min_time_left", 45)
     local t_max = int_param(params, "max_time_left", 60)
     local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.02"
-    local max_spread = dec_from_str(max_spread_raw) or dec_from_str("0.02")
-    local zero_dec = dec_from_str("0")
+    local max_spread = dec_parse(max_spread_raw) or dec_parse("0.02")
+    local zero_dec = dec_parse("0")
     local tl = round.time_left_sec
     local held = held_index()
 
@@ -282,8 +282,8 @@ function bk_evaluate()
                     if book ~= nil and book.fresh == true then
                         local spread_ok = true
                         if max_spread ~= nil and zero_dec ~= nil and dec_cmp(max_spread, zero_dec) > 0 then
-                            local bid_d = dec_from_str(book.best_bid)
-                            local ask_d = dec_from_str(book.best_ask)
+                            local bid_d = dec_parse(book.best_bid)
+                            local ask_d = dec_parse(book.best_ask)
                             if bid_d == nil or ask_d == nil then
                                 spread_ok = false
                             else

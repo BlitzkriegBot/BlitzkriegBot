@@ -25,8 +25,14 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// Official Polymarket PolyBolt endpoint carrying Chainlink 60s TWAP.
 pub const POLYBOLT_WS_URL: &str = "wss://ws-live-v2.polymarket.com/ws";
-/// Public RTDS fallback endpoint for credential-free dry sessions.
+/// Legacy public RTDS endpoint (Polymarket retired price topics here in favor of PolyBolt).
 pub const RTDS_WS_URL: &str = "wss://ws-live-data.polymarket.com";
+/// Credential-free global Binance market-data WebSocket base (no geo-block, no API key).
+pub const BINANCE_PUBLIC_WS_BASE: &str = "wss://data-stream.binance.vision/stream";
+/// Credential-free Coinbase Exchange public ticker WebSocket fallback.
+pub const COINBASE_PUBLIC_WS_URL: &str = "wss://ws-feed.exchange.coinbase.com";
+/// Minimum per-asset emit interval for high-frequency public spot feeds (250 ms = up to 4 Hz).
+const PUBLIC_SPOT_EMIT_MIN_MS: i64 = 250;
 /// Settlement TWAP window in seconds.
 pub const TWAP_WINDOW_SECS: u64 = 60;
 const TWAP_WINDOW_MS: i64 = (TWAP_WINDOW_SECS as i64) * 1_000;
@@ -322,6 +328,93 @@ pub fn parse_rtds_frame(text: &str) -> Option<RtdsTick> {
     }
 }
 
+/// Build the Binance combined-stream URL for the configured assets (`btcusdt@bookTicker`, etc.).
+pub fn build_binance_public_url(base: &str, assets: &[String]) -> String {
+    let mut streams: Vec<String> = assets
+        .iter()
+        .filter_map(|a| normalize_asset(a))
+        .map(|a| format!("{}usdt@bookTicker", a.to_ascii_lowercase()))
+        .collect();
+    streams.sort();
+    streams.dedup();
+    if streams.is_empty() {
+        streams = vec![
+            "btcusdt@bookTicker".into(),
+            "ethusdt@bookTicker".into(),
+            "solusdt@bookTicker".into(),
+            "xrpusdt@bookTicker".into(),
+        ];
+    }
+    let sep = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{sep}streams={}", streams.join("/"))
+}
+
+/// Build a Coinbase Exchange public ticker subscribe frame for the configured assets.
+pub fn build_coinbase_subscribe(assets: &[String]) -> String {
+    let mut products: Vec<String> = assets
+        .iter()
+        .filter_map(|a| normalize_asset(a))
+        .map(|a| format!("{a}-USD"))
+        .collect();
+    products.sort();
+    products.dedup();
+    if products.is_empty() {
+        products = vec![
+            "BTC-USD".into(),
+            "ETH-USD".into(),
+            "SOL-USD".into(),
+            "XRP-USD".into(),
+        ];
+    }
+    json!({
+        "type": "subscribe",
+        "product_ids": products,
+        "channels": ["ticker"],
+    })
+    .to_string()
+}
+
+/// Parse a Binance combined-stream `bookTicker` frame into a raw spot tick
+/// using the `(best_bid + best_ask) / 2` midpoint.
+pub fn parse_binance_public_frame(text: &str, now_ms: i64) -> Option<ChainlinkTick> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let data = v.get("data").unwrap_or(&v);
+    let sym = data.get("s").and_then(Value::as_str)?;
+    let asset = normalize_asset(sym)?;
+    let bid = data.get("b").and_then(|x| parse_decimal_value(x, false))?;
+    let ask = data.get("a").and_then(|x| parse_decimal_value(x, false))?;
+    let mid = ((bid + ask) / Decimal::from(2)).round_dp(8).normalize();
+    let trade_time = data
+        .get("E")
+        .and_then(Value::as_i64)
+        .or_else(|| data.get("T").and_then(Value::as_i64))
+        .unwrap_or(now_ms);
+    Some(ChainlinkTick {
+        asset,
+        price: mid,
+        trade_time,
+        source: Some("binance_public_twap60".to_string()),
+    })
+}
+
+/// Parse a Coinbase Exchange `ticker` frame into a raw spot tick.
+pub fn parse_coinbase_public_frame(text: &str, now_ms: i64) -> Option<ChainlinkTick> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v.get("type").and_then(Value::as_str) != Some("ticker") {
+        return None;
+    }
+    let product_id = v.get("product_id").and_then(Value::as_str)?;
+    let asset = normalize_asset(product_id.split('-').next()?)?;
+    let price = v.get("price").and_then(|x| parse_decimal_value(x, false))?;
+    let trade_time = now_ms;
+    Some(ChainlinkTick {
+        asset,
+        price,
+        trade_time,
+        source: Some("coinbase_public_twap60".to_string()),
+    })
+}
+
 /// Step-function 60-second time-weighted average price (TWAP) tracker.
 /// Used only as a local fallback when raw `crypto_prices_chainlink` ticks arrive
 /// without native `crypto_prices_twap_sixty` frames.
@@ -390,33 +483,52 @@ impl TwapWindow {
 /// oracle timestamp as `trade_time`.
 pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec<String>) -> ! {
     let mut attempt: u32 = 0;
+    let mut public_source_idx: usize = 0;
+    let mut polybolt_backoff_until: Option<Instant> = None;
     loop {
         let creds = ClobCreds::from_env();
-        let outcome = if let Some(c) = creds {
+        let polybolt_ready =
+            creds.is_some() && polybolt_backoff_until.is_none_or(|until| Instant::now() >= until);
+        let outcome = if polybolt_ready {
+            let c = creds.as_ref().expect("checked is_some");
             let url = std::env::var("CHAINLINK_WS_URL")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| POLYBOLT_WS_URL.to_string());
-            run_polybolt_session(&host, &url, &assets, &c).await
-        } else {
-            let url = std::env::var("CHAINLINK_RTDS_URL")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| RTDS_WS_URL.to_string());
+            run_polybolt_session(&host, &url, &assets, c).await
+        } else if let Some(rtds_url) = std::env::var("CHAINLINK_RTDS_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+        {
             tracing::info!(
                 target: "chainlink",
-                "CLOB L2 credentials absent — using public RTDS fallback ({url}); set POLYMARKET_API_KEY/POLYMARKET_SECRET/POLYMARKET_PASSPHRASE for PolyBolt price.crypto.twap"
+                "using explicit CHAINLINK_RTDS_URL ({rtds_url})"
             );
-            run_rtds_session(&host, &url, &assets).await
+            run_rtds_session(&host, &rtds_url, &assets).await
+        } else {
+            let source = if public_source_idx.is_multiple_of(2) {
+                PublicSpotSource::Binance
+            } else {
+                PublicSpotSource::Coinbase
+            };
+            tracing::info!(
+                target: "chainlink",
+                "using credential-free public spot 60s TWAP fallback (source={source:?}); set POLYMARKET_API_KEY/POLYMARKET_SECRET/POLYMARKET_PASSPHRASE for official PolyBolt price.crypto.twap"
+            );
+            let res = run_public_spot_session(&host, source, &assets).await;
+            if matches!(res, SessionEnd::Error) {
+                public_source_idx = public_source_idx.wrapping_add(1);
+            }
+            res
         };
 
         match outcome {
             SessionEnd::AuthRejected(reason) => {
-                tracing::error!(
+                tracing::warn!(
                     target: "chainlink",
-                    "PolyBolt rejected credentials/policy ({reason}); pausing 60s before re-checking env"
+                    "PolyBolt rejected credentials/policy ({reason}); falling back to public spot 60s TWAP for 5m before retrying PolyBolt"
                 );
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                polybolt_backoff_until = Some(Instant::now() + Duration::from_secs(300));
                 attempt = 0;
             }
             SessionEnd::ServerDrain => {
@@ -432,12 +544,151 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                 tokio::time::sleep(Duration::from_secs(RECONNECT_MIN_SEC)).await;
             }
             SessionEnd::Error => {
+                if polybolt_ready && attempt >= 2 {
+                    tracing::warn!(
+                        target: "chainlink",
+                        "PolyBolt unavailable after {attempt} retries — falling back to public spot 60s TWAP for 2m"
+                    );
+                    polybolt_backoff_until = Some(Instant::now() + Duration::from_secs(120));
+                    attempt = 0;
+                    continue;
+                }
                 let pause = (RECONNECT_MIN_SEC.saturating_mul(1u64 << attempt.min(4)))
                     .min(RECONNECT_MAX_SEC);
                 attempt = attempt.saturating_add(1);
                 tokio::time::sleep(Duration::from_secs(pause)).await;
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PublicSpotSource {
+    Binance,
+    Coinbase,
+}
+
+async fn run_public_spot_session(
+    host: &std::sync::Arc<dyn MarketHost>,
+    source: PublicSpotSource,
+    assets: &[String],
+) -> SessionEnd {
+    let started = Instant::now();
+    let url = match source {
+        PublicSpotSource::Binance => {
+            let base = std::env::var("CHAINLINK_PUBLIC_SPOT_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| BINANCE_PUBLIC_WS_BASE.to_string());
+            build_binance_public_url(&base, assets)
+        }
+        PublicSpotSource::Coinbase => COINBASE_PUBLIC_WS_URL.to_string(),
+    };
+    let (ws, _) = match crate::proxy::connect(&url).await {
+        Ok(ok) => ok,
+        Err(e) => {
+            tracing::warn!(target: "chainlink", "public spot ({source:?}) connect failed: {e}");
+            return SessionEnd::Error;
+        }
+    };
+    let (mut write, mut read) = ws.split();
+    if matches!(source, PublicSpotSource::Coinbase) {
+        let sub_frame = build_coinbase_subscribe(assets);
+        if let Err(e) = write.send(Message::text(sub_frame)).await {
+            tracing::warn!(target: "chainlink", "coinbase subscribe send failed: {e}");
+            return SessionEnd::Error;
+        }
+    }
+
+    emit_connected_marker(host).await;
+    tracing::info!(
+        target: "chainlink",
+        "connected to public spot 60s TWAP fallback ({source:?}) for {} asset(s)",
+        assets.len()
+    );
+
+    let mut ping = tokio::time::interval(Duration::from_secs(POLYBOLT_PING_SEC));
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    ping.tick().await;
+
+    let mut last_data_rx = Instant::now();
+    let mut saw_tick = false;
+    let allowed_assets = rtds_allowed_assets(assets);
+    let mut twap_windows: HashMap<String, TwapWindow> = HashMap::new();
+    let mut last_emit_ms: HashMap<String, i64> = HashMap::new();
+
+    loop {
+        let idle = Duration::from_secs(RTDS_DATA_IDLE_TIMEOUT_SEC)
+            .checked_sub(last_data_rx.elapsed())
+            .unwrap_or(Duration::ZERO);
+        tokio::select! {
+            _ = ping.tick() => {
+                if let Err(e) = write.send(Message::Ping(Vec::new().into())).await {
+                    tracing::warn!(target: "chainlink", "public spot ({source:?}) ping failed: {e}");
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(idle) => {
+                tracing::warn!(
+                    target: "chainlink",
+                    "public spot ({source:?}) data idle timeout after {RTDS_DATA_IDLE_TIMEOUT_SEC}s — switching source"
+                );
+                break;
+            }
+            next = read.next() => {
+                match next {
+                    Some(Ok(Message::Text(txt))) => {
+                        let now = blitzkrieg_bk_contract::net::now_ms();
+                        let parsed = match source {
+                            PublicSpotSource::Binance => parse_binance_public_frame(&txt, now),
+                            PublicSpotSource::Coinbase => parse_coinbase_public_frame(&txt, now),
+                        };
+                        if let Some(tick) = parsed {
+                            let silence_ms = last_data_rx.elapsed().as_millis();
+                            last_data_rx = Instant::now();
+                            if !allowed_assets.is_empty() && !allowed_assets.contains(&tick.asset) {
+                                continue;
+                            }
+                            let win = twap_windows.entry(tick.asset.clone()).or_default();
+                            win.push(tick.trade_time, tick.price);
+                            let should_emit = last_emit_ms
+                                .get(&tick.asset)
+                                .is_none_or(|&prev| now.saturating_sub(prev) >= PUBLIC_SPOT_EMIT_MIN_MS);
+                            if should_emit && let Some(avg) = win.twap_60s(tick.trade_time) {
+                                last_emit_ms.insert(tick.asset.clone(), now);
+                                if saw_tick && silence_ms >= WS_SILENCE_LOG_MS {
+                                    tracing::warn!(
+                                        target: "chainlink",
+                                        "public spot ({source:?}) gap silence_ms={silence_ms} asset={}",
+                                        tick.asset
+                                    );
+                                }
+                                saw_tick = true;
+                                host.on_spot(SpotUpdate {
+                                    asset: tick.asset,
+                                    price: avg,
+                                    ts_ms: now,
+                                    trade_time: Some(tick.trade_time),
+                                })
+                                .await;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = write.send(Message::Pong(p)).await;
+                    }
+                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+    }
+
+    if started.elapsed() > Duration::from_secs(60) && saw_tick {
+        SessionEnd::HealthyThenDisconnected
+    } else {
+        SessionEnd::Error
     }
 }
 
@@ -718,6 +969,21 @@ async fn run_rtds_session(
                         {
                             continue;
                         }
+                        if let Ok(v) = serde_json::from_str::<Value>(&txt)
+                            && let Some(code) = v.get("statusCode").and_then(Value::as_u64)
+                            && code >= 400
+                        {
+                            let msg = v
+                                .get("body")
+                                .and_then(|b| b.get("message"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("unknown");
+                            tracing::warn!(
+                                target: "chainlink",
+                                "rtds server rejected subscription statusCode={code} message={msg}"
+                            );
+                            break;
+                        }
                         if let Some(parsed) = parse_rtds_frame(&txt) {
                             let silence_ms = last_data_rx.elapsed().as_millis();
                             last_data_rx = Instant::now();
@@ -899,5 +1165,39 @@ mod tests {
         assert!(allowed.contains("ETH"));
         assert!(allowed.contains("SOL"));
         assert!(!allowed.contains("DOGE"));
+    }
+    #[test]
+    fn builds_public_spot_binance_url_and_coinbase_subscribe() {
+        let assets = vec!["BTC".into(), "ethusd".into(), "SOL".into()];
+        let url = build_binance_public_url(BINANCE_PUBLIC_WS_BASE, &assets);
+        assert!(url.starts_with("wss://data-stream.binance.vision/stream?streams="));
+        assert!(url.contains("btcusdt@bookTicker"));
+        assert!(url.contains("ethusdt@bookTicker"));
+        assert!(url.contains("solusdt@bookTicker"));
+
+        let cb: Value = serde_json::from_str(&build_coinbase_subscribe(&assets)).unwrap();
+        assert_eq!(cb["type"], "subscribe");
+        let prods: Vec<&str> = cb["product_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(prods, vec!["BTC-USD", "ETH-USD", "SOL-USD"]);
+    }
+
+    #[test]
+    fn parses_binance_book_ticker_and_coinbase_ticker_frames() {
+        let binance_frame = r#"{"stream":"btcusdt@bookTicker","data":{"u":1,"s":"BTCUSDT","b":"90000.00","B":"1.2","a":"90002.00","A":"0.8"}}"#;
+        let bt = parse_binance_public_frame(binance_frame, 1_775_000_000_000).unwrap();
+        assert_eq!(bt.asset, "BTC");
+        assert_eq!(bt.price, Decimal::from(90_001));
+        assert_eq!(bt.trade_time, 1_775_000_000_000);
+
+        let coinbase_frame = r#"{"type":"ticker","product_id":"ETH-USD","price":"3250.50","time":"2026-12-01T02:00:00.000000Z"}"#;
+        let ct = parse_coinbase_public_frame(coinbase_frame, 1_775_000_000_000).unwrap();
+        assert_eq!(ct.asset, "ETH");
+        assert_eq!(ct.price, Decimal::from_str("3250.50").unwrap());
+        assert!(ct.trade_time > 1_700_000_000_000);
     }
 }

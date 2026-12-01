@@ -37,7 +37,7 @@ SUBCOMMANDS:
   run            Start trading core and UI together in foreground (default)
                  choose the UI with --tui / --web (default: web)
   start          Start in background (setsid detached, logs to data/logs/blitzkrieg.log)
-                 --mode <dry|live> (default: dry), --replace (stop existing stack first)
+                 --mode <dry|live> (optional; defaults to .env DRY_RUN), --replace
   stop           Stop the background process group & core attached to the socket
   restart        Restart background daemon (--mode <dry|live> optional)
   status         Show daemon PID/PGID, mode, uptime, and IPC status
@@ -799,7 +799,7 @@ fn run_stop_subcommand(args: Vec<String>) -> std::io::Result<()> {
 }
 
 fn run_start_subcommand(args: Vec<String>) -> std::io::Result<()> {
-    let mut mode = "dry".to_string();
+    let mut mode: Option<String> = None;
     let mut replace = false;
     let mut socket = resolve_socket_path();
     let mut passthrough = Vec::new();
@@ -808,7 +808,7 @@ fn run_start_subcommand(args: Vec<String>) -> std::io::Result<()> {
         match a.as_str() {
             "--mode" => {
                 if let Some(m) = iter.next() {
-                    mode = m;
+                    mode = Some(m);
                 }
             }
             "--replace" => replace = true,
@@ -922,13 +922,13 @@ fn run_service_subcommand(args: Vec<String>) -> std::io::Result<()> {
     let mut socket = resolve_socket_path();
     let action = match sub.as_str() {
         "install" => {
-            let mut mode = "dry".to_string();
+            let mut mode: Option<String> = None;
             let mut replace = false;
             while let Some(a) = iter.next() {
                 match a.as_str() {
                     "--mode" => {
                         if let Some(m) = iter.next() {
-                            mode = m;
+                            mode = Some(m);
                         }
                     }
                     "--replace" => replace = true,

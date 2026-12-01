@@ -1,3 +1,9 @@
+---
+title: 100 USDC 实盘配置
+description: 仅在明确授权实盘时使用的小资金配置清单。
+outline: [2, 3]
+---
+
 # 100 USDC 实盘配置（显式选用）
 
 本金按 100 USDC 算。这份配置不会变成默认启动。`.env.example` 里的 `DRY_RUN` 仍然是 `true`。只有 `user_layer/configs/production-live-100u.env` 把 `DRY_RUN` 写成 `false`，而且要你自己 source，或者跑下面的 `--arm-orders`。

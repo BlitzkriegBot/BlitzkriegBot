@@ -192,17 +192,18 @@ blitzkrieg run
 
 ## 文档导航
 
-| 文档 | 内容 |
+完整文档站按七个章节组织，建议从 [docs/getting-started.md](./docs/getting-started.md) 进入。
+
+| 章节 | 入口 |
 | --- | --- |
-| [docs/FEATURES.md](./docs/FEATURES.md) | 功能清单与**证据分级**（哪个功能被什么验证过） |
-| [docs/rust-core/ARCHITECTURE.md](./docs/rust-core/ARCHITECTURE.md) | Rust 分层架构与**三大 API**总览 |
-| [docs/rust-core/EXTENSION_GUIDE.md](./docs/rust-core/EXTENSION_GUIDE.md) | **BlitzkriegExtensionAPI**：新增一个市场/数据源扩展 |
-| [docs/rust-core/STRATEGY_GUIDE.md](./docs/rust-core/STRATEGY_GUIDE.md) | **BlitzkriegStrategy API**：编写与加载策略 |
-| [docs/rust-core/INTERFACES.md](./docs/rust-core/INTERFACES.md) | 内核 ↔ 用户层 UDS JSON-RPC 2.0 契约 |
-| [docs/VERSIONING.md](./docs/VERSIONING.md) | 版本单事实来源与发布流水线 |
-| [scripts/README.md](./scripts/README.md) | 运维脚本手册（看门狗/备份/巡检） |
-| [CONTRIBUTING.md](./CONTRIBUTING.md) | 贡献流程（架构红线与门禁是硬性的） |
-| [.env.example](./.env.example) | 环境变量全家福（`BK_*` / `BLITZKRIEG_*` / `POLYMARKET_*`） |
+| 01 快速开始 | [快速开始](./docs/getting-started.md) · [术语表](./docs/glossary.md) |
+| 02 核心架构与概念 | [架构与运行模型](./docs/architecture.md) · [多账户与隔离](./docs/accounts.md) · [功能与验证范围](./docs/FEATURES.md) |
+| 03 策略与交易引擎 | [late_favorite](./docs/late-favorite.md) · [智能交易](./docs/smart-trading.md) · [跨所套利](./docs/arbitrage.md) · [策略编写指南](./docs/rust-core/STRATEGY_GUIDE.md) |
+| 04 风控、账本与资金 | [账本与风控](./docs/risk-and-ledger.md) · [容量与权益](./docs/CAPACITY_AND_EQUITY.md) |
+| 05 运维、性能与带宽 | [运行与升级](./docs/operations.md) · [延迟与带宽](./docs/latency-and-bandwidth.md) |
+| 06 面板与 API | [面板与 API](./docs/panel-and-api.md) · [接口契约](./docs/rust-core/INTERFACES.md) |
+| 07 更新日志与发布 | [0.4.3 发布说明](./docs/release-notes-v0.4.3.md) · [更新日志](./CHANGELOG.md) |
+| 开发者补充 | [扩展开发指南](./docs/rust-core/EXTENSION_GUIDE.md) · [版本管理](./docs/VERSIONING.md) · [scripts/README.md](./scripts/README.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [.env.example](./.env.example) |
 
 **三大 API**（UI 框架由 `ui/` 下的 BlitzkriegUIKit 提供，含 Web 网关与 Vue 面板）：
 

@@ -1,3 +1,9 @@
+---
+title: 版本管理体系
+description: 版本号单事实来源、发布流水线与门禁设计。
+outline: [2, 3]
+---
+
 # 版本管理体系（VERSIONING）
 
 > 适用：BlitzkriegBot（Rust workspace + Lua 沙箱 + 系统级风控 + TUI/WebUI）

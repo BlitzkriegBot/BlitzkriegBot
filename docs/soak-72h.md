@@ -1,3 +1,9 @@
+---
+title: 72 小时 dry-run 清单
+description: 第一次启用或大改参数后的模拟观察清单。
+outline: [2, 3]
+---
+
 # 72 小时 dry-run 清单
 
 预检不启动内核，也不改 `DRY_RUN`。

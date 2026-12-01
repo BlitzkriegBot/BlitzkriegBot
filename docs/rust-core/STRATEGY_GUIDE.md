@@ -1,3 +1,9 @@
+---
+title: 策略编写指南
+description: 编写与加载 Blueprint / Lua 策略的权威指南。
+outline: [2, 3]
+---
+
 # 用户层策略编写指南（STRATEGY_GUIDE）
 
 > **一句话**：你写策略"逻辑"，内核执行"交易"。
@@ -110,7 +116,7 @@ typedef struct {
   纯手写 raw ABI v2，是内核测试 `tests/foreign_parity.rs` 加载的那一份，也是本指南全文的
   参照物）。它同时是**唯一**留在树里的 cdylib：内核曾经自带 5 个示例策略
   （`spread_arb` / `trend_follow` / `mean_reversion` / `pair_arb` / `dog`），已全部删除
-  （见 [CHANGELOG.md](../../CHANGELOG.md)）；算法仍在 `user_layer/strategy_logic/`。
+  （见 [更新日志](/changelog)）；算法仍在 `user_layer/strategy_logic/`。
 
 ## 2. 契约
 
@@ -236,7 +242,7 @@ node scripts/strategy-devcheck.mjs my_dip_fade
 3. **不可被他人改写**：库文件 world-writable（任何本地用户可改）直接拒绝。
 
 注意这是**来源与批准**的门禁，不是沙箱：dlopen 与内核同进程、同权限，被批准的库
-能做什么由它自己决定（残余风险见 [SECURITY.md](../../SECURITY.md)）。
+能做什么由它自己决定（残余风险见仓库根目录 `SECURITY.md`）。
 
 ### 3.3 策略实现与分发（0 内核耦合）
 
@@ -249,7 +255,7 @@ node scripts/strategy-devcheck.mjs my_dip_fade
 `pair_arb`（完整集配对套利）与 `dog`（疯狗，SafeStrategy 模板范例）——它们的 crate、
 嵌套工作区与默认启用清单条目**已全部删除**，动机是这五个的实测结论一致为负且互相纠缠到
 无法维护；每个策略的实测数字、随之退役的门禁、以及算法留在哪里的清单见
-[CHANGELOG.md](../../CHANGELOG.md)。
+[更新日志](/changelog)。
 
 - 算法本身**没有删**：`user_layer/strategy_logic/` 仍持有 `spread_arb` / `trend_follow` /
   `mean_reversion` 的纯逻辑（`evaluate_spread_arb` 等），内核的 `--spread-arb-*` /
@@ -278,7 +284,7 @@ blitzkrieg-core --backtest <archive.jsonl> --engine --enable-strategy my_strateg
 加载进自驱动引擎的用户策略**默认禁用**：`strategy.list` 会显示它，但必须 `strategy.enable` 之后才会参与下单。
 
 > 被删掉的那五个策略的形态记录（触发条件、定价方式、旋钮清单、实测结论与定标依据）不在
-> 本节保留——它们的源码与文档一并删除，结论汇总在 [CHANGELOG.md](../../CHANGELOG.md)。
+> 本节保留——它们的源码与文档一并删除，结论汇总在 [更新日志](/changelog)。
 > 需要这些数字时读 CHANGELOG，而不是从本节反推：本节现在只描述**内核侧仍然存在的机制**。
 
 ### 3.4 多策略并发（P-1.1）
@@ -392,7 +398,7 @@ blitzkrieg-core --backtest <archive.jsonl> --engine --enable-strategy my_strateg
   要恢复它，先让树里重新有一个声明 `timing` 豁免的策略库。
 
 > 运维侧「谁可以批准某策略豁免」的授权层（与策略自声明正交的二次授信）**明确不在 E2-b 范围**，
-> 记为 [DECISIONS_PENDING D-16](../DECISIONS_PENDING.md)。
+> 记为 DECISIONS_PENDING D-16（该决策簿已从公开文档树撤出，仅作历史引用）。
 
 ### 3.6 可进化旋钮的自证（E2-c / #28）
 

@@ -694,6 +694,8 @@ impl Core {
 
     // ── Maintenance: pending-fill retry + maker→taker escalation + exits ────
     pub fn tick(&mut self, now_ms: i64) -> CoreResult<()> {
+        // A folded run of identical rejections lands once its window closes.
+        self.intent_audit.flush_due(now_ms);
         // #351: advance in-flight taker legs — the tick path covers rounds
         // where the clock moves without data events (the replay tail keeps
         // reporting legs after the last event). A no-op when no leg waits.

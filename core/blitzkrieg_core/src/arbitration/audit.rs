@@ -1,8 +1,14 @@
 //! The audit trail (DEV_V0_3 §3.4): every suggestion, approved or rejected,
-//! lands as ONE line in `data/audit/intents.jsonl`.
+//! is accounted for in `data/audit/intents.jsonl`.
 //!
 //! Rules the design fixes here:
-//! * one JSON line per intent, appended with `O_APPEND` so concurrent
+//! * one JSON line per intent, except a run of IDENTICAL rejections (same
+//!   account, strategy, suggestion, decision and gate traces): its first is a
+//!   full line, and the repeats inside the next [`FOLD_WINDOW_MS`] are one
+//!   summary line carrying `repeat` / `firstMs` / `lastMs` (absent `repeat` =
+//!   one intent), written when the run ends or its window closes. Approved and
+//!   modified decisions are never folded. A reader counts `repeat`, not lines;
+//! * lines are appended with `O_APPEND` so concurrent
 //!   appenders can never fuse two records (#386); a failed write costs one
 //!   `tracing::warn!`, never a trade;
 //! * rotation at 256 MB per segment: the full segment is renamed to a
@@ -12,8 +18,8 @@
 //!   itself has no disk floor — the event archive owns deletion policy;
 //! * `INTENT_DECISION` pushes are THROTTLED, per `(strategy, gate, reason)`
 //!   key, to at most one per second — a rejection storm can produce thousands
-//!   of intents a second, and the push is folded, never the audit (the audit
-//!   stays one line per intent).
+//!   of intents a second. The push fold and the audit fold are independent:
+//!   every intent still counts in the audit.
 
 use super::{Decision, GateTrace};
 use crate::data_source::next_segment_path;
@@ -44,6 +50,89 @@ pub struct IntentAuditRecord {
     pub decision: Decision,
     pub gates: Vec<GateTrace>,
     pub latency_us: u64,
+    /// Present only on a summary line: this line stands for `repeat`
+    /// identical rejections between `firstMs` and `lastMs` (absent = one).
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub fold: Option<FoldSpan>,
+}
+
+/// A run of identical rejections folded into one summary line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldSpan {
+    pub repeat: u64,
+    pub first_ms: i64,
+    pub last_ms: i64,
+}
+
+/// Identical rejections inside this window after a written line are folded
+/// into one summary line; the window restarts with the next written line.
+pub const FOLD_WINDOW_MS: i64 = 1_000;
+
+/// Open runs kept at once (distinct rejected decisions inside one window).
+/// Past it every open run is written out, so memory stays bounded however
+/// many strategies, accounts or suggestions are being refused.
+const MAX_OPEN_FOLDS: usize = 256;
+
+/// Everything that makes two rejections the same decision: the account,
+/// strategy, the suggestion as submitted, the decision and every gate trace.
+/// Only the timestamp, the intent id and the latency may differ.
+fn fold_identity(r: &IntentAuditRecord) -> Option<Vec<u8>> {
+    serde_json::to_vec(&(&r.account_id, &r.strategy, &r.intent, &r.decision, &r.gates)).ok()
+}
+
+/// The run that follows the last written rejection.
+#[derive(Debug)]
+struct Fold {
+    window_start_ms: i64,
+    /// The written line the repeats are identical to.
+    template: Option<IntentAuditRecord>,
+    repeat: u64,
+    first_ms: i64,
+    last_ms: i64,
+    last_intent_id: String,
+    last_latency_us: u64,
+}
+
+impl Fold {
+    fn new(written: &IntentAuditRecord) -> Self {
+        Self {
+            window_start_ms: written.ts_ms,
+            template: Some(written.clone()),
+            repeat: 0,
+            first_ms: 0,
+            last_ms: 0,
+            last_intent_id: String::new(),
+            last_latency_us: 0,
+        }
+    }
+
+    fn absorb(&mut self, r: &IntentAuditRecord) {
+        if self.repeat == 0 {
+            self.first_ms = r.ts_ms;
+        }
+        self.repeat += 1;
+        self.last_ms = r.ts_ms;
+        self.last_intent_id.clone_from(&r.intent_id);
+        self.last_latency_us = r.latency_us;
+    }
+
+    /// The summary line, or `None` when nothing was folded.
+    fn summary(self) -> Option<IntentAuditRecord> {
+        if self.repeat == 0 {
+            return None;
+        }
+        let mut line = self.template?;
+        line.ts_ms = self.last_ms;
+        line.intent_id = self.last_intent_id;
+        line.latency_us = self.last_latency_us;
+        line.fold = Some(FoldSpan {
+            repeat: self.repeat,
+            first_ms: self.first_ms,
+            last_ms: self.last_ms,
+        });
+        Some(line)
+    }
 }
 
 /// Where the pushes fold. `throttle` returns `Some(folded_count)` when the
@@ -76,10 +165,22 @@ pub struct AuditSink {
     segment_seeded: bool,
     /// Per-segment ceiling: 256 MB (see `INTENT_ROTATE_BYTES`).
     rotate_bytes: u64,
+    /// Open runs of identical rejections, one per decision identity, each
+    /// holding the repeats since its written line. Bounded by
+    /// [`MAX_OPEN_FOLDS`].
+    folds: HashMap<Vec<u8>, Fold>,
     /// Background writer (live/dry server): the append and any rotation run
     /// off the trading lock, in record order. `None` = inline (CLI, replay,
     /// tests).
     writer: Option<std::sync::Arc<crate::async_persist::AsyncPersistWorker>>,
+}
+
+impl Drop for AuditSink {
+    /// A sink that goes away (CLI, replay, tests) still writes its pending
+    /// summary line; the server flushes explicitly before draining its writer.
+    fn drop(&mut self) {
+        self.flush_fold();
+    }
 }
 
 /// The one push the throttle lets through, ready for the `INTENT_DECISION`
@@ -108,6 +209,7 @@ impl AuditSink {
             segment_bytes: 0,
             segment_seeded: false,
             rotate_bytes: INTENT_ROTATE_BYTES,
+            folds: HashMap::new(),
             writer: None,
         }
     }
@@ -151,53 +253,120 @@ impl AuditSink {
             decision: decision.clone(),
             gates: gates.to_vec(),
             latency_us,
+            fold: None,
         };
         if self.enabled {
-            let mut buf = match serde_json::to_vec(&record) {
-                Ok(b) => b,
-                Err(e) => {
-                    tracing::warn!(
-                        target: "strategy",
-                        error = %e,
-                        "intent audit: record failed to serialize (trading continues)"
-                    );
+            let fold_key = matches!(record.decision, Decision::Rejected { .. })
+                .then(|| fold_identity(&record))
+                .flatten();
+            let Some(key) = fold_key else {
+                self.write_line(&record);
+                return record;
+            };
+            if let Some(fold) = self.folds.get_mut(&key) {
+                if ts_ms.saturating_sub(fold.window_start_ms) < FOLD_WINDOW_MS {
+                    fold.absorb(&record);
                     return record;
                 }
-            };
-            buf.push(b'\n');
-            let n = buf.len() as u64;
-            // Lazily seed the segment size from the actual file before this
-            // write (a pre-oversized segment rotates on the very first record);
-            // seeding in `new` would stat the default relative path, which a
-            // test may override afterwards.
-            if !self.segment_seeded {
-                self.segment_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
-                self.segment_seeded = true;
-            }
-            if let Some(writer) = self.writer.clone() {
-                self.segment_bytes += n;
-                let rotate_to = (self.rotate_bytes > 0 && self.segment_bytes >= self.rotate_bytes)
-                    .then(|| next_segment_path(&self.path, ts_ms));
-                if rotate_to.is_some() {
-                    self.segment_bytes = 0;
+                // This decision's window has closed: its repeats land before
+                // the next full line of the same decision.
+                if let Some(fold) = self.folds.remove(&key)
+                    && let Some(line) = fold.summary()
+                {
+                    self.write_line(&line);
                 }
-                let path = self.path.clone();
-                writer.enqueue_io(move || append_line_then_rotate(&path, &buf, rotate_to));
-                return record;
             }
-            if !append_line(&self.path, &buf) {
-                return record;
+            if self.folds.len() >= MAX_OPEN_FOLDS {
+                self.flush_fold();
             }
-            // Same O_APPEND single-write contract as `crate::jsonl::append`
-            // (#386): one write() lands at the current end atomically. We write
-            // directly instead of via `jsonl::append` so the byte count feeds
-            // the rotation ceiling below without a second serialization.
-            self.segment_bytes += n;
-            if self.rotate_bytes > 0 && self.segment_bytes >= self.rotate_bytes {
-                self.rotate(ts_ms);
-            }
+            self.write_line(&record);
+            self.folds.insert(key, Fold::new(&record));
         }
         record
+    }
+
+    /// Write any folded repeats whose window has closed. Called from the
+    /// maintenance pass so a run's summary line lands within about a window
+    /// of its last repeat even when no other decision follows.
+    pub fn flush_due(&mut self, now_ms: i64) {
+        if self.folds.is_empty() {
+            return;
+        }
+        let closed: Vec<Vec<u8>> = self
+            .folds
+            .iter()
+            .filter(|(_, f)| now_ms.saturating_sub(f.window_start_ms) >= FOLD_WINDOW_MS)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let runs: Vec<Fold> = closed.iter().filter_map(|k| self.folds.remove(k)).collect();
+        self.write_summaries(runs);
+    }
+
+    /// Write every open run's summary line (those that absorbed repeats) and
+    /// close all runs.
+    pub fn flush_fold(&mut self) {
+        let runs: Vec<Fold> = self.folds.drain().map(|(_, f)| f).collect();
+        self.write_summaries(runs);
+    }
+
+    /// Summary lines in the order their last repeat happened.
+    fn write_summaries(&mut self, runs: Vec<Fold>) {
+        let mut lines: Vec<IntentAuditRecord> =
+            runs.into_iter().filter_map(Fold::summary).collect();
+        lines.sort_by_key(|l| l.ts_ms);
+        for line in &lines {
+            self.write_line(line);
+        }
+    }
+
+    /// Append one record as one line (inline or on the background writer),
+    /// rotating the segment at its ceiling.
+    fn write_line(&mut self, record: &IntentAuditRecord) {
+        let ts_ms = record.ts_ms;
+
+        let mut buf = match serde_json::to_vec(&record) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!(
+                    target: "strategy",
+                    error = %e,
+                    "intent audit: record failed to serialize (trading continues)"
+                );
+                return;
+            }
+        };
+        buf.push(b'\n');
+        let n = buf.len() as u64;
+        // Lazily seed the segment size from the actual file before this
+        // write (a pre-oversized segment rotates on the very first record);
+        // seeding in `new` would stat the default relative path, which a
+        // test may override afterwards.
+        if !self.segment_seeded {
+            self.segment_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+            self.segment_seeded = true;
+        }
+        if let Some(writer) = self.writer.clone() {
+            self.segment_bytes += n;
+            let rotate_to = (self.rotate_bytes > 0 && self.segment_bytes >= self.rotate_bytes)
+                .then(|| next_segment_path(&self.path, ts_ms));
+            if rotate_to.is_some() {
+                self.segment_bytes = 0;
+            }
+            let path = self.path.clone();
+            writer.enqueue_io(move || append_line_then_rotate(&path, &buf, rotate_to));
+            return;
+        }
+        if !append_line(&self.path, &buf) {
+            return;
+        }
+        // Same O_APPEND single-write contract as `crate::jsonl::append`
+        // (#386): one write() lands at the current end atomically. We write
+        // directly instead of via `jsonl::append` so the byte count feeds
+        // the rotation ceiling below without a second serialization.
+        self.segment_bytes += n;
+        if self.rotate_bytes > 0 && self.segment_bytes >= self.rotate_bytes {
+            self.rotate(ts_ms);
+        }
     }
 
     /// Close the current segment under a UTC-stamped sibling name and let the
@@ -348,12 +517,14 @@ mod tests {
         let worker = std::sync::Arc::new(crate::async_persist::AsyncPersistWorker::spawn());
         sink.set_writer(std::sync::Arc::clone(&worker));
         let rec = rejected_record(1);
+        // Distinct suggestions: identical rejections would fold into one
+        // summary line, and this test is about order and rotation.
         for i in 0..5 {
             sink.record(
                 1_700_000_000_000 + i,
                 "default",
                 "probe",
-                &rec.intent,
+                &serde_json::json!({"token": "UP", "seq": i}),
                 &rec.decision,
                 &rec.gates,
                 1,
@@ -387,7 +558,7 @@ mod tests {
             1_700_000_100_000,
             "default",
             "probe",
-            &rec.intent,
+            &serde_json::json!({"token": "UP", "seq": 5}),
             &rec.decision,
             &rec.gates,
             1,
@@ -422,12 +593,15 @@ mod tests {
                 detail: "prediction price must be in (0,1]".into(),
             }],
             latency_us: 3,
+            fold: None,
         }
     }
 
     /// The rejection-storm acceptance (§14.1 E25): 4000 rejections in one
-    /// second are audited LINE BY LINE (nothing dropped), while the pushes for
-    /// the same `(strategy, gate, reason)` fold to ≤ 1 per second.
+    /// second are ALL accounted for in the audit (nothing dropped: the first is
+    /// a full line, the identical repeats one summary line whose `repeat`
+    /// counts them), while the pushes for the same `(strategy, gate, reason)`
+    /// fold to ≤ 1 per second.
     #[test]
     fn a_rejection_storm_audits_every_intent_and_folds_the_pushes() {
         let mut sink = AuditSink::new("default");
@@ -457,8 +631,154 @@ mod tests {
         }
         assert_eq!(pushes, 1, "one second, one key, ONE push");
 
-        let lines = std::fs::read_to_string(&sink.path).unwrap().lines().count();
-        assert_eq!(lines, 4000, "the audit is never folded");
+        sink.flush_fold();
+        let rows = audit_rows(&sink.path);
+        assert_eq!(rows.len(), 2, "one full line, one summary line");
+        assert_eq!(intent_count(&rows), 4000, "every intent is accounted for");
+        assert!(
+            rows[0].get("repeat").is_none(),
+            "the first line is a plain record"
+        );
+        assert_eq!(rows[1]["repeat"], 3999);
+        assert_eq!(rows[1]["firstMs"], 0);
+        assert_eq!(rows[1]["lastMs"], 999);
+        assert_eq!(rows[1]["tsMs"], 999);
+        assert_eq!(
+            rows[1]["intentId"], "i00004000",
+            "the summary names the last intent"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn audit_rows(path: &std::path::Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// Intents a set of rows stands for: `repeat` on a summary line, else one.
+    fn intent_count(rows: &[serde_json::Value]) -> u64 {
+        rows.iter()
+            .map(|r| r.get("repeat").and_then(|v| v.as_u64()).unwrap_or(1))
+            .sum()
+    }
+
+    fn fold_sink(tag: &str) -> (AuditSink, std::path::PathBuf) {
+        let mut sink = AuditSink::new("default");
+        let dir = std::env::temp_dir().join(format!("bk-audit-fold-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        sink.path = dir.join("intents.jsonl");
+        (sink, dir)
+    }
+
+    fn reject(sink: &mut AuditSink, ts: i64, price: &str) {
+        let r = rejected_record(ts);
+        sink.record(
+            ts,
+            "default",
+            "probe",
+            &serde_json::json!({"token": "UP", "price": price}),
+            &r.decision,
+            &r.gates,
+            3,
+        );
+    }
+
+    /// Interleaved refusals (several strategies or suggestions refused on the
+    /// same cycle) fold per decision: each keeps its own run, and a
+    /// different suggestion is never folded into another.
+    #[test]
+    fn interleaved_rejections_fold_per_decision() {
+        let (mut sink, dir) = fold_sink("interleave");
+        reject(&mut sink, 0, "1.5");
+        reject(&mut sink, 5, "1.7");
+        reject(&mut sink, 10, "1.5");
+        reject(&mut sink, 15, "1.7");
+        reject(&mut sink, 20, "1.5");
+        sink.flush_fold();
+        let rows = audit_rows(&sink.path);
+        let shape: Vec<_> = rows
+            .iter()
+            .map(|r| (r["intent"]["price"].clone(), r.get("repeat").cloned()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (serde_json::json!("1.5"), None),
+                (serde_json::json!("1.7"), None),
+                (serde_json::json!("1.7"), Some(serde_json::json!(1))),
+                (serde_json::json!("1.5"), Some(serde_json::json!(2))),
+            ],
+            "full lines first, then each run's summary in last-repeat order"
+        );
+        assert_eq!(intent_count(&rows), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The number of open runs is bounded: past the cap they are all written
+    /// out and nothing is lost.
+    #[test]
+    fn open_runs_are_bounded_and_lose_nothing() {
+        let (mut sink, dir) = fold_sink("bound");
+        let n = MAX_OPEN_FOLDS as i64 + 10;
+        for round in 0..2 {
+            for i in 0..n {
+                reject(&mut sink, round, &format!("0.{i:04}"));
+            }
+        }
+        assert!(sink.folds.len() <= MAX_OPEN_FOLDS);
+        sink.flush_fold();
+        assert_eq!(intent_count(&audit_rows(&sink.path)), 2 * n as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window starts at the written line: a repeat past it is written in
+    /// full and starts the next window.
+    #[test]
+    fn a_repeat_past_the_window_is_written_in_full() {
+        let (mut sink, dir) = fold_sink("window");
+        reject(&mut sink, 0, "1.5");
+        reject(&mut sink, 500, "1.5");
+        reject(&mut sink, FOLD_WINDOW_MS, "1.5");
+        sink.flush_fold();
+        let rows = audit_rows(&sink.path);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1]["repeat"], 1);
+        assert_eq!(rows[1]["tsMs"], 500);
+        assert!(rows[2].get("repeat").is_none());
+        assert_eq!(rows[2]["tsMs"], FOLD_WINDOW_MS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With no further decision, the maintenance flush writes the summary
+    /// once the window has closed, and not before.
+    #[test]
+    fn the_maintenance_flush_writes_a_closed_run() {
+        let (mut sink, dir) = fold_sink("due");
+        reject(&mut sink, 0, "1.5");
+        reject(&mut sink, 100, "1.5");
+        sink.flush_due(500);
+        assert_eq!(audit_rows(&sink.path).len(), 1, "the window is still open");
+        sink.flush_due(FOLD_WINDOW_MS);
+        let rows = audit_rows(&sink.path);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["repeat"], 1);
+        assert_eq!(rows[1]["firstMs"], 100);
+        assert_eq!(rows[1]["intentId"], "i00000002");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sink that goes away still writes its pending summary.
+    #[test]
+    fn dropping_the_sink_writes_the_pending_summary() {
+        let (mut sink, dir) = fold_sink("drop");
+        reject(&mut sink, 0, "1.5");
+        reject(&mut sink, 1, "1.5");
+        let path = sink.path.clone();
+        drop(sink);
+        assert_eq!(intent_count(&audit_rows(&path)), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -37,7 +37,7 @@ pub use kline::{Kline, KlineInterval};
 pub use modes::{MarketCapabilities, MarketMode, MarketStructure, ModeError};
 pub use plugin::{
     BoxFuture, DataFamilyPlan, DataFeed, MarketDiscovery, MarketHost, MarketPlugin, OrderExecutor,
-    SubscriptionControl,
+    PollUrgency, SubscriptionControl,
 };
 pub use types::*;
 pub use unified::{HedgeVerdict, UnifiedEvent};

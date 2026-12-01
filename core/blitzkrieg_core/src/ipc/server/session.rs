@@ -909,6 +909,9 @@ pub async fn run(
                         if let Err(e) = c.tick(now) {
                             tracing::warn!(error = %e, "core tick failed");
                         }
+                        // Tell polled feeds how fresh the books must be;
+                        // an unchanged tier is dropped by the feed.
+                        c.publish_feed_poll_urgency(now);
                     }
                     tracing::debug!(
                         elapsed_ms = tick_start.elapsed().as_millis(),
@@ -1071,6 +1074,7 @@ pub async fn run(
     // Drain background persistence and near-miss records before exiting.
     {
         let mut c = core.lock().await;
+        c.flush_intent_audit();
         c.flush_persistence();
         c.flush_near_misses();
     }

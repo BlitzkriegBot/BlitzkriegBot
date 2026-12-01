@@ -614,6 +614,7 @@ pub fn render_json_full(
                 "books": st.books, "tops": st.tops, "spots": st.spots,
                 "rounds": st.rounds, "evaluations": st.evaluations,
                 "signals": st.signals, "placeRejected": st.place_rejected,
+                "byAccount": st.by_account,
                 // The token list itself (sorted upstream in `engine_stats_at`),
                 // not just the count: the TUI's Markets card shows a
                 // `trend confirmed:` preview the web panel had no access to —

@@ -190,6 +190,7 @@ const FORWARDED_STATS_KEYS: &[&str] = &[
     "evaluations",
     "signals",
     "placeRejected",
+    "byAccount",
     "confirmed",
     "venueRejected",
     "lastError",
@@ -249,6 +250,7 @@ fn full_stats_view() -> EngineStatsView {
         evaluations: 1_234,
         signals: 55,
         place_rejected: 2,
+        by_account: std::collections::BTreeMap::new(),
         persistence_fault: None,
         illegal_price_rejected: 1, // EXEMPT
         blocked: BlockedCounters {

@@ -533,6 +533,21 @@ pub struct ArchiveView {
     pub stopped_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountEngineStatsView {
+    #[serde(default)]
+    pub signals: u64,
+    #[serde(default)]
+    pub place_rejected: u64,
+    #[serde(default)]
+    pub strategy_limit_rejected: u64,
+    #[serde(default)]
+    pub venue_rejected: u64,
+    #[serde(default)]
+    pub illegal_price_rejected: u64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineStatsView {
@@ -550,6 +565,8 @@ pub struct EngineStatsView {
     pub signals: u64,
     #[serde(default)]
     pub place_rejected: u64,
+    #[serde(default)]
+    pub by_account: std::collections::BTreeMap<String, AccountEngineStatsView>,
     /// #277: fail-closed persistence fault block emitted by `engine.stats`.
     #[serde(default)]
     pub persistence_fault: Option<serde_json::Value>,

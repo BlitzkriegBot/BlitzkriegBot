@@ -84,6 +84,65 @@ pub(super) struct CoreStats {
     /// (a prediction market has no legal quote <= 0; the ticket's sizing,
     /// policy and physics paths all divide by the price). Session-scoped.
     pub(super) illegal_price_rejected: u64,
+    /// Per-account signal and rejection counters so multi-account panels can
+    /// slice decisions by account without mixing sibling venues.
+    pub(super) by_account: std::collections::BTreeMap<String, AccountCoreStats>,
+}
+
+/// Per-account decision & rejection counters inside [`CoreStats`].
+#[derive(Debug, Default, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AccountCoreStats {
+    pub(super) signals: u64,
+    pub(super) place_rejected: u64,
+    pub(super) strategy_limit_rejected: u64,
+    pub(super) venue_rejected: u64,
+    pub(super) illegal_price_rejected: u64,
+}
+
+impl CoreStats {
+    pub(super) fn note_signal(&mut self, account_id: impl AsRef<str>) {
+        self.signals += 1;
+        self.by_account
+            .entry(account_id.as_ref().to_string())
+            .or_default()
+            .signals += 1;
+    }
+
+    pub(super) fn note_place_rejected(&mut self, account_id: impl AsRef<str>) {
+        self.place_rejected += 1;
+        self.by_account
+            .entry(account_id.as_ref().to_string())
+            .or_default()
+            .place_rejected += 1;
+    }
+
+    pub(super) fn note_illegal_price_rejected(&mut self, account_id: impl AsRef<str>) {
+        self.place_rejected += 1;
+        self.illegal_price_rejected += 1;
+        let acc = self
+            .by_account
+            .entry(account_id.as_ref().to_string())
+            .or_default();
+        acc.place_rejected += 1;
+        acc.illegal_price_rejected += 1;
+    }
+
+    pub(super) fn note_strategy_limit_rejected(&mut self, account_id: impl AsRef<str>) {
+        self.strategy_limit_rejected += 1;
+        self.by_account
+            .entry(account_id.as_ref().to_string())
+            .or_default()
+            .strategy_limit_rejected += 1;
+    }
+
+    pub(super) fn note_venue_rejected(&mut self, account_id: impl AsRef<str>) {
+        self.venue_rejected += 1;
+        self.by_account
+            .entry(account_id.as_ref().to_string())
+            .or_default()
+            .venue_rejected += 1;
+    }
 }
 
 /// Backoff bookkeeping for one placement intent. Backoff is exponential from

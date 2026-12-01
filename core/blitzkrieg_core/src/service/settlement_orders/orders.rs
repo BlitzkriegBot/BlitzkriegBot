@@ -492,7 +492,7 @@ impl Core {
         err: &crate::model::CoreError,
         now_ms: i64,
     ) {
-        self.stats.venue_rejected += 1;
+        self.stats.note_venue_rejected(account_id);
         // 冻结自愈（2026-10-28 真线事故）：a close intent refused with
         // "Insufficient position" means the venue says the position is ALREADY
         // GONE — almost always the exit POST that timed out actually FILLED.

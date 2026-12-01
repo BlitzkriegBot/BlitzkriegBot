@@ -127,21 +127,14 @@ export default defineConfig(async () => {
     siteTitle: 'BlitzkriegBot',
     outline: { level: [2, 3], label: '本页目录' },
     nav: [
-      { text: '快速开始', link: '/getting-started', activeMatch: '^/getting-started' },
+      { text: '开始', link: '/getting-started', activeMatch: '^/getting-started' },
       {
         text: '文档',
-        items: [
-          { text: '01 快速开始', link: '/getting-started' },
-          { text: '02 核心架构与概念', link: '/architecture' },
-          { text: '03 策略与交易引擎', link: '/late-favorite' },
-          { text: '04 风控、账本与资金', link: '/risk-and-ledger' },
-          { text: '05 运维、性能与带宽', link: '/operations' },
-          { text: '06 面板与 API', link: '/panel-and-api' },
-          { text: '07 更新日志与发布', link: '/changelog' },
-        ],
+        link: '/architecture',
+        // 除「开始」「社群」外的文档页都高亮此项；无 items，不出现 hover 下拉。
+        activeMatch: '^/(?!(getting-started|community)(/|$))',
       },
-      { text: '更新日志', link: '/changelog', activeMatch: '^/(changelog|release-notes)' },
-      { text: '加入社群', link: '/community', activeMatch: '^/community' },
+      { text: '社群', link: '/community', activeMatch: '^/community' },
     ],
     docFooter: { prev: '上一篇', next: '下一篇' },
     sidebar: {

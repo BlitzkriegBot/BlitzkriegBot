@@ -188,7 +188,35 @@ end
 -- END common/decimal.lua
 
 local quoted = {}
+local spot_open = {}
+local confirm_since = {}
 local slot_seen = nil
+
+local function observe_spot(asset)
+    if asset == nil or bk.spot == nil then
+        return nil, nil
+    end
+    local sp = tonumber(bk.spot(asset))
+    if sp == nil or sp <= 0 then
+        return nil, nil
+    end
+    if spot_open[asset] == nil then
+        spot_open[asset] = sp
+    end
+    return sp, spot_open[asset]
+end
+
+local function spot_buffer_ok(asset, is_up, min_bps)
+    if min_bps <= 0 then
+        return true
+    end
+    local sp, so = observe_spot(asset)
+    if sp == nil or so == nil or so <= 0 then
+        return true
+    end
+    local bps = is_up and ((sp - so) / so * 10000) or ((so - sp) / so * 10000)
+    return bps >= min_bps
+end
 
 local function int_param(params, name, fallback)
     local raw = params[name]
@@ -229,6 +257,8 @@ end
 function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
         quoted = {}
+        spot_open = {}
+        confirm_since = {}
         slot_seen = round.slot
     end
 end
@@ -241,14 +271,19 @@ function bk_evaluate()
     end
     if slot_seen ~= round.slot then
         quoted = {}
+        spot_open = {}
+        confirm_since = {}
         slot_seen = round.slot
     end
+    observe_spot("BTC")
     local params = bk.params()
     local maker = int_param(params, "maker_entry", 0) == 1
     local lo = num_param(params, "min_px", 0.85)
     local hi = num_param(params, "max_px", 0.96)
     local t_min = int_param(params, "min_time_left", 45)
     local t_max = int_param(params, "max_time_left", 60)
+    local min_spot_bps = num_param(params, "min_spot_bps", 12)
+    local confirm_ms = int_param(params, "confirm_ms", 1500)
     local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.02"
     local max_spread = dec_parse(max_spread_raw) or dec_parse("0.02")
     local zero_dec = dec_parse("0")
@@ -275,10 +310,17 @@ function bk_evaluate()
                 end
             elseif st == nil and not up_held and not dn_held then
                 local best = nil
-                local legs = { market.up_token, market.down_token }
+                local legs = {
+                    { token = market.up_token, is_up = true },
+                    { token = market.down_token, is_up = false },
+                }
                 for i = 1, #legs do
-                    local token = legs[i]
+                    local token = legs[i].token
+                    local is_up = legs[i].is_up
                     local book = token ~= nil and bk.book(token) or nil
+                    local qualified = false
+                    local px = nil
+                    local n = nil
                     if book ~= nil and book.fresh == true then
                         local spread_ok = true
                         if max_spread ~= nil and zero_dec ~= nil and dec_cmp(max_spread, zero_dec) > 0 then
@@ -293,12 +335,28 @@ function bk_evaluate()
                                 end
                             end
                         end
-                        if spread_ok then
-                            local px = maker and book.best_bid or book.best_ask
-                            local n = tonumber(px)
-                            if n ~= nil and n >= lo and n <= hi and (best == nil or n > best.n) then
+                        if spread_ok and spot_buffer_ok(market.asset, is_up, min_spot_bps) then
+                            px = maker and book.best_bid or book.best_ask
+                            n = tonumber(px)
+                            if n ~= nil and n >= lo and n <= hi then
+                                qualified = true
+                            end
+                        end
+                    end
+                    if token ~= nil then
+                        if qualified then
+                            local confirmed = true
+                            if confirm_ms > 0 and type(book.ts_ms) == "number" then
+                                if confirm_since[token] == nil then
+                                    confirm_since[token] = book.ts_ms
+                                end
+                                confirmed = (book.ts_ms - confirm_since[token]) >= confirm_ms
+                            end
+                            if confirmed and (best == nil or n > best.n) then
                                 best = { token = token, price = px, n = n }
                             end
+                        else
+                            confirm_since[token] = nil
                         end
                     end
                 end

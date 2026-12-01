@@ -6,8 +6,10 @@
 //! gateway — it never places orders.
 
 pub mod app;
+pub mod daemon;
 pub mod env_file;
 pub mod input;
+pub mod service;
 pub mod stop_stack;
 pub mod ui;
 pub mod update;

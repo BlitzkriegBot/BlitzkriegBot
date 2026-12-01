@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7c24269ac5866ba7350a4c489886614d6f3578aa83ccaff4d8467a23536411ad",
+  "sha256": "88edc03defc94281660bbce108259af539e6bd9043752618cd13271f511c3443",
   "author": "BlitzkriegBot",
   "description": "Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement.",
   "holds_to_settlement": true,
@@ -16,25 +16,25 @@
   "tunables": {
     "min_consensus": {
       "type": "int",
-      "default": "3",
+      "default": "2",
       "min": "1",
       "max": "8"
     },
     "peer_min_px": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.85",
       "min": "0.55",
       "max": "0.98"
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.90",
+      "default": "0.85",
       "min": "0.50",
       "max": "0.98"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.94",
+      "default": "0.96",
       "min": "0.55",
       "max": "0.99"
     },
@@ -61,6 +61,12 @@
       "default": "8",
       "min": "0",
       "max": "100"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.00",
+      "max": "0.20"
     }
   }
 }

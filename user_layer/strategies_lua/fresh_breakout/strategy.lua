@@ -278,15 +278,15 @@ function bk_evaluate()
 
     local params = bk.params()
     local maker = int_p(params, "maker_entry", 0) == 1
-    local cap = num_p(params, "neutral_cap", 0.55)
-    local lo = num_p(params, "min_px", 0.85)
-    local hi = num_p(params, "max_px", 0.94)
-    local t_min = int_p(params, "min_time_left", 45)
-    local t_max = int_p(params, "max_time_left", 60)
-    local confirm_ms = int_p(params, "breakout_confirm_ms", 2000)
-    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 5)
-    local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.02"
-    local max_spread = dec_parse(max_spread_raw) or dec_parse("0.02")
+    local cap = num_p(params, "neutral_cap", 0.60)
+    local lo = num_p(params, "min_px", 0.80)
+    local hi = num_p(params, "max_px", 0.95)
+    local t_min = int_p(params, "min_time_left", 30)
+    local t_max = int_p(params, "max_time_left", 90)
+    local confirm_ms = int_p(params, "breakout_confirm_ms", 1500)
+    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 4)
+    local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.03"
+    local max_spread = dec_parse(max_spread_raw) or dec_parse("0.03")
     local zero_dec = dec_parse("0")
     local now_ms = bk.now_ms and bk.now_ms() or nil
     local tl = round.time_left_sec

@@ -1,3 +1,11 @@
+---
+title: 功能与验证范围
+description: 功能清单以及每一项被何种证据验证过。
+outline: [2, 3]
+---
+
+> 这是功能与证据的详细清单。若你想先建立整体图景，请从 [架构与运行模型](/architecture) 和 [快速开始](/getting-started) 读起。
+
 # 功能清单与完成度（FEATURES）
 
 > **本文是「这个项目现在能做什么、做到什么程度、证据在哪」的权威盘点。**
@@ -42,7 +50,7 @@ BlitzkriegBot 是独立交易者的 TradingOS：**Build Once, Trade Everywhere**
 
 ## 1. Rust 交易内核（`core/blitzkrieg_core`）
 
-架构与模块职责见 [`RUST_CORE.md`](RUST_CORE.md) 与 [`blitzkrieg/ARCHITECTURE.md`](blitzkrieg/ARCHITECTURE.md)。
+架构与模块职责见 [内核架构说明](/rust-core/ARCHITECTURE)。
 
 | 功能 | 状态 | 证据 |
 | --- | --- | --- |
@@ -99,7 +107,7 @@ shadow_evolution.decide · shadow_evolution.proposals · shadow_evolution.set_au
 内核**不含任何策略实现**，`strategy.list` 在出厂状态下返回空。它曾经自带 5 个
 （`spread_arb` 抄底、`trend_follow` 追涨、`mean_reversion` 逆向、`pair_arb` 配对套利、
 `dog` 疯狗）——2026-09-23 全部删除，因为它们的实测结论一致为负且互相纠缠到无法维护。
-每个策略的实测数字、随之退役的门禁、算法留在哪里，见 [CHANGELOG.md](../CHANGELOG.md)。
+每个策略的实测数字、随之退役的门禁、算法留在哪里，见 [更新日志](/changelog)。
 
 策略仍完全可用，只是**全部来自外挂 cdylib**：写一个 crate 调用
 `user_layer/strategy_logic` 里的纯逻辑（或你自己的逻辑），走 C ABI v2 加载即可。
@@ -154,7 +162,7 @@ shadow_evolution.decide · shadow_evolution.proposals · shadow_evolution.set_au
 | `apply` / `rollback` 按策略独立 | ✅ 已验证（离线） |
 | **实况长期运行** | ⚠️ **未做**——生产从未开启（`enabled=false`），**在跑会话中从未真实进化过** |
 
-**A/B 结论**（[`SHADOW_EVOLUTION_REPORT.md`](reports/SHADOW_EVOLUTION_REPORT.md)）：
+**A/B 结论**（[影子进化](/rust-core/SHADOW_EVOLUTION)）：
 修复三处建模保真度缺陷后，整机 A/B 中**进化真实触发 1 次并带来增益**——
 B 组净盈亏 +12.66、胜率 +6.6pt、回撤不变，参数单调收敛一步（cap 0.45→0.4365）。
 
@@ -173,7 +181,7 @@ B 组净盈亏 +12.66、胜率 +6.6pt、回撤不变，参数单调收敛一步�
 **扩展契约**（`core/market_api`，**内核零市场代码**）：
 `DataFeed` · `MarketDiscovery` · `OrderExecutor` · `MarketPlugin` · `MarketHost`。
 新增交易所 = 写一个 crate + 用 Cargo feature 注册，**内核不改一行**。
-指南：[`blitzkrieg/EXTENSION_GUIDE.md`](blitzkrieg/EXTENSION_GUIDE.md)。
+指南：[扩展开发指南](/rust-core/EXTENSION_GUIDE)。
 
 **扩展配置**（`extensions/&lt;name&gt;/config.toml`）：`[meta]` 已被内核读取并与已链接的
 扩展做漂移校验（KI-11 / §59）；`[market]`/`[risk]`/`[dependencies]` 被识别但
@@ -263,7 +271,7 @@ ECharts + Pinia + VueUse。设计基调：Apple 风格、金橙主调、liquid g
 Node **仅**作为验收门禁的驱动存在（`scripts/*.mjs`，**零依赖、只用 stdlib**，
 根目录无需 `npm install`）。这些脚本会拉起临时隔离的内核并通过 UDS JSON-RPC 与其
 通信——它们是「验证工具」，不是产品的一部分。详见
-[`../scripts/README.md`](../scripts/README.md)。
+仓库内的 `scripts/README.md`。
 
 
 ---
@@ -294,7 +302,7 @@ Node **仅**作为验收门禁的驱动存在（`scripts/*.mjs`，**零依赖、
 | 分支保护 / 规则集 / Push Protection | ❌ **平台限制** | GitHub Free 私有仓库不可用（D-8） |
 | npm 依赖漏洞（86 个生产漏洞） | ❌ 未修（建议性） | D-9——随 D-4 下线旧 Node 模块，不做破坏性升级 |
 | rustfmt / clippy 清零 | ❌ 未做（建议性） | D-6——99 文件 fmt diff / 135 clippy warning |
-| 文档层（规范 / 状态 / 架构 / 历史） | ✅ | [`DEVELOPMENT.md §11`](DEVELOPMENT.md) |
+| 文档层（规范 / 状态 / 架构 / 历史） | ✅ | 历史规范文档（`DEVELOPMENT.md` 已不再收录于本站） |
 
 ---
 

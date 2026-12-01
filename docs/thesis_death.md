@@ -1,3 +1,9 @@
+---
+title: 论点死亡
+description: 交易前提被证伪时按契约平仓的出场机制。
+outline: [2, 3]
+---
+
 # 论点死亡（thesis_death_exit）— 定义模板与运行时契约
 
 Issue #961（Exit-First 基石，运营者哲学 2026-11-06）：入场方向近似抛硬币，正期望由

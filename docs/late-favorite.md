@@ -1,3 +1,9 @@
+---
+title: late_favorite
+description: Polymarket BTC 近结算 taker 策略：出厂参数、回放数字与限制。
+outline: [2, 3]
+---
+
 # late_favorite
 
 注册名是 `late_favorite`。Lua 加载器不要求 `lua_` 前缀，只要求目录名等于 `manifest.name`。

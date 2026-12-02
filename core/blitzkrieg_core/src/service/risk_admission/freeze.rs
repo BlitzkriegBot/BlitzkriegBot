@@ -384,6 +384,49 @@ impl Core {
         true
     }
 
+    /// Live-only balance reconciliation drift alert (alert-only, never freezes).
+    /// Automatically disabled in DryRun/ReadOnly modes. Venue fee/rebate/policy
+    /// changes inevitably cause temporary balance divergence, which is corrected
+    /// by normal venue-balance sync rather than halting trading.
+    pub fn report_live_reconcile_drift(
+        &self,
+        account_id: &str,
+        venue: &str,
+        local_usd: Decimal,
+        venue_usd: Decimal,
+        now_ms: i64,
+    ) -> bool {
+        if self.config.mode != Mode::Live {
+            return false;
+        }
+        let Some(violation) =
+            crate::sre::evaluate_balance_drift(local_usd, venue_usd, &self.config.reconcile_drift)
+        else {
+            return false;
+        };
+        let reason = format!(
+            "live reconcile balance drift on {venue}: local={} venue={} diff={} (trading not frozen; defer to venue balance sync)",
+            violation.local_usd, violation.venue_usd, violation.abs_diff_usd
+        );
+        tracing::warn!(
+            account = account_id,
+            venue = venue,
+            local_usd = %violation.local_usd,
+            venue_usd = %violation.venue_usd,
+            diff_usd = %violation.abs_diff_usd,
+            "live balance drift detected; alert-only without freezing trading"
+        );
+        self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+            level: blitzkrieg_market_api::AlertLevel::Warn,
+            event_type: blitzkrieg_market_api::AlertEventType::DbMismatch,
+            account_id: Some(account_id.to_string()),
+            venue: Some(venue.to_string()),
+            message: reason,
+            timestamp_ms: now_ms,
+        });
+        true
+    }
+
     /// 清除一账户的闸门（解冻）。返回被清除的闸门，供调用方审计与回执。
     pub(crate) fn clear_account_gate(&mut self, account: &str) -> Option<AccountGate> {
         self.account_gates.remove(account)

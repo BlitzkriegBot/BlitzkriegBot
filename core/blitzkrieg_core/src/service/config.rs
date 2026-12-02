@@ -568,6 +568,12 @@ pub struct CoreConfig {
     pub startup_entry_warmup_ms: i64,
     /// Optional asynchronous notification dispatcher mounted by the launcher.
     pub notify_dispatcher: Option<std::sync::Arc<crate::notify::NotifyDispatcher>>,
+    /// Entry-only slippage hard guard (absolute price diff; 0 = disabled).
+    pub max_slippage_tolerance: Decimal,
+    /// Live-only balance reconciliation drift thresholds.
+    pub reconcile_drift: crate::sre::ReconcileDriftConfig,
+    /// Production main-loop heartbeat watchdog timeout in seconds (0 = disabled).
+    pub watchdog_timeout_secs: u64,
 }
 
 /// Issue #991/#1002 + operator decision 2026-11-27: the two models an
@@ -781,6 +787,9 @@ impl Default for CoreConfig {
             receivable_max_age_ms: RECEIVABLE_MAX_AGE_MS_DEFAULT,
             startup_entry_warmup_ms: 0,
             notify_dispatcher: None,
+            max_slippage_tolerance: Decimal::ZERO,
+            reconcile_drift: crate::sre::ReconcileDriftConfig::default(),
+            watchdog_timeout_secs: 0,
         }
     }
 }

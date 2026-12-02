@@ -323,7 +323,7 @@ onMounted(() => {
       <div v-if="connecting" class="flex flex-col items-center justify-center min-h-[320px] pt-20">
         <p class="text-sm text-faint-fg">正在连接内核…</p>
       </div>
-      <div v-else>
+      <div v-else class="w-full min-w-0">
         <div v-if="store.error" class="mb-3.5">
         <AlertBanner
           title="网关连接异常"

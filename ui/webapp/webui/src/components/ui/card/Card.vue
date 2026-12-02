@@ -11,7 +11,7 @@ const props = withDefaults(defineProps<{ dense?: boolean; solid?: boolean; class
 </script>
 
 <template>
-  <section v-bind="attrs" :class="cn('glass card-pad min-w-0', props.class)">
+  <section v-bind="attrs" :class="cn('glass card-pad min-w-0 max-w-full', props.class)">
     <slot />
   </section>
 </template>

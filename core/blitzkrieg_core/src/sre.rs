@@ -369,16 +369,38 @@ mod tests {
         );
         assert!(wd.is_armed());
 
-        tokio::time::sleep(Duration::from_millis(350)).await;
-        assert!(tripped.load(Ordering::SeqCst));
-        let alerts = seen.lock().unwrap();
-        assert!(
-            alerts
-                .iter()
-                .any(|a| a.event_type == AlertEventType::WatchdogTripped
-                    && a.level == AlertLevel::Critical),
-            "expected CRITICAL WatchdogTripped alert, got: {alerts:?}"
-        );
+        // The watchdog trips on its own OS thread and only calls the callback
+        // after a deliberate 200ms pause, so a fixed 350ms sleep raced the
+        // scheduler under a loaded test binary. Wait on the observable state
+        // with a bounded deadline instead of guessing a wall-clock duration;
+        // the assertions (must trip, must emit a CRITICAL alert) are unchanged.
+        let trip_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !tripped.load(Ordering::SeqCst) {
+            assert!(
+                tokio::time::Instant::now() < trip_deadline,
+                "watchdog never tripped within 10s"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // `NotifyDispatcher` delivers asynchronously, so the alert can trail the
+        // callback by a few milliseconds; give it the same bounded window.
+        let alert_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let alerts = seen.lock().unwrap();
+            if alerts.iter().any(|a| {
+                a.event_type == AlertEventType::WatchdogTripped && a.level == AlertLevel::Critical
+            }) {
+                break;
+            }
+            drop(alerts);
+            assert!(
+                tokio::time::Instant::now() < alert_deadline,
+                "expected CRITICAL WatchdogTripped alert, got: {:?}",
+                seen.lock().unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
 
         let off = MainLoopWatchdog::disabled();
         assert!(!off.is_armed());

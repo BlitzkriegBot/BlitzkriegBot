@@ -93,6 +93,12 @@ pub mod method {
     /// Closed-trade history (Node-compatible records) for the UI.
     pub const TRADES_HISTORY: &str = "trades.history";
     pub const TRADES_SUMMARY: &str = "trades.summary";
+    /// Read-only notification channel status (credential-free).
+    pub const NOTIFY_STATUS: &str = "notify.status";
+    /// Update notification channels, cooldown, and secrets with live hot-reload.
+    pub const NOTIFY_SET: &str = "notify.set";
+    /// Send one test alert to all currently mounted notification plugins.
+    pub const NOTIFY_TEST: &str = "notify.test";
     /// Issue 991: the UNVERIFIED EXPOSURE report — every closed position whose
     /// exit price is still a bookkeeping estimate (`source == "fallback"` or
     /// `"reconciled"`; a `venue` close never appears). Read-only, empty params.

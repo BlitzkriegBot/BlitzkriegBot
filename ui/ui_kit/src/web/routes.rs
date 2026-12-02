@@ -690,6 +690,11 @@ impl WebServer {
                 }
                 self.proxy_read("trades.summary", serde_json::Value::Object(params))
             }
+            ("GET", "/api/notify-status") => {
+                self.proxy_read("notify.status", serde_json::json!({}))
+            }
+            ("POST", "/api/notify-set") => self.proxy_backtest_body("notify.set", &req.body),
+            ("POST", "/api/notify-test") => self.proxy_backtest_body("notify.test", &req.body),
             ("GET", "/api/strategy-stats") => {
                 // PR H (账户筛选修复)：策略页的 per-NAME 计数 ——
                 // `engine.stats` 的薄代理换成按账户切片的读数。

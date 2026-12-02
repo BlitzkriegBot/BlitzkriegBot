@@ -73,6 +73,7 @@ const FILES = [
   ['设置·风控与策略', 'src', 'pages', 'settings', 'SettingsRisk.vue'],
   ['设置·风控读数', 'src', 'pages', 'settings', 'SettingsRiskLimits.vue'],
   ['设置·规则编辑器', 'src', 'pages', 'settings', 'PolicyRulesEditor.vue'],
+  ['设置·通知告警', 'src', 'pages', 'settings', 'SettingsNotify.vue'],
 ].map(([name, ...p]) => ({ name, src: read(...p) }))
 
 // Tailwind's palette, with and without a shade suffix: `text-red-500`,

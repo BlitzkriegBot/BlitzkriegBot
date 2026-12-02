@@ -17,8 +17,9 @@ import SettingsGeneral from './settings/SettingsGeneral.vue'
 import SettingsGateway from './settings/SettingsGateway.vue'
 import SettingsVersion from './settings/SettingsVersion.vue'
 import SettingsRisk from './settings/SettingsRisk.vue'
+import SettingsNotify from './settings/SettingsNotify.vue'
 
-type SectionId = 'general' | 'gateway' | 'version' | 'risk'
+type SectionId = 'general' | 'gateway' | 'version' | 'risk' | 'notify'
 
 const section = ref<SectionId>('general')
 
@@ -27,6 +28,7 @@ const sections = [
   { id: 'gateway', label: '网关与网络' },
   { id: 'version', label: '版本与更新' },
   { id: 'risk', label: '风控与策略' },
+  { id: 'notify', label: '通知告警' },
 ]
 
 const sectionPages = {
@@ -34,13 +36,14 @@ const sectionPages = {
   gateway: SettingsGateway,
   version: SettingsVersion,
   risk: SettingsRisk,
+  notify: SettingsNotify,
 } as const
 </script>
 
 <template>
   <div class="rise-in">
-    <nav class="mb-4">
-      <SegmentedControl v-model="section" :segments="sections" />
+    <nav class="mb-4 max-w-full overflow-x-auto no-scrollbar">
+      <SegmentedControl v-model="section" :segments="sections" class="min-w-max" />
     </nav>
     <!-- 每次切换重新挂载：域卡的 onMounted 探测 / onUnmounted 停轮询与拆分前
          单页的进页才跑、离页即停语义一致，不做 KeepAlive 缓存，避免不可见的

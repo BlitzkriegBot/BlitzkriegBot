@@ -16,6 +16,7 @@ pub(crate) mod intent;
 pub(crate) mod kline;
 pub(crate) mod market;
 pub(crate) mod misc;
+pub(crate) mod notify;
 pub(crate) mod order;
 pub(crate) mod position;
 pub(crate) mod risk;

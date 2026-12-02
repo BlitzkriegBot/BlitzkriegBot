@@ -66,6 +66,9 @@ outline: [2, 3]
 | `positions.unverified_exposure` | `{}` | `{ "version": "1.1", "report": &lt;UnverifiedExposureReport&gt; }` —— issue 991：**未核实敞口**报表（只读）。列出所有退场价仍是记账估算值的平仓行（`source == "fallback"` 无场地音讯，或 `"reconciled"` 场地现金真值已到但价格仍是兜底估算；`"venue"` 行永不出现），含聚合计数/股数/成本/占全部平仓成本的百分比。与已实现 PnL 天然分离，永不并入；UI 展示另单（gemini 车道） |
 | `trades.history` | `{ limit? }` —— 缺省 50 | `{ "version": "1.1", "trades": [TradeRecord...] }` —— 已平仓历史（Node 兼容记录；`--trade-log` 在时优先读记录文件尾部，否则内存平仓簿尾部），最旧 → 最新 |
 | `trades.summary` | `{ accountId? }` —— 缺省 = 全局累计 | `{ "version": "1.1", "summary": &lt;TradeSummary&gt; }` —— 持久化 `summary.json` 的**全期**累计（与窗口式 history 不同）；带 `accountId` 时把该账户行现场折叠成同形状汇总（pre-E28 行 accountId 为空归 default），旧核忽略该字段 |
+| `notify.status` | `{}` | `{ "version": "1.1", "status": &lt;NotifyStatusView&gt; }` —— 只读通知通道状态（Telegram / 企业微信是否启用、是否已挂载、脱敏配置状态与防抖冷却秒数；绝不回显 Token/Webhook 明文） |
+| `notify.set` | `{ enabledPlugins?, cooldownSecs?, telegramBotToken?, clearTelegramBotToken?, telegramChatId?, wecomWebhookUrl?, clearWecomWebhookUrl? }` | `{ "version": "1.1", "status", "persisted", "persistNote?" }` —— 热更新通知通道配置并同步写入数据库（敏感项经 `save_credentials` AES-256-GCM 加密存储） |
+| `notify.test` | `{ message? }` | `{ "version": "1.1", "delivered": [String], "count": usize }` —— 向全部已挂载通知通道发送一条测试告警并返回送达通道列表 |
 | `ledger.balance` | `{}` | `{ balance, reserved, available }` |
 
 ### 2.2.1 账户（E28 · v1.1）

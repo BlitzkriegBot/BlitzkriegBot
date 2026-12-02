@@ -785,4 +785,43 @@ export const snapshotApi = {
       offset: params?.offset,
       limit: params?.limit,
     }),
+  notifyStatus: () => request<{
+    version?: string
+    status: {
+      active: boolean
+      hotReloadSupported: boolean
+      mountedPlugins: string[]
+      enabledPlugins: string[]
+      cooldownSecs: number
+      telegram: { enabled: boolean; tokenSet: boolean; chatId: string | null; mounted: boolean }
+      wecom: { enabled: boolean; webhookSet: boolean; mounted: boolean }
+    }
+  }>('/notify-status'),
+  notifySet: (body: {
+    enabledPlugins?: string[]
+    cooldownSecs?: number
+    telegramBotToken?: string
+    clearTelegramBotToken?: boolean
+    telegramChatId?: string
+    wecomWebhookUrl?: string
+    clearWecomWebhookUrl?: boolean
+  }) => request<{
+    version?: string
+    status: {
+      active: boolean
+      hotReloadSupported: boolean
+      mountedPlugins: string[]
+      enabledPlugins: string[]
+      cooldownSecs: number
+      telegram: { enabled: boolean; tokenSet: boolean; chatId: string | null; mounted: boolean }
+      wecom: { enabled: boolean; webhookSet: boolean; mounted: boolean }
+    }
+    persisted: boolean
+    persistNote?: string | null
+  }>('/notify-set', { method: 'POST', body: JSON.stringify(body) }),
+  notifyTest: (message?: string) => request<{
+    version?: string
+    delivered: string[]
+    count: number
+  }>('/notify-test', { method: 'POST', body: JSON.stringify(message ? { message } : {}) }),
 }

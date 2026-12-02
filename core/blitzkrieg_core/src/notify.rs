@@ -5,21 +5,113 @@
 //! `try_send` on a bounded channel (`256` slots) and never awaits network I/O
 //! or blocks the engine lock.
 
-use blitzkrieg_market_api::{NotifyPlugin, SystemAlertEvent};
-use std::sync::Arc;
+use blitzkrieg_market_api::{AlertEventType, AlertLevel, NotifyPlugin, SystemAlertEvent};
+use serde::Serialize;
+use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
 const DEFAULT_QUEUE_CAP: usize = 256;
+pub const DEFAULT_COOLDOWN_SECS: u64 = 300;
+
+/// Runtime notification channel configuration owned by the dispatcher.
+/// Secret fields (`telegram_bot_token`, `wecom_webhook_url`) are kept in memory
+/// solely for building plugin instances and are never serialized in status views.
+#[derive(Debug, Clone)]
+pub struct NotifyConfigState {
+    pub enabled_plugins: Vec<String>,
+    pub cooldown_secs: u64,
+    pub telegram_bot_token: Option<String>,
+    pub telegram_chat_id: Option<String>,
+    pub wecom_webhook_url: Option<String>,
+}
+
+impl Default for NotifyConfigState {
+    fn default() -> Self {
+        Self {
+            enabled_plugins: Vec::new(),
+            cooldown_secs: DEFAULT_COOLDOWN_SECS,
+            telegram_bot_token: None,
+            telegram_chat_id: None,
+            wecom_webhook_url: None,
+        }
+    }
+}
+
+/// Partial update payload applied by `notify.set`.
+#[derive(Debug, Clone, Default)]
+pub struct NotifyConfigUpdate {
+    pub enabled_plugins: Option<Vec<String>>,
+    pub cooldown_secs: Option<u64>,
+    pub telegram_bot_token: Option<String>,
+    pub clear_telegram_bot_token: bool,
+    pub telegram_chat_id: Option<String>,
+    pub wecom_webhook_url: Option<String>,
+    pub clear_wecom_webhook_url: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramChannelStatus {
+    pub enabled: bool,
+    pub token_set: bool,
+    pub chat_id: Option<String>,
+    pub mounted: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeComChannelStatus {
+    pub enabled: bool,
+    pub webhook_set: bool,
+    pub mounted: bool,
+}
+
+/// Credential-free status view returned by `notify.status` and `notify.set`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyStatusView {
+    pub active: bool,
+    pub hot_reload_supported: bool,
+    pub mounted_plugins: Vec<String>,
+    pub enabled_plugins: Vec<String>,
+    pub cooldown_secs: u64,
+    pub telegram: TelegramChannelStatus,
+    pub wecom: WeComChannelStatus,
+}
+
+/// Composition-root callback that builds concrete [`NotifyPlugin`] instances
+/// from [`NotifyConfigState`] without coupling `blitzkrieg-core` to extensions.
+pub type NotifyReloader =
+    Arc<dyn Fn(&NotifyConfigState) -> Vec<Arc<dyn NotifyPlugin>> + Send + Sync>;
+
+fn normalize_plugin_names(names: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in names {
+        let norm = match raw.trim().to_ascii_lowercase().as_str() {
+            "telegram" => "telegram",
+            "wecom" | "serverchan" => "wecom",
+            _ => continue,
+        };
+        if !out.iter().any(|s| s == norm) {
+            out.push(norm.to_string());
+        }
+    }
+    out
+}
 
 /// Asynchronous, bounded notification broadcaster owned by [`crate::service::Core`].
 pub struct NotifyDispatcher {
     tx: Option<mpsc::Sender<SystemAlertEvent>>,
+    plugins: Arc<RwLock<Vec<Arc<dyn NotifyPlugin>>>>,
+    config: Arc<RwLock<NotifyConfigState>>,
+    reloader: Option<NotifyReloader>,
 }
 
 impl std::fmt::Debug for NotifyDispatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NotifyDispatcher")
             .field("active", &self.tx.is_some())
+            .field("hot_reload_supported", &self.reloader.is_some())
             .finish()
     }
 }
@@ -33,7 +125,12 @@ impl Default for NotifyDispatcher {
 impl NotifyDispatcher {
     /// Inert dispatcher that drops all alerts without spawning any background task.
     pub fn noop() -> Self {
-        Self { tx: None }
+        Self {
+            tx: None,
+            plugins: Arc::new(RwLock::new(Vec::new())),
+            config: Arc::new(RwLock::new(NotifyConfigState::default())),
+            reloader: None,
+        }
     }
 
     /// Spawn a background worker that fans out queued alerts to `plugins`.
@@ -46,10 +143,50 @@ impl NotifyDispatcher {
         if plugins.is_empty() {
             return Self::noop();
         }
+        let enabled_plugins: Vec<String> = plugins.iter().map(|p| p.name().to_string()).collect();
+        let cfg = NotifyConfigState {
+            enabled_plugins,
+            ..NotifyConfigState::default()
+        };
+        let plugins_arc = Arc::new(RwLock::new(plugins));
+        let tx = Self::spawn_worker(Arc::clone(&plugins_arc), cap);
+        Self {
+            tx: Some(tx),
+            plugins: plugins_arc,
+            config: Arc::new(RwLock::new(cfg)),
+            reloader: None,
+        }
+    }
+
+    /// Spawn a hot-reloadable dispatcher backed by a composition-root reloader.
+    /// Always spawns the bounded worker so enabling channels at runtime from the
+    /// Settings UI takes effect immediately without restarting the kernel.
+    pub fn spawn_with_reloader(initial: NotifyConfigState, reloader: NotifyReloader) -> Self {
+        let mut initial = initial;
+        initial.enabled_plugins = normalize_plugin_names(initial.enabled_plugins);
+        let initial_plugins = (reloader)(&initial);
+        let plugins_arc = Arc::new(RwLock::new(initial_plugins));
+        let tx = Self::spawn_worker(Arc::clone(&plugins_arc), DEFAULT_QUEUE_CAP);
+        Self {
+            tx: Some(tx),
+            plugins: plugins_arc,
+            config: Arc::new(RwLock::new(initial)),
+            reloader: Some(reloader),
+        }
+    }
+
+    fn spawn_worker(
+        plugins_arc: Arc<RwLock<Vec<Arc<dyn NotifyPlugin>>>>,
+        cap: usize,
+    ) -> mpsc::Sender<SystemAlertEvent> {
         let (tx, mut rx) = mpsc::channel::<SystemAlertEvent>(cap.max(1));
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
-                for plugin in &plugins {
+                let snapshot: Vec<Arc<dyn NotifyPlugin>> = plugins_arc
+                    .read()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                for plugin in &snapshot {
                     if event.level < plugin.min_level() {
                         continue;
                     }
@@ -64,7 +201,7 @@ impl NotifyDispatcher {
                 }
             }
         });
-        Self { tx: Some(tx) }
+        tx
     }
 
     /// Enqueue an alert without ever blocking the caller.
@@ -86,6 +223,137 @@ impl NotifyDispatcher {
             Err(mpsc::error::TrySendError::Closed(_)) => false,
         }
     }
+
+    /// Credential-free status snapshot for `notify.status` and Settings UI.
+    pub fn status(&self) -> NotifyStatusView {
+        let cfg = self.config.read().map(|g| g.clone()).unwrap_or_default();
+        let mounted_plugins: Vec<String> = self
+            .plugins
+            .read()
+            .map(|g| g.iter().map(|p| p.name().to_string()).collect())
+            .unwrap_or_default();
+        let tg_enabled = cfg.enabled_plugins.iter().any(|s| s == "telegram");
+        let wc_enabled = cfg.enabled_plugins.iter().any(|s| s == "wecom");
+        let tg_mounted = mounted_plugins.iter().any(|s| s == "telegram");
+        let wc_mounted = mounted_plugins.iter().any(|s| s == "wecom");
+        NotifyStatusView {
+            active: self.tx.is_some() && !mounted_plugins.is_empty(),
+            hot_reload_supported: self.reloader.is_some(),
+            mounted_plugins,
+            enabled_plugins: cfg.enabled_plugins,
+            cooldown_secs: cfg.cooldown_secs,
+            telegram: TelegramChannelStatus {
+                enabled: tg_enabled,
+                token_set: cfg
+                    .telegram_bot_token
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false),
+                chat_id: cfg.telegram_chat_id.filter(|s| !s.trim().is_empty()),
+                mounted: tg_mounted,
+            },
+            wecom: WeComChannelStatus {
+                enabled: wc_enabled,
+                webhook_set: cfg
+                    .wecom_webhook_url
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false),
+                mounted: wc_mounted,
+            },
+        }
+    }
+
+    /// Apply a runtime configuration update and hot-reload mounted plugins when
+    /// a composition-root reloader is wired.
+    pub fn apply_config(&self, update: NotifyConfigUpdate) -> NotifyStatusView {
+        let next_cfg = {
+            let mut guard = self.config.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(list) = update.enabled_plugins {
+                guard.enabled_plugins = normalize_plugin_names(list);
+            }
+            if let Some(secs) = update.cooldown_secs {
+                guard.cooldown_secs = secs.clamp(5, 86_400);
+            }
+            if update.clear_telegram_bot_token {
+                guard.telegram_bot_token = None;
+            } else if let Some(tok) = update.telegram_bot_token {
+                let trimmed = tok.trim().to_string();
+                if !trimmed.is_empty() {
+                    guard.telegram_bot_token = Some(trimmed);
+                }
+            }
+            if let Some(chat_id) = update.telegram_chat_id {
+                let trimmed = chat_id.trim().to_string();
+                guard.telegram_chat_id = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                };
+            }
+            if update.clear_wecom_webhook_url {
+                guard.wecom_webhook_url = None;
+            } else if let Some(url) = update.wecom_webhook_url {
+                let trimmed = url.trim().to_string();
+                if !trimmed.is_empty() {
+                    guard.wecom_webhook_url = Some(trimmed);
+                }
+            }
+            guard.clone()
+        };
+
+        if let Some(reloader) = &self.reloader {
+            let next_plugins = (reloader)(&next_cfg);
+            let mut pguard = self.plugins.write().unwrap_or_else(|e| e.into_inner());
+            *pguard = next_plugins;
+        }
+        self.status()
+    }
+
+    /// Synchronously deliver a test alert to all currently mounted plugins so
+    /// the operator gets immediate connectivity feedback in the Settings UI.
+    pub async fn send_test_alert(&self, message: Option<String>) -> Result<Vec<String>, String> {
+        let snapshot: Vec<Arc<dyn NotifyPlugin>> =
+            self.plugins.read().map(|g| g.clone()).unwrap_or_default();
+        if snapshot.is_empty() {
+            return Err("当前没有已挂载的通知通道，请先启用并填写对应配置后保存".into());
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let msg = message
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "BlitzkriegBot 测试告警：通知通道连通正常".into());
+        let event = SystemAlertEvent {
+            level: AlertLevel::Critical,
+            event_type: AlertEventType::Custom("TestAlert".into()),
+            account_id: None,
+            venue: None,
+            message: msg,
+            timestamp_ms: now_ms,
+        };
+        let mut delivered = Vec::new();
+        let mut errors = Vec::new();
+        for plugin in &snapshot {
+            match plugin.send_alert(&event).await {
+                Ok(()) => delivered.push(plugin.name().to_string()),
+                Err(err) => errors.push(format!("{}: {err}", plugin.name())),
+            }
+        }
+        if delivered.is_empty() {
+            return Err(errors.join("; "));
+        }
+        if !errors.is_empty() {
+            return Err(format!(
+                "部分通道成功 ({})，失败: {}",
+                delivered.join(", "),
+                errors.join("; ")
+            ));
+        }
+        Ok(delivered)
+    }
 }
 
 #[cfg(test)]
@@ -95,13 +363,14 @@ mod tests {
     use std::sync::Mutex;
 
     struct RecordingPlugin {
+        plugin_name: &'static str,
         min: AlertLevel,
         seen: Arc<Mutex<Vec<SystemAlertEvent>>>,
     }
 
     impl NotifyPlugin for RecordingPlugin {
         fn name(&self) -> &str {
-            "recording"
+            self.plugin_name
         }
 
         fn min_level(&self) -> AlertLevel {
@@ -125,6 +394,7 @@ mod tests {
     async fn dispatcher_routes_alerts_respecting_min_level_without_blocking() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let plugin: Arc<dyn NotifyPlugin> = Arc::new(RecordingPlugin {
+            plugin_name: "recording",
             min: AlertLevel::Warn,
             seen: Arc::clone(&seen),
         });
@@ -156,16 +426,69 @@ mod tests {
     #[test]
     fn dispatcher_drops_gracefully_when_bounded_queue_is_full() {
         let (tx, _rx) = mpsc::channel::<SystemAlertEvent>(1);
-        let disp = NotifyDispatcher { tx: Some(tx) };
+        let disp = NotifyDispatcher {
+            tx: Some(tx),
+            plugins: Arc::new(RwLock::new(Vec::new())),
+            config: Arc::new(RwLock::new(NotifyConfigState::default())),
+            reloader: None,
+        };
         let ev = SystemAlertEvent {
-            level: AlertLevel::Warn,
+            level: AlertLevel::Critical,
             event_type: AlertEventType::WsDisconnected,
             account_id: None,
             venue: Some("polymarket".into()),
-            message: "stream silent".into(),
+            message: "ws stall".into(),
             timestamp_ms: 10,
         };
         assert!(disp.emit(ev.clone()));
         assert!(!disp.emit(ev));
+    }
+
+    #[tokio::test]
+    async fn hot_reload_updates_status_without_exposing_secrets_and_delivers_test_alert() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen);
+        let reloader: NotifyReloader = Arc::new(move |cfg| {
+            let mut list: Vec<Arc<dyn NotifyPlugin>> = Vec::new();
+            if cfg.enabled_plugins.iter().any(|s| s == "telegram")
+                && cfg.telegram_bot_token.is_some()
+                && cfg.telegram_chat_id.is_some()
+            {
+                list.push(Arc::new(RecordingPlugin {
+                    plugin_name: "telegram",
+                    min: AlertLevel::Warn,
+                    seen: Arc::clone(&seen_clone),
+                }));
+            }
+            list
+        });
+
+        let disp = NotifyDispatcher::spawn_with_reloader(NotifyConfigState::default(), reloader);
+        let before = disp.status();
+        assert!(!before.active);
+        assert!(before.hot_reload_supported);
+        assert!(before.mounted_plugins.is_empty());
+
+        let after = disp.apply_config(NotifyConfigUpdate {
+            enabled_plugins: Some(vec!["telegram".into()]),
+            cooldown_secs: Some(120),
+            telegram_bot_token: Some("secret-bot-token-value".into()),
+            telegram_chat_id: Some("-10012345".into()),
+            ..Default::default()
+        });
+        assert!(after.active);
+        assert_eq!(after.cooldown_secs, 120);
+        assert!(after.telegram.enabled);
+        assert!(after.telegram.token_set);
+        assert!(after.telegram.mounted);
+        assert_eq!(after.telegram.chat_id.as_deref(), Some("-10012345"));
+
+        // Verify serialized status never leaks the secret token.
+        let json = serde_json::to_string(&after).unwrap();
+        assert!(!json.contains("secret-bot-token-value"));
+
+        let delivered = disp.send_test_alert(Some("hello".into())).await.unwrap();
+        assert_eq!(delivered, vec!["telegram"]);
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 }

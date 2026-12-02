@@ -187,6 +187,7 @@ pub const METHODS: &[MethodSpec] = &[
     read(method::POSITIONS_UNVERIFIED_EXPOSURE),
     read(method::TRADES_HISTORY),
     read(method::TRADES_SUMMARY),
+    read(method::TRADES_EXPORT),
     read(method::ENGINE_ROUND),
     read(method::ENGINE_BOOKS),
     read(method::ENGINE_STATS),

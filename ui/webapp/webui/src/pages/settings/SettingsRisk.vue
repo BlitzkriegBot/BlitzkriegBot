@@ -17,7 +17,7 @@
  * 现在两半共用一份缓冲、一个动作，永远不可能互相覆盖。写路径仍是
  * `execution_policy.set`（内核验证→落盘→重读→落审计后才应答），不新增任何旁路。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { RefreshCw, LockOpen, Minus, Plug } from 'lucide-vue-next'
 import {
@@ -42,8 +42,11 @@ const store = usePanelStore()
 const limitsRef = ref<InstanceType<typeof SettingsRiskLimits> | null>(null)
 const policy = useExecutionPolicyStore()
 const { policyList, policySection, policyPreview, policyHistory, policyErr, policyBusy } = storeToRefs(policy)
-const policyAccountId = ref<string>('defaults')
+const policyAccountId = ref<string>(store.activeAccount || 'defaults')
 const policySaving = ref(false)
+const riskTargetAccountId = computed<string | undefined>(() =>
+  policyAccountId.value !== 'defaults' ? policyAccountId.value : store.activeAccount ?? undefined
+)
 
 /** chips：固定的 defaults + 内核报来的账户列表。 */
 const policyChips = computed(() => [
@@ -80,7 +83,23 @@ async function loadPolicy(): Promise<void> {
   if (policy.policyErr) return
   loadEditorFromSection(section)
 }
-onMounted(() => void loadPolicy())
+onMounted(() => {
+  if (store.activeAccount) {
+    policyAccountId.value = store.activeAccount
+  }
+  void loadPolicy()
+})
+
+watch(
+  () => store.activeAccount,
+  (next) => {
+    const target = next || 'defaults'
+    if (target !== policyAccountId.value) {
+      policyAccountId.value = target
+      void loadPolicy()
+    }
+  }
+)
 
 async function switchAccount(id: string): Promise<void> {
   if (policyBusy.value || id === policyAccountId.value) return
@@ -266,8 +285,8 @@ async function saveAll(): Promise<void> {
       return
     }
     // 4. 一次性写入：系统限额、退出纪律、执行策略整段（参数 + 规则）
-    // issue 271: 显式携带当前显示账户 accountId，避免切换账户 B 时静默写入账户 A。
-    const targetAccountId = store.activeAccount ?? undefined
+    // 显式携带当前账户 accountId，避免切换账户 B 时静默写入账户 A。
+    const targetAccountId = riskTargetAccountId.value
     if (keys.length > 0) {
       const res = await api.riskSetSystemic({
         ...limitsPatch,
@@ -289,7 +308,7 @@ async function saveAll(): Promise<void> {
       if (res.error) throw new Error(res.error)
     }
     editDirty.value = false
-    await loadPolicy()
+    await Promise.all([loadPolicy(), limitsRef.value?.loadRisk()])
   } catch (e) {
     policyErr.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -443,7 +462,7 @@ async function rollbackPolicy(): Promise<void> {
     </Card>
 
     <!-- 生效风控：3 组 8 项主视图 + 高级设置抽屉 + 底部唯一保存按钮。 -->
-    <SettingsRiskLimits ref="limitsRef" :min-budget-usd="editMinBudgetUsd" @save-all="saveAll">
+    <SettingsRiskLimits ref="limitsRef" :min-budget-usd="editMinBudgetUsd" :account-id="riskTargetAccountId" @save-all="saveAll">
       <template #sizing-min>
         <Input
           v-model="editMinBudgetUsd"

@@ -194,7 +194,7 @@
 }
 
 @layer components {
-  /* ── liquid glass, three tiers ──────────────────────────────────────── */
+  /* ── liquid glass ──────────────────────────────────────────────────── */
   .glass {
     position: relative;
     background: var(--panel);
@@ -282,23 +282,7 @@
     pointer-events: none;
   }
 
-  .glass-solid {
-    background: var(--panel-solid);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-1);
-  }
-
-  /* high-density pages (tables, audit) drop the blur for legibility */
-  .glass-dense {
-    background: var(--panel-solid);
-    border: 1px solid var(--line);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-1);
-  }
-  .glass-dense::before {
-    display: none;
-  }
+  /* card surfaces are unified on `.glass` */
 
   .card-pad {
     padding: 18px 20px;

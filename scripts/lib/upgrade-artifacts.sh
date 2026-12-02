@@ -42,6 +42,7 @@ ua_plan_from_files() {
   strat_files="${2:-$core_files}"
   inc_strat="${INCLUDE_STRATEGIES:-0}"
   clean="${CLEAN_BUILD:-0}"
+  rebuild_webui="${REBUILD_WEBUI:-0}"
 
   NEED_CORE=0; NEED_WEBUI=0; NEED_RUST_STRATEGIES=0; NEED_LUA_STRATEGIES=0; NEED_SCRIPTS=0
   if [ "$clean" = "1" ]; then
@@ -121,6 +122,10 @@ ua_plan_from_files() {
       fi
     fi
   fi
+
+  if [ "$rebuild_webui" = "1" ]; then
+    NEED_WEBUI=1
+  fi
 }
 
 # Compute the incremental/clean build plan from git history in <wt_dir>.
@@ -161,6 +166,9 @@ ua_compute_plan() {
     fi
   fi
 
+  if [ "${REBUILD_WEBUI:-0}" = "1" ]; then
+    reasons="$reasons; forced WebUI rebuild (--rebuild-webui)"
+  fi
   PLAN_REASON="$reasons"
   ua_plan_from_files "$core_list" "$strat_list"
   rm -rf "$plan_tmp"

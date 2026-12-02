@@ -159,6 +159,7 @@ rotate_run_log() {
 CHECK_ONLY=0
 INCLUDE_STRATEGIES=0
 CLEAN_BUILD=0
+REBUILD_WEBUI="${BLITZKRIEG_UPGRADE_REBUILD_WEBUI:-0}"
 FULL_WORKSPACE="${BLITZKRIEG_UPGRADE_FULL_WORKSPACE:-0}"
 GATE_MODE="${BLITZKRIEG_UPGRADE_GATE_MODE:-fast}"
 
@@ -167,9 +168,10 @@ while [ $# -gt 0 ]; do
     --check) CHECK_ONLY=1 ;;
     --full) INCLUDE_STRATEGIES=1 ;;
     --clean) CLEAN_BUILD=1 ;;
+    --rebuild-webui|--force-webui) REBUILD_WEBUI=1 ;;
     --full-gate) GATE_MODE="full" ;;
     --full-workspace) FULL_WORKSPACE=1 ;;
-    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean] [--full-gate] [--full-workspace]" >&2; exit 0 ;;
+    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean] [--rebuild-webui] [--full-gate] [--full-workspace]" >&2; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -186,7 +188,7 @@ cd "$repo_root"
 # variables here is what makes them testable on their own.
 REPO_ROOT="$repo_root"
 BUILD_WT="$build_wt"
-export REPO_ROOT BUILD_WT INCLUDE_STRATEGIES CLEAN_BUILD ARTIFACTS DYLIB_DIRS DIST_DIR LUA_STRATEGIES_DIR UPGRADE_SCRIPTS
+export REPO_ROOT BUILD_WT INCLUDE_STRATEGIES CLEAN_BUILD REBUILD_WEBUI ARTIFACTS DYLIB_DIRS DIST_DIR LUA_STRATEGIES_DIR UPGRADE_SCRIPTS
 lib="$repo_root/scripts/lib/upgrade-artifacts.sh"
 [ -f "$lib" ] || die "$lib is missing — this checkout is incomplete"
 . "$lib"
@@ -282,6 +284,10 @@ fi
 if [ "$NEED_WEBUI" = "1" ]; then
   (
     cd "$build_wt/ui/webapp/webui"
+    if [ "$CLEAN_BUILD" = "1" ] || [ "$REBUILD_WEBUI" = "1" ]; then
+      echo "forcing clean WebUI asset rebuild (clearing previous dist/)"
+      rm -rf "$build_wt/ui/webapp/webui/dist"
+    fi
     if [ "$CLEAN_BUILD" = "1" ] || ua_node_modules_stale "$build_wt/ui/webapp/webui"; then
       npm ci
     fi

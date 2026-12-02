@@ -76,6 +76,40 @@ fn exe_sibling_webui_shape_resolves() {
 }
 
 #[test]
+fn serve_vue_panel_file_in_prefers_gzip_when_accepted() {
+    let base = std::env::temp_dir().join(format!("bk-panel-gz-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let assets = base.join("assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    let raw_bytes = b"console.log('hello');";
+    let gz_bytes = b"\x1f\x8b\x08\x00fake-gz";
+    std::fs::write(assets.join("app.js"), raw_bytes).unwrap();
+    std::fs::write(assets.join("app.js.gz"), gz_bytes).unwrap();
+    std::fs::write(assets.join("plain.css"), b"body{}").unwrap();
+    let dir = base.canonicalize().unwrap();
+
+    let (body, ctype, is_gz) =
+        serve_vue_panel_file_in(&dir, std::path::Path::new("assets/app.js"), true).unwrap();
+    assert!(is_gz);
+    assert_eq!(ctype, "text/javascript; charset=utf-8");
+    assert_eq!(body, gz_bytes);
+
+    let (body, ctype, is_gz) =
+        serve_vue_panel_file_in(&dir, std::path::Path::new("assets/app.js"), false).unwrap();
+    assert!(!is_gz);
+    assert_eq!(ctype, "text/javascript; charset=utf-8");
+    assert_eq!(body, raw_bytes);
+
+    let (body, ctype, is_gz) =
+        serve_vue_panel_file_in(&dir, std::path::Path::new("assets/plain.css"), true).unwrap();
+    assert!(!is_gz);
+    assert_eq!(ctype, "text/css; charset=utf-8");
+    assert_eq!(body, b"body{}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn render_html_escaping_and_console() {
     let snap = UiSnapshot::default();
     assert!(render_html(&snap).contains("Blitzkrieg UI Kit"));

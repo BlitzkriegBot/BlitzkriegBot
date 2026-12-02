@@ -322,6 +322,42 @@ impl Core {
                  simulated fill is booked and no position is opened",
             ));
         }
+        // Entry-only slippage guard: reject entries whose limit deviates from
+        // the live top-of-book beyond `max_slippage_tolerance`. Exits and risk
+        // stop-losses are NEVER blocked here.
+        if entry_gates
+            && !crate::risk::is_close_intent(&req.internal_key)
+            && self.config.max_slippage_tolerance > Decimal::ZERO
+            && let Some(book) = self.books.get(&req.token_id)
+        {
+            let ref_price = match req.side {
+                Side::Buy => book.best_ask(),
+                Side::Sell => book.best_bid(),
+            };
+            if let Some(book_price) = ref_price {
+                let slippage = (req.price - book_price).abs();
+                if slippage > self.config.max_slippage_tolerance {
+                    let msg = format!(
+                        "entry slippage guard rejected {} ({:?}): order_price={} book_price={} diff={} > max={}",
+                        req.token_id,
+                        req.side,
+                        req.price,
+                        book_price,
+                        slippage,
+                        self.config.max_slippage_tolerance
+                    );
+                    self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                        level: blitzkrieg_market_api::AlertLevel::Warn,
+                        event_type: blitzkrieg_market_api::AlertEventType::SlippageRejected,
+                        account_id: Some(req.account_id.as_str().to_string()),
+                        venue: None,
+                        message: msg.clone(),
+                        timestamp_ms: now_ms,
+                    });
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, msg));
+                }
+            }
+        }
         // An intent the venue just refused waits out its backoff locally —
         // re-POSTing at full tick rate is exactly the rejection storm this
         // guards against. Manual attempts are only paused while the backoff

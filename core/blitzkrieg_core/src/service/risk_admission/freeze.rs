@@ -384,6 +384,51 @@ impl Core {
         true
     }
 
+    /// Live-only balance reconciliation drift enforcement.
+    /// Automatically disabled in DryRun/ReadOnly modes. When drift exceeds the
+    /// configured relative (>1%) or absolute (>5 USD) threshold, freezes ONLY
+    /// new entries on `account_id` (exits remain unconditionally allowed) and
+    /// broadcasts a CRITICAL `DbMismatch` alert.
+    pub fn enforce_live_reconcile_drift(
+        &mut self,
+        account_id: &str,
+        venue: &str,
+        local_usd: Decimal,
+        venue_usd: Decimal,
+        now_ms: i64,
+    ) -> bool {
+        if self.config.mode != Mode::Live {
+            return false;
+        }
+        let Some(violation) =
+            crate::sre::evaluate_balance_drift(local_usd, venue_usd, &self.config.reconcile_drift)
+        else {
+            return false;
+        };
+        let reason = format!(
+            "live reconcile balance drift on {venue}: local={} venue={} diff={}",
+            violation.local_usd, violation.venue_usd, violation.abs_diff_usd
+        );
+        let _ = self.set_account_gate(
+            account_id,
+            reason.clone(),
+            GateReason::DailyLoss,
+            None,
+            "reconcile-watchdog",
+            now_ms,
+            Some(venue),
+        );
+        self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+            level: blitzkrieg_market_api::AlertLevel::Critical,
+            event_type: blitzkrieg_market_api::AlertEventType::DbMismatch,
+            account_id: Some(account_id.to_string()),
+            venue: Some(venue.to_string()),
+            message: reason,
+            timestamp_ms: now_ms,
+        });
+        true
+    }
+
     /// 清除一账户的闸门（解冻）。返回被清除的闸门，供调用方审计与回执。
     pub(crate) fn clear_account_gate(&mut self, account: &str) -> Option<AccountGate> {
         self.account_gates.remove(account)

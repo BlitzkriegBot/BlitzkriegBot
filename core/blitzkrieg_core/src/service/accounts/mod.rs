@@ -70,6 +70,11 @@ impl Core {
         self.notify = dispatcher;
     }
 
+    /// Clone the attached asynchronous notification dispatcher.
+    pub fn notify_dispatcher(&self) -> std::sync::Arc<crate::notify::NotifyDispatcher> {
+        std::sync::Arc::clone(&self.notify)
+    }
+
     /// Non-blocking alert broadcast to all registered external NotifyPlugins.
     pub fn emit_alert(&self, event: blitzkrieg_market_api::SystemAlertEvent) {
         let _ = self.notify.emit(event);

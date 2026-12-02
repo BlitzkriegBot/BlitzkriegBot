@@ -797,6 +797,12 @@ pub struct MarketPluginRow {
     /// option. Older cores omit the key — the default keeps the full list.
     #[serde(default)]
     pub supported_round_secs: Option<Vec<i64>>,
+    /// Declared plugin role (`"exchange"` | `"data_feed"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Whether this plugin can bind a trading account (`true` for exchanges, `false` for data feeds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_bindable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

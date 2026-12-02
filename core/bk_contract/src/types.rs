@@ -854,11 +854,37 @@ pub struct ExecutorConfig {
 
 // ── Plugin introspection (for `market.list`) ─────────────────────────────────
 
+/// Declared role of a `MarketPlugin`: trading venue (`Exchange`) vs read-only
+/// reference/oracle data source (`DataFeed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginRole {
+    /// Trading venue that can bind an account.
+    #[default]
+    Exchange,
+    /// Read-only reference/oracle data feed (e.g. Chainlink TWAP) — never bindable as an account.
+    DataFeed,
+}
+
+impl PluginRole {
+    pub fn is_exchange(&self) -> bool {
+        matches!(self, Self::Exchange)
+    }
+
+    pub fn is_account_bindable(&self) -> bool {
+        matches!(self, Self::Exchange)
+    }
+}
+
 /// Static capability report for one registered market plugin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginInfo {
     pub name: String,
+    /// Declared plugin role (`exchange` default, omitted from wire when default;
+    /// `data_feed` for read-only reference/oracle sources).
+    #[serde(default, skip_serializing_if = "PluginRole::is_exchange")]
+    pub role: PluginRole,
     /// The round-length families the plugin can actually discover, in
     /// seconds (its `supported_round_secs()` declaration). `None` =
     /// undeclared — the panel filters nothing. Incremental field: old

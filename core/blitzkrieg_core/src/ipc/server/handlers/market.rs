@@ -79,6 +79,8 @@ pub(crate) async fn handle_market(
                     let mut row = serde_json::json!({
                         "name": p.name,
                         "type": p.market_type,
+                        "role": p.role,
+                        "accountBindable": p.role.is_account_bindable(),
                         "structure": p.structure,
                         "capabilities": caps,
                         "capabilitiesBits": p.capabilities.0,

@@ -432,14 +432,13 @@ impl GammaMarketRecord {
     /// Effective final-resolution status across both Protocol V2
     /// (`resolutionStatus`) and legacy UMA (`umaResolutionStatus`).
     pub fn effective_resolution_status(&self) -> Option<&str> {
-        if self.position_system() == PositionSystem::V2Position {
-            if let Some(s) = self
+        if self.position_system() == PositionSystem::V2Position
+            && let Some(s) = self
                 .resolution_status
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-            {
-                return Some(s);
-            }
+        {
+            return Some(s);
         }
         self.uma_resolution_status
             .as_deref()

@@ -1511,9 +1511,10 @@ mod startup_warmup_tests {
 
     #[test]
     fn startup_warmup_blocks_entries_until_window_elapses() {
-        let mut cfg = CoreConfig::default();
-        cfg.startup_entry_warmup_ms = 15_000;
-        let core = Core::new(cfg);
+        let core = Core::new(CoreConfig {
+            startup_entry_warmup_ms: 15_000,
+            ..Default::default()
+        });
         let t0 = core.started_at_ms();
         assert!(core.in_startup_warmup(t0));
         assert!(core.in_startup_warmup(t0 + 14_999));

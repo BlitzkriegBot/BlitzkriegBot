@@ -231,9 +231,11 @@ mod tests {
         });
         let dispatcher = Arc::new(NotifyDispatcher::spawn(vec![plugin]));
 
-        let mut cfg = CoreConfig::default();
-        cfg.max_slippage_tolerance = dec!(0.02);
-        cfg.notify_dispatcher = Some(dispatcher);
+        let cfg = CoreConfig {
+            max_slippage_tolerance: dec!(0.02),
+            notify_dispatcher: Some(dispatcher),
+            ..Default::default()
+        };
         let mut core = Core::new(cfg);
         let now = 1_796_000_000_000i64;
 
@@ -320,9 +322,11 @@ mod tests {
             seen: Arc::clone(&seen),
         });
         let dispatcher = Arc::new(NotifyDispatcher::spawn(vec![plugin]));
-        let mut live_cfg = CoreConfig::default();
-        live_cfg.mode = Mode::Live;
-        live_cfg.notify_dispatcher = Some(dispatcher);
+        let live_cfg = CoreConfig {
+            mode: Mode::Live,
+            notify_dispatcher: Some(dispatcher),
+            ..Default::default()
+        };
         let live_core = Core::new(live_cfg);
 
         assert!(live_core.report_live_reconcile_drift(
@@ -387,13 +391,19 @@ mod tests {
         // callback by a few milliseconds; give it the same bounded window.
         let alert_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
-            let alerts = seen.lock().unwrap();
-            if alerts.iter().any(|a| {
-                a.event_type == AlertEventType::WatchdogTripped && a.level == AlertLevel::Critical
-            }) {
+            // Keep the guard out of the loop body that awaits: clippy's
+            // `await_holding_lock` (denied under `-D warnings`) treats any
+            // guard live in the body as held across the `.await`.
+            let saw_critical = {
+                let alerts = seen.lock().unwrap();
+                alerts.iter().any(|a| {
+                    a.event_type == AlertEventType::WatchdogTripped
+                        && a.level == AlertLevel::Critical
+                })
+            };
+            if saw_critical {
                 break;
             }
-            drop(alerts);
             assert!(
                 tokio::time::Instant::now() < alert_deadline,
                 "expected CRITICAL WatchdogTripped alert, got: {:?}",

@@ -245,13 +245,14 @@ step "2. build (scope=$scope_label, mode=$mode_label)"
 if [ "$NEED_CORE" = "1" ]; then
   if [ "$CLEAN_BUILD" = "1" ]; then
     echo "clean mode: cleaning workspace release crates"
-    ( cd "$build_wt" && cargo clean --release -p blitzkrieg-core -p blitzkrieg-launcher -p polymarket-extension -p blitzkrieg-ui-panel 2>/dev/null || true )
+    ( cd "$build_wt" && cargo clean --release -p blitzkrieg-build-info -p blitzkrieg-core -p blitzkrieg-launcher -p polymarket-extension -p blitzkrieg-ui-panel 2>/dev/null || true )
   fi
-  # Pass BLITZKRIEG_GIT_SHA and BLITZKRIEG_BUILD_DATE explicitly so Cargo always
-  # re-runs build_info/build.rs (via rerun-if-env-changed) and stamps the exact
-  # target commit + fresh UTC build timestamp into every release binary.
+  # Pass BLITZKRIEG_GIT_SHA, BLITZKRIEG_GIT_DIRTY=0, and BLITZKRIEG_BUILD_DATE
+  # explicitly so Cargo always re-runs build_info/build.rs (via
+  # rerun-if-env-changed) and stamps a clean target commit + fresh UTC build
+  # timestamp into every release binary.
   BUILD_DATE=$(date -u +%Y%m%dT%H%M%SZ)
-  ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked )
+  ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked )
 else
   echo "skipping workspace Rust build (unchanged)"
 fi

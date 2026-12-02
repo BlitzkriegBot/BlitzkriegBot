@@ -1351,6 +1351,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "blitzkrieg-notify-telegram"
+version = "0.4.3"
+dependencies = [
+ "blitzkrieg-bk-contract",
+ "reqwest",
+ "serde_json",
+]
+
+[[package]]
+name = "blitzkrieg-notify-wecom"
+version = "0.4.3"
+dependencies = [
+ "blitzkrieg-bk-contract",
+ "reqwest",
+ "serde_json",
+]
+
+[[package]]
 name = "blitzkrieg-onchain-pull"
 version = "0.4.3"
 dependencies = [

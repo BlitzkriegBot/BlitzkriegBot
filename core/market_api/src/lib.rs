@@ -23,6 +23,7 @@ pub use blitzkrieg_bk_contract::kline;
 pub use blitzkrieg_bk_contract::market_data_api;
 pub use blitzkrieg_bk_contract::modes;
 pub use blitzkrieg_bk_contract::net;
+pub use blitzkrieg_bk_contract::notify;
 pub use blitzkrieg_bk_contract::plugin;
 pub use blitzkrieg_bk_contract::risk_api;
 pub use blitzkrieg_bk_contract::strategy_api;
@@ -35,6 +36,9 @@ pub use blitzkrieg_bk_contract::fee::{FeeModel, FeeRole};
 pub use blitzkrieg_bk_contract::kline::{Kline, KlineInterval};
 pub use blitzkrieg_bk_contract::modes::{
     MarketCapabilities, MarketMode, MarketStructure, ModeError,
+};
+pub use blitzkrieg_bk_contract::notify::{
+    AlertEventType, AlertLevel, NotifyPlugin, SystemAlertEvent,
 };
 pub use blitzkrieg_bk_contract::plugin::{
     BoxFuture, DataFamilyPlan, DataFeed, MarketDiscovery, MarketHost, MarketPlugin, OrderExecutor,

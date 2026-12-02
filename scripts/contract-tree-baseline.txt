@@ -29,6 +29,8 @@ blitzkrieg-launcher > polymarket-extension
 blitzkrieg-launcher > strategy-logic
 blitzkrieg-lua-runtime > blitzkrieg-strategy-api
 blitzkrieg-market-api > blitzkrieg-bk-contract
+blitzkrieg-notify-telegram > blitzkrieg-bk-contract
+blitzkrieg-notify-wecom > blitzkrieg-bk-contract
 blitzkrieg-onchain-pull > blitzkrieg-data-model
 blitzkrieg-polysimulator > blitzkrieg-bk-contract
 blitzkrieg-predictfun > blitzkrieg-bk-contract
@@ -108,6 +110,10 @@ blitzkrieg-lua-runtime :: tracing
 blitzkrieg-market-api :: rust_decimal
 blitzkrieg-market-api :: serde
 blitzkrieg-market-api :: serde_json
+blitzkrieg-notify-telegram :: reqwest
+blitzkrieg-notify-telegram :: serde_json
+blitzkrieg-notify-wecom :: reqwest
+blitzkrieg-notify-wecom :: serde_json
 blitzkrieg-onchain-pull :: futures-util
 blitzkrieg-onchain-pull :: reqwest
 blitzkrieg-onchain-pull :: rust_decimal

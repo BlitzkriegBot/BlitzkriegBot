@@ -19,6 +19,8 @@ members = [
 "extensions/kalshi",
     "extensions/predictfun",
     "extensions/polysimulator",
+    "extensions/notify_telegram",
+    "extensions/notify_wecom",
     "user_layer/strategy_api",
     "user_layer/strategy_logic",
     "user_layer/parity_logic",

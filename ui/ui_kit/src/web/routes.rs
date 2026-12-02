@@ -261,12 +261,14 @@ impl WebServer {
             ("GET", "/api/risk-limits") => {
                 // E26 (§4.4): the settings page's risk card reads the EFFECTIVE
                 // systemic limits through the SAME core client the snapshot
-                // uses — a thin proxy of `risk.limits` (read-only, no params;
-                // the core answers from the LIVE risk config, so a hot edit
-                // made through the card below shows up on the next read).
-                // Issue 718: one [`Self::proxy_read`] line where the
-                // lock→call→error-wrap boilerplate used to be spelled out.
-                self.proxy_read("risk.limits", serde_json::json!({}))
+                // uses — a thin proxy of `risk.limits` (read-only; forwards
+                // optional `accountId` so per-account risk & exit bounds follow
+                // the selected account).
+                let mut params = serde_json::Map::new();
+                if let Some(a) = req.query_param("accountId") {
+                    params.insert("accountId".into(), serde_json::Value::String(a));
+                }
+                self.proxy_read("risk.limits", serde_json::Value::Object(params))
             }
             ("POST", "/api/risk/set-systemic") => {
                 // 生效风控的可编辑写路径（用户裁决：九项系统限额必须都能改）：

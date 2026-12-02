@@ -236,9 +236,11 @@ end
 local quoted = {}
 local seen_low = {}
 local breakout_since = {}
+local breakout_peak = {}
 local slot_seen = nil
 
 local spot_open = {}
+local spot_hist = {}
 
 local function observe_spot(asset)
     if asset == nil or bk.spot == nil then return nil, nil end
@@ -247,7 +249,39 @@ local function observe_spot(asset)
     if spot_open[asset] == nil then
         spot_open[asset] = sp
     end
+    local now_ms = bk.now_ms and bk.now_ms() or nil
+    if now_ms ~= nil then
+        local h = spot_hist[asset]
+        if h == nil then
+            h = {}
+            spot_hist[asset] = h
+        end
+        local last = h[#h]
+        if last == nil or (now_ms - last.t) >= 500 then
+            h[#h + 1] = { t = now_ms, p = sp }
+            while #h > 1 and (now_ms - h[1].t) > 6000 do
+                table.remove(h, 1)
+            end
+        end
+    end
     return sp, spot_open[asset]
+end
+
+local function spot_slope_ok(asset, is_up, sp)
+    local now_ms = bk.now_ms and bk.now_ms() or nil
+    local h = spot_hist[asset]
+    if now_ms == nil or h == nil or #h == 0 then return true end
+    local ref = nil
+    for i = 1, #h do
+        local age = now_ms - h[i].t
+        if age >= 1500 and age <= 5000 then
+            ref = h[i].p
+            break
+        end
+    end
+    if ref == nil or ref <= 0 then return true end
+    local slope_bps = is_up and ((sp - ref) / ref * 10000) or ((ref - sp) / ref * 10000)
+    return slope_bps >= -1.5
 end
 
 local function spot_buffer_ok(asset, is_up, min_bps)
@@ -259,7 +293,8 @@ local function spot_buffer_ok(asset, is_up, min_bps)
         return true
     end
     local bps = is_up and ((sp - so) / so * 10000) or ((so - sp) / so * 10000)
-    return bps >= min_bps
+    if bps < min_bps then return false end
+    return spot_slope_ok(asset, is_up, sp)
 end
 
 
@@ -297,7 +332,9 @@ function bk_on_round(round)
         quoted = {}
         seen_low = {}
         breakout_since = {}
+        breakout_peak = {}
         spot_open = {}
+        spot_hist = {}
         slot_seen = round.slot
     end
 end
@@ -325,31 +362,36 @@ function bk_evaluate()
         quoted = {}
         seen_low = {}
         breakout_since = {}
+        breakout_peak = {}
         spot_open = {}
+        spot_hist = {}
         slot_seen = round.slot
     end
 
     local params = bk.params()
     local maker = int_p(params, "maker_entry", 0) == 1
     local cap = num_p(params, "neutral_cap", 0.60)
-    local lo = num_p(params, "min_px", 0.80)
+    local lo = num_p(params, "min_px", 0.85)
     local hi = num_p(params, "max_px", 0.95)
     local t_min = int_p(params, "min_time_left", 30)
-    local t_max = int_p(params, "max_time_left", 90)
+    local t_max = int_p(params, "max_time_left", 60)
     local confirm_ms = int_p(params, "breakout_confirm_ms", 1500)
-    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 4)
+    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 6)
     local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.03"
     local max_spread = dec_parse(max_spread_raw) or dec_parse("0.03")
     local zero_dec = dec_parse("0")
     local now_ms = bk.now_ms and bk.now_ms() or nil
     local tl = round.time_left_sec
+    local in_window = tl >= t_min and tl <= t_max
     local held = held_index()
 
     for _, market in ipairs(bk.markets()) do
         local cond = market.condition_id
         if cond ~= nil then
             observe_spot(market.asset)
-            -- Observe neutral-zone touches and continuous breakout dwell across the round.
+            -- Observe neutral-zone touches across the round, but only accumulate
+            -- breakout dwell inside the active entry window with valid spread,
+            -- spot buffer/slope, and non-reversing book price.
             local legs = { market.up_token, market.down_token }
             for i = 1, #legs do
                 local tok = legs[i]
@@ -361,15 +403,32 @@ function bk_evaluate()
                         seen_low[tok_key] = true
                     end
                     local px_n = tonumber(maker and book.best_bid or book.best_ask)
-                    if seen_low[tok_key] == true and px_n ~= nil and px_n >= lo and px_n <= hi then
-                        if now_ms ~= nil and breakout_since[tok_key] == nil then
+                    local dwell_ok = in_window
+                        and seen_low[tok_key] == true
+                        and px_n ~= nil and px_n >= lo and px_n <= hi
+                        and spread_ok_for(book, max_spread, zero_dec)
+                        and spot_buffer_ok(market.asset, i == 1, min_spot_bps)
+                    if dwell_ok then
+                        local prev_peak = breakout_peak[tok_key]
+                        if prev_peak ~= nil and (prev_peak - px_n) > 0.02 then
+                            -- Falling knife inside band: reset dwell timer.
                             breakout_since[tok_key] = now_ms
+                            breakout_peak[tok_key] = px_n
+                        else
+                            if now_ms ~= nil and breakout_since[tok_key] == nil then
+                                breakout_since[tok_key] = now_ms
+                            end
+                            if prev_peak == nil or px_n > prev_peak then
+                                breakout_peak[tok_key] = px_n
+                            end
                         end
                     else
                         breakout_since[tok_key] = nil
+                        breakout_peak[tok_key] = nil
                     end
                 elseif tok_key ~= nil then
                     breakout_since[tok_key] = nil
+                    breakout_peak[tok_key] = nil
                 end
             end
 

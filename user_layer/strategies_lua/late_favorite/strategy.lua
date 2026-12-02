@@ -242,6 +242,7 @@ end
 
 local quoted = {}
 local spot_open = {}
+local spot_hist = {}
 local confirm_since = {}
 local slot_seen = nil
 
@@ -256,7 +257,39 @@ local function observe_spot(asset)
     if spot_open[asset] == nil then
         spot_open[asset] = sp
     end
+    local now_ms = bk.now_ms and bk.now_ms() or nil
+    if now_ms ~= nil then
+        local h = spot_hist[asset]
+        if h == nil then
+            h = {}
+            spot_hist[asset] = h
+        end
+        local last = h[#h]
+        if last == nil or (now_ms - last.t) >= 500 then
+            h[#h + 1] = { t = now_ms, p = sp }
+            while #h > 1 and (now_ms - h[1].t) > 6000 do
+                table.remove(h, 1)
+            end
+        end
+    end
     return sp, spot_open[asset]
+end
+
+local function spot_slope_ok(asset, is_up, sp)
+    local now_ms = bk.now_ms and bk.now_ms() or nil
+    local h = spot_hist[asset]
+    if now_ms == nil or h == nil or #h == 0 then return true end
+    local ref = nil
+    for i = 1, #h do
+        local age = now_ms - h[i].t
+        if age >= 1500 and age <= 5000 then
+            ref = h[i].p
+            break
+        end
+    end
+    if ref == nil or ref <= 0 then return true end
+    local slope_bps = is_up and ((sp - ref) / ref * 10000) or ((ref - sp) / ref * 10000)
+    return slope_bps >= -1.5
 end
 
 local function spot_buffer_ok(asset, is_up, min_bps)
@@ -268,7 +301,8 @@ local function spot_buffer_ok(asset, is_up, min_bps)
         return true
     end
     local bps = is_up and ((sp - so) / so * 10000) or ((so - sp) / so * 10000)
-    return bps >= min_bps
+    if bps < min_bps then return false end
+    return spot_slope_ok(asset, is_up, sp)
 end
 
 local function int_param(params, name, fallback)
@@ -311,6 +345,7 @@ function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
         quoted = {}
         spot_open = {}
+        spot_hist = {}
         confirm_since = {}
         slot_seen = round.slot
     end
@@ -325,17 +360,18 @@ function bk_evaluate()
     if slot_seen ~= round.slot then
         quoted = {}
         spot_open = {}
+        spot_hist = {}
         confirm_since = {}
         slot_seen = round.slot
     end
     observe_spot("BTC")
     local params = bk.params()
     local maker = int_param(params, "maker_entry", 0) == 1
-    local lo = num_param(params, "min_px", 0.80)
+    local lo = num_param(params, "min_px", 0.85)
     local hi = num_param(params, "max_px", 0.95)
     local t_min = int_param(params, "min_time_left", 30)
-    local t_max = int_param(params, "max_time_left", 90)
-    local min_spot_bps = num_param(params, "min_spot_bps", 4)
+    local t_max = int_param(params, "max_time_left", 60)
+    local min_spot_bps = num_param(params, "min_spot_bps", 6)
     local confirm_ms = int_param(params, "confirm_ms", 1000)
     local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.03"
     local max_spread = dec_parse(max_spread_raw) or dec_parse("0.03")

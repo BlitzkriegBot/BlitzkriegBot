@@ -9,20 +9,29 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>闪电战机器人 · 控制面板</title>
     <style>
-      html, body {
-        margin: 0;
-        padding: 0;
-        background: #0f1014;
-        color: #e5e7eb;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
-      }
+      /* Scope strictly to #bk-boot-splash (never style html/body outside @layer base,
+         or unlayered rules override Tailwind's themed body background and text color). */
       #bk-boot-splash {
-        min-height: 100vh;
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
         gap: 14px;
+        background: #0f1014;
+        color: #f3f4f6;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      @media (prefers-color-scheme: light) {
+        #bk-boot-splash {
+          background: #f5f6f8;
+          color: #111827;
+        }
+        #bk-boot-splash .bk-boot-sub {
+          color: #6b7280;
+        }
       }
       .bk-boot-ring {
         width: 34px;
@@ -36,7 +45,6 @@
         font-size: 14px;
         font-weight: 600;
         letter-spacing: 0.04em;
-        color: #f3f4f6;
       }
       .bk-boot-sub {
         font-size: 12px;

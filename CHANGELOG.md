@@ -5,6 +5,19 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-02
+
+0.4.3 → 0.4.4 的核心升级主线：
+
+- **插件化告警体系与 SRE 容灾强化**：
+  - `core/bk_contract/src/notify.rs` 与 `market_api` 新增零 I/O `NotifyPlugin`、`SystemAlertEvent`、`AlertLevel` 与 `AlertEventType` 契约。
+  - 新增独立通知扩展 `extensions/notify_telegram` 与 `extensions/notify_wecom`（支持企业微信群机器人与 Server酱 Webhook），均内置按 `(event_type, account_id, venue)` 维度的 5 分钟防轰炸冷却。
+  - `core/blitzkrieg_core/src/notify.rs` 接入容量 256 的零阻塞有界异步 `NotifyDispatcher`，在 `LossBreaker`、账户自动冻结、行情断流 ≥10s、`unverifiable_expiry` 强平/回退时自动广播；启动器按 `BK_NOTIFY_PLUGINS` 动态挂载。
+  - 落地仅拦截新开仓的 `place_gated` 滑点守卫（`BK_MAX_SLIPPAGE_TOLERANCE=0.02`，绝不拦截止损/平仓）、Live 专属仅告警不冻结的余额漂移观测（`report_live_reconcile_drift`），以及独立 OS 线程主循环看门狗 `MainLoopWatchdog`（`BK_WATCHDOG_TIMEOUT_SECS=10`）。
+- **低配 VPS 适配、冷启动保护与 WebUI 首屏提速**：
+  - 落地 `BK_MAX_TICK_LAG_MS=500` DataFeed 出队与 `CoreHost` 锁核前后过期 Tick 丢弃、`BK_STARTUP_WARMUP_MS=15000` 冷启动仅拦截新开仓预热（放行既有持仓平仓/止损）。
+  - WebUI 开启 `.gz` 预压缩、暗色加载骨架屏及静态资源长缓存；`ui_kit_web` SSE 改造为单共享轮询广播器 `SseHub`（1000ms 默认降频），`trades.history` SQLite 分页读卸载至 `tokio::task::spawn_blocking`。
+
 ## [0.4.3] - 2026-12-01
 
 0.4.2 → 0.4.3 的核心升级主线：

@@ -7,6 +7,9 @@
 use blitzkrieg_bk_contract::MarketResolution;
 use chrono::{DateTime, Datelike, Timelike};
 use rust_decimal::Decimal;
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::{OnceLock, RwLock};
 
 /// A resolved market's payouts sum to exactly 1 — the collateral is fully
 /// accounted for between the outcomes. The tolerance leaves room for the last
@@ -268,6 +271,262 @@ pub fn resolution_from_market(input: &GammaResolutionInput<'_>) -> Option<Market
     })
 }
 
+/// Holding system declared by Polymarket Gamma for a market.
+///
+/// Order signing MUST follow the market's explicit holding system (`version`),
+/// never inferred solely from the presence of `positionIds`:
+/// - `CtfToken`: legacy CTF / token markets -> `exchange_v2`, EIP-712 domain version `"2"`.
+/// - `V2Position`: Protocol V2 position markets -> `exchange_v3`, EIP-712 domain version `"3"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositionSystem {
+    CtfToken,
+    V2Position,
+}
+
+impl PositionSystem {
+    /// Classify strictly from Gamma's explicit `version` field.
+    /// Only `"v2"` (case-insensitive) selects V2 Position / Exchange V3.
+    pub fn from_gamma_version(version: Option<&str>) -> Self {
+        match version.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("v2") => Self::V2Position,
+            _ => Self::CtfToken,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CtfToken => "ctf_token(v2)",
+            Self::V2Position => "v2_position(v3)",
+        }
+    }
+}
+
+const POSITION_SYSTEM_CACHE_MAX: usize = 4096;
+static POSITION_SYSTEMS: OnceLock<RwLock<HashMap<String, PositionSystem>>> = OnceLock::new();
+
+fn position_system_cache() -> &'static RwLock<HashMap<String, PositionSystem>> {
+    POSITION_SYSTEMS.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Record the holding system for a discovered token/position ID.
+pub fn register_position_system(token_id: &str, system: PositionSystem) {
+    let key = token_id.trim();
+    if key.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = position_system_cache().write() {
+        if map.len() >= POSITION_SYSTEM_CACHE_MAX && !map.contains_key(key) {
+            map.clear();
+        }
+        map.insert(key.to_string(), system);
+    }
+}
+
+/// Look up the cached holding system for a token/position ID.
+pub fn lookup_position_system(token_id: &str) -> Option<PositionSystem> {
+    position_system_cache()
+        .read()
+        .ok()
+        .and_then(|map| map.get(token_id.trim()).copied())
+}
+
+/// Parse a Gamma field that may arrive either as a JSON array of strings
+/// (e.g. `["123", "456"]`) or as a JSON-encoded string (e.g. `"[\"123\", \"456\"]"`).
+fn parse_string_list(v: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(v) = v else {
+        return Vec::new();
+    };
+    match v {
+        serde_json::Value::Array(arr) => arr
+            .iter()
+            .filter_map(|item| match item {
+                serde_json::Value::String(s) => Some(s.clone()),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect(),
+        serde_json::Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Vec::new();
+            }
+            match serde_json::from_str::<Vec<serde_json::Value>>(trimmed) {
+                Ok(arr) => arr
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        serde_json::Value::String(s) => Some(s),
+                        serde_json::Value::Number(n) => Some(n.to_string()),
+                        _ => None,
+                    })
+                    .collect(),
+                Err(_) => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Raw Gamma `/markets` row supporting both Protocol V1 (`clobTokenIds`) and
+/// Protocol V2 (`version: "v2"`, `positionIds`, `resolutionStatus`).
+#[derive(Debug, Clone)]
+pub struct GammaMarketRecord {
+    pub condition_id: Option<String>,
+    pub question_id: Option<String>,
+    pub question: Option<String>,
+    pub version: Option<String>,
+    pub closed: Option<bool>,
+    pub active: Option<bool>,
+    pub neg_risk: Option<bool>,
+    pub end_date: Option<String>,
+    pub outcomes: Vec<String>,
+    pub outcome_prices: Vec<String>,
+    pub clob_token_ids: Vec<String>,
+    pub position_ids: Vec<String>,
+    pub uma_resolution_status: Option<String>,
+    pub resolution_status: Option<String>,
+}
+
+impl GammaMarketRecord {
+    pub fn from_value(v: &serde_json::Value) -> Self {
+        let s = |k: &str| v.get(k).and_then(|x| x.as_str()).map(ToString::to_string);
+        let b = |k: &str| v.get(k).and_then(|x| x.as_bool());
+        Self {
+            condition_id: s("conditionId"),
+            question_id: s("questionId"),
+            question: s("question"),
+            version: s("version"),
+            closed: b("closed"),
+            active: b("active"),
+            neg_risk: b("negRisk"),
+            end_date: s("endDate"),
+            outcomes: parse_string_list(v.get("outcomes")),
+            outcome_prices: parse_string_list(v.get("outcomePrices")),
+            clob_token_ids: parse_string_list(v.get("clobTokenIds")),
+            position_ids: parse_string_list(v.get("positionIds")),
+            uma_resolution_status: s("umaResolutionStatus"),
+            resolution_status: s("resolutionStatus"),
+        }
+    }
+
+    /// Explicit holding system from Gamma's `version` field.
+    pub fn position_system(&self) -> PositionSystem {
+        PositionSystem::from_gamma_version(self.version.as_deref())
+    }
+
+    /// Trading outcome IDs selected strictly by the market's holding system:
+    /// `positionIds` for V2 markets, `clobTokenIds` for legacy CTF markets.
+    pub fn trading_ids(&self) -> &[String] {
+        match self.position_system() {
+            PositionSystem::V2Position if !self.position_ids.is_empty() => &self.position_ids,
+            _ => &self.clob_token_ids,
+        }
+    }
+
+    pub fn parsed_outcome_prices(&self) -> Vec<Decimal> {
+        self.outcome_prices
+            .iter()
+            .filter_map(|s| Decimal::from_str(s.trim()).ok())
+            .collect()
+    }
+
+    /// Effective final-resolution status across both Protocol V2
+    /// (`resolutionStatus`) and legacy UMA (`umaResolutionStatus`).
+    pub fn effective_resolution_status(&self) -> Option<&str> {
+        if self.position_system() == PositionSystem::V2Position {
+            if let Some(s) = self.resolution_status.as_deref().filter(|s| !s.trim().is_empty()) {
+                return Some(s);
+            }
+        }
+        self.uma_resolution_status
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                self.resolution_status
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+            })
+    }
+
+    pub fn end_ms(&self) -> i64 {
+        self.end_date
+            .as_deref()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(0)
+    }
+}
+
+/// Build a shared reqwest client configured with the extension's proxy settings.
+pub fn build_gamma_http() -> anyhow::Result<reqwest::Client> {
+    crate::proxy::apply_reqwest(
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)),
+    )
+    .map_err(|e| anyhow::anyhow!("gamma http client: {e}"))?
+    .build()
+    .map_err(|e| anyhow::anyhow!("gamma http client: {e}"))
+}
+
+async fn fetch_gamma_markets_query(
+    http: &reqwest::Client,
+    base_url: &str,
+    query_key: &str,
+    query_val: &str,
+) -> anyhow::Result<Vec<GammaMarketRecord>> {
+    let url = format!("{}/markets", base_url.trim_end_matches('/'));
+    let resp = http
+        .get(&url)
+        .query(&[(query_key, query_val)])
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("gamma {url}?{query_key}={query_val} returned {}", resp.status());
+    }
+    let rows: Vec<serde_json::Value> = resp.json().await?;
+    Ok(rows.iter().map(GammaMarketRecord::from_value).collect())
+}
+
+pub async fn fetch_gamma_markets_by_slug(
+    http: &reqwest::Client,
+    base_url: &str,
+    slug: &str,
+) -> anyhow::Result<Vec<GammaMarketRecord>> {
+    fetch_gamma_markets_query(http, base_url, "slug", slug).await
+}
+
+pub async fn fetch_gamma_markets_by_condition(
+    http: &reqwest::Client,
+    base_url: &str,
+    condition_id: &str,
+) -> anyhow::Result<Vec<GammaMarketRecord>> {
+    fetch_gamma_markets_query(http, base_url, "condition_ids", condition_id).await
+}
+
+/// On-demand fallback when `sdk_place` encounters a token/position ID not yet
+/// present in the discovery cache (e.g. closing a restored position right after
+/// restart). Queries Gamma by `position_ids` then `clob_token_ids` and caches
+/// the resolved holding system.
+pub async fn resolve_position_system_on_demand(
+    http: &reqwest::Client,
+    base_url: &str,
+    token_id: &str,
+) -> Option<PositionSystem> {
+    for key in ["position_ids", "clob_token_ids"] {
+        if let Ok(rows) = fetch_gamma_markets_query(http, base_url, key, token_id).await {
+            for row in rows {
+                let system = row.position_system();
+                if row.trading_ids().iter().any(|id| id == token_id)
+                    || row.position_ids.iter().any(|id| id == token_id)
+                    || row.clob_token_ids.iter().any(|id| id == token_id)
+                {
+                    register_position_system(token_id, system);
+                    return Some(system);
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +566,53 @@ mod tests {
         assert_eq!(r.payout_per_share("222"), Some(Decimal::ZERO));
         assert_eq!(r.payout_per_share("nope"), None);
         assert_eq!(r.winning_token().map(String::as_str), Some("111"));
+    }
+
+    #[test]
+    fn v2_market_selects_position_ids_and_v2_position_system() {
+        let raw = r#"{
+            "conditionId": "0xabc",
+            "version": "v2",
+            "closed": false,
+            "active": true,
+            "outcomes": ["Up", "Down"],
+            "outcomePrices": ["0.65", "0.35"],
+            "clobTokenIds": "[\"100\", \"200\"]",
+            "positionIds": ["9001", "9002"],
+            "resolutionStatus": "resolved"
+        }"#;
+        let val: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let rec = GammaMarketRecord::from_value(&val);
+        assert_eq!(rec.position_system(), PositionSystem::V2Position);
+        assert_eq!(rec.trading_ids(), &["9001".to_string(), "9002".to_string()]);
+        assert_eq!(rec.effective_resolution_status(), Some("resolved"));
+    }
+
+    #[test]
+    fn v1_market_does_not_infer_v2_from_position_ids_alone() {
+        let raw = r#"{
+            "conditionId": "0xdef",
+            "version": "v1",
+            "closed": false,
+            "active": true,
+            "outcomes": "[\"Up\", \"Down\"]",
+            "outcomePrices": "[\"0.50\", \"0.50\"]",
+            "clobTokenIds": "[\"100\", \"200\"]",
+            "positionIds": ["9001", "9002"]
+        }"#;
+        let val: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let rec = GammaMarketRecord::from_value(&val);
+        assert_eq!(rec.position_system(), PositionSystem::CtfToken);
+        assert_eq!(rec.trading_ids(), &["100".to_string(), "200".to_string()]);
+    }
+
+    #[test]
+    fn position_system_cache_roundtrip() {
+        let id = "777888999000111";
+        register_position_system(id, PositionSystem::V2Position);
+        assert_eq!(lookup_position_system(id), Some(PositionSystem::V2Position));
+        register_position_system(id, PositionSystem::CtfToken);
+        assert_eq!(lookup_position_system(id), Some(PositionSystem::CtfToken));
     }
 
     /// An UMA INVALID resolution pays half a dollar to each outcome. That is

@@ -18,11 +18,12 @@
 //! With this running, Node is out of the market-data path entirely: the core
 //! finds its own markets, pulls its own books/spot, decides and trades.
 
-use crate::gamma::{duration_label, slug_for};
+use crate::gamma::{
+    PositionSystem, build_gamma_http, duration_label, fetch_gamma_markets_by_slug,
+    register_position_system, slug_for,
+};
 use blitzkrieg_bk_contract::net::now_ms;
 use blitzkrieg_bk_contract::{DataFamilyPlan, MarketDescriptor, MarketHost};
-use polymarket_client_sdk_v2::gamma::Client as GammaClient;
-use polymarket_client_sdk_v2::gamma::types::request::MarketsRequest;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,10 +84,10 @@ pub fn spawn(
     poll_sec: u64,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let client = match GammaClient::new("https://gamma-api.polymarket.com") {
+        let client = match build_gamma_http() {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("polymarket-extension: gamma client init failed: {e}");
+                eprintln!("polymarket-extension: gamma http client init failed: {e}");
                 return;
             }
         };
@@ -196,8 +197,7 @@ pub fn spawn(
                     let Some(slug) = slug_for(asset, *fam, now_sec) else {
                         continue;
                     };
-                    let req = MarketsRequest::builder().slug(vec![slug.clone()]).build();
-                    let found = match client.markets(&req).await {
+                    let found = match fetch_gamma_markets_by_slug(&client, crate::venue::GAMMA_URL, &slug).await {
                         Ok(m) => m,
                         Err(e) => {
                             eprintln!("polymarket-extension: gamma query failed for {slug}: {e}");
@@ -210,12 +210,13 @@ pub fn spawn(
                     if m.closed.unwrap_or(false) || !m.active.unwrap_or(false) {
                         continue;
                     }
-                    let Some(condition_id) = m.condition_id.map(|c| c.to_string()) else {
+                    let Some(condition_id) = m.condition_id.clone() else {
                         continue;
                     };
-                    let outcomes = m.outcomes.clone().unwrap_or_default();
-                    let tokens = m.clob_token_ids.clone().unwrap_or_default();
-                    let prices = m.outcome_prices.clone().unwrap_or_default();
+                    let system = m.position_system();
+                    let outcomes = &m.outcomes;
+                    let tokens = m.trading_ids();
+                    let prices = m.parsed_outcome_prices();
                     if outcomes.len() < 2 || tokens.len() < 2 {
                         continue;
                     }
@@ -231,7 +232,7 @@ pub fn spawn(
                         continue;
                     };
 
-                    let end_ms = m.end_date.map(|d| d.timestamp_millis()).unwrap_or(0);
+                    let end_ms = m.end_ms();
                     if end_ms <= now {
                         continue; // already expired
                     }
@@ -243,13 +244,20 @@ pub fn spawn(
                     if end_ms - now > 2 * (*fam) * 1000 {
                         continue; // close time too far out for a round; skipping
                     }
+                    let up_id = tokens[ui].clone();
+                    let down_id = tokens[di].clone();
+                    register_position_system(&up_id, system);
+                    register_position_system(&down_id, system);
+                    if system == PositionSystem::V2Position {
+                        tracing::debug!(slug = %slug, up = %up_id, down = %down_id, "discovered V2 Position market");
+                    }
                     found_assets.push(asset.clone());
                     markets.push(MarketDescriptor {
                         asset: asset.to_uppercase(),
                         condition_id,
-                        question_id: m.question_id.map(|q| q.to_string()).unwrap_or_default(),
-                        up_token_id: tokens[ui].to_string(),
-                        down_token_id: tokens[di].to_string(),
+                        question_id: m.question_id.unwrap_or_default(),
+                        up_token_id: up_id,
+                        down_token_id: down_id,
                         up_price: prices
                             .get(ui)
                             .copied()

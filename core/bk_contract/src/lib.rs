@@ -25,6 +25,7 @@ pub mod kline;
 pub mod market_data_api;
 pub mod modes;
 pub mod net;
+pub mod notify;
 pub mod plugin;
 pub mod risk_api;
 pub mod strategy_api;
@@ -35,6 +36,7 @@ pub use account::{AccountId, DEFAULT_ACCOUNT_ID, default_account_id};
 pub use fee::{FeeModel, FeeRole};
 pub use kline::{Kline, KlineInterval};
 pub use modes::{MarketCapabilities, MarketMode, MarketStructure, ModeError};
+pub use notify::{AlertEventType, AlertLevel, NotifyPlugin, SystemAlertEvent};
 pub use plugin::{
     BoxFuture, DataFamilyPlan, DataFeed, MarketDiscovery, MarketHost, MarketPlugin, OrderExecutor,
     PollUrgency, SubscriptionControl,

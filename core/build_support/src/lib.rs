@@ -17,6 +17,7 @@ pub fn stamp() {
     // its old value — the kind of stale-version bug that is nearly undetectable.
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-env-changed=BLITZKRIEG_GIT_SHA"); // 兼容 0.4：显式盖章入口名不变
+    println!("cargo::rerun-if-env-changed=BLITZKRIEG_GIT_DIRTY");
     println!("cargo::rerun-if-env-changed=BLITZKRIEG_BUILD_DATE");
     // The version itself comes from the root Cargo.toml; pointing rerun-if-changed
     // at it is what makes a version bump take effect.
@@ -30,8 +31,8 @@ pub fn stamp() {
     emit("BLITZKRIEG_BUILD_DATE", &build_date());
     emit("BLITZKRIEG_TARGET", &target());
 
-    // HEAD moves on every commit/checkout; refs move on every fetch.
-    for name in ["HEAD", "refs"] {
+    // HEAD moves on commit/checkout, refs on fetch, and index on reset/add/restore.
+    for name in ["HEAD", "refs", "index"] {
         if let Some(p) = git_path(name) {
             println!("cargo::rerun-if-changed={}", p.display());
         }
@@ -72,10 +73,26 @@ pub fn git_hash() -> String {
         .unwrap_or_else(|| "nogit".to_string())
 }
 
+/// Explicit `BLITZKRIEG_GIT_DIRTY` env override wins over `git status` probing.
+pub fn resolve_dirty(explicit: Option<String>, probe: impl FnOnce() -> bool) -> bool {
+    if let Some(v) = explicit {
+        let t = v.trim();
+        if t == "1" || t.eq_ignore_ascii_case("true") {
+            return true;
+        }
+        if t == "0" || t.eq_ignore_ascii_case("false") {
+            return false;
+        }
+    }
+    probe()
+}
+
 pub fn git_dirty() -> bool {
-    git(&["status", "--porcelain", "--untracked-files=no"])
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false)
+    resolve_dirty(non_empty_env("BLITZKRIEG_GIT_DIRTY"), || {
+        git(&["status", "--porcelain", "--untracked-files=no"])
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    })
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
@@ -190,5 +207,15 @@ mod tests {
     #[test]
     fn a_build_with_no_git_still_names_a_token() {
         assert!(!git_hash().is_empty());
+    }
+
+    #[test]
+    fn explicit_dirty_env_wins_over_probe() {
+        assert!(!resolve_dirty(Some("0".into()), || true));
+        assert!(!resolve_dirty(Some("false".into()), || true));
+        assert!(resolve_dirty(Some("1".into()), || false));
+        assert!(resolve_dirty(Some("true".into()), || false));
+        assert!(resolve_dirty(None, || true));
+        assert!(!resolve_dirty(None, || false));
     }
 }

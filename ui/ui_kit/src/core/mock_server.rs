@@ -394,7 +394,7 @@ fn default_surface() -> BTreeMap<&'static str, Behavior> {
     b.insert("trades.summary", Fixture); // family 07 shape (aggregates)
     b.insert("trades.history", Fixture); // family 07 shape (rows)
     b.insert("trades.export", Fixture);
-                                         // ── Write verbs → canned echoes (B3: order lifecycle) ──────────────────
+    // ── Write verbs → canned echoes (B3: order lifecycle) ──────────────────
     b.insert(
         "orders.place",
         Value(serde_json::json!({

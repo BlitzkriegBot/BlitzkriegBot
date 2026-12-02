@@ -136,7 +136,11 @@ pub(crate) async fn handle_trades(
                     .filter(|p| match account.as_deref() {
                         Some(a) => {
                             let pa = p.account_id.trim();
-                            if pa.is_empty() { a == "default" } else { pa == a }
+                            if pa.is_empty() {
+                                a == "default"
+                            } else {
+                                pa == a
+                            }
                         }
                         None => true,
                     })
@@ -162,14 +166,12 @@ pub(crate) async fn handle_trades(
             };
 
             let raw_trades = if let Some(log) = log_opt {
-                tokio::task::spawn_blocking(move || {
-                    Core::read_trades_page_from_log(&log, limit, 0)
-                })
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::error!(error = ?e, "spawn_blocking trade export read panicked");
-                    None
-                })
+                tokio::task::spawn_blocking(move || Core::read_trades_page_from_log(&log, limit, 0))
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::error!(error = ?e, "spawn_blocking trade export read panicked");
+                        None
+                    })
             } else {
                 core.lock().await.recent_trades_page(limit, 0)
             }
@@ -213,12 +215,18 @@ mod tests {
 
     #[test]
     fn trades_export_limit_clamps_bounds() {
-        assert_eq!(trades_export_limit(&serde_json::json!({})), TRADES_EXPORT_DEFAULT_LIMIT);
+        assert_eq!(
+            trades_export_limit(&serde_json::json!({})),
+            TRADES_EXPORT_DEFAULT_LIMIT
+        );
         assert_eq!(
             trades_export_limit(&serde_json::json!({ "limit": 0 })),
             TRADES_EXPORT_DEFAULT_LIMIT
         );
-        assert_eq!(trades_export_limit(&serde_json::json!({ "limit": 250 })), 250);
+        assert_eq!(
+            trades_export_limit(&serde_json::json!({ "limit": 250 })),
+            250
+        );
         assert_eq!(
             trades_export_limit(&serde_json::json!({ "limit": 999_999 })),
             TRADES_EXPORT_MAX_LIMIT

@@ -902,6 +902,15 @@ pub async fn run(
     {
         let core = core.clone();
         let eval_notify = core.lock().await.eval_notify();
+        let (watchdog_secs, watchdog_notify) = {
+            let c = core.lock().await;
+            (c.config().watchdog_timeout_secs, c.notify_dispatcher())
+        };
+        let watchdog = crate::sre::MainLoopWatchdog::spawn_production(
+            watchdog_secs,
+            watchdog_notify,
+            now_ms(),
+        );
         tokio::spawn(async move {
             // Maintenance is deadline-scheduled: a busy kernel keeps the plain
             // `tick_ms` cadence, a quiet one sleeps to its next clock deadline
@@ -915,6 +924,7 @@ pub async fn run(
                     _ = tokio::time::sleep_until(next_housekeeping) => true,
                 };
                 let now = now_ms();
+                watchdog.beat(now);
                 if run_housekeeping {
                     let tick_start = std::time::Instant::now();
                     {

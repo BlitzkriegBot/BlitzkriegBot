@@ -125,6 +125,11 @@ impl WebServer {
         // Set by a route that wants a header the plain (status, ctype, body)
         // tuple cannot carry — currently only `Retry-After` on a login lockout.
         let mut retry_after: Option<u64> = None;
+        let mut content_encoding_gzip = false;
+        let mut cache_control: &'static str = "no-store";
+        let accept_gzip = req
+            .header("accept-encoding")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
         // #460: the failed-login speed bump, paid where it hurts only the
         // attacker. The old code slept INSIDE the route — but `serve` answers
         // one connection at a time, so a client hammering failed logins was
@@ -953,8 +958,12 @@ impl WebServer {
                     let _ = stream.flush();
                     return;
                 }
-                match serve_vue_panel() {
-                    Some((body, ctype)) => (200, ctype, body),
+                match serve_vue_panel(accept_gzip) {
+                    Some((body, ctype, is_gz)) => {
+                        content_encoding_gzip = is_gz;
+                        cache_control = "no-cache";
+                        (200, ctype, body)
+                    }
                     None => {
                         // #1107: panel assets missing — fail-closed with an
                         // explicit message, never fall back to a fake HTML panel.
@@ -974,8 +983,16 @@ impl WebServer {
             }
             ("GET", path) if path.starts_with("/panel/") => {
                 // Vue app assets (`/panel/assets/*.js|css`, favicon, …).
-                match serve_vue_panel_asset(path) {
-                    Some((body, ctype)) => (200, ctype, body),
+                match serve_vue_panel_asset(path, accept_gzip) {
+                    Some((body, ctype, is_gz)) => {
+                        content_encoding_gzip = is_gz;
+                        cache_control = if path.starts_with("/panel/assets/") {
+                            "public, max-age=31536000, immutable"
+                        } else {
+                            "no-cache"
+                        };
+                        (200, ctype, body)
+                    }
                     None => (404, "text/plain; charset=utf-8", b"not found".to_vec()),
                 }
             }
@@ -1013,11 +1030,14 @@ impl WebServer {
             429 => "Too Many Requests",
             _ => "Not Found",
         };
-        let extra = retry_after
+        let mut extra = retry_after
             .map(|s| format!("Retry-After: {s}\r\n"))
             .unwrap_or_default();
+        if content_encoding_gzip {
+            extra.push_str("Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
+        }
         let head = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{extra}Connection: close\r\n\r\n",
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\n{extra}Connection: close\r\n\r\n",
             body.len()
         );
         let _ = stream.write_all(head.as_bytes());

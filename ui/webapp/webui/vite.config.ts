@@ -1,36 +1,39 @@
 import { defineConfig, type Plugin } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
-import { brotliCompressSync, constants as zlibConst, gzipSync } from 'node:zlib'
+import fs from 'node:fs'
+import path from 'node:path'
+import { gzipSync } from 'node:zlib'
 
-function precompressAssets(): Plugin {
-  const compressible = /\.(js|css|html|svg|json)$/i
-  const walk = (dir: string) => {
-    for (const name of readdirSync(dir)) {
-      const full = join(dir, name)
-      const st = statSync(full)
-      if (st.isDirectory()) {
-        walk(full)
-      } else if (st.size >= 1024 && compressible.test(name)) {
-        const raw = readFileSync(full)
-        writeFileSync(`${full}.gz`, gzipSync(raw, { level: 9 }))
-        writeFileSync(
-          `${full}.br`,
-          brotliCompressSync(raw, {
-            params: { [zlibConst.BROTLI_PARAM_QUALITY]: 11 },
-          }),
-        )
-      }
-    }
-  }
+const GZIP_EXTS = new Set(['.js', '.css', '.html', '.svg', '.json'])
+
+function gzipPrecompress(): Plugin {
+  let outDir = 'dist'
   return {
-    name: 'precompress-assets',
+    name: 'bk-gzip-precompress',
     apply: 'build',
+    configResolved(cfg) {
+      outDir = path.resolve(cfg.root, cfg.build.outDir)
+    },
     closeBundle() {
-      walk(fileURLToPath(new URL('./dist', import.meta.url)))
+      const walk = (dir: string) => {
+        if (!fs.existsSync(dir)) return
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) {
+            walk(full)
+          } else if (entry.isFile() && GZIP_EXTS.has(path.extname(entry.name))) {
+            const raw = fs.readFileSync(full)
+            if (raw.length < 1024) continue
+            const gz = gzipSync(raw, { level: 9 })
+            if (gz.length < raw.length) {
+              fs.writeFileSync(`${full}.gz`, gz)
+            }
+          }
+        }
+      }
+      walk(outDir)
     },
   }
 }
@@ -39,7 +42,7 @@ function precompressAssets(): Plugin {
 // same host; no cross-origin in dev, none needed in prod (same origin).
 export default defineConfig({
   base: '/panel/',
-  plugins: [vue(), tailwindcss(), precompressAssets()],
+  plugins: [vue(), tailwindcss(), gzipPrecompress()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

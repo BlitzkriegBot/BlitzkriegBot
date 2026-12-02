@@ -125,6 +125,11 @@ impl WebServer {
         // Set by a route that wants a header the plain (status, ctype, body)
         // tuple cannot carry — currently only `Retry-After` on a login lockout.
         let mut retry_after: Option<u64> = None;
+        let mut content_encoding_gzip = false;
+        let mut cache_control: &'static str = "no-store";
+        let accept_gzip = req
+            .header("accept-encoding")
+            .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
         // #460: the failed-login speed bump, paid where it hurts only the
         // attacker. The old code slept INSIDE the route — but `serve` answers
         // one connection at a time, so a client hammering failed logins was
@@ -944,33 +949,24 @@ impl WebServer {
                 (200, "application/json", b"{\"ok\":true}".to_vec())
             }
             ("GET", "/") | ("GET", "/panel") | ("GET", "/panel/") => {
-                // /panel is the canonical entry: the Vue app when built
-                // (ui/webapp/webui/dist). `/` redirects so human-typed origins
-                // always land in the same place.
+                // /panel is the canonical entry: the E9-g Vue app when built
+                // (ui/webapp/webui/dist), else the built-in HTML panel. `/`
+                // redirects so human-typed origins always land in the same place.
                 if target != "/panel" && target != "/panel/" {
                     let head = "HTTP/1.1 302 Found\r\nLocation: /panel\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
                     let _ = stream.write_all(head.as_bytes());
                     let _ = stream.flush();
                     return;
                 }
-                let ae = req.header("accept-encoding");
-                match serve_vue_panel(ae) {
-                    Some((body, ctype, encoding)) => {
-                        let enc_hdr = encoding
-                            .map(|e| format!("Content-Encoding: {e}\r\nVary: Accept-Encoding\r\n"))
-                            .unwrap_or_else(|| "Vary: Accept-Encoding\r\n".to_string());
-                        let head = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\n{enc_hdr}Connection: close\r\n\r\n",
-                            body.len()
-                        );
-                        let _ = stream.write_all(head.as_bytes());
-                        let _ = stream.write_all(&body);
-                        let _ = stream.flush();
-                        return;
+                match serve_vue_panel(accept_gzip) {
+                    Some((body, ctype, is_gz)) => {
+                        content_encoding_gzip = is_gz;
+                        cache_control = "no-cache";
+                        (200, ctype, body)
                     }
                     None => {
-                        // Panel assets missing — fail-closed with an explicit
-                        // message, never fall back to a fake HTML panel.
+                        // #1107: panel assets missing — fail-closed with an
+                        // explicit message, never fall back to a fake HTML panel.
                         let body =
                             "<!DOCTYPE html><html><head><title>Panel unavailable</title></head>\
                              <body><h1>Panel unavailable</h1>\
@@ -987,25 +983,15 @@ impl WebServer {
             }
             ("GET", path) if path.starts_with("/panel/") => {
                 // Vue app assets (`/panel/assets/*.js|css`, favicon, …).
-                let ae = req.header("accept-encoding");
-                match serve_vue_panel_asset(path, ae) {
-                    Some((body, ctype, encoding)) => {
-                        let cache_control = if path.starts_with("/panel/assets/") {
+                match serve_vue_panel_asset(path, accept_gzip) {
+                    Some((body, ctype, is_gz)) => {
+                        content_encoding_gzip = is_gz;
+                        cache_control = if path.starts_with("/panel/assets/") {
                             "public, max-age=31536000, immutable"
                         } else {
-                            "public, max-age=3600"
+                            "no-cache"
                         };
-                        let enc_hdr = encoding
-                            .map(|e| format!("Content-Encoding: {e}\r\nVary: Accept-Encoding\r\n"))
-                            .unwrap_or_else(|| "Vary: Accept-Encoding\r\n".to_string());
-                        let head = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\n{enc_hdr}Connection: close\r\n\r\n",
-                            body.len()
-                        );
-                        let _ = stream.write_all(head.as_bytes());
-                        let _ = stream.write_all(&body);
-                        let _ = stream.flush();
-                        return;
+                        (200, ctype, body)
                     }
                     None => (404, "text/plain; charset=utf-8", b"not found".to_vec()),
                 }
@@ -1044,16 +1030,21 @@ impl WebServer {
             429 => "Too Many Requests",
             _ => "Not Found",
         };
-        let extra = retry_after
+        let mut extra = retry_after
             .map(|s| format!("Retry-After: {s}\r\n"))
             .unwrap_or_default();
+        if content_encoding_gzip {
+            extra.push_str("Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n");
+        }
         let head = format!(
-            "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{extra}Connection: close\r\n\r\n",
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\n{extra}Connection: close\r\n\r\n",
             body.len()
         );
         let _ = stream.write_all(head.as_bytes());
         let _ = stream.write_all(&body);
         let _ = stream.flush();
+        // #460: the failed-login speed bump — after the response is on the
+        // wire, so only the attacker's own request pays it.
         if let Some(delay) = respond_then_delay_ms {
             std::thread::sleep(std::time::Duration::from_millis(delay));
         }

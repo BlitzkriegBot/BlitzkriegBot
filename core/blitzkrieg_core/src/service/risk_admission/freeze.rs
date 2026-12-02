@@ -358,6 +358,7 @@ impl Core {
         if !should_set {
             return false;
         }
+        let reason_for_alert = reason.clone();
         self.account_gates.insert(
             account.to_string(),
             AccountGate {
@@ -370,6 +371,16 @@ impl Core {
                 venue: venue.map(|v| v.to_string()),
             },
         );
+        if actor != "operator" {
+            self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                level: blitzkrieg_market_api::AlertLevel::Critical,
+                event_type: blitzkrieg_market_api::AlertEventType::AccountAutoFrozen,
+                account_id: Some(account.to_string()),
+                venue: venue.map(|v| v.to_string()),
+                message: format!("account auto-frozen by {actor}: {reason_for_alert}"),
+                timestamp_ms: now_ms,
+            });
+        }
         true
     }
 

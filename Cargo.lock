@@ -1316,6 +1316,8 @@ dependencies = [
  "blitzkrieg-core",
  "blitzkrieg-kalshi",
  "blitzkrieg-market-api",
+ "blitzkrieg-notify-telegram",
+ "blitzkrieg-notify-wecom",
  "blitzkrieg-onchain-pull",
  "blitzkrieg-polysimulator",
  "blitzkrieg-predictfun",

@@ -22,6 +22,8 @@ blitzkrieg-launcher > blitzkrieg-chainlink
 blitzkrieg-launcher > blitzkrieg-core
 blitzkrieg-launcher > blitzkrieg-kalshi
 blitzkrieg-launcher > blitzkrieg-market-api
+blitzkrieg-launcher > blitzkrieg-notify-telegram
+blitzkrieg-launcher > blitzkrieg-notify-wecom
 blitzkrieg-launcher > blitzkrieg-onchain-pull
 blitzkrieg-launcher > blitzkrieg-polysimulator
 blitzkrieg-launcher > blitzkrieg-predictfun

@@ -386,6 +386,16 @@ impl Core {
                 silence_ms = silence_ms,
                 "stream break: token had ticks before but none for the budget now"
             );
+            if silence_ms >= 10_000 {
+                self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                    level: blitzkrieg_market_api::AlertLevel::Warn,
+                    event_type: blitzkrieg_market_api::AlertEventType::WsDisconnected,
+                    account_id: None,
+                    venue: if venue.is_empty() { None } else { Some(venue) },
+                    message: format!("market stream silent for {}ms on token {token}", silence_ms),
+                    timestamp_ms: now_ms,
+                });
+            }
         }
         if !zero.is_empty() {
             tracing::warn!(

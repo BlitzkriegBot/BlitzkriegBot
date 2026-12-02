@@ -51,7 +51,19 @@ pub(crate) async fn handle_trades(
             // needs no ceiling: it walks past the oldest row and yields an
             // empty page, which is the page contract's own end-of-log signal.
             let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let trades = core.lock().await.recent_trades_page(limit, offset);
+            let log_opt = { core.lock().await.trade_log_handle() };
+            let trades = if let Some(log) = log_opt {
+                tokio::task::spawn_blocking(move || {
+                    Core::read_trades_page_from_log(&log, limit, offset)
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::error!(error = ?e, "spawn_blocking trade page read panicked");
+                    None
+                })
+            } else {
+                core.lock().await.recent_trades_page(limit, offset)
+            };
             Ok(serde_json::json!({
                 "version": crate::schema::PROTOCOL_VERSION,
                 "trades": trades,

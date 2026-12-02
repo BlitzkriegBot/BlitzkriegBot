@@ -1,78 +1,93 @@
-//! #838: server-sent events — one push channel for the event-shaped readings
-//! the 15s polling loop delivers late (banners, order terminal states, crash
-//! alerts).
-//!
-//! Shape (deliberately minimal, no new dependencies):
+//! Server-sent events: one shared snapshot broadcaster for live panel updates.
 //!
 //!   GET /api/events   → `text/event-stream`, authorized like every /api route
 //!
-//! The stream is a **change ticker, not a firehose**: a 1s tick takes a fresh
-//! snapshot through the SAME shared `IpcClient` the polling routes use,
-//! serializes it with the same `render_json` the `/api/snapshot` route serves,
-//! and pushes an `event: snapshot` frame only when the document actually
-//! changed (hash-gated). There is no kernel event bus to hook — the gateway
-//! polls the kernel either way — so "real-time" here means the panel learns of
-//! a change within one tick instead of within one poll interval, and the
-//! frame carries everything the regular snapshot carries (the frontend feeds
-//! it straight into the store it already has).
-//!
-//! Lifecycle: one thread per connected stream (the accept loop is serial — a
-//! stream that held the loop would blind every other client). The thread
-//! exits when the peer disconnects (first failed write, or the read half
-//! EOFs). A `: ping` comment every 15s keeps intermediaries from reaping the
-//! idle connection.
-//!
-//! Frontend contract: `EventSource` cannot send custom headers, and #460
-//! removed the `?token=` query channel (it leaks into logs/Referer), so the
-//! panel consumes this with a streaming `fetch` carrying the same
-//! `X-Auth-Token` every other /api call uses — same gate, same session, no
-//! new credential channel. On stream death the panel falls back to the
-//! existing polling loop (polling is never removed — a dead push stream must
-//! never blind the panel).
+//! All connected browser tabs share a single background poller (`SseHub`) that
+//! polls the kernel once per `BK_SSE_TICK_MS` (default 1000 ms, min 250 ms),
+//! serializes `render_json` once, and wakes connected streams only when the
+//! FNV-1a hash changes. When the last subscriber disconnects, the poller exits
+//! so an idle VPS pays zero SSE polling CPU.
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Condvar;
+use std::time::{Duration, Instant};
 
-/// Serve one SSE connection. Called from the route table after the auth gate
-/// has passed; writes the response head and hands the stream to the ticker
-/// thread — the accept loop is free again immediately.
-pub(super) fn serve_events(server: &WebServer, stream: TcpStream) {
-    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
-    let _ = stream.set_nodelay(true);
-    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let mut out = match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    };
-    // Response head. `Connection: close` (this socket serves exactly this
-    // stream); no Content-Length (the body is unbounded by design).
-    if out
-        .write_all(
-            b"HTTP/1.1 200 OK\r\n\
-              Content-Type: text/event-stream\r\n\
-              Cache-Control: no-store\r\n\
-              Connection: close\r\n\
-              \r\n",
-        )
-        .is_err()
-    {
-        return;
+/// Default shared SSE poll interval (ms) tuned for low-spec VPS deployments.
+pub const DEFAULT_SSE_TICK_MS: u64 = 1_000;
+const MIN_SSE_TICK_MS: u64 = 250;
+
+pub(super) fn resolve_sse_tick_ms(raw: Option<&str>) -> u64 {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(|ms| ms.max(MIN_SSE_TICK_MS))
+        .unwrap_or(DEFAULT_SSE_TICK_MS)
+}
+
+#[derive(Default)]
+struct HubState {
+    subscribers: usize,
+    poller_running: bool,
+    seq: u64,
+    hash: u64,
+    doc: Arc<String>,
+}
+
+/// Shared SSE snapshot broadcaster owned by `WebServer`.
+pub(super) struct SseHub {
+    state: Mutex<HubState>,
+    changed: Condvar,
+}
+
+impl SseHub {
+    pub(super) fn new() -> Self {
+        Self {
+            state: Mutex::new(HubState::default()),
+            changed: Condvar::new(),
+        }
     }
-    let _ = out.flush();
 
-    // The ticker holds the same shared handles the routes hold: the snapshot
-    // client and (gateway mode) the dispatcher, so its render is byte-identical
-    // to what /api/snapshot serves this instant.
-    let snapshot_src = server.snapshot_src.clone();
-    let dispatcher = server.dispatcher.clone();
-    let trade_limit = server.trade_limit;
-    let ticker_closed = closed.clone();
-    std::thread::spawn(move || {
-        let _ = out.write_all(b"retry: 3000\r\n\r\n");
-        let _ = out.flush();
-        let mut last_hash: u64 = 0;
-        let mut last_ping = std::time::Instant::now();
+    /// Register a subscriber and ensure the single shared poller is running.
+    fn subscribe(
+        self: &Arc<Self>,
+        snapshot_src: Arc<Mutex<IpcClient>>,
+        dispatcher: Option<Arc<Mutex<Dispatcher>>>,
+        trade_limit: usize,
+    ) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.subscribers += 1;
+        if !st.poller_running {
+            st.poller_running = true;
+            let hub = Arc::clone(self);
+            let tick = Duration::from_millis(resolve_sse_tick_ms(
+                std::env::var("BK_SSE_TICK_MS").ok().as_deref(),
+            ));
+            std::thread::spawn(move || {
+                hub.run_poller(snapshot_src, dispatcher, trade_limit, tick);
+            });
+        }
+    }
+
+    fn unsubscribe(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        st.subscribers = st.subscribers.saturating_sub(1);
+        self.changed.notify_all();
+    }
+
+    fn run_poller(
+        &self,
+        snapshot_src: Arc<Mutex<IpcClient>>,
+        dispatcher: Option<Arc<Mutex<Dispatcher>>>,
+        trade_limit: usize,
+        tick: Duration,
+    ) {
         loop {
-            if ticker_closed.load(std::sync::atomic::Ordering::Relaxed) {
-                break;
+            {
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                if st.subscribers == 0 {
+                    st.poller_running = false;
+                    return;
+                }
             }
             let doc = {
                 let snap = match snapshot_src.lock() {
@@ -97,31 +112,101 @@ pub(super) fn serve_events(server: &WebServer, stream: TcpStream) {
                 render_json(&snap, lifecycle.as_ref())
             };
             let hash = fnv1a(&doc);
-            if hash != last_hash {
-                last_hash = hash;
-                let frame = format!("event: snapshot\r\ndata: {doc}\r\n\r\n");
-                if out.write_all(frame.as_bytes()).is_err() || out.flush().is_err() {
-                    // Peer gone (page closed, tab asleep): stop ticking. The
-                    // next reconnect starts a fresh stream; polling covers
-                    // the gap meanwhile.
-                    break;
+            {
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                if st.seq == 0 || st.hash != hash {
+                    st.hash = hash;
+                    st.doc = Arc::new(doc);
+                    st.seq = st.seq.wrapping_add(1).max(1);
+                    self.changed.notify_all();
+                }
+                if st.subscribers == 0 {
+                    st.poller_running = false;
+                    return;
                 }
             }
-            if last_ping.elapsed() >= std::time::Duration::from_secs(15) {
-                last_ping = std::time::Instant::now();
+            std::thread::sleep(tick);
+        }
+    }
+
+    /// Wait until a newer snapshot sequence arrives or `timeout` elapses.
+    fn wait_next(&self, last_seq: u64, timeout: Duration) -> Option<(u64, u64, Arc<String>)> {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if st.seq != 0 && st.seq != last_seq {
+            return Some((st.seq, st.hash, Arc::clone(&st.doc)));
+        }
+        let (st, _) = self
+            .changed
+            .wait_timeout(st, timeout)
+            .unwrap_or_else(|p| p.into_inner());
+        if st.seq != 0 && st.seq != last_seq {
+            Some((st.seq, st.hash, Arc::clone(&st.doc)))
+        } else {
+            None
+        }
+    }
+}
+
+/// Serve one SSE connection. Called from the route table after the auth gate
+/// has passed; writes the response head and attaches the stream to the shared
+/// `SseHub` broadcaster.
+pub(super) fn serve_events(server: &WebServer, stream: TcpStream) {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_nodelay(true);
+    let closed = Arc::new(AtomicBool::new(false));
+    let mut out = match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    if out
+        .write_all(
+            b"HTTP/1.1 200 OK\r\n\
+              Content-Type: text/event-stream\r\n\
+              Cache-Control: no-store\r\n\
+              Connection: close\r\n\
+              \r\n",
+        )
+        .is_err()
+    {
+        return;
+    }
+    let _ = out.flush();
+
+    let hub = Arc::clone(&server.sse_hub);
+    hub.subscribe(
+        server.snapshot_src.clone(),
+        server.dispatcher.clone(),
+        server.trade_limit,
+    );
+    let writer_closed = Arc::clone(&closed);
+    std::thread::spawn(move || {
+        let _ = out.write_all(b"retry: 3000\r\n\r\n");
+        let _ = out.flush();
+        let mut last_seq: u64 = 0;
+        let mut last_hash: u64 = 0;
+        let mut last_ping = Instant::now();
+        while !writer_closed.load(Ordering::Relaxed) {
+            if let Some((seq, hash, doc)) = hub.wait_next(last_seq, Duration::from_secs(1)) {
+                last_seq = seq;
+                if hash != last_hash {
+                    last_hash = hash;
+                    let frame = format!("event: snapshot\r\ndata: {doc}\r\n\r\n");
+                    if out.write_all(frame.as_bytes()).is_err() || out.flush().is_err() {
+                        break;
+                    }
+                }
+            }
+            if last_ping.elapsed() >= Duration::from_secs(15) {
+                last_ping = Instant::now();
                 if out.write_all(b": ping\r\n\r\n").is_err() || out.flush().is_err() {
                     break;
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(250));
         }
-        ticker_closed.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer_closed.store(true, Ordering::Relaxed);
+        hub.unsubscribe();
     });
 
-    // The read half detects the disconnect sooner than the next write would:
-    // when the browser goes away the read EOFs/errors and we mark the ticker
-    // closed. No data is ever expected on this socket — a fetch-based reader
-    // and EventSource both only ever read.
     let mut reader = BufReader::new(stream);
     let mut sink = String::new();
     loop {
@@ -130,11 +215,11 @@ pub(super) fn serve_events(server: &WebServer, stream: TcpStream) {
             Ok(_) => sink.clear(),
         }
     }
-    closed.store(true, std::sync::atomic::Ordering::Relaxed);
+    closed.store(true, Ordering::Relaxed);
+    server.sse_hub.changed.notify_all();
 }
 
-/// FNV-1a: change detection for the ticker. Two lines, no dependency, good
-/// enough to gate a push (a hash collision just costs one redundant frame).
+/// FNV-1a: change detection for the ticker.
 fn fnv1a(s: &str) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     for b in s.as_bytes() {
@@ -155,5 +240,13 @@ mod tests {
         let a2 = fnv1a("{\"connected\":true}");
         assert_ne!(a, b);
         assert_eq!(a, a2);
+    }
+
+    #[test]
+    fn sse_tick_defaults_to_one_second_and_clamps_floor() {
+        assert_eq!(resolve_sse_tick_ms(None), 1_000);
+        assert_eq!(resolve_sse_tick_ms(Some("")), 1_000);
+        assert_eq!(resolve_sse_tick_ms(Some("50")), 250);
+        assert_eq!(resolve_sse_tick_ms(Some("2000")), 2_000);
     }
 }

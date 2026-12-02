@@ -362,6 +362,28 @@ pub struct CoreHost {
     feed_reuse: std::sync::Arc<std::sync::Mutex<Option<FeedReuse>>>,
     pending_cancels_len:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicUsize>>>,
+    max_tick_lag_ms: i64,
+}
+
+/// Default maximum queue/lock lag (ms) before `CoreHost` drops a stale market
+/// event. Configured via `BK_MAX_TICK_LAG_MS` (`0` disables).
+pub const DEFAULT_MAX_TICK_LAG_MS: i64 = 500;
+
+const MIN_EPOCH_MS: i64 = 1_000_000_000_000;
+
+fn resolve_max_tick_lag_ms() -> i64 {
+    std::env::var("BK_MAX_TICK_LAG_MS")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|&ms| ms >= 0)
+        .unwrap_or(DEFAULT_MAX_TICK_LAG_MS)
+}
+
+pub(crate) fn is_host_tick_stale(tick_ts_ms: i64, now: i64, budget_ms: i64) -> bool {
+    budget_ms > 0 && tick_ts_ms >= MIN_EPOCH_MS && now.saturating_sub(tick_ts_ms) > budget_ms
 }
 
 impl CoreHost {
@@ -377,7 +399,13 @@ impl CoreHost {
             poll_admission: std::sync::Arc::new(std::sync::Mutex::new(None)),
             feed_reuse: std::sync::Arc::new(std::sync::Mutex::new(None)),
             pending_cancels_len: cell,
+            max_tick_lag_ms: resolve_max_tick_lag_ms(),
         }
+    }
+
+    pub fn with_max_tick_lag_ms(mut self, ms: i64) -> Self {
+        self.max_tick_lag_ms = ms.max(0);
+        self
     }
 
     /// Assembly sets the active plugin name after selection (empty string =
@@ -446,6 +474,7 @@ impl CoreHost {
             poll_admission: std::sync::Arc::clone(&self.poll_admission),
             feed_reuse: std::sync::Arc::clone(&self.feed_reuse),
             pending_cancels_len: std::sync::Arc::clone(&self.pending_cancels_len),
+            max_tick_lag_ms: self.max_tick_lag_ms,
         }
     }
 
@@ -463,16 +492,29 @@ impl CoreHost {
 impl MarketHost for CoreHost {
     fn on_book(&self, update: api::BookUpdate) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let now = now_ms();
-            // RFC-661 M2: an upstream book applies once per venue identity.
-            // The source's token row and each consumer's re-registered copy
-            // (the fan-out `on_round_markets` armed them) all live in the
-            // engine's book map under the SAME byte token — one application
-            // per event is the single-connection claim; the engine's per-venue
-            // rows read the same book. No extra apply is needed: the fan-out
-            // is a ROW re-registration, not a book duplication (books stay
-            // keyed by token, M1's dual-key rows both point at it).
+            let pre_now = now_ms();
+            if is_host_tick_stale(update.ts_ms, pre_now, self.max_tick_lag_ms) {
+                tracing::warn!(
+                    token_id = %update.token_id,
+                    tick_ts_ms = update.ts_ms,
+                    lag_ms = pre_now.saturating_sub(update.ts_ms),
+                    budget_ms = self.max_tick_lag_ms,
+                    "stale book dropped before core lock"
+                );
+                return;
+            }
             let mut c = self.core.lock().await;
+            let now = now_ms();
+            if is_host_tick_stale(update.ts_ms, now, self.max_tick_lag_ms) {
+                tracing::warn!(
+                    token_id = %update.token_id,
+                    tick_ts_ms = update.ts_ms,
+                    lag_ms = now.saturating_sub(update.ts_ms),
+                    budget_ms = self.max_tick_lag_ms,
+                    "stale book dropped after waiting for core lock"
+                );
+                return;
+            }
             c.engine_on_data(
                 crate::engine::DataEvent::Book {
                     token_id: update.token_id,
@@ -492,11 +534,29 @@ impl MarketHost for CoreHost {
     /// 批内共享一个批次时间戳（`ts_ms`），feed 层保证它来自同一次拉取。
     fn on_books<'a>(&'a self, updates: Vec<api::BookUpdate>, ts_ms: i64) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            let pre_now = now_ms();
+            if is_host_tick_stale(ts_ms, pre_now, self.max_tick_lag_ms) {
+                tracing::warn!(
+                    batch_len = updates.len(),
+                    tick_ts_ms = ts_ms,
+                    lag_ms = pre_now.saturating_sub(ts_ms),
+                    budget_ms = self.max_tick_lag_ms,
+                    "stale book batch dropped before core lock"
+                );
+                return;
+            }
             let mut c = self.core.lock().await;
-            // #932: the venue's own minimum rides the batch as a DECLARATION
-            // — recorded before the books apply so sizing reads the mandate
-            // in the same locked interval (a batch's floor can only tighten
-            // an affordability gate; the books themselves stay event-typed).
+            let post_now = now_ms();
+            if is_host_tick_stale(ts_ms, post_now, self.max_tick_lag_ms) {
+                tracing::warn!(
+                    batch_len = updates.len(),
+                    tick_ts_ms = ts_ms,
+                    lag_ms = post_now.saturating_sub(ts_ms),
+                    budget_ms = self.max_tick_lag_ms,
+                    "stale book batch dropped after waiting for core lock"
+                );
+                return;
+            }
             for u in &updates {
                 // Only apply explicit declarations: WebSocket book updates omit
                 // `min_order_size` (`None`), which means "metadata absent on
@@ -518,8 +578,29 @@ impl MarketHost for CoreHost {
 
     fn on_top_of_book(&self, update: api::TopOfBookUpdate) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let now = now_ms();
+            let pre_now = now_ms();
+            if is_host_tick_stale(update.ts_ms, pre_now, self.max_tick_lag_ms) {
+                tracing::warn!(
+                    token_id = %update.token_id,
+                    tick_ts_ms = update.ts_ms,
+                    lag_ms = pre_now.saturating_sub(update.ts_ms),
+                    budget_ms = self.max_tick_lag_ms,
+                    "stale top-of-book dropped before core lock"
+                );
+                return;
+            }
             let mut c = self.core.lock().await;
+            let now = now_ms();
+            if is_host_tick_stale(update.ts_ms, now, self.max_tick_lag_ms) {
+                tracing::warn!(
+                    token_id = %update.token_id,
+                    tick_ts_ms = update.ts_ms,
+                    lag_ms = now.saturating_sub(update.ts_ms),
+                    budget_ms = self.max_tick_lag_ms,
+                    "stale top-of-book dropped after waiting for core lock"
+                );
+                return;
+            }
             c.engine_on_data(
                 crate::engine::DataEvent::TopOfBook {
                     token_id: update.token_id,
@@ -535,8 +616,29 @@ impl MarketHost for CoreHost {
 
     fn on_spot(&self, update: api::SpotUpdate) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let now = now_ms();
+            let pre_now = now_ms();
+            if is_host_tick_stale(update.ts_ms, pre_now, self.max_tick_lag_ms) {
+                tracing::warn!(
+                    asset = %update.asset,
+                    tick_ts_ms = update.ts_ms,
+                    lag_ms = pre_now.saturating_sub(update.ts_ms),
+                    budget_ms = self.max_tick_lag_ms,
+                    "stale spot tick dropped before core lock"
+                );
+                return;
+            }
             let mut c = self.core.lock().await;
+            let now = now_ms();
+            if is_host_tick_stale(update.ts_ms, now, self.max_tick_lag_ms) {
+                tracing::warn!(
+                    asset = %update.asset,
+                    tick_ts_ms = update.ts_ms,
+                    lag_ms = now.saturating_sub(update.ts_ms),
+                    budget_ms = self.max_tick_lag_ms,
+                    "stale spot tick dropped after waiting for core lock"
+                );
+                return;
+            }
             c.engine_on_data(
                 crate::engine::DataEvent::Spot {
                     asset: update.asset,

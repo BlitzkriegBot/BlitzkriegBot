@@ -31,12 +31,29 @@ dry 和 live 使用相互独立的账本，模拟仓位不会在你打开实盘�
 
 - 账户闸门是否关闭（冻结、只读、未绑定场地等）；
 - 日亏 / 回撤预算，重锚时计入在途持仓成本；
-- 全局与账户级的数量、敞口限制；
+- 系统限额（单笔亏损、日回撤、单仓、连亏、冷却）与账户级的数量、敞口限制；
 - 交易时段门（可按账户或单策略配置，含时区 / DST）；
 - 重复下单（intent 账本认领）；
 - 场地最小下单量、价格步进等物理限制。
 
 被拒的单会带原因。不要把「策略发出了信号」理解成「已经成交」。
+
+## 系统限额（`BK_RISK_*`）
+
+系统限额只按账户生效，没有全局总帽（issue #983）。六个键：
+
+| 键 | 含义 |
+|---|---|
+| `BK_RISK_MAX_SINGLE_LOSS_USD` | 单笔亏损上限（USD） |
+| `BK_RISK_MAX_DAILY_DRAWDOWN_USD` | 账户日回撤上限（USD） |
+| `BK_RISK_MAX_POSITION_SIZE` | 单仓上限 |
+| `BK_RISK_MAX_CONSECUTIVE_LOSSES` | 连亏熔断次数 |
+| `BK_RISK_COOLDOWN_MINUTES` | 熔断冷却分钟数 |
+| `BK_RISK_MAX_ORDER_NOTIONAL_USD` | 单笔名义额上限（USD） |
+
+按账户覆盖时，账户 ID 大写、非字母数字转 `_`，键形如 `BK_RISK_<TAIL>_<ID>` 或 `BK_RISK_<ID>_<TAIL>`（例如 `BK_RISK_MAX_POSITION_SIZE_PAPER`）。
+
+读入语义是**拒绝启动式**的：键缺席 = 该项不启用（出厂全关）；键存在但值解析失败 = 内核拒绝启动，而不是悄悄回落到默认。SQLite 的 `account_risk` 表是持久真值，env 只在其上做覆盖；面板里的 `risk.setSystemic` 会热写并存回数据库。生产参考值见 `user_layer/configs/production-72h.env` 与 `production-live-100u.env`（单笔亏损 `0.50`、日回撤 `5`、单仓 `5`、连亏 `4`、冷却 `30`）。
 
 ::: warning 出厂风控不是「已经替你关好」
 设置页里如果写「出厂（全部关闭）」，表示这些限额还没被你打开，而不是系统已经提供了一套隐藏的保护数值。需要保护时，请显式设置。

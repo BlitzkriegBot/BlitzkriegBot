@@ -36,20 +36,23 @@ blitzkrieg run
 
 ## 升级
 
-官方升级路径会同步出厂 Lua 策略包，并保留你自己保存的蓝图策略。常见旗标包括按范围编译和清理后重编，具体以当前 `scripts/` 与发行说明为准。
+源码部署的官方升级路径是 `scripts/upgrade.sh`（装了 shim 后就是 `blitzkrieg upgrade`）。它按固定流水线执行：fetch 源 → 在 `target/bk-main-build` 里构建 → 本地门禁 → 暂存并报告漂移 → 停栈 → 换装并校验 → 起栈并验证身份；失败会自动回到上一代。完整教程见 [升级（官方路径）](/upgrade)。
 
-建议顺序：
+先预检，再真升级：
 
-1. 阅读本版 [更新日志](/changelog) 和 [0.4.3 发布说明](/release-notes-v0.4.3)；
-2. 备份 `data/` 和你的 `.env`；
-3. 升级或拉取对应版本后重新构建（源码用户记得重新构建 Vue 面板）；
-4. 先以 dry 模式启动，核对版本、账户、风控和策略启用状态。
+```bash
+sh scripts/upgrade.sh --check   # 构建 + 门禁 + 暂存，不动线上栈
+sh scripts/upgrade.sh           # 停机、换装、起栈、身份校验，失败自动回滚
+```
 
-::: warning 不要用文档里的旧命令代替你正在使用的升级方式
-如果你已经有稳定的增量升级流程，继续用它。本文只描述仓库里公开的安全默认，不会要求你改生产机上的未入库脚本。
-:::
+几个要点：
 
-从旧配置迁到「以 `.env` 为配置真值」的说明见 [配置迁移](/ENV_MIGRATION)。
+- 升级**不备份 `data/`**，也**不改写 `.env`**。需要数据保险时先跑 `blitzkrieg backup`（或 `blitzkrieg backup --light`），并用 `blitzkrieg backup --status` 确认正常。
+- 一次发布不只换二进制：还会同步策略 cdylib 和 Vue 面板 `ui/webapp/webui/dist`；策略 cdylib/Lua 包要纳入时用 `--full`，怀疑缓存时用 `--clean`。
+- 替换前的版本保存在 `target/rollback-<ts>`（保留三份）；新内核在 `BLITZKRIEG_UPGRADE_DEADLINE`（默认 120 秒）内没有通过 `.core-lock` 身份校验就自动恢复。
+- 升级期间不要手工改 `target/release`，也不要删除 `target/bk-main-build`。
+
+发版前建议先读[更新日志](/changelog)与当前[发布说明](/release-notes-v0.4.3)；从旧配置迁到「以 `.env` 为配置真值」的历史说明见[配置迁移](/ENV_MIGRATION)。
 
 ## 建议的观察期
 

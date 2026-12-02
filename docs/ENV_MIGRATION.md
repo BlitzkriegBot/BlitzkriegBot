@@ -11,6 +11,25 @@ outline: [2, 3]
 > 引用的 `env_file::upsert` / `write_atomic` 函数已删除。当前配置事实以代码 +
 > `AGENTS.md` + `dev-docs/` 为准，本文仅作历史判决参考。
 
+## 现在还要做的迁移：`migrate-config-to-env.sh`
+
+如果你手上还有 TOML 时代的旧 checkout（`accounts.toml`、`shadow_evolution.toml`、`execution_policy.toml`、`update.toml`、`data/runtime/config.json`），用仓库里的迁移脚本一次性收敛；它已经与下方的历史判决脱钩，行为以脚本头部注释为准：
+
+```bash
+bash scripts/migrate-config-to-env.sh            # 以仓库根为 ROOT
+bash scripts/migrate-config-to-env.sh ./scratch  # 对演练目录运行，不碰生产
+bash scripts/migrate-config-to-env.sh --help     # 只认这一个 flag
+```
+
+- **只接受一个位置参数 `ROOT`**（默认脚本的上级目录）。所有路径（`user_layer/configs`、`data/`、`.env`）都相对 ROOT 解析，因此可以先在副本上彩排。
+- 五个来源分别映射为 `ACCOUNT_*` / `SHADOW_ENABLED`、`SHADOW_AUTO_EVOLVE` / `RUNTIME_ROUND_DURATION_SEC` / `POLICY_*`（含 `POLICY_RULES*`）/ `BLITZKRIEG_UPDATE_*`；账户与策略后缀按内核的精确语法生成。
+- 迁移成功后，源文件被**移动**到 `data/config-backup-<timestamp>/`（不是删除）；`.env` 以同目录临时文件 + rename 原子重写，权限保持 0600，只替换自己拥有的键，其它行逐字节保留。
+- 解析异常时该来源整体放弃：源文件留在原地、它的键一个都不写入；`execution_policy.toml` 无法完整转换时**整次运行**以非零退出，两边都不动。
+- 幂等：来源都已迁走时是一次说"已迁移"的空操作。凭证字段只搬变量名，从不读值、不打印值。
+- 这是**历史 TOML 到 `.env`** 的迁移。账户与风控现在持久化在 `data/blitzkrieg.sqlite`（v4）；首次启动会把 env 账户簿一次性物化进 SQLite，之后 `accounts` 表非空即以 SQL 为准，env 只是只读回退。
+
+---
+
 > 操作员裁决（2026-10-23 出厂四键退役 PR-1 + 2026-10-24 重申）：全部配置统一到
 > `.env` 全局唯一可信源。原话：「重写 env 删除不再需要的老设置 然后开始 env
 > 唯一可信化改造 我觉得 toml 和 json 文件可以被删除了」。

@@ -8,23 +8,24 @@ outline: [2, 3]
 
 注册名是 `late_favorite`。Lua 加载器不要求 `lua_` 前缀，只要求目录名等于 `manifest.name`。
 
-这是目前建议优先拿到实盘里试的策略。进程的 `DRY_RUN` 默认是 true。启用它不会关掉 dry-run：
+这是目前建议优先拿到实盘里试的策略。进程的 `DRY_RUN` 默认是 true。启用它不会关掉 dry-run。
 
-```sh
---enable-strategy late_favorite
-```
+推荐在**面板策略页按「账户 × 策略」启用**。命令行只在内核层有 `--enable-strategy late_favorite`；统一启动器不解析这个 flag（未知参数会以退出码 2 拒绝），托管运行时要通过 `UIKIT_CORE_EXTRA_ARGS="--enable-strategy late_favorite"` 传给内核子进程。
 
 包注册后不在默认启用列表里。先在 dry-run 里看成交，再决定是否把该账户的 dry-run 关掉。这不是收益承诺。
 
 ## 出厂参数
 
-覆盖交易所列出的所有币种（BTC、ETH、SOL、XRP 等）。剩余 45–60 秒时，用 taker 买入卖价落在 0.94–0.97 的一边，然后持有到结算。同一轮次只尝试一次，成交或撤单之后不再进。`maker_entry` 默认 0。
+只做 BTC。剩余 30–60 秒时，用 taker 买入卖价落在 0.85–0.95 的一边，然后持有到结算。同一轮次只尝试一次，成交或撤单之后不再进。`maker_entry` 默认 0。
 
 | 参数 | 出厂 |
 |---|---|
 | `maker_entry` | 0 |
-| `min_px` / `max_px` | 0.94 / 0.97 |
-| `min_time_left` / `max_time_left` | 45 / 60 |
+| `min_px` / `max_px` | 0.85 / 0.95 |
+| `min_time_left` / `max_time_left` | 30 / 60 |
+| `max_spread` / `min_spot_bps` / `confirm_ms` | 0.03 / 6 / 1000 |
+
+以上是 `user_layer/strategies_lua/late_favorite/manifest.json` 与 `strategy.lua` 的当前默认值。下方回测表是在更早一组参数（0.94–0.97、45–60 秒、四资产）上测得的，换参数后不能直接沿用这些数字。
 
 ## 量到的数字
 

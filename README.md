@@ -22,7 +22,7 @@
 
 默认 dry 模拟，策略安装后默认关闭。实盘涉及真实资金风险，需要充分验证与明确授权；本项目不构成投资建议。
 
-目前建议优先考虑的实盘策略是 `late_favorite`（只做 BTC，结算前 45–120 秒 taker 买入 0.80–0.90 的一边并持有到结算）。未看过的 2026-09-26 至 09-30 窗口：351 笔，胜率 97.72%，盈亏比 6.74，净利 +382.40 美元，最大回撤 15.67 美元。这是回放，不是实盘承诺。`DRY_RUN` 默认 true。说明见 [docs/late-favorite.md](docs/late-favorite.md)。
+目前建议优先考虑的实盘策略是 `late_favorite`（只做 BTC，结算前 30–60 秒 taker 买入 0.85–0.95 的一边并持有到结算）。未看过的 2026-09-26 至 09-30 窗口：351 笔，胜率 97.72%，盈亏比 6.74，净利 +382.40 美元，最大回撤 15.67 美元（这组数字在更早的 0.94–0.97、45–60 秒、四资产参数上测得，换参数后不能直接沿用）。这是回放，不是实盘承诺。`DRY_RUN` 默认 true。说明见 [docs/late-favorite.md](docs/late-favorite.md)。
 
 ## TradingOS 的分层
 
@@ -266,7 +266,7 @@ blitzkrieg service uninstall                      # 停止并移除系统服务
 ```
 core/blitzkrieg_core   交易内核（市场无关 = 稳定层）   core/market_api        市场扩展契约（可换层接缝）
 extensions/*           polymarket/kalshi/predictfun/polysimulator（可换层：一个场地一个 crate）
-user_layer/            strategy_api · lua_runtime · strategies_lua（官方 11 包，可换层：策略迭代区）· configs
+user_layer/            strategy_api · lua_runtime · strategies_lua（官方 20 个 Lua 包，可换层：策略迭代区）· configs
 ui/                    ui_kit（Web 网关）· ui_kit_panel（TUI + 单二进制启动器）· webapp/webui（WebUI，Vue 3 + Vite）
 scripts/               门禁与运维脚本（零 npm 依赖）
 docs/ · dev-docs/      公开文档 · 内部文档（不入库）

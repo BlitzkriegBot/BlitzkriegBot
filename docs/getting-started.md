@@ -63,6 +63,12 @@ blitzkrieg run
 
 把 `.env.example` 复制为 `.env` 后再启动。不要在不了解含义的情况下把 `DRY_RUN` 改成 `false`。
 
+::: tip `.env` 也可以自动生成
+如果当前目录没有 `.env`，`blitzkrieg run` / `start` / `restart`（以及裸 flag 启动）会自动创建一份：随机生成面板用户名（`bk_panel_<8 位>`）、24 位密码和 base64 的 32 字节 `BLITZKRIEG_DB_KEY`，权限设为 0600，并且**不会把密码打印到终端**。要用自己的凭证，就在首次启动前先放好 `.env`；已有但不完整的 `.env` 只会告警，不会被改写。`BLITZKRIEG_DB_KEY` 是账户凭证的加密主密钥，务必单独备份。
+:::
+
+启动参数与 `.env` 的优先级是 **CLI flag > `BK_*` / `HFT_*` 环境变量 > 编译默认值**；launcher 自读当前目录的 `.env`，但进程环境里已有的值永远赢。完整命令面见[常用命令与脚本](/cli-reference)。
+
 ## 3. 登录之后先做什么
 
 1. 在总览页确认模式是 dry，版本是当前构建。
@@ -78,6 +84,18 @@ blitzkrieg run
 - **VPS 一键系统服务**：执行 `blitzkrieg service install --mode dry --replace` 自动生成并启用系统服务（Linux 写入 `/etc/systemd/system/blitzkrieg.service` 或 `~/.config/systemd/user/blitzkrieg.service`，macOS 写入 `~/Library/LaunchAgents/com.blitzkrieg.bot.plist`），内置 `After=network-online.target`、`KillMode=control-group`、`TimeoutStopSec=15` 与 `LimitNOFILE=65535`。
 - **`--replace` 的作用**：启动或装机前若检测到机器上仍有旧内核占着 IPC socket，默认会直接报错；传入 `--replace` 会先优雅收掉旧进程组再拉起新内核，避免 WebUI 出现“内核由其他进程启动，本网关只接管读取”的只读状态。
 - **代理与环境变量**：后台守护与系统服务均自动读取工作目录下的 `.env`，不会继承交互式 shell 里临时 `export` 的变量；如需代理，请将 `HTTP_PROXY` / `HTTPS_PROXY` 写入 `.env`。
+- **先做数据备份**：`blitzkrieg backup` 全量备份 `data/`（保留 4 份），`--light` 跳过 archive（保留 7 份），`--status` 检查新鲜度；自动调度见[常用命令与脚本](/cli-reference)的备份一节。
+
+## 4.5 体检与版本
+
+```bash
+blitzkrieg status          # 栈是否活着、什么模式
+blitzkrieg version         # 当前二进制；加 --core 问运行中的内核
+blitzkrieg doctor          # 时钟偏移、feed 健康、现货新鲜度、K 线丢包
+blitzkrieg net-check       # 只读探测各条网络路径
+```
+
+`doctor` 和 `net-check` 都支持 `--json`，适合脚本或值班检查。诊断结果先判断「是场地、主机、还是我们」，再决定要不要重启。
 
 ## 5. Windows（仅 WSL2）
 
@@ -88,10 +106,12 @@ blitzkrieg run
 - 编译失败：先看 [已知缺口](/KNOWN_ISSUES) 是否已有记录。
 - 面板打不开：确认进程仍在跑，地址是 `127.0.0.1:51888/panel`，且 `.env` 里已经设置了面板用户名和密码。
 - `/panel` 界面明显不是完整 Vue 面板：补做 `ui/webapp/webui` 的 `npm ci && npm run build`。
-- 启动后看不到行情：先确认账户已绑定场地，再看 [运行与升级](/operations)。
+- 启动后看不到行情：先确认账户已绑定场地，跑 `blitzkrieg doctor` 看是场地还是本机网络，再看 [运行与升级](/operations)。
+- 不知道某个命令或脚本怎么用：[常用命令与脚本](/cli-reference)按场景列了 verb、flag 和默认值。
 
 ## 下一步
 
 - 看懂页面上的数字：[术语表](/glossary)
 - 理解内核如何分层：[架构与运行模型](/architecture)
 - 准备启用第一套策略：[late_favorite](/late-favorite)
+- 日常命令速查：[常用命令与脚本](/cli-reference)

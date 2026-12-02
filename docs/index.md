@@ -32,7 +32,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
 <section class="bb-sec" id="late-favorite">
   <p class="bb-eyebrow">First strategy we will recommend for live</p>
   <h2 class="bb-h2">late_favorite</h2>
-  <p class="bb-card-lead">Polymarket BTC 5 分钟和 15 分钟，结算前 45–120 秒，用 taker 买入卖价 0.80–0.90 的一边，持有到结算。这是目前唯一一组在未看过的窗口上同时达到胜率 ≥ 80% 和盈亏比 ≥ 1.2 的出厂参数。</p>
+  <p class="bb-card-lead">Polymarket BTC 5 分钟和 15 分钟，结算前 30–60 秒，用 taker 买入卖价 0.85–0.95 的一边，持有到结算。这是目前建议优先拿到实盘里试的策略。</p>
   <div class="bb-kpi-strip" aria-label="late_favorite 样本外回放核心指标">
     <div class="bb-kpi is-accent">
       <span class="bb-kpi-label">样本外胜率</span>
@@ -61,7 +61,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
     <li>四个资产一起做，在 09-26 至 09-30 也过线（2,740 笔，87.88%，1.208），但在 10-19 至 10-26 是 1.182，没过</li>
     <li>挂买一的 maker 版本在决策窗口盈亏比 0.83，没有采用</li>
   </ul>
-  <p class="bb-card-foot">数字来自结算真值回放，不是实盘。每个市场只用最新 200 笔成交，卖价按打印加最多 1 美分，每笔 10 股。实盘结果会不同。进程的 <code>DRY_RUN</code> 默认是 true；启用 <code>late_favorite</code> 不会把它关掉。先在 dry-run 里打开：<code>--enable-strategy late_favorite</code>。详见 <a href="./late-favorite">late_favorite</a>。</p>
+  <p class="bb-card-foot">数字来自结算真值回放，不是实盘。每个市场只用最新 200 笔成交，卖价按打印加最多 1 美分，每笔 10 股。实盘结果会不同。进程的 <code>DRY_RUN</code> 默认是 true；启用 <code>late_favorite</code> 不会把它关掉。在面板策略页按账户启用，或在托管进程的 <code>UIKIT_CORE_EXTRA_ARGS</code> 里传 <code>--enable-strategy late_favorite</code>。详见 <a href="./late-favorite">late_favorite</a>。</p>
 </section>
 
 <section class="bb-sec" id="arbitrage">

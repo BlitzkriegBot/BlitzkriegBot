@@ -97,21 +97,29 @@ cargo build --release --workspace --locked
   it can never go stale and core/strategy/data resolution keeps working from
   any directory. It overwrites only its own earlier output.
 - `upgrade.sh` — the one-shot production upgrade behind the shim's `upgrade`
-  verb (#252, #244): light data backup → fetch the source (`ceer/…`, override
-  with `BLITZKRIEG_UPGRADE_SOURCE`) → detached checkout of the build worktree
-  `target/bk-main-build` (created or recreated when it is gone: it lives under
-  `target/`, so a clean-up between upgrades costs a cold build, not the deploy)
-  → release build of the workspace, the strategy cdylibs
+  verb (#252, #244): fetch the source from `BLITZKRIEG_UPGRADE_REMOTE_URL`
+  (default the GitHub mirror; override the ref with `BLITZKRIEG_UPGRADE_SOURCE`;
+  both keys are also read from `.env`, nothing else is) → detached checkout of
+  the build worktree `target/bk-main-build` (created or recreated when it is
+  gone: it lives under `target/`, so a clean-up between upgrades costs a cold
+  build, not the deploy) → release build of the workspace, the strategy cdylibs
   and the panel's webui bundle → local gates (core lib tests **and** the panel's
   `check:all`; no pipeline, so a red suite actually stops the deploy) → stage the
   whole release and print what it changes → stop → install → start → verify
   identity through `.core-lock`. A release carries more than the four binaries:
-  `user_layer/configs/*.toml` (the factory values), `user_layer/*/target/release/
-  *.dylib` (the strategy code the kernel `dlopen`s out of the *running* checkout)
-  and `ui/webapp/webui/dist` (the bundle the launcher serves). Every replaced file
-  is kept under `target/rollback-<ts>` (three newest kept) and restored if the new
-  build does not answer within `BLITZKRIEG_UPGRADE_DEADLINE` (120s). `--check`
-  builds, gates and stages without touching the live stack. It never edits `.env`.
+  `user_layer/*/target/release/*.dylib` (the strategy code the kernel `dlopen`s
+  out of the *running* checkout, `--full` only), the Lua packages (`--full`
+  only) and `ui/webapp/webui/dist` (the bundle the launcher serves).
+  `user_layer/configs/*.toml` is no longer carried (#763; `.env` is the single
+  runtime source) — a legacy bundle that still stages `configs/` is handled by
+  the migration-aware rules (#758). The old step-0 light `data/` backup was
+  removed 2026-10-07 (owner call): data protection is the scheduled
+  `blitzkrieg backup` system. Replaced files are kept under
+  `target/rollback-<ts>` (three newest kept) and restored if the new build does
+  not answer within `BLITZKRIEG_UPGRADE_DEADLINE` (120s). `--check` builds,
+  gates and stages without touching the live stack; `--full`/`--clean` widen the
+  scope / rebuild unconditionally. It never edits `.env`. User-facing tutorial:
+  `docs/upgrade.md`.
 - `lib/upgrade-worktree.sh` — the build worktree's bootstrap (step 1 of the
   above), sourced by `upgrade.sh` and driven directly by `upgrade-worktree-test.sh`
   (throwaway repos, no network, no build). `ua_wt_ensure <repo> <build_wt> <sha>`

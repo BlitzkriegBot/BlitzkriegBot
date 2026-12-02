@@ -142,6 +142,8 @@ pub struct WebServer {
     /// The address `serve()` bound, recorded so the panel can tell the operator
     /// when it is reachable beyond this machine (#185). `None` before binding.
     pub(super) bind: Arc<Mutex<Option<BindInfo>>>,
+    /// Shared SSE snapshot broadcaster so N browser tabs share one poller.
+    pub(super) sse_hub: Arc<super::sse::SseHub>,
 }
 
 impl WebServer {
@@ -170,6 +172,7 @@ impl WebServer {
             sessions: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             login_failures: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             bind: Arc::new(Mutex::new(None)),
+            sse_hub: Arc::new(super::sse::SseHub::new()),
         }
     }
 

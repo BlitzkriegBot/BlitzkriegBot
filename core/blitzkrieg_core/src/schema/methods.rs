@@ -99,6 +99,8 @@ pub mod method {
     pub const NOTIFY_SET: &str = "notify.set";
     /// Send one test alert to all currently mounted notification plugins.
     pub const NOTIFY_TEST: &str = "notify.test";
+    /// Read-only credential-free trading analysis export bundle for offline diagnostics.
+    pub const TRADES_EXPORT: &str = "trades.export";
     /// Issue 991: the UNVERIFIED EXPOSURE report — every closed position whose
     /// exit price is still a bookkeeping estimate (`source == "fallback"` or
     /// `"reconciled"`; a `venue` close never appears). Read-only, empty params.

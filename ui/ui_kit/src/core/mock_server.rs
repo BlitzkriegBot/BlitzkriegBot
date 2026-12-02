@@ -396,6 +396,7 @@ fn default_surface() -> BTreeMap<&'static str, Behavior> {
     b.insert("notify.status", Fixture);
     b.insert("notify.set", Fixture);
     b.insert("notify.test", Fixture);
+    b.insert("trades.export", Fixture);
     // ── Write verbs → canned echoes (B3: order lifecycle) ──────────────────
     b.insert(
         "orders.place",

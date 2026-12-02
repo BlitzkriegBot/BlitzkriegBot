@@ -824,4 +824,13 @@ export const snapshotApi = {
     delivered: string[]
     count: number
   }>('/notify-test', { method: 'POST', body: JSON.stringify(message ? { message } : {}) }),
+  /**
+   * Read-only credential-free trading analysis export (`GET /api/trades-export`,
+   * proxied from kernel `trades.export`) for offline strategy attribution.
+   */
+  exportTradeAnalysis: (params?: { accountId?: string; limit?: number }) =>
+    request<Record<string, unknown>>('/trades-export', {}, {
+      accountId: params?.accountId,
+      limit: params?.limit,
+    }),
 }

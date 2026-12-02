@@ -69,6 +69,7 @@ outline: [2, 3]
 | `notify.status` | `{}` | `{ "version": "1.1", "status": &lt;NotifyStatusView&gt; }` —— 只读通知通道状态（Telegram / 企业微信是否启用、是否已挂载、脱敏配置状态与防抖冷却秒数；绝不回显 Token/Webhook 明文） |
 | `notify.set` | `{ enabledPlugins?, cooldownSecs?, telegramBotToken?, clearTelegramBotToken?, telegramChatId?, wecomWebhookUrl?, clearWecomWebhookUrl? }` | `{ "version": "1.1", "status", "persisted", "persistNote?" }` —— 热更新通知通道配置并同步写入数据库（敏感项经 `save_credentials` AES-256-GCM 加密存储） |
 | `notify.test` | `{ message? }` | `{ "version": "1.1", "delivered": [String], "count": usize }` —— 向全部已挂载通知通道发送一条测试告警并返回送达通道列表 |
+| `trades.export` | `{ accountId?, limit? }` —— `limit` 缺省 10000、上限 50000 | `{ "version": "1.1", "schema": "blitzkrieg.trade_analysis.v1", "exportedAtMs", "mode", "accountId", "summary", "accounts", "strategyStats", "riskConfig", "positions", "orders", "trades", "tradesCount", "truncated" }` —— 只读脱敏交易分析导出包（不含任何凭证密文或私钥），供离线策略归因与优化分析 |
 | `ledger.balance` | `{}` | `{ balance, reserved, available }` |
 
 ### 2.2.1 账户（E28 · v1.1）

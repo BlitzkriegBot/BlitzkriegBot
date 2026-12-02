@@ -655,6 +655,10 @@ export interface PluginRow {
   hasDataFeed?: boolean
   hasDiscovery?: boolean
   hasExecutor?: boolean
+  /** 内核声明的插件角色：'exchange'（可交易交易所）或 'data_feed'（只读数据源）。 */
+  role?: 'exchange' | 'data_feed' | string
+  /** 内核根据插件角色输出的可建户标记（false = 纯数据源，不可绑定账户）。 */
+  accountBindable?: boolean
   /**
    * 插件自声明的可发现轮次族（秒；supported_round_secs）。undefined =
    * 未声明 → 面板不筛（predictfun/模拟盘一类无轮次概念所）。轮次多族：

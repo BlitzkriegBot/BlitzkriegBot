@@ -32,9 +32,10 @@ use blitzkrieg_market_api::{
     AccountId, BookUpdate, CoreError, CoreErrorCode, FillPolicy, FillStatus, Kline, KlineInterval,
     MarketCapabilities, MarketDescriptor, MarketFill, MarketMode, MarketResolution,
     MarketStructure, MarketType, MergeRequest, MergeResult, NetCheckItem, NetCheckReport,
-    OrderIntent, OrderKind, OrderStatus, OrderType, PendingOrder, PluginInfo, ReconcileSnapshot,
-    RedemptionFailure, RedemptionRequest, RedemptionResult, SelfCheckItem, SelfCheckReport,
-    SettlementQuery, Side, SpotUpdate, TimeInForce, TopOfBookUpdate, VenueTradeInfo,
+    OrderIntent, OrderKind, OrderStatus, OrderType, PendingOrder, PluginInfo, PluginRole,
+    ReconcileSnapshot, RedemptionFailure, RedemptionRequest, RedemptionResult, SelfCheckItem,
+    SelfCheckReport, SettlementQuery, Side, SpotUpdate, TimeInForce, TopOfBookUpdate,
+    VenueTradeInfo,
 };
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -613,6 +614,7 @@ fn core_error_and_account_id_golden() {
 fn plugin_info_and_market_mode_golden() {
     let info = PluginInfo {
         name: "polymarket".into(),
+        role: PluginRole::Exchange,
         supported_round_secs: None,
         feed_source: None,
         market_type: MarketType::Prediction,

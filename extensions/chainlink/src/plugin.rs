@@ -2,7 +2,7 @@
 
 use blitzkrieg_bk_contract::{
     BoxFuture, CoreResult, DataFeed, DataFeedConfig, MarketCapabilities, MarketHost, MarketMode,
-    MarketPlugin, MarketType, TokenId,
+    MarketPlugin, MarketType, PluginRole, TokenId,
 };
 use std::sync::Arc;
 
@@ -23,6 +23,10 @@ impl Default for ChainlinkPlugin {
 impl MarketPlugin for ChainlinkPlugin {
     fn name(&self) -> &str {
         "chainlink"
+    }
+
+    fn role(&self) -> PluginRole {
+        PluginRole::DataFeed
     }
 
     fn market_type(&self) -> MarketType {

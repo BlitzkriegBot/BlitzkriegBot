@@ -746,20 +746,38 @@ pub(crate) async fn handle_account(
                         PeerAuth::SameUid { uid } => format!("uid:{uid}"),
                         _ => "uid:unknown".to_string(),
                     });
-                    // Plan-first: a NON-empty venue name must be REGISTERED.
+                    // Plan-first: a NON-empty venue name must be REGISTERED and
+                    // declared as an account-bindable exchange (never a read-only
+                    // data_feed plugin such as an oracle price stream).
                     let venue = p.venue.as_deref().map(str::trim).filter(|v| !v.is_empty());
-                    if let Some(v) = venue
-                        && registry.get(v).is_none()
-                    {
-                        let known = registry.names();
-                        let known: Vec<&str> = known.iter().map(|s| s.as_str()).collect();
-                        return Err(CoreError::new(
-                            CoreErrorCode::InvalidParams,
-                            format!(
-                                "account.create: '{v}' is not a registered plugin — \
-                                 the bindable set is {known:?}"
-                            ),
-                        ));
+                    if let Some(v) = venue {
+                        let bindable: Vec<String> = registry
+                            .list()
+                            .into_iter()
+                            .filter(|info| info.role.is_account_bindable())
+                            .map(|info| info.name)
+                            .collect();
+                        match registry.get(v) {
+                            None => {
+                                return Err(CoreError::new(
+                                    CoreErrorCode::InvalidParams,
+                                    format!(
+                                        "account.create: '{v}' is not a registered plugin — \
+                                         the bindable set is {bindable:?}"
+                                    ),
+                                ));
+                            }
+                            Some(plugin) if !plugin.role().is_account_bindable() => {
+                                return Err(CoreError::new(
+                                    CoreErrorCode::InvalidParams,
+                                    format!(
+                                        "account.create: '{v}' is a data_feed plugin, not an exchange — \
+                                         the bindable set is {bindable:?}"
+                                    ),
+                                ));
+                            }
+                            Some(_) => {}
+                        }
                     }
                     let id = AccountId::from(p.id.as_str());
                     // from_plugin_env only carries NAMES; the §9.4 boot probe

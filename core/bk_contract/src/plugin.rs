@@ -347,6 +347,11 @@ pub trait MarketPlugin: Send + Sync {
     fn round_labels(&self) -> &[(i64, &'static str)] {
         &[]
     }
+    /// Declared role of this plugin: `Exchange` (default, bindable to an account)
+    /// or `DataFeed` (read-only oracle/reference feed, never bindable to an account).
+    fn role(&self) -> PluginRole {
+        PluginRole::Exchange
+    }
     /// Static capability report for `market.list`.
     fn info(&self) -> PluginInfo {
         let modes = self.declare_modes();
@@ -364,6 +369,7 @@ pub trait MarketPlugin: Send + Sync {
             .filter(|first| modes.iter().all(|m| m.structure == Some(*first)));
         PluginInfo {
             name: self.name().to_string(),
+            role: self.role(),
             supported_round_secs: self.supported_round_secs(),
             feed_source: self.feed_source().map(str::to_string),
             market_type: self.market_type(),

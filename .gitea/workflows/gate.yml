@@ -15,8 +15,13 @@ on:
     types: [opened, synchronize, reopened]
 
 concurrency:
+  # Gitea resolves `github.ref` to the base branch for pull_request runs, so
+  # every open PR shares this group. With `cancel-in-progress: true` a newly
+  # queued PR cancelled an unrelated PR's in-flight gate. The runner is serial
+  # anyway; queue instead of cancelling so one PR's push cannot kill another's
+  # verification.
   group: gate-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   fast-gates:

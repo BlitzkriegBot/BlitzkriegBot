@@ -944,20 +944,33 @@ impl WebServer {
                 (200, "application/json", b"{\"ok\":true}".to_vec())
             }
             ("GET", "/") | ("GET", "/panel") | ("GET", "/panel/") => {
-                // /panel is the canonical entry: the E9-g Vue app when built
-                // (ui/webapp/webui/dist), else the built-in HTML panel. `/`
-                // redirects so human-typed origins always land in the same place.
+                // /panel is the canonical entry: the Vue app when built
+                // (ui/webapp/webui/dist). `/` redirects so human-typed origins
+                // always land in the same place.
                 if target != "/panel" && target != "/panel/" {
                     let head = "HTTP/1.1 302 Found\r\nLocation: /panel\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
                     let _ = stream.write_all(head.as_bytes());
                     let _ = stream.flush();
                     return;
                 }
-                match serve_vue_panel() {
-                    Some((body, ctype)) => (200, ctype, body),
+                let ae = req.header("accept-encoding");
+                match serve_vue_panel(ae) {
+                    Some((body, ctype, encoding)) => {
+                        let enc_hdr = encoding
+                            .map(|e| format!("Content-Encoding: {e}\r\nVary: Accept-Encoding\r\n"))
+                            .unwrap_or_else(|| "Vary: Accept-Encoding\r\n".to_string());
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\n{enc_hdr}Connection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&body);
+                        let _ = stream.flush();
+                        return;
+                    }
                     None => {
-                        // #1107: panel assets missing — fail-closed with an
-                        // explicit message, never fall back to a fake HTML panel.
+                        // Panel assets missing — fail-closed with an explicit
+                        // message, never fall back to a fake HTML panel.
                         let body =
                             "<!DOCTYPE html><html><head><title>Panel unavailable</title></head>\
                              <body><h1>Panel unavailable</h1>\
@@ -974,8 +987,26 @@ impl WebServer {
             }
             ("GET", path) if path.starts_with("/panel/") => {
                 // Vue app assets (`/panel/assets/*.js|css`, favicon, …).
-                match serve_vue_panel_asset(path) {
-                    Some((body, ctype)) => (200, ctype, body),
+                let ae = req.header("accept-encoding");
+                match serve_vue_panel_asset(path, ae) {
+                    Some((body, ctype, encoding)) => {
+                        let cache_control = if path.starts_with("/panel/assets/") {
+                            "public, max-age=31536000, immutable"
+                        } else {
+                            "public, max-age=3600"
+                        };
+                        let enc_hdr = encoding
+                            .map(|e| format!("Content-Encoding: {e}\r\nVary: Accept-Encoding\r\n"))
+                            .unwrap_or_else(|| "Vary: Accept-Encoding\r\n".to_string());
+                        let head = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: {cache_control}\r\n{enc_hdr}Connection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        let _ = stream.write_all(&body);
+                        let _ = stream.flush();
+                        return;
+                    }
                     None => (404, "text/plain; charset=utf-8", b"not found".to_vec()),
                 }
             }
@@ -1023,8 +1054,6 @@ impl WebServer {
         let _ = stream.write_all(head.as_bytes());
         let _ = stream.write_all(&body);
         let _ = stream.flush();
-        // #460: the failed-login speed bump — after the response is on the
-        // wire, so only the attacker's own request pays it.
         if let Some(delay) = respond_then_delay_ms {
             std::thread::sleep(std::time::Duration::from_millis(delay));
         }

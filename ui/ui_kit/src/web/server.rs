@@ -41,28 +41,70 @@ pub(super) fn vue_panel_dir() -> Option<std::path::PathBuf> {
     resolve_panel_dir(&candidates)
 }
 
+/// Check whether an `Accept-Encoding` header advertises a given coding token.
+pub(super) fn accepts_encoding(header: Option<&str>, coding: &str) -> bool {
+    let Some(raw) = header else {
+        return false;
+    };
+    raw.split(',').any(|part| {
+        let mut segs = part.split(';');
+        let name = segs.next().map(str::trim).unwrap_or_default();
+        if !name.eq_ignore_ascii_case(coding) {
+            return false;
+        }
+        // Respect explicit `q=0` refusals.
+        for param in segs {
+            let trimmed = param.trim();
+            if let Some(q) = trimmed
+                .strip_prefix("q=")
+                .or_else(|| trimmed.strip_prefix("Q="))
+            {
+                if q.trim().parse::<f32>().ok().is_some_and(|v| v <= 0.0) {
+                    return false;
+                }
+            }
+        }
+        true
+    })
+}
+
 /// Serve a static asset from the Vue panel dir; `/panel/` or `/panel` (no
 /// trailing file) resolves to `index.html`. System path traversal is blocked.
-pub(super) fn serve_vue_panel_asset(path: &str) -> Option<(Vec<u8>, &'static str)> {
+pub(super) fn serve_vue_panel_asset(
+    path: &str,
+    accept_encoding: Option<&str>,
+) -> Option<(Vec<u8>, &'static str, Option<&'static str>)> {
     let rel = path.strip_prefix("/panel/")?;
     if rel.split('/').any(|seg| seg == ".." || seg.is_empty()) {
         return None;
     }
-    serve_vue_panel_file(&std::path::PathBuf::from(rel))
+    serve_vue_panel_file(&std::path::PathBuf::from(rel), accept_encoding)
 }
 
-pub(super) fn serve_vue_panel() -> Option<(Vec<u8>, &'static str)> {
-    serve_vue_panel_file(&std::path::PathBuf::from("index.html"))
+pub(super) fn serve_vue_panel(
+    accept_encoding: Option<&str>,
+) -> Option<(Vec<u8>, &'static str, Option<&'static str>)> {
+    serve_vue_panel_file(&std::path::PathBuf::from("index.html"), accept_encoding)
 }
 
-pub(super) fn serve_vue_panel_file(rel: &std::path::Path) -> Option<(Vec<u8>, &'static str)> {
+pub(super) fn serve_vue_panel_file(
+    rel: &std::path::Path,
+    accept_encoding: Option<&str>,
+) -> Option<(Vec<u8>, &'static str, Option<&'static str>)> {
     let dir = vue_panel_dir()?;
+    serve_vue_panel_file_from(&dir, rel, accept_encoding)
+}
+
+pub(super) fn serve_vue_panel_file_from(
+    dir: &std::path::Path,
+    rel: &std::path::Path,
+    accept_encoding: Option<&str>,
+) -> Option<(Vec<u8>, &'static str, Option<&'static str>)> {
     let full = dir.join(rel).canonicalize().ok()?;
     // Canonical path must stay inside the panel dir.
-    if !full.starts_with(&dir) {
+    if !full.starts_with(dir) {
         return None;
     }
-    let body = std::fs::read(&full).ok()?;
     let ctype = match full.extension().and_then(|e| e.to_str()) {
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
@@ -74,10 +116,24 @@ pub(super) fn serve_vue_panel_file(rel: &std::path::Path) -> Option<(Vec<u8>, &'
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
-    // Served as raw bytes: the panel ships PNG icons alongside its text assets,
-    // and a lossy UTF-8 round-trip would mangle every byte outside ASCII (and
-    // skew the Content-Length with the replacement characters it inserts).
-    Some((body, ctype))
+    // Prefer pre-compressed Brotli, then Gzip, when the client advertises support
+    // and the build emitted a sibling `.br`/`.gz` artifact.
+    if accepts_encoding(accept_encoding, "br") {
+        let mut br_os = full.as_os_str().to_os_string();
+        br_os.push(".br");
+        if let Ok(body) = std::fs::read(std::path::PathBuf::from(br_os)) {
+            return Some((body, ctype, Some("br")));
+        }
+    }
+    if accepts_encoding(accept_encoding, "gzip") {
+        let mut gz_os = full.as_os_str().to_os_string();
+        gz_os.push(".gz");
+        if let Ok(body) = std::fs::read(std::path::PathBuf::from(gz_os)) {
+            return Some((body, ctype, Some("gzip")));
+        }
+    }
+    let body = std::fs::read(&full).ok()?;
+    Some((body, ctype, None))
 }
 
 /// The address this panel actually bound, recorded by [`WebServer::serve`].
@@ -115,6 +171,8 @@ pub struct WebServer {
     /// The address `serve()` bound, recorded so the panel can tell the operator
     /// when it is reachable beyond this machine (#185). `None` before binding.
     pub(super) bind: Arc<Mutex<Option<BindInfo>>>,
+    /// Shared SSE snapshot broadcaster so N browser tabs share one poller.
+    pub(super) sse_hub: Arc<super::sse::SseHub>,
 }
 
 impl WebServer {
@@ -143,6 +201,7 @@ impl WebServer {
             sessions: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             login_failures: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             bind: Arc::new(Mutex::new(None)),
+            sse_hub: Arc::new(super::sse::SseHub::new()),
         }
     }
 
@@ -351,5 +410,49 @@ Or use a pre-built release archive (the `webui/` dir ships next to the binary).\
             Err(_) => "{\"ok\":false,\"action\":\"error\",\"message\":\"dispatcher poisoned\"}"
                 .to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod static_compression_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_encoding_parses_br_gzip_and_q_zero() {
+        assert!(accepts_encoding(Some("gzip, deflate, br"), "br"));
+        assert!(accepts_encoding(Some("gzip, deflate, br"), "gzip"));
+        assert!(!accepts_encoding(Some("br;q=0, gzip;q=1"), "br"));
+        assert!(accepts_encoding(Some("br;q=0, gzip;q=1"), "gzip"));
+        assert!(!accepts_encoding(None, "gzip"));
+    }
+
+    #[test]
+    fn serve_vue_panel_file_prefers_br_then_gzip_then_raw() {
+        let dir = std::env::temp_dir().join(format!("bk-static-comp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        std::fs::write(dir.join("app.js"), b"raw-js").unwrap();
+        std::fs::write(dir.join("app.js.gz"), b"gz-js").unwrap();
+        std::fs::write(dir.join("app.js.br"), b"br-js").unwrap();
+
+        let (body, ctype, enc) =
+            serve_vue_panel_file_from(&dir, std::path::Path::new("app.js"), Some("gzip, br"))
+                .unwrap();
+        assert_eq!(body, b"br-js");
+        assert_eq!(ctype, "text/javascript; charset=utf-8");
+        assert_eq!(enc, Some("br"));
+
+        let (body, _, enc) =
+            serve_vue_panel_file_from(&dir, std::path::Path::new("app.js"), Some("gzip")).unwrap();
+        assert_eq!(body, b"gz-js");
+        assert_eq!(enc, Some("gzip"));
+
+        let (body, _, enc) =
+            serve_vue_panel_file_from(&dir, std::path::Path::new("app.js"), None).unwrap();
+        assert_eq!(body, b"raw-js");
+        assert_eq!(enc, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

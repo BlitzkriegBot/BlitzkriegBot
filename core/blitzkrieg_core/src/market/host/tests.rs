@@ -892,3 +892,52 @@ async fn take_pending_cancels_short_circuits_without_locking_core_when_empty() {
     .expect("empty cancel drain must short-circuit without acquiring Core lock");
     assert!(drained.is_empty());
 }
+
+#[tokio::test]
+async fn stale_book_tick_past_lag_budget_is_dropped_before_engine_ingest() {
+    let core = std::sync::Arc::new(tokio::sync::Mutex::new(Core::new(
+        crate::service::CoreConfig::default(),
+    )));
+    let host = CoreHost::new(std::sync::Arc::clone(&core)).with_max_tick_lag_ms(500);
+    let now = blitzkrieg_market_api::net::now_ms();
+
+    host.on_book(blitzkrieg_market_api::BookUpdate {
+        token_id: "tok-stale".into(),
+        bids: vec![(
+            rust_decimal_macros::dec!(0.50),
+            rust_decimal_macros::dec!(10),
+        )],
+        asks: vec![(
+            rust_decimal_macros::dec!(0.52),
+            rust_decimal_macros::dec!(10),
+        )],
+        ts_ms: now - 800,
+        min_order_size: None,
+    })
+    .await;
+    assert_eq!(
+        core.lock().await.engine_stats()["books"].as_u64(),
+        Some(0),
+        "a tick older than 500ms must be dropped before entering the engine"
+    );
+
+    host.on_book(blitzkrieg_market_api::BookUpdate {
+        token_id: "tok-fresh".into(),
+        bids: vec![(
+            rust_decimal_macros::dec!(0.50),
+            rust_decimal_macros::dec!(10),
+        )],
+        asks: vec![(
+            rust_decimal_macros::dec!(0.52),
+            rust_decimal_macros::dec!(10),
+        )],
+        ts_ms: now - 50,
+        min_order_size: None,
+    })
+    .await;
+    assert_eq!(
+        core.lock().await.engine_stats()["books"].as_u64(),
+        Some(1),
+        "a fresh tick within 500ms must enter the engine"
+    );
+}

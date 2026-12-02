@@ -396,6 +396,10 @@ pub struct CoreConfig {
     /// [`crate::engine::DEFAULT_MAX_ORDERBOOK_STALE_MS`] — the value every
     /// deployment has always run with, so an unconfigured kernel is unchanged.
     pub max_orderbook_stale_ms: i64,
+    /// Cold-start read-only warm-up window in milliseconds. During this window
+    /// after boot, new entry intents are suppressed while all position risk
+    /// exits and stop-losses remain unconditionally active. `0` disables.
+    pub startup_warmup_ms: i64,
     /// 任务二 1-3 — the NTP clock-offset probe's server host. The empty string
     /// is the documented "off" spelling: `probe::should_spawn_ntp` refuses it,
     /// so the production server spawns ZERO network tasks. The measurement
@@ -729,8 +733,8 @@ impl Default for CoreConfig {
             event_archive_max_mb: 512,
             event_archive_rotate_mb: 256,
             event_archive_min_free_mb: 0,
-            // #205: the shipped freshness budget, unchanged.
             max_orderbook_stale_ms: crate::engine::DEFAULT_MAX_ORDERBOOK_STALE_MS,
+            startup_warmup_ms: 0,
             // 任务二 1-3: the shipped NTP probe posture — pool.ntp.org every
             // 5 minutes. `should_spawn_ntp("")` = off is the deployment's
             // documented kill switch (`--ntp-host ""`).

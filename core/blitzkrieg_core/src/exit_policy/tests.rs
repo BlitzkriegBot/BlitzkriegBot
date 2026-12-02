@@ -474,6 +474,32 @@ fn wick_ratio_with_collapsed_mid_fires_stop() {
     assert_eq!(d.reason, ExitReason::StopLoss);
 }
 
+#[test]
+fn deep_bid_crash_with_mostly_confirmed_mid_bypasses_wick_guard() {
+    // Thin-book collapse near expiry: entry 0.81, bid 0.24 (-70.37%), ask 0.59
+    // -> mid 0.415 (-48.77%) vs 50% holder stop. Not a single-sided wick: the
+    // mid has already lost >75% of the stop budget and bid is >15 pct-pts past
+    // the stop line, so the protective stop must fire.
+    let cfg = ExitConfig::default().holder_view();
+    let st = ExitState::new(dec!(0.81), 0);
+    let b = book(0.24, 0.59);
+    let verdict = decide_exit_verdict(ExitTickInput {
+        entry_price: dec!(0.81),
+        book: Some(&b),
+        fallback_price: None,
+        time_left_sec: 18,
+        hold_sec: 30,
+        state: &st,
+        now_ms: 1000,
+        cfg: &cfg,
+    });
+    assert_eq!(
+        verdict.decision.map(|d| d.reason),
+        Some(ExitReason::StopLoss)
+    );
+    assert!(verdict.suppressed_stop.is_none());
+}
+
 /// A book with no levels on either side ("the book was swept") has no price
 /// at all: its placeholder mid must not veto the stop, so the last known
 /// price decides.

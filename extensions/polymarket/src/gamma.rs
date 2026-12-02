@@ -433,7 +433,11 @@ impl GammaMarketRecord {
     /// (`resolutionStatus`) and legacy UMA (`umaResolutionStatus`).
     pub fn effective_resolution_status(&self) -> Option<&str> {
         if self.position_system() == PositionSystem::V2Position {
-            if let Some(s) = self.resolution_status.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Some(s) = self
+                .resolution_status
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
                 return Some(s);
             }
         }
@@ -479,7 +483,10 @@ async fn fetch_gamma_markets_query(
         .send()
         .await?;
     if !resp.status().is_success() {
-        anyhow::bail!("gamma {url}?{query_key}={query_val} returned {}", resp.status());
+        anyhow::bail!(
+            "gamma {url}?{query_key}={query_val} returned {}",
+            resp.status()
+        );
     }
     let rows: Vec<serde_json::Value> = resp.json().await?;
     Ok(rows.iter().map(GammaMarketRecord::from_value).collect())

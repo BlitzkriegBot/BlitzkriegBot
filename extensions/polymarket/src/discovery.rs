@@ -197,13 +197,18 @@ pub fn spawn(
                     let Some(slug) = slug_for(asset, *fam, now_sec) else {
                         continue;
                     };
-                    let found = match fetch_gamma_markets_by_slug(&client, crate::venue::GAMMA_URL, &slug).await {
-                        Ok(m) => m,
-                        Err(e) => {
-                            eprintln!("polymarket-extension: gamma query failed for {slug}: {e}");
-                            continue;
-                        }
-                    };
+                    let found =
+                        match fetch_gamma_markets_by_slug(&client, crate::venue::GAMMA_URL, &slug)
+                            .await
+                        {
+                            Ok(m) => m,
+                            Err(e) => {
+                                eprintln!(
+                                    "polymarket-extension: gamma query failed for {slug}: {e}"
+                                );
+                                continue;
+                            }
+                        };
                     let Some(m) = found.into_iter().next() else {
                         continue;
                     };

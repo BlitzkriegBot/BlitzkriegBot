@@ -268,12 +268,15 @@ async function setTrading(a: AccountRow, enabled: boolean): Promise<void> {
     }
   }
 
-// ── 添加账户（#517）：弹窗（选交易所→填 API）。可选项 = 已注册的行情插件。──
+// ── 添加账户（#517）：弹窗（选交易所→填 API）。可选项 = 已注册的可交易交易所（排除 chainlink 等纯数据源）。──
+const NON_TRADING_DATA_FEEDS = new Set(['chainlink'])
 const addOpen = ref(false)
 const registeredVenues = computed<string[]>(() => {
   const doc = store.plugins
   if (!doc) return []
-  return doc.marketPlugins.map((p) => p.name).filter(Boolean)
+  return doc.marketPlugins
+    .map((p) => p.name)
+    .filter((name): name is string => Boolean(name) && !NON_TRADING_DATA_FEEDS.has(name.toLowerCase()))
 })
 function onCreated(id: string): void {
   void refresh()

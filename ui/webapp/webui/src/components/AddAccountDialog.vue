@@ -42,6 +42,10 @@ const okMsg = ref<string | null>(null)
 /** 建户成功后、凭据失败时的账户 id（提示操作员凭据可后补）。 */
 const createdId = ref<string | null>(null)
 
+const NON_TRADING_DATA_FEEDS = new Set(['chainlink'])
+const selectableVenues = computed<string[]>(() =>
+  props.venues.filter((v) => v.trim() !== '' && !NON_TRADING_DATA_FEEDS.has(v.trim().toLowerCase())),
+)
 const canSubmit = computed(() => venue.value.trim() !== '' && !busy.value)
 
 watch(
@@ -55,8 +59,8 @@ watch(
     error.value = null
     okMsg.value = null
     createdId.value = null
-    if (props.venues.length) {
-      venue.value = props.venues[0] ?? ''
+    if (selectableVenues.value.length) {
+      venue.value = selectableVenues.value[0] ?? ''
       await loadRequirements()
     }
   },
@@ -164,7 +168,7 @@ async function submit(): Promise<void> {
               id="add-acct-venue"
               v-model="venue"
               class="mt-1"
-              :options="venues.map((v) => ({ value: v, label: v }))"
+              :options="selectableVenues.map((v) => ({ value: v, label: v }))"
               :disabled="busy"
             />
             <p class="mt-1 text-[11px] text-faint-fg">

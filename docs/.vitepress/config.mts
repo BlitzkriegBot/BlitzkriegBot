@@ -131,8 +131,8 @@ export default defineConfig(async () => {
       {
         text: '文档',
         link: '/architecture',
-        // 除「开始」「社群」外的文档页都高亮此项；无 items，不出现 hover 下拉。
-        activeMatch: '^/(?!(getting-started|community)(/|$))',
+        // 除首页、「开始」「社群」外的文档页都高亮此项；无 items，不出现 hover 下拉。
+        activeMatch: '^/(?!($|index(\\.html)?$|(getting-started|community)(/|$)))',
       },
       { text: '社群', link: '/community', activeMatch: '^/community' },
     ],

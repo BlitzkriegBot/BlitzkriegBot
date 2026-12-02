@@ -372,17 +372,29 @@ mod tests {
         std::fs::create_dir_all(&readonly_dir).unwrap();
         let ro_path = readonly_dir.join("state.json");
         assert!(rewrite_atomic(&ro_path, br#"{"gen":1}"#));
-        // Make the directory read-only so the temp create fails.
+        // Make the directory read-only so the temp create fails on non-root.
+        // Under Linux root (CAP_DAC_OVERRIDE), 0o500 does not block file creation;
+        // detect that via a probe file and still verify failure via ENOTDIR.
         use std::os::unix::fs::PermissionsExt as _;
         let mut p = std::fs::metadata(&readonly_dir).unwrap().permissions();
         p.set_mode(0o500);
         std::fs::set_permissions(&readonly_dir, p).unwrap();
-        assert!(!rewrite_atomic(&ro_path, br#"{"gen":2}"#));
-        assert_eq!(
-            std::fs::read_to_string(&ro_path).unwrap(),
-            r#"{"gen":1}"#,
-            "a failed rewrite must not damage the previous generation"
-        );
+        let probe = readonly_dir.join(".perm_probe");
+        let root_bypass = std::fs::File::create(&probe).is_ok();
+        if root_bypass {
+            let _ = std::fs::remove_file(&probe);
+            let blocker = dir.join("not-a-dir");
+            std::fs::write(&blocker, b"x").unwrap();
+            let bad_path = blocker.join("state.json");
+            assert!(!rewrite_atomic(&bad_path, br#"{"gen":2}"#));
+        } else {
+            assert!(!rewrite_atomic(&ro_path, br#"{"gen":2}"#));
+            assert_eq!(
+                std::fs::read_to_string(&ro_path).unwrap(),
+                r#"{"gen":1}"#,
+                "a failed rewrite must not damage the previous generation"
+            );
+        }
         let mut q = std::fs::metadata(&readonly_dir).unwrap().permissions();
         q.set_mode(0o700);
         std::fs::set_permissions(&readonly_dir, q).unwrap();
@@ -555,7 +567,7 @@ mod tests {
     /// must be `false`, and no file must be created.
     #[test]
     fn append_failure_bumps_counter_and_returns_false() {
-        let ro_dir = std::env::temp_dir().join(format!(
+        let tmp_dir = std::env::temp_dir().join(format!(
             "bk-jsonl-ro-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -563,27 +575,19 @@ mod tests {
                 .expect("clock")
                 .as_nanos()
         ));
-        std::fs::create_dir_all(&ro_dir).expect("ro dir");
-        // Make the directory read-only BEFORE any file exists, so a create+
-        // append cannot succeed.
-        use std::os::unix::fs::PermissionsExt as _;
-        let mut p = std::fs::metadata(&ro_dir).unwrap().permissions();
-        p.set_mode(0o500);
-        std::fs::set_permissions(&ro_dir, p).unwrap();
+        std::fs::create_dir_all(&tmp_dir).expect("tmp dir");
+        // Use a regular file as the parent component so open+create fails with
+        // ENOTDIR for every user, including Linux root (CAP_DAC_OVERRIDE).
+        let blocker = tmp_dir.join("not-a-dir");
+        std::fs::write(&blocker, b"x").expect("blocker file");
 
         let before = append_failures();
-        let ro_path = ro_dir.join("append.jsonl");
-        // The file does not exist and the dir is read-only: open+create must fail.
-        assert!(!append(&ro_path, &serde_json::json!({ "n": 1 })));
+        let bad_path = blocker.join("append.jsonl");
+        assert!(!append(&bad_path, &serde_json::json!({ "n": 1 })));
         let after_fail = append_failures();
         assert!(after_fail > before, "failed append must bump the counter");
-        // No file was created.
-        assert!(!ro_path.exists(), "failed append must not create the file");
-        // Restore permissions for cleanup.
-        let mut q = std::fs::metadata(&ro_dir).unwrap().permissions();
-        q.set_mode(0o700);
-        std::fs::set_permissions(&ro_dir, q).unwrap();
-        let _ = std::fs::remove_dir_all(&ro_dir);
+        assert!(!bad_path.exists(), "failed append must not create the file");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     /// #1290: a record torn mid-write leaves the file ending without its

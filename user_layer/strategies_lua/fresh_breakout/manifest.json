@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "9d75028ee00c2755d89686ed97aef6c08c36722aa5509449e0e056ae8bab8f9e",
+  "sha256": "4874bb7b04ab586ce23135519310a2b88537a42852c8fd489cc00fc98d71c0e7",
   "author": "BlitzkriegBot",
   "description": "Late-mid fresh breakout favorite for 5m binary rounds. Tracks legs that traded <= neutral_cap (default 0.55) earlier in the round, and with 45-60s left buys a leg staying continuously inside 0.88-0.94 for >= breakout_confirm_ms (default 4000ms) with >= min_spot_buffer_bps (default 10 bps) directional spot cushion beyond round open, then holds to settlement.",
   "holds_to_settlement": true,
@@ -67,6 +67,24 @@
       "default": "0.03",
       "min": "0.00",
       "max": "0.20"
+    },
+    "thesis_exit_bid": {
+      "type": "decimal",
+      "default": "0",
+      "min": "0",
+      "max": "0.95"
+    },
+    "thesis_exit_drop_pct": {
+      "type": "decimal",
+      "default": "35",
+      "min": "0",
+      "max": "50"
+    },
+    "thesis_exit_confirm_ms": {
+      "type": "int",
+      "default": "0",
+      "min": "0",
+      "max": "30000"
     }
   }
 }

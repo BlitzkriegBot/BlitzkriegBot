@@ -74,10 +74,21 @@ impl PidRecord {
 
 #[derive(Debug, Clone)]
 pub struct StartOptions {
-    pub mode: String,
+    pub mode: Option<String>,
     pub replace: bool,
     pub socket: String,
     pub passthrough_args: Vec<String>,
+}
+
+/// Resolve the effective mode label for PID/status display when `--mode` is omitted.
+pub fn effective_mode_from_env(explicit: Option<&str>) -> String {
+    if let Some(m) = explicit {
+        return m.to_string();
+    }
+    match std::env::var("DRY_RUN") {
+        Ok(v) if v.trim().eq_ignore_ascii_case("false") || v.trim() == "0" => "live".to_string(),
+        _ => "dry".to_string(),
+    }
 }
 
 pub fn pid_file_path(cwd: &Path) -> PathBuf {
@@ -243,11 +254,11 @@ pub fn start(opts: &StartOptions) -> io::Result<PidRecord> {
 
     let exe = std::env::current_exe()?;
     let mut cmd = Command::new(&exe);
-    cmd.arg("run")
-        .arg("--mode")
-        .arg(&opts.mode)
-        .arg("--socket")
-        .arg(&opts.socket);
+    cmd.arg("run");
+    if let Some(ref mode) = opts.mode {
+        cmd.arg("--mode").arg(mode);
+    }
+    cmd.arg("--socket").arg(&opts.socket);
     for extra in &opts.passthrough_args {
         cmd.arg(extra);
     }
@@ -273,10 +284,11 @@ pub fn start(opts: &StartOptions) -> io::Result<PidRecord> {
 
     let mut child = cmd.spawn()?;
     let pid = child.id();
+    let effective_mode = effective_mode_from_env(opts.mode.as_deref());
     let rec = PidRecord {
         pid,
         pgid: pid,
-        mode: opts.mode.clone(),
+        mode: effective_mode,
         socket: opts.socket.clone(),
         started_at_ms: now_epoch_ms(),
     };
@@ -347,21 +359,15 @@ pub fn stop(socket: &str, grace: Duration) -> io::Result<()> {
     }
 }
 
-/// Restart the background daemon, preserving the previous mode when `mode` is None.
+/// Restart the background daemon; when `mode` is None, respects `.env` `DRY_RUN`.
 pub fn restart(
     mode: Option<String>,
     socket: String,
     passthrough_args: Vec<String>,
 ) -> io::Result<PidRecord> {
-    let cwd = std::env::current_dir()?;
-    let pid_path = pid_file_path(&cwd);
-    let effective_mode = mode
-        .or_else(|| read_pid_record(&pid_path).map(|r| r.mode))
-        .unwrap_or_else(|| "dry".to_string());
-
     stop(&socket, Duration::from_secs(DEFAULT_STOP_GRACE_SECS))?;
     start(&StartOptions {
-        mode: effective_mode,
+        mode,
         replace: true,
         socket,
         passthrough_args,

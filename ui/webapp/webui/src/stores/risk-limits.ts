@@ -13,10 +13,10 @@ export const useRiskLimitsStore = defineStore('risk-limits', () => {
   const riskErr = ref<string | null>(null)
   const riskBusy = ref(false)
 
-  async function load(): Promise<RiskLimitsDoc | null> {
+  async function load(accountId?: string): Promise<RiskLimitsDoc | null> {
     riskBusy.value = true
     try {
-      const doc = await api.riskLimits()
+      const doc = await api.riskLimits(accountId)
       riskDoc.value = doc
       riskErr.value = doc.error ?? null
       return doc

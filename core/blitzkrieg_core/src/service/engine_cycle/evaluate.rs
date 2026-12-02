@@ -14,16 +14,6 @@ impl Core {
         self.eval_notify.notify_one();
     }
 
-    /// Returns `true` while the live/dry process is still inside its cold-start
-    /// read-only warm-up window. Offline replay is always exempt.
-    pub fn in_startup_warmup(&self, now_ms: i64) -> bool {
-        if self.replay_sched() {
-            return false;
-        }
-        let warmup_ms = self.config.startup_warmup_ms;
-        warmup_ms > 0 && now_ms.saturating_sub(self.started_at_ms) < warmup_ms
-    }
-
     /// Run one evaluation cycle: engine produces entry orders, core places them.
     /// Entries go through the usual risk/capacity gates; rejections are skipped.
     /// A configured per-strategy cap (P-1.1) is checked before the order layer.
@@ -32,6 +22,14 @@ impl Core {
     /// round-timing boundary the gates read is due (`fast_next_timing_ms`),
     /// or the fallback window elapsed. Between those, the same inputs
     /// reproduce the same output, so the call is skipped.
+    /// Whether the core is still inside its cold-start entry warmup window.
+    /// During warmup, market data, strategy state, and exits run normally,
+    /// while new entry placements are suppressed.
+    pub(super) fn in_startup_warmup(&self, now_ms: i64) -> bool {
+        let warmup = self.config.startup_entry_warmup_ms;
+        warmup > 0 && now_ms.saturating_sub(self.started_at_ms) < warmup
+    }
+
     pub(super) fn fast_eval_due(&self, now_ms: i64) -> bool {
         self.fast_path.fast_eval_wake
             || now_ms >= self.fast_path.fast_next_timing_ms
@@ -326,19 +324,8 @@ impl Core {
         } else {
             self.submit_strategy_exits_now(drained_exits, now_ms);
         }
-        // Cold-start read-only warm-up window: suppress new entry intents until
-        // the boot protection window elapses, while keeping all position exits
-        // and risk stop-losses (above and in run_exit_checks) unconditionally active.
-        if !replay_sched && self.in_startup_warmup(now_ms) {
-            if !tokens.is_empty() {
-                tracing::warn!(
-                    suppressed = tokens.len(),
-                    elapsed_ms = now_ms.saturating_sub(self.started_at_ms),
-                    warmup_ms = self.config.startup_warmup_ms,
-                    "startup warmup active; suppressing new entry intents while keeping exits enabled"
-                );
-                tokens.clear();
-            }
+        if self.in_startup_warmup(now_ms) {
+            tokens.clear();
         }
         // ── RFC 568 阶段一（补钉 5 的消费侧）：A≠B 校验的拒绝回执 →
         // APPLICATION 错误事件（点名字段 pair.key）。订单路径照旧 —— 校验
@@ -1075,6 +1062,9 @@ impl Core {
             })
             .unwrap_or_else(|| Some(Vec::new()))?;
         let orders = staged;
+        if self.in_startup_warmup(now_ms) {
+            return Some(0);
+        }
         for o in &orders {
             self.stats.note_signal(o.account_id.as_str());
         }
@@ -1515,21 +1505,26 @@ impl Core {
 }
 
 #[cfg(test)]
-mod warmup_tests {
+mod startup_warmup_tests {
     use super::*;
     use crate::service::CoreConfig;
 
     #[test]
-    fn startup_warmup_window_gates_live_entries_and_expires_after_ten_seconds() {
+    fn startup_warmup_blocks_entries_until_window_elapses() {
         let mut cfg = CoreConfig::default();
-        cfg.startup_warmup_ms = 10_000;
+        cfg.startup_entry_warmup_ms = 15_000;
         let core = Core::new(cfg);
-        let boot = core.started_at_ms();
-        assert!(core.in_startup_warmup(boot));
-        assert!(core.in_startup_warmup(boot + 9_999));
-        assert!(!core.in_startup_warmup(boot + 10_000));
+        let t0 = core.started_at_ms();
+        assert!(core.in_startup_warmup(t0));
+        assert!(core.in_startup_warmup(t0 + 14_999));
+        assert!(!core.in_startup_warmup(t0 + 15_000));
+        assert!(!core.in_startup_warmup(t0 + 30_000));
+    }
 
-        let disabled = Core::new(CoreConfig::default());
-        assert!(!disabled.in_startup_warmup(disabled.started_at_ms()));
+    #[test]
+    fn startup_warmup_disabled_when_zero() {
+        let core = Core::new(CoreConfig::default());
+        let t0 = core.started_at_ms();
+        assert!(!core.in_startup_warmup(t0));
     }
 }

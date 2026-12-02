@@ -396,10 +396,6 @@ pub struct CoreConfig {
     /// [`crate::engine::DEFAULT_MAX_ORDERBOOK_STALE_MS`] — the value every
     /// deployment has always run with, so an unconfigured kernel is unchanged.
     pub max_orderbook_stale_ms: i64,
-    /// Cold-start read-only warm-up window in milliseconds. During this window
-    /// after boot, new entry intents are suppressed while all position risk
-    /// exits and stop-losses remain unconditionally active. `0` disables.
-    pub startup_warmup_ms: i64,
     /// 任务二 1-3 — the NTP clock-offset probe's server host. The empty string
     /// is the documented "off" spelling: `probe::should_spawn_ntp` refuses it,
     /// so the production server spawns ZERO network tasks. The measurement
@@ -563,6 +559,13 @@ pub struct CoreConfig {
     /// market), not trading-down. Default [`RECEIVABLE_MAX_AGE_MS_DEFAULT`]
     /// (48h) — `BK_RECEIVABLE_MAX_AGE_MS`.
     pub receivable_max_age_ms: i64,
+    /// Cold-start entry warmup window in milliseconds. While
+    /// `now_ms - started_at_ms < startup_entry_warmup_ms`, new entry orders
+    /// are suppressed while feeds, books, spot buffers, and exits run
+    /// normally. Defaults to 0 in CoreConfig::default (tests/backtests);
+    /// production server boots arm STARTUP_ENTRY_WARMUP_MS_DEFAULT (15s)
+    /// unless overridden by BK_STARTUP_WARMUP_MS.
+    pub startup_entry_warmup_ms: i64,
 }
 
 /// Issue #991/#1002 + operator decision 2026-11-27: the two models an
@@ -630,6 +633,9 @@ impl std::error::Error for PolicyParseError {}
 /// #684 signature); the receivable it owes us must become VISIBLE, not
 /// quietly sit in the panel's receivable number forever.
 pub const RECEIVABLE_MAX_AGE_MS_DEFAULT: i64 = 172_800_000;
+
+/// Default production cold-start entry warmup window (15 seconds).
+pub const STARTUP_ENTRY_WARMUP_MS_DEFAULT: i64 = 15_000;
 
 impl Default for CoreConfig {
     fn default() -> Self {
@@ -733,8 +739,8 @@ impl Default for CoreConfig {
             event_archive_max_mb: 512,
             event_archive_rotate_mb: 256,
             event_archive_min_free_mb: 0,
+            // #205: the shipped freshness budget, unchanged.
             max_orderbook_stale_ms: crate::engine::DEFAULT_MAX_ORDERBOOK_STALE_MS,
-            startup_warmup_ms: 0,
             // 任务二 1-3: the shipped NTP probe posture — pool.ntp.org every
             // 5 minutes. `should_spawn_ntp("")` = off is the deployment's
             // documented kill switch (`--ntp-host ""`).
@@ -771,6 +777,7 @@ impl Default for CoreConfig {
             unverified_expiry_policy: UnverifiedExpiryPolicy::Cash,
             // Issue #991 boundary 1: the shipped 48h aging bound.
             receivable_max_age_ms: RECEIVABLE_MAX_AGE_MS_DEFAULT,
+            startup_entry_warmup_ms: 0,
         }
     }
 }

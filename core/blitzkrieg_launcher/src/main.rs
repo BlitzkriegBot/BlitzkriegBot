@@ -555,14 +555,6 @@ async fn main() -> anyhow::Result<()> {
         dry_seed_balance: args.seed_balance,
         // #205: the validated freshness budget (0 = check off).
         max_orderbook_stale_ms: args.max_orderbook_stale_ms,
-        startup_warmup_ms: std::env::var("BK_STARTUP_WARMUP_MS")
-            .ok()
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|s| s.parse::<i64>().ok())
-            .filter(|&ms| ms >= 0)
-            .unwrap_or(10_000),
         // Issue #991: the unverified-expiry settlement policy (cash default)
         // and the overdue-receivable aging budget. Both are boot-time reads —
         // no hot reload, a change takes effect on restart.

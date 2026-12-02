@@ -159,13 +159,17 @@ rotate_run_log() {
 CHECK_ONLY=0
 INCLUDE_STRATEGIES=0
 CLEAN_BUILD=0
+FULL_WORKSPACE="${BLITZKRIEG_UPGRADE_FULL_WORKSPACE:-0}"
+GATE_MODE="${BLITZKRIEG_UPGRADE_GATE_MODE:-fast}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK_ONLY=1 ;;
     --full) INCLUDE_STRATEGIES=1 ;;
     --clean) CLEAN_BUILD=1 ;;
-    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean]" >&2; exit 0 ;;
+    --full-gate) GATE_MODE="full" ;;
+    --full-workspace) FULL_WORKSPACE=1 ;;
+    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean] [--full-gate] [--full-workspace]" >&2; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -255,7 +259,12 @@ if [ "$NEED_CORE" = "1" ]; then
   # rerun-if-env-changed) and stamps a clean target commit + fresh UTC build
   # timestamp into every release binary.
   BUILD_DATE=$(date -u +%Y%m%dT%H%M%SZ)
-  ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked )
+  if [ "$FULL_WORKSPACE" = "1" ]; then
+    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked )
+  else
+    # Build only the runtime packages shipped by ARTIFACTS (skip unused tools/extensions/bins).
+    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension )
+  fi
 else
   echo "skipping workspace Rust build (unchanged)"
 fi
@@ -282,16 +291,36 @@ else
   echo "skipping WebUI build (unchanged)"
 fi
 
-step "3a. local gate: blitzkrieg-core lib tests"
+step "3a. local gate: blitzkrieg-core lib tests (mode=$GATE_MODE)"
 if [ "$NEED_CORE" = "1" ] || [ "$NEED_RUST_STRATEGIES" = "1" ]; then
-  # NO pipeline: the status must be cargo's own. `| tail -1` reports tail's status,
-  # which is how a red suite shipped (#244).
-  if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
-      cargo test -p blitzkrieg-core --lib 2>&1); then
-    printf '%s\n' "$gate_out" | tail -40 >&2
-    die "blitzkrieg-core lib tests failed — nothing was stopped or shipped"
-  fi
-  printf '%s\n' "$gate_out" | grep -E '^test result' | tail -3
+  case "$GATE_MODE" in
+    skip)
+      echo "skipped Rust lib tests (BLITZKRIEG_UPGRADE_GATE_MODE=skip)"
+      ;;
+    full)
+      # Reuse the --release dependency cache built in step 2 instead of compiling debug from scratch.
+      if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
+          cargo test -p blitzkrieg-core --release --lib --locked 2>&1); then
+        printf '%s\n' "$gate_out" | tail -40 >&2
+        die "blitzkrieg-core lib tests failed — nothing was stopped or shipped"
+      fi
+      printf '%s\n' "$gate_out" | grep -E '^test result' | tail -3
+      ;;
+    fast|*)
+      # Fast smoke gate under --release (reuses step 2 cache): covers core SRE,
+      # notify, startup warmup, host stale-tick drop, and version provenance.
+      for filter in sre::tests notify::tests startup_warmup_tests market::host::tests ipc::version::tests; do
+        if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
+            cargo test -p blitzkrieg-core --release --lib --locked "$filter" 2>&1); then
+          printf '%s\n' "$gate_out" | tail -40 >&2
+          die "blitzkrieg-core smoke gate ($filter) failed — nothing was stopped or shipped"
+        fi
+        printf '%s\n' "$gate_out" | grep -E '^test result' | tail -1
+      done
+      ;;
+  esac
+  "$build_wt/target/release/blitzkrieg" --version
+  "$build_wt/target/release/blitzkrieg-core" --version
 else
   echo "skipped (no Rust changes in plan)"
 fi

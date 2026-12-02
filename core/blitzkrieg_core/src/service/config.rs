@@ -566,6 +566,8 @@ pub struct CoreConfig {
     /// production server boots arm STARTUP_ENTRY_WARMUP_MS_DEFAULT (15s)
     /// unless overridden by BK_STARTUP_WARMUP_MS.
     pub startup_entry_warmup_ms: i64,
+    /// Optional asynchronous notification dispatcher mounted by the launcher.
+    pub notify_dispatcher: Option<std::sync::Arc<crate::notify::NotifyDispatcher>>,
 }
 
 /// Issue #991/#1002 + operator decision 2026-11-27: the two models an
@@ -778,6 +780,7 @@ impl Default for CoreConfig {
             // Issue #991 boundary 1: the shipped 48h aging bound.
             receivable_max_age_ms: RECEIVABLE_MAX_AGE_MS_DEFAULT,
             startup_entry_warmup_ms: 0,
+            notify_dispatcher: None,
         }
     }
 }

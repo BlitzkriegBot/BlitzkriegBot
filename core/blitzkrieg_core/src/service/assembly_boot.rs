@@ -836,6 +836,10 @@ impl Core {
         let intent_ledger = sqlite
             .as_ref()
             .map(|s| crate::db::intents::IntentLedger::new(s.risk_db().db().clone()));
+        let notify = config
+            .notify_dispatcher
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::notify::NotifyDispatcher::noop()));
         let mut core = Self {
             intent_ledger,
             risk: RiskGate::new(config.risk.clone()),
@@ -930,6 +934,7 @@ impl Core {
             // instant, so "cash since the seed" and "trades since startedAtMs"
             // describe the same window.
             started_at_ms: now_ms(),
+            notify,
             event_archive,
             strategy_accounting: HashMap::new(),
             virtual_accounts,

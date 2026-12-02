@@ -37,6 +37,8 @@ blitzkrieg-chainlink = { path = "../../extensions/chainlink", optional = true }
 kalshi-extension = { package = "blitzkrieg-kalshi", path = "../../extensions/kalshi", optional = true }
 predictfun-extension = { package = "blitzkrieg-predictfun", path = "../../extensions/predictfun", optional = true }
 polysimulator-extension = { package = "blitzkrieg-polysimulator", path = "../../extensions/polysimulator", optional = true }
+blitzkrieg-notify-telegram = { path = "../../extensions/notify_telegram" }
+blitzkrieg-notify-wecom = { path = "../../extensions/notify_wecom" }
 # The shared strategy reference implementation main.rs reaches for the
 # --regime-eval defaults (strategy_logic::MarketRegimeConfig).
 strategy-logic = { path = "../../user_layer/strategy_logic" }

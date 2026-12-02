@@ -66,6 +66,7 @@ outline: [2, 3]
 | `positions.unverified_exposure` | `{}` | `{ "version": "1.1", "report": &lt;UnverifiedExposureReport&gt; }` —— issue 991：**未核实敞口**报表（只读）。列出所有退场价仍是记账估算值的平仓行（`source == "fallback"` 无场地音讯，或 `"reconciled"` 场地现金真值已到但价格仍是兜底估算；`"venue"` 行永不出现），含聚合计数/股数/成本/占全部平仓成本的百分比。与已实现 PnL 天然分离，永不并入；UI 展示另单（gemini 车道） |
 | `trades.history` | `{ limit? }` —— 缺省 50 | `{ "version": "1.1", "trades": [TradeRecord...] }` —— 已平仓历史（Node 兼容记录；`--trade-log` 在时优先读记录文件尾部，否则内存平仓簿尾部），最旧 → 最新 |
 | `trades.summary` | `{ accountId? }` —— 缺省 = 全局累计 | `{ "version": "1.1", "summary": &lt;TradeSummary&gt; }` —— 持久化 `summary.json` 的**全期**累计（与窗口式 history 不同）；带 `accountId` 时把该账户行现场折叠成同形状汇总（pre-E28 行 accountId 为空归 default），旧核忽略该字段 |
+| `trades.export` | `{ accountId?, limit? }` —— `limit` 缺省 10000、上限 50000 | `{ "version": "1.1", "schema": "blitzkrieg.trade_analysis.v1", "exportedAtMs", "mode", "accountId", "summary", "accounts", "strategyStats", "riskConfig", "positions", "orders", "trades", "tradesCount", "truncated" }` —— 只读脱敏交易分析导出包（不含任何凭证密文或私钥），供离线策略归因与优化分析 |
 | `ledger.balance` | `{}` | `{ balance, reserved, available }` |
 
 ### 2.2.1 账户（E28 · v1.1）

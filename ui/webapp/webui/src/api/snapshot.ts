@@ -785,4 +785,13 @@ export const snapshotApi = {
       offset: params?.offset,
       limit: params?.limit,
     }),
+  /**
+   * Read-only credential-free trading analysis export (`GET /api/trades-export`,
+   * proxied from kernel `trades.export`) for offline strategy attribution.
+   */
+  exportTradeAnalysis: (params?: { accountId?: string; limit?: number }) =>
+    request<Record<string, unknown>>('/trades-export', {}, {
+      accountId: params?.accountId,
+      limit: params?.limit,
+    }),
 }

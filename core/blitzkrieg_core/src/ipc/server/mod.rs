@@ -491,6 +491,7 @@ async fn handle_line(
         }
         method::TRADES_HISTORY => handlers::trades::handle_trades(method, core, params).await,
         method::TRADES_SUMMARY => handlers::trades::handle_trades(method, core, params).await,
+        method::TRADES_EXPORT => handlers::trades::handle_trades(method, core, params).await,
         method::POSITION_EXIT => {
             handlers::position::handle_position(method, core, peer, params).await
         }

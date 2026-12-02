@@ -35,6 +35,31 @@ pub(crate) fn trades_page_limit(params: &Value) -> usize {
     }
 }
 
+/// Default and ceiling row bounds for `trades.export` so a single export stays
+/// memory-safe even on low-spec 2H2G VPS instances.
+pub(crate) const TRADES_EXPORT_DEFAULT_LIMIT: usize = 10_000;
+pub(crate) const TRADES_EXPORT_MAX_LIMIT: usize = 50_000;
+const EXPORT_ORDERS_LIMIT: usize = 2_000;
+
+pub(crate) fn trades_export_limit(params: &Value) -> usize {
+    match params.get("limit").and_then(|v| v.as_u64()) {
+        None | Some(0) => TRADES_EXPORT_DEFAULT_LIMIT,
+        Some(n) => n.min(TRADES_EXPORT_MAX_LIMIT as u64) as usize,
+    }
+}
+
+fn trade_row_matches_account(row: &Value, account: &str) -> bool {
+    let row_acc = row
+        .get("accountId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match row_acc {
+        Some(a) => a == account,
+        None => account == "default",
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_trades(
     method: &str,
@@ -44,12 +69,9 @@ pub(crate) async fn handle_trades(
     match method {
         method::TRADES_HISTORY => {
             let limit = trades_page_limit(&params);
-            // #1282: the optional page window, counted back from the newest
-            // end (0 = latest). Absent = 0, which is byte-identical to the
-            // pre-#1282 wire: every existing caller sends `limit` only and
-            // keeps its exact response shape. Unlike `limit`, a huge `offset`
-            // needs no ceiling: it walks past the oldest row and yields an
-            // empty page, which is the page contract's own end-of-log signal.
+            // The optional page window, counted back from the newest end
+            // (0 = latest). Absent = 0, preserving the wire shape for callers
+            // that send `limit` only.
             let offset = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let log_opt = { core.lock().await.trade_log_handle() };
             let trades = if let Some(log) = log_opt {
@@ -77,8 +99,148 @@ pub(crate) async fn handle_trades(
                 "summary": summary,
             }))
         }
+        method::TRADES_EXPORT => {
+            let limit = trades_export_limit(&params);
+            let account = params
+                .get("accountId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+
+            let (log_opt, mode, summary, accounts, strategy_stats, risk_config, positions, orders) = {
+                let guard = core.lock().await;
+                let log_opt = guard.trade_log_handle();
+                let mode = format!("{:?}", guard.mode()).to_ascii_lowercase();
+                let summary = guard.trade_summary(account.as_deref());
+                let accounts = guard.account_views(now_ms);
+                let strategy_stats = match account.as_deref() {
+                    Some(a) => guard.strategy_stats_for_account(a),
+                    None => guard.strategy_stats(),
+                };
+                let rc = guard.risk_config();
+                let risk_config = serde_json::json!({
+                    "maxOrderNotional": rc.max_order_notional,
+                    "maxOrderNotionalPct": rc.max_order_notional_pct,
+                    "maxOpenNotionalUsd": rc.max_open_notional_usd,
+                    "minPrice": rc.min_price,
+                    "maxPrice": rc.max_price,
+                });
+                let positions: Vec<_> = guard
+                    .position_views(now_ms)
+                    .into_iter()
+                    .filter(|p| match account.as_deref() {
+                        Some(a) => {
+                            let pa = p.account_id.trim();
+                            if pa.is_empty() {
+                                a == "default"
+                            } else {
+                                pa == a
+                            }
+                        }
+                        None => true,
+                    })
+                    .collect();
+                let (orders_raw, _) = guard.list_orders_window(EXPORT_ORDERS_LIMIT, 0);
+                let orders: Vec<_> = orders_raw
+                    .into_iter()
+                    .filter(|o| match account.as_deref() {
+                        Some(a) => o.account_id.as_str() == a,
+                        None => true,
+                    })
+                    .collect();
+                (
+                    log_opt,
+                    mode,
+                    summary,
+                    accounts,
+                    strategy_stats,
+                    risk_config,
+                    positions,
+                    orders,
+                )
+            };
+
+            let raw_trades = if let Some(log) = log_opt {
+                tokio::task::spawn_blocking(move || Core::read_trades_page_from_log(&log, limit, 0))
+                    .await
+                    .unwrap_or_else(|e| {
+                        tracing::error!(error = ?e, "spawn_blocking trade export read panicked");
+                        None
+                    })
+            } else {
+                core.lock().await.recent_trades_page(limit, 0)
+            }
+            .unwrap_or_default();
+
+            let truncated = raw_trades.len() >= limit;
+            let trades: Vec<Value> = match account.as_deref() {
+                Some(a) => raw_trades
+                    .into_iter()
+                    .filter(|row| trade_row_matches_account(row, a))
+                    .collect(),
+                None => raw_trades,
+            };
+
+            Ok(serde_json::json!({
+                "version": crate::schema::PROTOCOL_VERSION,
+                "schema": "blitzkrieg.trade_analysis.v1",
+                "exportedAtMs": now_ms,
+                "mode": mode,
+                "accountId": account,
+                "summary": summary,
+                "accounts": accounts,
+                "strategyStats": strategy_stats,
+                "riskConfig": risk_config,
+                "positions": positions,
+                "orders": orders,
+                "tradesCount": trades.len(),
+                "truncated": truncated,
+                "trades": trades,
+            }))
+        }
         // Routed here only from `handle_line`'s dispatch, which sends exactly
         // this family's verbs; `&str` matching needs the exhaustive arm.
         _ => unreachable!("family handler called with a verb of another family"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trades_export_limit_clamps_bounds() {
+        assert_eq!(
+            trades_export_limit(&serde_json::json!({})),
+            TRADES_EXPORT_DEFAULT_LIMIT
+        );
+        assert_eq!(
+            trades_export_limit(&serde_json::json!({ "limit": 0 })),
+            TRADES_EXPORT_DEFAULT_LIMIT
+        );
+        assert_eq!(
+            trades_export_limit(&serde_json::json!({ "limit": 250 })),
+            250
+        );
+        assert_eq!(
+            trades_export_limit(&serde_json::json!({ "limit": 999_999 })),
+            TRADES_EXPORT_MAX_LIMIT
+        );
+    }
+
+    #[test]
+    fn trade_row_matches_account_handles_default_and_named() {
+        let legacy = serde_json::json!({ "asset": "BTC" });
+        assert!(trade_row_matches_account(&legacy, "default"));
+        assert!(!trade_row_matches_account(&legacy, "acc-b"));
+
+        let scoped = serde_json::json!({ "asset": "BTC", "accountId": "acc-b" });
+        assert!(trade_row_matches_account(&scoped, "acc-b"));
+        assert!(!trade_row_matches_account(&scoped, "default"));
     }
 }

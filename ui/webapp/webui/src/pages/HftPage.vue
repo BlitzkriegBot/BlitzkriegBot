@@ -15,7 +15,7 @@
  */
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useIntervalFn, useIntersectionObserver } from '@vueuse/core'
-import { Activity, Play, Square, Bell, BellOff, X, Clock, Filter, Info, Timer, RefreshCw } from 'lucide-vue-next'
+import { Activity, Play, Square, Bell, BellOff, X, Clock, Filter, Info, Timer, RefreshCw, Download } from 'lucide-vue-next'
 import { api, marketTypeLabel, type MarketPrice, type Position, type TradeRow, type AssetBook, type OrderRow, type NetCheckDoc } from '@/api/client'
 import { accountFrozen, lastErrorBanner } from '@/lib/safety'
 import { usePanelStore } from '@/stores/panel'
@@ -1086,6 +1086,34 @@ const positionUnrealized = computed(() =>
 // components/hft/JournalCard.vue（issue 717）；展开状态留在页面（折叠态是
 // 操作者的会话语境，页级持有让卡片重排不影响它）。
 const journalOpen = ref(false)
+
+const exportingAnalysis = ref(false)
+const exportAnalysisErr = ref<string | null>(null)
+
+async function downloadTradeAnalysis(): Promise<void> {
+  if (exportingAnalysis.value) return
+  exportingAnalysis.value = true
+  exportAnalysisErr.value = null
+  try {
+    const accountId = store.activeAccount || undefined
+    const payload = await api.exportTradeAnalysis({ accountId })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    const scope = (accountId ?? 'all').replace(/[^a-zA-Z0-9_-]/g, '_')
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `blitzkrieg-analysis-${scope}-${stamp}.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    exportAnalysisErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    exportingAnalysis.value = false
+  }
+}
 </script>
 
 <template>
@@ -1462,7 +1490,21 @@ const journalOpen = ref(false)
             <X class="size-3.5" />重置
           </Button>
         </div>
+        <Button
+          :class="tab === 'history' || (tab === 'orders' && expiredOrderRows.length > 0) ? '' : 'ml-auto'"
+          variant="outline"
+          size="sm"
+          :disabled="exportingAnalysis"
+          title="导出脱敏交易分析 JSON（含成交、挂单、持仓、策略统计与风控参数，不含凭证）"
+          @click="downloadTradeAnalysis"
+        >
+          <Download class="size-3.5" />
+          {{ exportingAnalysis ? '导出中…' : '导出分析' }}
+        </Button>
       </div>
+      <AlertBanner v-if="exportAnalysisErr" class="mb-3" tone="error">
+        导出交易分析失败：{{ exportAnalysisErr }}
+      </AlertBanner>
 
       <!-- cumulative header + filtered subtotal -->
       <template v-if="tab === 'history'">

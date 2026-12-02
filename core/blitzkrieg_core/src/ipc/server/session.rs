@@ -132,6 +132,19 @@ pub async fn run(
         .filter(|v| !v.is_empty());
     let db_path = crate::db::default_db_path();
     config.db_path = Some(db_path.clone());
+    if config.startup_entry_warmup_ms == 0 {
+        config.startup_entry_warmup_ms = std::env::var("BK_STARTUP_WARMUP_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&v| v >= 0)
+            .unwrap_or(crate::service::STARTUP_ENTRY_WARMUP_MS_DEFAULT);
+    }
+    if config.startup_entry_warmup_ms > 0 {
+        eprintln!(
+            "blitzkrieg-core: startup entry warmup armed for {} ms (exits unaffected; override via BK_STARTUP_WARMUP_MS)",
+            config.startup_entry_warmup_ms
+        );
+    }
     let mut core = Core::new(config.clone());
     // issue #1199 R2: was this database file ALREADY on disk before the open?
     // A `false` here means this boot CREATED the file (and possibly its

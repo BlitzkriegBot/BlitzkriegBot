@@ -86,7 +86,7 @@ watch(() => store.activeAccount, () => {
 <template>
   <Card class="mt-3.5" dense>
     <button
-      class="flex w-full items-center gap-2 text-left"
+      class="flex w-full flex-wrap items-center gap-2 text-left"
       @click="journalOpen = !journalOpen"
     >
       <ChevronDown
@@ -112,7 +112,7 @@ watch(() => store.activeAccount, () => {
       <span class="ml-auto text-[11px] text-faint-fg">{{ journalOpen ? '收起' : '展开' }}</span>
     </button>
 
-    <div v-if="journalOpen" class="mt-3">
+    <div v-if="journalOpen" class="mt-3 min-w-0 max-w-full">
       <!-- 老内核 / 网络失败：一句话如实说，不崩卡。 -->
       <p v-if="journalFatal" class="text-[12px]" :class="journalUnsupported ? 'text-muted-fg' : 'text-down'">
         {{ journalFatal }}
@@ -121,7 +121,7 @@ watch(() => store.activeAccount, () => {
         加载中…
       </p>
       <template v-else-if="journalRows.length">
-        <div class="overflow-x-auto">
+        <div class="w-full max-w-full overflow-x-auto">
           <table class="w-full min-w-[640px] text-[12.5px] figures">
             <thead>
               <tr class="text-left">

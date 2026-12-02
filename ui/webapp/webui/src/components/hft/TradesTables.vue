@@ -119,8 +119,8 @@ const activePositions = computed(() => props.positions)
 
 <template>
   <!-- positions -->
-  <div v-if="tab === 'positions'">
-    <div v-if="activePositions.length" class="overflow-x-auto">
+  <div v-if="tab === 'positions'" class="min-w-0 max-w-full">
+    <div v-if="activePositions.length" class="w-full max-w-full overflow-x-auto">
       <table class="w-full min-w-[640px] text-[13px] figures">
         <thead>
           <tr class="text-left">
@@ -188,8 +188,8 @@ const activePositions = computed(() => props.positions)
   <!-- issue 456: 挂单簿 —— 内核记账的订单，逐行强平（确认词门）。
        只显活单：终态死单已被分流去历史页签（裁决「过期轮次订单自动
        进入历史订单」），不再在这里堆尸体充「当前挂单」。 -->
-  <div v-else-if="tab === 'orders'">
-    <div v-if="openOrderRows.length" class="overflow-x-auto">
+  <div v-else-if="tab === 'orders'" class="min-w-0 max-w-full">
+    <div v-if="openOrderRows.length" class="w-full max-w-full overflow-x-auto">
       <table class="w-full min-w-[1000px] text-[13px] figures">
         <thead>
           <tr class="text-left">
@@ -253,8 +253,8 @@ const activePositions = computed(() => props.positions)
   </div>
 
   <!-- history waterfall -->
-  <div v-else>
-    <div v-if="visibleRows.length" class="overflow-x-auto">
+  <div v-else class="min-w-0 max-w-full">
+    <div v-if="visibleRows.length" class="w-full max-w-full overflow-x-auto">
       <!-- 13 列在手机上不可压成一列一个字符：min-width 让表格保持
            可读列宽、在容器内横向滚动（与 Plugins 页表格同一模式），
            否则 min-content 按"每列一个折行点"计算，数字会竖排。 -->

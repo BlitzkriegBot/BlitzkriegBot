@@ -1393,16 +1393,19 @@ const journalOpen = ref(false)
 
     <!-- ── positions / orders / history ─────────────────────────────────── -->
     <Card class="mt-3.5" dense>
-      <div class="mb-3.5 flex flex-wrap items-center gap-3">
-        <SegmentedControl
-          v-model="tab"
-          :segments="[
-            { id: 'positions', label: '当前持仓', badge: positions.length },
-            { id: 'orders', label: '当前挂单', badge: openOrderRows.length },
-            { id: 'history', label: '历史订单', badge: cumStats.total },
-          ]"
-          size="sm"
-        />
+      <div class="mb-3.5 flex flex-wrap items-center gap-3 min-w-0">
+        <div class="max-w-full overflow-x-auto no-scrollbar">
+          <SegmentedControl
+            v-model="tab"
+            :segments="[
+              { id: 'positions', label: '当前持仓', badge: positions.length },
+              { id: 'orders', label: '当前挂单', badge: openOrderRows.length },
+              { id: 'history', label: '历史订单', badge: cumStats.total },
+            ]"
+            size="sm"
+            class="min-w-max"
+          />
+        </div>
         <!-- E28：账户范围标注。真过滤生效（内核带 accountId）时说「已过滤」；
              老内核/旧记录（accountId 空）只说「范围」，行全显不过滤。 -->
         <span
@@ -1499,7 +1502,7 @@ const journalOpen = ref(false)
         <p v-if="!cumStats.fromSummary" class="mb-3 text-[10.5px] text-faint-fg">
           累计值由已加载的行汇总（旧内核未提供全史 summary）。
         </p>
-        <div v-if="hasFilters" class="mb-3 flex items-center gap-2 text-[11.5px] text-faint-fg">
+        <div v-if="hasFilters" class="mb-3 flex flex-wrap items-center gap-2 text-[11.5px] text-faint-fg">
           <Filter class="size-3.5" />
           已筛选 <span class="num text-fg"><RollingNumber :value="filteredStats.count" /></span> 笔 ·
           净利 <span class="stat-num" :class="filteredStats.net >= 0 ? 'text-up' : 'text-down'"><RollingNumber

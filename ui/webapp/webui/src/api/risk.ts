@@ -209,7 +209,10 @@ export const riskApi = {
    * thin proxy of the core's `risk.limits` (read-only; the core answers from
    * the LIVE risk config, so a riskSetSystemic edit shows up on the next read).
    */
-  riskLimits: () => request<RiskLimitsDoc>('/risk-limits'),
+  riskLimits: (accountId?: string) => {
+    const q = accountId ? `?accountId=${encodeURIComponent(accountId)}` : ''
+    return request<RiskLimitsDoc>(`/risk-limits${q}`)
+  },
   /**
    * 生效风控可编辑的写路径（`risk.setSystemic`）：六项账户级限额的热写
    * （issue #983：风控只跟随账户，无全局限额）。只发改动过的字段；内核

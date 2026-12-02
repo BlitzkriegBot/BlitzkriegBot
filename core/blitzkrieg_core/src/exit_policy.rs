@@ -898,9 +898,19 @@ fn stop_verdict(
     }
     // The guard only withholds a trigger it would otherwise have produced: the
     // raw bid must itself have breached the stop, and the mid must not have.
+    // However, when a thin-book collapse drives the raw bid deeply past the
+    // stop (>= stop_pct + 15 pct-pts) AND the mid itself has already lost at
+    // least 75% of the stop budget (e.g. bid -70%, mid -48.8% vs 50% stop),
+    // the move is a genuine crash rather than a single-sided wick — fire the
+    // protective stop instead of holding into expiry.
     if let Some(bid) = reference.suppressed_bid {
         let at_bid = pnl_pct(bid, entry_price);
         if at_bid <= -stop_pct {
+            let deep_bid_breach = at_bid <= -(stop_pct + dec!(15));
+            let mid_mostly_confirmed = pct <= -(stop_pct * dec!(0.75));
+            if deep_bid_breach && mid_mostly_confirmed {
+                return StopVerdict::Fire;
+            }
             return StopVerdict::Suppressed(SuppressedStop {
                 bid,
                 mid: reference.price,

@@ -18,7 +18,7 @@ pub const LAUNCHD_LABEL: &str = "com.blitzkrieg.bot";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceAction {
-    Install { mode: String, replace: bool },
+    Install { mode: Option<String>, replace: bool },
     Uninstall,
     Status,
     Restart,
@@ -28,7 +28,7 @@ pub enum ServiceAction {
 pub struct ServiceSpec {
     pub exe: PathBuf,
     pub cwd: PathBuf,
-    pub mode: String,
+    pub mode: Option<String>,
     pub home: String,
     pub path_env: String,
     pub user: Option<String>,
@@ -51,11 +51,13 @@ pub fn render_systemd_unit(spec: &ServiceSpec, system_scope: bool) -> String {
     unit.push_str(&format!("WorkingDirectory={}\n", spec.cwd.display()));
     unit.push_str(&format!("Environment=HOME={}\n", spec.home));
     unit.push_str(&format!("Environment=PATH={}\n", spec.path_env));
-    unit.push_str(&format!(
-        "ExecStart={} run --mode {}\n",
-        spec.exe.display(),
-        spec.mode
-    ));
+    match &spec.mode {
+        Some(mode) => unit.push_str(&format!(
+            "ExecStart={} run --mode {mode}\n",
+            spec.exe.display()
+        )),
+        None => unit.push_str(&format!("ExecStart={} run\n", spec.exe.display())),
+    }
     unit.push_str("Restart=on-failure\n");
     unit.push_str("RestartSec=3\n");
     unit.push_str("KillMode=control-group\n");
@@ -85,7 +87,13 @@ pub fn render_launchd_plist(spec: &ServiceSpec) -> String {
     let log_path = daemon::log_file_path(&spec.cwd);
     let exe = xml_escape(&spec.exe.display().to_string());
     let cwd = xml_escape(&spec.cwd.display().to_string());
-    let mode = xml_escape(&spec.mode);
+    let mode_args = match &spec.mode {
+        Some(m) => format!(
+            "\n    <string>--mode</string>\n    <string>{}</string>",
+            xml_escape(m)
+        ),
+        None => String::new(),
+    };
     let home = xml_escape(&spec.home);
     let path_env = xml_escape(&spec.path_env);
     let log = xml_escape(&log_path.display().to_string());
@@ -102,9 +110,7 @@ pub fn render_launchd_plist(spec: &ServiceSpec) -> String {
   <key>ProgramArguments</key>
   <array>
     <string>{exe}</string>
-    <string>run</string>
-    <string>--mode</string>
-    <string>{mode}</string>
+    <string>run</string>{mode_args}
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -127,7 +133,7 @@ pub fn render_launchd_plist(spec: &ServiceSpec) -> String {
     )
 }
 
-fn build_spec(mode: String) -> io::Result<ServiceSpec> {
+fn build_spec(mode: Option<String>) -> io::Result<ServiceSpec> {
     let exe = std::env::current_exe()?;
     let cwd = std::env::current_dir()?;
     let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
@@ -367,11 +373,11 @@ fn execute_macos(action: ServiceAction, socket: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn sample_spec() -> ServiceSpec {
+    fn sample_spec(mode: Option<&str>) -> ServiceSpec {
         ServiceSpec {
             exe: PathBuf::from("/root/BlitzkriegBot/target/release/blitzkrieg"),
             cwd: PathBuf::from("/root/BlitzkriegBot"),
-            mode: "dry".into(),
+            mode: mode.map(str::to_string),
             home: "/root".into(),
             path_env: "/usr/local/bin:/usr/bin:/bin".into(),
             user: Some("root".into()),
@@ -379,15 +385,14 @@ mod tests {
     }
 
     #[test]
-    fn systemd_unit_contains_hardened_directives() {
-        let unit = render_systemd_unit(&sample_spec(), true);
+    fn systemd_unit_contains_hardened_directives_and_respects_env_when_mode_omitted() {
+        let unit = render_systemd_unit(&sample_spec(None), true);
         assert!(unit.contains("After=network-online.target"));
         assert!(unit.contains("Wants=network-online.target"));
         assert!(unit.contains("User=root"));
         assert!(unit.contains("WorkingDirectory=/root/BlitzkriegBot"));
-        assert!(
-            unit.contains("ExecStart=/root/BlitzkriegBot/target/release/blitzkrieg run --mode dry")
-        );
+        assert!(unit.contains("ExecStart=/root/BlitzkriegBot/target/release/blitzkrieg run\n"));
+        assert!(!unit.contains("--mode"));
         assert!(unit.contains("KillMode=control-group"));
         assert!(unit.contains("TimeoutStopSec=15"));
         assert!(unit.contains("LimitNOFILE=65535"));
@@ -395,19 +400,25 @@ mod tests {
     }
 
     #[test]
-    fn systemd_user_unit_omits_user_and_uses_default_target() {
-        let unit = render_systemd_unit(&sample_spec(), false);
+    fn systemd_unit_includes_mode_when_explicitly_set() {
+        let unit = render_systemd_unit(&sample_spec(Some("live")), false);
         assert!(!unit.contains("User=root"));
+        assert!(unit
+            .contains("ExecStart=/root/BlitzkriegBot/target/release/blitzkrieg run --mode live\n"));
         assert!(unit.contains("WantedBy=default.target"));
     }
 
     #[test]
     fn launchd_plist_contains_required_keys() {
-        let plist = render_launchd_plist(&sample_spec());
+        let plist = render_launchd_plist(&sample_spec(None));
         assert!(plist.contains("<string>com.blitzkrieg.bot</string>"));
         assert!(plist.contains("<string>/root/BlitzkriegBot/target/release/blitzkrieg</string>"));
-        assert!(plist.contains("<string>dry</string>"));
+        assert!(!plist.contains("--mode"));
         assert!(plist.contains("<key>KeepAlive</key>"));
         assert!(plist.contains("data/logs/blitzkrieg.log"));
+
+        let explicit = render_launchd_plist(&sample_spec(Some("live")));
+        assert!(explicit.contains("<string>--mode</string>"));
+        assert!(explicit.contains("<string>live</string>"));
     }
 }

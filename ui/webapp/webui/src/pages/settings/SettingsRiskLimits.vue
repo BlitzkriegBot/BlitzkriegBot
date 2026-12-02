@@ -9,7 +9,7 @@
  *   maker-first、执行策略规则）统一折叠在「高级设置」抽屉内。
  *   整张卡片共用底部唯一「保存」按钮，一次整段提交。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ChevronRight, RefreshCw, Save, ShieldCheck } from 'lucide-vue-next'
 import { type RiskBound, type RiskLimitsDoc } from '@/api/client'
@@ -29,6 +29,8 @@ import { buildExitPatchFromBuffers, syncExitBuffers } from './exit-config-fields
 const props = defineProps<{
   /** 当前编辑中的最小下注金额（USD），用于实时估算单笔下单金额预览。 */
   minBudgetUsd?: string
+  /** 目标账户 id；缺省时自动跟随全局切换栏选中的账户。 */
+  accountId?: string
 }>()
 
 const panel = usePanelStore()
@@ -36,6 +38,7 @@ const limits = useRiskLimitsStore()
 const { riskDoc, riskErr, riskBusy } = storeToRefs(limits)
 const riskSaving = ref(false)
 const advancedOpen = ref(false)
+const effectiveAccountId = computed<string | undefined>(() => props.accountId || panel.activeAccount || undefined)
 
 /** 本卡片是「生效风控」一张表单：由底部唯一保存按钮一次性提交。 */
 defineEmits<{ (e: 'save-all'): void }>()
@@ -44,13 +47,18 @@ defineExpose({
   buildPatch,
   buildExitPatch,
   currentSizePct,
+  loadRisk,
   riskSaving,
 })
 
 async function loadRisk(): Promise<void> {
-  const doc = await limits.load()
+  const doc = await limits.load(effectiveAccountId.value)
   if (doc && !doc.error) syncBuffers(doc)
 }
+
+watch(effectiveAccountId, () => {
+  void loadRisk()
+})
 
 function boundArmed(b: RiskBound): boolean {
   return Number(b.value) > 0

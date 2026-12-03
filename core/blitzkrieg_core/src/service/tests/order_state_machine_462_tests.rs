@@ -630,6 +630,54 @@ fn force_close_queues_the_venue_cancel_for_a_bound_order() {
     );
 }
 
+/// Live expiry sweep must NOT prematurely release reservations before the venue
+/// confirms cancellation: it routes through `Core::cancel` (keeping cash locked)
+/// and only releases funds once `confirm_venue_cancel` arrives.
+#[test]
+fn live_expiry_sweep_keeps_reservations_until_venue_cancel_ack() {
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Live,
+        round_duration_sec: 900,
+        ..Default::default()
+    });
+    c.ledger_mut().seed(dec!(10));
+    let req = OrderRequest {
+        round_slot: 1,
+        ..order(FillPolicy::Maker, dec!(0.40), dec!(2), "k-live-exp")
+    };
+    let (id, _st) = c.place(req, 0, 901_000).unwrap();
+    c.bind_venue(&id, "venue-live-1".into(), 901_001).unwrap();
+    c.confirm_live(&id, 901_002).unwrap();
+    assert_eq!(c.ledger().reserved(), dec!(0.80));
+
+    // Past round end: expiry sweep queues venue cancel but keeps reservation locked.
+    c.tick(1_800_000).unwrap();
+    assert_eq!(
+        c.take_pending_venue_cancels(),
+        vec!["venue-live-1".to_string()],
+        "expiry sweep must queue venue cancel for live order"
+    );
+    assert_eq!(
+        c.ledger().reserved(),
+        dec!(0.80),
+        "reservation must stay locked until venue confirms cancel"
+    );
+    assert!(
+        !c.ome().get(&id).unwrap().status.is_terminal(),
+        "live order must remain non-terminal until venue cancel ACK"
+    );
+
+    // Subsequent tick before ACK must not duplicate the venue cancel.
+    c.tick(1_801_000).unwrap();
+    assert!(c.take_pending_venue_cancels().is_empty());
+
+    // Once venue ACKs the cancel, order terminates and reservation is released.
+    c.confirm_venue_cancel(&id, "venue-live-1", 1_802_000)
+        .unwrap();
+    assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Cancelled);
+    assert_eq!(c.ledger().reserved(), Decimal::ZERO);
+}
+
 /// #457: the sweep never runs under the replay scheduler — the replayed
 /// order set is a tradesSha256 input and replayed archives carry no
 /// live-clock ghosts.

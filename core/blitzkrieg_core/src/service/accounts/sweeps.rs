@@ -26,22 +26,39 @@ impl Core {
         // rides the grid resolves eff == cfg here, byte-for-byte the old
         // filter. The expired ids are collected BEFORE the mutation pass (the
         // market lookup reads the engine).
-        let mut expired: Vec<(String, i64)> = Vec::new();
+        let mut expired: Vec<(String, i64, bool)> = Vec::new();
         for o in self.ome.live_orders() {
             if o.round_slot <= 0 {
                 continue;
             }
             let eff = self.order_eff_round_sec(o.account_id.as_str(), o);
             if eff > 0 && now_ms >= crate::round_id::round_end_ms(o.round_slot, eff) {
-                expired.push((o.order_id.clone(), eff));
+                expired.push((o.order_id.clone(), eff, o.venue_order_id.is_some()));
             }
         }
-        for (id, eff) in expired {
+        let live_mode = !self.config.mode.settles_locally();
+        for (id, eff, has_venue_id) in expired {
             // Segment 2 of the wiring template: the lazy idempotent stamp —
             // a `0` family is written once from the resolution the expiry
             // judgment just made; a non-0 stamp is never touched.
             self.ome.backfill_round_duration(&id, eff);
-            self.force_close_order(&id, now_ms, "round expired").ok();
+            if live_mode && has_venue_id {
+                // In live mode, keep cash/virtual reservations locked until
+                // venue cancel confirmation (or reconcile) proves the order is
+                // off the exchange book, preventing premature capital reuse.
+                let already_cancelling = self.ome.get(&id).is_some_and(|o| o.cancel_requested);
+                if !already_cancelling {
+                    if let Err(e) = self.cancel(&id, now_ms) {
+                        tracing::warn!(
+                            order = %id,
+                            error = %e.message,
+                            "expiry sweep live cancel failed (reservations kept locked)"
+                        );
+                    }
+                }
+            } else {
+                self.force_close_order(&id, now_ms, "round expired").ok();
+            }
         }
         // B1b lazy backfill: positions opened before the family stamp existed
         // (restored legacy snapshots) get their family written the first time
@@ -537,6 +554,21 @@ impl Core {
             }
         }
         let was_live = order.status.is_live();
+        // Queue the venue cancel FIRST and fail closed if the cancel queue is
+        // full so we never release cash/virtual reservations while a live venue
+        // order has no cancel in flight.
+        if was_live && let Some(vid) = order.venue_order_id.as_ref() {
+            let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
+            if let Err(e) = self.queue_venue_cancel(venue, vid.clone()) {
+                let msg = format!(
+                    "force_close_cancel_queue_full: refusing to release reservations for order {id} (venue {vid}) because venue cancel could not be queued ({})",
+                    e.message
+                );
+                tracing::error!(order = %id, venue_order_id = %vid, error = %e.message, "{msg}");
+                self.emit_risk_alert(CoreErrorCode::Internal, msg);
+                return Err(e);
+            }
+        }
         if order.side == Side::Buy
             && let Ok(l) = self.accounts.get_mut(&order.account_id)
         {
@@ -562,9 +594,7 @@ impl Core {
         }
         // E-VA: expiry/force-close releases the virtual hold too.
         self.virtual_release_order(&order);
-        // #184: the evidence is written BEFORE the money moves, in the same
-        // mutation as the status. `KernelForcedClose` is the honest label: the
-        // kernel is closing this order itself and claims no venue receipt.
+        // Evidence is written together with the terminal status transition.
         self.ome.mark_terminal_with_evidence(
             id,
             OrderStatus::ForceClosed,
@@ -582,20 +612,6 @@ impl Core {
         }
         if self.replay_sched() {
             self.fast_path.fast_orders_dirty = true;
-        }
-        if was_live && let Some(vid) = order.venue_order_id {
-            let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
-            // Force-close is locally mandatory (round expired); if the venue
-            // cancel queue is saturated, surface a loud RiskAlert immediately
-            // so a potentially live venue order is never silently dropped.
-            if let Err(e) = self.queue_venue_cancel(venue, vid.clone()) {
-                let msg = format!(
-                    "force_close_cancel_queue_full: order {id} (venue {vid}) marked ForceClosed                      locally, but venue cancel could not be queued ({}) — reconcile must verify",
-                    e.message
-                );
-                tracing::error!(order = %id, venue_order_id = %vid, error = %e.message, "{msg}");
-                self.emit_risk_alert(CoreErrorCode::Internal, msg);
-            }
         }
         tracing::warn!(
             order = %id,

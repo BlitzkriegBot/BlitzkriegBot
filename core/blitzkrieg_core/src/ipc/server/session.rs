@@ -181,6 +181,40 @@ pub async fn run(
     // env 拼写；主键缺失/损坏时 env 拼写原样保留并大声报警。
     if let Some(db) = core.account_risk_db_handle() {
         crate::db::credentials::inject_credentials_into_process_env(&db);
+        // 通知告警配置的落盘回读：`notify.set` 把通道开关/冷却/chat/user/base
+        // 写进 `account_settings`，token 写进加密 `kernel_meta.credential.*`
+        // 并由上一行注入进程环境。这里用同一份落盘值重建 dispatcher，否则
+        // UI 保存的配置在重启后只剩 env 拼写。没有任何落盘键时保持 env 原样
+        // （首次启动，或从未打开过设置页）。
+        match db.load_settings() {
+            Ok(all) => {
+                let secrets = crate::notify::NotifySecrets::from_process_env();
+                // `default` is the legacy scope the first cut of `notify.set`
+                // wrote to; reading it as a second choice keeps an already
+                // saved config alive across this change. New writes go to the
+                // reserved `defaults` scope only.
+                let restored = [crate::notify::NOTIFY_SETTINGS_ACCOUNT, "default"]
+                    .iter()
+                    .filter_map(|account| all.get(*account))
+                    .find_map(|saved| {
+                        crate::notify::notify_config_update_from_settings(saved, &secrets)
+                    });
+                if let Some(update) = restored {
+                    let status = core.notify_dispatcher().apply_config(update);
+                    eprintln!(
+                        "blitzkrieg-core: notify config restored from store \
+                         (enabled={:?}, mounted={:?})",
+                        status.enabled_plugins, status.mounted_plugins
+                    );
+                }
+            }
+            // The store is the authority; a read failure must not pass as
+            // "nothing was saved". Fall back to the env spelling loudly.
+            Err(e) => eprintln!(
+                "blitzkrieg-core: WARNING notify config restore skipped — \
+                 account_settings read failed ({e}); the env spelling stands"
+            ),
+        }
     }
     // issue #1199 R2: the empty-database WARN. The open above now ALWAYS runs
     // (the default path resolves against the install root, so it is the same

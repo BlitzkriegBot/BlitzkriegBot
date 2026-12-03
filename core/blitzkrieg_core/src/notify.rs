@@ -9,7 +9,7 @@ use blitzkrieg_market_api::{
     AlertEventType, AlertLevel, ChatReplyTarget, NotifyPlugin, SystemAlertEvent,
 };
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -20,6 +20,33 @@ const DEFAULT_SUMMARY_INTERVAL_SECS: u64 = 3600;
 
 const DEFAULT_QUEUE_CAP: usize = 256;
 pub const DEFAULT_COOLDOWN_SECS: u64 = 300;
+
+/// The `account_settings` account the process-global channel config lives under.
+/// The writer (`notify.set`) and the boot reader must spell it identically, or
+/// the restore reads a different row and the saved config silently disappears
+/// on restart. One constant, both sides.
+///
+/// This is the reserved `defaults` selector, not a real account: it is the
+/// process-global settings scope the store already keeps for the policy
+/// sections, and boot deliberately does not materialize it into the account
+/// book. Writing here therefore cannot invent a phantom trading account.
+pub const NOTIFY_SETTINGS_ACCOUNT: &str = crate::store::DEFAULTS_ACCOUNT_ID;
+
+/// Durable `account_settings` key names for the notify channel config.
+///
+/// The token keys double as the process-env names that the encrypted
+/// `kernel_meta.credential.*` rows are injected under, so the writer and the
+/// boot restore share one spelling here instead of two drifting literals.
+pub mod setting_keys {
+    pub const PLUGINS: &str = "BK_NOTIFY_PLUGINS";
+    pub const COOLDOWN_SECS: &str = "BK_NOTIFY_COOLDOWN_SECS";
+    pub const TELEGRAM_CHAT_ID: &str = "BK_NOTIFY_TELEGRAM_CHAT_ID";
+    pub const TELEGRAM_BOT_TOKEN: &str = "BK_NOTIFY_TELEGRAM_BOT_TOKEN";
+    pub const CLAWBOT_BOT_TOKEN: &str = "BK_NOTIFY_CLAWBOT_BOT_TOKEN";
+    pub const CLAWBOT_USER_ID: &str = "BK_NOTIFY_CLAWBOT_USER_ID";
+    pub const CLAWBOT_BASE_URL: &str = "BK_NOTIFY_CLAWBOT_BASE_URL";
+    pub const CLAWBOT_CONTEXT_TOKEN: &str = "BK_NOTIFY_CLAWBOT_CONTEXT_TOKEN";
+}
 
 /// Runtime notification channel configuration owned by the dispatcher.
 /// Secret fields (`telegram_bot_token`, `clawbot_bot_token`,
@@ -66,6 +93,104 @@ pub struct NotifyConfigUpdate {
     pub clawbot_base_url: Option<String>,
     pub clawbot_context_token: Option<String>,
     pub clear_clawbot_context_token: bool,
+}
+
+/// Channel secrets read back from the process environment after the encrypted
+/// `kernel_meta.credential.*` rows were injected at boot.
+///
+/// Kept out of [`NotifyConfigState`]'s serializable surface and out of
+/// `account_settings` on purpose: only [`setting_keys`]' token spellings are
+/// persisted, and they are persisted encrypted through
+/// `StoreApi::save_credentials`, never as a plain setting value.
+#[derive(Debug, Default, Clone)]
+pub struct NotifySecrets {
+    pub telegram_bot_token: Option<String>,
+    pub clawbot_bot_token: Option<String>,
+    pub clawbot_context_token: Option<String>,
+}
+
+impl NotifySecrets {
+    /// Read the secret spellings from the process environment. Call this AFTER
+    /// credential injection, so a DB-stored secret shadows the env fallback.
+    /// Empty / whitespace-only values count as absent.
+    pub fn from_process_env() -> Self {
+        fn non_empty(key: &str) -> Option<String> {
+            std::env::var(key)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        }
+        Self {
+            telegram_bot_token: non_empty(setting_keys::TELEGRAM_BOT_TOKEN),
+            clawbot_bot_token: non_empty(setting_keys::CLAWBOT_BOT_TOKEN),
+            clawbot_context_token: non_empty(setting_keys::CLAWBOT_CONTEXT_TOKEN),
+        }
+    }
+}
+
+/// Build the partial update that restores what an operator saved via
+/// `notify.set`.
+///
+/// `None` = the account carries no notify key at all, so the env-derived boot
+/// config is left untouched (first boot, or a deployment that never opened the
+/// Settings page). Every key that IS present is authoritative — including an
+/// empty value, which is how the writer spells an explicit clear. That is what
+/// keeps "channel disabled in the UI" disabled after a restart instead of
+/// falling back to a stale `BK_NOTIFY_*` env value.
+pub fn notify_config_update_from_settings(
+    settings: &BTreeMap<String, String>,
+    secrets: &NotifySecrets,
+) -> Option<NotifyConfigUpdate> {
+    let tracked = [
+        setting_keys::PLUGINS,
+        setting_keys::COOLDOWN_SECS,
+        setting_keys::TELEGRAM_CHAT_ID,
+        setting_keys::CLAWBOT_USER_ID,
+        setting_keys::CLAWBOT_BASE_URL,
+    ];
+    if !tracked.iter().any(|key| settings.contains_key(*key)) {
+        return None;
+    }
+
+    let mut update = NotifyConfigUpdate::default();
+
+    if let Some(raw) = settings.get(setting_keys::PLUGINS) {
+        // An empty persisted list is a real value ("no channels"), not absent.
+        update.enabled_plugins = Some(
+            raw.split(',')
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect(),
+        );
+    }
+    if let Some(raw) = settings.get(setting_keys::COOLDOWN_SECS) {
+        match raw.trim().parse::<u64>() {
+            Ok(secs) => update.cooldown_secs = Some(secs),
+            // Never invent a value here: an unreadable persisted number keeps
+            // the env-derived boot value and warns, rather than silently
+            // resetting a number the operator typed.
+            Err(_) => tracing::warn!(
+                value = %raw,
+                "persisted notify cooldown is not an integer; keeping the boot value"
+            ),
+        }
+    }
+    if let Some(raw) = settings.get(setting_keys::TELEGRAM_CHAT_ID) {
+        update.telegram_chat_id = Some(raw.clone());
+    }
+    if let Some(raw) = settings.get(setting_keys::CLAWBOT_USER_ID) {
+        update.clawbot_user_id = Some(raw.clone());
+    }
+    if let Some(raw) = settings.get(setting_keys::CLAWBOT_BASE_URL) {
+        update.clawbot_base_url = Some(raw.clone());
+    }
+
+    update.telegram_bot_token = secrets.telegram_bot_token.clone();
+    update.clawbot_bot_token = secrets.clawbot_bot_token.clone();
+    update.clawbot_context_token = secrets.clawbot_context_token.clone();
+
+    Some(update)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -695,5 +820,103 @@ mod tests {
         let delivered = disp.send_test_alert(Some("hello".into())).await.unwrap();
         assert_eq!(delivered, vec!["telegram"]);
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    fn reloader_mounting_telegram(seen: Arc<Mutex<Vec<SystemAlertEvent>>>) -> NotifyReloader {
+        Arc::new(move |cfg| {
+            if cfg.enabled_plugins.iter().any(|s| s == "telegram")
+                && cfg.telegram_bot_token.is_some()
+                && cfg.telegram_chat_id.is_some()
+            {
+                vec![Arc::new(RecordingPlugin {
+                    plugin_name: "telegram",
+                    min: AlertLevel::Warn,
+                    seen: Arc::clone(&seen),
+                }) as Arc<dyn NotifyPlugin>]
+            } else {
+                Vec::new()
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn persisted_settings_restore_a_saved_channel_on_boot() {
+        let mut settings = BTreeMap::new();
+        settings.insert(setting_keys::PLUGINS.to_string(), "telegram".to_string());
+        settings.insert(setting_keys::COOLDOWN_SECS.to_string(), "45".to_string());
+        settings.insert(
+            setting_keys::TELEGRAM_CHAT_ID.to_string(),
+            "-10012345".to_string(),
+        );
+        let secrets = NotifySecrets {
+            // Injected from the encrypted credential rows before the restore.
+            telegram_bot_token: Some("restored-token".to_string()),
+            ..Default::default()
+        };
+
+        let update = notify_config_update_from_settings(&settings, &secrets)
+            .expect("a saved notify config must yield an update");
+        assert_eq!(update.enabled_plugins, Some(vec!["telegram".to_string()]));
+        assert_eq!(update.cooldown_secs, Some(45));
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let disp = NotifyDispatcher::spawn_with_reloader(
+            NotifyConfigState::default(),
+            reloader_mounting_telegram(Arc::clone(&seen)),
+        );
+        let status = disp.apply_config(update);
+        assert_eq!(status.enabled_plugins, vec!["telegram".to_string()]);
+        assert_eq!(status.cooldown_secs, 45);
+        assert!(status.telegram.mounted);
+        assert_eq!(status.telegram.chat_id.as_deref(), Some("-10012345"));
+    }
+
+    #[test]
+    fn no_persisted_notify_keys_leaves_env_config_untouched() {
+        let settings = BTreeMap::new();
+        assert!(notify_config_update_from_settings(&settings, &NotifySecrets::default()).is_none());
+    }
+
+    #[tokio::test]
+    async fn explicit_empty_settings_override_stale_env_values_after_restart() {
+        // The writer stores "" for a cleared channel so the row is authoritative;
+        // absent text must not resurrect a channel from BK_NOTIFY_* env.
+        let mut settings = BTreeMap::new();
+        settings.insert(setting_keys::PLUGINS.to_string(), String::new());
+        settings.insert(setting_keys::TELEGRAM_CHAT_ID.to_string(), String::new());
+
+        let update = notify_config_update_from_settings(&settings, &NotifySecrets::default())
+            .expect("present-but-empty keys are a saved config");
+        assert_eq!(update.enabled_plugins, Some(Vec::<String>::new()));
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let env_like = NotifyConfigState {
+            enabled_plugins: vec!["telegram".to_string()],
+            telegram_bot_token: Some("stale-env-token".to_string()),
+            telegram_chat_id: Some("-100stale".to_string()),
+            ..NotifyConfigState::default()
+        };
+        let disp = NotifyDispatcher::spawn_with_reloader(
+            env_like,
+            reloader_mounting_telegram(Arc::clone(&seen)),
+        );
+        assert!(!disp.status().mounted_plugins.is_empty());
+
+        let status = disp.apply_config(update);
+        assert!(status.enabled_plugins.is_empty());
+        assert!(status.mounted_plugins.is_empty());
+        assert!(status.telegram.chat_id.is_none());
+    }
+
+    #[test]
+    fn unreadable_persisted_cooldown_keeps_the_boot_value() {
+        let mut settings = BTreeMap::new();
+        settings.insert(
+            setting_keys::COOLDOWN_SECS.to_string(),
+            "not-a-number".to_string(),
+        );
+        let update = notify_config_update_from_settings(&settings, &NotifySecrets::default())
+            .expect("the cooldown key is present");
+        assert_eq!(update.cooldown_secs, None);
     }
 }

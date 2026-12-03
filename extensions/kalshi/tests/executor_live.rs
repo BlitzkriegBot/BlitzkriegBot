@@ -289,7 +289,8 @@ fn mock_server(routes: Routes) -> (String, Arc<StdMutex<Vec<Recorded>>>) {
             });
 
             let response = match (method.as_str(), path.as_str()) {
-                ("GET", "/trade-api/v2/portfolio/get_balance") => http_ok(&routes.balance_body),
+                ("GET", "/trade-api/v2/portfolio/balance")
+                | ("GET", "/trade-api/v2/portfolio/get_balance") => http_ok(&routes.balance_body),
                 ("GET", "/trade-api/v2/portfolio/orders") => http_ok(&routes.orders_body),
                 ("GET", "/trade-api/v2/portfolio/fills") => http_ok(&routes.fills_body),
                 ("POST", "/trade-api/v2/portfolio/orders") => {

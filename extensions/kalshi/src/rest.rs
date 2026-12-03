@@ -97,7 +97,12 @@ pub struct KalshiFill {
     pub side: String,
     pub action: String,
     pub count: Decimal,
-    /// The price the execution landed at, in cents (1..=99).
+    /// Fixed-point dollar execution prices (0.0001..0.9999), preferred over cents.
+    #[serde(default)]
+    pub yes_price_dollars: Option<Decimal>,
+    #[serde(default)]
+    pub no_price_dollars: Option<Decimal>,
+    /// Legacy execution prices in whole cents (1..=99).
     pub yes_price: Option<Decimal>,
     pub no_price: Option<Decimal>,
     pub created_time: Option<String>,
@@ -136,6 +141,10 @@ struct PlaceOrderPayload<'a> {
     yes_price: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     no_price: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    yes_price_dollars: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    no_price_dollars: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expiration_ts: Option<i64>,
 }
@@ -326,7 +335,7 @@ impl KalshiRest {
     pub async fn balance(&self) -> Result<KalshiBalance, KalshiError> {
         self.require_auth()?;
         let body: Envelope<BalanceBody> = self
-            .get_json(Class::Read, "/trade-api/v2/portfolio/get_balance")
+            .get_json(Class::Read, "/trade-api/v2/portfolio/balance")
             .await?;
         Ok(KalshiBalance {
             balance: body.inner.balance,
@@ -345,9 +354,9 @@ impl KalshiRest {
         Ok(body.inner.orders)
     }
 
-    /// Place a limit order with a client-generated idempotency id. A timeout
-    /// here does NOT imply the order was or was not accepted — the caller is
-    /// expected to reconcile by `client_order_id` (see `orders` above).
+    /// Place a limit order with a client-generated idempotency id and both
+    /// fixed-point dollar (`yes_price_dollars`/`no_price_dollars`) and cent
+    /// fields. A timeout here does NOT imply the order was or was not accepted.
     #[allow(clippy::too_many_arguments)]
     pub async fn place_limit_order(
         &self,
@@ -360,6 +369,7 @@ impl KalshiRest {
         expiration_ts: Option<i64>,
     ) -> Result<KalshiOrder, KalshiError> {
         self.require_auth()?;
+        let dollars = format!("{:.4}", Decimal::new(price_cents as i64, 2));
         let payload = PlaceOrderPayload {
             ticker,
             client_order_id,
@@ -369,6 +379,12 @@ impl KalshiRest {
             r#type: "limit",
             yes_price: if side_yes { Some(price_cents) } else { None },
             no_price: if side_yes { None } else { Some(price_cents) },
+            yes_price_dollars: if side_yes {
+                Some(dollars.clone())
+            } else {
+                None
+            },
+            no_price_dollars: if side_yes { None } else { Some(dollars) },
             expiration_ts,
         };
         let ack: PlaceAck = self
@@ -452,7 +468,7 @@ impl KalshiRest {
         loop {
             self.rate_limit.acquire(class).await?;
             let sent_at = std::time::Instant::now();
-            let outcome = self.one_attempt(&method, &url, payload).await;
+            let outcome = self.one_attempt(&method, path, &url, payload).await;
             attempts += 1;
             match outcome {
                 Ok(text) => {
@@ -484,6 +500,7 @@ impl KalshiRest {
     async fn one_attempt<P: serde::Serialize>(
         &self,
         method: &reqwest::Method,
+        path: &str,
         url: &str,
         payload: Option<&P>,
     ) -> Result<String, KalshiError> {
@@ -493,7 +510,7 @@ impl KalshiRest {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as u64)
                 .unwrap_or_default();
-            let signature = signer.timestamp_token(timestamp_ms)?;
+            let signature = signer.sign_request(timestamp_ms, method.as_str(), path)?;
             request = request
                 .header("KALSHI-ACCESS-KEY", signer.key_id())
                 .header("KALSHI-ACCESS-SIGNATURE", signature)

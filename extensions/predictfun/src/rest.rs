@@ -353,6 +353,16 @@ impl PredictRest {
         *self.jwt.write().await = Some(jwt);
     }
 
+    /// Clear the cached bearer token (e.g. after a 401 before re-minting).
+    pub async fn clear_jwt(&self) {
+        *self.jwt.write().await = None;
+    }
+
+    /// Snapshot the current bearer token for expiry inspection.
+    pub async fn current_jwt(&self) -> Option<String> {
+        self.jwt.read().await.clone()
+    }
+
     /// Whether a bearer token is set (the executor mints one only when not).
     pub async fn has_jwt(&self) -> bool {
         self.jwt.read().await.is_some()
@@ -596,4 +606,63 @@ fn classify_send_error(e: reqwest::Error, configured: Duration) -> PredictError 
         };
     }
     PredictError::Transport(e.to_string())
+}
+
+/// Extract the Unix `exp` claim (seconds) from a JWT payload segment without
+/// external base64 dependencies.
+pub fn jwt_exp_unix(token: &str) -> Option<i64> {
+    let payload_b64 = token.split('.').nth(1)?;
+    let decoded = decode_base64url(payload_b64)?;
+    let value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    value.get("exp")?.as_i64()
+}
+
+/// True when a JWT carries an `exp` claim that is already expired or within
+/// `leeway_sec` of expiring.
+pub fn jwt_needs_refresh(token: &str, now_sec: i64, leeway_sec: i64) -> bool {
+    match jwt_exp_unix(token) {
+        Some(exp) => exp.saturating_sub(now_sec) <= leeway_sec,
+        None => false,
+    }
+}
+
+fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' => break,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jwt_exp_and_refresh_window_work() {
+        // {"exp":1700000300} base64url = eyJleHAiOjE3MDAwMDAzMDB9
+        let tok = "eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjE3MDAwMDAzMDB9.sig";
+        assert_eq!(jwt_exp_unix(tok), Some(1_700_000_300));
+        assert!(!jwt_needs_refresh(tok, 1_700_000_000, 120));
+        assert!(jwt_needs_refresh(tok, 1_700_000_200, 120));
+        assert!(jwt_needs_refresh(tok, 1_700_000_500, 120));
+        assert_eq!(jwt_exp_unix("not-a-jwt"), None);
+        assert!(!jwt_needs_refresh("not-a-jwt", 1_700_000_000, 120));
+    }
 }

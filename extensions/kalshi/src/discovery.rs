@@ -578,6 +578,7 @@ mod tests {
             no_bid_dollars: Some(dec!(0.34)),
             no_ask_dollars: Some(dec!(0.35)),
             volume_fp: None,
+            price_ranges: Vec::new(),
         };
         assert_eq!(quoted.yes_mid_prob(), Some(dec!(0.655)));
 

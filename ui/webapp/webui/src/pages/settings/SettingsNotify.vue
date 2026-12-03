@@ -12,6 +12,7 @@ import CardHeader from '@/components/ui/card/CardHeader.vue'
 import Badge from '@/components/ui/badge/Badge.vue'
 import Button from '@/components/ui/button/Button.vue'
 import Input from '@/components/ui/input/Input.vue'
+import Switch from '@/components/ui/switch/Switch.vue'
 import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 
 interface NotifyStatus {
@@ -198,10 +199,7 @@ onMounted(() => {
             <Badge :variant="status?.telegram.mounted ? 'up' : status?.telegram.enabled ? 'gold' : 'default'" dot>
               {{ status?.telegram.mounted ? '已挂载' : status?.telegram.enabled ? '待补齐配置' : '未启用' }}
             </Badge>
-            <label class="flex cursor-pointer items-center gap-1.5 text-[12px] font-medium text-fg">
-              <input v-model="tgEnabled" type="checkbox" class="size-4 accent-primary" />
-              启用
-            </label>
+            <Switch v-model="tgEnabled" label="启用" />
           </div>
         </template>
       </CardHeader>
@@ -256,10 +254,7 @@ onMounted(() => {
             <Badge :variant="status?.wecom.mounted ? 'up' : status?.wecom.enabled ? 'gold' : 'default'" dot>
               {{ status?.wecom.mounted ? '已挂载' : status?.wecom.enabled ? '待补齐配置' : '未启用' }}
             </Badge>
-            <label class="flex cursor-pointer items-center gap-1.5 text-[12px] font-medium text-fg">
-              <input v-model="wcEnabled" type="checkbox" class="size-4 accent-primary" />
-              启用
-            </label>
+            <Switch v-model="wcEnabled" label="启用" />
           </div>
         </template>
       </CardHeader>

@@ -358,10 +358,13 @@ impl Core {
                     None => self.maker_exit_price(&job.token, job.price),
                 }
             };
-            // Preserve unconditional `thesis_death_exit` execution, while
-            // emitting a rate-limited WARN when the executable bid is
-            // dislocated beyond `max_bid_wick_pct` below the live mid so
-            // execution quality stays observable in logs and post-mortems.
+            // Protect `thesis_death_exit` against single-tick liquidity air
+            // pockets: when the top-of-book bid sits more than `max_bid_wick_pct`
+            // below the live mid AND the live mid itself has NOT breached the
+            // stop-loss threshold below entry, withhold the dislocated dump on
+            // this tick and emit a rate-limited WARN. When the live mid confirms
+            // the crash (or bid/ask move down together), the full-taker close
+            // proceeds immediately on the same tick.
             if job.reason == ExitReason::ThesisDeathExit
                 && let Some(book) = self.books.get(&job.token)
             {
@@ -374,6 +377,20 @@ impl Core {
                     let wick_pct =
                         (view.mid_price - job.price) / view.mid_price * Decimal::ONE_HUNDRED;
                     if wick_pct > threshold {
+                        let entry_price = self
+                            .positions
+                            .open_positions()
+                            .iter()
+                            .find(|p| p.id == job.position_id)
+                            .map(|p| p.entry_price)
+                            .unwrap_or(Decimal::ZERO);
+                        let stop_pct = self.config.positions.exit.stop_loss_pct;
+                        let mid_confirmed_crash = entry_price > Decimal::ZERO
+                            && stop_pct > Decimal::ZERO
+                            && view.mid_price < entry_price
+                            && ((entry_price - view.mid_price) / entry_price
+                                * Decimal::ONE_HUNDRED)
+                                >= stop_pct;
                         let repeat_ms = self
                             .config
                             .positions
@@ -397,8 +414,12 @@ impl Core {
                                 mid = %view.mid_price,
                                 wick_pct = %wick_pct.round_dp(2),
                                 threshold_pct = %threshold,
-                                "thesis_death_exit executing on dislocated bid (unconditional close preserved)"
+                                mid_confirmed_crash,
+                                "thesis_death_exit dislocated bid detected"
                             );
+                        }
+                        if !mid_confirmed_crash {
+                            continue;
                         }
                     }
                 }

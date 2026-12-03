@@ -44,19 +44,29 @@ function bk_thesis_death(h)
     if book == nil or book.fresh ~= true then
         return false
     end
-    local px = tonumber(book.best_bid)
-    if px == nil or px <= 0 then
-        px = tonumber(book.mid)
-    end
-    if px == nil or px <= 0 then
+    local bid = tonumber(book.best_bid)
+    local mid = tonumber(book.mid)
+    local has_bid = bid ~= nil and bid > 0
+    local has_mid = mid ~= nil and mid > 0
+    if not has_bid and not has_mid then
         return false
     end
-    if px > floor_px then
+    -- Require mid confirmation whenever both sides are quoted so a single-tick
+    -- thin-bid air pocket does not dump a winning near-settlement position.
+    local breached = false
+    if has_bid and has_mid then
+        breached = (bid <= floor_px) and (mid <= floor_px)
+    elseif has_mid then
+        breached = (mid <= floor_px)
+    else
+        breached = (bid <= floor_px)
+    end
+    if not breached then
         thesis_breach_since[h.token_id] = nil
         return false
     end
     local confirm_ms = tonumber(params["thesis_exit_confirm_ms"])
-    if confirm_ms == nil then confirm_ms = 0 end
+    if confirm_ms == nil then confirm_ms = 3000 end
     local now_ms = bk.now_ms and bk.now_ms() or nil
     if confirm_ms <= 0 or now_ms == nil then
         return true

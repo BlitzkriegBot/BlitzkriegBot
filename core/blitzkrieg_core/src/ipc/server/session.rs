@@ -906,6 +906,7 @@ pub async fn run(
             let c = core.lock().await;
             (c.config().watchdog_timeout_secs, c.notify_dispatcher())
         };
+        watchdog_notify.spawn_bot_poller(core.clone());
         let watchdog = crate::sre::MainLoopWatchdog::spawn_production(
             watchdog_secs,
             watchdog_notify,

@@ -38,7 +38,7 @@ pub use blitzkrieg_bk_contract::modes::{
     MarketCapabilities, MarketMode, MarketStructure, ModeError,
 };
 pub use blitzkrieg_bk_contract::notify::{
-    AlertEventType, AlertLevel, NotifyPlugin, SystemAlertEvent,
+    AlertEventType, AlertLevel, ChatReplyTarget, InboundChatMessage, NotifyPlugin, SystemAlertEvent,
 };
 pub use blitzkrieg_bk_contract::plugin::{
     BoxFuture, DataFamilyPlan, DataFeed, MarketDiscovery, MarketHost, MarketPlugin, OrderExecutor,

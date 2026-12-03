@@ -1,15 +1,17 @@
 //! Official Telegram Bot [`NotifyPlugin`] built on [`teloxide_core::Bot`] with
-//! per-key anti-spam rate limiting.
+//! per-key anti-spam rate limiting and bidirectional interactive chat support.
 
-use blitzkrieg_bk_contract::notify::{AlertLevel, NotifyPlugin, SystemAlertEvent};
+use blitzkrieg_bk_contract::notify::{
+    AlertLevel, ChatReplyTarget, InboundChatMessage, NotifyPlugin, SystemAlertEvent,
+};
 use blitzkrieg_bk_contract::plugin::BoxFuture;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use teloxide_core::Bot;
-use teloxide_core::payloads::SendMessageSetters;
+use teloxide_core::payloads::{GetUpdatesSetters, SendMessageSetters};
 use teloxide_core::requests::{Request, Requester};
-use teloxide_core::types::{ChatId, LinkPreviewOptions, Recipient};
+use teloxide_core::types::{ChatId, LinkPreviewOptions, Recipient, UpdateKind};
 use url::Url;
 
 /// Default anti-spam cooldown per `(event_type, account_id, venue)` key (5 minutes).
@@ -35,6 +37,7 @@ pub struct TelegramNotifyPlugin {
     bot: Bot,
     recipient: Recipient,
     limiter: Mutex<HashMap<String, CooldownEntry>>,
+    next_update_offset: Mutex<Option<i32>>,
 }
 
 fn parse_recipient(raw: &str) -> Result<Recipient, String> {
@@ -46,6 +49,16 @@ fn parse_recipient(raw: &str) -> Result<Recipient, String> {
         Ok(Recipient::Id(ChatId(id)))
     } else {
         Ok(Recipient::ChannelUsername(trimmed.to_string()))
+    }
+}
+
+fn disabled_link_preview() -> LinkPreviewOptions {
+    LinkPreviewOptions {
+        is_disabled: true,
+        url: None,
+        prefer_small_media: false,
+        prefer_large_media: false,
+        show_above_text: false,
     }
 }
 
@@ -69,6 +82,7 @@ impl TelegramNotifyPlugin {
             bot,
             recipient,
             limiter: Mutex::new(HashMap::new()),
+            next_update_offset: Mutex::new(None),
         })
     }
 
@@ -141,6 +155,16 @@ impl TelegramNotifyPlugin {
         }
         out
     }
+
+    fn matches_configured_chat(&self, chat_id: ChatId, username: Option<&str>) -> bool {
+        match &self.recipient {
+            Recipient::Id(expected) => *expected == chat_id,
+            Recipient::ChannelUsername(expected) => {
+                let norm = expected.trim_start_matches('@');
+                username.is_some_and(|u| u.eq_ignore_ascii_case(norm))
+            }
+        }
+    }
 }
 
 impl NotifyPlugin for TelegramNotifyPlugin {
@@ -162,20 +186,94 @@ impl NotifyPlugin for TelegramNotifyPlugin {
                 return Ok(());
             };
             let text = Self::format_text(event, suppressed);
-            let link_preview = LinkPreviewOptions {
-                is_disabled: true,
-                url: None,
-                prefer_small_media: false,
-                prefer_large_media: false,
-                show_above_text: false,
-            };
             self.bot
                 .send_message(self.recipient.clone(), text)
-                .link_preview_options(link_preview)
+                .link_preview_options(disabled_link_preview())
                 .send()
                 .await
                 .map(|_| ())
                 .map_err(|e| format!("teloxide send_message failed: {e}"))
+        })
+    }
+
+    fn poll_messages<'a>(&'a self) -> BoxFuture<'a, Result<Vec<InboundChatMessage>, String>> {
+        Box::pin(async move {
+            let offset = {
+                let guard = self
+                    .next_update_offset
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                *guard
+            };
+            let mut req = self.bot.get_updates().timeout(0);
+            if let Some(off) = offset {
+                req = req.offset(off);
+            }
+            let updates = req
+                .send()
+                .await
+                .map_err(|e| format!("teloxide get_updates failed: {e}"))?;
+
+            let mut max_seen: Option<i32> = None;
+            let mut out = Vec::new();
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+
+            for upd in updates {
+                let next_off = (upd.id.0 as i32).saturating_add(1);
+                max_seen = Some(max_seen.map_or(next_off, |prev| prev.max(next_off)));
+                let UpdateKind::Message(msg) = upd.kind else {
+                    continue;
+                };
+                if !self.matches_configured_chat(msg.chat.id, msg.chat.username()) {
+                    continue;
+                }
+                let Some(text) = msg.text().map(str::trim).filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let sender_id = msg
+                    .from
+                    .as_ref()
+                    .map(|u| u.id.0.to_string())
+                    .unwrap_or_else(|| msg.chat.id.0.to_string());
+                out.push(InboundChatMessage {
+                    channel: "telegram".to_string(),
+                    chat_id: msg.chat.id.0.to_string(),
+                    sender_id,
+                    text: text.to_string(),
+                    reply_token: None,
+                    timestamp_ms: now_ms,
+                });
+            }
+
+            if let Some(next_off) = max_seen {
+                let mut guard = self
+                    .next_update_offset
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                *guard = Some(next_off);
+            }
+            Ok(out)
+        })
+    }
+
+    fn send_reply<'a>(
+        &'a self,
+        target: &'a ChatReplyTarget,
+        text: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let recipient =
+                parse_recipient(&target.chat_id).unwrap_or_else(|_| self.recipient.clone());
+            self.bot
+                .send_message(recipient, text.to_string())
+                .link_preview_options(disabled_link_preview())
+                .send()
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("teloxide send_reply failed: {e}"))
         })
     }
 }
@@ -207,6 +305,13 @@ mod tests {
             Recipient::ChannelUsername("@my_alerts_channel".to_string())
         );
         assert!(parse_recipient("   ").is_err());
+    }
+
+    #[test]
+    fn allowlist_matches_only_configured_chat() {
+        let plugin = test_plugin(DEFAULT_COOLDOWN_SECS);
+        assert!(plugin.matches_configured_chat(ChatId(-10012345), None));
+        assert!(!plugin.matches_configured_chat(ChatId(999999), None));
     }
 
     #[test]

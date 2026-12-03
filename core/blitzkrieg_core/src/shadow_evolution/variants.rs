@@ -142,12 +142,28 @@ impl Variant {
     /// Advance one tick. Returns whether the twin's OWN code panicked (KI-23) —
     /// the panic is absorbed inside the replay, but the caller must latch
     /// `crashed` so a permanently panicking variant stops being re-ticked.
+    pub fn set_exec_delay_ms(&mut self, delay_ms: i64) {
+        self.replay.set_exec_delay_ms(delay_ms);
+    }
+
+    pub fn on_kline(&mut self, kline: &crate::kline::Kline) {
+        self.replay.on_kline(kline);
+    }
+
     pub fn on_tick(&mut self, ctx: &ShadowTickCtx<'_>) -> bool {
         self.replay.on_tick(ctx)
     }
 
     pub fn open_positions(&self) -> usize {
         self.replay.open_positions()
+    }
+
+    pub fn windowed_trades(&mut self, window_secs: i64, now_ms: i64) -> Vec<(i64, Decimal)> {
+        self.replay.windowed_trades(window_secs, now_ms)
+    }
+
+    pub fn take_closed_details(&mut self) -> Vec<crate::strategies::shadow_twin::ClosedTwinTrade> {
+        self.replay.take_closed_details()
     }
 
     pub fn metrics(&mut self, window_secs: i64, now_ms: i64) -> Metrics {
@@ -186,6 +202,31 @@ impl VariantSet {
     }
     pub fn is_empty(&self) -> bool {
         self.variants.is_empty()
+    }
+
+    pub fn set_exec_delay_ms(&mut self, delay_ms: i64) {
+        for v in self.variants.iter_mut() {
+            v.set_exec_delay_ms(delay_ms);
+        }
+    }
+
+    pub fn on_kline(&mut self, kline: &crate::kline::Kline) {
+        for v in self.variants.iter_mut() {
+            if !v.crashed {
+                v.on_kline(kline);
+            }
+        }
+    }
+
+    pub fn baseline_windowed_trades(
+        &mut self,
+        window_secs: i64,
+        now_ms: i64,
+    ) -> Vec<(i64, Decimal)> {
+        match self.variants.iter_mut().find(|v| v.is_baseline) {
+            Some(b) => b.windowed_trades(window_secs, now_ms),
+            None => Vec::new(),
+        }
     }
 
     pub fn baseline_metrics(&mut self, window_secs: i64, now_ms: i64) -> Metrics {
@@ -388,6 +429,61 @@ pub fn build_deep_variants(
             continue;
         };
         out.variants.push(v);
+    }
+    out
+}
+
+/// Build a bandit-guided variant set from `(knob_name, move_up)` arms selected
+/// by `KnobBandit`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_bandit_variants(
+    strategy: &str,
+    specs: &[KnobSpec],
+    base: &StrategyParams,
+    factory: &dyn ShadowFactory,
+    arms: &[(String, bool)],
+    max_gradient: Decimal,
+    exit_cfg: &ExitConfig,
+    now_ms: i64,
+) -> VariantSet {
+    let mut out = VariantSet::empty(strategy);
+    let Some(baseline) = Variant::new(
+        "baseline".into(),
+        "live(baseline)".into(),
+        base.clone(),
+        true,
+        now_ms,
+        factory,
+        exit_cfg,
+    ) else {
+        return out;
+    };
+    out.variants.push(baseline);
+    for (idx, (knob, up)) in arms.iter().enumerate() {
+        let Some(spec) = specs.iter().find(|k| k.name == *knob && k.min < k.max) else {
+            continue;
+        };
+        let factor = if *up {
+            Decimal::ONE + VARIANT_STEP
+        } else {
+            Decimal::ONE - VARIANT_STEP
+        };
+        let mut want = base.clone();
+        let current = base.get(&spec.name).unwrap_or(spec.value);
+        want.set(&spec.name, current * factor);
+        let params = super::guard::clamped_step(base, &want, max_gradient, specs);
+        let i = idx + 1;
+        if let Some(v) = Variant::new(
+            format!("bandit-{i}"),
+            format!("bandit-{i}({} x{factor})", spec.name),
+            params,
+            false,
+            now_ms,
+            factory,
+            exit_cfg,
+        ) {
+            out.variants.push(v);
+        }
     }
     out
 }

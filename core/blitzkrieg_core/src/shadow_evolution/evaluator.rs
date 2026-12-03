@@ -47,6 +47,7 @@ pub fn evaluate(
 
     let base_wr = baseline.win_rate();
     let base_pf = baseline.profit_factor();
+    let base_trades = set.baseline_windowed_trades(cfg.evaluation_window_secs, now_ms);
 
     let mut best: Option<(usize, Decimal, Decimal, u32)> = None;
 
@@ -54,25 +55,30 @@ pub fn evaluate(
         if v.is_baseline || v.crashed {
             continue;
         }
-        // Condition 5: observation time. Meaningful only because the variant's
-        // birth stamp is a real clock — see `Variant::age_sec` and #250.
         if v.age_sec(now_ms) < cfg.min_observation_secs {
             continue;
         }
-        let m = v.metrics(cfg.evaluation_window_secs, now_ms);
-        // Condition 1.
+        let v_trades = v.windowed_trades(cfg.evaluation_window_secs, now_ms);
+        let m = super::variants::Metrics::from_trades(&v_trades);
         if m.sample_count < cfg.min_sample_count {
             continue;
         }
-        // Conditions 3 & 4.
         let wr_ok = m.win_rate() > base_wr + cfg.min_win_rate_improvement;
         let pf_ok =
             m.profit_factor() > base_pf * (Decimal::ONE + cfg.min_profit_factor_improvement);
         if !wr_ok || !pf_ok {
             continue;
         }
-        // Rank by total PnL among qualifiers.
-        let score = m.total_pnl;
+        // Statistical gate (Evolution 2.0): when sample depth is production-sized,
+        // require the 95% paired bootstrap lower confidence bound to exceed zero.
+        if cfg.min_sample_count >= 10 && base_trades.len() >= 10 && v_trades.len() >= 10 {
+            let lcb = paired_bootstrap_lcb_95(&v_trades, &base_trades);
+            if lcb <= Decimal::ZERO {
+                continue;
+            }
+        }
+        // Rank qualifiers by risk-adjusted utility (PnL minus drawdown & tail penalty).
+        let score = risk_adjusted_utility(&v_trades);
         if best.as_ref().map(|(_, s, _, _)| score > *s).unwrap_or(true) {
             best = Some((i, score, m.win_rate() - base_wr, m.sample_count));
         }
@@ -129,6 +135,74 @@ fn params_for(strategy: &str, params: StrategyParams) -> MutableParams {
     let mut out = MutableParams::new();
     out.set_strategy(strategy, params);
     out
+}
+
+/// Risk-adjusted utility: `total_pnl - 0.5 * max_drawdown - 0.3 * tail_loss`.
+pub fn risk_adjusted_utility(trades: &[(i64, Decimal)]) -> Decimal {
+    if trades.is_empty() {
+        return Decimal::ZERO;
+    }
+    let mut equity = Decimal::ZERO;
+    let mut peak = Decimal::ZERO;
+    let mut max_dd = Decimal::ZERO;
+    let mut pnls: Vec<Decimal> = Vec::with_capacity(trades.len());
+    for (_, p) in trades {
+        equity += *p;
+        if equity > peak {
+            peak = equity;
+        }
+        let dd = peak - equity;
+        if dd > max_dd {
+            max_dd = dd;
+        }
+        pnls.push(*p);
+    }
+    pnls.sort();
+    let tail_n = (pnls.len() / 5).max(1);
+    let tail_sum: Decimal = pnls.iter().take(tail_n).copied().sum();
+    let tail_avg = tail_sum / Decimal::from(tail_n as u64);
+    let tail_loss = if tail_avg < Decimal::ZERO {
+        -tail_avg
+    } else {
+        Decimal::ZERO
+    };
+    equity - Decimal::new(5, 1) * max_dd - Decimal::new(3, 1) * tail_loss
+}
+
+/// Deterministic 200-resample paired bootstrap lower 95% confidence bound of
+/// `mean(variant) - mean(baseline)`.
+pub fn paired_bootstrap_lcb_95(
+    variant_trades: &[(i64, Decimal)],
+    baseline_trades: &[(i64, Decimal)],
+) -> Decimal {
+    let n = variant_trades.len().min(baseline_trades.len());
+    if n == 0 {
+        return Decimal::ZERO;
+    }
+    let diffs: Vec<Decimal> = variant_trades
+        .iter()
+        .rev()
+        .take(n)
+        .zip(baseline_trades.iter().rev().take(n))
+        .map(|((_, v), (_, b))| *v - *b)
+        .collect();
+    let resamples = 200usize;
+    let mut means: Vec<Decimal> = Vec::with_capacity(resamples);
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15 ^ (n as u64);
+    for _ in 0..resamples {
+        let mut sum = Decimal::ZERO;
+        for _ in 0..n {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let idx = (seed as usize) % n;
+            sum += diffs[idx];
+        }
+        means.push(sum / Decimal::from(n as u64));
+    }
+    means.sort();
+    // 5th percentile of 200 samples = index 10.
+    means[resamples / 20]
 }
 
 #[cfg(test)]

@@ -1257,7 +1257,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         None::<bool>,
         env.num::<bool>("BK_SHADOW_EVOLUTION")
             .or_else(|| env.num::<bool>("SHADOW_ENABLED")),
-        false,
+        true,
     );
     let shadow_evolution_enabled = shadow_evolution_flag || se_engine.value;
     if se_engine.is_explicit() {

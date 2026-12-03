@@ -67,10 +67,14 @@ fn adoption_signal(proposal: &EvolutionProposal, now_ms: i64) -> EvolveSignal {
 }
 
 pub mod audit;
+pub mod bandit;
 pub mod config;
+pub mod episode;
 pub mod evaluator;
 pub mod guard;
 pub mod knobs;
+pub mod latency;
+pub mod price_model;
 pub mod proposal;
 pub mod signal;
 pub mod variants;
@@ -79,6 +83,7 @@ pub use config::{
     EvolutionStatus, ImmutableConfig, MutableParams, ShadowEvolutionConfig, VariantView,
     exit_caliber,
 };
+pub use latency::{LatencyRegime, LatencySnapshot};
 pub use proposal::{DecidedBy, EvolutionProposal, ProposalState, TradeMetrics};
 pub use signal::{EvolutionReason, EvolveSignal};
 
@@ -88,11 +93,13 @@ use crate::strategies::EngineStrategy;
 use crate::strategies::shadow_twin::ShadowTickCtx;
 use audit::AuditLog;
 use blitzkrieg_market_api::net::now_ms;
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use strategy_logic::params::{KnobSpec, StrategyParams};
-use variants::{VariantSet, build_deep_variants, build_variants};
+use variants::{VariantSet, build_bandit_variants, build_deep_variants, build_variants};
 
 /// Result of one evaluation/action, mapped to events by the caller.
 ///
@@ -151,32 +158,22 @@ pub struct EvolutionCycleEvent {
 /// One strategy's evolution state. Every field is private to that strategy.
 struct Unit {
     strategy: String,
-    /// The domains this strategy declared (via `evolvable_knobs`).
     specs: Vec<KnobSpec>,
-    /// How to build a twin of this strategy; without it the declaration is inert.
     factory: Box<dyn crate::strategies::ShadowFactory>,
     set: VariantSet,
-    /// This strategy's cell in the registry (its live hot-parameter slot).
     cell: Arc<arc_swap::ArcSwap<StrategyParams>>,
-    /// This strategy's own cooldown clock.
     last_evolution_ms: i64,
-    /// Adoptions that moved this strategy's parameters (evaluator auto-adoptions
-    /// and accepted proposals alike).
     evolution_count: u64,
-    /// Refusals recorded for this strategy: the evaluator's guard refusals plus
-    /// proposals closed out as rejected. Both are counted so the number a
-    /// script reads here equals the 台账's 已拒绝 rows (#251) — the two used to
-    /// disagree, and a disagreement about history is worse than no number.
     rejected_count: u64,
-    /// Parameters in force before the most recent applied evolution (rollback).
     previous: Option<StrategyParams>,
+    bandit: bandit::KnobBandit,
+    calibration: latency::CalibrationTracker,
+    canary: Option<bandit::CanaryWatch>,
+    last_scaffold_ms: i64,
 }
 
 impl Unit {
-    /// Build (or rebuild) this strategy's variant set around the parameters in
-    /// force. `evolution_count` doubles as the sweep offset so a re-anchor after
-    /// an applied evolution explores a different knob and direction.
-    fn scaffold(&mut self, cfg: &ShadowEvolutionConfig, now_ms: i64) {
+    fn scaffold(&mut self, cfg: &ShadowEvolutionConfig, exec_delay_ms: i64, now_ms: i64) {
         self.set = build_variants(
             &self.strategy,
             &self.specs,
@@ -188,12 +185,38 @@ impl Unit {
             now_ms,
             self.evolution_count,
         );
+        self.set.set_exec_delay_ms(exec_delay_ms);
+        self.last_scaffold_ms = now_ms;
     }
 
-    /// E13: build a DEEP round's variant set — compound mutants moving up to
-    /// `deep_dims` knobs at once, so a cycle can explore knob combinations the
-    /// single-knob rotation never visits. Same sweep argument, same locks.
-    fn scaffold_deep(&mut self, cfg: &ShadowEvolutionConfig, now_ms: i64) {
+    fn scaffold_bandit(
+        &mut self,
+        cfg: &ShadowEvolutionConfig,
+        regime: LatencyRegime,
+        exec_delay_ms: i64,
+        now_ms: i64,
+    ) {
+        let count = cfg.variant_count.max(2).saturating_sub(1);
+        let arms = self.bandit.select_arms(regime, &self.specs, count, now_ms);
+        if arms.is_empty() {
+            self.scaffold(cfg, exec_delay_ms, now_ms);
+            return;
+        }
+        self.set = build_bandit_variants(
+            &self.strategy,
+            &self.specs,
+            &self.cell.load(),
+            self.factory.as_ref(),
+            &arms,
+            cfg.max_gradient,
+            &cfg.exit_cfg,
+            now_ms,
+        );
+        self.set.set_exec_delay_ms(exec_delay_ms);
+        self.last_scaffold_ms = now_ms;
+    }
+
+    fn scaffold_deep(&mut self, cfg: &ShadowEvolutionConfig, exec_delay_ms: i64, now_ms: i64) {
         self.set = build_deep_variants(
             &self.strategy,
             &self.specs,
@@ -206,6 +229,8 @@ impl Unit {
             self.evolution_count,
             cfg.deep_dims,
         );
+        self.set.set_exec_delay_ms(exec_delay_ms);
+        self.last_scaffold_ms = now_ms;
     }
 }
 
@@ -214,27 +239,19 @@ pub struct ShadowEvolution {
     enabled: bool,
     registry: Arc<ParamRegistry>,
     units: Vec<Unit>,
-    /// Token → round expiry (ms), fed by round updates.
     token_expiry: HashMap<String, i64>,
-    /// The round's markets, retained so a tick can serve twins the same market
-    /// list the live evaluation sees (the engine holds its scanner markets the
-    /// same way). Replaced on every round; empty outside a round.
     round_markets: Vec<CryptoMarket>,
     audit: AuditLog,
-    /// E13: held proposals, promotion history and the runtime state file,
-    /// all under the audit directory.
     proposal_store: proposal::ProposalStore,
-    /// E13: the unattended switch (the auto-evolve checkbox in the UIs).
     auto_evolve: bool,
-    /// E13: wall-clock ms of the last DEEP round (0 = clock not started).
     last_cycle_ms: i64,
     cycle_seq: u64,
-    /// The SQLite store the switch verbs persist into (`kernel_meta`: the two
-    /// Shadow-Evolution switches are process-scoped facts, so they live beside
-    /// the rest of the kernel's durable state instead of in `.env`).
-    /// `None` = no store on this core (backtester, most in-process tests):
-    /// the switches are runtime-only, honestly logged as such.
     settings_db: Option<crate::risk::account_store::AccountRiskDb>,
+    latency: latency::LatencyProfile,
+    episodes: episode::EpisodeRecorder,
+    price_model: price_model::OnlinePriceModel,
+    last_spot: HashMap<String, Decimal>,
+    prev_spot: HashMap<String, Decimal>,
 }
 
 impl ShadowEvolution {
@@ -295,6 +312,7 @@ impl ShadowEvolution {
         let audit = AuditLog::new(&cfg);
         let (last_cycle_ms, cycle_seq) = (st.last_cycle_ms, st.cycle_seq);
         let auto_evolve = cfg.auto_evolve;
+        let episodes = episode::EpisodeRecorder::new(&cfg.audit_dir, enabled);
         let mut me = Self {
             enabled,
             cfg,
@@ -308,6 +326,11 @@ impl ShadowEvolution {
             cycle_seq,
             settings_db: None,
             proposal_store: store,
+            latency: latency::LatencyProfile::new(),
+            episodes,
+            price_model: price_model::OnlinePriceModel::new(),
+            last_spot: HashMap::new(),
+            prev_spot: HashMap::new(),
         };
         me.proposal_store.load();
         // A real wall clock, never a placeholder: this is an entry point no
@@ -426,23 +449,20 @@ impl ShadowEvolution {
                 evolution_count,
                 rejected_count,
                 previous,
+                bandit: bandit::KnobBandit::new(),
+                calibration: latency::CalibrationTracker::new(),
+                canary: None,
+                last_scaffold_ms: now_ms,
             });
         }
-        // A strategy that is gone must not keep a cell: a stale handle would let
-        // a removed strategy be written into the registry forever.
         for (name, _) in carried {
             self.registry.remove(&name);
         }
-        // #245: a promotion used to be memory-only, so a restart dropped the
-        // adopted parameters and every strategy fell back to its declared
-        // defaults while the promotion log still reported the adopted value —
-        // two "current parameters" readings that disagreed. Restore first, so
-        // the scaffold below anchors the variants around what was really in
-        // force rather than around a value nobody chose.
         self.restore_adopted_params();
         if self.enabled {
+            let delay_ms = self.latency.effective_exec_delay_ms();
             for i in 0..self.units.len() {
-                self.units[i].scaffold(&self.cfg, now_ms);
+                self.units[i].scaffold(&self.cfg, delay_ms, now_ms);
             }
         }
     }
@@ -560,8 +580,10 @@ impl ShadowEvolution {
         self.enabled = true;
         self.cfg.enabled = true;
         self.audit.set_enabled(true);
+        self.episodes.set_enabled(true);
+        let delay_ms = self.latency.effective_exec_delay_ms();
         for i in 0..self.units.len() {
-            self.units[i].scaffold(&self.cfg, now_ms);
+            self.units[i].scaffold(&self.cfg, delay_ms, now_ms);
         }
         self.persist_switch(crate::risk::account_store::SHADOW_ENABLED_META, true);
         self.persist_state();
@@ -571,11 +593,103 @@ impl ShadowEvolution {
         self.enabled = false;
         self.cfg.enabled = false;
         self.audit.set_enabled(false);
+        self.episodes.set_enabled(false);
         for u in self.units.iter_mut() {
             u.set = VariantSet::empty(&u.strategy);
         }
         self.persist_switch(crate::risk::account_store::SHADOW_ENABLED_META, false);
         self.persist_state();
+    }
+
+    /// Record host WS feed lag (ms) and update twin execution delay.
+    pub fn record_ws_lag(&mut self, lag_ms: i64) {
+        self.latency.record_ws_lag(lag_ms);
+        let delay_ms = self.latency.effective_exec_delay_ms();
+        for u in self.units.iter_mut() {
+            u.set.set_exec_delay_ms(delay_ms);
+        }
+    }
+
+    /// Record host order RTT (ms) and update twin execution delay.
+    pub fn record_order_rtt(&mut self, rtt_ms: i64) {
+        self.latency.record_order_rtt(rtt_ms);
+        let delay_ms = self.latency.effective_exec_delay_ms();
+        for u in self.units.iter_mut() {
+            u.set.set_exec_delay_ms(delay_ms);
+        }
+    }
+
+    pub fn record_cancel_rtt(&mut self, rtt_ms: i64) {
+        self.latency.record_cancel_rtt(rtt_ms);
+    }
+
+    pub fn on_spot(&mut self, asset: &str, price: Decimal) {
+        if let Some(prev) = self.last_spot.insert(asset.to_string(), price) {
+            self.prev_spot.insert(asset.to_string(), prev);
+        }
+    }
+
+    pub fn on_kline(&mut self, kline: &crate::kline::Kline) {
+        if !self.enabled {
+            return;
+        }
+        for u in self.units.iter_mut() {
+            u.set.on_kline(kline);
+        }
+    }
+
+    pub fn latency_snapshot(&self) -> LatencySnapshot {
+        self.latency.snapshot()
+    }
+
+    pub fn latency_regime(&self) -> LatencyRegime {
+        self.latency.regime()
+    }
+
+    pub fn latency_edge_buffer_bps(&self) -> Decimal {
+        self.price_model
+            .latency_edge_buffer_bps(self.latency.p90_total_delay_ms())
+    }
+
+    pub fn price_model(&self) -> &price_model::OnlinePriceModel {
+        &self.price_model
+    }
+
+    /// Record a realized live trade for Sim-to-Real calibration & canary watch.
+    pub fn record_live_trade(
+        &mut self,
+        strategy: &str,
+        net_pnl: Decimal,
+        now_ms: i64,
+    ) -> Option<EvolutionOutcome> {
+        let mut rollback_reason: Option<(String, LatencyRegime, Vec<(String, bool)>)> = None;
+        if let Some(u) = self.units.iter_mut().find(|u| u.strategy == strategy) {
+            u.calibration.record_live(net_pnl);
+            if let Some(canary) = u.canary.as_mut() {
+                match canary.on_trade(net_pnl, now_ms) {
+                    bandit::CanaryVerdict::Watching => {}
+                    bandit::CanaryVerdict::Passed => {
+                        u.canary = None;
+                    }
+                    bandit::CanaryVerdict::RollbackRequired(reason) => {
+                        rollback_reason = Some((reason, canary.regime, canary.moved_arms.clone()));
+                        u.canary = None;
+                    }
+                }
+            }
+        }
+        if let Some((reason, regime, arms)) = rollback_reason {
+            tracing::warn!(strategy, %reason, "canary watch triggered auto-rollback");
+            if let Some(u) = self.units.iter_mut().find(|u| u.strategy == strategy) {
+                let taboo_until = now_ms + 6 * 3600 * 1000;
+                for (knob, up) in arms {
+                    u.bandit.mark_taboo(regime, &knob, up, taboo_until);
+                    u.bandit.record_outcome(regime, &knob, up, -1.0);
+                }
+            }
+            return self.rollback(strategy, now_ms).ok();
+        }
+        None
     }
 
     /// Record the current round: token expiries for the tick context, and the
@@ -634,17 +748,29 @@ impl ShadowEvolution {
             time_left_sec,
             now_ms,
         };
+        let asset_name = self
+            .round_markets
+            .iter()
+            .find(|m| m.up_token_id == token_id || m.down_token_id == token_id)
+            .map(|m| m.asset.as_str());
+        let spot_price = asset_name.and_then(|a| self.last_spot.get(a).copied());
+        let spot_momentum = asset_name
+            .and_then(|a| {
+                let cur = self.last_spot.get(a)?.to_f64()?;
+                let prev = self.prev_spot.get(a)?.to_f64()?;
+                (prev > 0.0).then_some((cur - prev) / prev)
+            })
+            .unwrap_or(0.0);
+        for done_ep in self.episodes.on_book(token_id, book, now_ms) {
+            self.price_model.ingest_episode(&done_ep, spot_momentum);
+        }
+        let lat_snap = self.latency.snapshot();
+        let lat_regime = self.latency.regime();
         for u in self.units.iter_mut() {
             for v in u.set.variants.iter_mut() {
                 if v.crashed {
                     continue;
                 }
-                // Crash isolation: a panicking variant is quarantined, not fatal.
-                // Two panic surfaces feed the same latch (KI-23): the twin's own
-                // code, reported as `true` through the absorbed inner catch, and
-                // the replay/exit machinery, still caught by this outer unwind.
-                // Absorbing it here without latching would re-tick a permanently
-                // panicking twin every tick, silently.
                 let panicked = catch_unwind(AssertUnwindSafe(|| v.on_tick(&ctx))).unwrap_or(true);
                 if panicked {
                     v.crashed = true;
@@ -653,6 +779,31 @@ impl ShadowEvolution {
                         variant = %v.id,
                         "shadow variant panicked — quarantined"
                     );
+                    continue;
+                }
+                for detail in v.take_closed_details() {
+                    if v.is_baseline {
+                        u.calibration.record_baseline(detail.net_pnl);
+                    }
+                    let ep = episode::build_episode(
+                        detail.exit_ms,
+                        episode::EpisodeKind::Shadow,
+                        &u.strategy,
+                        &v.id,
+                        &detail.token_id,
+                        detail.entry_price,
+                        detail.exit_price,
+                        detail.net_pnl,
+                        detail.hold_sec,
+                        Some(book),
+                        spot_price,
+                        time_left_sec,
+                        lat_snap,
+                        lat_regime,
+                        detail.mfe,
+                        detail.mae,
+                    );
+                    self.episodes.start_episode(ep);
                 }
             }
         }
@@ -734,6 +885,8 @@ impl ShadowEvolution {
     /// Evaluate one unit by index (a borrow of one unit, never of the registry).
     fn evaluate_unit(&mut self, i: usize, now_ms: i64) -> Option<EvolutionOutcome> {
         let cfg = self.cfg.clone();
+        let exec_delay_ms = self.latency.effective_exec_delay_ms();
+        let regime = self.latency.regime();
         let outcome;
         let mut rejection: Option<(EvolveSignal, String)> = None;
         let mut applied: Option<EvolveSignal> = None;
@@ -741,19 +894,40 @@ impl ShadowEvolution {
         let mut adopted: Option<EvolutionProposal> = None;
         {
             let u = &mut self.units[i];
-            // Baseline metrics are computed here and hoisted so a HELD proposal
-            // can carry the same comparison block the auto path is judged on.
+            // Sim-to-Real calibration gate: freeze evolution if baseline shadow
+            // diverges sharply from realized live performance.
+            if !u
+                .calibration
+                .is_aligned(10, rust_decimal_macros::dec!(0.25))
+            {
+                tracing::warn!(
+                    strategy = %u.strategy,
+                    "sim-to-real drift exceeded threshold — pausing evolution"
+                );
+                return None;
+            }
             let baseline;
             let (signal, variant_index) = {
                 baseline = u.set.baseline_metrics(cfg.evaluation_window_secs, now_ms);
-                let sel = evaluator::evaluate(
+                let Some(sel) = evaluator::evaluate(
                     &cfg,
                     &u.strategy,
                     &mut u.set,
                     &baseline,
                     now_ms,
                     u.last_evolution_ms,
-                )?;
+                ) else {
+                    // Stagnation auto-rotation via UCB1 bandit so search never
+                    // stalls indefinitely on an unproductive knob.
+                    let stagnate_secs = (cfg.evaluation_window_secs * 2).max(3600);
+                    if u.last_scaffold_ms > 0
+                        && (now_ms - u.last_scaffold_ms) / 1000 >= stagnate_secs
+                        && u.specs.len() > 1
+                    {
+                        u.scaffold_bandit(&cfg, regime, exec_delay_ms, now_ms);
+                    }
+                    return None;
+                };
                 (sel.signal, sel.variant_index)
             };
             // Safety locks. Lock 0 (declaration) and Lock 1 (domain) are checked
@@ -791,7 +965,23 @@ impl ShadowEvolution {
                     // 台账 while the parameters had in fact moved.
                     let variant_metrics =
                         u.set.variants[variant_index].metrics(cfg.evaluation_window_secs, now_ms);
-                    u.scaffold(&cfg, now_ms);
+                    let moved_arms: Vec<(String, bool)> = new_params
+                        .iter()
+                        .filter_map(|(k, nv)| {
+                            let ov = old.get(k)?;
+                            (nv != ov).then_some((k.to_string(), nv > ov))
+                        })
+                        .collect();
+                    for (k, up) in &moved_arms {
+                        u.bandit.record_outcome(regime, k, *up, 1.0);
+                    }
+                    u.canary = Some(bandit::CanaryWatch::new(
+                        regime,
+                        moved_arms,
+                        now_ms,
+                        Decimal::ZERO,
+                    ));
+                    u.scaffold(&cfg, exec_delay_ms, now_ms);
                     // The adoption is durable: a rollback must be able to undo
                     // it after a restart, so the promotion log gets the record —
                     // stamped with the ladder it was measured under (#269).
@@ -1114,11 +1304,30 @@ impl ShadowEvolution {
                         "proposal {id} no longer passes the {lock} lock: {detail}"
                     ));
                 }
+                let exec_delay_ms = self.latency.effective_exec_delay_ms();
+                let regime = self.latency.regime();
+                let moved_arms: Vec<(String, bool)> = proposal
+                    .to_params
+                    .iter()
+                    .filter_map(|(k, nv)| {
+                        let ov = old.get(k)?;
+                        (nv != ov).then_some((k.to_string(), nv > ov))
+                    })
+                    .collect();
+                for (k, up) in &moved_arms {
+                    u.bandit.record_outcome(regime, k, *up, 1.0);
+                }
+                u.canary = Some(bandit::CanaryWatch::new(
+                    regime,
+                    moved_arms,
+                    now_ms,
+                    Decimal::ZERO,
+                ));
                 u.previous = Some(old);
                 u.cell.store(Arc::new(proposal.to_params.clone()));
                 u.last_evolution_ms = now_ms;
                 u.evolution_count += 1;
-                u.scaffold(&cfg, now_ms);
+                u.scaffold(&cfg, exec_delay_ms, now_ms);
                 proposal.state = ProposalState::Accepted;
                 proposal.decided_by = Some(by);
                 proposal.decided_at_ms = Some(now_ms);
@@ -1282,8 +1491,9 @@ impl ShadowEvolution {
         if now_ms - self.last_cycle_ms < self.cfg.evolution_cycle_secs * 1000 {
             return None;
         }
+        let exec_delay_ms = self.latency.effective_exec_delay_ms();
         for i in 0..self.units.len() {
-            self.units[i].scaffold_deep(&self.cfg, now_ms);
+            self.units[i].scaffold_deep(&self.cfg, exec_delay_ms, now_ms);
         }
         self.last_cycle_ms = now_ms;
         self.cycle_seq += 1;

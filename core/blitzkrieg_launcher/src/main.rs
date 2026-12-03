@@ -623,38 +623,21 @@ async fn main() -> anyhow::Result<()> {
         update_auto: args.update_auto.unwrap_or(false),
         update_interval_secs: args.update_interval_secs.unwrap_or(0).max(0) as u64,
         shadow_evolution_enabled: args.shadow_evolution,
-        shadow_evolution_tuning: if args.se_min_samples.is_some()
-            || args.se_cooldown_secs.is_some()
-            || args.se_min_obs_secs.is_some()
-            || args.se_eval_window_secs.is_some()
-            || args.se_max_gradient.is_some()
-            || args.se_variant_count.is_some()
-            || args.se_audit_dir.is_some()
-            || args.se_min_win_rate.is_some()
-            || args.se_min_profit_factor.is_some()
-            || args.se_auto_evolve.is_some()
-            || args.se_cycle_secs.is_some()
-            || args.se_ttl_secs.is_some()
-            || args.se_deep_dims.is_some()
-        {
-            Some(blitzkrieg_core::service::ShadowEvolutionTuning {
-                min_sample_count: args.se_min_samples,
-                cooldown_secs: args.se_cooldown_secs,
-                min_observation_secs: args.se_min_obs_secs,
-                evaluation_window_secs: args.se_eval_window_secs,
-                max_gradient: args.se_max_gradient,
-                variant_count: args.se_variant_count,
-                min_win_rate_improvement: args.se_min_win_rate,
-                min_profit_factor_improvement: args.se_min_profit_factor,
-                audit_dir: args.se_audit_dir.clone(),
-                auto_evolve: args.se_auto_evolve,
-                evolution_cycle_secs: args.se_cycle_secs,
-                proposal_ttl_secs: args.se_ttl_secs,
-                deep_dims: args.se_deep_dims,
-            })
-        } else {
-            None
-        },
+        shadow_evolution_tuning: Some(blitzkrieg_core::service::ShadowEvolutionTuning {
+            min_sample_count: args.se_min_samples,
+            cooldown_secs: args.se_cooldown_secs,
+            min_observation_secs: args.se_min_obs_secs,
+            evaluation_window_secs: args.se_eval_window_secs,
+            max_gradient: args.se_max_gradient,
+            variant_count: args.se_variant_count,
+            min_win_rate_improvement: args.se_min_win_rate,
+            min_profit_factor_improvement: args.se_min_profit_factor,
+            audit_dir: args.se_audit_dir.clone(),
+            auto_evolve: Some(args.se_auto_evolve.unwrap_or(true)),
+            evolution_cycle_secs: args.se_cycle_secs,
+            proposal_ttl_secs: args.se_ttl_secs,
+            deep_dims: args.se_deep_dims,
+        }),
         assets: args.assets.clone(),
         min_round_age_sec: args.min_round_age,
         trend_confirm_sec: args.trend_confirm,

@@ -1434,6 +1434,11 @@ mod tests {
             srv.url.clone(),
             250,
         ));
+        // Yield to the accept loop before the client connects: on the
+        // current_thread runtime the first connect hangs until the FakeClob
+        // task reaches `listener.accept()` (same startup tick as the other
+        // poll tests). Without it the opening request never lands.
+        tokio::time::sleep(Duration::from_millis(5)).await;
         let first = srv.wait_for_requests(1).await;
         assert_eq!(first.len(), 1, "one opening poll");
 
@@ -1481,6 +1486,10 @@ mod tests {
             srv.url.clone(),
             5_000, // long interval: a cut must be the only way to see poll 2 quickly
         ));
+        // Same startup tick: with no yield the first connect can hang against
+        // an accept loop that has not armed yet, and the 5 s interval makes
+        // that a full timeout rather than a retry.
+        tokio::time::sleep(Duration::from_millis(5)).await;
         let _ = srv.wait_for_requests(1).await;
         ctl_tx.send(vec![b.clone()]).await.expect("send new set");
         let after = srv.wait_for_requests(2).await;

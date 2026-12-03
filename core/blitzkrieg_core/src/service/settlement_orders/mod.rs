@@ -18,9 +18,9 @@ use std::collections::HashSet;
 use super::config::COUNTER_DECISIVE_HIGH;
 use super::config::EXIT_REASON_TABLE_MAX;
 use super::helpers::{
-    BENIGN_CLOSE_DIVERGENCE_ATTEMPTS, FREEZE_ON_REJECTS, MAX_PLACE_ATTEMPTS, dec_json,
-    escalation_delay_ms, is_close_intent, is_position_already_gone, reject_backoff_ms,
-    strategy_acc_key,
+    BENIGN_CLOSE_DIVERGENCE_ATTEMPTS, FREEZE_ON_REJECTS, MAX_PLACE_ATTEMPTS,
+    close_book_miss_backoff_ms, dec_json, escalation_delay_ms, is_close_intent,
+    is_position_already_gone, reject_backoff_ms, strategy_acc_key,
 };
 use super::{CloseCredential, CloseCredentialLine, Core, parse_direction};
 

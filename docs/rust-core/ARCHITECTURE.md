@@ -24,9 +24,8 @@ outline: [2, 3]
 ```
 ┌──────────────────────────────────────────────────────┐
 │  用户层（User Layer）                                 │
-│  ├─ 策略逻辑文件（user_layer/strategies/*.rs|*.toml） │
-│  ├─ UI（ui/）                                         │
-│  └─ 参数编排与日志渲染（src/skills, src/core runner） │
+│  ├─ 策略包（user_layer/strategies_lua/ + cdylib）     │
+│  └─ UI 与网关（ui/ui_kit、ui/ui_kit_panel、webui）    │
 │  ⚠ 只表达"意图"，不执行"交易"                        │
 └──────────────────────────────────────────────────────┘
                         │ UDS JSON-RPC（Signal / Config / Event）
@@ -157,7 +156,7 @@ per-strategy 限额/分账。策略标签贯穿订单（`OrderRequest.strategy`�
 | 契约 | `Extension`（`on_load`/`on_unload`） | `MarketPlugin`（`DataFeed`/`MarketDiscovery`/`OrderExecutor`） |
 | 能力 | 只能 `emit`/`log`/读策略名——**无交易能力** | 经 `MarketHost` 推行情、取订单、报成交 |
 | IPC | `extension.list/enable/disable` | `market.list`（含 `active`） |
-| 现存 | 内建示例 `ChainlinkExtension`（installed，默认未启用） | 官方 `polymarket`（默认编译并 active） |
+| 现存 | 内建示例 `ChainlinkExtension`（installed，默认未启用） | `polymarket`、`kalshi`、`predictfun`、`polysimulator`（另含通知插件 `notify_telegram`、`notify_wecom`） |
 
 `Extension` 是**生命周期钩子**，**刻意不给交易能力**；`MarketPlugin` 才是"市场接入点"。
 新增一个市场 = 实现 `MarketPlugin` 并加一个 Cargo feature；新增一个生命周期钩子 = 实现 `Extension`。
@@ -211,9 +210,7 @@ venue/feed/discovery/gamma 从内核**物理迁出**到扩展，行为逐笔等�
 
 ## 7.6 多账户账本（E28，DEV_V0_3 §9）
 
-账户是**部署事实**，不是运行时对象：`user_layer/configs/accounts.toml` 装载失败
-→ 内核拒绝启动（fail-closed）；文件缺失 → 单一 `default` 账户（0.2 部署零改动）。
-运行时**从不隐式建账本**——未知账户显式拒绝（`unknown account`，反向验收 C）。
+账户与风控现持久化在 SQLite（`data/blitzkrieg.sqlite`，`accounts.toml` 已退役，`.env` 仅作启动期只读回退），并支持面板通过 `account.create` / `account.remove` 等显式指令管理；无显式账户配置时回落单一 `default` 账户。运行时**从不隐式建账本**——下单命中未知账户显式拒绝（`unknown account`，反向验收 C）。
 
 | 件 | 语义 |
 |:--|:--|
@@ -274,24 +271,26 @@ systemic 字样）+ 武装读数（toml 来源）+ 缩量真实（下单尺寸 =
 ## 8. 目录
 
 ```
-market_api/               # 市场契约（无内部依赖；内核与扩展共享）
-Blitzkrieg_core/          # Rust 内核（零市场代码）
-├── src/
-│   ├── strategies/       # 多策略宿主契约（内核 0 策略：契约 + 外挂适配 + test 适配器）
-│   ├── strategy_engine/  # 用户策略加载/校验/独立注册表（mod/loader）
-│   ├── market/           # 接缝：mod（选择/注册）/ host / registry
-│   ├── order/            # 订单语义（re-export market_api）
-│   ├── extension/        # 扩展系统（生命周期/审计，与 market 插件分离）
-│   ├── scanner.rs        # 回合时序数学（市场无关）
-│   ├── ledger_api.rs risk_context.rs
-│   └── （既有 P0–P5 模块）
-extensions/polymarket/    # 官方 Polymarket 市场插件（独立 crate：rlib+cdylib）
-├── src/ venue.rs live.rs feed.rs discovery.rs gamma.rs plugin.rs
-ui/                       # Rust 呈现层，分三个 crate：
-├── ui_kit/               #   纯展示层 + 网关（ui_kit_web 服务面板与 /api）；无交易逻辑
-├── ui_kit_panel/         #   终端面板（TUI）
+core/
+├── bk_contract/          # 叶子市场插件契约（仅 serde / rust_decimal）
+├── market_api/           # 市场扩展与通用抽象契约
+├── data_model/           # 行情与数据流叶子契约
+├── blitzkrieg_core/      # Rust 交易内核（零市场代码、零交易所 SDK）
+│   └── src/              #   strategies/ · strategy_engine/ · market/ · ome/ · risk/ · ledger/ · ipc/ · arbitration/
+└── blitzkrieg_launcher/  # 外部组合根（唯一链接各市场/通知扩展并产出 blitzkrieg-core 二进制）
+extensions/
+├── polymarket/           # Polymarket 插件（封装官方 rs-clob-client-v2 + nex.rs / ws_book.rs / books_fetch.rs / redeem.rs）
+├── kalshi/               # Kalshi 市场插件（RSA-PSS 签名 + 限流）
+├── predictfun/           # predict.fun 市场插件（alloy EIP-712 + JWT/API-Key）
+├── polysimulator/        # 本地仿真撮合插件
+├── chainlink/            # Chainlink RTDS 60s TWAP 数据源
+├── notify_telegram/      # Telegram 告警通知插件
+└── notify_wecom/         # 企业微信告警通知插件
+ui/                       # Rust 呈现层与前端：
+├── ui_kit/               #   纯展示层 + Web 网关（/api/*）；无交易逻辑
+├── ui_kit_panel/         #   终端面板（TUI）与单二进制启动器 blitzkrieg
 └── webapp/               #   Tauri 桌面壳（独立 workspace）+ webui/（Vue 3 + Vite 前端源码）
-user_layer/               # 用户层策略逻辑（strategy_api / parity_* / strategies）与配置
+user_layer/               # 策略契约与包（strategy_api / lua_runtime / strategies_lua / parity_*）
 scripts/                  # 门禁与运维脚本（裸 Node，零 npm 依赖）
 docs/rust-core/           # 本文档集
 ```

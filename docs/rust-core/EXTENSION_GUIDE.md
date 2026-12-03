@@ -20,10 +20,10 @@ outline: [2, 3]
 
 | 类型 | 说明 | 示例 |
 |:---|:---|:---|
-| `market` | 新市场接入 | Polymarket（已实现）；Kalshi / OKX / Deribit（待做） |
-| `strategy` | 新策略引擎 | 疯狗策略、趋势策略 |
-| `ui` | 新界面 | Web UI、TUI、Telegram Bot |
-| `data` | 新数据源 | CoinGecko、Glassnode |
+| `market` | 新市场接入 | Polymarket、Kalshi、predict.fun、PolySimulator（均已实现于 `extensions/*`） |
+| `strategy` | 新策略引擎 | Lua 策略包（`user_layer/strategies_lua/`）、cdylib 策略 |
+| `ui` / `notify` | 界面与告警通知 | Web UI、TUI、`extensions/notify_telegram`、`extensions/notify_wecom` |
+| `data` | 新数据源 | `extensions/chainlink`（Chainlink 60s TWAP） |
 | `risk` | 新风控规则 | 最大杠杆、相关性风控 |
 
 ## 2. 契约
@@ -79,6 +79,8 @@ pub trait MarketPlugin: Send + Sync {
 
 **依赖方向（硬性）**：`bk_contract ← 内核`、`bk_contract ← 扩展`；扩展**不得**依赖内核
 或另一个扩展（#841：依赖环之外，反向边本身就破坏插件/内核边界）。参考实现：`extensions/polymarket/`。
+
+**SDK 封装原则**：若目标交易所提供官方 Rust SDK（例如 Polymarket 的 [`rs-clob-client-v2`](https://github.com/Polymarket/rs-clob-client-v2)），市场插件应尽量基于官方 SDK 做薄封装，将鉴权、签名、WS 协议与 REST 类型委托给 SDK，避免重复造轮子；仅在官方未提供 Rust SDK 时（如 Kalshi、predict.fun）保留自研薄客户端并与官方 OpenAPI / AsyncAPI 规范对齐。
 
 **装配与选择**：扩展是 workspace 成员，用 Cargo feature 静态链接进**组合根**
 `core/blitzkrieg_launcher`（#841 起内核不再链接任何插件）；仓库里**唯一**点名市场的
@@ -169,16 +171,15 @@ discovered → installed → enabled → (running) → disabled → uninstalled
 [meta]
 name = "chainlink"
 version = "0.1.0"
-extension_type = "market"
+extension_type = "data"
 enabled = false
-description = "Binance spot market adapter (extension-point proof)"
+description = "Chainlink RTDS reference price feed (extension-point proof)"
 
 [dependencies]
 blitzkrieg_core = ">=0.1.0"
 
 [market]
-data_endpoint = "wss://stream.binance.com:9443/ws"
-symbols = ["BTCUSDT", "ETHUSDT"]
+symbols = ["BTC", "ETH", "SOL", "XRP"]
 trading_enabled = false
 
 [risk]

@@ -105,20 +105,25 @@ fn fill_token_id(ticker: &str, side_yes: bool) -> String {
 }
 
 /// Which side of the book a fill's price belongs to: the venue reports the
-/// executed price as either a yes or a no price; exactly one is present.
+/// executed price as either a yes or a no price (fixed-point dollars or legacy cents).
 fn fill_is_yes(fill: &crate::rest::KalshiFill) -> bool {
-    if fill.yes_price.is_some() {
+    if fill.yes_price_dollars.is_some() || fill.yes_price.is_some() {
         true
     } else {
-        fill.no_price.is_none() || fill.side.trim().eq_ignore_ascii_case("yes")
+        (fill.no_price_dollars.is_none() && fill.no_price.is_none())
+            || fill.side.trim().eq_ignore_ascii_case("yes")
     }
 }
 
-fn fill_price_cents(fill: &crate::rest::KalshiFill) -> Option<Decimal> {
+fn fill_price_prob(fill: &crate::rest::KalshiFill) -> Option<Decimal> {
     if fill_is_yes(fill) {
-        fill.yes_price
+        fill.yes_price_dollars
+            .filter(|p| *p > Decimal::ZERO && *p < Decimal::ONE)
+            .or_else(|| fill.yes_price.and_then(cents_to_prob))
     } else {
-        fill.no_price
+        fill.no_price_dollars
+            .filter(|p| *p > Decimal::ZERO && *p < Decimal::ONE)
+            .or_else(|| fill.no_price.and_then(cents_to_prob))
     }
 }
 
@@ -134,8 +139,7 @@ fn created_to_ms(raw: &Option<String>) -> i64 {
 /// read is skipped by the caller with a log line — never forwarded as garbage.
 fn to_venue_trade(fill: &crate::rest::KalshiFill) -> Option<VenueTradeInfo> {
     let side_yes = fill_is_yes(fill);
-    let cents = fill_price_cents(fill)?;
-    let prob = cents_to_prob(cents)?;
+    let prob = fill_price_prob(fill)?;
     let size = fill.count;
     if size <= Decimal::ZERO {
         return None;
@@ -556,6 +560,8 @@ mod tests {
             side: "yes".into(),
             action: "buy".into(),
             count: Decimal::from(5),
+            yes_price_dollars: None,
+            no_price_dollars: None,
             yes_price: Some(Decimal::from(43)),
             no_price: None,
             created_time: Some("2026-10-14T10:00:00Z".into()),
@@ -565,6 +571,22 @@ mod tests {
         assert_eq!(trade.price, Decimal::new(43, 2));
         assert_eq!(trade.size, Decimal::from(5));
 
+        let fp_fill = crate::rest::KalshiFill {
+            trade_id: "t1b".into(),
+            order_id: "o1b".into(),
+            ticker: "KXBTC-26-OCT05".into(),
+            side: "yes".into(),
+            action: "buy".into(),
+            count: Decimal::from(2),
+            yes_price_dollars: Some(Decimal::new(45, 3)),
+            no_price_dollars: None,
+            yes_price: None,
+            no_price: None,
+            created_time: None,
+        };
+        let fp_trade = to_venue_trade(&fp_fill).expect("sub-cent fp fill maps");
+        assert_eq!(fp_trade.price, Decimal::new(45, 3));
+
         let no_fill = crate::rest::KalshiFill {
             trade_id: "t2".into(),
             order_id: "o2".into(),
@@ -572,6 +594,8 @@ mod tests {
             side: "no".into(),
             action: "buy".into(),
             count: Decimal::from(3),
+            yes_price_dollars: None,
+            no_price_dollars: None,
             yes_price: None,
             no_price: Some(Decimal::from(57)),
             created_time: None,
@@ -590,6 +614,8 @@ mod tests {
             side: "yes".into(),
             action: "buy".into(),
             count: Decimal::ZERO,
+            yes_price_dollars: None,
+            no_price_dollars: None,
             yes_price: Some(Decimal::from(43)),
             no_price: None,
             created_time: None,

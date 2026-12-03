@@ -82,6 +82,12 @@ const makeCore = (socketPath, extraArgs = []) => new CoreClient({
   noTradeLog: true,     // these harnesses assert via events/positions, never the persisted ledger
   noOrderLog: true,     // and must not restore a prior harness's resting orders
   noPositionLog: true,  // nor its open positions (keeps co-located cores independent)
+  // The entry-only slippage guard is a separate risk feature with its own
+  // kernel tests. Pinning it off here keeps the order-machine fixtures from
+  // being refused by an unrelated guard (its `0.40 vs 0.45` outside-the-limit
+  // probe is a deliberate 0.05 gap, above the 0.02 default), so this gate
+  // continues to describe FOK/ledger semantics and nothing else.
+  envExtra: { BK_MAX_SLIPPAGE_TOLERANCE: '0' },
   extraArgs,
 });
 
@@ -287,7 +293,10 @@ try {
   check('kill switch blocks placement', killedCode === 'KILL_SWITCH_ACTIVE', `got ${killedCode}`);
   await rpc.resume(c);
 } catch (e) {
-  check('kill switch harness', false, e?.stack || e);
+  // This catch spans the whole order-layer block (sections 1-7), not just the
+  // kill switch below it. Naming it after the last section sent the earlier
+  // slippage-guard failure to the wrong feature; say what the block is.
+  check('order-layer harness', false, e?.stack || e);
 } finally {
   await c.stop();
 }

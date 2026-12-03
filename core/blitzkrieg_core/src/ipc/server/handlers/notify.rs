@@ -1,19 +1,10 @@
 use super::prelude::*;
-use crate::notify::NotifyConfigUpdate;
+use crate::notify::{NOTIFY_SETTINGS_ACCOUNT, NotifyConfigUpdate, setting_keys};
 use crate::schema::*;
 use crate::store::AccountScope;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::Duration;
-
-const KEY_NOTIFY_PLUGINS: &str = "BK_NOTIFY_PLUGINS";
-const KEY_NOTIFY_COOLDOWN: &str = "BK_NOTIFY_COOLDOWN_SECS";
-const KEY_TG_CHAT_ID: &str = "BK_NOTIFY_TELEGRAM_CHAT_ID";
-const KEY_TG_TOKEN: &str = "BK_NOTIFY_TELEGRAM_BOT_TOKEN";
-const KEY_CLAWBOT_BOT_TOKEN: &str = "BK_NOTIFY_CLAWBOT_BOT_TOKEN";
-const KEY_CLAWBOT_USER_ID: &str = "BK_NOTIFY_CLAWBOT_USER_ID";
-const KEY_CLAWBOT_BASE_URL: &str = "BK_NOTIFY_CLAWBOT_BASE_URL";
-const KEY_CLAWBOT_CONTEXT_TOKEN: &str = "BK_NOTIFY_CLAWBOT_CONTEXT_TOKEN";
 
 const DEFAULT_CLAWBOT_API_BASE: &str = "https://ilinkai.weixin.qq.com";
 
@@ -144,77 +135,82 @@ pub(crate) async fn handle_notify(
                 let mut persist_note: Option<String> = None;
 
                 if let Some(store) = guard.store.as_deref() {
-                    let default_acc = blitzkrieg_market_api::AccountId::from("default");
+                    let default_acc =
+                        blitzkrieg_market_api::AccountId::from(NOTIFY_SETTINGS_ACCOUNT);
                     let scope = AccountScope::new(&default_acc);
                     let plugins_val = status.enabled_plugins.join(",");
                     let cooldown_val = status.cooldown_secs.to_string();
                     let settings_res = store
-                        .put_setting(
-                            scope,
-                            KEY_NOTIFY_PLUGINS,
-                            if plugins_val.is_empty() {
-                                None
-                            } else {
-                                Some(plugins_val.as_str())
-                            },
-                        )
+                        // Empty values are stored, not deleted: "" is the
+                        // durable spelling of an explicit clear, so the boot
+                        // restore can override a stale BK_NOTIFY_* env value
+                        // instead of resurrecting a channel the operator turned
+                        // off.
+                        .put_setting(scope, setting_keys::PLUGINS, Some(plugins_val.as_str()))
                         .and_then(|_| {
                             store.put_setting(
                                 scope,
-                                KEY_NOTIFY_COOLDOWN,
+                                setting_keys::COOLDOWN_SECS,
                                 Some(cooldown_val.as_str()),
                             )
                         })
                         .and_then(|_| {
                             store.put_setting(
                                 scope,
-                                KEY_TG_CHAT_ID,
-                                status.telegram.chat_id.as_deref(),
+                                setting_keys::TELEGRAM_CHAT_ID,
+                                Some(status.telegram.chat_id.as_deref().unwrap_or("")),
                             )
                         })
                         .and_then(|_| {
                             store.put_setting(
                                 scope,
-                                KEY_CLAWBOT_USER_ID,
-                                status.clawbot.user_id.as_deref(),
+                                setting_keys::CLAWBOT_USER_ID,
+                                Some(status.clawbot.user_id.as_deref().unwrap_or("")),
                             )
                         })
                         .and_then(|_| {
                             store.put_setting(
                                 scope,
-                                KEY_CLAWBOT_BASE_URL,
-                                status.clawbot.base_url.as_deref(),
+                                setting_keys::CLAWBOT_BASE_URL,
+                                Some(status.clawbot.base_url.as_deref().unwrap_or("")),
                             )
                         });
 
                     let mut secret_vars = BTreeMap::new();
                     let mut reset_keys: Vec<&str> = Vec::new();
                     if clear_telegram_bot_token {
-                        reset_keys.push(KEY_TG_TOKEN);
+                        reset_keys.push(setting_keys::TELEGRAM_BOT_TOKEN);
                     } else if let Some(tok) = telegram_bot_token
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        secret_vars.insert(KEY_TG_TOKEN.to_string(), tok.to_string());
+                        secret_vars.insert(
+                            setting_keys::TELEGRAM_BOT_TOKEN.to_string(),
+                            tok.to_string(),
+                        );
                     }
                     if clear_clawbot_bot_token {
-                        reset_keys.push(KEY_CLAWBOT_BOT_TOKEN);
+                        reset_keys.push(setting_keys::CLAWBOT_BOT_TOKEN);
                     } else if let Some(tok) = clawbot_bot_token
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        secret_vars.insert(KEY_CLAWBOT_BOT_TOKEN.to_string(), tok.to_string());
+                        secret_vars
+                            .insert(setting_keys::CLAWBOT_BOT_TOKEN.to_string(), tok.to_string());
                     }
                     if clear_clawbot_context_token {
-                        reset_keys.push(KEY_CLAWBOT_CONTEXT_TOKEN);
+                        reset_keys.push(setting_keys::CLAWBOT_CONTEXT_TOKEN);
                     } else if let Some(tok) = clawbot_context_token
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
-                        secret_vars.insert(KEY_CLAWBOT_CONTEXT_TOKEN.to_string(), tok.to_string());
+                        secret_vars.insert(
+                            setting_keys::CLAWBOT_CONTEXT_TOKEN.to_string(),
+                            tok.to_string(),
+                        );
                     }
 
                     let cred_res = if !secret_vars.is_empty() || !reset_keys.is_empty() {
@@ -366,27 +362,28 @@ pub(crate) async fn handle_notify(
                     let mut persisted = false;
                     let mut persist_note: Option<String> = None;
                     if let Some(store) = guard.store.as_deref() {
-                        let default_acc = blitzkrieg_market_api::AccountId::from("default");
+                        let default_acc =
+                            blitzkrieg_market_api::AccountId::from(NOTIFY_SETTINGS_ACCOUNT);
                         let scope = AccountScope::new(&default_acc);
                         let plugins_val = status.enabled_plugins.join(",");
                         let settings_res = store
-                            .put_setting(scope, KEY_NOTIFY_PLUGINS, Some(plugins_val.as_str()))
+                            .put_setting(scope, setting_keys::PLUGINS, Some(plugins_val.as_str()))
                             .and_then(|_| {
                                 store.put_setting(
                                     scope,
-                                    KEY_CLAWBOT_USER_ID,
+                                    setting_keys::CLAWBOT_USER_ID,
                                     Some(user_id.as_str()),
                                 )
                             })
                             .and_then(|_| {
                                 store.put_setting(
                                     scope,
-                                    KEY_CLAWBOT_BASE_URL,
+                                    setting_keys::CLAWBOT_BASE_URL,
                                     Some(final_base_url.as_str()),
                                 )
                             });
                         let mut secret_vars = BTreeMap::new();
-                        secret_vars.insert(KEY_CLAWBOT_BOT_TOKEN.to_string(), bot_token);
+                        secret_vars.insert(setting_keys::CLAWBOT_BOT_TOKEN.to_string(), bot_token);
                         let cred_res = store.save_credentials(&secret_vars, &[]);
                         match (settings_res, cred_res) {
                             (Ok(_), Ok(())) => persisted = true,

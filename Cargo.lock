@@ -4393,6 +4393,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rust_decimal",
  "rust_decimal_macros",
+ "rustls",
  "serde_json",
  "sha2",
  "tokio",

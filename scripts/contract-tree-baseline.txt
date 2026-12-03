@@ -116,8 +116,8 @@ blitzkrieg-notify-clawbot :: base64
 blitzkrieg-notify-clawbot :: reqwest
 blitzkrieg-notify-clawbot :: serde
 blitzkrieg-notify-clawbot :: serde_json
-blitzkrieg-notify-telegram :: reqwest
-blitzkrieg-notify-telegram :: serde_json
+blitzkrieg-notify-telegram :: teloxide-core
+blitzkrieg-notify-telegram :: url
 blitzkrieg-onchain-pull :: futures-util
 blitzkrieg-onchain-pull :: reqwest
 blitzkrieg-onchain-pull :: rust_decimal

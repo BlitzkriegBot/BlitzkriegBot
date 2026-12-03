@@ -73,7 +73,8 @@
 
 set -eu
 
-repo_root=$(cd "$(dirname "$0")/.." && pwd)
+script_dir=$(cd "$(dirname "$0")" && pwd)
+repo_root="${BLITZKRIEG_UPGRADE_ROOT:-$(cd "$script_dir/.." && pwd)}"
 build_wt="$repo_root/target/bk-main-build"
 release="$repo_root/target/release"
 # The upgrade SOURCE is two knobs, because a local Gitea runs ahead of the
@@ -356,15 +357,17 @@ cd "$repo_root"
 REPO_ROOT="$repo_root"
 BUILD_WT="$build_wt"
 export REPO_ROOT BUILD_WT INCLUDE_STRATEGIES CLEAN_BUILD REBUILD_WEBUI ARTIFACTS DYLIB_DIRS DIST_DIR LUA_STRATEGIES_DIR UPGRADE_SCRIPTS
-lib="$repo_root/scripts/lib/upgrade-artifacts.sh"
+lib="$script_dir/lib/upgrade-artifacts.sh"
 [ -f "$lib" ] || die "$lib is missing — this checkout is incomplete"
 . "$lib"
-wtlib="$repo_root/scripts/lib/upgrade-worktree.sh"
+wtlib="$script_dir/lib/upgrade-worktree.sh"
 [ -f "$wtlib" ] || die "$wtlib is missing — this checkout is incomplete"
 . "$wtlib"
 
-step "0. fetch $UPGRADE_REMOTE_NAME ($UPGRADE_REMOTE_URL), resolve source"
-ua_remote_fetch "$repo_root" "$UPGRADE_REMOTE_NAME" "$UPGRADE_REMOTE_URL"
+if [ "${BLITZKRIEG_UPGRADE_REEXECED:-0}" != "1" ]; then
+  step "0. fetch $UPGRADE_REMOTE_NAME ($UPGRADE_REMOTE_URL), resolve source"
+  ua_remote_fetch "$repo_root" "$UPGRADE_REMOTE_NAME" "$UPGRADE_REMOTE_URL"
+fi
 SRC_SHA=$(git -C "$repo_root" rev-parse "$UPGRADE_REMOTE_NAME/$SOURCE_REF")
 # --short=12 because that is what the build stamps into the binary: build.rs
 # (the core/build_info crate's) runs `git rev-parse --short=12 HEAD`. A plain
@@ -372,23 +375,55 @@ SRC_SHA=$(git -C "$repo_root" rev-parse "$UPGRADE_REMOTE_NAME/$SOURCE_REF")
 # `g<sha>` in `.core-lock`, which would turn the identity check in step 7 into a
 # guaranteed failure — every upgrade would build, install, then roll itself back.
 SRC_SHORT=$(git rev-parse --short=12 "$SRC_SHA")
-echo "source: $UPGRADE_REMOTE_NAME/$SOURCE_REF @ $SRC_SHORT (scope=$scope_label, mode=$mode_label)"
+if [ "${BLITZKRIEG_UPGRADE_REEXECED:-0}" != "1" ]; then
+  echo "source: $UPGRADE_REMOTE_NAME/$SOURCE_REF @ $SRC_SHORT (scope=$scope_label, mode=$mode_label)"
 
-step "1. production build worktree → source"
-# Create it when it is gone (or recreate a broken one) before touching it: the
-# worktree lives under target/, so a clean-up between upgrades must cost a cold
-# build, not the deploy. A worktree belonging to a different repository is
-# refused rather than built from.
-ua_wt_ensure "$repo_root" "$build_wt" "$SRC_SHA"
-ua_remote_fetch "$build_wt" "$UPGRADE_REMOTE_NAME" "$UPGRADE_REMOTE_URL"
-git -C "$build_wt" checkout --detach "$SRC_SHA"
-# #1199 eleventh audit: a clean tree builds a clean version stamp. The detached
-# checkout resets tracked files, but leftover untracked files from a previous
-# build (or a partial run) would make build_info stamp `dirty` into the binary.
-# git clean -fd (NOT -x) removes untracked non-ignored files while keeping the
-# target/ and node_modules caches that make repeated upgrades fast.
-git -C "$build_wt" reset --hard --quiet
-git -C "$build_wt" clean -fd --quiet
+  step "1. production build worktree → source"
+  # Create it when it is gone (or recreate a broken one) before touching it: the
+  # worktree lives under target/, so a clean-up between upgrades must cost a cold
+  # build, not the deploy. A worktree belonging to a different repository is
+  # refused rather than built from.
+  ua_wt_ensure "$repo_root" "$build_wt" "$SRC_SHA"
+  ua_remote_fetch "$build_wt" "$UPGRADE_REMOTE_NAME" "$UPGRADE_REMOTE_URL"
+  git -C "$build_wt" checkout --detach "$SRC_SHA"
+  # #1199 eleventh audit: a clean tree builds a clean version stamp. The detached
+  # checkout resets tracked files, but leftover untracked files from a previous
+  # build (or a partial run) would make build_info stamp `dirty` into the binary.
+  # git clean -fd (NOT -x) removes untracked non-ignored files while keeping the
+  # target/ and node_modules caches that make repeated upgrades fast.
+  git -C "$build_wt" reset --hard --quiet
+  git -C "$build_wt" clean -fd --quiet
+
+  # Self-bootstrap: if the target commit updated any upgrade script, re-exec
+  # directly from the newly checked-out build worktree so the current run
+  # immediately uses the latest build/gate/env/restart pipeline.
+  if [ -f "$build_wt/scripts/upgrade.sh" ]; then
+    _self_changed=0
+    for _rel in $UPGRADE_SCRIPTS; do
+      if [ -f "$build_wt/$_rel" ]; then
+        if [ ! -f "$repo_root/$_rel" ] || ! cmp -s "$repo_root/$_rel" "$build_wt/$_rel"; then
+          _self_changed=1
+          break
+        fi
+      fi
+    done
+    if [ "$_self_changed" = "1" ]; then
+      step "1a. self-update upgrade scripts → re-execing from source ($SRC_SHORT)"
+      set --
+      [ "$CHECK_ONLY" = "1" ] && set -- "$@" --check
+      [ "$INCLUDE_STRATEGIES" = "1" ] && set -- "$@" --full
+      [ "$CLEAN_BUILD" = "1" ] && set -- "$@" --clean
+      [ "$REBUILD_WEBUI" = "1" ] && set -- "$@" --rebuild-webui
+      [ "$FULL_WORKSPACE" = "1" ] && set -- "$@" --full-workspace
+      case "$GATE_MODE" in
+        unit) set -- "$@" --unit-gate ;;
+        full) set -- "$@" --full-gate ;;
+        skip) set -- "$@" --skip-gate ;;
+      esac
+      exec env BLITZKRIEG_UPGRADE_REEXECED=1 BLITZKRIEG_UPGRADE_ROOT="$repo_root" sh "$build_wt/scripts/upgrade.sh" "$@"
+    fi
+  fi
+fi
 
 step "1b. plan ($scope_label / $mode_label)"
 DEPLOYED_SHA_FILE="$repo_root/data/update/deployed-sha"

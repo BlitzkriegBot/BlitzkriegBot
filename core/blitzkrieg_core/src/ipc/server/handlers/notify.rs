@@ -47,6 +47,18 @@ fn resolve_clawbot_base_url(raw: Option<&str>) -> String {
         .to_string()
 }
 
+fn encode_query_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 pub(crate) async fn handle_notify(
     method: &str,
     core: &Arc<AsyncMutex<Core>>,
@@ -296,10 +308,10 @@ pub(crate) async fn handle_notify(
                 .timeout(Duration::from_secs(38))
                 .build()
                 .map_err(|e| (-32000, format!("初始化 ClawBot HTTP 客户端失败: {e}"), None))?;
-            let url = format!("{base_url}/ilink/bot/get_qrcode_status");
+            let encoded_qr = encode_query_component(qrcode);
+            let url = format!("{base_url}/ilink/bot/get_qrcode_status?qrcode={encoded_qr}");
             let resp = client
                 .get(&url)
-                .query(&[("qrcode", qrcode)])
                 .header("iLink-App-ClientVersion", "1")
                 .send()
                 .await

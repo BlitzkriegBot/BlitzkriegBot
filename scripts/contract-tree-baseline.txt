@@ -101,6 +101,7 @@ blitzkrieg-kalshi :: url
 blitzkrieg-launcher :: anyhow
 blitzkrieg-launcher :: rust_decimal
 blitzkrieg-launcher :: rust_decimal_macros
+blitzkrieg-launcher :: rustls
 blitzkrieg-launcher :: serde_json
 blitzkrieg-launcher :: tokio
 blitzkrieg-launcher :: tracing

@@ -940,6 +940,7 @@ impl Core {
             virtual_accounts,
             place_cooldowns: HashMap::new(),
             escalation_skips: HashSet::new(),
+            pending_escalations: HashMap::new(),
             pending_venue_cancels: Vec::new(),
             pending_cancels_len: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             order_activity_notify: Arc::new(tokio::sync::Notify::new()),

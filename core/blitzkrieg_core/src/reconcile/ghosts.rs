@@ -33,6 +33,22 @@ pub(super) fn detect_ghosts(
         .map(|o| (o.order_id.clone(), o.venue_order_id.clone()))
         .collect();
 
+    // Guard against degraded/truncated empty venue snapshots: when multiple
+    // venue-backed live orders exist locally yet the snapshot reports zero open
+    // orders AND zero trades, skip mass ghost-cancellation for this sweep so a
+    // transient empty REST response cannot prematurely release reservations.
+    let live_venue_orders = candidates
+        .iter()
+        .filter(|(cid, vid)| !skip.contains(cid) && vid.is_some())
+        .count();
+    if open.is_empty() && snap.trades.is_empty() && live_venue_orders >= 2 {
+        tracing::warn!(
+            live_venue_orders,
+            "reconcile ghost sweep skipped: venue returned empty open_order_ids and trades while multiple live venue orders exist"
+        );
+        return Ok(());
+    }
+
     for (core_id, venue_id) in candidates {
         if skip.contains(&core_id) {
             // Another venue's executor owns this order: this snapshot cannot

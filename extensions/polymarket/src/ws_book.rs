@@ -200,6 +200,22 @@ impl LocalBookStore {
     }
 }
 
+const MAX_WS_VENUE_LAG_MS: i64 = 5_000;
+
+/// Drop stale WS book/price frames whose venue timestamp lags the calibrated
+/// local clock by more than [`MAX_WS_VENUE_LAG_MS`]. Uncalibrated clocks or
+/// zero/synthetic timestamps pass through unchanged.
+fn is_ws_venue_stale(venue_ts_ms: i64, local_now_ms: i64) -> bool {
+    if venue_ts_ms <= 0 {
+        return false;
+    }
+    let Some(offset_ms) = crate::clock_guard::CLOCK_GUARD.last_offset_ms() else {
+        return false;
+    };
+    let lag_ms = (local_now_ms - venue_ts_ms) - offset_ms;
+    lag_ms > MAX_WS_VENUE_LAG_MS
+}
+
 fn set_health(tx: &watch::Sender<bool>, healthy: bool) {
     tx.send_if_modified(|cur| {
         if *cur == healthy {
@@ -390,6 +406,17 @@ pub async fn poly_ws_loop(
                     Some(Ok(book)) => {
                         last_rx = Instant::now();
                         events_in += 1;
+                        let ts = now_ms();
+                        if is_ws_venue_stale(book.timestamp, ts) {
+                            tracing::warn!(
+                                token = %book.asset_id,
+                                venue_ts_ms = book.timestamp,
+                                local_now_ms = ts,
+                                max_lag_ms = MAX_WS_VENUE_LAG_MS,
+                                "dropping stale ws book snapshot (venue_ts lag exceeded budget)"
+                            );
+                            continue;
+                        }
                         let (maybe_book, saw_market) = store.apply_book_update(&book, &subscribed);
                         if saw_market && !promoted_healthy {
                             promoted_healthy = true;
@@ -397,7 +424,6 @@ pub async fn poly_ws_loop(
                         }
                         if let Some(b) = maybe_book {
                             batches_emitted += 1;
-                            let ts = now_ms();
                             if ev_tx
                                 .send(FeedEvent::Books {
                                     books: vec![b],
@@ -428,6 +454,16 @@ pub async fn poly_ws_loop(
                     Some(Ok(pc)) => {
                         last_rx = Instant::now();
                         events_in += 1;
+                        let ts = now_ms();
+                        if is_ws_venue_stale(pc.timestamp, ts) {
+                            tracing::warn!(
+                                venue_ts_ms = pc.timestamp,
+                                local_now_ms = ts,
+                                max_lag_ms = MAX_WS_VENUE_LAG_MS,
+                                "dropping stale ws price_change frame (venue_ts lag exceeded budget)"
+                            );
+                            continue;
+                        }
                         let (batch, saw_market) = store.apply_price_change(&pc, &subscribed);
                         if saw_market && !promoted_healthy {
                             promoted_healthy = true;
@@ -435,7 +471,6 @@ pub async fn poly_ws_loop(
                         }
                         if !batch.is_empty() {
                             batches_emitted += 1;
-                            let ts = now_ms();
                             if ev_tx
                                 .send(FeedEvent::Books {
                                     books: batch,

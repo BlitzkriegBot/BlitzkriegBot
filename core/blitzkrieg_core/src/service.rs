@@ -321,6 +321,7 @@ pub struct Core {
     /// set as soon as the order stops being live, or when a later escalation
     /// actually goes through.
     escalation_skips: HashSet<String>,
+    pending_escalations: HashMap<OrderId, OrderRequest>,
     /// Venue cancels the core has already committed to locally (order marked
     /// Cancelled by a regime pull, round cleanup, escalation or explicit
     /// cancel) while the venue may still hold the order resting. The live

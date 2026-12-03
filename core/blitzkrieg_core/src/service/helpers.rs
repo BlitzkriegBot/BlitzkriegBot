@@ -233,6 +233,7 @@ pub(super) fn exit_intent_key(
         format!("{prefix}:{}:{suffix}:{account}", pos.token_id)
     }
 }
+
 /// Short retry spacing for close intents that missed a moving book (FAK/FOK
 /// no-match): a protective exit on a 5m/15m binary market must never sleep for
 /// 30s while the position collapses toward zero.

@@ -420,7 +420,7 @@ onUnmounted(() => {
             <img
               :src="qrImageSrc"
               alt="微信 ClawBot 登录二维码"
-              class="size-[160px] rounded-md border border-border/60 bg-white p-1.5"
+              class="size-[160px] rounded-md border border-border/60 bg-panel-2 p-1.5"
             />
             <div class="min-w-0 flex-1 space-y-1.5">
               <div class="flex items-center gap-2">

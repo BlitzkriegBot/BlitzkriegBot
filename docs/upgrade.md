@@ -133,6 +133,7 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 | `BLITZKRIEG_UPGRADE_REBUILD_WEBUI` | `0` | 设为 `1` 等价于 `--rebuild-webui`（强制清空并重建前端 `dist`） |
 | `BLITZKRIEG_UPGRADE_GATE_MODE` | `smoke` | 第 3a 步门禁模式：`smoke`（默认，兼容别名 `fast`，秒级二进制冒烟校验）/ `unit`（等价 `--unit-gate`）/ `full`（等价 `--full-gate`）/ `skip`（等价 `--skip-gate`） |
 | `BLITZKRIEG_UPGRADE_FULL_WORKSPACE` | `0` | 设为 `1` 等价于 `--full-workspace` |
+| `BLITZKRIEG_UPGRADE_AUTO_ENV` | `1` | 设为 `1`（默认）时，若 WebUI 构建检测到 Node.js 低于 22.6，自动通过 nvm / NodeSource / Homebrew 升级至 Node 22 LTS；设为 `0` 关闭自动升级环境 |
 
 `.env` 的读取规则（只针对前两个键）：
 

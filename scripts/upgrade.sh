@@ -96,9 +96,25 @@ if [ -f "$repo_root/.env" ]; then
   [ -n "$ENV_REF" ] && SOURCE_REF="$ENV_REF"
 fi
 
+# Ensure common user toolchain directories (cargo/local) are on PATH for
+# non-interactive shells, cron, and VPS root sessions.
+for _p in "$HOME/.cargo/bin" "$HOME/.local/bin"; do
+  if [ -d "$_p" ]; then
+    case ":$PATH:" in
+      *":$_p:"*) ;;
+      *) PATH="$_p:$PATH" ;;
+    esac
+  fi
+done
+export PATH
+
 # The launcher, the kernel, the venue extension the kernel dlopens, and the
 # terminal panel binary this checkout ships. All four are built by the workspace.
-ARTIFACTS="blitzkrieg blitzkrieg-core libpolymarket_extension.dylib ui_kit_panel"
+case "$(uname -s)" in
+  Darwin) DYLIB_EXT="dylib" ;;
+  *)      DYLIB_EXT="so" ;;
+esac
+ARTIFACTS="blitzkrieg blitzkrieg-core libpolymarket_extension.$DYLIB_EXT ui_kit_panel"
 # Checkout-relative trees that ship with a release but are not built here (#252).
 # `user_layer/strategies` is absent because that tree ships no strategies any
 # more: it is the empty drop-point for an operator's own crate (see its README),
@@ -157,12 +173,160 @@ rotate_run_log() {
   : > "$RUN_LOG"
 }
 
+# Check whether Node.js supports --experimental-strip-types (Node 22.6+),
+# required by WebUI check:all gates.
+node_ready() {
+  command -v node >/dev/null 2>&1 && node --experimental-strip-types -e '' >/dev/null 2>&1
+}
+
+# Automatically ensure Node.js 22+ is available when WebUI is in the upgrade
+# plan (enabled by default; disable with BLITZKRIEG_UPGRADE_AUTO_ENV=0).
+ensure_node_env() {
+  if node_ready; then
+    return 0
+  fi
+  cur_node=$(node -v 2>/dev/null || echo 'missing')
+  echo "node env: current Node.js ($cur_node) lacks --experimental-strip-types (requires Node 22.6+)"
+
+  # 1. Try existing nvm installation first.
+  if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+    echo "node env: activating Node 22 via nvm"
+    . "${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+    if ! nvm use 22 >/dev/null 2>&1; then
+      nvm install 22 >/dev/null 2>&1 && nvm alias default 22 >/dev/null 2>&1 && nvm use 22 >/dev/null 2>&1 || true
+    fi
+    if node_ready; then
+      echo "node env: ready ($(node -v))"
+      return 0
+    fi
+  fi
+
+  if [ "$AUTO_ENV" != "1" ]; then
+    die "Node.js 22.6+ is required for WebUI build/gates (current: $cur_node); upgrade Node.js to 22 LTS or rerun without BLITZKRIEG_UPGRADE_AUTO_ENV=0"
+  fi
+
+  # 2. Auto-upgrade Node.js to 22 LTS using platform package manager.
+  os_name=$(uname -s)
+  if [ "$os_name" = "Linux" ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+      if command -v apt-get >/dev/null 2>&1; then
+        echo "node env: installing Node.js 22 LTS via NodeSource (apt-get)"
+        curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs || true
+      elif command -v dnf >/dev/null 2>&1; then
+        echo "node env: installing Node.js 22 LTS via NodeSource (dnf)"
+        curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - && dnf install -y nodejs || true
+      elif command -v yum >/dev/null 2>&1; then
+        echo "node env: installing Node.js 22 LTS via NodeSource (yum)"
+        curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - && yum install -y nodejs || true
+      fi
+    elif command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+      if command -v apt-get >/dev/null 2>&1; then
+        echo "node env: installing Node.js 22 LTS via NodeSource (sudo apt-get)"
+        curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt-get install -y nodejs || true
+      elif command -v dnf >/dev/null 2>&1; then
+        echo "node env: installing Node.js 22 LTS via NodeSource (sudo dnf)"
+        curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo -E bash - && sudo dnf install -y nodejs || true
+      elif command -v yum >/dev/null 2>&1; then
+        echo "node env: installing Node.js 22 LTS via NodeSource (sudo yum)"
+        curl -fsSL https://rpm.nodesource.com/setup_22.x | sudo -E bash - && sudo yum install -y nodejs || true
+      fi
+    fi
+  elif [ "$os_name" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
+    echo "node env: installing Node.js 22 via Homebrew"
+    brew install node@22 || true
+    brew_node_prefix=$(brew --prefix node@22 2>/dev/null || true)
+    if [ -n "$brew_node_prefix" ] && [ -d "$brew_node_prefix/bin" ]; then
+      PATH="$brew_node_prefix/bin:$PATH"
+      export PATH
+    fi
+  fi
+
+  hash -r 2>/dev/null || true
+  if node_ready; then
+    echo "node env: upgraded and ready ($(node -v))"
+    return 0
+  fi
+
+  die "auto-upgrade to Node.js 22.6+ did not succeed (current: $(node -v 2>/dev/null || echo missing)); install Node.js 22 LTS manually and rerun"
+}
+
+# Detect how the live stack is supervised so stop/start/rollback never fight
+# systemd (Restart=on-failure), launchd (KeepAlive=true), or `blitzkrieg start`.
+detect_runtime_manager() {
+  os_name=$(uname -s)
+  if [ "$os_name" = "Linux" ] && command -v systemctl >/dev/null 2>&1; then
+    if [ "$(id -u)" -eq 0 ]; then
+      if systemctl is-active --quiet blitzkrieg.service 2>/dev/null || systemctl is-enabled --quiet blitzkrieg.service 2>/dev/null; then
+        echo "systemd-system"
+        return 0
+      fi
+    else
+      if systemctl --user is-active --quiet blitzkrieg.service 2>/dev/null || systemctl --user is-enabled --quiet blitzkrieg.service 2>/dev/null; then
+        echo "systemd-user"
+        return 0
+      fi
+    fi
+  elif [ "$os_name" = "Darwin" ] && command -v launchctl >/dev/null 2>&1; then
+    if launchctl print "gui/$(id -u)/com.blitzkrieg.bot" >/dev/null 2>&1; then
+      echo "launchd"
+      return 0
+    fi
+  fi
+  if [ -f "$repo_root/data/blitzkrieg.pid" ]; then
+    echo "daemon"
+    return 0
+  fi
+  echo "run"
+}
+
+stop_live_stack() {
+  case "$RUNTIME_MGR" in
+    systemd-system)
+      systemctl stop blitzkrieg.service || true
+      "$release/blitzkrieg" stop || true
+      ;;
+    systemd-user)
+      systemctl --user stop blitzkrieg.service || true
+      "$release/blitzkrieg" stop || true
+      ;;
+    launchd)
+      launchctl bootout "gui/$(id -u)/com.blitzkrieg.bot" >/dev/null 2>&1 || true
+      "$release/blitzkrieg" stop || true
+      ;;
+    *)
+      "$release/blitzkrieg" stop || true
+      ;;
+  esac
+}
+
+start_live_stack() {
+  case "$RUNTIME_MGR" in
+    systemd-system)
+      systemctl start blitzkrieg.service
+      ;;
+    systemd-user)
+      systemctl --user start blitzkrieg.service
+      ;;
+    launchd)
+      launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.blitzkrieg.bot.plist"
+      ;;
+    daemon)
+      "$release/blitzkrieg" start --replace
+      ;;
+    *)
+      rotate_run_log
+      nohup "$release/blitzkrieg" run >> "$RUN_LOG" 2>&1 &
+      ;;
+  esac
+}
+
 CHECK_ONLY=0
 INCLUDE_STRATEGIES=0
 CLEAN_BUILD=0
 REBUILD_WEBUI="${BLITZKRIEG_UPGRADE_REBUILD_WEBUI:-0}"
 FULL_WORKSPACE="${BLITZKRIEG_UPGRADE_FULL_WORKSPACE:-0}"
 GATE_MODE="${BLITZKRIEG_UPGRADE_GATE_MODE:-smoke}"
+AUTO_ENV="${BLITZKRIEG_UPGRADE_AUTO_ENV:-1}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -285,6 +449,7 @@ else
 fi
 
 if [ "$NEED_WEBUI" = "1" ]; then
+  ensure_node_env
   (
     cd "$build_wt/ui/webapp/webui"
     if [ "$CLEAN_BUILD" = "1" ] || [ "$REBUILD_WEBUI" = "1" ]; then
@@ -398,10 +563,16 @@ if [ "$NEED_CORE" = "1" ] || [ "$NEED_WEBUI" = "1" ] || \
   NEED_RESTART=1
 fi
 
+RUNTIME_MGR=$(detect_runtime_manager)
+ACTIVE_RUN_LOG="$RUN_LOG"
+case "$RUNTIME_MGR" in
+  daemon|launchd) ACTIVE_RUN_LOG="$repo_root/data/logs/blitzkrieg.log" ;;
+esac
+
 lock="$repo_root/data/trades/.core-lock"
 if [ "$NEED_RESTART" = "1" ]; then
-  step "5. stop the running stack (idempotent) and wait for the core to exit"
-  "$release/blitzkrieg" stop || true
+  step "5. stop the running stack (manager=$RUNTIME_MGR) and wait for the core to exit"
+  stop_live_stack
   pid=""
   i=0
   while [ "$i" -lt 30 ]; do
@@ -443,22 +614,18 @@ fi
 # on: the stack must never be left stopped by a failed upgrade (#244).
 rollback_and_die() {
   printf 'ERROR: %s\n' "$1" >&2
-  tail -30 "$RUN_LOG" >&2 || true
-  "$release/blitzkrieg" stop || true
+  tail -30 "$ACTIVE_RUN_LOG" >&2 || true
+  stop_live_stack
   sleep 2
   ua_rollback
-  # The tail -30 above already happened, so the evidence from the failed
-  # generation survives this rotation (issue 690).
-  rotate_run_log
-  nohup "$release/blitzkrieg" run >> "$RUN_LOG" 2>&1 &
+  start_live_stack || true
   sleep 10
   old=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$lock" 2>/dev/null || true)
   die "$2; the running core is now ${old:-unknown} (rollback: $ROLLBACK)"
 }
 
-step "7. start the stack and verify identity within ${READY_DEADLINE}s"
-rotate_run_log
-nohup "$release/blitzkrieg" run >> "$RUN_LOG" 2>&1 &
+step "7. start the stack (manager=$RUNTIME_MGR) and verify identity within ${READY_DEADLINE}s"
+start_live_stack
 ready=""
 i=0
 while [ "$i" -lt "$READY_DEADLINE" ]; do

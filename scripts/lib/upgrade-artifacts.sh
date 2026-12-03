@@ -413,12 +413,22 @@ ua_install() {
 # Byte-for-byte comparison of what landed against what was staged. A `cp` that
 # ran out of disk is the failure this catches, and it must be caught BEFORE the
 # stack is restarted on the half-written set.
+ua_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    ua_die "neither sha256sum nor shasum is installed"
+  fi
+}
+
 ua_verify() {
   if [ -d "$STAGE/bin" ]; then
     for f in $ARTIFACTS; do
       [ -f "$STAGE/bin/$f" ] || continue
-      want=$(shasum -a 256 "$STAGE/bin/$f" | awk '{print $1}')
-      got=$(shasum -a 256 "$REPO_ROOT/target/release/$f" | awk '{print $1}')
+      want=$(ua_sha256 "$STAGE/bin/$f")
+      got=$(ua_sha256 "$REPO_ROOT/target/release/$f")
       [ "$want" = "$got" ] || ua_die "$f did not land intact in target/release"
     done
   fi

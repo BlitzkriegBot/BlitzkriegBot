@@ -47,14 +47,12 @@ impl Core {
                 // venue cancel confirmation (or reconcile) proves the order is
                 // off the exchange book, preventing premature capital reuse.
                 let already_cancelling = self.ome.get(&id).is_some_and(|o| o.cancel_requested);
-                if !already_cancelling {
-                    if let Err(e) = self.cancel(&id, now_ms) {
-                        tracing::warn!(
-                            order = %id,
-                            error = %e.message,
-                            "expiry sweep live cancel failed (reservations kept locked)"
-                        );
-                    }
+                if !already_cancelling && let Err(e) = self.cancel(&id, now_ms) {
+                    tracing::warn!(
+                        order = %id,
+                        error = %e.message,
+                        "expiry sweep live cancel failed (reservations kept locked)"
+                    );
                 }
             } else {
                 self.force_close_order(&id, now_ms, "round expired").ok();

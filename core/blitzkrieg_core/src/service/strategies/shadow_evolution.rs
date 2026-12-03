@@ -135,9 +135,7 @@ impl Core {
         self.shadow_evolution.on_round(markets, seeds, now_ms);
     }
 
-    /// Feed the evolution engine a book tick (observation only). Twins derive
-    /// their own trend state from the books they see, exactly as an external
-    /// strategy does, so no externally-computed confirmation flag is passed in.
+    /// Feed the evolution engine a book tick (observation only).
     pub fn shadow_evolution_on_tick(
         &mut self,
         token_id: &str,
@@ -145,6 +143,26 @@ impl Core {
         now_ms: i64,
     ) {
         self.shadow_evolution.on_tick(token_id, book, now_ms);
+    }
+
+    /// Feed a spot price update into the evolution engine for price modeling.
+    pub fn shadow_evolution_on_spot(&mut self, asset: &str, price: rust_decimal::Decimal) {
+        self.shadow_evolution.on_spot(asset, price);
+    }
+
+    /// Feed a closed kline bar into all active shadow twins.
+    pub fn shadow_evolution_on_kline(&mut self, kline: &crate::kline::Kline) {
+        self.shadow_evolution.on_kline(kline);
+    }
+
+    /// Record observed host WS feed lag (ms) for latency-aware twin matching.
+    pub fn shadow_evolution_record_ws_lag(&mut self, lag_ms: i64) {
+        self.shadow_evolution.record_ws_lag(lag_ms);
+    }
+
+    /// Record observed host order RTT (ms) for latency-aware twin matching.
+    pub fn shadow_evolution_record_order_rtt(&mut self, rtt_ms: i64) {
+        self.shadow_evolution.record_order_rtt(rtt_ms);
     }
 
     /// Run one evolution evaluation and map outcomes to kernel events.

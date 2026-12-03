@@ -294,14 +294,34 @@ impl Core {
                     job.reason,
                     ExitReason::ThesisDeathExit | ExitReason::StopLoss | ExitReason::ForceExit
                 ) {
-                    // Protective stops must not stall on a thin top-of-book
-                    // (taker_insufficient_depth rejection storm): walk the bid
-                    // book to the level that covers `size`, keeping at least
-                    // the slip-tick cushion when top-of-book is already deep.
-                    self.marketable_walk(Side::Sell, &job.token, size, Decimal::new(1, 2), now_ms)
-                        .map(|(_, worst)| worst.min(base))
-                        .filter(|p| *p > Decimal::ZERO)
-                        .unwrap_or(base)
+                    // Protective stops must not stall on a thin or fast-moving
+                    // top-of-book (FAK no-match rejection storm): walk the bid
+                    // book to the level covering `size`, apply slip-tick cushion
+                    // below that worst level so a 1-tick in-flight drop still
+                    // crosses, and when total resting bid depth is thinner than
+                    // `size`, sweep all resting bids down to the lowest bid
+                    // (minus slip cushion, floored at 0.01) so FAK partially
+                    // liquidates immediately instead of rejecting at zero fill.
+                    if let Some((_, worst)) = self.marketable_walk(
+                        Side::Sell,
+                        &job.token,
+                        size,
+                        Decimal::new(1, 2),
+                        now_ms,
+                    ) {
+                        marketable_exit_price(worst, self.config.exit_taker_slip_ticks).min(base)
+                    } else if let Some(lowest_bid) = self.books.get(&job.token).and_then(|b| {
+                        b.bids
+                            .iter()
+                            .filter(|(p, s)| *p > Decimal::ZERO && *s > Decimal::ZERO)
+                            .map(|(p, _)| *p)
+                            .min()
+                    }) {
+                        marketable_exit_price(lowest_bid, self.config.exit_taker_slip_ticks)
+                            .min(base)
+                    } else {
+                        base
+                    }
                 } else {
                     base
                 }

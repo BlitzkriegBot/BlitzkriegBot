@@ -801,10 +801,8 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
         .map_err(|e| map_sdk_err(&e.to_string()))?;
 
     if !resp.success {
-        return Err(
-            CoreError::new(CoreErrorCode::VenueError, "venue rejected order")
-                .with_raw(resp.error_msg.unwrap_or_default()),
-        );
+        let raw = resp.error_msg.unwrap_or_default();
+        return Err(map_sdk_err(&raw));
     }
     Ok(VenuePlace {
         venue_order_id: resp.order_id,
@@ -1236,7 +1234,14 @@ pub fn map_sdk_err(raw: &str) -> CoreError {
         CoreErrorCode::InsufficientFunds
     } else if lower.contains("tick") {
         CoreErrorCode::InvalidTickSize
-    } else if lower.contains("match") || lower.contains("cross") || lower.contains("post-only") {
+    } else if lower.contains("match")
+        || lower.contains("fak")
+        || lower.contains("fok")
+        || lower.contains("no orders found")
+        || lower.contains("couldn't be fully filled")
+        || lower.contains("cross")
+        || lower.contains("post-only")
+    {
         CoreErrorCode::WouldCross
     } else if lower.contains("halt") || lower.contains("closed") {
         CoreErrorCode::MarketHalted
@@ -1553,5 +1558,17 @@ mod tests {
             b = user_ws_next_backoff(b);
         }
         assert_eq!(b, USER_WS_BACKOFF_MAX);
+    }
+
+    #[test]
+    fn map_sdk_err_classifies_fak_and_fok_no_match_as_would_cross() {
+        let fak = map_sdk_err(
+            "no orders found to match with FAK order. FAK orders are partially filled or killed if no match is found.",
+        );
+        assert_eq!(fak.code, CoreErrorCode::WouldCross);
+
+        let fok =
+            map_sdk_err("order couldn't be fully filled. FOK orders are fully filled or killed.");
+        assert_eq!(fok.code, CoreErrorCode::WouldCross);
     }
 }

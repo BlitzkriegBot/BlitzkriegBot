@@ -341,9 +341,16 @@ onUnmounted(() => {
           <div class="mt-1.5 flex items-center gap-2">
             <Input
               v-model="tgToken"
-              type="password"
+              type="text"
+              name="bk_notify_tg_token"
               autocomplete="off"
-              class="min-w-0 flex-1 font-mono"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              class="secret-mask min-w-0 flex-1 font-mono"
               :placeholder="status?.telegram.tokenSet && !tgClearToken ? '已保存（留空保持不变）' : '123456:ABC-DEF...'"
               @input="tgClearToken = false"
             />
@@ -364,6 +371,14 @@ onUnmounted(() => {
           <label class="label-micro block">Chat ID</label>
           <Input
             v-model="tgChatId"
+            name="bk_notify_tg_chat"
+            autocomplete="off"
+            autocorrect="off"
+            autocapitalize="off"
+            spellcheck="false"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
             class="mt-1.5 font-mono"
             placeholder="例如 -1001234567890 或个人 ID"
           />
@@ -458,9 +473,16 @@ onUnmounted(() => {
             <div class="mt-1.5 flex items-center gap-2">
               <Input
                 v-model="cbToken"
-                type="password"
+                type="text"
+                name="bk_notify_cb_token"
                 autocomplete="off"
-                class="min-w-0 flex-1 font-mono"
+                autocorrect="off"
+                autocapitalize="off"
+                spellcheck="false"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                class="secret-mask min-w-0 flex-1 font-mono"
                 :placeholder="status?.clawbot.tokenSet && !cbClearToken ? '已保存（留空保持不变）' : '扫码自动填充或手动粘贴 bot_token'"
                 @input="cbClearToken = false"
               />
@@ -481,6 +503,14 @@ onUnmounted(() => {
             <label class="label-micro block">User ID（ilink_user_id）</label>
             <Input
               v-model="cbUserId"
+              name="bk_notify_cb_uid"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
               class="mt-1.5 font-mono"
               placeholder="例如 xxx@im.wechat（扫码自动填充）"
             />
@@ -490,6 +520,14 @@ onUnmounted(() => {
             <label class="label-micro block">API Base URL（可选）</label>
             <Input
               v-model="cbBaseUrl"
+              name="bk_notify_cb_base"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
+              spellcheck="false"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
               class="mt-1.5 font-mono"
               placeholder="默认 https://ilinkai.weixin.qq.com"
             />
@@ -506,9 +544,16 @@ onUnmounted(() => {
             <div class="mt-1.5 flex items-center gap-2">
               <Input
                 v-model="cbContextToken"
-                type="password"
+                type="text"
+                name="bk_notify_cb_ctx"
                 autocomplete="off"
-                class="min-w-0 flex-1 font-mono"
+                autocorrect="off"
+                autocapitalize="off"
+                spellcheck="false"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                class="secret-mask min-w-0 flex-1 font-mono"
                 :placeholder="status?.clawbot.contextTokenSet && !cbClearContextToken ? '已保存（留空保持不变）' : '留空将自动从最新入站消息拉取'"
                 @input="cbClearContextToken = false"
               />
@@ -540,3 +585,12 @@ onUnmounted(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+/* Mask secret API tokens visually without using type="password", so browsers
+   and password managers do not misclassify this settings page as a login form
+   and autofill the panel username/password into Bot Token / User ID fields. */
+.secret-mask {
+  -webkit-text-security: disc;
+}
+</style>

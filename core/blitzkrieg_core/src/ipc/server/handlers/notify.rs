@@ -332,9 +332,8 @@ pub(crate) async fn handle_notify(
                     .filter(|s| !s.is_empty())
                     .map(str::to_string)
                     .ok_or_else(|| (-32000, "扫码已确认但未返回 ilink_user_id".into(), None))?;
-                let final_base_url = resolve_clawbot_base_url(
-                    parsed.baseurl.as_deref().or(Some(base_url.as_str())),
-                );
+                let final_base_url =
+                    resolve_clawbot_base_url(parsed.baseurl.as_deref().or(Some(base_url.as_str())));
 
                 let (status, persisted, persist_note) = {
                     let guard = core.lock().await;

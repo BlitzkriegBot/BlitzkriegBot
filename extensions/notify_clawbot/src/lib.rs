@@ -192,9 +192,7 @@ impl ClawBotNotifyPlugin {
             event.level, event.event_type, event.message, event.timestamp_ms
         );
         if suppressed > 0 {
-            out.push_str(&format!(
-                "\n（冷却期内已合并抑制 {suppressed} 条重复告警）"
-            ));
+            out.push_str(&format!("\n（冷却期内已合并抑制 {suppressed} 条重复告警）"));
         }
         out
     }
@@ -221,7 +219,10 @@ impl ClawBotNotifyPlugin {
             .await
             .map_err(|e| format!("clawbot getupdates failed: {e}"))?;
         if !resp.status().is_success() {
-            return Err(format!("clawbot getupdates returned HTTP {}", resp.status()));
+            return Err(format!(
+                "clawbot getupdates returned HTTP {}",
+                resp.status()
+            ));
         }
         let body = resp
             .text()

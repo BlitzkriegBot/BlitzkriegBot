@@ -93,6 +93,12 @@ pub mod method {
     /// Closed-trade history (Node-compatible records) for the UI.
     pub const TRADES_HISTORY: &str = "trades.history";
     pub const TRADES_SUMMARY: &str = "trades.summary";
+    /// Read-only notification channel status (credential-free).
+    pub const NOTIFY_STATUS: &str = "notify.status";
+    /// Update notification channels, cooldown, and secrets with live hot-reload.
+    pub const NOTIFY_SET: &str = "notify.set";
+    /// Send one test alert to all currently mounted notification plugins.
+    pub const NOTIFY_TEST: &str = "notify.test";
     /// Read-only credential-free trading analysis export bundle for offline diagnostics.
     pub const TRADES_EXPORT: &str = "trades.export";
     /// Issue 991: the UNVERIFIED EXPOSURE report — every closed position whose

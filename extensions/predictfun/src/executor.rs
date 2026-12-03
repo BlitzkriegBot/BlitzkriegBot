@@ -93,23 +93,48 @@ fn rest_config() -> RestConfig {
     config
 }
 
-/// Mint a JWT with the wallet when the client carries none: fetch the
-/// venue's signing message, EIP-191-sign it, exchange for a token. Stage 1's
-/// `auth_message`/`exchange_jwt` finally get a production caller. A mint
-/// failure is survivable (auth may recover on the venue side); every order
-/// placement will fail with the venue's auth error until it succeeds.
+/// Proactive JWT refresh leeway before the `exp` claim (2 minutes).
+const JWT_REFRESH_LEEWAY_SEC: i64 = 120;
+
+fn now_unix_sec() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Mint or proactively rotate a JWT when absent or within `JWT_REFRESH_LEEWAY_SEC`
+/// of expiring.
 async fn ensure_jwt(client: &PredictRest, signer: &OrderSigner) {
-    if client.has_jwt().await {
+    if let Some(tok) = client.current_jwt().await
+        && !crate::rest::jwt_needs_refresh(&tok, now_unix_sec(), JWT_REFRESH_LEEWAY_SEC)
+    {
         return;
     }
     match try_mint_jwt(client, signer).await {
         Ok(jwt) => {
             client.set_jwt(jwt).await;
-            eprintln!("predictfun-extension: JWT minted from wallet");
+            eprintln!("predictfun-extension: JWT minted/refreshed from wallet");
         }
         Err(e) => eprintln!(
-            "predictfun-extension: JWT mint failed (order placement will fail until auth works): {e}"
+            "predictfun-extension: JWT mint/refresh failed (order placement will fail until auth works): {e}"
         ),
+    }
+}
+
+/// Force-refresh the JWT after an HTTP 401 unauthorized response.
+async fn force_refresh_jwt(client: &PredictRest, signer: &OrderSigner) -> bool {
+    client.clear_jwt().await;
+    match try_mint_jwt(client, signer).await {
+        Ok(jwt) => {
+            client.set_jwt(jwt).await;
+            eprintln!("predictfun-extension: JWT refreshed after 401");
+            true
+        }
+        Err(e) => {
+            eprintln!("predictfun-extension: JWT refresh after 401 failed: {e}");
+            false
+        }
     }
 }
 
@@ -225,6 +250,7 @@ pub(crate) async fn executor_loop(
     client: Arc<PredictRest>,
     signer: OrderSigner,
 ) {
+    let signer = Arc::new(signer);
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut place_failures: u32 = 0;
@@ -257,6 +283,7 @@ pub(crate) async fn executor_loop(
     tokio::spawn(reconcile_loop(
         Arc::clone(&host),
         Arc::clone(&client),
+        Arc::clone(&signer),
         Arc::clone(&shared),
     ));
 
@@ -330,6 +357,7 @@ pub(crate) async fn executor_loop(
 async fn reconcile_loop(
     host: Arc<dyn MarketHost>,
     client: Arc<PredictRest>,
+    signer: Arc<OrderSigner>,
     shared: Arc<std::sync::Mutex<PredictShared>>,
 ) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
@@ -344,7 +372,15 @@ async fn reconcile_loop(
             continue;
         }
         since_sweep = 0;
-        match sweep(&host, &client, &shared, host.orphan_grace_ms()).await {
+        ensure_jwt(&client, &signer).await;
+        let mut outcome = sweep(&host, &client, &shared, host.orphan_grace_ms()).await;
+        if let Err(ref e) = outcome
+            && e.code == CoreErrorCode::NotAuthenticated
+            && force_refresh_jwt(&client, &signer).await
+        {
+            outcome = sweep(&host, &client, &shared, host.orphan_grace_ms()).await;
+        }
+        match outcome {
             Ok(()) => sweep_failures = 0,
             Err(e) => {
                 sweep_failures += 1;
@@ -409,10 +445,16 @@ async fn place(
                 format!("order construction: {e}"),
             )
         })?;
-    let placed = client
-        .place_order(body)
-        .await
-        .map_err(|e| into_core_error(&e))?;
+    let placed = match client.place_order(body.clone()).await {
+        Ok(p) => p,
+        Err(PredictError::Http { status: 401, .. }) if force_refresh_jwt(client, signer).await => {
+            client
+                .place_order(body)
+                .await
+                .map_err(|e| into_core_error(&e))?
+        }
+        Err(e) => return Err(into_core_error(&e)),
+    };
     Ok((placed, order_hash))
 }
 

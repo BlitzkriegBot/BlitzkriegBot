@@ -33,6 +33,35 @@ pub struct KalshiMarket {
     pub no_bid_dollars: Option<Decimal>,
     pub no_ask_dollars: Option<Decimal>,
     pub volume_fp: Option<Decimal>,
+    #[serde(default)]
+    pub price_ranges: Vec<PriceRange>,
+}
+
+/// Fixed-point dollar price grid band (`price_ranges` on Kalshi markets).
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct PriceRange {
+    pub start: Decimal,
+    pub end: Decimal,
+    pub step: Decimal,
+}
+
+/// Snap a 0..1 probability price to the matching Kalshi `price_ranges` grid.
+/// Returns `None` if `ranges` is empty or the price falls outside all bands.
+pub fn snap_price_to_ranges(price: Decimal, ranges: &[PriceRange]) -> Option<Decimal> {
+    for band in ranges {
+        if band.step <= Decimal::ZERO {
+            continue;
+        }
+        if price >= band.start && price <= band.end {
+            let steps = ((price - band.start) / band.step).round();
+            let snapped = band.start + steps * band.step;
+            if snapped > Decimal::ZERO && snapped < Decimal::ONE {
+                return Some(snapped.normalize());
+            }
+            return None;
+        }
+    }
+    None
 }
 
 impl KalshiMarket {
@@ -167,5 +196,43 @@ impl KalshiOrder {
             self.status.as_deref(),
             Some("executed") | Some("canceled") | Some("cancelled")
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn snap_price_respects_tapered_deci_cent_ranges() {
+        let ranges = vec![
+            PriceRange {
+                start: dec!(0.00),
+                end: dec!(0.10),
+                step: dec!(0.001),
+            },
+            PriceRange {
+                start: dec!(0.10),
+                end: dec!(0.90),
+                step: dec!(0.01),
+            },
+            PriceRange {
+                start: dec!(0.90),
+                end: dec!(1.00),
+                step: dec!(0.001),
+            },
+        ];
+        assert_eq!(
+            snap_price_to_ranges(dec!(0.0454), &ranges),
+            Some(dec!(0.045))
+        );
+        assert_eq!(snap_price_to_ranges(dec!(0.436), &ranges), Some(dec!(0.44)));
+        assert_eq!(
+            snap_price_to_ranges(dec!(0.9526), &ranges),
+            Some(dec!(0.953))
+        );
+        assert_eq!(snap_price_to_ranges(dec!(0.00), &ranges), None);
+        assert_eq!(snap_price_to_ranges(dec!(1.00), &ranges), None);
     }
 }

@@ -400,6 +400,14 @@ pub async fn spawn_from_env(
     let _ = PREWARM_TX.set(prewarm_tx);
     tokio::spawn(prewarm_loop(trade_clients, prewarm_rx));
 
+    if parse_heartbeat_enabled(
+        std::env::var("POLYMARKET_HEARTBEAT_ENABLED")
+            .ok()
+            .as_deref(),
+    ) {
+        spawn_heartbeat_loop(client.clone());
+    }
+
     tokio::spawn(async move {
         actor_loop(
             client,
@@ -415,6 +423,37 @@ pub async fn spawn_from_env(
     });
 
     Ok(handle)
+}
+
+/// Whether the Polymarket CLOB order dead-man's-switch heartbeat (`POST /v1/heartbeats`)
+/// is enabled via `POLYMARKET_HEARTBEAT_ENABLED`. Opt-in (default false) so dry/readonly
+/// or single-shot setups do not arm the venue's 10s cancel-all timer unexpectedly.
+fn parse_heartbeat_enabled(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
+/// Official CLOB dead-man's-switch heartbeat loop: sends `POST /v1/heartbeats` every 5s
+/// via the official SDK so resting orders are automatically cancelled ~10s after disconnect.
+fn spawn_heartbeat_loop(client: Client<Authenticated<Normal>>) {
+    tokio::spawn(async move {
+        let mut heartbeat_id = None;
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            match client.post_heartbeat(heartbeat_id).await {
+                Ok(resp) => {
+                    heartbeat_id = Some(resp.heartbeat_id);
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "polymarket CLOB heartbeat failed");
+                }
+            }
+        }
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -435,13 +474,9 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     // when its owner names our API key OR our funder, and a stranger's leg
     // names neither. Compared case-insensitively.
     let funder_checksum = funder.to_checksum(None);
-    // User-WS stream (best effort: skip when no markets are provided).
-    if !markets.is_empty()
-        && let Err(e) = start_user_ws(funder, ws_url, ws_credentials.clone(), events.clone()).await
-    {
-        let _ = events
-            .send(VenueEvent::Fatal(format!("user ws setup failed: {e}")))
-            .await;
+    // User-WS stream with exponential-backoff reconnect (skip when no markets are provided).
+    if !markets.is_empty() {
+        start_user_ws(funder, ws_url, ws_credentials.clone(), events.clone());
     }
 
     // Sweep log discipline: a 5s loop must not flood the run log — print the
@@ -785,6 +820,10 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
 ///      authenticated client and venue reachability.
 ///   2. `orders` (authenticated SDK GET `/data/orders`) — proves the
 ///      reconciliation sweep channel works.
+///   3. `closed_only_mode` (authenticated SDK GET `/auth/ban-status/closed-only`) —
+///      detects account-level closed-only restriction early.
+///   4. `check_geoblock` (SDK GET `/api/geoblock`) — surfaces IP geo-restriction
+///      before order placement.
 ///
 /// A probe failure is `ok=false` and the host freezes trading on it.
 async fn self_check_probe(client: &Client<Authenticated<Normal>>) -> CoreResult<SelfCheckReport> {
@@ -824,6 +863,40 @@ async fn self_check_probe(client: &Client<Authenticated<Normal>>) -> CoreResult<
                 detail: format!("{:?}: {} {raw}", mapped.code, mapped.message),
             });
         }
+    }
+
+    match client.closed_only_mode().await {
+        Ok(ban) => items.push(SelfCheckItem {
+            name: "closed_only".into(),
+            ok: !ban.closed_only,
+            detail: if ban.closed_only {
+                "account is in closed-only mode (new entries blocked)".into()
+            } else {
+                "normal trading enabled".into()
+            },
+        }),
+        Err(e) => items.push(SelfCheckItem {
+            name: "closed_only".into(),
+            ok: true,
+            detail: format!("closed-only check unavailable (advisory): {e}"),
+        }),
+    }
+
+    match client.check_geoblock().await {
+        Ok(geo) => items.push(SelfCheckItem {
+            name: "geoblock".into(),
+            ok: !geo.blocked,
+            detail: if geo.blocked {
+                format!("geoblocked ({}/{})", geo.country, geo.region)
+            } else {
+                format!("allowed ({}/{})", geo.country, geo.region)
+            },
+        }),
+        Err(e) => items.push(SelfCheckItem {
+            name: "geoblock".into(),
+            ok: true,
+            detail: format!("geoblock check unavailable (advisory): {e}"),
+        }),
     }
 
     let ok = items.iter().all(|i| i.ok);
@@ -968,59 +1041,111 @@ fn map_sdk_trades(
     (trades, unattributed)
 }
 
-/// Subscribe the authenticated user channel and translate SDK messages into
-/// venue events. The stream ends only on error; a real deployment should
-/// reconnect with backoff (the actor keeps accepting commands meanwhile).
-async fn start_user_ws(
+const USER_WS_BACKOFF_INIT: std::time::Duration = std::time::Duration::from_millis(500);
+const USER_WS_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn user_ws_next_backoff(current: std::time::Duration) -> std::time::Duration {
+    (current * 2).min(USER_WS_BACKOFF_MAX)
+}
+
+/// Subscribe the authenticated user channel with exponential-backoff reconnect.
+/// Translates SDK `WsMessage::Trade` / `WsMessage::Order` into `VenueEvent` and
+/// keeps reconnecting on transient disconnects until the host drops `events`.
+fn start_user_ws(
     funder: Address,
     ws_url: String,
     ws_credentials: Credentials,
     events: mpsc::Sender<VenueEvent>,
-) -> anyhow::Result<()> {
+) {
     // F2: the owner identity the trade-leg filter compares `owner` fields
     // against. The user stream is scoped to this account, but each trade
     // message still carries the WHOLE trade — every leg must prove itself.
     let our_key: ApiKey = ws_credentials.key();
-    let ws = WsClient::new(&ws_url, WsConfig::default())?.authenticate(ws_credentials, funder)?;
-    // Subscribe to the account-wide user stream (empty market filter = all
-    // user events). Rounds roll every few minutes and each is a NEW market
-    // with fresh condition ids, so a subscription fixed at startup would
-    // never see fills for later rounds. Order/trade matching, dedup and
-    // unknown-order buffering live on the OME side.
-    let stream = ws.subscribe_user_events(Vec::new())?;
     tokio::spawn(async move {
-        let mut stream = Box::pin(stream);
-        while let Some(item) = stream.next().await {
-            match item {
-                Ok(WsMessage::Trade(t)) => {
-                    for fill in trade_fills(&t, &our_key) {
-                        if events.send(VenueEvent::Fill(fill)).await.is_err() {
-                            break;
+        let mut backoff = USER_WS_BACKOFF_INIT;
+        loop {
+            if events.is_closed() {
+                return;
+            }
+            let ws = match WsClient::new(&ws_url, WsConfig::default())
+                .and_then(|c| c.authenticate(ws_credentials.clone(), funder))
+            {
+                Ok(client) => client,
+                Err(e) => {
+                    let _ = events
+                        .send(VenueEvent::ReconcileReport(format!(
+                            "user ws setup failed (retry in {}ms): {e}",
+                            backoff.as_millis()
+                        )))
+                        .await;
+                    tokio::time::sleep(backoff).await;
+                    backoff = user_ws_next_backoff(backoff);
+                    continue;
+                }
+            };
+            // Subscribe to the account-wide user stream (empty market filter = all
+            // user events). Rounds roll every few minutes and each is a NEW market
+            // with fresh condition ids.
+            let stream = match ws.subscribe_user_events(Vec::new()) {
+                Ok(s) => s,
+                Err(e) => {
+                    let _ = events
+                        .send(VenueEvent::ReconcileReport(format!(
+                            "user ws subscribe failed (retry in {}ms): {e}",
+                            backoff.as_millis()
+                        )))
+                        .await;
+                    tokio::time::sleep(backoff).await;
+                    backoff = user_ws_next_backoff(backoff);
+                    continue;
+                }
+            };
+
+            let mut stream = Box::pin(stream);
+            while let Some(item) = stream.next().await {
+                match item {
+                    Ok(WsMessage::Trade(t)) => {
+                        backoff = USER_WS_BACKOFF_INIT;
+                        for fill in trade_fills(&t, &our_key) {
+                            if events.send(VenueEvent::Fill(fill)).await.is_err() {
+                                return;
+                            }
                         }
                     }
-                }
-                Ok(WsMessage::Order(o)) => {
-                    let ev = match o.msg_type {
-                        Some(polymarket_client_sdk_v2::clob::ws::types::response::OrderMessageType::Cancellation) => {
-                            VenueEvent::OrderCancelled { venue_order_id: o.id.clone() }
+                    Ok(WsMessage::Order(o)) => {
+                        backoff = USER_WS_BACKOFF_INIT;
+                        let ev = match o.msg_type {
+                            Some(polymarket_client_sdk_v2::clob::ws::types::response::OrderMessageType::Cancellation) => {
+                                VenueEvent::OrderCancelled { venue_order_id: o.id.clone() }
+                            }
+                            _ => VenueEvent::OrderLive { venue_order_id: o.id.clone() },
+                        };
+                        if events.send(ev).await.is_err() {
+                            return;
                         }
-                        _ => VenueEvent::OrderLive { venue_order_id: o.id.clone() },
-                    };
-                    if events.send(ev).await.is_err() {
+                    }
+                    Ok(_) => {
+                        backoff = USER_WS_BACKOFF_INIT;
+                    }
+                    Err(e) => {
+                        let _ = events
+                            .send(VenueEvent::ReconcileReport(format!(
+                                "user ws error (reconnecting in {}ms): {e}",
+                                backoff.as_millis()
+                            )))
+                            .await;
                         break;
                     }
                 }
-                Ok(_) => {}
-                Err(e) => {
-                    let _ = events
-                        .send(VenueEvent::Fatal(format!("user ws error: {e}")))
-                        .await;
-                    break;
-                }
             }
+
+            if events.is_closed() {
+                return;
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = user_ws_next_backoff(backoff);
         }
     });
-    Ok(())
 }
 
 /// Map a user trade message onto per-order fills. Our orders may appear as the
@@ -1412,5 +1537,21 @@ mod tests {
             .unwrap();
         assert_eq!(t2_ours.ts_ms, 200_000);
         assert!(t2_ours.tx_hash.as_deref().unwrap().starts_with("0xabab"));
+    }
+
+    #[test]
+    fn heartbeat_flag_and_user_ws_backoff_behave_as_expected() {
+        assert!(!parse_heartbeat_enabled(None));
+        assert!(!parse_heartbeat_enabled(Some("0")));
+        assert!(!parse_heartbeat_enabled(Some("false")));
+        assert!(parse_heartbeat_enabled(Some("1")));
+        assert!(parse_heartbeat_enabled(Some("true")));
+        assert!(parse_heartbeat_enabled(Some("YES")));
+
+        let mut b = USER_WS_BACKOFF_INIT;
+        for _ in 0..10 {
+            b = user_ws_next_backoff(b);
+        }
+        assert_eq!(b, USER_WS_BACKOFF_MAX);
     }
 }

@@ -303,8 +303,9 @@ pub async fn spawn_from_env(
         .context("POLYMARKET_PRIVATE_KEY required for live mode")?;
     let funder_str =
         std::env::var("POLYMARKET_FUNDER_ADDRESS").context("POLYMARKET_FUNDER_ADDRESS required")?;
-    let url = std::env::var("CLOB_API_URL").unwrap_or_else(|_| DEFAULT_CLOB_URL.to_string());
-    let ws_url = std::env::var("POLYMARKET_WS_URL").unwrap_or_else(|_| DEFAULT_WS_URL.into());
+    let endpoints = crate::nex::resolve_endpoints();
+    let url = endpoints.clob_url;
+    let ws_url = endpoints.ws_url;
     let ws_url = validate_ws_host(&ws_url)?;
     let url = validate_venue_host(&url)?;
 
@@ -668,7 +669,8 @@ async fn sdk_resolutions(
             out.push(unresolved(&query.condition_id));
             continue;
         }
-        match fetch_gamma_markets_by_condition(gamma, GAMMA_URL, trimmed).await {
+        let gamma_url = crate::nex::resolve_endpoints().gamma_url;
+        match fetch_gamma_markets_by_condition(gamma, &gamma_url, trimmed).await {
             Ok(found) => {
                 let verdict = found
                     .iter()
@@ -711,6 +713,9 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
     signer: &S,
     order: &PendingOrder,
 ) -> CoreResult<VenuePlace> {
+    use crate::nex::PolymarketOrderRouter as _;
+    let router = crate::nex::NexEngineAdapter::from_env();
+    router.check_order_allowed(order.side)?;
     let token = U256::from_str(&order.token_id)
         .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, format!("bad token id: {e}")))?;
     let price = SdkDecimal::from_str(&order.price.to_string())
@@ -726,13 +731,15 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
         FillPolicy::Maker | FillPolicy::MakerThenTaker => (SdkOrderType::GTC, true),
     };
 
+    let fallback_system = router.default_position_system();
+    let gamma_url = &router.endpoints().gamma_url;
     let system = match lookup_position_system(&order.token_id) {
         Some(s) => s,
         None => match build_gamma_http() {
-            Ok(http) => resolve_position_system_on_demand(&http, GAMMA_URL, &order.token_id)
+            Ok(http) => resolve_position_system_on_demand(&http, gamma_url, &order.token_id)
                 .await
-                .unwrap_or(PositionSystem::CtfToken),
-            Err(_) => PositionSystem::CtfToken,
+                .unwrap_or(fallback_system),
+            Err(_) => fallback_system,
         },
     };
     tracing::info!(

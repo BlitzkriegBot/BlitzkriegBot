@@ -1310,6 +1310,38 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // Data directory disk quota guard: default 5120 MB (5 GB), overridable or
+    // disableable via BK_DATA_MAX_MB / DATA_MAX_MB in .env or process env.
+    let data_quota = blitzkrieg_core::data_quota::resolve_data_max_mb(
+        config.env_file_path.as_deref().map(std::path::Path::new),
+    );
+    eprintln!("blitzkrieg-core: {}", data_quota.boot_line());
+    if !data_quota.is_unlimited() {
+        let cap_bytes = data_quota.max_bytes();
+        let data_root = std::path::PathBuf::from("data");
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(600));
+            loop {
+                interval.tick().await;
+                let root = data_root.clone();
+                if let Ok(rep) = tokio::task::spawn_blocking(move || {
+                    blitzkrieg_core::data_quota::enforce_data_dir_quota(&root, cap_bytes)
+                })
+                .await
+                    && rep.removed_files > 0
+                {
+                    tracing::info!(
+                        removed_files = rep.removed_files,
+                        freed_mb = rep.freed_bytes / (1024 * 1024),
+                        remaining_mb = rep.remaining_bytes / (1024 * 1024),
+                        cap_mb = cap_bytes / (1024 * 1024),
+                        "data dir quota sweep pruned oldest disposable files"
+                    );
+                }
+            }
+        });
+    }
+
     server::run(args.socket.clone(), config, args.tick_ms, rx, registry).await?;
     eprintln!("blitzkrieg-core stopped");
     Ok(())

@@ -43,6 +43,7 @@ pub mod config;
 /// that consumes it; wiring lands in T1–T11 after operator approval.
 pub mod contracts;
 pub mod data_lock;
+pub mod data_quota;
 pub mod data_source;
 /// #1189: SQLite persistence — credential encryption (AES-256-GCM, one random
 /// nonce per record, `nonce || ciphertext || tag`) with `.env` fallback.

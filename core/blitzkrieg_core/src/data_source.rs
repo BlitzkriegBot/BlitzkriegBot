@@ -666,9 +666,32 @@ impl DataSink for EventArchive {
             return;
         }
         if self.max_bytes > 0 && self.bytes >= self.max_bytes {
-            let _ = self.file.flush();
-            let bytes = self.bytes;
-            self.stop("cap", &format!("session cap {bytes} bytes reached"));
+            // Circular overwrite when rotation is active: evict oldest rotated
+            // segments to reclaim space and keep recording instead of stopping.
+            if self.rotate_bytes > 0 && !self.rotated_segments.is_empty() {
+                while self.bytes >= self.max_bytes && !self.rotated_segments.is_empty() {
+                    let oldest = self.rotated_segments.remove(0);
+                    let sz = std::fs::metadata(&oldest).map(|m| m.len()).unwrap_or(0);
+                    if std::fs::remove_file(&oldest).is_ok() {
+                        self.bytes = self.bytes.saturating_sub(sz);
+                        self.segments_deleted += 1;
+                        tracing::info!(
+                            path = %oldest.display(),
+                            freed_bytes = sz,
+                            remaining_bytes = self.bytes,
+                            cap_bytes = self.max_bytes,
+                            "event archive: circular overwrite evicted oldest segment"
+                        );
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if self.bytes >= self.max_bytes {
+                let _ = self.file.flush();
+                let bytes = self.bytes;
+                self.stop("cap", &format!("session cap {bytes} bytes reached"));
+            }
         }
     }
 

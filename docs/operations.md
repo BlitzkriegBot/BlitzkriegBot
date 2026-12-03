@@ -26,7 +26,7 @@ blitzkrieg run
 | live | 你明确设置 `DRY_RUN=false` 或 `--mode live` | 实盘。本页不演示打开它 |
 | readonly | `--readonly` | 结构性只读，连下单通道都不构造 |
 
-查看版本用 `blitzkrieg version`（以及面板设置页里的版本信息）。版本号的唯一人工来源是仓库根目录 `Cargo.toml` 的 `[workspace.package].version`，当前发布线是 **0.4.3**。完整设计见附录里的 [版本管理体系](/VERSIONING)。
+查看版本用 `blitzkrieg version`（以及面板设置页里的版本信息）。版本号的唯一人工来源是仓库根目录 `Cargo.toml` 的 `[workspace.package].version`，当前发布线是 **0.4.4**。完整设计见附录里的 [版本管理体系](/VERSIONING)。
 
 ## 数据放在哪里
 
@@ -48,7 +48,7 @@ sh scripts/upgrade.sh           # 停机、换装、起栈、身份校验，失�
 几个要点：
 
 - 升级**不备份 `data/`**，也**不改写 `.env`**。需要数据保险时先跑 `blitzkrieg backup`（或 `blitzkrieg backup --light`），并用 `blitzkrieg backup --status` 确认正常。
-- 一次发布不只换二进制：还会同步策略 cdylib 和 Vue 面板 `ui/webapp/webui/dist`；策略 cdylib/Lua 包要纳入时用 `--full`，怀疑缓存时用 `--clean`。
+- 一次发布不只换二进制：还会同步策略 cdylib 和 Vue 面板 `ui/webapp/webui/dist`；策略 cdylib/Lua 包要纳入时用 `--full`，强制清空重建前端产物用 `--rebuild-webui`（或 `--force-webui`），全量工作区编译/全量核心门禁用 `--full-workspace` / `--full-gate`，怀疑缓存损坏时用 `--clean`。
 - 替换前的版本保存在 `target/rollback-<ts>`（保留三份）；新内核在 `BLITZKRIEG_UPGRADE_DEADLINE`（默认 120 秒）内没有通过 `.core-lock` 身份校验就自动恢复。
 - 升级期间不要手工改 `target/release`，也不要删除 `target/bk-main-build`。
 

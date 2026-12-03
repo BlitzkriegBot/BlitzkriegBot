@@ -20,7 +20,7 @@ outline: [2, 3]
 
 ## 3. 系统风控以前默认全关
 
-issue #864。issue #967 起风控只认 `BK_RISK_*` 九个环境变量（面板的 `risk.setSystemic` 会写回 `.env`）；`user_layer/configs/default.toml` 的 `[risk]` 段已失效，未设 env 即出厂全关。
+issue #864。issue #967 起 TOML 配置层已退役，`user_layer/configs/default.toml` 的 `[risk]` 段不再生效；当前风控与账户配置持久化在 SQLite（`data/blitzkrieg.sqlite`），环境变量 `BK_RISK_*` 仅作启动期只读回退（`.env` 对内核只读，面板修改写库不改 `.env`）。未配置时出厂限额仍为全关。
 
 ## 4. 盘口新鲜度与自动解冻
 

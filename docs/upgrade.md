@@ -68,6 +68,9 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 | `--check` | 只跑 step 0–4：fetch、worktree、构建、门禁、暂存，然后退出；不停栈、不安装、不启动 |
 | `--full` | 把 Rust 策略 cdylib 和 Lua 策略包也纳入升级范围（默认只升级核心/面板/脚本桶） |
 | `--clean` | 无论 diff 如何都重建核心、面板和升级脚本（`--full --clean` 时还包括 Rust 策略与 Lua 包），并对面板执行 `npm ci`；用于怀疑缓存损坏或依赖漂移 |
+| `--rebuild-webui` / `--force-webui` | 强制清空 `ui/webapp/webui/dist` 并执行 `npm run build` 重新打包前端资产（即使本次 diff 未触及前端） |
+| `--full-gate` | step 3a 跑全量 `cargo test -p blitzkrieg-core --release --lib`（默认走 `fast` 冒烟门禁） |
+| `--full-workspace` | step 2 跑全量 `cargo build --release --workspace --locked`（默认只构建 `blitzkrieg-launcher`、`blitzkrieg-ui-panel`、`polymarket-extension` 三个线上核心 crate） |
 | `-h` / `--help` | 打印用法 |
 
 脚本也接受裸词 `full` / `clean`，与带横线形式等价。未知参数直接以退出码 2 拒绝。
@@ -95,10 +98,10 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 
 ### step 2–3：构建与门禁
 
-- Rust：`cargo build --release --workspace --locked`，并显式传入干净提交的 `BLITZKRIEG_GIT_SHA` / `BLITZKRIEG_GIT_DIRTY=0` / `BLITZKRIEG_BUILD_DATE`，确保二进制版本戳可被第 7 步匹配。
+- Rust：默认只构建线上核心三件套（`cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension`），传入 `--full-workspace` 时构建全量 `--workspace`；并显式传入干净提交的 `BLITZKRIEG_GIT_SHA` / `BLITZKRIEG_GIT_DIRTY=0` / `BLITZKRIEG_BUILD_DATE`，确保二进制版本戳可被第 7 步匹配。
 - 策略：`--full` 时构建 `user_layer/parity_strategy` 以及 `user_layer/strategies/*` 下存在的 crate；默认 scope 不构建策略桶。
-- 面板：需要时先判断 `node_modules` 是否落后于 `package-lock.json`，落后（或 `--clean`）才 `npm ci`，然后 `npm run build`。
-- 门禁：有 Rust 变更时跑 `cargo test -p blitzkrieg-core --lib`；有面板变更时跑 `npm run check:all`。任何一项红，脚本报 `nothing was stopped or shipped` 并退出。
+- 面板：需要时先判断 `node_modules` 是否落后于 `package-lock.json`，落后（或 `--clean`）才 `npm ci`，然后 `npm run build`；传入 `--rebuild-webui` / `--force-webui` 时先清空 `dist` 再强制构建。
+- 门禁：有 Rust 变更时默认在 `--release` 缓存上跑 `fast` 冒烟门禁（`--full-gate` 跑全量 `cargo test -p blitzkrieg-core --release --lib --locked`）；有面板变更时跑 `npm run check:all`。任何一项红，脚本报 `nothing was stopped or shipped` 并退出。
 
 ### step 4：暂存与漂移报告
 
@@ -125,6 +128,9 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 | `BLITZKRIEG_UPGRADE_REMOTE_URL` | `https://github.com/BlitzkriegBot/BlitzkriegBot.git` | 升级拉取的远端 URL |
 | `BLITZKRIEG_UPGRADE_SOURCE` | `main` | 远端上的分支名（脚本解析 `upgrade/<ref>`） |
 | `BLITZKRIEG_UPGRADE_DEADLINE` | `120` | 第 7 步等待新内核身份的秒数 |
+| `BLITZKRIEG_UPGRADE_REBUILD_WEBUI` | `0` | 设为 `1` 等价于 `--rebuild-webui`（强制清空并重建前端 `dist`） |
+| `BLITZKRIEG_UPGRADE_GATE_MODE` | `fast` | Rust 门禁模式：`fast`（冒烟）/ `full`（等价 `--full-gate`）/ `skip` |
+| `BLITZKRIEG_UPGRADE_FULL_WORKSPACE` | `0` | 设为 `1` 等价于 `--full-workspace` |
 
 `.env` 的读取规则（只针对前两个键）：
 

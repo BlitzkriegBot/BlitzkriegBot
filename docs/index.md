@@ -111,6 +111,56 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   </div>
 </section>
 
+<section class="bb-sec" id="shadow-evolution">
+  <p class="bb-eyebrow">Core Differentiator · Shadow Engine &amp; Evolution 2.0</p>
+  <h2 class="bb-h2">影子引擎与影子进化引擎 2.0</h2>
+  <p class="bb-lede">静态参数在 5m / 15m 预测市场里会迅速老化。BlitzkriegBot 在实盘内核旁并行运行零资金风险的策略孪生体，按本机真实网络延迟撮合、记录全息盘口微观结构并在线建模价格漂移，在 4 道物理安全锁与统计门禁下让策略持续自我进化。</p>
+  <div class="bb-bento">
+    <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">
+      <span class="bb-bento-kicker">Latency-Aware Twin</span>
+      <div class="bb-bento-metric">P50 / P90</div>
+      <h3>本机真实延迟飞行撮合</h3>
+      <p>实时采样本机 WS 行情滞后与下单/撤单 RTT 分位数，把真实飞行延迟注入影子撮合；低延迟主机释放紧窗口，高延迟主机自动拓宽安全边际。</p>
+    </article>
+    <article class="bb-bento-card bb-bento-feature bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">Microstructure &amp; Price Modeling</span>
+          <h3>全息微观结构记录与在线价格建模</h3>
+        </div>
+        <a class="bb-bento-link" href="./shadow-evolution">核心介绍 →</a>
+      </div>
+      <p>为每笔影子单、实盘单与 Near-Miss 信号记录双边 OBI、点差、现货领先滞后、MFE/MAE 及 <code>+50ms</code> 至 <code>+5s</code> 多延迟反事实价格轨迹，在线估计延迟窗口内的预期价格偏移与 Alpha 衰减。</p>
+      <div class="bb-bento-chips">
+        <span>多延迟反事实轨迹</span>
+        <span>在线价格漂移模型</span>
+        <span>Near-Miss 反向校准</span>
+      </div>
+    </article>
+    <article class="bb-bento-card bb-bento-feature bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">Statistical Gate &amp; Canary Guard</span>
+          <h3>智能搜索、统计门禁与金丝雀自动回滚</h3>
+        </div>
+        <a class="bb-bento-link" href="./SHADOW_EVOLUTION_2_RFC">2.0 架构 RFC →</a>
+      </div>
+      <p>多臂老虎机轮换防旋钮卡死，配对 Bootstrap 置信检验 + 回撤惩罚过滤短窗噪音；Sim-to-Real 偏差超限自动冻结，上线金丝雀异常自动回滚。</p>
+      <div class="bb-bento-chips">
+        <span>配对 Bootstrap 检验</span>
+        <span>Sim-to-Real 校准门</span>
+        <span>金丝雀自动回滚</span>
+      </div>
+    </article>
+    <article class="bb-bento-card bb-span-5">
+      <span class="bb-bento-kicker">Safety Spine · Lock 0–3</span>
+      <div class="bb-bento-metric-sm">4 道物理安全锁</div>
+      <h3>风控永远不可被进化</h3>
+      <p>止损、连亏熔断、日亏上限与单笔名义上限在类型系统上与可进化旋钮彻底隔离，出厂默认开启并支持跨重启一键回滚。</p>
+    </article>
+  </div>
+</section>
+
 <section class="bb-sec" id="smart-trading">
   <p class="bb-eyebrow">New in v0.4.3 · Smart Money Reverse-to-Strategy</p>
   <h2 class="bb-h2">智能交易 · 聪明钱逆向工作台</h2>
@@ -360,7 +410,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   <div class="bb-cards">
     <article class="bb-card"><h3>01 快速开始</h3><p class="bb-card-lead">安装、以 dry 模式启动，并查术语。</p><p class="bb-card-foot"><a href="./getting-started">快速开始</a> · <a href="./glossary">术语表</a> · <a href="./community">社群</a></p></article>
     <article class="bb-card"><h3>02 核心架构与概念</h3><p class="bb-card-lead">内核、策略、场地插件和多账户如何共存。</p><p class="bb-card-foot"><a href="./architecture">架构与运行模型</a> · <a href="./accounts">多账户与隔离</a></p></article>
-    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">蓝图、late_favorite、智能交易与跨所套利。</p><p class="bb-card-foot"><a href="./late-favorite">late_favorite</a> · <a href="./smart-trading">智能交易</a> · <a href="./arbitrage">跨所套利</a></p></article>
+    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">影子进化 2.0、蓝图、late_favorite、智能交易与跨所套利。</p><p class="bb-card-foot"><a href="./shadow-evolution">影子进化 2.0</a> · <a href="./late-favorite">late_favorite</a> · <a href="./smart-trading">智能交易</a> · <a href="./arbitrage">跨所套利</a></p></article>
     <article class="bb-card"><h3>04 风控、账本与资金</h3><p class="bb-card-lead">官方资金口径，以及风控门如何拦住下单。</p><p class="bb-card-foot"><a href="./risk-and-ledger">账本与风控</a> · <a href="./CAPACITY_AND_EQUITY">容量与权益</a></p></article>
     <article class="bb-card"><h3>05 运维、性能与带宽</h3><p class="bb-card-lead">升级、异步落盘，以及 0.4.3 的延迟与流量优化。</p><p class="bb-card-foot"><a href="./operations">运行与升级</a> · <a href="./latency-and-bandwidth">延迟与带宽</a></p></article>
     <article class="bb-card"><h3>06 面板与 API</h3><p class="bb-card-lead">Vue 面板入口，以及本机网关如何接到内核。</p><p class="bb-card-foot"><a href="./panel-and-api">面板与 API</a></p></article>

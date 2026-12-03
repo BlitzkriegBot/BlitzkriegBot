@@ -10,6 +10,7 @@ use blitzkrieg_bk_contract::net::{
     self, ClientProxy, ProxyEndpoint, error_chain, is_fake_ip, proxy_view,
 };
 use std::net::IpAddr;
+use std::sync::Once;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -18,6 +19,25 @@ use tokio_tungstenite::{
 };
 
 const PROXY_IO: Duration = Duration::from_secs(6);
+
+/// Pick the rustls provider explicitly before any TLS config is built.
+///
+/// The workspace links two stacks that each enable a different provider:
+/// reqwest 0.13 (this extension's REST) turns on `aws-lc-rs`, while reqwest
+/// 0.12 behind teloxide-core (notify_telegram) turns on `ring`. With both
+/// crate features enabled `rustls::CryptoProvider::from_crate_features()`
+/// returns `None`, and tungstenite's `ClientConfig::builder()` panics during
+/// the handshake. Installing aws-lc-rs keeps the provider this WebSocket path
+/// used before the Telegram plugin joined the workspace, and matches the one
+/// reqwest 0.13 uses for REST. If an embedder installed a provider first that
+/// one wins; either way the process default is no longer left to feature
+/// inference.
+fn install_tls_provider() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    });
+}
 
 pub fn apply_reqwest(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder, String> {
     match client_proxy_now()? {
@@ -46,6 +66,7 @@ pub async fn connect_with(
     url: &str,
     active: Option<ProxyEndpoint>,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, Response), String> {
+    install_tls_provider();
     let Some(ep) = active else {
         return tokio_tungstenite::connect_async_with_config(url, None, true)
             .await

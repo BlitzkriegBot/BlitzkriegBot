@@ -1,14 +1,19 @@
-//! Official Telegram Bot [`NotifyPlugin`] with per-key anti-spam rate limiting.
+//! Official Telegram Bot [`NotifyPlugin`] built on [`teloxide_core::Bot`] with
+//! per-key anti-spam rate limiting.
 
 use blitzkrieg_bk_contract::notify::{AlertLevel, NotifyPlugin, SystemAlertEvent};
 use blitzkrieg_bk_contract::plugin::BoxFuture;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use teloxide_core::Bot;
+use teloxide_core::payloads::SendMessageSetters;
+use teloxide_core::requests::{Request, Requester};
+use teloxide_core::types::{ChatId, LinkPreviewOptions, Recipient};
+use url::Url;
 
 /// Default anti-spam cooldown per `(event_type, account_id, venue)` key (5 minutes).
 pub const DEFAULT_COOLDOWN_SECS: u64 = 300;
-const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_API_BASE: &str = "https://api.telegram.org";
 
 #[derive(Debug, Clone)]
@@ -27,19 +32,42 @@ struct CooldownEntry {
 
 pub struct TelegramNotifyPlugin {
     cfg: TelegramConfig,
-    client: reqwest::Client,
+    bot: Bot,
+    recipient: Recipient,
     limiter: Mutex<HashMap<String, CooldownEntry>>,
 }
 
+fn parse_recipient(raw: &str) -> Result<Recipient, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("telegram chat_id is empty".to_string());
+    }
+    if let Ok(id) = trimmed.parse::<i64>() {
+        Ok(Recipient::Id(ChatId(id)))
+    } else {
+        Ok(Recipient::ChannelUsername(trimmed.to_string()))
+    }
+}
+
 impl TelegramNotifyPlugin {
-    pub fn new(cfg: TelegramConfig) -> Result<Self, String> {
-        let client = reqwest::Client::builder()
-            .timeout(HTTP_TIMEOUT)
-            .build()
-            .map_err(|e| format!("telegram http client init failed: {e}"))?;
+    pub fn new(mut cfg: TelegramConfig) -> Result<Self, String> {
+        cfg.bot_token = cfg.bot_token.trim().to_string();
+        cfg.chat_id = cfg.chat_id.trim().to_string();
+        cfg.api_base = cfg.api_base.trim().trim_end_matches('/').to_string();
+        if cfg.bot_token.is_empty() {
+            return Err("telegram bot_token is empty".to_string());
+        }
+        let recipient = parse_recipient(&cfg.chat_id)?;
+        let mut bot = Bot::new(cfg.bot_token.clone());
+        if !cfg.api_base.is_empty() && cfg.api_base != DEFAULT_API_BASE {
+            let api_url = Url::parse(&cfg.api_base)
+                .map_err(|e| format!("invalid telegram api_base url: {e}"))?;
+            bot = bot.set_api_url(api_url);
+        }
         Ok(Self {
             cfg,
-            client,
+            bot,
+            recipient,
             limiter: Mutex::new(HashMap::new()),
         })
     }
@@ -133,26 +161,21 @@ impl NotifyPlugin for TelegramNotifyPlugin {
             let Some(suppressed) = self.acquire_slot(&key, Instant::now()) else {
                 return Ok(());
             };
-            let url = format!(
-                "{}/bot{}/sendMessage",
-                self.cfg.api_base, self.cfg.bot_token
-            );
-            let payload = serde_json::json!({
-                "chat_id": self.cfg.chat_id,
-                "text": Self::format_text(event, suppressed),
-                "disable_web_page_preview": true,
-            });
-            let resp = self
-                .client
-                .post(&url)
-                .json(&payload)
+            let text = Self::format_text(event, suppressed);
+            let link_preview = LinkPreviewOptions {
+                is_disabled: true,
+                url: None,
+                prefer_small_media: false,
+                prefer_large_media: false,
+                show_above_text: false,
+            };
+            self.bot
+                .send_message(self.recipient.clone(), text)
+                .link_preview_options(link_preview)
                 .send()
                 .await
-                .map_err(|e| format!("telegram request failed: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!("telegram api returned HTTP {}", resp.status()));
-            }
-            Ok(())
+                .map(|_| ())
+                .map_err(|e| format!("teloxide send_message failed: {e}"))
         })
     }
 }
@@ -164,13 +187,26 @@ mod tests {
 
     fn test_plugin(cooldown_secs: u64) -> TelegramNotifyPlugin {
         TelegramNotifyPlugin::new(TelegramConfig {
-            bot_token: "test-token".to_string(),
-            chat_id: "12345".to_string(),
+            bot_token: "123456:test-token".to_string(),
+            chat_id: "-10012345".to_string(),
             cooldown: Duration::from_secs(cooldown_secs),
             min_level: AlertLevel::Warn,
             api_base: DEFAULT_API_BASE.to_string(),
         })
         .expect("plugin init")
+    }
+
+    #[test]
+    fn parse_recipient_handles_numeric_chat_id_and_channel_username() {
+        assert_eq!(
+            parse_recipient("-10012345").unwrap(),
+            Recipient::Id(ChatId(-10012345))
+        );
+        assert_eq!(
+            parse_recipient("@my_alerts_channel").unwrap(),
+            Recipient::ChannelUsername("@my_alerts_channel".to_string())
+        );
+        assert!(parse_recipient("   ").is_err());
     }
 
     #[test]
@@ -185,12 +221,10 @@ mod tests {
             plugin.acquire_slot(key, t0 + Duration::from_secs(299)),
             None
         );
-        // Different event key is independent and allowed immediately.
         assert_eq!(
             plugin.acquire_slot("LossBreaker:default:*", t0 + Duration::from_secs(10)),
             Some(0)
         );
-        // After cooldown expires, delivery resumes and reports 2 suppressed events.
         assert_eq!(
             plugin.acquire_slot(key, t0 + Duration::from_secs(300)),
             Some(2)

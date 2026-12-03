@@ -233,4 +233,26 @@ mod tests {
         assert!(!ct.is_aligned(10, dec!(0.25)));
         assert_eq!(ct.win_rate_gap(), Some(dec!(1)));
     }
+
+    #[test]
+    fn sim_to_real_latency_injection_pauses_evolution() {
+        let mut shadow_lat = LatencyProfile::new();
+        shadow_lat.record_ws_lag(40);
+        shadow_lat.record_order_rtt(120);
+        assert_eq!(shadow_lat.effective_exec_delay_ms(), 100);
+        assert_eq!(shadow_lat.regime(), LatencyRegime::Medium);
+
+        let mut live_lat = LatencyProfile::new();
+        live_lat.record_ws_lag(100);
+        live_lat.record_order_rtt(400);
+        assert_eq!(live_lat.effective_exec_delay_ms(), 300);
+        assert_eq!(live_lat.regime(), LatencyRegime::High);
+
+        let mut ct = CalibrationTracker::new();
+        for i in 0..10 {
+            ct.record_baseline(if i < 9 { dec!(0.50) } else { dec!(-0.20) });
+            ct.record_live(if i < 4 { dec!(0.20) } else { dec!(-0.40) });
+        }
+        assert!(!ct.is_aligned(10, dec!(0.25)));
+    }
 }

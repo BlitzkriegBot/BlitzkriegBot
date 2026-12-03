@@ -95,26 +95,43 @@ struct PendingHorizonTrack {
 }
 
 /// Tracks open horizon samplers, stores recent finalized episodes in memory for
-/// online price modeling, and appends finalized episodes to `episodes.jsonl`.
+/// online price modeling, and dispatches finalized episodes to the non-blocking
+/// async batch sink (`store::episode_sink::EpisodeSink`).
 pub struct EpisodeRecorder {
-    path: PathBuf,
+    audit_dir: PathBuf,
     enabled: bool,
+    sink: crate::store::episode_sink::EpisodeSink,
     pending: Vec<PendingHorizonTrack>,
     recent: VecDeque<ShadowEpisode>,
 }
 
 impl EpisodeRecorder {
     pub fn new(audit_dir: impl AsRef<Path>, enabled: bool) -> Self {
+        let dir = audit_dir.as_ref().to_path_buf();
+        let sink = if enabled {
+            crate::store::episode_sink::EpisodeSink::spawn(&dir)
+        } else {
+            crate::store::episode_sink::EpisodeSink::disabled()
+        };
         Self {
-            path: audit_dir.as_ref().join("episodes.jsonl"),
+            audit_dir: dir,
             enabled,
+            sink,
             pending: Vec::new(),
             recent: VecDeque::new(),
         }
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled == enabled {
+            return;
+        }
         self.enabled = enabled;
+        self.sink = if enabled {
+            crate::store::episode_sink::EpisodeSink::spawn(&self.audit_dir)
+        } else {
+            crate::store::episode_sink::EpisodeSink::disabled()
+        };
     }
 
     /// Begin tracking post-signal delay horizons for an episode.
@@ -185,7 +202,7 @@ impl EpisodeRecorder {
 
     fn finalize(&mut self, ep: ShadowEpisode) {
         if self.enabled {
-            crate::jsonl::append(&self.path, &ep);
+            self.sink.send(ep.clone());
         }
         if self.recent.len() >= MAX_RECENT_EPISODES {
             self.recent.pop_front();

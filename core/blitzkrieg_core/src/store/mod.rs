@@ -13,6 +13,7 @@
 //! in-process tests) — the same honest refusal the writers gave when their
 //! path pair was `None`, now decided once at assembly instead of per call.
 
+pub mod episode_sink;
 mod sqlite;
 
 pub use sqlite::{DEFAULTS_ACCOUNT_ID, SqliteStore};

@@ -251,7 +251,7 @@ async function doResetTrading(): Promise<void> {
           </p>
         </div>
         <Button variant="danger-solid" size="sm" class="shrink-0" :disabled="resetBusy" @click="resetOpen = true">
-          <RotateCcw class="size-3.5" />还原…
+          <RotateCcw class="size-3.5" />还原
         </Button>
       </div>
 

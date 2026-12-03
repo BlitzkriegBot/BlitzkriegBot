@@ -101,6 +101,7 @@ blitzkrieg-kalshi :: url
 blitzkrieg-launcher :: anyhow
 blitzkrieg-launcher :: rust_decimal
 blitzkrieg-launcher :: rust_decimal_macros
+blitzkrieg-launcher :: rustls
 blitzkrieg-launcher :: serde_json
 blitzkrieg-launcher :: tokio
 blitzkrieg-launcher :: tracing
@@ -171,6 +172,7 @@ polymarket-extension :: polymarket_client_sdk_v2
 polymarket-extension :: reqwest
 polymarket-extension :: rust_decimal
 polymarket-extension :: rust_decimal_macros
+polymarket-extension :: rustls
 polymarket-extension :: serde_json
 polymarket-extension :: sha2
 polymarket-extension :: tokio

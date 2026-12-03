@@ -27,6 +27,12 @@ anyhow = { workspace = true }
 tracing = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
+# Provider must be explicit. Workspace feature unification can enable both
+# rustls providers at once (aws-lc-rs from reqwest 0.13, ring from reqwest 0.12
+# behind teloxide-core in notify_telegram), which leaves rustls unable to infer
+# one from crate features. proxy.rs installs aws-lc-rs as the process default
+# for the WebSocket TLS path; this keeps that provider compiled in.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 alloy = { version = "1.6.3", default-features = false, features = ["signer-local", "provider-http", "contract", "rpc-types"] }
 # Manual L2-signed sweep client: the SDK's response schema rejects empty
 # decimal strings the venue legitimately sends on /data/* rows, so the sweep

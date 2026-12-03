@@ -344,13 +344,16 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
     // than inside the loop so the loop takes both as plain arguments and can be
     // exercised against a local server in tests. `CLOB_API_URL` is the same
     // variable the venue actor reads, so one setting covers the whole CLOB API.
-    let rest_url =
-        std::env::var("CLOB_API_URL").unwrap_or_else(|_| crate::venue::DEFAULT_CLOB_URL.into());
+    let endpoints = crate::nex::resolve_endpoints();
+    let rest_url = endpoints.clob_url;
     let poll_ms = parse_poll_ms(std::env::var("POLYMARKET_POLL_MS").ok().as_deref());
     let ws_mode =
         crate::ws_book::parse_book_ws_mode(std::env::var("POLYMARKET_BOOK_WS").ok().as_deref());
-    let ws_url = std::env::var("POLYMARKET_WS_URL")
-        .unwrap_or_else(|_| crate::ws_book::DEFAULT_MARKET_WS_URL.into());
+    let ws_url = if endpoints.ws_url == crate::venue::DEFAULT_WS_URL {
+        crate::ws_book::DEFAULT_MARKET_WS_URL.into()
+    } else {
+        endpoints.ws_url
+    };
     let (urgency_tx, urgency_rx) = tokio::sync::watch::channel(PollUrgency::default());
 
     let (ws_tx, ws_healthy_rx) = if ws_mode != crate::ws_book::WsMode::Off {

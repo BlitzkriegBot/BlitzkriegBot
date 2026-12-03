@@ -1567,9 +1567,8 @@ mod tests {
         );
         assert_eq!(fak.code, CoreErrorCode::WouldCross);
 
-        let fok = map_sdk_err(
-            "order couldn't be fully filled. FOK orders are fully filled or killed.",
-        );
+        let fok =
+            map_sdk_err("order couldn't be fully filled. FOK orders are fully filled or killed.");
         assert_eq!(fok.code, CoreErrorCode::WouldCross);
     }
 }

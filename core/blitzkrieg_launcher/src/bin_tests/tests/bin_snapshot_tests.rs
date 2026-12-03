@@ -323,7 +323,7 @@ no_intent_audit=false\n\
 allow_shared_data=false\n\
 market_plugin=None\n\
 discovery=true\n\
-shadow_evolution=false\n\
+shadow_evolution=true\n\
 assets[0]=BTC\n\
 assets[1]=ETH\n\
 assets[2]=SOL\n\
@@ -393,7 +393,7 @@ fill_prob_bps=None\n\
 maker_depth_share_bps=None\n\
 dry_redeem_fail=0\n\
 dry_redeem_manual=false\n\
-shadow_evolution_echo[0]=shadow evolution: evaluator OFF at startup (default); the switches live in the `.env` single source (issue 751) and a legacy state.json switch key is read past, never honored\n";
+shadow_evolution_echo[0]=shadow evolution: evaluator ON at startup (default); the switches live in the `.env` single source (issue 751) and a legacy state.json switch key is read past, never honored\n";
     let got = snapshot(&a);
     // Diff line-by-line so a failure NAMES the drifted field instead of
     // dumping 120 lines at the reader.
@@ -423,7 +423,7 @@ shadow_evolution_echo[0]=shadow evolution: evaluator OFF at startup (default); t
     let stale = a.orderbook_stale_echo.join(" | ");
     assert!(stale.contains("older than 8000 ms") && stale.contains("(default)"));
     let se = a.shadow_evolution_echo.join(" | ");
-    assert!(se.contains("OFF") && se.contains("default"));
+    assert!(se.contains("ON") && se.contains("default"));
 }
 
 // ── #439 candidate 1: the snapshot as a flag-competition gate ────────────

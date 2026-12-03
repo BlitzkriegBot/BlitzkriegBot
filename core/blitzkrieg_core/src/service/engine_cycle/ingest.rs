@@ -447,6 +447,10 @@ impl Core {
                 crate::engine::DataEvent::RoundMarkets { markets, now_ms: t } => {
                     Some(ShadowFeed::Round(markets.clone(), *t))
                 }
+                crate::engine::DataEvent::Spot { asset, price, .. } => {
+                    self.shadow_evolution_on_spot(asset, *price);
+                    None
+                }
                 _ => None,
             }
         } else {
@@ -477,6 +481,9 @@ impl Core {
                 }
             }
             for bar in closed_bars {
+                if self.shadow_evolution.is_enabled() {
+                    self.shadow_evolution_on_kline(&bar);
+                }
                 self.emit(Event::KlineUpdate { kline: bar });
             }
         }
@@ -624,6 +631,9 @@ impl Core {
                 }
             }
             for bar in closed_bars {
+                if self.shadow_evolution.is_enabled() {
+                    self.shadow_evolution_on_kline(&bar);
+                }
                 self.emit(Event::KlineUpdate { kline: bar });
             }
         }

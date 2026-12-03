@@ -66,56 +66,64 @@ pub struct ShadowTickResult {
 /// strategy's own code path.
 pub struct EngineStrategyShadow {
     inner: Box<dyn EngineStrategy>,
+    /// Multi-token book cache for the active round so strategies inspecting
+    /// both Up and Down (or sibling) books receive the full live view.
+    books: HashMap<String, OrderbookSnapshot>,
 }
 
 impl EngineStrategyShadow {
     pub fn new(inner: Box<dyn EngineStrategy>) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            books: HashMap::new(),
+        }
     }
 
     pub fn name(&self) -> String {
         self.inner.name().to_string()
     }
 
-    /// A new round: reset the twin's per-round state exactly where the live
-    /// instance resets its own, then seed it with the same mids the live engine
-    /// seeds (a round start resets the live trend tracker and immediately
-    /// re-feeds it the current book, so the twin must do the same or its
-    /// confirmation clock would start a tick late).
+    /// Forward a closed kline bar into the twin strategy.
+    pub fn on_kline(&mut self, kline: &crate::kline::Kline) {
+        self.inner.on_kline(kline);
+    }
+
+    /// A new round: reset the twin's per-round state and seed multi-token books.
     pub fn on_round(
         &mut self,
         markets: &[CryptoMarket],
         seeds: &[(String, OrderbookSnapshot)],
         now_ms: i64,
     ) {
+        self.books.clear();
         let slot = markets.first().map(|m| m.round_slot).unwrap_or(0);
-        // The twin's caller knows only the host clock at the replay tick; the
-        // engine's `RoundMarkets` transition carries the true seconds-left, so
-        // derive the same number from the round's expiry when it is available
-        // and pass 0 otherwise (mirrors a round with no known end).
         let time_left_sec = markets
             .first()
             .map(|m| ((m.expires_at_ms - now_ms) / 1000).max(0))
             .unwrap_or(0);
         self.inner.on_round(slot, time_left_sec, now_ms);
         for (token_id, snap) in seeds {
+            self.books.insert(token_id.clone(), snap.clone());
             self.inner.on_book(token_id, snap, now_ms);
         }
     }
 
-    /// Feed the tick and ask the twin what it would do.
-    ///
-    /// Only the ticked token is served as a fresh book: a shadow tick models
-    /// "the same instant the live engine saw", not a full-book replay. A
-    /// strategy that needs the opposite side's book simply finds none there,
-    /// exactly as it would when the live host has no fresh book for it.
+    /// Feed the tick and ask the twin what it would do, serving both the
+    /// ticked token and any cached sibling/opposite token books in the round.
     pub fn on_tick(&mut self, ctx: &ShadowTickCtx<'_>) -> ShadowTickResult {
+        self.books
+            .insert(ctx.token_id.to_string(), ctx.book.clone());
         self.inner.on_book(ctx.token_id, ctx.book, ctx.now_ms);
 
         let token = ctx.token_id;
         let book = ctx.book;
+        let books_ref = &self.books;
         let fresh = move |t: &str| -> Option<OrderbookSnapshot> {
-            if t == token { Some(book.clone()) } else { None }
+            if t == token {
+                Some(book.clone())
+            } else {
+                books_ref.get(t).cloned()
+            }
         };
         let sctx = StrategyCtx::new(
             ctx.markets,
@@ -130,18 +138,11 @@ impl EngineStrategyShadow {
                 out.entry = Some(sig.price);
             }
         }
-        // The twin's own close logic, where it has any. A strategy without exit
-        // intents is exited by the shared exit policy (D-2), which the caller
-        // replays — so both mechanisms are covered without a special case.
         for intent in self.inner.take_exit_intents() {
             if intent.token_id == token {
                 out.exit_reasons.push(intent.reason);
             }
         }
-        // Regime-break cancels are drained and deliberately IGNORED: they are a
-        // strategy-level risk control that no declared knob drives, so folding
-        // them into the counterfactual would push every variant in the same
-        // direction and wash out the comparison (SHADOW_EVOLUTION.md "保真度").
         let _ = self.inner.take_breaks();
         out
     }
@@ -157,8 +158,31 @@ const TWIN_SHARES: Decimal = dec!(10);
 struct TwinPosition {
     entry_price: Decimal,
     shares: Decimal,
+    entered_at_ms: i64,
     expires_at_ms: i64,
+    mfe: Decimal,
+    mae: Decimal,
     state: ExitState,
+}
+
+/// Detailed closed-trade record emitted for microstructure episode telemetry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedTwinTrade {
+    pub exit_ms: i64,
+    pub token_id: String,
+    pub entry_price: Decimal,
+    pub exit_price: Decimal,
+    pub net_pnl: Decimal,
+    pub hold_sec: i64,
+    pub mfe: Decimal,
+    pub mae: Decimal,
+}
+
+#[derive(Debug, Clone)]
+struct InflightEntry {
+    limit_price: Decimal,
+    execute_at_ms: i64,
+    expires_at_ms: i64,
 }
 
 /// F7 — entry fillability: how much the counterparty (offer) side is actually
@@ -207,11 +231,15 @@ pub struct TwinReplay {
     open: HashMap<String, TwinPosition>,
     /// (exit_ms, net_pnl) of closed virtual trades, oldest first.
     trades: VecDeque<(i64, Decimal)>,
+    /// Detailed closed trades drained by the evolution episode recorder.
+    closed_details: VecDeque<ClosedTwinTrade>,
     /// Last KNOWN-executable bid per token (F7): the only price a position
-    /// forced out at a round boundary may settle at. A token whose book never
-    /// showed a deep-enough bid has none, and its settlement falls back to a
-    /// full principal loss instead of an invented price.
+    /// forced out at a round boundary may settle at.
     last_bids: HashMap<String, Decimal>,
+    /// Host-calibrated execution delay (ms) injected into virtual order flight.
+    exec_delay_ms: i64,
+    pending_entries: HashMap<String, InflightEntry>,
+    pending_exits: HashMap<String, i64>,
 }
 
 impl TwinReplay {
@@ -221,8 +249,24 @@ impl TwinReplay {
             exit_cfg: exit_cfg.clone(),
             open: HashMap::new(),
             trades: VecDeque::new(),
+            closed_details: VecDeque::new(),
             last_bids: HashMap::new(),
+            exec_delay_ms: 0,
+            pending_entries: HashMap::new(),
+            pending_exits: HashMap::new(),
         }
+    }
+
+    pub fn set_exec_delay_ms(&mut self, delay_ms: i64) {
+        self.exec_delay_ms = delay_ms.max(0);
+    }
+
+    pub fn on_kline(&mut self, kline: &crate::kline::Kline) {
+        self.twin.on_kline(kline);
+    }
+
+    pub fn take_closed_details(&mut self) -> Vec<ClosedTwinTrade> {
+        self.closed_details.drain(..).collect()
     }
 
     pub fn strategy(&self) -> String {
@@ -233,18 +277,6 @@ impl TwinReplay {
         self.open.len()
     }
 
-    /// A new round: reset the twin's state, re-seed it with the round's current
-    /// mids (exactly what the live engine does), and settle the virtual
-    /// positions whose market has left the round (live would have force-exited
-    /// them). Closed trades survive so metrics accumulate across round
-    /// boundaries (D-3).
-    ///
-    /// F7: settling is mandatory — a dropped position is never silently
-    /// deleted. With a last-known executable bid it books the exit at that bid
-    /// (same accounting as any other exit); with none, the position's price
-    /// can no longer be sold at any known level, so the FULL entry cost is
-    /// booked as an unrealized-principal loss. Either way the trade stays in
-    /// the statistics instead of vanishing with its loss.
     pub fn on_round(
         &mut self,
         markets: &[CryptoMarket],
@@ -256,6 +288,9 @@ impl TwinReplay {
             .iter()
             .flat_map(|m| [m.up_token_id.as_str(), m.down_token_id.as_str()])
             .collect();
+        self.pending_entries
+            .retain(|t, _| valid.contains(t.as_str()));
+        self.pending_exits.retain(|t, _| valid.contains(t.as_str()));
         let dropped: Vec<(String, TwinPosition)> = self
             .open
             .iter()
@@ -263,19 +298,25 @@ impl TwinReplay {
             .map(|(t, p)| (t.clone(), p.clone()))
             .collect();
         for (token, pos) in dropped {
-            let pnl = match self.last_bids.get(&token).copied() {
+            let (exit_price, pnl) = match self.last_bids.get(&token).copied() {
                 Some(bid) if bid > Decimal::ZERO => {
                     let gross = (bid - pos.entry_price) * pos.shares;
                     let fee = taker_fee_pct(bid) / Decimal::ONE_HUNDRED * bid * pos.shares;
-                    gross - fee
+                    (bid, gross - fee)
                 }
-                _ => {
-                    // 未结算-本金损失: no executable bid was ever seen, so the
-                    // entry cost is gone in full.
-                    -(pos.entry_price * pos.shares)
-                }
+                _ => (Decimal::ZERO, -(pos.entry_price * pos.shares)),
             };
             self.trades.push_back((now_ms, pnl));
+            self.closed_details.push_back(ClosedTwinTrade {
+                exit_ms: now_ms,
+                token_id: token.clone(),
+                entry_price: pos.entry_price,
+                exit_price,
+                net_pnl: pnl,
+                hold_sec: (now_ms - pos.entered_at_ms).max(0) / 1000,
+                mfe: pos.mfe,
+                mae: pos.mae,
+            });
             self.last_bids.remove(&token);
         }
         self.open.retain(|t, _| valid.contains(t.as_str()));
@@ -283,24 +324,45 @@ impl TwinReplay {
             .retain(|t, _| valid.contains(t.as_str()) || self.open.contains_key(t));
     }
 
-    /// Feed one tick through the twin's own logic, then manage the virtual
-    /// position with the shared exit policy (D-2: the SAME policy live runs).
-    /// Returns whether the TWIN'S OWN code panicked (KI-23): the panic is
-    /// absorbed here — nothing propagates — but the caller sees it, so a
-    /// permanently panicking twin can be quarantined instead of re-ticked
-    /// forever. The exit-policy path keeps `?`-free defaulting to `false`:
-    /// the shared policy is kernel code, still covered by the outer catch.
     pub fn on_tick(&mut self, ctx: &ShadowTickCtx<'_>) -> bool {
         let token = ctx.token_id;
 
-        // F7: remember this token's last KNOWN-executable bid while it ticks,
-        // so a position the round boundary takes away can settle at a real
-        // price (see `on_round`) instead of an invented one.
         if let Some(bid) = executable_bid_for_size(ctx.book, TWIN_SHARES) {
             self.last_bids.insert(token.to_string(), bid);
         }
 
+        // Advance any delayed in-flight entry whose flight time has elapsed.
+        if !self.open.contains_key(token)
+            && let Some(inflight) = self.pending_entries.get(token)
+            && ctx.now_ms >= inflight.execute_at_ms
+        {
+            let inflight = self.pending_entries.remove(token).unwrap();
+            if fillable_ask_size(ctx.book, inflight.limit_price) >= TWIN_SHARES {
+                self.open.insert(
+                    token.to_string(),
+                    TwinPosition {
+                        entry_price: inflight.limit_price,
+                        shares: TWIN_SHARES,
+                        entered_at_ms: ctx.now_ms,
+                        expires_at_ms: inflight.expires_at_ms,
+                        mfe: Decimal::ZERO,
+                        mae: Decimal::ZERO,
+                        state: ExitState::new(inflight.limit_price, ctx.now_ms),
+                    },
+                );
+            }
+        }
+
         if let Some(pos) = self.open.get_mut(token) {
+            if ctx.book.best_bid > Decimal::ZERO {
+                let excursion = ctx.book.best_bid - pos.entry_price;
+                if excursion > pos.mfe {
+                    pos.mfe = excursion;
+                }
+                if excursion < pos.mae {
+                    pos.mae = excursion;
+                }
+            }
             update_exit_state(
                 &mut pos.state,
                 pos.entry_price,
@@ -309,7 +371,7 @@ impl TwinReplay {
                 &self.exit_cfg,
             );
             let time_left = (pos.expires_at_ms - ctx.now_ms) / 1000;
-            let hold = (ctx.now_ms - (pos.expires_at_ms - 900_000)).max(0) / 1000;
+            let hold = (ctx.now_ms - pos.entered_at_ms).max(0) / 1000;
             let policy_exit = decide_exit(ExitTickInput {
                 entry_price: pos.entry_price,
                 book: Some(ctx.book),
@@ -321,45 +383,73 @@ impl TwinReplay {
                 cfg: &self.exit_cfg,
             })
             .is_some();
-            // Ask the twin itself as well: a strategy-owned close is the
-            // strategy's own decision, so it is honoured alongside the policy.
             let (twin_res, twin_panicked) = catch(&mut self.twin, ctx);
             let twin_exit = !twin_res.exit_reasons.is_empty();
             if twin_panicked {
                 return true;
             }
             if policy_exit || twin_exit {
-                // F7: an exit must FILL — against a bid that exists and is at
-                // least as deep as the position. No bid (or a thin one) means
-                // the close cannot happen this tick: the position stays open
-                // and is settled at a later tick or at the round boundary,
-                // never priced off a mid or a reference value.
-                if let Some(exit_price) = executable_bid_for_size(ctx.book, pos.shares) {
-                    let (entry, shares) = (pos.entry_price, pos.shares);
-                    let gross = (exit_price - entry) * shares;
-                    let fee =
-                        taker_fee_pct(exit_price) / Decimal::ONE_HUNDRED * exit_price * shares;
-                    self.trades.push_back((ctx.now_ms, gross - fee));
-                    self.open.remove(token);
+                if self.exec_delay_ms > 0 {
+                    self.pending_exits
+                        .entry(token.to_string())
+                        .or_insert(ctx.now_ms + self.exec_delay_ms);
+                } else {
+                    self.pending_exits.insert(token.to_string(), ctx.now_ms);
                 }
+            }
+            let exit_due = self
+                .pending_exits
+                .get(token)
+                .is_some_and(|t| ctx.now_ms >= *t);
+            if exit_due && let Some(exit_price) = executable_bid_for_size(ctx.book, pos.shares) {
+                let (entry, shares, entered_at, mfe, mae) = (
+                    pos.entry_price,
+                    pos.shares,
+                    pos.entered_at_ms,
+                    pos.mfe,
+                    pos.mae,
+                );
+                let gross = (exit_price - entry) * shares;
+                let fee = taker_fee_pct(exit_price) / Decimal::ONE_HUNDRED * exit_price * shares;
+                let net_pnl = gross - fee;
+                self.trades.push_back((ctx.now_ms, net_pnl));
+                self.closed_details.push_back(ClosedTwinTrade {
+                    exit_ms: ctx.now_ms,
+                    token_id: token.to_string(),
+                    entry_price: entry,
+                    exit_price,
+                    net_pnl,
+                    hold_sec: (ctx.now_ms - entered_at).max(0) / 1000,
+                    mfe,
+                    mae,
+                });
+                self.open.remove(token);
+                self.pending_exits.remove(token);
             }
             return false;
         }
 
         let (res, panicked) = catch(&mut self.twin, ctx);
         if let Some(entry) = res.entry {
-            // F7: no instantaneous free fill. The twin's entry is a resting
-            // bid; it only opens a position when the counterparty (offer) side
-            // actually covers the full size at prices not worse than that
-            // limit. Otherwise this tick brings no entry — a later tick whose
-            // book does cover it may.
-            if fillable_ask_size(ctx.book, entry) >= TWIN_SHARES {
+            let expires_at_ms = ctx.now_ms + ctx.time_left_sec.max(0) * 1000;
+            if self.exec_delay_ms > 0 {
+                self.pending_entries
+                    .entry(token.to_string())
+                    .or_insert(InflightEntry {
+                        limit_price: entry,
+                        execute_at_ms: ctx.now_ms + self.exec_delay_ms,
+                        expires_at_ms,
+                    });
+            } else if fillable_ask_size(ctx.book, entry) >= TWIN_SHARES {
                 self.open.insert(
                     token.to_string(),
                     TwinPosition {
                         entry_price: entry,
                         shares: TWIN_SHARES,
-                        expires_at_ms: ctx.now_ms + ctx.time_left_sec.max(0) * 1000,
+                        entered_at_ms: ctx.now_ms,
+                        expires_at_ms,
+                        mfe: Decimal::ZERO,
+                        mae: Decimal::ZERO,
                         state: ExitState::new(entry, ctx.now_ms),
                     },
                 );

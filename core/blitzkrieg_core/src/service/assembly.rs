@@ -369,7 +369,7 @@ impl Core {
                     Some("true") => Ok(true),
                     Some("false") => Ok(false),
                     Some(other) => Err(format!("{name} must be true/false, got: {other}")),
-                    None => Ok(false),
+                    None => Ok(true),
                 };
                 (
                     parse("shadow_enabled", enabled)?,
@@ -398,8 +398,8 @@ impl Core {
             .ok_or_else(|| "env_file_path not set".to_string())?;
         let content =
             std::fs::read_to_string(path).map_err(|e| format!("failed to read .env: {e}"))?;
-        let mut enabled = false;
-        let mut auto_evolve = false;
+        let mut enabled = true;
+        let mut auto_evolve = true;
         for line in content.lines() {
             if let Some((key, value)) = crate::env_file::parse_line(line) {
                 match key.as_str() {

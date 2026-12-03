@@ -70,33 +70,14 @@ BlitzkriegBot 是独立交易者的 TradingOS：**Build Once, Trade Everywhere**
 | **内核接管（adopt）**：重复客户端不重启风暴 | ✅ 已验证（离线） | `scripts/core-adopt-check.mjs`；socket 改名后可发现并领养旧名 |
 | **事件驱动回测器（`--backtest`）** | ✅ 已验证（离线） | `backtest.rs` 单元测试。**逐位相等的端到端门禁仍退役**：旧 `scripts/backtest-check.mjs` 回放的是已删除的 cdylib。替代物是费用+滑点扫描 `scripts/cost-adjusted-edge.mjs`（#865），它不声称逐位回放，当前结论是 NO-GO，见 [`reports/cost-adjusted-edge-72h.md`](reports/cost-adjusted-edge-72h.md) |
 | **行情归档（默认开启）**：分段轮转 256MB、无会话上限、<5GB 停录、单写者锁 | ✅ 已模拟实况验证（dry） | 真实 feed 13 分钟 / 1,025,963 事件 / 145.7 MB 重放一致 |
-| **UDS + JSON-RPC 2.0 IPC** | ✅ 已模拟实况验证（dry） | 45 个方法名（见 §1.1）；Node 侧 zod 镜像校验 |
+| **UDS + JSON-RPC 2.0 IPC** | ✅ 已模拟实况验证（dry） | **118** 个方法常量，由 `scripts/interfaces-methods-check.mjs` 与 `rust-core/INTERFACES.md` 强制 1:1 对账 |
 | **C ABI v2 策略接口** | ✅ 已验证（离线） | CI 真构建并驱动两个真实 cdylib；`foreign_parity.rs` 逐信号对拍 |
 
-### 1.1 IPC 方法面（45 个）
+### 1.1 IPC 方法面（118 个）
 
-**45 = 内核派发表里的方法数**（`core/blitzkrieg_core/src/ipc/server.rs` 的 `method::*` 分支数，
-与 `ipc/schema.rs` 的方法名常量一一对应）。`core.event` 是**事件名**而不是可调用方法，
-所以不在此列。
+内核派发表共定义 **118** 个 JSON-RPC 2.0 方法（覆盖健康/版本、盘口/K 线、订单/持仓/成交与脱敏导出 `trades.export`、风控/执行策略、多账户与凭据管理、跨所套利 `arb.*`、蓝图编译与智能交易 `blueprint.*`/`smart_money.*`、通知告警热更新 `notify.status`/`notify.set`/`notify.test`、影子进化等）。`core.event` 是推送事件名，不计入可调用方法。
 
-```
-core.ping · core.ready · core.feeQuote
-books.snapshot · books.top
-engine.book · engine.books · engine.stats · engine.round · engine.markets
-orders.place · orders.list · orders.cancel · orders.cancel_remaining
-orders.cancel_all · orders.close_filled · orders.reconcile
-positions.list · positions.exit               ledger.balance · spot.price
-trades.history · trades.summary
-risk.kill · risk.resume · risk.setLimits
-strategy.list · strategy.enable · strategy.load · strategy.unload · strategy.reload
-extension.list · extension.enable · extension.disable            market.list
-net.check
-shadow_evolution.enable · shadow_evolution.disable · shadow_evolution.status
-shadow_evolution.history · shadow_evolution.apply · shadow_evolution.rollback
-shadow_evolution.decide · shadow_evolution.proposals · shadow_evolution.set_auto
-```
-
-`net.check` 的报文形状见 [`rust-core/INTERFACES.md §2.8`](rust-core/INTERFACES.md)。
+完整方法表与字段契约以 [`rust-core/INTERFACES.md`](rust-core/INTERFACES.md) 为唯一权威来源（CI 通过 `node scripts/interfaces-methods-check.mjs` 防止漂移）。
 
 ---
 
@@ -172,12 +153,17 @@ B 组净盈亏 +12.66、胜率 +6.6pt、回撤不变，参数单调收敛一步�
 
 ---
 
-## 4. 市场扩展
+## 4. 市场与通知扩展
 
 | 扩展 | 提供 | 状态 |
 | --- | --- | --- |
-| `extensions/polymarket/` | CLOB 下单、行情（REST `POST /books` 轮询）、Gamma 轮盘发现、Poly1271 签名 | ✅ 实盘已验证：下单/撤单全生命周期（2026-09-20 真实落所）+ 5s 余额对账；成交（fill）捕获已修复（maker 成交上报 + 全量 user-WS 订阅），待下一笔真实成交复验 |
+| `extensions/polymarket/` | 基于官方 [`rs-clob-client-v2`](https://github.com/Polymarket/rs-clob-client-v2) 的薄封装（CLOB 下单/撤单/自检/扫盘、`clob::ws::Client` 行情与用户 WS、CTF 链上赎回）、Protocol V2/V3 `position_id` 签名路由、Nex 引擎适配层与 `POLYMARKET_CLOSE_ONLY` 切量保护、gzip `POST /books` 轮询与 Gamma 轮盘发现 | ✅ 实盘已验证：下单/撤单全生命周期（2026-09-20 真实落所）+ 5s 余额对账；成交（fill）捕获已修复（maker 成交上报 + 全量 user-WS 订阅），待下一笔真实成交复验 |
+| `extensions/kalshi/` | Kalshi 预测市场接入（自研 RSA-PSS 签名、令牌桶限流、REST 行情/发现/执行；Kalshi 无官方 Rust SDK） | ✅ 已实现（单测与离线门禁覆盖）；实盘未验收 |
+| `extensions/predictfun/` | predict.fun 预测市场接入（自研 `alloy` EIP-712 签名、JWT/API-Key 鉴权、REST 行情/发现/执行；predict.fun 无官方 Rust SDK） | ✅ 已实现（单测与离线门禁覆盖）；实盘未验收 |
+| `extensions/polysimulator/` | 寄生本地仿真撮合执行器（行情跟随 Polymarket，用于可控撮合演练） | ✅ 已验证（离线） |
 | `extensions/chainlink/` | Chainlink 60s TWAP 结算参考价流（替代原 `binance_spot`） | ✅ 已验证（单元/离线编译） |
+| `extensions/notify_telegram/` | Telegram Bot 告警推送插件（支持设置页热更新与测试推送） | ✅ 已实现（测试覆盖） |
+| `extensions/notify_wecom/` | 企业微信 Webhook 告警推送插件（支持设置页热更新与测试推送） | ✅ 已实现（测试覆盖） |
 
 **扩展契约**（`core/market_api`，**内核零市场代码**）：
 `DataFeed` · `MarketDiscovery` · `OrderExecutor` · `MarketPlugin` · `MarketHost`。
@@ -195,12 +181,12 @@ B 组净盈亏 +12.66、胜率 +6.6pt、回撤不变，参数单调收敛一步�
 ### 5.1 Vue 面板（`ui/webapp/webui`，服务在 `/panel`）
 
 技术栈：Vue 3 + TS + Vite + Tailwind v4 + shadcn-vue 风格本地组件 + Reka UI +
-ECharts + Pinia + VueUse。设计基调：Apple 风格、金橙主调、liquid glass（数据密集页降级为实心卡片）。
+ECharts + Pinia + VueUse。设计基调：Apple 风格、金橙主调、全站统一 `.glass` 半透明毛玻璃卡片（已移除 `.glass-dense` / `.glass-solid`）。
 
 | 页面 | 内容 | 状态 |
 | --- | --- | --- |
 | **总览** `Overview.vue` | 余额卡（dry 模拟 / live 交易所）、权益曲线、引擎统计、策略与持仓摘要 | ✅ 已实盘验证 |
-| **行情面板** `HftPage.vue` | 轮次头部（倒计时 + 状态固定槽位）、筹码价格、持仓表、历史订单（分页/筛选/重置） | ✅ 已实盘验证 |
+| **行情面板** `HftPage.vue` | 轮次头部（倒计时 + 状态固定槽位）、筹码价格、持仓表、历史订单（分页/筛选/重置）、一键「导出分析」（脱敏导出） | ✅ 已实盘验证 |
 | **回放复盘** `BacktestPage.vue` | `--backtest` 报告：KPI、策略表、拒单归因、极值、风险/错误徽标 | ✅ 已验证（离线） |
 | **策略** `Strategies.vue` | 按策略分账、配额、旋钮；按「账户 × 策略」启用 | ✅ 已实盘验证 |
 | **套利** `ArbitragePage.vue` | 跨所双腿工作台：配置、就绪体检、状态 | 面板入口存在（验收见 [跨所套利](/arbitrage)） |
@@ -209,8 +195,9 @@ ECharts + Pinia + VueUse。设计基调：Apple 风格、金橙主调、liquid g
 | **裁决流** `Decisions.vue` | 决策、意图与拒绝原因 | 面板入口存在 |
 | **进化** `EvolutionPage.vue` | 参数进化与影子评估 | 面板入口存在 |
 | **插件** `Plugins.vue` | 策略 / 市场插件 / 扩展 三类状态与启停 | ✅ 已实盘验证 |
+| **设置** `SettingsPage.vue` | 通用、网关与网络、版本与更新、风控与策略、**通知告警**（`SettingsNotify.vue`） | ✅ 已验证 |
 
-主导航按「总览 / 行情 / 回测 / 策略组（策略、套利、蓝图、智能交易、裁决流、进化）/ 插件 / 设置」分组；设置页有「通用 / 网关与网络 / 版本与更新 / 风控与策略」四个标签。页面与路由的对照见 [面板与 API](/panel-and-api)。
+主导航按「总览 / 行情 / 回测 / 策略组（策略、套利、蓝图、智能交易、裁决流、进化）/ 插件 / 设置」分组；设置页有「通用 / 网关与网络 / 版本与更新 / 风控与策略 / 通知告警」五个标签。页面与路由的对照见 [面板与 API](/panel-and-api)。
 
 **面板能力**
 
@@ -221,13 +208,15 @@ ECharts + Pinia + VueUse。设计基调：Apple 风格、金橙主调、liquid g
 | 主题跟随系统（深浅双主题） | ✅ 已验证 | `check:theme`（含 Safari <14 旧 API 分支） |
 | 会话失效恢复 | ✅ 已验证 | `check:session`——401 是**状态**不是**错误**，自动回登录页 |
 | 数字滚动动画（几乎所有数字） | ✅ 已验证 | `check:round` 33 项；实测基线误差 0.00px |
-| 响应式（360→1440 八档无横向溢出） | ✅ 已验证 | 手机端内容上边距 32px |
+| 响应式（360→1440 八档无横向溢出） | ✅ 已验证 | 移动端行情页已防订单/表格撑窄视口；手机端内容上边距 32px |
 | 行情存活检测（feed-dead 提示） | ✅ 已验证 | `check:feed` |
 | 网络诊断（设置页卡片） | ✅ 已验证 | `check:net` 12 项；`GET /api/netcheck` 读缓存 + `POST /api/netcheck/probe` 强制重探（`blitzkrieg net-check` 的同一份报告） |
 | 拒单归因可视化 | ✅ 已验证 | `check:rejections` + `RejectionChart.vue` |
 | 余额口径（本金＋净利润、费用计支出） | ✅ 已验证 | `check:balance` 15 项 |
 | 引擎启停控制 | ✅ 已验证 | `check:lifecycle` |
 | 告警音效 | ✅ 已验证 | `composables/alertSounds.ts` |
+| 通知告警热配置（Telegram / 企业微信） | ✅ 已验证 | 设置页「通知告警」标签使用标准 `Switch` 开关，经 `/api/notify-status`、`/api/notify-set`、`/api/notify-test` 热更新与测试推送 |
+| 一键导出脱敏交易分析文件 | ✅ 已验证 | 行情页「导出分析」按钮调用只读 `/api/trades-export`（`trades.export`），不含凭据 |
 | **策略/插件管理入口的完全对等（E9-g）** | 🚧 部分 | 面板已有 Plugins 页；Epic #59 要求与 TUI Plugins 页**完全对等**（列表/启停/审计/热参查看） |
 | **Tauri 桌面打包的端到端验收** | ✅ 已验证 | 壳窗口指向内嵌只读 WebServer 的 `/panel/`；`desktop_snapshot` / `desktop_command` 对真 dry 内核全链路绿（`ui:webapp` 的 `cargo test --test chain`，测试自带内核） |
 
@@ -308,8 +297,7 @@ Node **仅**作为验收门禁的驱动存在（`scripts/*.mjs`，**零依赖、
 | 密钥扫描（工作树阻塞 + 每周全历史 + gitleaks） | ✅ | `scripts/secret-scan.sh` |
 | Issue / PR 模板 + 标签体系（44 个） | ✅ | `.github/ISSUE_TEMPLATE/`、`.github/labels.yml` |
 | 分支保护 / 规则集 / Push Protection | ❌ **平台限制** | GitHub Free 私有仓库不可用（D-8） |
-| npm 依赖漏洞（86 个生产漏洞） | ❌ 未修（建议性） | D-9——随 D-4 下线旧 Node 模块，不做破坏性升级 |
-| rustfmt / clippy 清零 | ❌ 未做（建议性） | D-6——99 文件 fmt diff / 135 clippy warning |
+| rustfmt / clippy 门禁 | ✅ 已强制 | CI 强制 `cargo fmt --all -- --check` 与 `clippy -D warnings` 清零 |
 | 文档层（规范 / 状态 / 架构 / 历史） | ✅ | 历史规范文档（`DEVELOPMENT.md` 已不再收录于本站） |
 
 ---
@@ -325,7 +313,7 @@ GitHub Milestone **v0.1 #1 已关闭**（22 个 Issue 全关）。
 | **E3** 策略重构（疯狗 / HFT） | 用影子进化优化主策略 | ✅ 完成——**结论是「保持基线不改」**：F1/F3/F4 三个候选在留出段上**均不落地**（#29） |
 | **E4** 对冲策略 | ≥1 趋势 + ≥1 逆向 | ✅ 完成（trend_follow #30、mean_reversion #31；两个策略 2026-09-23 已随其余三个一起删除） |
 | **E5** TUI + 插件管理器 | 完整 TUI 与插件管理 | ✅ 完成（#32/#33/#34） |
-| **E6** Tauri WebUI | Tauri 完成 WebUI | 🚧 脚手架 + 最小鉴权边界已交付（#35）；端到端打包验收未做 |
+| **E6** Tauri WebUI | Tauri 完成 WebUI | ✅ 壳窗口指向内嵌只读 WebServer 的 `/panel/`，`desktop_snapshot` / `desktop_command` 对真 dry 内核全链路已验（`cargo test --test chain`） |
 | **E7** 策略接口全功能化 | C ABI v2 + 外挂标准化 | ✅ 完成（#38） |
 
 > **E3 的「不改」是交付，不是失败。** `ROADMAP_V0_1.md §4.2` 明确写了
@@ -385,11 +373,11 @@ Tauri 打包（`frontendDist` 指 `dist/`，窗口运行时指向内嵌只读服
 | --- | --- | --- | --- |
 | 1 | **Live 链路从未验证** | 所有「能赚钱」的结论都建立在 dry 之上 | [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) §1 |
 | 2 | **影子进化实况从未开启** | 进化的真实收益只有离线 A/B 证据 | §3.2 |
-| 3 | **E6 Tauri 端到端未验** | 桌面形态不可交付 | §3.4 |
-| 4 | **性能基准未做** | 无法证明「低延迟」 | §5 |
-| 5 | **E9-g / E9-h 未完成** | 面板与 TUI 能力不对等 | §3.3 |
+| 3 | ~~**E6 Tauri 端到端未验**~~ | ✅ 已验证（见 §5.1，`cargo test --test chain`） | §5.1 |
+| 4 | **性能基准未做** | 无法证明「低延迟」 | §6 |
+| 5 | **E9-g / E9-h 未完成** | 面板与 TUI 能力不对等 | §9.2 |
 | 6 | ~~**E12 一体化启动**~~ | ✅ 已完成（#94，单二进制 `blitzkrieg` 多命令、默认生命周期管理、零僵尸退出） | §5.3.1 |
-| 7 | **fmt/clippy 债未清** | 独立专项 PR，勿夹进功能变更 | KNOWN_ISSUES KI-13 |
+| 7 | ~~**fmt/clippy 债未清**~~ | ✅ 已清零并纳入 CI 门禁 | §7 |
 
 ---
 

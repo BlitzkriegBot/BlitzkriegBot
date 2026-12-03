@@ -1,9 +1,11 @@
 //! Official Weixin ClawBot (iLink Bot) [`NotifyPlugin`] with per-key anti-spam
-//! rate limiting and automatic `context_token` lookup via `/ilink/bot/getupdates`.
+//! rate limiting, automatic `context_token` refresh, and bidirectional chat support.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use blitzkrieg_bk_contract::notify::{AlertLevel, NotifyPlugin, SystemAlertEvent};
+use blitzkrieg_bk_contract::notify::{
+    AlertLevel, ChatReplyTarget, InboundChatMessage, NotifyPlugin, SystemAlertEvent,
+};
 use blitzkrieg_bk_contract::plugin::BoxFuture;
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -45,6 +47,8 @@ struct GetUpdatesResponse {
     #[serde(default)]
     errcode: i64,
     #[serde(default)]
+    get_updates_buf: Option<String>,
+    #[serde(default)]
     msgs: Vec<InboundMsg>,
 }
 
@@ -54,6 +58,22 @@ struct InboundMsg {
     from_user_id: String,
     #[serde(default)]
     context_token: String,
+    #[serde(default)]
+    item_list: Vec<InboundItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InboundItem {
+    #[serde(rename = "type", default)]
+    item_type: i32,
+    #[serde(default)]
+    text_item: Option<InboundTextItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct InboundTextItem {
+    #[serde(default)]
+    text: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +104,7 @@ pub struct ClawBotNotifyPlugin {
     client: reqwest::Client,
     limiter: Mutex<HashMap<String, CooldownEntry>>,
     cached_context_token: Mutex<Option<String>>,
+    updates_buf: Mutex<String>,
     client_seq: AtomicU64,
 }
 
@@ -118,6 +139,7 @@ impl ClawBotNotifyPlugin {
             client,
             limiter: Mutex::new(HashMap::new()),
             cached_context_token: Mutex::new(initial_ctx),
+            updates_buf: Mutex::new(String::new()),
             client_seq: AtomicU64::new(1),
         })
     }
@@ -206,10 +228,10 @@ impl ClawBotNotifyPlugin {
             .header("iLink-App-ClientVersion", CLIENT_VERSION_HEADER)
     }
 
-    async fn fetch_context_token(&self) -> Result<Option<String>, String> {
+    async fn fetch_updates_raw(&self, buf: &str) -> Result<GetUpdatesResponse, String> {
         let url = format!("{}/ilink/bot/getupdates", self.cfg.base_url);
         let payload = serde_json::json!({
-            "get_updates_buf": "",
+            "get_updates_buf": buf,
             "base_info": { "channel_version": CHANNEL_VERSION },
         });
         let resp = self
@@ -229,7 +251,12 @@ impl ClawBotNotifyPlugin {
             .await
             .map_err(|e| format!("clawbot getupdates body read failed: {e}"))?;
         if body.trim().is_empty() {
-            return Ok(None);
+            return Ok(GetUpdatesResponse {
+                ret: 0,
+                errcode: 0,
+                get_updates_buf: None,
+                msgs: Vec::new(),
+            });
         }
         let parsed: GetUpdatesResponse = serde_json::from_str(&body)
             .map_err(|e| format!("clawbot getupdates parse failed: {e}"))?;
@@ -239,6 +266,11 @@ impl ClawBotNotifyPlugin {
                 parsed.ret, parsed.errcode
             ));
         }
+        Ok(parsed)
+    }
+
+    async fn fetch_context_token(&self) -> Result<Option<String>, String> {
+        let parsed = self.fetch_updates_raw("").await?;
         let matched = parsed
             .msgs
             .iter()
@@ -280,6 +312,67 @@ impl ClawBotNotifyPlugin {
                 .to_string(),
         )
     }
+
+    async fn post_text_message(
+        &self,
+        to_user_id: &str,
+        text: &str,
+        context_token: &str,
+    ) -> Result<(), String> {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let seq = self.client_seq.fetch_add(1, Ordering::Relaxed);
+        let client_id = format!("blitzkrieg:{now_ms}-{seq}");
+
+        let url = format!("{}/ilink/bot/sendmessage", self.cfg.base_url);
+        let payload = serde_json::json!({
+            "msg": {
+                "from_user_id": "",
+                "to_user_id": to_user_id,
+                "client_id": client_id,
+                "message_type": 2,
+                "message_state": 2,
+                "context_token": context_token,
+                "item_list": [{
+                    "type": 1,
+                    "text_item": { "text": text }
+                }]
+            },
+            "base_info": { "channel_version": CHANNEL_VERSION }
+        });
+
+        let resp = self
+            .apply_headers(self.client.post(&url))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("clawbot sendmessage failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "clawbot sendmessage returned HTTP {}",
+                resp.status()
+            ));
+        }
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("clawbot sendmessage body read failed: {e}"))?;
+        if body.trim().is_empty() {
+            return Ok(());
+        }
+        let parsed: SendMessageResponse = serde_json::from_str(&body)
+            .map_err(|e| format!("clawbot sendmessage parse failed: {e}"))?;
+        if parsed.ret != 0 || parsed.errcode != 0 {
+            let msg = parsed.errmsg.unwrap_or_default();
+            return Err(format!(
+                "clawbot sendmessage error ret={} errcode={} {msg}",
+                parsed.ret, parsed.errcode
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl NotifyPlugin for ClawBotNotifyPlugin {
@@ -301,60 +394,89 @@ impl NotifyPlugin for ClawBotNotifyPlugin {
                 return Ok(());
             };
             let context_token = self.resolve_context_token().await?;
+            let text = Self::format_text(event, suppressed);
+            self.post_text_message(&self.cfg.user_id, &text, &context_token)
+                .await
+        })
+    }
+
+    fn poll_messages<'a>(&'a self) -> BoxFuture<'a, Result<Vec<InboundChatMessage>, String>> {
+        Box::pin(async move {
+            let cur_buf = {
+                let guard = self.updates_buf.lock().unwrap_or_else(|p| p.into_inner());
+                guard.clone()
+            };
+            let parsed = self.fetch_updates_raw(&cur_buf).await?;
+            if let Some(next_buf) = parsed.get_updates_buf
+                && !next_buf.is_empty()
+            {
+                let mut guard = self.updates_buf.lock().unwrap_or_else(|p| p.into_inner());
+                *guard = next_buf;
+            }
+
             let now_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
+                .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
-            let seq = self.client_seq.fetch_add(1, Ordering::Relaxed);
-            let client_id = format!("blitzkrieg:{now_ms}-{seq}");
-            let text = Self::format_text(event, suppressed);
+            let mut out = Vec::new();
+            for msg in parsed.msgs {
+                if msg.from_user_id != self.cfg.user_id {
+                    continue;
+                }
+                let ctx = msg.context_token.trim().to_string();
+                if !ctx.is_empty() {
+                    let mut guard = self
+                        .cached_context_token
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    *guard = Some(ctx.clone());
+                }
+                let text = msg
+                    .item_list
+                    .iter()
+                    .filter(|item| item.item_type == 1)
+                    .filter_map(|item| item.text_item.as_ref())
+                    .map(|ti| ti.text.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if text.is_empty() {
+                    continue;
+                }
+                out.push(InboundChatMessage {
+                    channel: "clawbot".to_string(),
+                    chat_id: msg.from_user_id.clone(),
+                    sender_id: msg.from_user_id,
+                    text,
+                    reply_token: if ctx.is_empty() { None } else { Some(ctx) },
+                    timestamp_ms: now_ms,
+                });
+            }
+            Ok(out)
+        })
+    }
 
-            let url = format!("{}/ilink/bot/sendmessage", self.cfg.base_url);
-            let payload = serde_json::json!({
-                "msg": {
-                    "from_user_id": "",
-                    "to_user_id": self.cfg.user_id,
-                    "client_id": client_id,
-                    "message_type": 2,
-                    "message_state": 2,
-                    "context_token": context_token,
-                    "item_list": [{
-                        "type": 1,
-                        "text_item": { "text": text }
-                    }]
-                },
-                "base_info": { "channel_version": CHANNEL_VERSION }
-            });
-
-            let resp = self
-                .apply_headers(self.client.post(&url))
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| format!("clawbot sendmessage failed: {e}"))?;
-            if !resp.status().is_success() {
-                return Err(format!(
-                    "clawbot sendmessage returned HTTP {}",
-                    resp.status()
-                ));
-            }
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| format!("clawbot sendmessage body read failed: {e}"))?;
-            if body.trim().is_empty() {
-                return Ok(());
-            }
-            let parsed: SendMessageResponse = serde_json::from_str(&body)
-                .map_err(|e| format!("clawbot sendmessage parse failed: {e}"))?;
-            if parsed.ret != 0 || parsed.errcode != 0 {
-                let msg = parsed.errmsg.unwrap_or_default();
-                return Err(format!(
-                    "clawbot sendmessage error ret={} errcode={} {msg}",
-                    parsed.ret, parsed.errcode
-                ));
-            }
-            Ok(())
+    fn send_reply<'a>(
+        &'a self,
+        target: &'a ChatReplyTarget,
+        text: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let ctx = match target
+                .reply_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(tok) => tok.to_string(),
+                None => self.resolve_context_token().await?,
+            };
+            let to_user = if target.chat_id.trim().is_empty() {
+                self.cfg.user_id.as_str()
+            } else {
+                target.chat_id.trim()
+            };
+            self.post_text_message(to_user, text, &ctx).await
         })
     }
 }

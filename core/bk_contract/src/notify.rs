@@ -57,6 +57,28 @@ impl SystemAlertEvent {
     }
 }
 
+/// Normalized inbound user message polled from any bidirectional [`NotifyPlugin`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboundChatMessage {
+    pub channel: String,
+    pub chat_id: String,
+    pub sender_id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_token: Option<String>,
+    pub timestamp_ms: i64,
+}
+
+/// Target envelope for sending a direct reply back to an inbound user message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatReplyTarget {
+    pub chat_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_token: Option<String>,
+}
+
 /// External notification plugin contract.
 /// Implementations must live outside `blitzkrieg_core`.
 pub trait NotifyPlugin: Send + Sync {
@@ -71,6 +93,23 @@ pub trait NotifyPlugin: Send + Sync {
     /// Deliver one alert asynchronously. Implementations must enforce a bounded
     /// timeout and return `Err(reason)` on failure without panicking.
     fn send_alert<'a>(&'a self, event: &'a SystemAlertEvent) -> BoxFuture<'a, Result<(), String>>;
+
+    /// Poll for new inbound user messages from this channel.
+    /// Plugins must enforce their configured sender/chat allowlist before
+    /// returning messages. Default is a no-op for one-way alert-only plugins.
+    fn poll_messages<'a>(&'a self) -> BoxFuture<'a, Result<Vec<InboundChatMessage>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Deliver a direct text reply back to a user message on this channel.
+    /// Default returns an error for one-way alert-only plugins.
+    fn send_reply<'a>(
+        &'a self,
+        _target: &'a ChatReplyTarget,
+        _text: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Err("direct reply not supported by this notify plugin".to_string()) })
+    }
 }
 
 #[cfg(test)]

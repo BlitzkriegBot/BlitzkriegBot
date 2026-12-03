@@ -5,10 +5,18 @@
 //! `try_send` on a bounded channel (`256` slots) and never awaits network I/O
 //! or blocks the engine lock.
 
-use blitzkrieg_market_api::{AlertEventType, AlertLevel, NotifyPlugin, SystemAlertEvent};
+use blitzkrieg_market_api::{
+    AlertEventType, AlertLevel, ChatReplyTarget, NotifyPlugin, SystemAlertEvent,
+};
 use serde::Serialize;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use tokio::sync::mpsc;
+use std::time::Duration;
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+
+const RECENT_ALERTS_CAP: usize = 50;
+const DEFAULT_SUMMARY_INTERVAL_SECS: u64 = 3600;
 
 const DEFAULT_QUEUE_CAP: usize = 256;
 pub const DEFAULT_COOLDOWN_SECS: u64 = 300;
@@ -119,6 +127,8 @@ pub struct NotifyDispatcher {
     plugins: Arc<RwLock<Vec<Arc<dyn NotifyPlugin>>>>,
     config: Arc<RwLock<NotifyConfigState>>,
     reloader: Option<NotifyReloader>,
+    bot_poller_started: AtomicBool,
+    recent_alerts: Arc<RwLock<VecDeque<SystemAlertEvent>>>,
 }
 
 impl std::fmt::Debug for NotifyDispatcher {
@@ -144,6 +154,8 @@ impl NotifyDispatcher {
             plugins: Arc::new(RwLock::new(Vec::new())),
             config: Arc::new(RwLock::new(NotifyConfigState::default())),
             reloader: None,
+            bot_poller_started: AtomicBool::new(false),
+            recent_alerts: Arc::new(RwLock::new(VecDeque::with_capacity(RECENT_ALERTS_CAP))),
         }
     }
 
@@ -169,6 +181,8 @@ impl NotifyDispatcher {
             plugins: plugins_arc,
             config: Arc::new(RwLock::new(cfg)),
             reloader: None,
+            bot_poller_started: AtomicBool::new(false),
+            recent_alerts: Arc::new(RwLock::new(VecDeque::with_capacity(RECENT_ALERTS_CAP))),
         }
     }
 
@@ -186,7 +200,136 @@ impl NotifyDispatcher {
             plugins: plugins_arc,
             config: Arc::new(RwLock::new(initial)),
             reloader: Some(reloader),
+            bot_poller_started: AtomicBool::new(false),
+            recent_alerts: Arc::new(RwLock::new(VecDeque::with_capacity(RECENT_ALERTS_CAP))),
         }
+    }
+
+    /// Idempotently spawn the background interactive bot poller that polls all
+    /// mounted bidirectional [`NotifyPlugin`] channels and routes inbound
+    /// commands through [`crate::notify_bot::handle_inbound_message`].
+    pub fn spawn_bot_poller(&self, core: Arc<AsyncMutex<crate::service::Core>>) {
+        if self.bot_poller_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let plugins_arc = Arc::clone(&self.plugins);
+
+        // Periodic trade & PnL digest (default every 1h; set
+        // BK_NOTIFY_SUMMARY_INTERVAL_SECS=0 to disable). Only pushes when
+        // closed trade count advances so idle windows stay quiet.
+        let summary_interval_secs = std::env::var("BK_NOTIFY_SUMMARY_INTERVAL_SECS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_SUMMARY_INTERVAL_SECS);
+        if summary_interval_secs > 0 {
+            let summary_core = Arc::clone(&core);
+            let summary_plugins = Arc::clone(&self.plugins);
+            tokio::spawn(async move {
+                let interval = Duration::from_secs(summary_interval_secs.max(60));
+                let mut last_total_trades: u64 = {
+                    let guard = summary_core.lock().await;
+                    guard.trade_summary(None)["totalTrades"]
+                        .as_u64()
+                        .unwrap_or(0)
+                };
+                loop {
+                    tokio::time::sleep(interval).await;
+                    let has_plugins = summary_plugins
+                        .read()
+                        .map(|g| !g.is_empty())
+                        .unwrap_or(false);
+                    if !has_plugins {
+                        continue;
+                    }
+                    let (total, wins, win_rate, net_pnl, balance, open_cnt, disp) = {
+                        let guard = summary_core.lock().await;
+                        let s = guard.trade_summary(None);
+                        (
+                            s["totalTrades"].as_u64().unwrap_or(0),
+                            s["wins"].as_u64().unwrap_or(0),
+                            s["winRate"].as_f64().unwrap_or(0.0),
+                            s["attributedNetPnl"].as_f64().unwrap_or(0.0),
+                            guard.ledger().balance().round_dp(2),
+                            guard.positions().open_positions().len(),
+                            guard.notify_dispatcher(),
+                        )
+                    };
+                    if total <= last_total_trades {
+                        continue;
+                    }
+                    let delta = total.saturating_sub(last_total_trades);
+                    last_total_trades = total;
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as i64)
+                        .unwrap_or(0);
+                    disp.emit(SystemAlertEvent {
+                        level: AlertLevel::Warn,
+                        event_type: AlertEventType::Custom("PeriodicSummary".into()),
+                        account_id: None,
+                        venue: None,
+                        message: format!(
+                            "定时汇总：本周期新增平仓 {delta} 笔，累计 {total} 笔（胜 {wins}，胜率 {win_rate:.1}%），累计净盈亏 ${net_pnl:+.2}，当前余额 ${balance}，在途持仓 {open_cnt} 笔。"
+                        ),
+                        timestamp_ms: now_ms,
+                    });
+                }
+            });
+        }
+        tokio::spawn(async move {
+            loop {
+                let snapshot: Vec<Arc<dyn NotifyPlugin>> = plugins_arc
+                    .read()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                if snapshot.is_empty() {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+                let mut join_set = tokio::task::JoinSet::new();
+                for plugin in snapshot {
+                    let core_ref = Arc::clone(&core);
+                    join_set.spawn(async move {
+                        let inbound = match plugin.poll_messages().await {
+                            Ok(msgs) => msgs,
+                            Err(err) => {
+                                if err.contains("timed out") || err.contains("timeout") {
+                                    tracing::debug!(
+                                        plugin = plugin.name(),
+                                        error = %err,
+                                        "notify bot poll timed out"
+                                    );
+                                } else {
+                                    tracing::warn!(
+                                        plugin = plugin.name(),
+                                        error = %err,
+                                        "notify bot poll failed"
+                                    );
+                                }
+                                return;
+                            }
+                        };
+                        for msg in inbound {
+                            let reply =
+                                crate::notify_bot::handle_inbound_message(&core_ref, &msg).await;
+                            let target = ChatReplyTarget {
+                                chat_id: msg.chat_id,
+                                reply_token: msg.reply_token,
+                            };
+                            if let Err(err) = plugin.send_reply(&target, &reply).await {
+                                tracing::warn!(
+                                    plugin = plugin.name(),
+                                    error = %err,
+                                    "notify bot reply failed"
+                                );
+                            }
+                        }
+                    });
+                }
+                while join_set.join_next().await.is_some() {}
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
     }
 
     fn spawn_worker(
@@ -221,6 +364,12 @@ impl NotifyDispatcher {
     /// Enqueue an alert without ever blocking the caller.
     /// Returns `true` when queued, `false` when inactive or dropped due to backpressure.
     pub fn emit(&self, event: SystemAlertEvent) -> bool {
+        if let Ok(mut buf) = self.recent_alerts.write() {
+            if buf.len() >= RECENT_ALERTS_CAP {
+                buf.pop_front();
+            }
+            buf.push_back(event.clone());
+        }
         let Some(tx) = &self.tx else {
             return false;
         };
@@ -236,6 +385,15 @@ impl NotifyDispatcher {
             }
             Err(mpsc::error::TrySendError::Closed(_)) => false,
         }
+    }
+
+    /// Return up to `limit` most recent alerts in newest-first order for `/logs`.
+    pub fn recent_alerts(&self, limit: usize) -> Vec<SystemAlertEvent> {
+        let cap = limit.clamp(1, RECENT_ALERTS_CAP);
+        self.recent_alerts
+            .read()
+            .map(|buf| buf.iter().rev().take(cap).cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Credential-free status snapshot for `notify.status` and Settings UI.
@@ -476,6 +634,8 @@ mod tests {
             plugins: Arc::new(RwLock::new(Vec::new())),
             config: Arc::new(RwLock::new(NotifyConfigState::default())),
             reloader: None,
+            bot_poller_started: AtomicBool::new(false),
+            recent_alerts: Arc::new(RwLock::new(VecDeque::with_capacity(RECENT_ALERTS_CAP))),
         };
         let ev = SystemAlertEvent {
             level: AlertLevel::Critical,

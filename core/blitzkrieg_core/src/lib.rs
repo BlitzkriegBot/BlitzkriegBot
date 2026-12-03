@@ -103,6 +103,7 @@ pub mod round_id_migrate;
 /// 环境差异排查探针（任务二 1-3）：SNTP 时钟偏差 / tick 断流 / spot 失效。
 /// 只观测：日志 + 计数器；NTP 网络任务仅生产 `server::run()` 启动。
 pub mod notify;
+pub mod notify_bot;
 pub mod order;
 pub mod order_db;
 /// RFC 568 阶段一：内核侧跨所套利配对状态簿（PairBook）。事实事件驱动的

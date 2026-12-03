@@ -544,15 +544,21 @@ impl Core {
                 .entry(format!("venue.{:?}", err.code))
                 .or_default() += 1;
         }
-        let (attempts, _next_ok) = {
+        let close_book_miss = is_close_intent(internal_key) && benign_book_miss;
+        let (attempts, backoff_ms) = {
             let cd = self
                 .place_cooldowns
                 .entry(internal_key.to_string())
                 .or_default();
             cd.attempts = cd.attempts.saturating_add(1);
             cd.last_error = err.message.clone();
-            cd.next_ok_ms = now_ms + reject_backoff_ms(cd.attempts);
-            (cd.attempts, cd.next_ok_ms)
+            let backoff = if close_book_miss {
+                close_book_miss_backoff_ms(cd.attempts)
+            } else {
+                reject_backoff_ms(cd.attempts)
+            };
+            cd.next_ok_ms = now_ms + backoff;
+            (cd.attempts, backoff)
         };
         if benign_close {
             // 良性拒单的 40 哨兵（≈15–20 分钟连续退避重试）：场所账本和本地
@@ -578,7 +584,7 @@ impl Core {
         tracing::info!(
             "venue rejected order: key={internal_key} attempts={} next_retry_in={}ms reason={}",
             attempts,
-            reject_backoff_ms(attempts),
+            backoff_ms,
             err.message
         );
         // The freeze is per ACCOUNT: the rejections came from one venue, so

@@ -595,23 +595,46 @@ impl Core {
             // ask dropped to 0.33 or 0.06), crossing the book would buy a dead
             // outcome under the guise of "price improvement". Refuse with
             // WouldCross (does not count toward venue-reject freeze).
-            // LIVE pre-flight ask-liquidity guard: if the live best ask is
-            // already strictly above a Taker BUY limit, a FAK/FOK order has
-            // zero executable liquidity at limit — reject locally without
-            // burning an API round-trip or tripping venue rejection strikes.
+            // LIVE pre-flight ask-liquidity guard: if the live book has no
+            // resting ask or the best ask is strictly above a Taker BUY limit,
+            // a FAK/FOK order has zero executable counterparty — reject locally
+            // without burning an API round-trip or triggering rejection storms.
             if self.config.mode == Mode::Live
                 && req.mode == FillPolicy::Taker
                 && let Some(book) = self.books.get(&req.token_id)
-                && let Some(best_ask) = book.best_ask()
-                && best_ask > req.price
             {
-                return Err(CoreError::new(
-                    CoreErrorCode::WouldCross,
-                    format!(
-                        "no_ask_liquidity_at_limit: live best ask {best_ask} exceeds                          taker buy limit {} (strategy {}, token {})",
-                        req.price, req.strategy, req.token_id
-                    ),
-                ));
+                match book.best_ask() {
+                    None => {
+                        return Err(CoreError::new(
+                            CoreErrorCode::WouldCross,
+                            format!(
+                                "no_ask_liquidity_at_limit: empty ask book for taker buy limit {} (strategy {}, token {})",
+                                req.price, req.strategy, req.token_id
+                            ),
+                        ));
+                    }
+                    Some(best_ask) if best_ask <= Decimal::ZERO || best_ask > req.price => {
+                        return Err(CoreError::new(
+                            CoreErrorCode::WouldCross,
+                            format!(
+                                "no_ask_liquidity_at_limit: live best ask {best_ask} exceeds taker buy limit {} (strategy {}, token {})",
+                                req.price, req.strategy, req.token_id
+                            ),
+                        ));
+                    }
+                    Some(_) => {
+                        let (crosses, depth) = book.crossing_depth(Side::Buy, req.price);
+                        if !crosses || depth <= Decimal::ZERO {
+                            return Err(CoreError::new(
+                                CoreErrorCode::WouldCross,
+                                format!(
+                                    "no_ask_liquidity_at_limit: zero executable ask depth at taker buy limit {} (strategy {}, token {})",
+                                    req.price, req.strategy, req.token_id
+                                ),
+                            ));
+                        }
+                    }
+                }
             }
             if req.mode == FillPolicy::Taker
                 && req.price >= Decimal::new(80, 2)
@@ -705,6 +728,50 @@ impl Core {
                     direction = req.direction,
                     "pair-completion entry allowed past the one-per-asset gate (hold-to-settlement)"
                 );
+            }
+        }
+
+        // LIVE pre-flight bid-liquidity guard for Taker SELL (including exits):
+        // if the mirrored book has no bid at or above the sell limit, a FAK
+        // sell is guaranteed to be rejected by the venue with no counterparty.
+        // Reject locally with WouldCross so we neither spam the CLOB nor trap
+        // a protective stop-loss inside a multi-second venue backoff.
+        if self.config.mode == Mode::Live
+            && req.side == Side::Sell
+            && req.mode == FillPolicy::Taker
+            && let Some(book) = self.books.get(&req.token_id)
+        {
+            match book.best_bid() {
+                None => {
+                    return Err(CoreError::new(
+                        CoreErrorCode::WouldCross,
+                        format!(
+                            "no_bid_liquidity_at_limit: empty bid book for taker sell limit {} (strategy {}, token {})",
+                            req.price, req.strategy, req.token_id
+                        ),
+                    ));
+                }
+                Some(best_bid) if best_bid <= Decimal::ZERO || best_bid < req.price => {
+                    return Err(CoreError::new(
+                        CoreErrorCode::WouldCross,
+                        format!(
+                            "no_bid_liquidity_at_limit: live best bid {best_bid} below taker sell limit {} (strategy {}, token {})",
+                            req.price, req.strategy, req.token_id
+                        ),
+                    ));
+                }
+                Some(_) => {
+                    let (crosses, depth) = book.crossing_depth(Side::Sell, req.price);
+                    if !crosses || depth <= Decimal::ZERO {
+                        return Err(CoreError::new(
+                            CoreErrorCode::WouldCross,
+                            format!(
+                                "no_bid_liquidity_at_limit: zero executable bid depth at taker sell limit {} (strategy {}, token {})",
+                                req.price, req.strategy, req.token_id
+                            ),
+                        ));
+                    }
+                }
             }
         }
 

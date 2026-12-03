@@ -233,11 +233,22 @@ pub(super) fn exit_intent_key(
         format!("{prefix}:{}:{suffix}:{account}", pos.token_id)
     }
 }
+/// Short retry spacing for close intents that missed a moving book (FAK/FOK
+/// no-match): a protective exit on a 5m/15m binary market must never sleep for
+/// 30s while the position collapses toward zero.
+pub(super) const CLOSE_BOOK_MISS_BACKOFF_MS: i64 = 500;
+pub(super) const CLOSE_BOOK_MISS_BACKOFF_MAX_MS: i64 = 1_000;
+
 pub(super) fn reject_backoff_ms(attempts: u32) -> i64 {
     // 2s, 4s, 8s, 16s, 30s, 30s… — quick escape for a transient refusal,
     // bounded patience for a persistent one.
     let ms = REJECT_BACKOFF_BASE_MS.saturating_mul(1 << (attempts.saturating_sub(1)).min(4));
     ms.min(REJECT_BACKOFF_MAX_MS)
+}
+
+pub(super) fn close_book_miss_backoff_ms(attempts: u32) -> i64 {
+    let ms = CLOSE_BOOK_MISS_BACKOFF_MS.saturating_mul(if attempts <= 1 { 1 } else { 2 });
+    ms.min(CLOSE_BOOK_MISS_BACKOFF_MAX_MS)
 }
 
 /// 冻结自愈（2026-10-28 真线事故）：did the venue say the position we tried

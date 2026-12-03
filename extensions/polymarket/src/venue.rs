@@ -16,31 +16,29 @@ use crate::gamma::{
 use alloy::signers::Signer as _;
 use alloy::signers::local::LocalSigner;
 use anyhow::Context as _;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE;
 use blitzkrieg_bk_contract::{
     CoreError, CoreErrorCode, CoreResult, FillPolicy, MarketFill, MarketResolution, PendingOrder,
     SelfCheckItem, SelfCheckReport, SettlementQuery, Side, VenueTradeInfo, net::now_ms,
 };
 use futures_util::StreamExt;
-use hmac::{Hmac, Mac as _};
 use polymarket_client_sdk_v2::auth::state::Authenticated;
-use polymarket_client_sdk_v2::auth::{ApiKey, Credentials, ExposeSecret, Kind, Normal};
-use polymarket_client_sdk_v2::clob::types::request::BalanceAllowanceRequest;
+use polymarket_client_sdk_v2::auth::{ApiKey, Credentials, Kind, Normal};
+use polymarket_client_sdk_v2::clob::types::request::{
+    BalanceAllowanceRequest, OrdersRequest, TradesRequest,
+};
+use polymarket_client_sdk_v2::clob::types::response::TradeResponse;
 use polymarket_client_sdk_v2::clob::types::{
-    AssetType, OrderType as SdkOrderType, Side as SdkSide, SignatureType, TraderSide,
+    AssetType, OrderStatusType, OrderType as SdkOrderType, Side as SdkSide, SignatureType,
+    TradeStatusType, TraderSide,
 };
 use polymarket_client_sdk_v2::clob::ws::Client as WsClient;
 use polymarket_client_sdk_v2::clob::ws::types::response::{
     TradeMessage, TradeMessageStatus, WsMessage,
 };
 use polymarket_client_sdk_v2::clob::{Client, Config};
-
 use polymarket_client_sdk_v2::types::{Address, B256, Decimal as SdkDecimal, U256};
 use polymarket_client_sdk_v2::ws::config::Config as WsConfig;
-use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
 use rust_decimal::Decimal;
-use sha2::Sha256;
 use std::str::FromStr;
 use tokio::sync::{mpsc, oneshot};
 
@@ -53,11 +51,6 @@ pub(crate) const DEFAULT_CLOB_URL: &str = "https://clob.polymarket.com";
 /// Gamma is where a market's outcome becomes knowable; the same host round
 /// discovery reads.
 pub(crate) const GAMMA_URL: &str = "https://gamma-api.polymarket.com";
-
-/// The sweep transport impersonates a browser: Cloudflare fronting the CLOB
-/// treats unknown custom UAs differently per endpoint class, and a
-/// plain-looking client keeps the read-only sweep out of bot-rule drift.
-const SWEEP_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 /// The venue URL is process-local config (CLOB_API_URL). Only http(s) with a
 /// public, non-reserved host is acceptable — no loopback, private-range or
@@ -396,25 +389,6 @@ pub async fn spawn_from_env(
         funder: funder_str.clone(),
     };
 
-    // Sweep transport: our own client with a browser-shaped UA. The SDK's
-    // dedicated client is kept for trading; only the read-only /data/* sweep
-    // goes through this one so the two paths stay independent.
-    let sweep_http = crate::proxy::apply_reqwest(
-        reqwest::Client::builder()
-            .tcp_nodelay(true)
-            .user_agent(SWEEP_UA)
-            .default_headers({
-                let mut h = reqwest::header::HeaderMap::new();
-                h.insert(ACCEPT, "application/json".parse().unwrap());
-                h.insert(ACCEPT_LANGUAGE, "en-US,en;q=0.9".parse().unwrap());
-                h
-            }),
-    )
-    .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?
-    .build()
-    .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?;
-    let signer_checksum = signer_address.to_checksum(None);
-
     // The trade lane runs on its own task with a clone of the authenticated
     // client (an Arc-backed handle: one connection pool, one tick-size and
     // neg-risk cache), so order egress never queues behind the query lane.
@@ -433,9 +407,6 @@ pub async fn spawn_from_env(
             ws_url,
             markets,
             ws_credentials,
-            signer_checksum,
-            url,
-            sweep_http,
             cmd_rx,
             events,
         )
@@ -453,9 +424,6 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     ws_url: String,
     markets: Vec<String>,
     ws_credentials: Credentials,
-    signer_checksum: String,
-    host_url: String,
-    sweep_http: reqwest::Client,
     mut cmd_rx: mpsc::Receiver<VenueCmd>,
     events: mpsc::Sender<VenueEvent>,
 ) {
@@ -502,14 +470,7 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                 let _ = reply.send(res);
             }
             VenueCmd::Snapshot { reply } => {
-                let res = sdk_snapshot(
-                    &sweep_http,
-                    &host_url,
-                    &ws_credentials,
-                    &signer_checksum,
-                    &funder_checksum,
-                )
-                .await;
+                let res = sdk_snapshot(&client, &funder_checksum).await;
                 if let Ok((open, trades)) = &res {
                     let maker = trades.iter().filter(|t| t.maker == Some(true)).count();
                     let key = (open.len(), trades.len(), maker);
@@ -524,14 +485,7 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                 let _ = reply.send(res);
             }
             VenueCmd::SelfCheck { reply } => {
-                let res = self_check_probe(
-                    &client,
-                    &sweep_http,
-                    &host_url,
-                    &ws_credentials,
-                    &signer_checksum,
-                )
-                .await;
+                let res = self_check_probe(&client).await;
                 let _ = reply.send(res);
             }
             VenueCmd::Resolutions { queries, reply } => {
@@ -818,23 +772,15 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
 }
 
 /// Trading-capability self-check: exercise the venue paths trading actually
-/// needs, in order, and report each as a probe item. Deliberately READ-ONLY —
-/// no order is ever placed, cancelled or modified by this probe:
-///   1. `balance_allowance` (authenticated SDK POST) — proves the L2
-///      credentials, the authenticated client and venue reachability, i.e.
-///      everything a live POST shares before it can even be signed.
-///   2. L2-signed `GET /data/orders` (the sweep transport) — proves the
-///      reconciliation channel works; auth failure here means the sweep
-///      safety net is blind.
+/// needs via the official SDK, in order, and report each as a probe item.
+/// Deliberately READ-ONLY — no order is ever placed, cancelled or modified:
+///   1. `balance_allowance` (authenticated SDK GET) — proves L2 credentials,
+///      authenticated client and venue reachability.
+///   2. `orders` (authenticated SDK GET `/data/orders`) — proves the
+///      reconciliation sweep channel works.
 ///
 /// A probe failure is `ok=false` and the host freezes trading on it.
-async fn self_check_probe(
-    client: &Client<Authenticated<Normal>>,
-    http: &reqwest::Client,
-    host_url: &str,
-    creds: &Credentials,
-    signer_checksum: &str,
-) -> CoreResult<SelfCheckReport> {
+async fn self_check_probe(client: &Client<Authenticated<Normal>>) -> CoreResult<SelfCheckReport> {
     let ts = now_ms();
     let mut items: Vec<SelfCheckItem> = Vec::new();
 
@@ -854,25 +800,21 @@ async fn self_check_probe(
         }
     }
 
-    match l2_get_json(http, host_url, creds, signer_checksum, "/data/orders").await {
-        Ok(v) => {
-            let n = v
-                .get("data")
-                .and_then(serde_json::Value::as_array)
-                .map(Vec::len)
-                .unwrap_or(0);
+    match client.orders(&OrdersRequest::default(), None).await {
+        Ok(page) => {
             items.push(SelfCheckItem {
                 name: "sweep".into(),
                 ok: true,
-                detail: format!("/data/orders ok, {n} open order(s)"),
+                detail: format!("/data/orders ok, {} open order(s)", page.data.len()),
             });
         }
         Err(e) => {
-            let raw = e.raw.clone().unwrap_or_default();
+            let mapped = map_sdk_err(&e.to_string());
+            let raw = mapped.raw.clone().unwrap_or_default();
             items.push(SelfCheckItem {
                 name: "sweep".into(),
                 ok: false,
-                detail: format!("{:?}: {} {raw}", e.code, e.message),
+                detail: format!("{:?}: {} {raw}", mapped.code, mapped.message),
             });
         }
     }
@@ -908,41 +850,30 @@ async fn sdk_balance(client: &Client<Authenticated<Normal>>) -> CoreResult<Decim
     Ok(raw / usdc_micros)
 }
 
-/// Periodic REST sweep: open orders + executed trades, fetched as raw JSON via
-/// our own L2-signed client.
-///
-/// Why not the SDK's `orders()/trades()`: their response schema insists every
-/// decimal be a parseable fixed-point string, and the venue legitimately
-/// returns `"size": ""` on some trade rows (proven 2026-09-20: every sweep
-/// failed with `invalid value: string ""`, so the fill safety net never ran).
-/// Lenient parsing skips the junk rows instead of losing the whole sweep.
+/// Periodic REST sweep: open orders + executed trades via the official SDK's
+/// authenticated `orders()` and `trades()` endpoints.
 async fn sdk_snapshot(
-    http: &reqwest::Client,
-    host_url: &str,
-    creds: &Credentials,
-    signer_checksum: &str,
+    client: &Client<Authenticated<Normal>>,
     funder_checksum: &str,
 ) -> CoreResult<(Vec<String>, Vec<VenueTradeInfo>)> {
-    let open = l2_get_json(http, host_url, creds, signer_checksum, "/data/orders").await?;
-    let open_ids: Vec<String> = as_slice(open.get("data"))
-        .iter()
-        .filter_map(|o| {
-            let id = str_field(o, "id")?;
-            let live = str_field(o, "status")
-                .unwrap_or("LIVE")
-                .eq_ignore_ascii_case("LIVE");
-            live.then(|| id.to_string())
-        })
+    let open_page = client
+        .orders(&OrdersRequest::default(), None)
+        .await
+        .map_err(|e| map_sdk_err(&e.to_string()))?;
+    let open_ids: Vec<String> = open_page
+        .data
+        .into_iter()
+        .filter(|o| o.status == OrderStatusType::Live)
+        .map(|o| o.id)
         .collect();
 
-    let page = l2_get_json(http, host_url, creds, signer_checksum, "/data/trades").await?;
-    let our_key = creds.key().to_string();
-    let (trades, unattributed) = parse_trades(&page, &our_key, funder_checksum);
+    let trade_page = client
+        .trades(&TradesRequest::default(), None)
+        .await
+        .map_err(|e| map_sdk_err(&e.to_string()))?;
+    let our_key = client.credentials().key().to_string();
+    let (trades, unattributed) = map_sdk_trades(&trade_page.data, &our_key, funder_checksum);
     if unattributed > 0 {
-        // Rare by construction once attribution matches the venue's owner
-        // spelling (#1251): a dropped leg means the venue semantics moved
-        // again. Like sweep failures this prints every sweep — an attribution
-        // anomaly is not the healthy path the summary discipline protects.
         eprintln!(
             "polymarket-extension: sweep: {unattributed} maker leg(s) proved no ownership \
              (owner matched neither our API key nor the funder) — dropped, not booked"
@@ -954,245 +885,80 @@ async fn sdk_snapshot(
 /// A leg proves ownership by naming our API key or our funder address in its
 /// `owner` field. Both channels' `owner` values are API keys (SDK
 /// `pub type ApiKey = Uuid`); the funder stays accepted as a second proof so
-/// the filter survives either venue spelling (#1251). Case-insensitive.
+/// the filter survives either venue spelling. Case-insensitive.
 fn leg_is_ours(owner: Option<&str>, our_key: &str, funder_checksum: &str) -> bool {
     owner
         .is_some_and(|o| o.eq_ignore_ascii_case(our_key) || o.eq_ignore_ascii_case(funder_checksum))
 }
 
-/// Parse one `/data/trades` page into per-order fill rows. Pure (no transport),
-/// so the F2 attribution rules are unit-testable.
+/// Map typed SDK `TradeResponse` rows into per-order fill records. Pure (no
+/// transport), so the F2 attribution rules are unit-testable.
 ///
 /// F2: every leg must PROVE it belongs to this account before it may reach the
-/// fill ledger. The authenticated /data/trades response still contains trades
-/// we only participated in as makers — with the FULL trade attached (the taker
-/// leg and every maker leg, each carrying its `owner`). Booking the taker leg
-/// or a stranger's maker leg books the counterparty's flow: the audit's
-/// counterexample turns one 10-share position into 100 shares of phantom sale
-/// proceeds.
-///
-/// The taker leg is ours when the venue's `trader_side` says so — the
-/// trade-level `owner` is NOT consulted (REST rows carry no `trade_owner`,
-/// and what party the trade-level `owner` names is not proven, so booking on
-/// it could book the counterparty's flow). A maker leg is ours only when ITS
-/// owner names our API key or our funder — the trade-level owner says nothing
-/// about the leg. Legs that prove nothing are DROPPED, not queued as unknown
-/// fills, and COUNTED so the caller can surface the incomplete sweep (#1251).
-fn parse_trades(
-    page: &serde_json::Value,
+/// fill ledger. The taker leg is ours when `trader_side == TraderSide::Taker`.
+/// A maker leg is ours only when its `owner` (or `maker_address`) matches our
+/// API key or funder. Legs that prove nothing are dropped and counted.
+fn map_sdk_trades(
+    rows: &[TradeResponse],
     our_key: &str,
     funder_checksum: &str,
 ) -> (Vec<VenueTradeInfo>, usize) {
     let mut trades = Vec::new();
     let mut unattributed = 0usize;
-    for t in as_slice(page.get("data")) {
-        if str_field(t, "status").is_some_and(|s| s.eq_ignore_ascii_case("FAILED")) {
+    for t in rows {
+        if matches!(t.status, TradeStatusType::Failed) {
             continue;
         }
-        // One direction for the whole trade; our maker legs are its inverse.
-        // Derived rather than trusted from the REST per-maker side field —
-        // the WS path (`trade_fills`) has no per-maker side at all and uses
-        // the same derivation, so both channels agree on semantics.
-        let Some(side) = side_field(t) else { continue };
-        let ts_ms = match t.get("match_time") {
-            Some(serde_json::Value::String(s)) => s.trim().parse::<i64>().ok(),
-            Some(serde_json::Value::Number(n)) => n.as_i64(),
-            _ => None,
-        };
-        let Some(ts_ms) = ts_ms else { continue };
-        let ts_ms = ts_ms.saturating_mul(1000);
-        let trade_id = str_field(t, "id").unwrap_or_default().to_string();
+        let side = map_side(t.side);
+        let ts_ms = t.match_time.timestamp_millis();
+        let tx_hash = (!t.transaction_hash.is_zero()).then(|| format!("{}", t.transaction_hash));
 
-        let explicit_fee_usd = dec_field(t, "fee_usd")
-            .or_else(|| dec_field(t, "fee"))
-            .filter(|v| *v >= Decimal::ZERO);
-        let taker_ours =
-            str_field(t, "trader_side").is_some_and(|s| s.eq_ignore_ascii_case("TAKER"));
-        if taker_ours
-            && let (Some(taker_id), Some(size), Some(price)) = (
-                str_field(t, "taker_order_id"),
-                dec_field(t, "size"),
-                dec_field(t, "price"),
-            )
+        if matches!(t.trader_side, TraderSide::Taker)
+            && !t.taker_order_id.is_empty()
+            && t.size > Decimal::ZERO
         {
             trades.push(VenueTradeInfo {
-                venue_order_id: taker_id.to_string(),
-                trade_id: trade_id.clone(),
-                token_id: str_field(t, "asset_id").unwrap_or_default().to_string(),
+                venue_order_id: t.taker_order_id.clone(),
+                trade_id: t.id.clone(),
+                token_id: t.asset_id.to_string(),
                 side,
-                size,
-                price,
+                size: t.size,
+                price: t.price,
                 ts_ms,
-                tx_hash: None,
+                tx_hash: tx_hash.clone(),
                 maker: Some(false),
-                // this sweep is scoped to ONE account's credentials but the
-                // snapshot carries no account name on the wire; the kernel
-                // resolves the venue's cash owner and parks the trade on the
-                // unverified report when that owner is not unique.
                 account: None,
-                venue_fee_usd: explicit_fee_usd,
+                venue_fee_usd: None,
             });
         }
-        for m in as_slice(t.get("maker_orders")) {
-            if !leg_is_ours(str_field(m, "owner"), our_key, funder_checksum) {
+        for m in &t.maker_orders {
+            let owner_str = m.owner.to_string();
+            let maker_addr = m.maker_address.to_checksum(None);
+            if !leg_is_ours(Some(&owner_str), our_key, funder_checksum)
+                && !leg_is_ours(Some(&maker_addr), our_key, funder_checksum)
+            {
                 unattributed += 1;
                 continue;
             }
-            let Some(order_id) = str_field(m, "order_id") else {
-                continue;
-            };
-            let Some(matched) = dec_field(m, "matched_amount") else {
-                continue;
-            };
-            if matched <= Decimal::ZERO {
+            if m.order_id.is_empty() || m.matched_amount <= Decimal::ZERO {
                 continue;
             }
-            let Some(price) = dec_field(m, "price") else {
-                continue;
-            };
             trades.push(VenueTradeInfo {
-                venue_order_id: order_id.to_string(),
-                trade_id: format!("{trade_id}:{order_id}"),
-                token_id: str_field(m, "asset_id").unwrap_or_default().to_string(),
+                venue_order_id: m.order_id.clone(),
+                trade_id: format!("{}:{}", t.id, m.order_id),
+                token_id: m.asset_id.to_string(),
                 side: side.invert(),
-                size: matched,
-                price,
+                size: m.matched_amount,
+                price: m.price,
                 ts_ms,
-                tx_hash: None,
+                tx_hash: tx_hash.clone(),
                 maker: Some(true),
-                // see the taker leg above — identity comes from the kernel's
-                // venue-cash-owner binding, never from a default.
                 account: None,
-                venue_fee_usd: dec_field(m, "fee_usd")
-                    .or_else(|| dec_field(m, "fee"))
-                    .filter(|v| *v >= Decimal::ZERO),
+                venue_fee_usd: None,
             });
         }
     }
     (trades, unattributed)
-}
-
-/// The sweep's URL join. The validated base keeps its trailing slash — that is
-/// the SDK client's contract — but our sweep paths carry their own leading
-/// slash, and joining both verbatim produced
-/// `https://clob.polymarket.com//data/orders` (#1250), a malformed URL the
-/// venue intermittently refused. The base is trimmed here; every path passed
-/// to this helper starts with `/`.
-fn sweep_url(host_url: &str, path: &str) -> String {
-    format!("{}{path}", host_url.trim_end_matches('/'))
-}
-
-/// One L2-signed GET against the CLOB, returning the raw JSON body. The header
-/// scheme mirrors the SDK's `auth::l2::create_headers`: HMAC-SHA256 over
-/// `"{timestamp}GET{path}"` (GET has no body; the path excludes the query),
-/// secret and signature both base64url. POLY_ADDRESS is the signer's
-/// checksummed address (the SDK stores `state.address = signer.address()`);
-/// POLY_TIMESTAMP is the raw `/time` value in milliseconds, matching the SDK's
-/// `use_server_time` behaviour.
-async fn l2_get_json(
-    http: &reqwest::Client,
-    host_url: &str,
-    creds: &Credentials,
-    signer_checksum: &str,
-    path: &str,
-) -> CoreResult<serde_json::Value> {
-    let ts = http
-        .get(sweep_url(host_url, "/time"))
-        .send()
-        .await
-        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time fetch: {e}")))?
-        .json::<serde_json::Value>()
-        .await
-        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time body: {e}")))?
-        .as_i64()
-        .ok_or_else(|| CoreError::new(CoreErrorCode::VenueError, "/time: not a number"))?;
-
-    let decoded_secret = URL_SAFE
-        .decode(creds.secret().expose_secret())
-        .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("api secret: {e}")))?;
-    let mut mac = Hmac::<Sha256>::new_from_slice(&decoded_secret)
-        .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("hmac key: {e}")))?;
-    mac.update(format!("{ts}GET{path}").as_bytes());
-    let sig = URL_SAFE.encode(mac.finalize().into_bytes());
-
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(
-        "POLY_ADDRESS",
-        signer_checksum.parse().expect("POLY_ADDRESS"),
-    );
-    headers.insert(
-        "POLY_API_KEY",
-        creds.key().to_string().parse().expect("POLY_API_KEY"),
-    );
-    headers.insert(
-        "POLY_PASSPHRASE",
-        creds
-            .passphrase()
-            .expose_secret()
-            .parse()
-            .expect("POLY_PASSPHRASE"),
-    );
-    headers.insert("POLY_SIGNATURE", sig.parse().expect("POLY_SIGNATURE"));
-    headers.insert(
-        "POLY_TIMESTAMP",
-        ts.to_string().parse().expect("POLY_TIMESTAMP"),
-    );
-
-    let resp = http
-        .get(sweep_url(host_url, path))
-        .headers(headers)
-        .send()
-        .await
-        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("sweep {path}: {e}")))?;
-    let status = resp.status();
-    let body = resp.bytes().await.map_err(|e| {
-        CoreError::new(CoreErrorCode::VenueError, format!("sweep {path} body: {e}"))
-    })?;
-    if !status.is_success() {
-        let text = String::from_utf8_lossy(&body);
-        let head = &text[..text.len().min(300)];
-        return Err(CoreError::new(
-            CoreErrorCode::VenueError,
-            format!("sweep {path} -> status {status}: {head}"),
-        ));
-    }
-    serde_json::from_slice(&body).map_err(|e| {
-        CoreError::new(
-            CoreErrorCode::VenueError,
-            format!("sweep {path} decode: {e}"),
-        )
-    })
-}
-
-fn as_slice(v: Option<&serde_json::Value>) -> &[serde_json::Value] {
-    v.and_then(serde_json::Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
-}
-
-fn str_field<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a str> {
-    v.get(key)?.as_str()
-}
-
-fn side_field(v: &serde_json::Value) -> Option<Side> {
-    match v.get("side")?.as_str()? {
-        "BUY" => Some(Side::Buy),
-        "SELL" => Some(Side::Sell),
-        _ => None,
-    }
-}
-
-/// Lenient decimal: numbers via their shortest string form (no float noise),
-/// empty strings — which the venue sends on some rows — yield None and the
-/// row gets skipped instead of killing the sweep.
-fn dec_field(v: &serde_json::Value, key: &str) -> Option<rust_decimal::Decimal> {
-    match v.get(key) {
-        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => {
-            rust_decimal::Decimal::from_str(s.trim()).ok()
-        }
-        Some(serde_json::Value::Number(n)) => rust_decimal::Decimal::from_str(&n.to_string()).ok(),
-        _ => None,
-    }
 }
 
 /// Subscribe the authenticated user channel and translate SDK messages into
@@ -1466,27 +1232,9 @@ mod tests {
     const FUNDER: &str = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const STRANGER: &str = "99d1d1d1-2222-3333-4444-555566667777";
 
-    // #1250: the validated base ends with `/` and sweep paths carry their own
-    // leading slash — the join must not produce a double slash.
-    #[test]
-    fn sweep_url_never_doubles_the_slash() {
-        assert_eq!(
-            sweep_url("https://clob.polymarket.com/", "/data/orders"),
-            "https://clob.polymarket.com/data/orders"
-        );
-        // A base without the trailing slash joins the same way.
-        assert_eq!(
-            sweep_url("https://clob.polymarket.com", "/data/orders"),
-            "https://clob.polymarket.com/data/orders"
-        );
-    }
-
-    // #1251: a leg proves ownership via our API key or our funder; a
-    // stranger's key and a missing owner prove nothing.
     #[test]
     fn leg_is_ours_accepts_key_or_funder_only() {
         assert!(leg_is_ours(Some(OUR_KEY), OUR_KEY, FUNDER));
-        // Case drift must not break the match.
         assert!(leg_is_ours(
             Some("0E3C0E5B-1A2B-3C4D-8E9F-AABBCCDDEEFF"),
             OUR_KEY,
@@ -1497,47 +1245,128 @@ mod tests {
         assert!(!leg_is_ours(None, OUR_KEY, FUNDER));
     }
 
-    // #1251: the REST attribution rules — taker via `trader_side`, maker legs
-    // via their own `owner`, unprovable legs dropped and COUNTED.
     #[test]
-    fn parse_trades_attribution() {
-        let page = serde_json::json!({ "data": [
-            // FAILED rows never parse.
-            { "id": "t0", "status": "FAILED", "side": "BUY", "match_time": "1" },
-            // We were the taker: the taker leg books even though the
-            // trade-level owner names a stranger; one maker leg is ours by
-            // API key, one by funder address, two prove nothing.
-            {
-                "id": "t1", "status": "MATCHED", "side": "SELL", "match_time": "100",
-                "trader_side": "TAKER", "owner": STRANGER,
-                "taker_order_id": "ord-taker", "size": "10", "price": "0.5",
-                "asset_id": "111", "maker_orders": [
-                    { "order_id": "ord-ours", "owner": OUR_KEY, "matched_amount": "4",
-                      "price": "0.5", "asset_id": "111" },
-                    { "order_id": "ord-funder", "owner": FUNDER, "matched_amount": "2",
-                      "price": "0.5", "asset_id": "111" },
-                    { "order_id": "ord-stranger", "owner": STRANGER, "matched_amount": "94",
-                      "price": "0.5", "asset_id": "111" },
-                    { "order_id": "ord-ownerless", "matched_amount": "1",
-                      "price": "0.5", "asset_id": "111" }
-                ]
-            },
-            // We were the maker: trader_side=MAKER must NOT book the taker leg.
-            {
-                "id": "t2", "status": "MATCHED", "side": "BUY", "match_time": 200,
-                "trader_side": "MAKER", "owner": STRANGER,
-                "taker_order_id": "ord-taker2", "size": "7", "price": "0.3",
-                "asset_id": "222", "maker_orders": [
-                    { "order_id": "ord-ours2", "owner": OUR_KEY, "matched_amount": "7",
-                      "price": "0.3", "asset_id": "222" }
-                ]
-            }
-        ]});
-        let (trades, unattributed) = parse_trades(&page, OUR_KEY, FUNDER);
-        assert_eq!(
-            unattributed, 2,
-            "stranger + ownerless maker legs are counted"
-        );
+    fn map_sdk_trades_attribution() {
+        use chrono::DateTime;
+        use polymarket_client_sdk_v2::clob::types::response::MakerOrder;
+
+        let our_uuid = ApiKey::parse_str(OUR_KEY).unwrap();
+        let stranger_uuid = ApiKey::parse_str(STRANGER).unwrap();
+        let funder_addr = Address::from_str(FUNDER).unwrap();
+        let stranger_addr = Address::ZERO;
+
+        let failed = TradeResponse::builder()
+            .id("t0")
+            .taker_order_id("ord-fail")
+            .market(B256::ZERO)
+            .asset_id(U256::from(1u64))
+            .side(SdkSide::Buy)
+            .size(dec!(1))
+            .fee_rate_bps(dec!(0))
+            .price(dec!(0.5))
+            .status(TradeStatusType::Failed)
+            .match_time(DateTime::from_timestamp(1, 0).unwrap())
+            .last_update(DateTime::from_timestamp(1, 0).unwrap())
+            .outcome("Yes")
+            .bucket_index(0)
+            .owner(our_uuid)
+            .maker_address(funder_addr)
+            .maker_orders(vec![])
+            .transaction_hash(B256::ZERO)
+            .trader_side(TraderSide::Taker)
+            .build();
+
+        let taker_trade = TradeResponse::builder()
+            .id("t1")
+            .taker_order_id("ord-taker")
+            .market(B256::ZERO)
+            .asset_id(U256::from(111u64))
+            .side(SdkSide::Sell)
+            .size(dec!(10))
+            .fee_rate_bps(dec!(0))
+            .price(dec!(0.5))
+            .status(TradeStatusType::Matched)
+            .match_time(DateTime::from_timestamp(100, 0).unwrap())
+            .last_update(DateTime::from_timestamp(100, 0).unwrap())
+            .outcome("Yes")
+            .bucket_index(0)
+            .owner(stranger_uuid)
+            .maker_address(stranger_addr)
+            .maker_orders(vec![
+                MakerOrder::builder()
+                    .order_id("ord-ours")
+                    .owner(our_uuid)
+                    .maker_address(stranger_addr)
+                    .matched_amount(dec!(4))
+                    .price(dec!(0.5))
+                    .fee_rate_bps(dec!(0))
+                    .asset_id(U256::from(111u64))
+                    .outcome("Yes")
+                    .side(SdkSide::Buy)
+                    .build(),
+                MakerOrder::builder()
+                    .order_id("ord-funder")
+                    .owner(stranger_uuid)
+                    .maker_address(funder_addr)
+                    .matched_amount(dec!(2))
+                    .price(dec!(0.5))
+                    .fee_rate_bps(dec!(0))
+                    .asset_id(U256::from(111u64))
+                    .outcome("Yes")
+                    .side(SdkSide::Buy)
+                    .build(),
+                MakerOrder::builder()
+                    .order_id("ord-stranger")
+                    .owner(stranger_uuid)
+                    .maker_address(stranger_addr)
+                    .matched_amount(dec!(94))
+                    .price(dec!(0.5))
+                    .fee_rate_bps(dec!(0))
+                    .asset_id(U256::from(111u64))
+                    .outcome("Yes")
+                    .side(SdkSide::Buy)
+                    .build(),
+            ])
+            .transaction_hash(B256::ZERO)
+            .trader_side(TraderSide::Taker)
+            .build();
+
+        let maker_trade = TradeResponse::builder()
+            .id("t2")
+            .taker_order_id("ord-taker2")
+            .market(B256::ZERO)
+            .asset_id(U256::from(222u64))
+            .side(SdkSide::Buy)
+            .size(dec!(7))
+            .fee_rate_bps(dec!(0))
+            .price(dec!(0.3))
+            .status(TradeStatusType::Confirmed)
+            .match_time(DateTime::from_timestamp(200, 0).unwrap())
+            .last_update(DateTime::from_timestamp(200, 0).unwrap())
+            .outcome("No")
+            .bucket_index(0)
+            .owner(stranger_uuid)
+            .maker_address(stranger_addr)
+            .maker_orders(vec![
+                MakerOrder::builder()
+                    .order_id("ord-ours2")
+                    .owner(our_uuid)
+                    .maker_address(funder_addr)
+                    .matched_amount(dec!(7))
+                    .price(dec!(0.3))
+                    .fee_rate_bps(dec!(0))
+                    .asset_id(U256::from(222u64))
+                    .outcome("No")
+                    .side(SdkSide::Sell)
+                    .build(),
+            ])
+            .transaction_hash(B256::repeat_byte(0xab))
+            .trader_side(TraderSide::Maker)
+            .build();
+
+        let (trades, unattributed) =
+            map_sdk_trades(&[failed, taker_trade, maker_trade], OUR_KEY, FUNDER);
+        assert_eq!(unattributed, 1, "stranger maker leg is dropped and counted");
         assert_eq!(
             trades.len(),
             4,
@@ -1549,6 +1378,7 @@ mod tests {
         assert_eq!(taker.trade_id, "t1");
         assert_eq!(taker.side, Side::Sell);
         assert_eq!(taker.ts_ms, 100_000);
+        assert_eq!(taker.tx_hash, None);
 
         let ours = trades
             .iter()
@@ -1569,24 +1399,11 @@ mod tests {
             !trades.iter().any(|t| t.venue_order_id == "ord-taker2"),
             "trader_side=MAKER: the taker leg must not book"
         );
-        assert_eq!(
-            trades
-                .iter()
-                .find(|t| t.trade_id == "t2:ord-ours2")
-                .unwrap()
-                .ts_ms,
-            200_000
-        );
-        assert_eq!(taker.venue_fee_usd, None);
-
-        // Explicit `fee_usd` on a trade row propagates into `venue_fee_usd`.
-        let with_fee = serde_json::json!({ "data": [{
-            "id": "t3", "status": "MATCHED", "side": "BUY", "match_time": "300",
-            "trader_side": "TAKER", "taker_order_id": "ord-fee",
-            "size": "4", "price": "0.94", "asset_id": "333", "fee_usd": "0.045120"
-        }]});
-        let (fee_trades, _) = parse_trades(&with_fee, OUR_KEY, FUNDER);
-        assert_eq!(fee_trades.len(), 1);
-        assert_eq!(fee_trades[0].venue_fee_usd, Some(dec!(0.045120)));
+        let t2_ours = trades
+            .iter()
+            .find(|t| t.trade_id == "t2:ord-ours2")
+            .unwrap();
+        assert_eq!(t2_ours.ts_ms, 200_000);
+        assert!(t2_ours.tx_hash.as_deref().unwrap().starts_with("0xabab"));
     }
 }

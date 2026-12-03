@@ -27,8 +27,9 @@ const chapterGuide = [
     { text: '智能交易', link: '/smart-trading' },
     { text: '跨所套利', link: '/arbitrage' },
     { text: '论点死亡', link: '/thesis_death' },
+    { text: '影子引擎与进化 2.0（核心卖点）', link: '/shadow-evolution' },
     { text: '策略进化', link: '/STRATEGY_EVOLUTION' },
-    { text: '影子进化', link: '/rust-core/SHADOW_EVOLUTION' },
+    { text: '影子进化技术参考', link: '/rust-core/SHADOW_EVOLUTION' },
   ]},
   { text: '04 风控、账本与资金', collapsed: false, items: [
     { text: '账本与风控', link: '/risk-and-ledger' },
@@ -64,6 +65,7 @@ const chapterGuide = [
     { text: '跨所套利验收', link: '/cross-arb-acceptance' },
     { text: '风控卡片 RFC', link: '/RISK_CARD_SIMPLIFICATION_RFC' },
     { text: '智能交易 RFC', link: '/SMART_MONEY_REVERSE_RFC' },
+    { text: '影子进化 2.0 RFC', link: '/SHADOW_EVOLUTION_2_RFC' },
     { text: '0.4.1 策略评审', link: '/strategy-review-0.4.1' },
     { text: 'v0.3 开发蓝图', link: '/DEV_V0_3' },
     { text: '事件信封 RFC', link: '/rust-core/RFC-1276-event-envelope' },

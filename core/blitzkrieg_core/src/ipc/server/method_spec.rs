@@ -286,6 +286,8 @@ pub const METHODS: &[MethodSpec] = &[
     write(method::ARB_CONFIG_CLEAR),
     write(method::NOTIFY_SET),
     write(method::NOTIFY_TEST),
+    write(method::NOTIFY_CLAWBOT_QR),
+    write(method::NOTIFY_CLAWBOT_QR_STATUS),
     // ── Ingest: refused today, relaxation argument in the module docs ──────
     ingest_refused(method::BOOK_SNAPSHOT),
     ingest_refused(method::TOP_OF_BOOK),

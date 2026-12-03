@@ -99,6 +99,10 @@ pub mod method {
     pub const NOTIFY_SET: &str = "notify.set";
     /// Send one test alert to all currently mounted notification plugins.
     pub const NOTIFY_TEST: &str = "notify.test";
+    /// Request a fresh Weixin ClawBot QR-code login session.
+    pub const NOTIFY_CLAWBOT_QR: &str = "notify.clawbot.qr";
+    /// Poll Weixin ClawBot QR-code scan/confirm status and persist credentials on confirmation.
+    pub const NOTIFY_CLAWBOT_QR_STATUS: &str = "notify.clawbot.qrStatus";
     /// Read-only credential-free trading analysis export bundle for offline diagnostics.
     pub const TRADES_EXPORT: &str = "trades.export";
     /// Issue 991: the UNVERIFIED EXPOSURE report — every closed position whose

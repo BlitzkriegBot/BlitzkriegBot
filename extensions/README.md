@@ -20,7 +20,7 @@ Two kinds of plugin live in the kernel, and they are **not** the same thing:
 | `extensions/polysimulator/` | Market plugin | Local paper/simulator matching venue following Polymarket orderbooks |
 | `extensions/chainlink/` | Data feed | Chainlink RTDS 60s TWAP settlement reference price feed |
 | `extensions/notify_telegram/` | Notification | Telegram Bot alert channel (hot-reloadable via `notify.set` / Settings UI) |
-| `extensions/notify_wecom/` | Notification | WeCom (企业微信) Webhook alert channel (hot-reloadable via `notify.set` / Settings UI) |
+| `extensions/notify_clawbot/` | Notification | Weixin ClawBot (iLink Bot) alert channel with QR-code login (hot-reloadable via `notify.set` / Settings UI) |
 
 A market is linked in by a Cargo feature and selected at runtime with
 `--market-plugin <name>`. It must depend on `blitzkrieg-bk-contract` only — **never

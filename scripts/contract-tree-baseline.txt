@@ -22,8 +22,8 @@ blitzkrieg-launcher > blitzkrieg-chainlink
 blitzkrieg-launcher > blitzkrieg-core
 blitzkrieg-launcher > blitzkrieg-kalshi
 blitzkrieg-launcher > blitzkrieg-market-api
+blitzkrieg-launcher > blitzkrieg-notify-clawbot
 blitzkrieg-launcher > blitzkrieg-notify-telegram
-blitzkrieg-launcher > blitzkrieg-notify-wecom
 blitzkrieg-launcher > blitzkrieg-onchain-pull
 blitzkrieg-launcher > blitzkrieg-polysimulator
 blitzkrieg-launcher > blitzkrieg-predictfun
@@ -31,8 +31,8 @@ blitzkrieg-launcher > polymarket-extension
 blitzkrieg-launcher > strategy-logic
 blitzkrieg-lua-runtime > blitzkrieg-strategy-api
 blitzkrieg-market-api > blitzkrieg-bk-contract
+blitzkrieg-notify-clawbot > blitzkrieg-bk-contract
 blitzkrieg-notify-telegram > blitzkrieg-bk-contract
-blitzkrieg-notify-wecom > blitzkrieg-bk-contract
 blitzkrieg-onchain-pull > blitzkrieg-data-model
 blitzkrieg-polysimulator > blitzkrieg-bk-contract
 blitzkrieg-predictfun > blitzkrieg-bk-contract
@@ -112,10 +112,12 @@ blitzkrieg-lua-runtime :: tracing
 blitzkrieg-market-api :: rust_decimal
 blitzkrieg-market-api :: serde
 blitzkrieg-market-api :: serde_json
+blitzkrieg-notify-clawbot :: base64
+blitzkrieg-notify-clawbot :: reqwest
+blitzkrieg-notify-clawbot :: serde
+blitzkrieg-notify-clawbot :: serde_json
 blitzkrieg-notify-telegram :: reqwest
 blitzkrieg-notify-telegram :: serde_json
-blitzkrieg-notify-wecom :: reqwest
-blitzkrieg-notify-wecom :: serde_json
 blitzkrieg-onchain-pull :: futures-util
 blitzkrieg-onchain-pull :: reqwest
 blitzkrieg-onchain-pull :: rust_decimal

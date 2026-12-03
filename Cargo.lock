@@ -1316,8 +1316,8 @@ dependencies = [
  "blitzkrieg-core",
  "blitzkrieg-kalshi",
  "blitzkrieg-market-api",
+ "blitzkrieg-notify-clawbot",
  "blitzkrieg-notify-telegram",
- "blitzkrieg-notify-wecom",
  "blitzkrieg-onchain-pull",
  "blitzkrieg-polysimulator",
  "blitzkrieg-predictfun",
@@ -1353,16 +1353,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "blitzkrieg-notify-telegram"
+name = "blitzkrieg-notify-clawbot"
 version = "0.4.4"
 dependencies = [
+ "base64 0.23.1",
  "blitzkrieg-bk-contract",
  "reqwest",
+ "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "blitzkrieg-notify-wecom"
+name = "blitzkrieg-notify-telegram"
 version = "0.4.4"
 dependencies = [
  "blitzkrieg-bk-contract",

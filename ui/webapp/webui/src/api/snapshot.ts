@@ -794,7 +794,14 @@ export const snapshotApi = {
       enabledPlugins: string[]
       cooldownSecs: number
       telegram: { enabled: boolean; tokenSet: boolean; chatId: string | null; mounted: boolean }
-      wecom: { enabled: boolean; webhookSet: boolean; mounted: boolean }
+      clawbot: {
+        enabled: boolean
+        tokenSet: boolean
+        userId: string | null
+        baseUrl: string | null
+        contextTokenSet: boolean
+        mounted: boolean
+      }
     }
   }>('/notify-status'),
   notifySet: (body: {
@@ -803,8 +810,12 @@ export const snapshotApi = {
     telegramBotToken?: string
     clearTelegramBotToken?: boolean
     telegramChatId?: string
-    wecomWebhookUrl?: string
-    clearWecomWebhookUrl?: boolean
+    clawbotBotToken?: string
+    clearClawbotBotToken?: boolean
+    clawbotUserId?: string
+    clawbotBaseUrl?: string
+    clawbotContextToken?: string
+    clearClawbotContextToken?: boolean
   }) => request<{
     version?: string
     status: {
@@ -814,7 +825,14 @@ export const snapshotApi = {
       enabledPlugins: string[]
       cooldownSecs: number
       telegram: { enabled: boolean; tokenSet: boolean; chatId: string | null; mounted: boolean }
-      wecom: { enabled: boolean; webhookSet: boolean; mounted: boolean }
+      clawbot: {
+        enabled: boolean
+        tokenSet: boolean
+        userId: string | null
+        baseUrl: string | null
+        contextTokenSet: boolean
+        mounted: boolean
+      }
     }
     persisted: boolean
     persistNote?: string | null
@@ -824,6 +842,40 @@ export const snapshotApi = {
     delivered: string[]
     count: number
   }>('/notify-test', { method: 'POST', body: JSON.stringify(message ? { message } : {}) }),
+  notifyClawbotQr: (baseUrl?: string) => request<{
+    version?: string
+    qrcode: string
+    qrcodeImgContent: string
+    baseUrl: string
+  }>('/notify-clawbot-qr', {
+    method: 'POST',
+    body: JSON.stringify(baseUrl ? { baseUrl } : {}),
+  }),
+  notifyClawbotQrStatus: (body: { qrcode: string; baseUrl?: string }) => request<{
+    version?: string
+    loginStatus: 'wait' | 'scaned' | 'confirmed' | 'expired' | string
+    botId?: string | null
+    userId?: string | null
+    baseUrl?: string | null
+    status?: {
+      active: boolean
+      hotReloadSupported: boolean
+      mountedPlugins: string[]
+      enabledPlugins: string[]
+      cooldownSecs: number
+      telegram: { enabled: boolean; tokenSet: boolean; chatId: string | null; mounted: boolean }
+      clawbot: {
+        enabled: boolean
+        tokenSet: boolean
+        userId: string | null
+        baseUrl: string | null
+        contextTokenSet: boolean
+        mounted: boolean
+      }
+    }
+    persisted?: boolean
+    persistNote?: string | null
+  }>('/notify-clawbot-qr-status', { method: 'POST', body: JSON.stringify(body) }),
   /**
    * Read-only credential-free trading analysis export (`GET /api/trades-export`,
    * proxied from kernel `trades.export`) for offline strategy attribution.

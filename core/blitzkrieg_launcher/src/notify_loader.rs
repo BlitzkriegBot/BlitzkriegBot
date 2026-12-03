@@ -53,27 +53,38 @@ fn build_plugins_from_state(cfg: &NotifyConfigState) -> Vec<Arc<dyn NotifyPlugin
                     );
                 }
             }
-            "wecom" | "serverchan" => {
-                if let Some(webhook_url) =
-                    cfg.wecom_webhook_url.as_deref().filter(|s| !s.is_empty())
-                {
-                    let wc_cfg = blitzkrieg_notify_wecom::WeComConfig {
-                        webhook_url: webhook_url.to_string(),
+            "clawbot" | "weixin" | "wechat" => {
+                if let (Some(bot_token), Some(user_id)) = (
+                    cfg.clawbot_bot_token.as_deref().filter(|s| !s.is_empty()),
+                    cfg.clawbot_user_id.as_deref().filter(|s| !s.is_empty()),
+                ) {
+                    let base_url = cfg
+                        .clawbot_base_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(blitzkrieg_notify_clawbot::DEFAULT_API_BASE)
+                        .to_string();
+                    let cb_cfg = blitzkrieg_notify_clawbot::ClawBotConfig {
+                        bot_token: bot_token.to_string(),
+                        user_id: user_id.to_string(),
+                        base_url,
+                        context_token: cfg.clawbot_context_token.clone(),
                         cooldown,
                         min_level: AlertLevel::Warn,
                     };
-                    match blitzkrieg_notify_wecom::WeComNotifyPlugin::new(wc_cfg) {
+                    match blitzkrieg_notify_clawbot::ClawBotNotifyPlugin::new(cb_cfg) {
                         Ok(p) => {
-                            tracing::info!("notify plugin mounted: wecom");
+                            tracing::info!("notify plugin mounted: clawbot");
                             plugins.push(Arc::new(p));
                         }
                         Err(e) => {
-                            tracing::warn!(error = %e, "failed to initialize wecom notify plugin");
+                            tracing::warn!(error = %e, "failed to initialize clawbot notify plugin");
                         }
                     }
                 } else {
                     tracing::warn!(
-                        "notify config enables `wecom` but webhook URL is unset; skipping"
+                        "notify config enables `clawbot` but bot_token/user_id is unset; skipping"
                     );
                 }
             }
@@ -85,7 +96,7 @@ fn build_plugins_from_state(cfg: &NotifyConfigState) -> Vec<Arc<dyn NotifyPlugin
     plugins
 }
 
-/// Parse `BK_NOTIFY_PLUGINS` (comma-separated: `telegram,wecom`) and mount all
+/// Parse `BK_NOTIFY_PLUGINS` (comma-separated: `telegram,clawbot`) and mount all
 /// enabled notification plugins into one hot-reloadable asynchronous dispatcher.
 pub fn load_notify_dispatcher_from_env() -> Arc<NotifyDispatcher> {
     let raw = std::env::var("BK_NOTIFY_PLUGINS").unwrap_or_default();
@@ -104,8 +115,10 @@ pub fn load_notify_dispatcher_from_env() -> Arc<NotifyDispatcher> {
         cooldown_secs,
         telegram_bot_token: env_non_empty("BK_NOTIFY_TELEGRAM_BOT_TOKEN"),
         telegram_chat_id: env_non_empty("BK_NOTIFY_TELEGRAM_CHAT_ID"),
-        wecom_webhook_url: env_non_empty("BK_NOTIFY_WECOM_WEBHOOK_URL")
-            .or_else(|| env_non_empty("BK_NOTIFY_SERVERCHAN_WEBHOOK_URL")),
+        clawbot_bot_token: env_non_empty("BK_NOTIFY_CLAWBOT_BOT_TOKEN"),
+        clawbot_user_id: env_non_empty("BK_NOTIFY_CLAWBOT_USER_ID"),
+        clawbot_base_url: env_non_empty("BK_NOTIFY_CLAWBOT_BASE_URL"),
+        clawbot_context_token: env_non_empty("BK_NOTIFY_CLAWBOT_CONTEXT_TOKEN"),
     };
     let reloader: NotifyReloader = Arc::new(build_plugins_from_state);
     Arc::new(NotifyDispatcher::spawn_with_reloader(initial, reloader))

@@ -8,8 +8,9 @@
  *   order  880→1320Hz square blip         新开仓
  *   wuwu   400/600Hz saw+square siren     风控熔断
  *
- * Browsers suspend an AudioContext until a user gesture; the first pointerdown
- * anywhere resumes it (`primeAudioOnFirstGesture`).
+ * Browsers suspend an AudioContext until a user gesture (and may re-suspend
+ * after background tab sleep). While suspended, cues are dropped rather than
+ * queued so resuming never unleashes a delayed burst of stacked sounds.
  */
 import { useTheme } from '../lib/theme'
 
@@ -43,19 +44,36 @@ function getCtx(): AudioContext | null {
       return null
     }
   }
-  if (ctx.state === 'suspended') ctx.resume().catch(() => {})
+  if (ctx.state === 'suspended') {
+    ctx.resume().catch(() => {})
+  }
   return ctx
 }
 
-function osc(type: OscillatorType, freq: number, gain: number, dur: number, up = true): void {
+/** Return the running AudioContext, or null if muted / still suspended. */
+function readyCtx(): AudioContext | null {
+  if (!enabled()) return null
   const c = getCtx()
-  if (!c || !master || !enabled()) return
+  if (!c || !master || c.state !== 'running') return null
+  return c
+}
+
+function osc(
+  type: OscillatorType,
+  freq: number,
+  gain: number,
+  dur: number,
+  up = true,
+  delaySec = 0,
+): void {
+  const c = readyCtx()
+  if (!c || !master) return
   const o = c.createOscillator()
   const g = c.createGain()
   o.connect(g)
   g.connect(master)
   o.type = type
-  const t = c.currentTime
+  const t = c.currentTime + Math.max(0, delaySec)
   o.frequency.setValueAtTime(freq, t)
   o.frequency.exponentialRampToValueAtTime(up ? freq * 2 : freq / 2, t + dur * (up ? 0.2 : 0.3))
   g.gain.setValueAtTime(gain, t)
@@ -64,17 +82,18 @@ function osc(type: OscillatorType, freq: number, gain: number, dur: number, up =
   o.stop(t + dur)
 }
 
-export function playDing(): void {
-  osc('sine', 880, 0.3, 0.3)
+export function playDing(delaySec = 0): void {
+  osc('sine', 880, 0.3, 0.3, true, delaySec)
 }
 
-export function playDang(): void {
-  osc('sine', 220, 0.4, 0.5, false)
+export function playDang(delaySec = 0): void {
+  osc('sine', 220, 0.4, 0.5, false, delaySec)
 }
 
-export function playProfit(): void {
-  const c = getCtx()
-  if (!c || !master || !enabled()) return
+export function playProfit(delaySec = 0): void {
+  const c = readyCtx()
+  if (!c || !master) return
+  const base = c.currentTime + Math.max(0, delaySec)
   // C5 → E5 → G5 → C6, 90ms apart
   ;[523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
     const o = c.createOscillator()
@@ -82,7 +101,7 @@ export function playProfit(): void {
     o.connect(g)
     g.connect(master!)
     o.type = 'triangle'
-    const t = c.currentTime + i * 0.09
+    const t = base + i * 0.09
     o.frequency.setValueAtTime(freq, t)
     g.gain.setValueAtTime(0.0001, t)
     g.gain.exponentialRampToValueAtTime(0.32, t + 0.02)
@@ -92,13 +111,13 @@ export function playProfit(): void {
   })
 }
 
-export function playOrder(): void {
-  osc('square', 880, 0.18, 0.13)
+export function playOrder(delaySec = 0): void {
+  osc('square', 880, 0.18, 0.13, true, delaySec)
 }
 
-export function playWuwu(): void {
-  const c = getCtx()
-  if (!c || !master || !enabled()) return
+export function playWuwu(delaySec = 0): void {
+  const c = readyCtx()
+  if (!c || !master) return
   // 0.8s siren: sawtooth 400↔600Hz against square 300↔500Hz
   const o1 = c.createOscillator()
   const o2 = c.createOscillator()
@@ -108,7 +127,7 @@ export function playWuwu(): void {
   g.connect(master)
   o1.type = 'sawtooth'
   o2.type = 'square'
-  const t = c.currentTime
+  const t = c.currentTime + Math.max(0, delaySec)
   o1.frequency.setValueAtTime(400, t)
   o2.frequency.setValueAtTime(300, t)
   for (let i = 1; i <= 4; i++) {
@@ -125,11 +144,14 @@ export function playWuwu(): void {
   o2.stop(t + 0.85)
 }
 
-/** Unlock the audio context on the first user gesture. */
+/** Unlock/resume the audio context on user gestures (including after tab sleep). */
 export function primeAudioOnFirstGesture(): void {
-  const handler = () => {
-    getCtx()
-    window.removeEventListener('pointerdown', handler)
+  if (typeof window === 'undefined') return
+  const unlock = () => {
+    if (!ctx || ctx.state === 'suspended') {
+      getCtx()
+    }
   }
-  window.addEventListener('pointerdown', handler, { once: true })
+  window.addEventListener('pointerdown', unlock, { passive: true })
+  window.addEventListener('keydown', unlock, { passive: true })
 }

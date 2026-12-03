@@ -602,10 +602,11 @@ fn thesis_death_exit_sweeps_deeper_bids_on_thin_top_of_book() {
 }
 
 /// A `thesis_death_exit` on a dislocated bid (`bid=0.305` far below live
-/// `mid`) still fills unconditionally at `0.305`, and emits a rate-limited
-/// dislocated-bid warning (counted once per cooldown window).
+/// `mid=0.6475`) is withheld by the wick guard with a rate-limited warning;
+/// once the live mid confirms the drop (`bid=0.305, ask=0.32`), the next
+/// `thesis_death_exit` closes immediately as full taker at `0.305`.
 #[test]
-fn thesis_death_exit_warns_on_dislocated_bid_while_closing_unconditionally() {
+fn thesis_death_exit_withheld_on_dislocated_bid_then_closes_when_mid_confirms() {
     let mut c = core();
     open_position(&mut c, "tok", 1_000);
     // bid = 0.305, ask = 0.99 -> mid = 0.6475, wick = 52.9% > max_bid_wick_pct (8%).
@@ -624,21 +625,39 @@ fn thesis_death_exit_warns_on_dislocated_bid_while_closing_unconditionally() {
             exit_price: None,
         });
     c.tick(2_000).unwrap();
-    assert!(
-        c.positions().open_positions().is_empty(),
-        "thesis_death_exit must still close unconditionally on dislocated bid"
-    );
-    let closed = &c.positions().closed_positions()[0];
-    assert_eq!(closed.exit_reason, ExitReason::ThesisDeathExit);
     assert_eq!(
-        closed.exit_price,
-        dec!(0.305),
-        "filled at actual dislocated bid 0.305"
+        c.positions().open_positions().len(),
+        1,
+        "thesis_death_exit must be withheld on a dislocated wick bid"
     );
     assert_eq!(
         c.thesis_wick_warn_count, 1,
-        "exactly one dislocated-bid warning emitted for the close"
+        "exactly one dislocated-bid warning emitted when withheld"
     );
+
+    // Now the ask drops to 0.32 (mid = 0.3125, wick = 2.4% <= 8%): genuine move.
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.305), dec!(500))],
+        vec![(dec!(0.32), dec!(500))],
+        3_000,
+    );
+    c.strategy_exits
+        .push(crate::strategies::StrategyExitIntent {
+            token_id: "tok".into(),
+            reason: "thesis_death_exit".into(),
+            account_id: crate::model::default_account_id().to_string(),
+            use_maker: false,
+            exit_price: None,
+        });
+    c.tick(3_000).unwrap();
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "thesis_death_exit must close immediately once mid confirms the drop"
+    );
+    let closed = &c.positions().closed_positions()[0];
+    assert_eq!(closed.exit_reason, ExitReason::ThesisDeathExit);
+    assert_eq!(closed.exit_price, dec!(0.305));
 }
 
 /// An account missing its ledger must fail closed (`ledger_balanced = false`)

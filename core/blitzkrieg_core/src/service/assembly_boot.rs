@@ -910,7 +910,7 @@ impl Core {
                 reg
             },
             shadow_evolution: ShadowEvolution::new_with_env_path(shadow_cfg, &[], shadow_env_path),
-            trade_log,
+            trade_log: trade_log.clone(),
             order_db,
             position_db,
             async_persist: None,
@@ -936,7 +936,51 @@ impl Core {
             started_at_ms: now_ms(),
             notify,
             event_archive,
-            strategy_accounting: HashMap::new(),
+            strategy_accounting: {
+                let mut map: HashMap<String, StrategyAccounting> = HashMap::new();
+                if let Some(log) = trade_log.as_ref() {
+                    use crate::contracts::trades::{TradeRead, TradeScope};
+                    if let Some(page_size) = std::num::NonZeroU32::new(500) {
+                        let mut offset: u64 = 0;
+                        loop {
+                            match log.load_trades(TradeScope::AllAccounts, offset, page_size) {
+                                Ok(rows) if !rows.is_empty() => {
+                                    let count = rows.len() as u64;
+                                    for rec in rows {
+                                        let acc = map
+                                            .entry(strategy_acc_key(
+                                                &rec.strategy,
+                                                rec.account_id.as_str(),
+                                            ))
+                                            .or_default();
+                                        acc.closed_trades += 1;
+                                        if rec.net_pnl_usd >= Decimal::ZERO {
+                                            acc.wins += 1;
+                                        } else {
+                                            acc.losses += 1;
+                                        }
+                                        acc.fees_usd += rec.fees_usd;
+                                        acc.net_pnl_usd += rec.net_pnl_usd;
+                                    }
+                                    offset += count;
+                                    if count < u64::from(page_size.get()) {
+                                        break;
+                                    }
+                                }
+                                Ok(_) => break,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = ?e,
+                                        "boot strategy_accounting hydration skipped due to trade log read error"
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                map
+            },
             virtual_accounts,
             place_cooldowns: HashMap::new(),
             escalation_skips: HashSet::new(),

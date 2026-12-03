@@ -1,11 +1,11 @@
 <script setup lang="ts">
 /**
- * 设置 · 通知告警 —— Telegram / 企业微信 / Server酱 告警通道配置与连通性测试。
- * 敏感凭证（Bot Token、Webhook URL）采用单向写入：保存后内核 AES-256-GCM 加密落库并
- * 热重载 NotifyDispatcher，绝不向前端回显明文。
+ * 设置 · 通知告警 —— Telegram / 微信 ClawBot 告警通道配置、扫码绑定与连通性测试。
+ * 敏感凭证（Bot Token、Context Token）采用单向写入：保存或扫码确认后由内核
+ * AES-256-GCM 加密落库并热重载 NotifyDispatcher，绝不向前端回显明文。
  */
-import { onMounted, ref } from 'vue'
-import { Bell, Send, RefreshCw, ShieldCheck, Trash2 } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { Bell, ExternalLink, QrCode, RefreshCw, Send, ShieldCheck, Trash2, X } from 'lucide-vue-next'
 import { api } from '@/api/client'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
@@ -22,7 +22,14 @@ interface NotifyStatus {
   enabledPlugins: string[]
   cooldownSecs: number
   telegram: { enabled: boolean; tokenSet: boolean; chatId: string | null; mounted: boolean }
-  wecom: { enabled: boolean; webhookSet: boolean; mounted: boolean }
+  clawbot: {
+    enabled: boolean
+    tokenSet: boolean
+    userId: string | null
+    baseUrl: string | null
+    contextTokenSet: boolean
+    mounted: boolean
+  }
 }
 
 const loading = ref(false)
@@ -39,10 +46,52 @@ const tgEnabled = ref(false)
 const tgToken = ref('')
 const tgClearToken = ref(false)
 const tgChatId = ref('')
-const wcEnabled = ref(false)
-const wcWebhook = ref('')
-const wcClearWebhook = ref(false)
+
+const cbEnabled = ref(false)
+const cbToken = ref('')
+const cbClearToken = ref(false)
+const cbUserId = ref('')
+const cbBaseUrl = ref('')
+const cbContextToken = ref('')
+const cbClearContextToken = ref(false)
 const testMsg = ref('')
+
+// Weixin ClawBot QR login state
+const qrLoading = ref(false)
+const qrCodeToken = ref<string | null>(null)
+const qrImgContent = ref<string | null>(null)
+const qrBaseUrl = ref<string | null>(null)
+const qrLoginStatus = ref<string | null>(null)
+let qrPollSession = 0
+
+const qrImageSrc = computed(() =>
+  qrImgContent.value
+    ? `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(qrImgContent.value)}`
+    : null,
+)
+
+const qrStatusLabel = computed(() => {
+  switch (qrLoginStatus.value) {
+    case 'wait':
+      return '请使用微信扫描二维码'
+    case 'scaned':
+      return '已扫码，请在微信中点击确认授权…'
+    case 'confirmed':
+      return '绑定成功'
+    case 'expired':
+      return '二维码已过期，请点击刷新'
+    default:
+      return ''
+  }
+})
+
+function cancelQrLogin(): void {
+  qrPollSession += 1
+  qrCodeToken.value = null
+  qrImgContent.value = null
+  qrBaseUrl.value = null
+  qrLoginStatus.value = null
+}
 
 function hydrateForm(s: NotifyStatus): void {
   cooldownSecs.value = String(s.cooldownSecs || 300)
@@ -50,9 +99,14 @@ function hydrateForm(s: NotifyStatus): void {
   tgChatId.value = s.telegram.chatId ?? ''
   tgToken.value = ''
   tgClearToken.value = false
-  wcEnabled.value = s.wecom.enabled
-  wcWebhook.value = ''
-  wcClearWebhook.value = false
+
+  cbEnabled.value = s.clawbot.enabled
+  cbUserId.value = s.clawbot.userId ?? ''
+  cbBaseUrl.value = s.clawbot.baseUrl ?? ''
+  cbToken.value = ''
+  cbClearToken.value = false
+  cbContextToken.value = ''
+  cbClearContextToken.value = false
 }
 
 async function loadStatus(): Promise<void> {
@@ -69,6 +123,69 @@ async function loadStatus(): Promise<void> {
   }
 }
 
+async function startClawbotQr(): Promise<void> {
+  if (qrLoading.value) return
+  qrLoading.value = true
+  err.value = null
+  feedback.value = null
+  const session = ++qrPollSession
+  try {
+    const doc = await api.notifyClawbotQr(cbBaseUrl.value.trim() || undefined)
+    if (session !== qrPollSession) return
+    qrCodeToken.value = doc.qrcode
+    qrImgContent.value = doc.qrcodeImgContent
+    qrBaseUrl.value = doc.baseUrl
+    qrLoginStatus.value = 'wait'
+    void pollClawbotQr(session, doc.qrcode, doc.baseUrl)
+  } catch (e) {
+    if (session === qrPollSession) {
+      err.value = e instanceof Error ? e.message : String(e)
+    }
+  } finally {
+    qrLoading.value = false
+  }
+}
+
+async function pollClawbotQr(session: number, qrcode: string, baseUrl: string): Promise<void> {
+  for (let round = 0; round < 12; round += 1) {
+    if (session !== qrPollSession) return
+    try {
+      const doc = await api.notifyClawbotQrStatus({ qrcode, baseUrl })
+      if (session !== qrPollSession) return
+      qrLoginStatus.value = doc.loginStatus
+      if (doc.loginStatus === 'confirmed') {
+        if (doc.status) {
+          status.value = doc.status
+          hydrateForm(doc.status)
+        } else {
+          await loadStatus()
+        }
+        cancelQrLogin()
+        if (doc.persistNote) {
+          feedbackTone.value = 'warn'
+          feedback.value = doc.persistNote
+        } else {
+          feedbackTone.value = 'info'
+          feedback.value =
+            '微信 ClawBot 扫码绑定成功并已热挂载生效。请在微信中向该 ClawBot 发送任意一条消息建立会话，再点击「测试推送」。'
+        }
+        return
+      }
+      if (doc.loginStatus === 'expired') {
+        return
+      }
+    } catch (e) {
+      if (session !== qrPollSession) return
+      err.value = e instanceof Error ? e.message : String(e)
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+  }
+  if (session === qrPollSession) {
+    qrLoginStatus.value = 'expired'
+  }
+}
+
 async function saveConfig(): Promise<void> {
   if (saving.value) return
   saving.value = true
@@ -77,7 +194,7 @@ async function saveConfig(): Promise<void> {
   try {
     const enabledPlugins: string[] = []
     if (tgEnabled.value) enabledPlugins.push('telegram')
-    if (wcEnabled.value) enabledPlugins.push('wecom')
+    if (cbEnabled.value) enabledPlugins.push('clawbot')
     const parsedCooldown = Math.max(5, Math.min(86400, Math.round(Number(cooldownSecs.value) || 300)))
 
     const doc = await api.notifySet({
@@ -86,8 +203,12 @@ async function saveConfig(): Promise<void> {
       telegramBotToken: tgToken.value.trim() || undefined,
       clearTelegramBotToken: tgClearToken.value,
       telegramChatId: tgChatId.value.trim(),
-      wecomWebhookUrl: wcWebhook.value.trim() || undefined,
-      clearWecomWebhookUrl: wcClearWebhook.value,
+      clawbotBotToken: cbToken.value.trim() || undefined,
+      clearClawbotBotToken: cbClearToken.value,
+      clawbotUserId: cbUserId.value.trim(),
+      clawbotBaseUrl: cbBaseUrl.value.trim(),
+      clawbotContextToken: cbContextToken.value.trim() || undefined,
+      clearClawbotContextToken: cbClearContextToken.value,
     })
     status.value = doc.status
     hydrateForm(doc.status)
@@ -125,6 +246,10 @@ async function sendTest(): Promise<void> {
 
 onMounted(() => {
   void loadStatus()
+})
+
+onUnmounted(() => {
+  qrPollSession += 1
 })
 </script>
 
@@ -246,48 +371,160 @@ onMounted(() => {
       </div>
     </Card>
 
-    <!-- 企业微信 / Server酱 通道 -->
+    <!-- 微信 ClawBot 通道 -->
     <Card>
-      <CardHeader label="企业微信 / Server酱 Webhook">
+      <CardHeader label="微信 ClawBot 推送">
         <template #action>
           <div class="flex items-center gap-2">
-            <Badge :variant="status?.wecom.mounted ? 'up' : status?.wecom.enabled ? 'gold' : 'default'" dot>
-              {{ status?.wecom.mounted ? '已挂载' : status?.wecom.enabled ? '待补齐配置' : '未启用' }}
+            <Badge :variant="status?.clawbot.mounted ? 'up' : status?.clawbot.enabled ? 'gold' : 'default'" dot>
+              {{ status?.clawbot.mounted ? '已挂载' : status?.clawbot.enabled ? '待补齐配置' : '未启用' }}
             </Badge>
-            <Switch v-model="wcEnabled" label="启用" />
+            <Switch v-model="cbEnabled" label="启用" />
           </div>
         </template>
       </CardHeader>
 
-      <div>
-        <div class="flex items-center justify-between gap-2">
-          <label class="label-micro">Webhook URL</label>
-          <span v-if="status?.wecom.webhookSet && !wcClearWebhook" class="inline-flex items-center gap-1 text-[11px] text-up">
-            <ShieldCheck class="size-3" /> 已保存
-          </span>
-          <span v-else-if="wcClearWebhook" class="text-[11px] text-down">保存时将清除</span>
+      <div class="space-y-3.5">
+        <!-- 微信扫码绑定 -->
+        <div class="rounded-lg border border-border/60 bg-surface/40 p-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="text-[12.5px] font-medium text-fg">微信扫码一键绑定</div>
+              <p class="mt-0.5 text-[11px] text-faint-fg">
+                通过腾讯 iLink Bot 协议获取二维码，微信扫码确认后自动加密保存 Bot Token 与用户 ID 并立即热挂载。
+              </p>
+            </div>
+            <div class="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                :disabled="qrLoading"
+                @click="startClawbotQr"
+              >
+                <QrCode class="size-3.5" />
+                {{ qrLoading ? '获取中…' : qrCodeToken ? '刷新二维码' : '微信扫码登录' }}
+              </Button>
+              <Button
+                v-if="qrCodeToken"
+                variant="ghost"
+                size="sm"
+                title="取消扫码"
+                @click="cancelQrLogin"
+              >
+                <X class="size-3.5" />
+              </Button>
+            </div>
+          </div>
+
+          <div v-if="qrCodeToken && qrImageSrc" class="mt-3 flex flex-wrap items-center gap-4 border-t border-border/40 pt-3">
+            <img
+              :src="qrImageSrc"
+              alt="微信 ClawBot 登录二维码"
+              class="size-[160px] rounded-md border border-border/60 bg-white p-1.5"
+            />
+            <div class="min-w-0 flex-1 space-y-1.5">
+              <div class="flex items-center gap-2">
+                <Badge :variant="qrLoginStatus === 'expired' ? 'down' : qrLoginStatus === 'scaned' ? 'gold' : 'up'" dot>
+                  {{ qrStatusLabel }}
+                </Badge>
+              </div>
+              <p class="text-[11.5px] text-muted-fg">
+                扫码确认后，请在微信中向该 ClawBot 发送任意一条消息以建立推送会话（插件会自动拉取最新 Context Token）。
+              </p>
+              <a
+                v-if="qrImgContent"
+                :href="qrImgContent"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1 text-[11.5px] text-gold hover:underline"
+              >
+                <ExternalLink class="size-3" />
+                直接打开微信授权链接
+              </a>
+            </div>
+          </div>
         </div>
-        <div class="mt-1.5 flex items-center gap-2">
-          <Input
-            v-model="wcWebhook"
-            type="password"
-            autocomplete="off"
-            class="min-w-0 flex-1 font-mono"
-            :placeholder="status?.wecom.webhookSet && !wcClearWebhook ? '已保存（留空保持不变）' : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=... 或 https://sctapi.ftqq.com/<SENDKEY>.send'"
-            @input="wcClearWebhook = false"
-          />
-          <Button
-            v-if="status?.wecom.webhookSet && !wcClearWebhook"
-            variant="ghost"
-            size="sm"
-            class="shrink-0"
-            title="清除已保存的 Webhook URL"
-            @click="wcClearWebhook = true; wcWebhook = ''"
-          >
-            <Trash2 class="size-3.5" />
-          </Button>
+
+        <!-- 手动/高级凭证 -->
+        <div class="grid gap-3.5 sm:grid-cols-2">
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <label class="label-micro">Bot Token</label>
+              <span v-if="status?.clawbot.tokenSet && !cbClearToken" class="inline-flex items-center gap-1 text-[11px] text-up">
+                <ShieldCheck class="size-3" /> 已保存
+              </span>
+              <span v-else-if="cbClearToken" class="text-[11px] text-down">保存时将清除</span>
+            </div>
+            <div class="mt-1.5 flex items-center gap-2">
+              <Input
+                v-model="cbToken"
+                type="password"
+                autocomplete="off"
+                class="min-w-0 flex-1 font-mono"
+                :placeholder="status?.clawbot.tokenSet && !cbClearToken ? '已保存（留空保持不变）' : '扫码自动填充或手动粘贴 bot_token'"
+                @input="cbClearToken = false"
+              />
+              <Button
+                v-if="status?.clawbot.tokenSet && !cbClearToken"
+                variant="ghost"
+                size="sm"
+                class="shrink-0"
+                title="清除已保存的 Bot Token"
+                @click="cbClearToken = true; cbToken = ''"
+              >
+                <Trash2 class="size-3.5" />
+              </Button>
+            </div>
+          </div>
+
+          <div>
+            <label class="label-micro block">User ID（ilink_user_id）</label>
+            <Input
+              v-model="cbUserId"
+              class="mt-1.5 font-mono"
+              placeholder="例如 xxx@im.wechat（扫码自动填充）"
+            />
+          </div>
+
+          <div>
+            <label class="label-micro block">API Base URL（可选）</label>
+            <Input
+              v-model="cbBaseUrl"
+              class="mt-1.5 font-mono"
+              placeholder="默认 https://ilinkai.weixin.qq.com"
+            />
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <label class="label-micro">Context Token（可选）</label>
+              <span v-if="status?.clawbot.contextTokenSet && !cbClearContextToken" class="inline-flex items-center gap-1 text-[11px] text-up">
+                <ShieldCheck class="size-3" /> 已保存
+              </span>
+              <span v-else-if="cbClearContextToken" class="text-[11px] text-down">保存时将清除</span>
+            </div>
+            <div class="mt-1.5 flex items-center gap-2">
+              <Input
+                v-model="cbContextToken"
+                type="password"
+                autocomplete="off"
+                class="min-w-0 flex-1 font-mono"
+                :placeholder="status?.clawbot.contextTokenSet && !cbClearContextToken ? '已保存（留空保持不变）' : '留空将自动从最新入站消息拉取'"
+                @input="cbClearContextToken = false"
+              />
+              <Button
+                v-if="status?.clawbot.contextTokenSet && !cbClearContextToken"
+                variant="ghost"
+                size="sm"
+                class="shrink-0"
+                title="清除已保存的 Context Token"
+                @click="cbClearContextToken = true; cbContextToken = ''"
+              >
+                <Trash2 class="size-3.5" />
+              </Button>
+            </div>
+          </div>
         </div>
-        <p class="mt-1 text-[11px] text-faint-fg">自动识别企业微信群机器人（Markdown）与 Server酱（sctapi.ftqq.com）地址格式。</p>
       </div>
     </Card>
 

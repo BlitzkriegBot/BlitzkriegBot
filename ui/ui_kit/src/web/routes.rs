@@ -695,6 +695,16 @@ impl WebServer {
             }
             ("POST", "/api/notify-set") => self.proxy_backtest_body("notify.set", &req.body),
             ("POST", "/api/notify-test") => self.proxy_backtest_body("notify.test", &req.body),
+            ("POST", "/api/notify-clawbot-qr") => self.proxy_body_with_timeout(
+                "notify.clawbot.qr",
+                &req.body,
+                std::time::Duration::from_secs(15),
+            ),
+            ("POST", "/api/notify-clawbot-qr-status") => self.proxy_body_with_timeout(
+                "notify.clawbot.qrStatus",
+                &req.body,
+                std::time::Duration::from_secs(45),
+            ),
             ("GET", "/api/trades-export") => {
                 // Read-only, credential-free trading analysis export bundle
                 // proxied from kernel `trades.export`.

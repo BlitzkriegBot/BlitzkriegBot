@@ -1,10 +1,12 @@
 [package]
-name = "blitzkrieg-notify-wecom"
+name = "blitzkrieg-notify-clawbot"
 version.workspace = true
 edition = "2024"
-description = "Official WeCom / ServerChan webhook notification plugin for BlitzkriegBot."
+description = "Official Weixin ClawBot (iLink Bot) notification plugin for BlitzkriegBot."
 
 [dependencies]
+base64 = "0.23"
 blitzkrieg-bk-contract = { path = "../../core/bk_contract" }
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "socks"] }
+serde = { workspace = true }
 serde_json = { workspace = true }

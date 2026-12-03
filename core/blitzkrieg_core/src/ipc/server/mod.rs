@@ -494,6 +494,10 @@ async fn handle_line(
         method::NOTIFY_STATUS => handlers::notify::handle_notify(method, core, params).await,
         method::NOTIFY_SET => handlers::notify::handle_notify(method, core, params).await,
         method::NOTIFY_TEST => handlers::notify::handle_notify(method, core, params).await,
+        method::NOTIFY_CLAWBOT_QR => handlers::notify::handle_notify(method, core, params).await,
+        method::NOTIFY_CLAWBOT_QR_STATUS => {
+            handlers::notify::handle_notify(method, core, params).await
+        }
         method::TRADES_EXPORT => handlers::trades::handle_trades(method, core, params).await,
         method::POSITION_EXIT => {
             handlers::position::handle_position(method, core, peer, params).await

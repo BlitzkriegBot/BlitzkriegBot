@@ -60,7 +60,7 @@ impl SystemAlertEvent {
 /// External notification plugin contract.
 /// Implementations must live outside `blitzkrieg_core`.
 pub trait NotifyPlugin: Send + Sync {
-    /// Stable plugin identifier (e.g. `"telegram"`, `"wecom"`).
+    /// Stable plugin identifier (e.g. `"telegram"`, `"clawbot"`).
     fn name(&self) -> &str;
 
     /// Minimum alert level this plugin subscribes to (defaults to `Warn`).

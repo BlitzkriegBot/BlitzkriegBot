@@ -14,15 +14,19 @@ const DEFAULT_QUEUE_CAP: usize = 256;
 pub const DEFAULT_COOLDOWN_SECS: u64 = 300;
 
 /// Runtime notification channel configuration owned by the dispatcher.
-/// Secret fields (`telegram_bot_token`, `wecom_webhook_url`) are kept in memory
-/// solely for building plugin instances and are never serialized in status views.
+/// Secret fields (`telegram_bot_token`, `clawbot_bot_token`,
+/// `clawbot_context_token`) are kept in memory solely for building plugin
+/// instances and are never serialized in status views.
 #[derive(Debug, Clone)]
 pub struct NotifyConfigState {
     pub enabled_plugins: Vec<String>,
     pub cooldown_secs: u64,
     pub telegram_bot_token: Option<String>,
     pub telegram_chat_id: Option<String>,
-    pub wecom_webhook_url: Option<String>,
+    pub clawbot_bot_token: Option<String>,
+    pub clawbot_user_id: Option<String>,
+    pub clawbot_base_url: Option<String>,
+    pub clawbot_context_token: Option<String>,
 }
 
 impl Default for NotifyConfigState {
@@ -32,7 +36,10 @@ impl Default for NotifyConfigState {
             cooldown_secs: DEFAULT_COOLDOWN_SECS,
             telegram_bot_token: None,
             telegram_chat_id: None,
-            wecom_webhook_url: None,
+            clawbot_bot_token: None,
+            clawbot_user_id: None,
+            clawbot_base_url: None,
+            clawbot_context_token: None,
         }
     }
 }
@@ -45,8 +52,12 @@ pub struct NotifyConfigUpdate {
     pub telegram_bot_token: Option<String>,
     pub clear_telegram_bot_token: bool,
     pub telegram_chat_id: Option<String>,
-    pub wecom_webhook_url: Option<String>,
-    pub clear_wecom_webhook_url: bool,
+    pub clawbot_bot_token: Option<String>,
+    pub clear_clawbot_bot_token: bool,
+    pub clawbot_user_id: Option<String>,
+    pub clawbot_base_url: Option<String>,
+    pub clawbot_context_token: Option<String>,
+    pub clear_clawbot_context_token: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -60,9 +71,12 @@ pub struct TelegramChannelStatus {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WeComChannelStatus {
+pub struct ClawBotChannelStatus {
     pub enabled: bool,
-    pub webhook_set: bool,
+    pub token_set: bool,
+    pub user_id: Option<String>,
+    pub base_url: Option<String>,
+    pub context_token_set: bool,
     pub mounted: bool,
 }
 
@@ -76,7 +90,7 @@ pub struct NotifyStatusView {
     pub enabled_plugins: Vec<String>,
     pub cooldown_secs: u64,
     pub telegram: TelegramChannelStatus,
-    pub wecom: WeComChannelStatus,
+    pub clawbot: ClawBotChannelStatus,
 }
 
 /// Composition-root callback that builds concrete [`NotifyPlugin`] instances
@@ -89,7 +103,7 @@ fn normalize_plugin_names(names: Vec<String>) -> Vec<String> {
     for raw in names {
         let norm = match raw.trim().to_ascii_lowercase().as_str() {
             "telegram" => "telegram",
-            "wecom" | "serverchan" => "wecom",
+            "clawbot" | "weixin" | "wechat" => "clawbot",
             _ => continue,
         };
         if !out.iter().any(|s| s == norm) {
@@ -233,9 +247,9 @@ impl NotifyDispatcher {
             .map(|g| g.iter().map(|p| p.name().to_string()).collect())
             .unwrap_or_default();
         let tg_enabled = cfg.enabled_plugins.iter().any(|s| s == "telegram");
-        let wc_enabled = cfg.enabled_plugins.iter().any(|s| s == "wecom");
+        let cb_enabled = cfg.enabled_plugins.iter().any(|s| s == "clawbot");
         let tg_mounted = mounted_plugins.iter().any(|s| s == "telegram");
-        let wc_mounted = mounted_plugins.iter().any(|s| s == "wecom");
+        let cb_mounted = mounted_plugins.iter().any(|s| s == "clawbot");
         NotifyStatusView {
             active: self.tx.is_some() && !mounted_plugins.is_empty(),
             hot_reload_supported: self.reloader.is_some(),
@@ -252,14 +266,21 @@ impl NotifyDispatcher {
                 chat_id: cfg.telegram_chat_id.filter(|s| !s.trim().is_empty()),
                 mounted: tg_mounted,
             },
-            wecom: WeComChannelStatus {
-                enabled: wc_enabled,
-                webhook_set: cfg
-                    .wecom_webhook_url
+            clawbot: ClawBotChannelStatus {
+                enabled: cb_enabled,
+                token_set: cfg
+                    .clawbot_bot_token
                     .as_deref()
                     .map(|s| !s.trim().is_empty())
                     .unwrap_or(false),
-                mounted: wc_mounted,
+                user_id: cfg.clawbot_user_id.filter(|s| !s.trim().is_empty()),
+                base_url: cfg.clawbot_base_url.filter(|s| !s.trim().is_empty()),
+                context_token_set: cfg
+                    .clawbot_context_token
+                    .as_deref()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false),
+                mounted: cb_mounted,
             },
         }
     }
@@ -291,12 +312,36 @@ impl NotifyDispatcher {
                     Some(trimmed)
                 };
             }
-            if update.clear_wecom_webhook_url {
-                guard.wecom_webhook_url = None;
-            } else if let Some(url) = update.wecom_webhook_url {
-                let trimmed = url.trim().to_string();
+            if update.clear_clawbot_bot_token {
+                guard.clawbot_bot_token = None;
+            } else if let Some(tok) = update.clawbot_bot_token {
+                let trimmed = tok.trim().to_string();
                 if !trimmed.is_empty() {
-                    guard.wecom_webhook_url = Some(trimmed);
+                    guard.clawbot_bot_token = Some(trimmed);
+                }
+            }
+            if let Some(user_id) = update.clawbot_user_id {
+                let trimmed = user_id.trim().to_string();
+                guard.clawbot_user_id = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                };
+            }
+            if let Some(base_url) = update.clawbot_base_url {
+                let trimmed = base_url.trim().trim_end_matches('/').to_string();
+                guard.clawbot_base_url = if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed)
+                };
+            }
+            if update.clear_clawbot_context_token {
+                guard.clawbot_context_token = None;
+            } else if let Some(tok) = update.clawbot_context_token {
+                let trimmed = tok.trim().to_string();
+                if !trimmed.is_empty() {
+                    guard.clawbot_context_token = Some(trimmed);
                 }
             }
             guard.clone()

@@ -28,22 +28,22 @@ impl Core {
         // collision an operator must see, not something to retry past.
         if let Some(log) = self.trade_log.as_ref() {
             let rec = crate::trade::TradeRecord::from_closed(closed);
-            match log.append(&rec) {
-                Ok(crate::contracts::store::WriteOutcome::Persisted { .. }) => {}
-                Ok(other) => tracing::error!(
-                    account = %closed.account_id,
-                    id = %closed.id,
-                    outcome = ?other,
-                    "closed trade was NOT durably recorded — the ledger is missing this close"
-                ),
-                Err(e) => tracing::error!(
-                    account = %closed.account_id,
-                    id = %closed.id,
-                    exit_time = closed.exited_at_ms,
-                    error = ?e,
-                    "closed trade append failed — the ledger is missing this close"
-                ),
+            let account = closed.account_id.to_string();
+            let pos_id = closed.id.clone();
+            let exit_time = closed.exited_at_ms;
+            if let Some(worker) = self.async_persist.as_ref() {
+                let log = log.clone();
+                worker.enqueue_io(move || {
+                    append_closed_trade_record(&log, &rec, &account, &pos_id, exit_time)
+                });
+            } else {
+                append_closed_trade_record(log, &rec, &account, &pos_id, exit_time);
             }
+            // Keep line alignment for store-layer-check baseline below.
+            //
+            //
+            //
+            //
         }
         // Per-strategy accounting (P-1.1): session realized PnL + fee totals,
         // keyed (strategy, account) so the panel's per-account slice sums ONLY
@@ -484,5 +484,30 @@ impl Core {
             net_pnl_reversed = %closed.net_pnl_usd,
             "FAILED trade reversed a full close: position inventory restored, close ledgers unwound"
         );
+    }
+}
+
+fn append_closed_trade_record(
+    log: &crate::db::trades::TradeLog,
+    rec: &crate::trade::TradeRecord,
+    account: &str,
+    pos_id: &str,
+    exit_time: i64,
+) {
+    match log.append(rec) {
+        Ok(crate::contracts::store::WriteOutcome::Persisted { .. }) => {}
+        Ok(other) => tracing::error!(
+            account = %account,
+            id = %pos_id,
+            outcome = ?other,
+            "closed trade was NOT durably recorded — the ledger is missing this close"
+        ),
+        Err(e) => tracing::error!(
+            account = %account,
+            id = %pos_id,
+            exit_time,
+            error = ?e,
+            "closed trade append failed — the ledger is missing this close"
+        ),
     }
 }

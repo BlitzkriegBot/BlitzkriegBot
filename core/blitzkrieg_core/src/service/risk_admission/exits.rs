@@ -192,6 +192,7 @@ impl Core {
             .cloned()
             .ok_or_else(|| CoreError::new(CoreErrorCode::UnknownOrder, id))?;
         if order.status.is_terminal() {
+            self.pending_escalations.remove(id);
             // A fill or a kernel close already ended this order. Never rewrite.
             tracing::warn!(
                 order = %id,
@@ -213,6 +214,21 @@ impl Core {
         // The durable evidence is written; only now may the money move.
         self.release_order_bookkeeping(&order, was_live, "venue cancel confirm")?;
         self.emit_order(id);
+        // Now that the venue confirmed the maker is off the book, dispatch any
+        // deferred taker escalation for the final unfilled remainder.
+        if let Some(mut req) = self.pending_escalations.remove(id) {
+            let fresh = self.ome.remaining(id);
+            if fresh > Decimal::ZERO {
+                req.size = fresh;
+                if let Err(e) = self.place_escalated(req, now_ms) {
+                    tracing::warn!(
+                        order = %id,
+                        error = %e,
+                        "deferred escalated leg refused after venue cancel ack"
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -700,6 +716,40 @@ impl Core {
         // where the clock moves without data events (the replay tail keeps
         // reporting legs after the last event). A no-op when no leg waits.
         self.drain_inflight_takers(now_ms);
+        // Evict stale expired-round orderbooks (> 2h idle, no open position or
+        // live order) and closed-position wick warning stamps so 7x24 runs on
+        // 2H2G hosts keep bounded RSS. O(1) fast-path when below threshold.
+        if self.books.len() > 256 {
+            const BOOK_EVICT_AGE_MS: i64 = 2 * 3_600 * 1_000;
+            let cutoff = now_ms.saturating_sub(BOOK_EVICT_AGE_MS);
+            let active_tokens: std::collections::HashSet<&str> = self
+                .positions
+                .open_positions()
+                .iter()
+                .map(|p| p.token_id.as_str())
+                .chain(
+                    self.ome
+                        .live_orders()
+                        .into_iter()
+                        .map(|o| o.token_id.as_str()),
+                )
+                .collect();
+            self.books.retain(|tok, book| {
+                book.received_ms <= 0
+                    || book.received_ms >= cutoff
+                    || active_tokens.contains(tok.as_str())
+            });
+        }
+        if self.thesis_wick_warned_at.len() > 64 {
+            let open_ids: std::collections::HashSet<&str> = self
+                .positions
+                .open_positions()
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect();
+            self.thesis_wick_warned_at
+                .retain(|pid, _| open_ids.contains(pid.as_str()));
+        }
         // Flush the market-data archive at most once a second, so a reader of the
         // live file stays close behind without paying a write syscall every tick
         // (P-1.3).
@@ -1174,23 +1224,21 @@ impl Core {
             }
             self.escalation_skips.remove(&id);
             self.cancel(&id, now_ms)?;
-            // issue #774: the snapshot above predates the cancel, and cancelling
-            // is a venue round-trip. A fill the venue booked in that window (the
-            // event path has already projected it into the OME) moved
-            // `filled_size`, so the true remainder is smaller than the one the
-            // request above was built with — placing it would overshoot the
-            // intended size (total filled > size). Re-read the order AFTER the
-            // retire and chase only what is still unfilled.
-            //
-            // If the late fill consumed the order there is nothing left to
-            // chase: place NO replacement and let the escalation end fully
-            // filled.
-            //
-            // What remains uncertain: a fill still in flight at the venue when
-            // this read runs (one the OME has not seen yet) is NOT covered — the
-            // replacement can still overshoot by that in-flight size. Closing
-            // that window needs the venue's cancel acknowledgement and a final
-            // fill read after it; that protocol is out of scope here.
+            // Wait for venue cancel confirmation before placing the escalated
+            // taker leg in live mode: `Core::cancel` leaves a venue-acked order
+            // non-terminal (`CancelRequested`) until the exchange acknowledges
+            // the cancel. Placing the replacement before that ACK can double-fill
+            // if the maker fills while the cancel is in flight.
+            if self.ome.get(&id).is_some_and(|o| !o.status.is_terminal()) {
+                tracing::info!(
+                    order = %id,
+                    strategy = %req.strategy,
+                    "escalation waiting for venue cancel ack before placing taker leg"
+                );
+                self.pending_escalations.insert(id.clone(), req);
+                self.ome.set_escalation(&id, now_ms + timeout)?;
+                continue;
+            }
             let fresh = self.ome.remaining(&id);
             if fresh <= Decimal::ZERO {
                 tracing::info!(
@@ -1219,6 +1267,8 @@ impl Core {
         let ome = &self.ome;
         self.escalation_skips
             .retain(|id| ome.get(id).is_some_and(|o| o.status.is_live()));
+        self.pending_escalations
+            .retain(|id, _| ome.get(id).is_some_and(|o| o.status.is_live()));
         Ok(())
     }
 

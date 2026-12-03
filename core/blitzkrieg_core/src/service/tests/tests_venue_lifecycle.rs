@@ -751,13 +751,26 @@ fn a_fill_landing_between_the_escalation_snapshot_and_the_cancel_shrinks_the_cha
     c.tick(5_003).unwrap();
 
     let chase_key = format!("{id}:escalated");
+    // While the live venue cancel is still in flight (before cancel ACK), no
+    // escalated taker order may be placed — closing the double-fill window.
+    assert!(
+        c.ome()
+            .all()
+            .into_iter()
+            .all(|o| o.internal_key != chase_key),
+        "escalated taker leg must wait for venue cancel ack"
+    );
+
+    // Once the venue acknowledges the cancel, the deferred chase immediately
+    // fires for the exact unfilled remainder (5 - 2 = 3).
+    c.confirm_venue_cancel(&id, "v1", 5_004).unwrap();
     let chase = c
         .ome()
         .all()
         .into_iter()
         .find(|o| o.internal_key == chase_key)
         .cloned()
-        .expect("the unfilled remainder is still chased");
+        .expect("the unfilled remainder is chased after venue cancel ack");
     assert_eq!(
         chase.size,
         dec!(3),

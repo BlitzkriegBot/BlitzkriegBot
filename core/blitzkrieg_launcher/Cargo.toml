@@ -47,6 +47,7 @@ strategy-logic = { path = "../../user_layer/strategy_logic" }
 # kernel used to own.
 blitzkrieg-onchain-pull = { path = "../../tools/onchain_pull" }
 anyhow = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

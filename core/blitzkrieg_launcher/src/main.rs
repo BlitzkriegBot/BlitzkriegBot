@@ -176,6 +176,12 @@ use bin_support::subcommands::{
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Install an explicit process-wide rustls CryptoProvider before any WS/HTTP
+    // TLS handshake runs. The workspace links both reqwest 0.13 (aws-lc-rs) and
+    // teloxide-core/reqwest 0.12 (ring); without an explicit default, rustls 0.23
+    // panics inside tokio-tungstenite on the first TLS connection.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
     // #184: INFO by default, not ERROR — `EnvFilter::from_default_env()` with no
     // RUST_LOG kept only ERROR, so a deployed run's warn/error breadcrumbs never
     // reached the run log while the process looked healthy. An explicit RUST_LOG

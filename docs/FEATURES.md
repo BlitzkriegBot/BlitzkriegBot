@@ -59,7 +59,7 @@ BlitzkriegBot 是独立交易者的 TradingOS：**Build Once, Trade Everywhere**
 | **持仓管理**：开仓 / 实时重估 / 部分平仓 / 移动止盈 | ✅ 已模拟实况验证（dry） | 面板持仓表实时价格与盈亏；`cycle-check.mjs` 全链路 |
 | **风控引擎（RiskGate）**：单笔名义额、持仓数、单 token 去重、`NoMarkets` 结构前提 | ✅ 已模拟实况验证（dry） | 实况中确实拒绝过超限订单（日志 `--max-positions 2` 拒单） |
 | **连亏熔断（LossBreaker）** | ✅ 已验证（离线） | **按策略分片**（KI-10 / D-18 A，`c06c4ba9`）：任一腿连亏不再冻结全核；日亏上限与 kill switch 仍为全局 |
-| **配置文件（TOML）** | ✅ 已验证（离线） | `config.rs` 13 个单测（KI-11 / §59）：`user_layer/configs/*.toml` 真实生效，优先级 CLI > `BK_*` env > TOML > 代码默认，每个值带来源溯源 |
+| **配置文件（TOML）** | 🚫 已退役（issue #967） | TOML 层已从生效链删除：`BK_CONFIG` / `--config` / `--no-config` 传入即未知参数（exit 2），`user_layer/configs/*.toml` 只作历史存档。读序是 **CLI > `BK_*` env > 编译默认**；风控与退出只有 `BK_RISK_*` / `BK_EXIT_*` 生效 |
 | **kill switch**（`risk.kill` / `risk.resume`） | ✅ 已实现（测试覆盖） | IPC 命令面；TUI 有醒目红条提醒 |
 | **受限配置热加载**（`risk.setLimits`）：只改开仓限额 | ✅ 已实现（测试覆盖） | 白名单 = 每笔/组合名义上限 + 开仓股数区间，白名单外**明确拒绝**并要求重启（退出阈值/日亏熔断/凭据/账本一律不许热改）；**只改内存、不落盘**（重启回落启动参数）；审计走 `target: "risk"` INFO 日志（actor/字段/旧值/新值/reason）。`ipc/schema.rs` 的 `SetRiskLimitsParams` + 单测/集成测试；见 [`rust-core/INTERFACES.md §2.5`](rust-core/INTERFACES.md) |
 | **出场策略（ExitConfig）**：止损 12% / 移动止盈 arm 15% 回吐下限 8% / 时间兜底 | ✅ 已模拟实况验证（dry） | `dev-docs/reports/HFT_OPTIMIZATION_REPORT.md`（内部）；冻结留出段 walk-forward |
@@ -109,9 +109,10 @@ shadow_evolution.decide · shadow_evolution.proposals · shadow_evolution.set_au
 `dog` 疯狗）——2026-09-23 全部删除，因为它们的实测结论一致为负且互相纠缠到无法维护。
 每个策略的实测数字、随之退役的门禁、算法留在哪里，见 [更新日志](/changelog)。
 
-策略仍完全可用，只是**全部来自外挂 cdylib**：写一个 crate 调用
-`user_layer/strategy_logic` 里的纯逻辑（或你自己的逻辑），走 C ABI v2 加载即可。
-`user_layer/parity_strategy/` 是树里唯一的范例。落地与验收流程见
+策略仍完全可用，只是**全部来自外挂包**：树里另带 20 个官方 Lua 策略包
+（`user_layer/strategies_lua/`，每个包有 `manifest.json` 做 api 版本、sha256 与 tunables
+声明），也可以写 cdylib 调用 `user_layer/strategy_logic` 里的纯逻辑，走 C ABI v2 加载。
+`user_layer/parity_strategy/` 是 cdylib 范例。落地与验收流程见
 [`rust-core/STRATEGY_GUIDE.md`](rust-core/STRATEGY_GUIDE.md)。
 
 > **默认禁用是刻意的安全属性**：升级内核**不会**改变在运行会话的交易行为。
@@ -201,8 +202,15 @@ ECharts + Pinia + VueUse。设计基调：Apple 风格、金橙主调、liquid g
 | **总览** `Overview.vue` | 余额卡（dry 模拟 / live 交易所）、权益曲线、引擎统计、策略与持仓摘要 | ✅ 已实盘验证 |
 | **行情面板** `HftPage.vue` | 轮次头部（倒计时 + 状态固定槽位）、筹码价格、持仓表、历史订单（分页/筛选/重置） | ✅ 已实盘验证 |
 | **回放复盘** `BacktestPage.vue` | `--backtest` 报告：KPI、策略表、拒单归因、极值、风险/错误徽标 | ✅ 已验证（离线） |
-| **策略** `Strategies.vue` | 按策略分账、配额、旋钮 | ✅ 已实盘验证 |
+| **策略** `Strategies.vue` | 按策略分账、配额、旋钮；按「账户 × 策略」启用 | ✅ 已实盘验证 |
+| **套利** `ArbitragePage.vue` | 跨所双腿工作台：配置、就绪体检、状态 | 面板入口存在（验收见 [跨所套利](/arbitrage)） |
+| **蓝图** `BlueprintPage.vue` | 节点式策略搭建与编译 | 面板入口存在（验收见 STRATEGY_GUIDE） |
+| **智能交易** `SmartTradingPage.vue` | 聪明钱扫榜与逆向出蓝图 | 面板入口存在（验收见 [智能交易](/smart-trading)） |
+| **裁决流** `Decisions.vue` | 决策、意图与拒绝原因 | 面板入口存在 |
+| **进化** `EvolutionPage.vue` | 参数进化与影子评估 | 面板入口存在 |
 | **插件** `Plugins.vue` | 策略 / 市场插件 / 扩展 三类状态与启停 | ✅ 已实盘验证 |
+
+主导航按「总览 / 行情 / 回测 / 策略组（策略、套利、蓝图、智能交易、裁决流、进化）/ 插件 / 设置」分组；设置页有「通用 / 网关与网络 / 版本与更新 / 风控与策略」四个标签。页面与路由的对照见 [面板与 API](/panel-and-api)。
 
 **面板能力**
 
@@ -253,7 +261,7 @@ ECharts + Pinia + VueUse。设计基调：Apple 风格、金橙主调、liquid g
 
 | 契约 | 状态 | 证据 |
 | --- | --- | --- |
-| **单二进制多命令分发**（`blitzkrieg [core|tui|web|run|stop|net-check|--help]`） | ✅ 已验证 | `scripts/unified-launcher-check.mjs`；`net-check` 退出码 0 全通过 / 1 有失败 / 2 探测跑不起来 |
+| **单二进制多命令分发**（`run`、`start`、`stop`、`restart`、`status`、`logs`、`service`、`core`、`tui`、`web`、`net-check`、`doctor`、`version`、`update`；shim 另有 `backup`、`upgrade`） | ✅ 已验证 | `scripts/unified-launcher-check.mjs`；`net-check` 退出码 0 全通过 / 1 有失败 / 2 探测跑不起来。逐条用法见 [常用命令与脚本](/cli-reference) |
 | **部分启动模式**（`run` 默认 Web、`run --tui`/`-tui` 仅 TUI、`tui --attach` 只连接） | ✅ 已实现 | 统一启动器参数与共享 Dispatcher |
 | **一体化默认托管**（`blitzkrieg run` 一键同时起内核与 UI，默认 `lifecycle: on`） | ✅ 已验证 | PPID 严格归属 launcher，孤儿守护 |
 | **终端显式接管**（`blitzkrieg tui --attach`） | ✅ 已验证 | 仅监视现有内核，绝不杀死非本进程拉起的内核 |

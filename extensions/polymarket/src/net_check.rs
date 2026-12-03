@@ -27,9 +27,9 @@
 //! failed because the network was down — the exact confusion it exists to
 //! remove. Authenticated reachability is the trading self-check's job.
 
-use crate::venue::{
-    DEFAULT_CLOB_URL, DEFAULT_WS_URL, GAMMA_URL, validate_venue_host, validate_ws_host,
-};
+#[cfg(test)]
+use crate::venue::{DEFAULT_CLOB_URL, DEFAULT_WS_URL};
+use crate::venue::{validate_venue_host, validate_ws_host};
 use blitzkrieg_bk_contract::{
     NetCheckItem, NetCheckReport,
     net::{annotate, error_chain, finish_with, is_fake_ip, now_ms, proxy_view},
@@ -208,13 +208,14 @@ const LABELS: [(&str, &str); 4] = [
 /// environment, so the probe obeys the same rule the venue does — an unvalidated
 /// URL is a request to wherever the environment points.
 fn targets() -> Vec<Target> {
-    let clob = std::env::var("CLOB_API_URL").unwrap_or_else(|_| DEFAULT_CLOB_URL.to_string());
-    let ws = std::env::var("POLYMARKET_WS_URL").unwrap_or_else(|_| DEFAULT_WS_URL.to_string());
+    let endpoints = crate::nex::resolve_endpoints();
+    let clob = endpoints.clob_url;
+    let ws = endpoints.ws_url;
     vec![
         env_target("venue-rest", clob, validate_venue_host, Kind::Http),
         Target::Probe {
             name: "discovery",
-            url: GAMMA_URL.to_string(),
+            url: endpoints.gamma_url,
             kind: Kind::Http,
         },
         Target::Probe {

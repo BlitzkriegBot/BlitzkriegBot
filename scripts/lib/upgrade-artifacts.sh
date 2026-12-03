@@ -26,105 +26,11 @@
 #   ROLLBACK    the previous versions, for ua_rollback (created by ua_install)
 #   ARTIFACTS   space-separated binary names in <REPO_ROOT>/target/release
 #   DYLIB_DIRS  space-separated checkout-relative trees holding *.dylib/*.so
-#   CONFIG_DIR  checkout-relative config directory (*.toml)
 #   DIST_DIR    checkout-relative webui bundle directory
 # and provides one reporter: `ua_die <text>` (fatal, never returns).
 #
 # STAGE layout: bin/<name>, dylibs/<rel_dir>/<name>, dylibs.list, dist/,
-# configs/ (only when a caller stages one — ua_stage itself ships no toml).
-
-# Legacy config files from before the `.env` single source (issue 751). The
-# three factory tomls in `user_layer/configs/` (accounts / execution_policy /
-# update) were retired and deleted from the tree by #920, and the kernel no
-# longer reads the legacy accounts.toml fallback either (issue 923, Phase 4).
-# On an EXISTING deployment these files are still operator state: UNMIGRATED,
-# an upgrade must keep them and never replace them with factory copies
-# (#758); MIGRATED, they are dead residue — `.env` is the truth and every
-# runtime write face refuses while a legacy toml exists — and an upgrade
-# must never (re)install them either. Migrating the deployment to `.env` is
-# an upgrade prerequisite (scripts/migrate-config-to-env.sh). Both
-# directions are enforced below.
-UA_LEGACY_CONFIGS="accounts.toml shadow_evolution.toml execution_policy.toml update.toml default.toml"
-# Which legacy files actually carry operator state while the deployment is
-# unmigrated. default.toml is documentation-only and is NOT state.
-UA_OPERATOR_STATE_CONFIGS="accounts.toml shadow_evolution.toml execution_policy.toml update.toml"
-
-# The last assignment of one key in $REPO_ROOT/.env, one optional matching
-# quote layer stripped (env_file.rs / the launcher's parser semantics). Prints
-# nothing when the key is absent.
-ua_env_value() {
-  key="$1"
-  [ -f "$REPO_ROOT/.env" ] || return 0
-  v=$(sed -n "s/^[[:space:]]*${key}[[:space:]]*=[[:space:]]*//p" "$REPO_ROOT/.env" | tail -n 1)
-  case "$v" in
-    \"*\") v=${v#\"}; v=${v%\"} ;;
-    \'*\') v=${v#\'}; v=${v%\'} ;;
-  esac
-  printf '%s\n' "$v"
-}
-
-# Migration confirmation, per config family (#758: "does the target actually
-# carry the migrated keys?" — never "the new release supports env"). ACCOUNT_LIST
-# is the account family's key (absent => the deployment is unmigrated; the
-# kernel no longer reads the legacy file); the other families use their own
-# env keys.
-ua_account_config_migrated() {
-  [ -n "$(ua_env_value ACCOUNT_LIST)" ]
-}
-ua_shadow_config_migrated() {
-  [ -n "$(ua_env_value SHADOW_ENABLED)" ] || [ -n "$(ua_env_value SHADOW_AUTO_EVOLVE)" ]
-}
-ua_policy_config_migrated() {
-  [ -f "$REPO_ROOT/.env" ] &&
-    grep -qE '^[[:space:]]*POLICY_[A-Za-z0-9_]+[[:space:]]*=' "$REPO_ROOT/.env"
-}
-ua_update_config_migrated() {
-  [ -f "$REPO_ROOT/.env" ] &&
-    grep -qE '^[[:space:]]*BLITZKRIEG_UPDATE_[A-Za-z0-9_]+[[:space:]]*=' "$REPO_ROOT/.env"
-}
-ua_deployment_is_migrated() {
-  ua_account_config_migrated || ua_shadow_config_migrated ||
-    ua_policy_config_migrated || ua_update_config_migrated
-}
-
-# Is this shipped config operator state? Only while its OWN family has not
-# been confirmed migrated. A migrated family's legacy file is residue, so the
-# keep rule deliberately does not fire (replacement is allowed by the guard;
-# whether it is actually installed is a separate question, see
-# ua_config_is_retired_legacy).
-ua_config_is_operator_state() {
-  case "$1" in
-    accounts.toml) ua_account_config_migrated && return 1 ;;
-    shadow_evolution.toml) ua_shadow_config_migrated && return 1 ;;
-    execution_policy.toml) ua_policy_config_migrated && return 1 ;;
-    update.toml) ua_update_config_migrated && return 1 ;;
-    default.toml) return 1 ;;
-  esac
-  for known in $UA_OPERATOR_STATE_CONFIGS; do
-    [ "$1" = "$known" ] && return 0
-  done
-  return 1
-}
-
-# A legacy toml whose family IS already migrated. `.env` is the source of
-# truth and the kernel's write faces refuse while the file exists, so the
-# artifact step must never put it back (#758's "已迁移部署也需避免重新安装
-# legacy TOML").
-ua_config_is_retired_legacy() {
-  for known in $UA_LEGACY_CONFIGS; do
-    [ "$1" = "$known" ] || continue
-    case "$1" in
-      accounts.toml) ua_account_config_migrated ;;
-      shadow_evolution.toml) ua_shadow_config_migrated ;;
-      execution_policy.toml) ua_policy_config_migrated ;;
-      update.toml) ua_update_config_migrated ;;
-      default.toml) ua_deployment_is_migrated ;;
-      *) return 1 ;;
-    esac
-    return $?
-  done
-  return 1
-}
+# lua_strategies/, scripts/.
 
 # Classify changed repo-relative paths into the 5 upgrade buckets.
 # Reads INCLUDE_STRATEGIES (0/1) and CLEAN_BUILD (0/1); sets NEED_CORE,
@@ -136,21 +42,12 @@ ua_plan_from_files() {
   strat_files="${2:-$core_files}"
   inc_strat="${INCLUDE_STRATEGIES:-0}"
   clean="${CLEAN_BUILD:-0}"
+  rebuild_webui="${REBUILD_WEBUI:-0}"
 
-  NEED_CORE=0
-  NEED_WEBUI=0
-  NEED_RUST_STRATEGIES=0
-  NEED_LUA_STRATEGIES=0
-  NEED_SCRIPTS=0
-
+  NEED_CORE=0; NEED_WEBUI=0; NEED_RUST_STRATEGIES=0; NEED_LUA_STRATEGIES=0; NEED_SCRIPTS=0
   if [ "$clean" = "1" ]; then
-    NEED_CORE=1
-    NEED_WEBUI=1
-    NEED_SCRIPTS=1
-    if [ "$inc_strat" = "1" ]; then
-      NEED_RUST_STRATEGIES=1
-      NEED_LUA_STRATEGIES=1
-    fi
+    NEED_CORE=1; NEED_WEBUI=1; NEED_SCRIPTS=1
+    [ "$inc_strat" = "1" ] && { NEED_RUST_STRATEGIES=1; NEED_LUA_STRATEGIES=1; }
     return 0
   fi
 
@@ -225,6 +122,10 @@ ua_plan_from_files() {
       fi
     fi
   fi
+
+  if [ "$rebuild_webui" = "1" ]; then
+    NEED_WEBUI=1
+  fi
 }
 
 # Compute the incremental/clean build plan from git history in <wt_dir>.
@@ -265,6 +166,9 @@ ua_compute_plan() {
     fi
   fi
 
+  if [ "${REBUILD_WEBUI:-0}" = "1" ]; then
+    reasons="$reasons; forced WebUI rebuild (--rebuild-webui)"
+  fi
   PLAN_REASON="$reasons"
   ua_plan_from_files "$core_list" "$strat_list"
   rm -rf "$plan_tmp"
@@ -299,20 +203,6 @@ ua_stage() {
         mkdir -p "$STAGE/dylibs/$d"
         cp "$src" "$STAGE/dylibs/$d/$name"
         printf '%s %s\n' "$d" "$name" >> "$STAGE/dylibs.list"
-      done
-    done
-    for root in ${RUST_STRATEGY_ROOTS:-}; do
-      [ -d "$BUILD_WT/$root" ] || continue
-      for d_abs in "$BUILD_WT/$root/target/release" "$BUILD_WT/$root"/*/target/release; do
-        [ -d "$d_abs" ] || continue
-        d="${d_abs#"$BUILD_WT/"}"
-        for src in "$d_abs"/*.dylib "$d_abs"/*.so; do
-          [ -f "$src" ] || continue
-          name=$(basename "$src")
-          mkdir -p "$STAGE/dylibs/$d"
-          cp "$src" "$STAGE/dylibs/$d/$name"
-          printf '%s %s\n' "$d" "$name" >> "$STAGE/dylibs.list"
-        done
       done
     done
     [ -s "$STAGE/dylibs.list" ] || ua_die "no strategy cdylib was built under: $DYLIB_DIRS"
@@ -352,43 +242,12 @@ ua_stage() {
     done
   fi
 
-  # No factory toml is carried: `.env` is the sole configuration source (issue
-  # 751), so shipping $CONFIG_DIR/*.toml would only resurrect stale factory
-  # values over the operator's live state on upgrade.
-
-  ( cd "$STAGE" && find . -type f ! -name SHA256SUMS -print0 | xargs -0 shasum -a 256 > SHA256SUMS )
 }
 
 # What the running checkout would gain — printed for both `--check` and a real
 # upgrade, because "the deploy is green" and "the deploy changed something" are
 # different questions and only the second one explains behaviour that did not move.
 ua_drift() {
-  # Config files are NOT staged by ua_stage any more (#763): `.env` is the
-  # sole source, so shipping a factory toml could only resurrect stale values.
-  # A caller that DOES stage a configs/ dir (an older release bundle, or the
-  # #758 preserve/replace acceptance test) still gets an honest report — and
-  # the migration-aware keep/retire verdicts that protect operator state.
-  if [ -d "$STAGE/configs" ]; then
-    printf '  %s:\n' "$CONFIG_DIR"
-    for f in "$STAGE/configs"/*.toml; do
-      [ -f "$f" ] || continue
-      name=$(basename "$f")
-      live="$REPO_ROOT/$CONFIG_DIR/$name"
-      if ua_config_is_operator_state "$name" && [ -f "$live" ]; then
-        # Unmigrated operator state: the running copy wins, the shipped copy
-        # is never installed over it.
-        printf '    = %s (operator state kept — migration not confirmed)\n' "$name"
-      elif ua_config_is_retired_legacy "$name"; then
-        printf '    - %s (legacy retired — .env is the source; not reinstalled)\n' "$name"
-      elif [ ! -f "$live" ]; then
-        printf '    + %s (new)\n' "$name"
-      elif cmp -s "$f" "$live"; then
-        printf '    = %s\n' "$name"
-      else
-        printf '    ~ %s (the shipped value differs; the running copy is backed up and replaced)\n' "$name"
-      fi
-    done
-  fi
 
   if [ -d "$STAGE/bin" ]; then
     printf '  core binaries:\n'
@@ -474,10 +333,6 @@ ua_rm_tree() {
 # Callers stop the stack before this and verify after it.
 ua_install() {
   mkdir -p "$ROLLBACK"
-  # Configs this install deliberately did NOT touch (operator state on an
-  # unmigrated deployment, or a legacy toml on a migrated one). ua_verify
-  # skips them; ua_rollback leaves them alone.
-  : > "$ROLLBACK/configs-skipped.list"
   # Files the running checkout did NOT have before this install. Rollback restores
   # what it replaced; these are the ones it has to take away again, and recording
   # them here is what keeps that list exact instead of guessed.
@@ -553,43 +408,6 @@ ua_install() {
     done < "$STAGE/scripts.list"
   fi
 
-  # No factory toml is carried or installed by ua_stage (see ua_stage): `.env`
-  # is the sole configuration source, so a normal upgrade never touches
-  # $CONFIG_DIR. If a caller DOES stage configs/ (an older bundle, or the #758
-  # test), the migration-aware rules below still apply:
-  #   * unmigrated + live file   -> preserve the operator copy (overwriting it
-  #                                would replace live operator state with
-  #                                factory values after the upgrade);
-  #   * migrated legacy toml     -> never reinstall it (the kernel's write
-  #                                faces refuse while it exists; `.env` is the
-  #                                truth now);
-  #   * everything else          -> normal install with rollback support.
-  if [ -d "$STAGE/configs" ]; then
-    for f in "$STAGE/configs"/*.toml; do
-      [ -f "$f" ] || continue
-      name=$(basename "$f")
-      live="$REPO_ROOT/$CONFIG_DIR/$name"
-      if ua_config_is_operator_state "$name" && [ -f "$live" ]; then
-        printf '  = %s (operator state kept — migration not confirmed)\n' "$name"
-        printf '%s\n' "$name" >> "$ROLLBACK/configs-skipped.list"
-        continue
-      fi
-      if ua_config_is_retired_legacy "$name"; then
-        printf '  - %s (legacy retired — .env is the source; not reinstalled)\n' "$name"
-        printf '%s\n' "$name" >> "$ROLLBACK/configs-skipped.list"
-        continue
-      fi
-      mkdir -p "$REPO_ROOT/$CONFIG_DIR"
-      if [ -f "$live" ]; then
-        mkdir -p "$ROLLBACK/configs"
-        cp -a "$live" "$ROLLBACK/configs/$name"
-      else
-        printf '%s\n' "$CONFIG_DIR/$name" >> "$ROLLBACK/added.list"
-      fi
-      cp "$f" "$live.new"
-      mv "$live.new" "$live"
-    done
-  fi
 }
 
 # Byte-for-byte comparison of what landed against what was staged. A `cp` that
@@ -633,15 +451,6 @@ ua_verify() {
     done < "$STAGE/scripts.list"
   fi
 
-  for f in "$STAGE/configs"/*.toml; do
-    [ -f "$f" ] || continue
-    name=$(basename "$f")
-    if grep -qxF "$name" "$ROLLBACK/configs-skipped.list" 2>/dev/null; then
-      continue # preserved operator state or a retired legacy toml: not installed
-    fi
-    cmp -s "$f" "$REPO_ROOT/$CONFIG_DIR/$name" ||
-      ua_die "$name did not land intact"
-  done
 }
 
 # Put the previous set back. Used only by the failure path of a real upgrade, so
@@ -685,15 +494,9 @@ ua_rollback() {
     done < "$STAGE/scripts.list"
   fi
 
-  for f in "$ROLLBACK/configs"/*.toml; do
-    if [ -f "$f" ]; then
-      cp -a "$f" "$REPO_ROOT/$CONFIG_DIR/$(basename "$f")"
-    fi
-  done
-
-  # Last, so it also covers a config or cdylib the install added: the previous
-  # state did not contain these, and a rollback that leaves them behind is not a
-  # rollback — the kernel would load a strategy from the build that was undone.
+  # Last, so it also covers a cdylib/package/script the install added: the
+  # previous state did not contain these, and a rollback that leaves them behind
+  # is not a rollback.
   if [ -f "$ROLLBACK/added.list" ]; then
     while read -r rel; do
       if [ -n "$rel" ]; then
@@ -703,17 +506,19 @@ ua_rollback() {
   fi
 }
 
-# Keep the three newest rollback sets. Each one holds a copy of the binaries, so
-# an unbounded pile is real disk (15 MB per set) — and the point of a rollback
-# point is the last one, not the archive of every upgrade ever run.
-ua_prune_rollbacks() {
-  ls -1dt "$REPO_ROOT"/target/rollback-* 2>/dev/null | tail -n +4 | while read -r old; do
+# Keep the three newest target/<prefix>-* directories (rollbacks and stages).
+ua_prune_dirs() {
+  prefix="$1"
+  ls -1dt "$REPO_ROOT/target/${prefix}"-* 2>/dev/null | tail -n +4 | while read -r old; do
     case "$old" in
-      "$REPO_ROOT"/target/rollback-*) ua_rm_tree "$old" ;;
-      *) ua_die "refusing to prune '$old': not a rollback directory" ;;
+      "$REPO_ROOT/target/${prefix}"-*) ua_rm_tree "$old" ;;
+      *) ua_die "refusing to prune '$old': not a $prefix directory" ;;
     esac
   done
 }
+
+ua_prune_rollbacks() { ua_prune_dirs rollback; }
+ua_prune_stages()    { ua_prune_dirs upgrade-stage; }
 
 # ── the post-start panel probe (#688) ────────────────────────────────────────
 # Three helpers, each pure enough for the propagate test to drive with no
@@ -746,42 +551,13 @@ ua_panel_addr() {
   fi
 }
 
-# Normalize a listen addr to a probe URL. A wildcard host is replaced with the
-# loopback literal — `curl http://0.0.0.0:51888/` connects nowhere on macOS
-# (BSD sendto: sin_zero), while on Linux it would loop back and *miss* the
-# 0.0.0.0-vs-LAN-IP listening problem this probe exists to surface. IPv6 is
-# handled explicitly: an already-bracketed `[::1]:51888` passes through, a bare
-# `::1` gets brackets — the naive `host=${addr%%:*}` split mangles both, which
-# is why the shapes are separated before any splitting happens.
+# Normalize a listen addr to a probe URL. A wildcard 0.0.0.0 host is replaced
+# with 127.0.0.1 (`curl http://0.0.0.0:51888/` fails on macOS).
 ua_probe_url() {
-  addr="$1"
-  case "$addr" in
-    # Already-bracketed IPv6: the port is after the last colon; the host keeps
-    # its closing bracket (`%:*` strips only the port — `%%]:*` would eat the
-    # bracket too, which is exactly the mangling this branch exists to avoid).
-    \[*:*)
-      host="${addr%:*}"
-      port="${addr##*:}"
-      printf 'http://%s:%s/panel/\n' "$host" "$port"
-      ;;
-    # All-loopback IPv6, bare — the common LAN shorthand.
-    "::1")
-      printf 'http://[::1]:51888/panel/\n'
-      ;;
-    # Any other bare IPv6 (colons beyond the port separator): bracket all but
-    # the last colon; an empty/unspecified host (`::`) probes the loopback.
-    *:*:*|::)
-      host="[$(printf '%s' "$addr" | sed 's/:[^:]*$//')]"; port=${addr##*:}
-      case "$host" in "[::]"|"[]") host="127.0.0.1" ;; esac
-      printf 'http://%s:%s/panel/\n' "$host" "$port"
-      ;;
-    # IPv4 / hostname[:port] — the everyday shapes.
-    *)
-      host=${addr%%:*}; port=${addr#*:}
-      [ "$host" = "0.0.0.0" ] && host="127.0.0.1"
-      printf 'http://%s:%s/panel/\n' "$host" "$port"
-      ;;
-  esac
+  host="${1%%:*}"
+  port="${1#*:}"
+  [ "$host" = "0.0.0.0" ] && host="127.0.0.1"
+  printf 'http://%s:%s/panel/\n' "$host" "$port"
 }
 
 # The probe itself: `$1` = full URL, `$2` = attempts, `$3` = per-attempt curl

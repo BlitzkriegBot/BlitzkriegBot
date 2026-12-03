@@ -132,6 +132,19 @@ pub async fn run(
         .filter(|v| !v.is_empty());
     let db_path = crate::db::default_db_path();
     config.db_path = Some(db_path.clone());
+    if config.startup_entry_warmup_ms == 0 {
+        config.startup_entry_warmup_ms = std::env::var("BK_STARTUP_WARMUP_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .filter(|&v| v >= 0)
+            .unwrap_or(crate::service::STARTUP_ENTRY_WARMUP_MS_DEFAULT);
+    }
+    if config.startup_entry_warmup_ms > 0 {
+        eprintln!(
+            "blitzkrieg-core: startup entry warmup armed for {} ms (exits unaffected; override via BK_STARTUP_WARMUP_MS)",
+            config.startup_entry_warmup_ms
+        );
+    }
     let mut core = Core::new(config.clone());
     // issue #1199 R2: was this database file ALREADY on disk before the open?
     // A `false` here means this boot CREATED the file (and possibly its
@@ -889,6 +902,15 @@ pub async fn run(
     {
         let core = core.clone();
         let eval_notify = core.lock().await.eval_notify();
+        let (watchdog_secs, watchdog_notify) = {
+            let c = core.lock().await;
+            (c.config().watchdog_timeout_secs, c.notify_dispatcher())
+        };
+        let watchdog = crate::sre::MainLoopWatchdog::spawn_production(
+            watchdog_secs,
+            watchdog_notify,
+            now_ms(),
+        );
         tokio::spawn(async move {
             // Maintenance is deadline-scheduled: a busy kernel keeps the plain
             // `tick_ms` cadence, a quiet one sleeps to its next clock deadline
@@ -902,6 +924,7 @@ pub async fn run(
                     _ = tokio::time::sleep_until(next_housekeeping) => true,
                 };
                 let now = now_ms();
+                watchdog.beat(now);
                 if run_housekeeping {
                     let tick_start = std::time::Instant::now();
                     {

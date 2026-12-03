@@ -43,26 +43,40 @@ pub(super) fn vue_panel_dir() -> Option<std::path::PathBuf> {
 
 /// Serve a static asset from the Vue panel dir; `/panel/` or `/panel` (no
 /// trailing file) resolves to `index.html`. System path traversal is blocked.
-pub(super) fn serve_vue_panel_asset(path: &str) -> Option<(Vec<u8>, &'static str)> {
+/// Returns `(bytes, content_type, is_gzip)`.
+pub(super) fn serve_vue_panel_asset(
+    path: &str,
+    accept_gzip: bool,
+) -> Option<(Vec<u8>, &'static str, bool)> {
     let rel = path.strip_prefix("/panel/")?;
     if rel.split('/').any(|seg| seg == ".." || seg.is_empty()) {
         return None;
     }
-    serve_vue_panel_file(&std::path::PathBuf::from(rel))
+    serve_vue_panel_file(&std::path::PathBuf::from(rel), accept_gzip)
 }
 
-pub(super) fn serve_vue_panel() -> Option<(Vec<u8>, &'static str)> {
-    serve_vue_panel_file(&std::path::PathBuf::from("index.html"))
+pub(super) fn serve_vue_panel(accept_gzip: bool) -> Option<(Vec<u8>, &'static str, bool)> {
+    serve_vue_panel_file(&std::path::PathBuf::from("index.html"), accept_gzip)
 }
 
-pub(super) fn serve_vue_panel_file(rel: &std::path::Path) -> Option<(Vec<u8>, &'static str)> {
+pub(super) fn serve_vue_panel_file(
+    rel: &std::path::Path,
+    accept_gzip: bool,
+) -> Option<(Vec<u8>, &'static str, bool)> {
     let dir = vue_panel_dir()?;
+    serve_vue_panel_file_in(&dir, rel, accept_gzip)
+}
+
+pub(super) fn serve_vue_panel_file_in(
+    dir: &std::path::Path,
+    rel: &std::path::Path,
+    accept_gzip: bool,
+) -> Option<(Vec<u8>, &'static str, bool)> {
     let full = dir.join(rel).canonicalize().ok()?;
     // Canonical path must stay inside the panel dir.
-    if !full.starts_with(&dir) {
+    if !full.starts_with(dir) {
         return None;
     }
-    let body = std::fs::read(&full).ok()?;
     let ctype = match full.extension().and_then(|e| e.to_str()) {
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
@@ -74,10 +88,23 @@ pub(super) fn serve_vue_panel_file(rel: &std::path::Path) -> Option<(Vec<u8>, &'
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
+    if accept_gzip {
+        let mut gz_os = full.as_os_str().to_os_string();
+        gz_os.push(".gz");
+        let gz_path = std::path::PathBuf::from(gz_os);
+        if let Ok(gz_canon) = gz_path.canonicalize() {
+            if gz_canon.starts_with(dir) {
+                if let Ok(body) = std::fs::read(&gz_canon) {
+                    return Some((body, ctype, true));
+                }
+            }
+        }
+    }
     // Served as raw bytes: the panel ships PNG icons alongside its text assets,
     // and a lossy UTF-8 round-trip would mangle every byte outside ASCII (and
     // skew the Content-Length with the replacement characters it inserts).
-    Some((body, ctype))
+    let body = std::fs::read(&full).ok()?;
+    Some((body, ctype, false))
 }
 
 /// The address this panel actually bound, recorded by [`WebServer::serve`].
@@ -115,6 +142,8 @@ pub struct WebServer {
     /// The address `serve()` bound, recorded so the panel can tell the operator
     /// when it is reachable beyond this machine (#185). `None` before binding.
     pub(super) bind: Arc<Mutex<Option<BindInfo>>>,
+    /// Shared SSE snapshot broadcaster so N browser tabs share one poller.
+    pub(super) sse_hub: Arc<super::sse::SseHub>,
 }
 
 impl WebServer {
@@ -143,6 +172,7 @@ impl WebServer {
             sessions: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             login_failures: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             bind: Arc::new(Mutex::new(None)),
+            sse_hub: Arc::new(super::sse::SseHub::new()),
         }
     }
 

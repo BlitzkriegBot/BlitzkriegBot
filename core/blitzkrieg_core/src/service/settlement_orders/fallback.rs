@@ -118,6 +118,17 @@ impl Core {
                 // Trade record first, then the snapshot — the same order the
                 // settlement path closes with (the audit reads the record).
                 self.on_position_closed(&closed, now_ms);
+                self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                    level: blitzkrieg_market_api::AlertLevel::Critical,
+                    event_type: blitzkrieg_market_api::AlertEventType::UnverifiableExpiry,
+                    account_id: Some(closed.account_id.as_str().to_string()),
+                    venue: None,
+                    message: format!(
+                        "unverifiable expiry fallback close on position {} ({}) at {price} (source={price_source})",
+                        closed.id, closed.condition_id
+                    ),
+                    timestamp_ms: now_ms,
+                });
                 tracing::warn!(
                     position = %closed.id,
                     condition = %closed.condition_id,

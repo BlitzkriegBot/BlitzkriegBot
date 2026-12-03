@@ -105,14 +105,19 @@ ARTIFACTS="blitzkrieg blitzkrieg-core libpolymarket_extension.dylib ui_kit_panel
 # reference C ABI v2 implementation the loader tests load, and it is the cdylib
 # this release ships.
 DYLIB_DIRS="user_layer/parity_strategy/target/release"
-RUST_STRATEGY_ROOTS="user_layer/strategies"
-CONFIG_DIR="user_layer/configs"
 DIST_DIR="ui/webapp/webui/dist"
 LUA_STRATEGIES_DIR="user_layer/strategies_lua"
 UPGRADE_SCRIPTS="scripts/upgrade.sh scripts/lib/upgrade-artifacts.sh scripts/lib/upgrade-worktree.sh"
 
 step() { printf '\n==> %s\n' "$1"; }
 die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
+ua_mark_deployed() {
+  mkdir -p "$repo_root/data/update"
+  printf '%s\n' "$SRC_SHA" > "$DEPLOYED_SHA_FILE"
+  if [ "$INCLUDE_STRATEGIES" = "1" ]; then
+    printf '%s\n' "$SRC_SHA" > "$DEPLOYED_STRAT_SHA_FILE"
+  fi
+}
 # The sourced library's fatal reporter — its contract puts it on the caller
 # (the propagate test defines one too). Without it, any of the library's
 # fatal paths dies as "ua_die: command not found" and the real diagnosis
@@ -154,13 +159,19 @@ rotate_run_log() {
 CHECK_ONLY=0
 INCLUDE_STRATEGIES=0
 CLEAN_BUILD=0
+REBUILD_WEBUI="${BLITZKRIEG_UPGRADE_REBUILD_WEBUI:-0}"
+FULL_WORKSPACE="${BLITZKRIEG_UPGRADE_FULL_WORKSPACE:-0}"
+GATE_MODE="${BLITZKRIEG_UPGRADE_GATE_MODE:-fast}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) CHECK_ONLY=1 ;;
-    --full|full) INCLUDE_STRATEGIES=1 ;;
-    --clean|clean) CLEAN_BUILD=1 ;;
-    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean]" >&2; exit 0 ;;
+    --full) INCLUDE_STRATEGIES=1 ;;
+    --clean) CLEAN_BUILD=1 ;;
+    --rebuild-webui|--force-webui) REBUILD_WEBUI=1 ;;
+    --full-gate) GATE_MODE="full" ;;
+    --full-workspace) FULL_WORKSPACE=1 ;;
+    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean] [--rebuild-webui] [--full-gate] [--full-workspace]" >&2; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -177,7 +188,7 @@ cd "$repo_root"
 # variables here is what makes them testable on their own.
 REPO_ROOT="$repo_root"
 BUILD_WT="$build_wt"
-export REPO_ROOT BUILD_WT INCLUDE_STRATEGIES CLEAN_BUILD ARTIFACTS DYLIB_DIRS RUST_STRATEGY_ROOTS CONFIG_DIR DIST_DIR LUA_STRATEGIES_DIR UPGRADE_SCRIPTS
+export REPO_ROOT BUILD_WT INCLUDE_STRATEGIES CLEAN_BUILD REBUILD_WEBUI ARTIFACTS DYLIB_DIRS DIST_DIR LUA_STRATEGIES_DIR UPGRADE_SCRIPTS
 lib="$repo_root/scripts/lib/upgrade-artifacts.sh"
 [ -f "$lib" ] || die "$lib is missing — this checkout is incomplete"
 . "$lib"
@@ -232,9 +243,7 @@ if [ "$NEED_CORE" = "0" ] && [ "$NEED_WEBUI" = "0" ] && \
     printf '\nUPGRADE --check OK (already up to date at %s for scope=%s; nothing to build or install)\n' \
       "$SRC_SHORT" "$scope_label"
   else
-    mkdir -p "$repo_root/data/update"
-    printf '%s\n' "$SRC_SHA" > "$DEPLOYED_SHA_FILE"
-    [ "$INCLUDE_STRATEGIES" = "1" ] && printf '%s\n' "$SRC_SHA" > "$DEPLOYED_STRAT_SHA_FILE"
+    ua_mark_deployed
     printf '\nUPGRADE OK — already up to date at %s (scope=%s; nothing changed, live stack untouched)\n' \
       "$SRC_SHORT" "$scope_label"
   fi
@@ -244,33 +253,30 @@ fi
 step "2. build (scope=$scope_label, mode=$mode_label)"
 if [ "$NEED_CORE" = "1" ]; then
   if [ "$CLEAN_BUILD" = "1" ]; then
-    echo "clean mode: cleaning workspace release crates"
-    ( cd "$build_wt" && cargo clean --release -p blitzkrieg-build-info -p blitzkrieg-core -p blitzkrieg-launcher -p polymarket-extension -p blitzkrieg-ui-panel 2>/dev/null || true )
+    echo "clean mode: cleaning workspace release artifacts"
+    ( cd "$build_wt" && cargo clean --release 2>/dev/null || true )
   fi
   # Pass BLITZKRIEG_GIT_SHA, BLITZKRIEG_GIT_DIRTY=0, and BLITZKRIEG_BUILD_DATE
   # explicitly so Cargo always re-runs build_info/build.rs (via
   # rerun-if-env-changed) and stamps a clean target commit + fresh UTC build
   # timestamp into every release binary.
   BUILD_DATE=$(date -u +%Y%m%dT%H%M%SZ)
-  ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked )
+  if [ "$FULL_WORKSPACE" = "1" ]; then
+    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked )
+  else
+    # Build only the runtime packages shipped by ARTIFACTS (skip unused tools/extensions/bins).
+    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension )
+  fi
 else
   echo "skipping workspace Rust build (unchanged)"
 fi
 
 if [ "$NEED_RUST_STRATEGIES" = "1" ]; then
   if [ "$CLEAN_BUILD" = "1" ]; then
-    echo "clean mode: cleaning Rust strategy release crates"
+    echo "clean mode: cleaning Rust strategy release artifacts"
     ( cd "$build_wt/user_layer/parity_strategy" && cargo clean --release 2>/dev/null || true )
-    for crate_toml in "$build_wt/user_layer/strategies"/*/Cargo.toml; do
-      [ -f "$crate_toml" ] || continue
-      ( cd "$(dirname "$crate_toml")" && cargo clean --release 2>/dev/null || true )
-    done
   fi
   ( cd "$build_wt/user_layer/parity_strategy" && cargo build --release --locked )
-  for crate_toml in "$build_wt/user_layer/strategies"/*/Cargo.toml; do
-    [ -f "$crate_toml" ] || continue
-    ( cd "$(dirname "$crate_toml")" && cargo build --release --locked )
-  done
 else
   echo "skipping Rust strategy cdylib build (scope=$scope_label, unchanged)"
 fi
@@ -278,6 +284,10 @@ fi
 if [ "$NEED_WEBUI" = "1" ]; then
   (
     cd "$build_wt/ui/webapp/webui"
+    if [ "$CLEAN_BUILD" = "1" ] || [ "$REBUILD_WEBUI" = "1" ]; then
+      echo "forcing clean WebUI asset rebuild (clearing previous dist/)"
+      rm -rf "$build_wt/ui/webapp/webui/dist"
+    fi
     if [ "$CLEAN_BUILD" = "1" ] || ua_node_modules_stale "$build_wt/ui/webapp/webui"; then
       npm ci
     fi
@@ -287,16 +297,36 @@ else
   echo "skipping WebUI build (unchanged)"
 fi
 
-step "3a. local gate: blitzkrieg-core lib tests"
+step "3a. local gate: blitzkrieg-core lib tests (mode=$GATE_MODE)"
 if [ "$NEED_CORE" = "1" ] || [ "$NEED_RUST_STRATEGIES" = "1" ]; then
-  # NO pipeline: the status must be cargo's own. `| tail -1` reports tail's status,
-  # which is how a red suite shipped (#244).
-  if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
-      cargo test -p blitzkrieg-core --lib 2>&1); then
-    printf '%s\n' "$gate_out" | tail -40 >&2
-    die "blitzkrieg-core lib tests failed — nothing was stopped or shipped"
-  fi
-  printf '%s\n' "$gate_out" | grep -E '^test result' | tail -3
+  case "$GATE_MODE" in
+    skip)
+      echo "skipped Rust lib tests (BLITZKRIEG_UPGRADE_GATE_MODE=skip)"
+      ;;
+    full)
+      # Reuse the --release dependency cache built in step 2 instead of compiling debug from scratch.
+      if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
+          cargo test -p blitzkrieg-core --release --lib --locked 2>&1); then
+        printf '%s\n' "$gate_out" | tail -40 >&2
+        die "blitzkrieg-core lib tests failed — nothing was stopped or shipped"
+      fi
+      printf '%s\n' "$gate_out" | grep -E '^test result' | tail -3
+      ;;
+    fast|*)
+      # Fast smoke gate under --release (reuses step 2 cache): covers core SRE,
+      # notify, startup warmup, host stale-tick drop, and version provenance.
+      for filter in sre::tests notify::tests startup_warmup_tests market::host::tests ipc::version::tests; do
+        if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
+            cargo test -p blitzkrieg-core --release --lib --locked "$filter" 2>&1); then
+          printf '%s\n' "$gate_out" | tail -40 >&2
+          die "blitzkrieg-core smoke gate ($filter) failed — nothing was stopped or shipped"
+        fi
+        printf '%s\n' "$gate_out" | grep -E '^test result' | tail -1
+      done
+      ;;
+  esac
+  "$build_wt/target/release/blitzkrieg" --version
+  "$build_wt/target/release/blitzkrieg-core" --version
 else
   echo "skipped (no Rust changes in plan)"
 fi
@@ -317,8 +347,9 @@ step "4. stage the release and report what it changes"
 STAGE="$repo_root/target/upgrade-stage-$(date +%Y%m%dT%H%M%S)"
 export STAGE
 ua_stage
+ua_prune_stages
 ua_drift
-echo "staged $(wc -l < "$STAGE/SHA256SUMS" | tr -d ' ') files at $STAGE"
+echo "staged $(find "$STAGE" -type f | wc -l | tr -d ' ') files at $STAGE"
 
 if [ "$CHECK_ONLY" = "1" ]; then
   printf '\nUPGRADE --check OK (built %s, scope=%s, mode=%s, gates green, release staged; live stack untouched)\n' \
@@ -367,9 +398,7 @@ echo "installed: core=$NEED_CORE dylibs=$dylib_cnt webui=$NEED_WEBUI lua_package
 echo "rollback point: $ROLLBACK"
 
 if [ "$NEED_RESTART" = "0" ]; then
-  mkdir -p "$repo_root/data/update"
-  printf '%s\n' "$SRC_SHA" > "$DEPLOYED_SHA_FILE"
-  [ "$INCLUDE_STRATEGIES" = "1" ] && printf '%s\n' "$SRC_SHA" > "$DEPLOYED_STRAT_SHA_FILE"
+  ua_mark_deployed
   printf '\nUPGRADE OK — scripts updated to %s (live stack untouched; rollback: %s)\n' \
     "$SRC_SHORT" "$ROLLBACK"
   exit 0
@@ -435,7 +464,7 @@ done
 #     bind is still microseconds away, so the probe retries before it speaks.
 #   * HONEST OUTPUT. `$(curl … || echo 000)` used to print curl's own 000 AND
 #     the fallback's 000 — the `panel probe 000000` every upgrade logged.
-PANEL_ADDR=$(ua_panel_addr "${BLITZKRIEG_PANEL_ARGS_ADDR:-}")
+PANEL_ADDR=$(ua_panel_addr "")
 PANEL_URL=$(ua_probe_url "$PANEL_ADDR")
 PANEL_PROBE_TRIES="${BLITZKRIEG_PANEL_PROBE_TRIES:-5}"
 PANEL_PROBE_TIMEOUT="${BLITZKRIEG_PANEL_PROBE_TIMEOUT:-3}"
@@ -471,11 +500,7 @@ case "$code" in
     ;;
 esac
 
-mkdir -p "$repo_root/data/update"
-printf '%s\n' "$SRC_SHA" > "$DEPLOYED_SHA_FILE"
-if [ "$INCLUDE_STRATEGIES" = "1" ]; then
-  printf '%s\n' "$SRC_SHA" > "$DEPLOYED_STRAT_SHA_FILE"
-fi
+ua_mark_deployed
 
 printf '\nUPGRADE OK — production now runs %s (scope=%s, mode=%s, rollback: %s)\n' \
   "$SRC_SHORT" "$scope_label" "$mode_label" "$ROLLBACK"

@@ -927,6 +927,17 @@ impl Core {
                 closed.id, closed.condition_id
             ),
         });
+        self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+            level: blitzkrieg_market_api::AlertLevel::Critical,
+            event_type: blitzkrieg_market_api::AlertEventType::UnverifiableExpiry,
+            account_id: Some(closed.account_id.as_str().to_string()),
+            venue: None,
+            message: format!(
+                "operator force-closed position {} ({}) at {price} (unverifiable expiry)",
+                closed.id, closed.condition_id
+            ),
+            timestamp_ms: now_ms,
+        });
         Ok(closed)
     }
 

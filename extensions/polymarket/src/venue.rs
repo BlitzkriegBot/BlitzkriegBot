@@ -8,7 +8,11 @@
 //! Credentials are read here from the process environment; Node never supplies
 //! them. The venue maps SDK types onto the market-api boundary types.
 
-use crate::gamma::{GammaResolutionInput, resolution_from_market};
+use crate::gamma::{
+    GammaMarketRecord, GammaResolutionInput, PositionSystem, build_gamma_http,
+    fetch_gamma_markets_by_condition, lookup_position_system, resolution_from_market,
+    resolve_position_system_on_demand,
+};
 use alloy::signers::Signer as _;
 use alloy::signers::local::LocalSigner;
 use anyhow::Context as _;
@@ -31,9 +35,7 @@ use polymarket_client_sdk_v2::clob::ws::types::response::{
     TradeMessage, TradeMessageStatus, WsMessage,
 };
 use polymarket_client_sdk_v2::clob::{Client, Config};
-use polymarket_client_sdk_v2::gamma::Client as GammaClient;
-use polymarket_client_sdk_v2::gamma::types::request::MarketsRequest;
-use polymarket_client_sdk_v2::gamma::types::response::Market as GammaMarket;
+
 use polymarket_client_sdk_v2::types::{Address, B256, Decimal as SdkDecimal, U256};
 use polymarket_client_sdk_v2::ws::config::Config as WsConfig;
 use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
@@ -308,8 +310,9 @@ pub async fn spawn_from_env(
         .context("POLYMARKET_PRIVATE_KEY required for live mode")?;
     let funder_str =
         std::env::var("POLYMARKET_FUNDER_ADDRESS").context("POLYMARKET_FUNDER_ADDRESS required")?;
-    let url = std::env::var("CLOB_API_URL").unwrap_or_else(|_| DEFAULT_CLOB_URL.to_string());
-    let ws_url = std::env::var("POLYMARKET_WS_URL").unwrap_or_else(|_| DEFAULT_WS_URL.into());
+    let endpoints = crate::nex::resolve_endpoints();
+    let url = endpoints.clob_url;
+    let ws_url = endpoints.ws_url;
     let ws_url = validate_ws_host(&ws_url)?;
     let url = validate_venue_host(&url)?;
 
@@ -481,10 +484,10 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     // (a broken http stack) makes the settle path answer NOTHING: the core then
     // alerts that it is blind to resolutions, which is the honest outcome — no
     // fabricated verdict, and no effect on trading.
-    let gamma = match GammaClient::new(GAMMA_URL) {
+    let gamma = match build_gamma_http() {
         Ok(g) => Some(g),
         Err(e) => {
-            eprintln!("polymarket-extension: gamma client init failed for settlement: {e}");
+            eprintln!("polymarket-extension: gamma http client init failed for settlement: {e}");
             None
         }
     };
@@ -610,12 +613,19 @@ async fn prewarm_tokens<St: polymarket_client_sdk_v2::auth::state::State>(
     ids: &[U256],
 ) {
     for id in ids {
-        let (tick, neg) = tokio::join!(client.tick_size(*id), client.neg_risk(*id));
-        if let Err(e) = tick {
-            tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
-        }
-        if let Err(e) = neg {
-            tracing::debug!(token = %id, error = %e, "neg_risk prewarm failed");
+        let is_v2 = lookup_position_system(&id.to_string()) == Some(PositionSystem::V2Position);
+        if is_v2 {
+            if let Err(e) = client.tick_size(*id).await {
+                tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
+            }
+        } else {
+            let (tick, neg) = tokio::join!(client.tick_size(*id), client.neg_risk(*id));
+            if let Err(e) = tick {
+                tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
+            }
+            if let Err(e) = neg {
+                tracing::debug!(token = %id, error = %e, "neg_risk prewarm failed");
+            }
         }
     }
 }
@@ -691,28 +701,22 @@ fn reject_misrouted(cmd: VenueCmd) {
 /// payout. A transport failure, by contrast, fails the whole batch — the caller
 /// must be able to tell "no answer" from "answered: still trading".
 async fn sdk_resolutions(
-    gamma: &GammaClient,
+    gamma: &reqwest::Client,
     queries: &[SettlementQuery],
 ) -> CoreResult<Vec<MarketResolution>> {
     let mut out = Vec::with_capacity(queries.len());
     for query in queries {
-        let condition = match B256::from_str(query.condition_id.trim()) {
-            Ok(c) => c,
-            Err(e) => {
-                // A condition id that is not bytes32 can never resolve; saying
-                // so per query keeps one bad id from blinding the whole batch.
-                eprintln!(
-                    "polymarket-extension: settlement query for {} is not a bytes32: {e}",
-                    query.condition_id
-                );
-                out.push(unresolved(&query.condition_id));
-                continue;
-            }
-        };
-        let req = MarketsRequest::builder()
-            .condition_ids(vec![condition])
-            .build();
-        match gamma.markets(&req).await {
+        let trimmed = query.condition_id.trim();
+        if B256::from_str(trimmed).is_err() {
+            eprintln!(
+                "polymarket-extension: settlement query for {} is not a bytes32",
+                query.condition_id
+            );
+            out.push(unresolved(&query.condition_id));
+            continue;
+        }
+        let gamma_url = crate::nex::resolve_endpoints().gamma_url;
+        match fetch_gamma_markets_by_condition(gamma, &gamma_url, trimmed).await {
             Ok(found) => {
                 let verdict = found
                     .iter()
@@ -736,26 +740,17 @@ fn unresolved(condition_id: &str) -> MarketResolution {
 }
 
 /// One Gamma market's resolution, if it reports a final one.
-fn resolution_of(market: &GammaMarket, condition_id: &str) -> Option<MarketResolution> {
-    // Token ids are decimal strings everywhere else on this boundary (round
-    // discovery formats them the same way), so the payouts have to be too —
-    // they are matched against the token ids the core holds positions on.
-    let tokens: Vec<String> = market
-        .clob_token_ids
-        .clone()
-        .unwrap_or_default()
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    let prices = market.outcome_prices.clone().unwrap_or_default();
+fn resolution_of(market: &GammaMarketRecord, condition_id: &str) -> Option<MarketResolution> {
+    let tokens = market.trading_ids();
+    let prices = market.parsed_outcome_prices();
     resolution_from_market(&GammaResolutionInput {
         condition_id,
         closed: market.closed.unwrap_or(false),
-        uma_resolution_status: market.uma_resolution_status.as_deref(),
+        uma_resolution_status: market.effective_resolution_status(),
         outcome_prices: &prices,
-        clob_token_ids: &tokens,
+        clob_token_ids: tokens,
         neg_risk: market.neg_risk.unwrap_or(false),
-        end_ms: market.end_date.map(|d| d.timestamp_millis()).unwrap_or(0),
+        end_ms: market.end_ms(),
     })
 }
 
@@ -764,6 +759,9 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
     signer: &S,
     order: &PendingOrder,
 ) -> CoreResult<VenuePlace> {
+    use crate::nex::PolymarketOrderRouter as _;
+    let router = crate::nex::NexEngineAdapter::from_env();
+    router.check_order_allowed(order.side)?;
     let token = U256::from_str(&order.token_id)
         .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, format!("bad token id: {e}")))?;
     let price = SdkDecimal::from_str(&order.price.to_string())
@@ -779,9 +777,31 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
         FillPolicy::Maker | FillPolicy::MakerThenTaker => (SdkOrderType::GTC, true),
     };
 
-    let resp = client
-        .limit_order()
-        .token_id(token)
+    let fallback_system = router.default_position_system();
+    let gamma_url = &router.endpoints().gamma_url;
+    let system = match lookup_position_system(&order.token_id) {
+        Some(s) => s,
+        None => match build_gamma_http() {
+            Ok(http) => resolve_position_system_on_demand(&http, gamma_url, &order.token_id)
+                .await
+                .unwrap_or(fallback_system),
+            Err(_) => fallback_system,
+        },
+    };
+    tracing::info!(
+        token = %order.token_id,
+        system = system.as_str(),
+        side = ?order.side,
+        price = %order.price,
+        size = %order.size,
+        "placing polymarket order"
+    );
+
+    let builder = match system {
+        PositionSystem::V2Position => client.limit_order().position_id(token),
+        PositionSystem::CtfToken => client.limit_order().token_id(token),
+    };
+    let resp = builder
         .side(side)
         .price(price)
         .size(size)

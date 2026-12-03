@@ -19,6 +19,7 @@ pub mod fingerprint;
 pub mod gamma;
 pub mod live;
 pub mod net_check;
+pub mod nex;
 pub mod plugin;
 mod proxy;
 pub mod redeem;

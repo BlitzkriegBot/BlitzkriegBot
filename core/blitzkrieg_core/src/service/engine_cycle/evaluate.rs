@@ -22,6 +22,14 @@ impl Core {
     /// round-timing boundary the gates read is due (`fast_next_timing_ms`),
     /// or the fallback window elapsed. Between those, the same inputs
     /// reproduce the same output, so the call is skipped.
+    /// Whether the core is still inside its cold-start entry warmup window.
+    /// During warmup, market data, strategy state, and exits run normally,
+    /// while new entry placements are suppressed.
+    pub(super) fn in_startup_warmup(&self, now_ms: i64) -> bool {
+        let warmup = self.config.startup_entry_warmup_ms;
+        warmup > 0 && now_ms.saturating_sub(self.started_at_ms) < warmup
+    }
+
     pub(super) fn fast_eval_due(&self, now_ms: i64) -> bool {
         self.fast_path.fast_eval_wake
             || now_ms >= self.fast_path.fast_next_timing_ms
@@ -315,6 +323,9 @@ impl Core {
             self.strategy_exits.extend(drained_exits);
         } else {
             self.submit_strategy_exits_now(drained_exits, now_ms);
+        }
+        if self.in_startup_warmup(now_ms) {
+            tokens.clear();
         }
         // ── RFC 568 阶段一（补钉 5 的消费侧）：A≠B 校验的拒绝回执 →
         // APPLICATION 错误事件（点名字段 pair.key）。订单路径照旧 —— 校验
@@ -1051,6 +1062,9 @@ impl Core {
             })
             .unwrap_or_else(|| Some(Vec::new()))?;
         let orders = staged;
+        if self.in_startup_warmup(now_ms) {
+            return Some(0);
+        }
         for o in &orders {
             self.stats.note_signal(o.account_id.as_str());
         }
@@ -1487,5 +1501,31 @@ impl Core {
             }
         }
         Some(placed)
+    }
+}
+
+#[cfg(test)]
+mod startup_warmup_tests {
+    use super::*;
+    use crate::service::CoreConfig;
+
+    #[test]
+    fn startup_warmup_blocks_entries_until_window_elapses() {
+        let core = Core::new(CoreConfig {
+            startup_entry_warmup_ms: 15_000,
+            ..Default::default()
+        });
+        let t0 = core.started_at_ms();
+        assert!(core.in_startup_warmup(t0));
+        assert!(core.in_startup_warmup(t0 + 14_999));
+        assert!(!core.in_startup_warmup(t0 + 15_000));
+        assert!(!core.in_startup_warmup(t0 + 30_000));
+    }
+
+    #[test]
+    fn startup_warmup_disabled_when_zero() {
+        let core = Core::new(CoreConfig::default());
+        let t0 = core.started_at_ms();
+        assert!(!core.in_startup_warmup(t0));
     }
 }

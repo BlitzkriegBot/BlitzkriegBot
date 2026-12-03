@@ -100,6 +100,9 @@ pub mod round_id_migrate;
 // to the `blitzkrieg-onchain-pull` crate. The kernel keeps only the
 // `--onchain-pull` CLI entry (main.rs) and the IPC pull jobs
 // (backtest_jobs.rs); both call into the crate.
+/// 环境差异排查探针（任务二 1-3）：SNTP 时钟偏差 / tick 断流 / spot 失效。
+/// 只观测：日志 + 计数器；NTP 网络任务仅生产 `server::run()` 启动。
+pub mod notify;
 pub mod order;
 pub mod order_db;
 /// RFC 568 阶段一：内核侧跨所套利配对状态簿（PairBook）。事实事件驱动的
@@ -112,8 +115,6 @@ pub mod position_db;
 /// #176: the typed price-observation state — "never quoted" as a first-class
 /// state, so the entry price can never masquerade as a market observation.
 pub mod price_state;
-/// 环境差异排查探针（任务二 1-3）：SNTP 时钟偏差 / tick 断流 / spot 失效。
-/// 只观测：日志 + 计数器；NTP 网络任务仅生产 `server::run()` 启动。
 pub mod probe;
 pub mod reconcile;
 pub mod regime_eval;
@@ -135,6 +136,7 @@ pub mod shadow;
 pub mod shadow_evolution;
 pub mod signal;
 pub mod sim;
+pub mod sre;
 /// #1199: the storage seam — business writes go through [`store::StoreApi`]
 /// instead of naming `.env` files and env keys. `.env` is read-only at
 /// runtime; SQLite (`config.db_path`) is the durable write face.

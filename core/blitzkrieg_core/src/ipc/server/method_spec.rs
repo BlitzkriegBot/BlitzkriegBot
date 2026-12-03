@@ -187,6 +187,8 @@ pub const METHODS: &[MethodSpec] = &[
     read(method::POSITIONS_UNVERIFIED_EXPOSURE),
     read(method::TRADES_HISTORY),
     read(method::TRADES_SUMMARY),
+    read(method::NOTIFY_STATUS),
+    read(method::TRADES_EXPORT),
     read(method::ENGINE_ROUND),
     read(method::ENGINE_BOOKS),
     read(method::ENGINE_STATS),
@@ -282,6 +284,8 @@ pub const METHODS: &[MethodSpec] = &[
     read(method::BLUEPRINT_SCHEMA),
     write(method::ARB_CONFIG_SET),
     write(method::ARB_CONFIG_CLEAR),
+    write(method::NOTIFY_SET),
+    write(method::NOTIFY_TEST),
     // ── Ingest: refused today, relaxation argument in the module docs ──────
     ingest_refused(method::BOOK_SNAPSHOT),
     ingest_refused(method::TOP_OF_BOOK),

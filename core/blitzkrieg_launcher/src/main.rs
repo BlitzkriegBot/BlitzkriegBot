@@ -158,6 +158,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 mod bin_support;
 #[cfg(test)]
 mod bin_tests;
+mod notify_loader;
 
 // The boot layer's default-path helpers, re-exported from the lib's own
 // modules (`crate::position_db` / `crate::strategy_state`) so the bin and
@@ -1208,6 +1209,22 @@ async fn main() -> anyhow::Result<()> {
     // root — `builtin_registry`), then handed to `server::run` below; the
     // kernel receives it instead of compiling the venues in.
     let registry = builtin_registry();
+    config.notify_dispatcher = Some(notify_loader::load_notify_dispatcher_from_env());
+    config.max_slippage_tolerance = std::env::var("BK_MAX_SLIPPAGE_TOLERANCE")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<Decimal>().ok())
+        .filter(|d| *d >= Decimal::ZERO)
+        .unwrap_or(blitzkrieg_core::sre::DEFAULT_MAX_SLIPPAGE_TOLERANCE);
+    config.watchdog_timeout_secs = std::env::var("BK_WATCHDOG_TIMEOUT_SECS")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(blitzkrieg_core::sre::DEFAULT_WATCHDOG_TIMEOUT_SECS);
     config.credential_vars = registry.credential_vars();
     // The labels travel with the durations (issue 648): the plugins'
     // declared `sec → label` vocabulary, so the readout renders exactly

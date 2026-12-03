@@ -62,6 +62,24 @@ impl Core {
         self.started_at_ms
     }
 
+    /// Attach an asynchronous notification dispatcher to receive kernel alerts.
+    pub fn set_notify_dispatcher(
+        &mut self,
+        dispatcher: std::sync::Arc<crate::notify::NotifyDispatcher>,
+    ) {
+        self.notify = dispatcher;
+    }
+
+    /// Clone the attached asynchronous notification dispatcher.
+    pub fn notify_dispatcher(&self) -> std::sync::Arc<crate::notify::NotifyDispatcher> {
+        std::sync::Arc::clone(&self.notify)
+    }
+
+    /// Non-blocking alert broadcast to all registered external NotifyPlugins.
+    pub fn emit_alert(&self, event: blitzkrieg_market_api::SystemAlertEvent) {
+        let _ = self.notify.emit(event);
+    }
+
     /// Read-only fee quote (#182) — the `core.feeQuote` entry point, so a gate or
     /// a reconcile script asks the kernel for the schedule it is charging instead
     /// of carrying its own copy of the formula. It sits on `Core` rather than

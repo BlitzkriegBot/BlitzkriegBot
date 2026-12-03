@@ -1,0 +1,10 @@
+[package]
+name = "blitzkrieg-notify-telegram"
+version.workspace = true
+edition = "2024"
+description = "Official Telegram Bot notification plugin for BlitzkriegBot."
+
+[dependencies]
+blitzkrieg-bk-contract = { path = "../../core/bk_contract" }
+reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "socks"] }
+serde_json = { workspace = true }

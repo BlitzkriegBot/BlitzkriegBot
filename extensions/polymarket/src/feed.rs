@@ -240,10 +240,38 @@ pub enum FeedEvent {
     Info(String),
 }
 
+/// Default maximum queue-residence lag (ms) before a queued market tick is
+/// dropped at dequeue. Protects low-spec VPS instances from acting on stale
+/// orderbooks accumulated during startup or CPU stalls while remaining
+/// compatible with 3 s REST reconciliation polls.
+pub const DEFAULT_MAX_TICK_LAG_MS: i64 = 500;
+
+const MIN_EPOCH_MS: i64 = 1_000_000_000_000;
+
+/// Resolve the tick-lag drop threshold from `BK_MAX_TICK_LAG_MS` (`0` disables).
+pub fn resolve_max_tick_lag_ms(raw: Option<&str>) -> i64 {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => s
+            .parse::<i64>()
+            .ok()
+            .filter(|&ms| ms >= 0)
+            .unwrap_or(DEFAULT_MAX_TICK_LAG_MS),
+        None => DEFAULT_MAX_TICK_LAG_MS,
+    }
+}
+
+/// Returns `true` when a real wall-clock tick has aged past `budget_ms` in the
+/// internal queue. Synthetic small timestamps used by offline tests are exempt.
+pub fn is_tick_lag_stale(tick_ts_ms: i64, now_ms: i64, budget_ms: i64) -> bool {
+    budget_ms > 0 && tick_ts_ms >= MIN_EPOCH_MS && now_ms.saturating_sub(tick_ts_ms) > budget_ms
+}
+
 /// Run all feeds, forwarding every update to the [`MarketHost`]. `token_ids` is
 /// the initial subscription set; the caller may add more via [`FeedHandle`].
 pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> FeedHandle {
     let (ev_tx, ev_rx) = mpsc::channel::<FeedEvent>(1024);
+    let max_tick_lag_ms =
+        resolve_max_tick_lag_ms(std::env::var("BK_MAX_TICK_LAG_MS").ok().as_deref());
 
     // Event pump: feed → host (the market seam).
     {
@@ -251,6 +279,7 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
         let mut ev_rx = ev_rx;
         tokio::spawn(async move {
             while let Some(ev) = ev_rx.recv().await {
+                let dequeue_now = blitzkrieg_bk_contract::net::now_ms();
                 match ev {
                     FeedEvent::Book {
                         token_id,
@@ -258,6 +287,16 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
                         asks,
                         now_ms,
                     } => {
+                        if is_tick_lag_stale(now_ms, dequeue_now, max_tick_lag_ms) {
+                            tracing::warn!(
+                                token_id = %token_id,
+                                tick_ts_ms = now_ms,
+                                lag_ms = dequeue_now.saturating_sub(now_ms),
+                                budget_ms = max_tick_lag_ms,
+                                "stale book tick dropped at feed dequeue"
+                            );
+                            continue;
+                        }
                         host.on_book(BookUpdate {
                             token_id,
                             bids,
@@ -269,6 +308,16 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
                     }
                     // 盘口批次原子化：整批一次进核（单锁、单批次时间戳）。
                     FeedEvent::Books { books, now_ms } => {
+                        if is_tick_lag_stale(now_ms, dequeue_now, max_tick_lag_ms) {
+                            tracing::warn!(
+                                batch_len = books.len(),
+                                tick_ts_ms = now_ms,
+                                lag_ms = dequeue_now.saturating_sub(now_ms),
+                                budget_ms = max_tick_lag_ms,
+                                "stale book batch dropped at feed dequeue"
+                            );
+                            continue;
+                        }
                         let updates: Vec<BookUpdate> = books
                             .into_iter()
                             .map(|(token_id, min_order_size, bids, asks)| BookUpdate {
@@ -295,13 +344,16 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
     // than inside the loop so the loop takes both as plain arguments and can be
     // exercised against a local server in tests. `CLOB_API_URL` is the same
     // variable the venue actor reads, so one setting covers the whole CLOB API.
-    let rest_url =
-        std::env::var("CLOB_API_URL").unwrap_or_else(|_| crate::venue::DEFAULT_CLOB_URL.into());
+    let endpoints = crate::nex::resolve_endpoints();
+    let rest_url = endpoints.clob_url;
     let poll_ms = parse_poll_ms(std::env::var("POLYMARKET_POLL_MS").ok().as_deref());
     let ws_mode =
         crate::ws_book::parse_book_ws_mode(std::env::var("POLYMARKET_BOOK_WS").ok().as_deref());
-    let ws_url = std::env::var("POLYMARKET_WS_URL")
-        .unwrap_or_else(|_| crate::ws_book::DEFAULT_MARKET_WS_URL.into());
+    let ws_url = if endpoints.ws_url == crate::venue::DEFAULT_WS_URL {
+        crate::ws_book::DEFAULT_MARKET_WS_URL.into()
+    } else {
+        endpoints.ws_url
+    };
     let (urgency_tx, urgency_rx) = tokio::sync::watch::channel(PollUrgency::default());
 
     let (ws_tx, ws_healthy_rx) = if ws_mode != crate::ws_book::WsMode::Off {
@@ -1678,5 +1730,17 @@ mod tests {
             gap < Duration::from_millis(1_200),
             "WS disconnect must immediately cut the 3 s reconcile wait; gap={gap:?}"
         );
+    }
+
+    #[test]
+    fn stale_tick_lag_filter_drops_only_aged_real_epoch_ticks() {
+        let now = 1_796_000_000_000i64;
+        assert!(!is_tick_lag_stale(now - 500, now, 500));
+        assert!(is_tick_lag_stale(now - 501, now, 500));
+        assert!(!is_tick_lag_stale(now - 5_000, now, 0));
+        assert!(!is_tick_lag_stale(20_000, now, 500));
+        assert_eq!(resolve_max_tick_lag_ms(None), 500);
+        assert_eq!(resolve_max_tick_lag_ms(Some("200")), 200);
+        assert_eq!(resolve_max_tick_lag_ms(Some("0")), 0);
     }
 }

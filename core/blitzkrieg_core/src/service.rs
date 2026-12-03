@@ -281,6 +281,8 @@ pub struct Core {
     /// ignores it: its opening cash is the venue's, and its identity telescopes
     /// across polls instead.
     started_at_ms: i64,
+    /// Non-blocking bounded alert broadcaster to external NotifyPlugins.
+    notify: Arc<crate::notify::NotifyDispatcher>,
     /// Optional mirror of every market-data event into a JSONL archive (P-1.3).
     /// The backtester replays this file.
     event_archive: Option<crate::data_source::EventArchive>,

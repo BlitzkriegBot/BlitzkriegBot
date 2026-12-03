@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { cn } from '@/lib/utils'
-import { computed, useAttrs } from 'vue'
+import { useAttrs } from 'vue'
 
 defineOptions({ inheritAttrs: false })
 const attrs = useAttrs()
-// `dense` drops the blur for data-heavy cards (tables, audit trails).
+// All cards share the same translucent `.glass` surface; `dense`/`solid` are kept
+// as deprecated no-op props so existing call sites stay compatible without
+// introducing divergent card backgrounds.
 const props = withDefaults(defineProps<{ dense?: boolean; solid?: boolean; class?: string }>(), {})
-const base = computed(() => (props.dense || props.solid ? 'glass-dense' : 'glass'))
 </script>
 
 <template>
-  <section v-bind="attrs" :class="cn(base, 'card-pad min-w-0', props.class)">
+  <section v-bind="attrs" :class="cn('glass card-pad min-w-0 max-w-full', props.class)">
     <slot />
   </section>
 </template>

@@ -1,25 +1,23 @@
 //! Polymarket CLOB Market WebSocket orderbook stream.
 //!
-//! Connects to `wss://ws-subscriptions-clob.polymarket.com/ws/market` through
-//! [`crate::proxy::connect`] (which enforces `TCP_NODELAY`), subscribes to the
-//! active round's live token set, maintains a local L2 orderbook per token,
-//! and emits [`FeedEvent::Books`] only when the book actually changes.
-//!
-//! Duplicate `price_change` quotes (which account for >98% of raw venue frames)
-//! are absorbed locally before touching the event channel or archive. A
-//! [`tokio::sync::watch::Sender<bool>`] reports stream health back to the REST
-//! poller so REST relaxes to low-frequency reconciliation while WebSocket is
-//! healthy and immediately snaps back to fast polling on disconnect.
+//! Thin wrapper over `polymarket_client_sdk_v2::clob::ws::Client`: delegates
+//! WebSocket transport, subscribe/unsubscribe framing, heartbeat ping/pong,
+//! reconnection, and wire deserialization to the official SDK, while keeping a
+//! local deduplicating L2 orderbook cache and health watch for REST fallback.
 
 use crate::feed::{BatchBook, FeedEvent, same_token_set};
 use blitzkrieg_bk_contract::net::now_ms;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::StreamExt;
+use polymarket_client_sdk_v2::clob::types::Side as SdkSide;
+use polymarket_client_sdk_v2::clob::ws::Client as SdkWsClient;
+use polymarket_client_sdk_v2::clob::ws::types::response::{BookUpdate, PriceChange};
+use polymarket_client_sdk_v2::types::U256;
+use polymarket_client_sdk_v2::ws::config::Config as SdkWsConfig;
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
-use tokio_tungstenite::tungstenite::Message;
 
 /// Default Polymarket CLOB market WebSocket endpoint.
 pub const DEFAULT_MARKET_WS_URL: &str = "wss://ws-subscriptions-clob.polymarket.com/ws/market";
@@ -29,10 +27,8 @@ pub const DEFAULT_MARKET_WS_URL: &str = "wss://ws-subscriptions-clob.polymarket.
 /// calibrates `CLOCK_GUARD`, and guarantees drift-free L2 depth.
 pub const WS_REST_RECONCILE_MS: u64 = 3_000;
 
-/// Application-level keepalive ping interval required by Polymarket CLOB WS.
-const WS_PING_INTERVAL: Duration = Duration::from_secs(10);
-
-/// Maximum silence before treating the WebSocket as wedged and reconnecting.
+/// Maximum silence before treating the WebSocket stream as wedged and
+/// rebuilding the SDK client.
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Initial and maximum reconnect backoff durations.
@@ -74,21 +70,10 @@ pub fn parse_book_ws_mode(raw: Option<&str>) -> WsMode {
     }
 }
 
-/// Build the minimal Polymarket market-channel subscribe frame.
-///
-/// Key order is load-bearing: Polymarket's server requires `assets_ids` as the
-/// first key (`{"assets_ids":[...],"type":"market"}`); putting `type` first
-/// silently yields zero frames.
-pub fn build_market_subscribe(tokens: &[String]) -> String {
-    let ids = serde_json::to_string(tokens).unwrap_or_else(|_| "[]".to_string());
-    format!(r#"{{"assets_ids":{ids},"type":"market"}}"#)
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct TokenBook {
     bids: BTreeMap<Decimal, Decimal>,
     asks: BTreeMap<Decimal, Decimal>,
-    min_order_size: Option<Decimal>,
     initialized: bool,
 }
 
@@ -96,11 +81,12 @@ impl TokenBook {
     fn to_batch_book(&self, token_id: &str) -> BatchBook {
         let bids = self.bids.iter().rev().map(|(p, s)| (*p, *s)).collect();
         let asks = self.asks.iter().map(|(p, s)| (*p, *s)).collect();
-        (token_id.to_string(), self.min_order_size, bids, asks)
+        (token_id.to_string(), None, bids, asks)
     }
 }
 
-/// Local per-token L2 orderbook cache with change deduplication.
+/// Local per-token L2 orderbook cache with change deduplication, fed directly
+/// by `polymarket_client_sdk_v2` `BookUpdate` and `PriceChange` events.
 #[derive(Debug, Default)]
 pub struct LocalBookStore {
     books: HashMap<String, TokenBook>,
@@ -120,206 +106,98 @@ impl LocalBookStore {
         self.books.clear();
     }
 
-    /// Parse one raw WebSocket text frame (single JSON object or JSON array),
-    /// update the local L2 cache, and return only the tokens whose book
-    /// actually changed. Returns `(changed_books, saw_book_or_delta)`.
-    pub fn apply_frame(
+    /// Apply a typed SDK `BookUpdate` snapshot, returning a `BatchBook` only
+    /// if the token is subscribed and its L2 levels actually changed.
+    pub fn apply_book_update(
         &mut self,
-        text: &str,
+        update: &BookUpdate,
+        subscribed: &HashSet<String>,
+    ) -> (Option<BatchBook>, bool) {
+        let asset_id = update.asset_id.to_string();
+        if !subscribed.contains(&asset_id) {
+            return (None, false);
+        }
+
+        let mut bids = BTreeMap::new();
+        for level in &update.bids {
+            if level.size > Decimal::ZERO {
+                bids.insert(level.price, level.size);
+            }
+        }
+        let mut asks = BTreeMap::new();
+        for level in &update.asks {
+            if level.size > Decimal::ZERO {
+                asks.insert(level.price, level.size);
+            }
+        }
+
+        let entry = self.books.entry(asset_id.clone()).or_default();
+        let changed = !entry.initialized || entry.bids != bids || entry.asks != asks;
+        if changed {
+            entry.bids = bids;
+            entry.asks = asks;
+            entry.initialized = true;
+            return (Some(entry.to_batch_book(&asset_id)), true);
+        }
+        (None, true)
+    }
+
+    /// Apply a typed SDK `PriceChange` delta batch, returning only tokens whose
+    /// initialized local orderbook changed.
+    pub fn apply_price_change(
+        &mut self,
+        change: &PriceChange,
         subscribed: &HashSet<String>,
     ) -> (Vec<BatchBook>, bool) {
-        let trimmed = text.trim();
-        if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case("PONG")
-            || trimmed.eq_ignore_ascii_case("PING")
-        {
-            return (Vec::new(), false);
-        }
-
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            return (Vec::new(), false);
-        };
-
         let mut dirty_order: Vec<String> = Vec::new();
         let mut dirty_set: HashSet<String> = HashSet::new();
-        let mut saw_market_msg = false;
+        let mut saw_subscribed = false;
 
-        let mut mark_dirty = |id: &str| {
-            if dirty_set.insert(id.to_string()) {
-                dirty_order.push(id.to_string());
+        for item in &change.price_changes {
+            let asset_id = item.asset_id.to_string();
+            if !subscribed.contains(&asset_id) {
+                continue;
             }
-        };
+            saw_subscribed = true;
+            let Some(size) = item.size else {
+                continue;
+            };
+            // Only apply incremental deltas to tokens that already have a
+            // full snapshot, avoiding one-sided partial books.
+            let Some(entry) = self.books.get_mut(&asset_id) else {
+                continue;
+            };
+            if !entry.initialized {
+                continue;
+            }
+            let side_map = match item.side {
+                SdkSide::Buy => &mut entry.bids,
+                SdkSide::Sell => &mut entry.asks,
+                _ => continue,
+            };
 
-        match &value {
-            serde_json::Value::Array(items) => {
-                for item in items {
-                    if self.apply_object(item, subscribed, &mut mark_dirty) {
-                        saw_market_msg = true;
+            let changed = if size <= Decimal::ZERO {
+                side_map.remove(&item.price).is_some()
+            } else {
+                match side_map.get(&item.price) {
+                    Some(existing) if *existing == size => false,
+                    _ => {
+                        side_map.insert(item.price, size);
+                        true
                     }
                 }
+            };
+            if changed && dirty_set.insert(asset_id.clone()) {
+                dirty_order.push(asset_id);
             }
-            serde_json::Value::Object(_) => {
-                if self.apply_object(&value, subscribed, &mut mark_dirty) {
-                    saw_market_msg = true;
-                }
-            }
-            _ => return (Vec::new(), false),
         }
 
-        let batch: Vec<BatchBook> = dirty_order
+        let batch = dirty_order
             .iter()
             .filter_map(|id| self.books.get(id).map(|b| b.to_batch_book(id)))
             .collect();
-
-        (batch, saw_market_msg)
+        (batch, saw_subscribed)
     }
-
-    fn apply_object(
-        &mut self,
-        obj: &serde_json::Value,
-        subscribed: &HashSet<String>,
-        mark_dirty: &mut impl FnMut(&str),
-    ) -> bool {
-        let Some(map) = obj.as_object() else {
-            return false;
-        };
-
-        let event_type = map
-            .get("event_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
-
-        if event_type == "book"
-            || (event_type.is_empty() && map.contains_key("bids") && map.contains_key("asks"))
-        {
-            let Some(asset_id) = map.get("asset_id").and_then(|v| v.as_str()) else {
-                return false;
-            };
-            if !subscribed.contains(asset_id) {
-                return false;
-            }
-            let bids = parse_levels(map.get("bids"));
-            let asks = parse_levels(map.get("asks"));
-            let min_order_size = map.get("min_order_size").and_then(parse_decimal_value);
-
-            let entry = self.books.entry(asset_id.to_string()).or_default();
-            let next_min = min_order_size.or(entry.min_order_size);
-            let changed = !entry.initialized
-                || entry.bids != bids
-                || entry.asks != asks
-                || entry.min_order_size != next_min;
-            if changed {
-                entry.bids = bids;
-                entry.asks = asks;
-                entry.min_order_size = next_min;
-                entry.initialized = true;
-                mark_dirty(asset_id);
-            }
-            return true;
-        }
-
-        if event_type == "price_change" {
-            let top_asset = map.get("asset_id").and_then(|v| v.as_str());
-            let changes = map
-                .get("price_changes")
-                .or_else(|| map.get("changes"))
-                .and_then(|v| v.as_array());
-            let Some(items) = changes else {
-                return false;
-            };
-            let mut applied_any = false;
-            for item in items {
-                let Some(c) = item.as_object() else {
-                    continue;
-                };
-                let Some(asset_id) = c.get("asset_id").and_then(|v| v.as_str()).or(top_asset)
-                else {
-                    continue;
-                };
-                if !subscribed.contains(asset_id) {
-                    continue;
-                }
-                applied_any = true;
-                let Some(price) = c.get("price").and_then(parse_decimal_value) else {
-                    continue;
-                };
-                let Some(size) = c.get("size").and_then(parse_decimal_value) else {
-                    continue;
-                };
-                let Some(side) = c.get("side").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                // Only apply incremental deltas to tokens that already have a
-                // full snapshot, avoiding one-sided partial books.
-                let Some(entry) = self.books.get_mut(asset_id) else {
-                    continue;
-                };
-                if !entry.initialized {
-                    continue;
-                }
-                let side_map = if side.eq_ignore_ascii_case("BUY")
-                    || side.eq_ignore_ascii_case("BID")
-                {
-                    &mut entry.bids
-                } else if side.eq_ignore_ascii_case("SELL") || side.eq_ignore_ascii_case("ASK") {
-                    &mut entry.asks
-                } else {
-                    continue;
-                };
-
-                let changed = if size <= Decimal::ZERO {
-                    side_map.remove(&price).is_some()
-                } else {
-                    match side_map.get(&price) {
-                        Some(existing) if *existing == size => false,
-                        _ => {
-                            side_map.insert(price, size);
-                            true
-                        }
-                    }
-                };
-                if changed {
-                    mark_dirty(asset_id);
-                }
-            }
-            return applied_any;
-        }
-
-        matches!(
-            event_type,
-            "last_trade_price" | "best_bid_ask" | "tick_size_change"
-        )
-    }
-}
-
-fn parse_decimal_value(v: &serde_json::Value) -> Option<Decimal> {
-    match v {
-        serde_json::Value::String(s) => Decimal::from_str(s.trim()).ok(),
-        serde_json::Value::Number(n) => Decimal::from_str(&n.to_string()).ok(),
-        _ => None,
-    }
-}
-
-fn parse_levels(val: Option<&serde_json::Value>) -> BTreeMap<Decimal, Decimal> {
-    let mut map = BTreeMap::new();
-    let Some(arr) = val.and_then(|v| v.as_array()) else {
-        return map;
-    };
-    for item in arr {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let Some(price) = obj.get("price").and_then(parse_decimal_value) else {
-            continue;
-        };
-        let Some(size) = obj.get("size").and_then(parse_decimal_value) else {
-            continue;
-        };
-        if size > Decimal::ZERO {
-            map.insert(price, size);
-        }
-    }
-    map
 }
 
 fn set_health(tx: &watch::Sender<bool>, healthy: bool) {
@@ -333,23 +211,28 @@ fn set_health(tx: &watch::Sender<bool>, healthy: bool) {
     });
 }
 
-/// Persistent Polymarket CLOB market WebSocket loop with reconnect, rollover
-/// re-subscription, keepalive ping, idle watchdog, and REST health signaling.
+fn parse_asset_ids(tokens: &[String]) -> Vec<U256> {
+    tokens
+        .iter()
+        .filter_map(|t| U256::from_str(t.trim()).ok())
+        .collect()
+}
+
 fn format_ws_stats(
-    frames_in: u64,
+    events_in: u64,
     batches_emitted: u64,
-    wire_bytes: u64,
     elapsed: Duration,
     tokens: usize,
 ) -> String {
     let secs = elapsed.as_secs_f64().max(0.1);
-    let wire_kb = (wire_bytes as f64) / 1024.0;
-    let est_gb_day = (wire_bytes as f64 / secs) * 86_400.0 / (1024.0 * 1024.0 * 1024.0);
+    let rate = events_in as f64 / secs;
     format!(
-        "poly ws stats frames_in={frames_in} batches_emitted={batches_emitted} wire_kb={wire_kb:.1} est_gb_day={est_gb_day:.2} tokens={tokens}"
+        "poly ws stats (sdk) events_in={events_in} batches_emitted={batches_emitted} rate_hz={rate:.1} tokens={tokens}"
     )
 }
 
+/// Persistent Polymarket CLOB market WebSocket loop backed by
+/// `polymarket_client_sdk_v2::clob::ws::Client`.
 pub async fn poly_ws_loop(
     mut tokens: Vec<String>,
     ev_tx: mpsc::Sender<FeedEvent>,
@@ -363,7 +246,8 @@ pub async fn poly_ws_loop(
     let mut store = LocalBookStore::new();
 
     loop {
-        if tokens.is_empty() || !mode.should_connect(*urgency_rx.borrow()) {
+        let asset_ids = parse_asset_ids(&tokens);
+        if asset_ids.is_empty() || !mode.should_connect(*urgency_rx.borrow()) {
             set_health(&ws_healthy_tx, false);
             store.clear();
             backoff = WS_BACKOFF_INIT;
@@ -384,85 +268,80 @@ pub async fn poly_ws_loop(
             }
         }
 
-        let subscribed: HashSet<String> = tokens.iter().cloned().collect();
+        let subscribed: HashSet<String> = asset_ids.iter().map(ToString::to_string).collect();
         store.retain_tokens(&subscribed);
 
-        let connect_result = crate::proxy::connect(&ws_url).await;
-        let (ws_stream, _resp) = match connect_result {
-            Ok(pair) => pair,
+        let ws_client = match SdkWsClient::new(&ws_url, SdkWsConfig::default()) {
+            Ok(c) => c,
             Err(e) => {
                 set_health(&ws_healthy_tx, false);
                 let _ = ev_tx
                     .send(FeedEvent::Info(format!(
-                        "poly ws connect failed (retry in {}ms): {e}",
+                        "poly ws sdk client init failed (retry in {}ms): {e}",
                         backoff.as_millis()
                     )))
                     .await;
-                tokio::select! {
-                    _ = tokio::time::sleep(backoff) => {}
-                    update = ctl_rx.recv() => match update {
-                        Some(next) => {
-                            if !same_token_set(&tokens, &next) {
-                                tokens = next;
-                                backoff = WS_BACKOFF_INIT;
-                            }
-                            continue;
-                        }
-                        None => return,
-                    }
-                }
+                tokio::time::sleep(backoff).await;
                 backoff = (backoff * 2).min(WS_BACKOFF_MAX);
                 continue;
             }
         };
 
-        let (mut write, mut read) = ws_stream.split();
-        let sub_frame = build_market_subscribe(&tokens);
-        if let Err(e) = write.send(Message::Text(sub_frame.into())).await {
-            set_health(&ws_healthy_tx, false);
-            let _ = ev_tx
-                .send(FeedEvent::Info(format!(
-                    "poly ws subscribe send failed: {e}"
-                )))
-                .await;
-            tokio::time::sleep(backoff).await;
-            backoff = (backoff * 2).min(WS_BACKOFF_MAX);
-            continue;
-        }
+        let book_stream = match ws_client.subscribe_orderbook(asset_ids.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                set_health(&ws_healthy_tx, false);
+                let _ = ev_tx
+                    .send(FeedEvent::Info(format!(
+                        "poly ws sdk subscribe_orderbook failed (retry in {}ms): {e}",
+                        backoff.as_millis()
+                    )))
+                    .await;
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(WS_BACKOFF_MAX);
+                continue;
+            }
+        };
+        let price_stream = match ws_client.subscribe_prices(asset_ids.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                set_health(&ws_healthy_tx, false);
+                let _ = ev_tx
+                    .send(FeedEvent::Info(format!(
+                        "poly ws sdk subscribe_prices failed (retry in {}ms): {e}",
+                        backoff.as_millis()
+                    )))
+                    .await;
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(WS_BACKOFF_MAX);
+                continue;
+            }
+        };
 
         backoff = WS_BACKOFF_INIT;
         let _ = ev_tx
             .send(FeedEvent::Info(format!(
-                "poly ws subscribed ({} tokens)",
-                tokens.len()
+                "poly ws sdk subscribed ({} tokens)",
+                asset_ids.len()
             )))
             .await;
 
-        let mut ping_tick = tokio::time::interval(WS_PING_INTERVAL);
-        ping_tick.tick().await;
+        let mut book_stream = Box::pin(book_stream);
+        let mut price_stream = Box::pin(price_stream);
         let mut last_rx = Instant::now();
         let mut promoted_healthy = false;
-        let mut frames_in: u64 = 0;
+        let mut events_in: u64 = 0;
         let mut batches_emitted: u64 = 0;
-        let mut wire_bytes: u64 = 0;
         let mut last_stats_log = Instant::now();
 
         let reconnect_immediately = loop {
             let idle_deadline =
                 tokio::time::sleep_until(tokio::time::Instant::from_std(last_rx + WS_IDLE_TIMEOUT));
             tokio::select! {
-                _ = ping_tick.tick() => {
-                    if let Err(e) = write.send(Message::Text("PING".into())).await {
-                        let _ = ev_tx
-                            .send(FeedEvent::Info(format!("poly ws ping failed: {e}")))
-                            .await;
-                        break false;
-                    }
-                }
                 _ = idle_deadline => {
                     let _ = ev_tx
                         .send(FeedEvent::Info(format!(
-                            "poly ws idle timeout after {}s; reconnecting",
+                            "poly ws sdk idle timeout after {}s; reconnecting",
                             WS_IDLE_TIMEOUT.as_secs()
                         )))
                         .await;
@@ -474,23 +353,22 @@ pub async fn poly_ws_loop(
                         return;
                     }
                     if !mode.should_connect(*urgency_rx.borrow()) {
-                        if frames_in > 0 {
+                        if events_in > 0 {
                             let _ = ev_tx
                                 .send(FeedEvent::Info(format_ws_stats(
-                                    frames_in,
+                                    events_in,
                                     batches_emitted,
-                                    wire_bytes,
                                     last_stats_log.elapsed(),
-                                    tokens.len(),
+                                    asset_ids.len(),
                                 )))
                                 .await;
                         }
                         let _ = ev_tx
                             .send(FeedEvent::Info(
-                                "poly ws standing down (urgency left critical); returning to gzip rest".into(),
+                                "poly ws sdk standing down (urgency left critical); returning to gzip rest".into(),
                             ))
                             .await;
-                        let _ = write.close().await;
+                        let _ = ws_client.unsubscribe_orderbook(&asset_ids);
                         break true;
                     }
                 }
@@ -500,7 +378,7 @@ pub async fn poly_ws_loop(
                             continue;
                         }
                         tokens = next;
-                        let _ = write.close().await;
+                        let _ = ws_client.unsubscribe_orderbook(&asset_ids);
                         break true;
                     }
                     None => {
@@ -508,16 +386,49 @@ pub async fn poly_ws_loop(
                         return;
                     }
                 },
-                msg = read.next() => match msg {
-                    Some(Ok(Message::Text(text))) => {
+                item = book_stream.next() => match item {
+                    Some(Ok(book)) => {
                         last_rx = Instant::now();
-                        frames_in += 1;
-                        wire_bytes = wire_bytes.saturating_add(text.len() as u64);
-                        if text.trim().eq_ignore_ascii_case("PING") {
-                            let _ = write.send(Message::Text("PONG".into())).await;
-                            continue;
+                        events_in += 1;
+                        let (maybe_book, saw_market) = store.apply_book_update(&book, &subscribed);
+                        if saw_market && !promoted_healthy {
+                            promoted_healthy = true;
+                            set_health(&ws_healthy_tx, true);
                         }
-                        let (batch, saw_market) = store.apply_frame(&text, &subscribed);
+                        if let Some(b) = maybe_book {
+                            batches_emitted += 1;
+                            let ts = now_ms();
+                            if ev_tx
+                                .send(FeedEvent::Books {
+                                    books: vec![b],
+                                    now_ms: ts,
+                                })
+                                .await
+                                .is_err()
+                            {
+                                set_health(&ws_healthy_tx, false);
+                                return;
+                            }
+                        }
+                    }
+                    Some(Err(e)) => {
+                        let _ = ev_tx
+                            .send(FeedEvent::Info(format!("poly ws sdk book stream error: {e}")))
+                            .await;
+                        break false;
+                    }
+                    None => {
+                        let _ = ev_tx
+                            .send(FeedEvent::Info("poly ws sdk book stream closed; reconnecting".into()))
+                            .await;
+                        break false;
+                    }
+                },
+                item = price_stream.next() => match item {
+                    Some(Ok(pc)) => {
+                        last_rx = Instant::now();
+                        events_in += 1;
+                        let (batch, saw_market) = store.apply_price_change(&pc, &subscribed);
                         if saw_market && !promoted_healthy {
                             promoted_healthy = true;
                             set_health(&ws_healthy_tx, true);
@@ -537,45 +448,34 @@ pub async fn poly_ws_loop(
                                 return;
                             }
                         }
-                        if last_stats_log.elapsed() >= Duration::from_secs(60) {
-                            let _ = ev_tx
-                                .send(FeedEvent::Info(format_ws_stats(
-                                    frames_in,
-                                    batches_emitted,
-                                    wire_bytes,
-                                    last_stats_log.elapsed(),
-                                    tokens.len(),
-                                )))
-                                .await;
-                            frames_in = 0;
-                            batches_emitted = 0;
-                            wire_bytes = 0;
-                            last_stats_log = Instant::now();
-                        }
-                    }
-                    Some(Ok(Message::Ping(payload))) => {
-                        last_rx = Instant::now();
-                        let _ = write.send(Message::Pong(payload)).await;
-                    }
-                    Some(Ok(Message::Pong(_))) => {
-                        last_rx = Instant::now();
-                    }
-                    Some(Ok(Message::Close(_))) | None => {
-                        let _ = ev_tx
-                            .send(FeedEvent::Info("poly ws closed by peer; reconnecting".into()))
-                            .await;
-                        break false;
-                    }
-                    Some(Ok(_)) => {
-                        last_rx = Instant::now();
                     }
                     Some(Err(e)) => {
                         let _ = ev_tx
-                            .send(FeedEvent::Info(format!("poly ws read error: {e}")))
+                            .send(FeedEvent::Info(format!("poly ws sdk price stream error: {e}")))
                             .await;
                         break false;
                     }
-                }
+                    None => {
+                        let _ = ev_tx
+                            .send(FeedEvent::Info("poly ws sdk price stream closed; reconnecting".into()))
+                            .await;
+                        break false;
+                    }
+                },
+            }
+
+            if last_stats_log.elapsed() >= Duration::from_secs(60) {
+                let _ = ev_tx
+                    .send(FeedEvent::Info(format_ws_stats(
+                        events_in,
+                        batches_emitted,
+                        last_stats_log.elapsed(),
+                        asset_ids.len(),
+                    )))
+                    .await;
+                events_in = 0;
+                batches_emitted = 0;
+                last_stats_log = Instant::now();
             }
         };
 
@@ -601,6 +501,10 @@ pub async fn poly_ws_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use polymarket_client_sdk_v2::clob::ws::types::response::{
+        OrderBookLevel, PriceChangeBatchEntry,
+    };
+    use polymarket_client_sdk_v2::types::B256;
 
     fn dec(s: &str) -> Decimal {
         Decimal::from_str(s).unwrap()
@@ -608,15 +512,6 @@ mod tests {
 
     fn sub_set(ids: &[&str]) -> HashSet<String> {
         ids.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn subscribe_frame_puts_assets_ids_first() {
-        let frame = build_market_subscribe(&["111".into(), "222".into()]);
-        assert_eq!(frame, r#"{"assets_ids":["111","222"],"type":"market"}"#);
-        let a_idx = frame.find("assets_ids").unwrap();
-        let t_idx = frame.find("\"type\"").unwrap();
-        assert!(a_idx < t_idx, "assets_ids must precede type: {frame}");
     }
 
     #[test]
@@ -641,76 +536,150 @@ mod tests {
     }
 
     #[test]
-    fn book_array_snapshot_populates_sorted_depth_and_deduplicates_repeat() {
+    fn sdk_book_update_populates_sorted_depth_and_deduplicates_repeat() {
         let mut store = LocalBookStore::new();
-        let subs = sub_set(&["tokA", "tokB"]);
-        let snapshot = r#"[
-            {
-                "event_type": "book",
-                "asset_id": "tokA",
-                "bids": [{"price": "0.40", "size": "10"}, {"price": "0.45", "size": "20"}],
-                "asks": [{"price": "0.55", "size": "15"}, {"price": "0.50", "size": "5"}],
-                "min_order_size": "5"
-            },
-            {
-                "event_type": "book",
-                "asset_id": "unsubscribed",
-                "bids": [{"price": "0.10", "size": "1"}],
-                "asks": []
-            }
-        ]"#;
+        let subs = sub_set(&["1001", "1002"]);
 
-        let (batch, saw) = store.apply_frame(snapshot, &subs);
+        let update = BookUpdate::builder()
+            .asset_id(U256::from(1001u64))
+            .market(B256::ZERO)
+            .timestamp(1_700_000_000_000)
+            .bids(vec![
+                OrderBookLevel::builder()
+                    .price(dec("0.40"))
+                    .size(dec("10"))
+                    .build(),
+                OrderBookLevel::builder()
+                    .price(dec("0.45"))
+                    .size(dec("20"))
+                    .build(),
+            ])
+            .asks(vec![
+                OrderBookLevel::builder()
+                    .price(dec("0.55"))
+                    .size(dec("15"))
+                    .build(),
+                OrderBookLevel::builder()
+                    .price(dec("0.50"))
+                    .size(dec("5"))
+                    .build(),
+            ])
+            .build();
+
+        let (batch, saw) = store.apply_book_update(&update, &subs);
         assert!(saw);
-        assert_eq!(batch.len(), 1);
-        let (id, min_sz, bids, asks) = &batch[0];
-        assert_eq!(id, "tokA");
-        assert_eq!(*min_sz, Some(dec("5")));
+        let (id, min_sz, bids, asks) = batch.expect("first snapshot emits");
+        assert_eq!(id, "1001");
+        assert_eq!(min_sz, None);
         assert_eq!(
             bids,
-            &vec![(dec("0.45"), dec("20")), (dec("0.40"), dec("10"))]
+            vec![(dec("0.45"), dec("20")), (dec("0.40"), dec("10"))]
         );
         assert_eq!(
             asks,
-            &vec![(dec("0.50"), dec("5")), (dec("0.55"), dec("15"))]
+            vec![(dec("0.50"), dec("5")), (dec("0.55"), dec("15"))]
         );
 
         // Identical snapshot replay must emit zero updates.
-        let (dup_batch, dup_saw) = store.apply_frame(snapshot, &subs);
+        let (dup_batch, dup_saw) = store.apply_book_update(&update, &subs);
         assert!(dup_saw);
         assert!(
-            dup_batch.is_empty(),
+            dup_batch.is_none(),
             "unchanged snapshot must be deduplicated"
         );
+
+        // Unsubscribed asset is ignored.
+        let other = BookUpdate::builder()
+            .asset_id(U256::from(9999u64))
+            .market(B256::ZERO)
+            .timestamp(1_700_000_000_001)
+            .bids(vec![])
+            .asks(vec![])
+            .build();
+        let (ignored, saw_other) = store.apply_book_update(&other, &subs);
+        assert!(!saw_other);
+        assert!(ignored.is_none());
     }
 
     #[test]
-    fn price_change_updates_adds_removes_and_deduplicates() {
+    fn sdk_price_change_updates_adds_removes_and_deduplicates() {
         let mut store = LocalBookStore::new();
-        let subs = sub_set(&["tokA"]);
+        let subs = sub_set(&["1001"]);
 
         // Delta before initial snapshot is ignored to avoid partial one-sided books.
-        let early_delta = r#"{"event_type":"price_change","price_changes":[{"asset_id":"tokA","price":"0.46","size":"12","side":"BUY"}]}"#;
-        let (early, _) = store.apply_frame(early_delta, &subs);
+        let early_delta = PriceChange::builder()
+            .market(B256::ZERO)
+            .timestamp(1_700_000_000_000)
+            .price_changes(vec![
+                PriceChangeBatchEntry::builder()
+                    .asset_id(U256::from(1001u64))
+                    .price(dec("0.46"))
+                    .size(dec("12"))
+                    .side(SdkSide::Buy)
+                    .build(),
+            ])
+            .build();
+        let (early, _) = store.apply_price_change(&early_delta, &subs);
         assert!(early.is_empty());
 
         // Seed full snapshot.
-        let snap = r#"{"event_type":"book","asset_id":"tokA","bids":[{"price":"0.45","size":"20"}],"asks":[{"price":"0.50","size":"5"}],"min_order_size":"5"}"#;
-        let (seed, _) = store.apply_frame(snap, &subs);
-        assert_eq!(seed.len(), 1);
+        let snap = BookUpdate::builder()
+            .asset_id(U256::from(1001u64))
+            .market(B256::ZERO)
+            .timestamp(1_700_000_000_001)
+            .bids(vec![
+                OrderBookLevel::builder()
+                    .price(dec("0.45"))
+                    .size(dec("20"))
+                    .build(),
+            ])
+            .asks(vec![
+                OrderBookLevel::builder()
+                    .price(dec("0.50"))
+                    .size(dec("5"))
+                    .build(),
+            ])
+            .build();
+        let (seed, _) = store.apply_book_update(&snap, &subs);
+        assert!(seed.is_some());
 
         // Duplicate price_change with identical price & size must emit nothing.
-        let dup = r#"{"event_type":"price_change","price_changes":[{"asset_id":"tokA","price":"0.45","size":"20","side":"BUY"}]}"#;
-        let (batch, saw) = store.apply_frame(dup, &subs);
+        let dup = PriceChange::builder()
+            .market(B256::ZERO)
+            .timestamp(1_700_000_000_002)
+            .price_changes(vec![
+                PriceChangeBatchEntry::builder()
+                    .asset_id(U256::from(1001u64))
+                    .price(dec("0.45"))
+                    .size(dec("20"))
+                    .side(SdkSide::Buy)
+                    .build(),
+            ])
+            .build();
+        let (batch, saw) = store.apply_price_change(&dup, &subs);
         assert!(saw);
         assert!(batch.is_empty(), "duplicate price_change must be absorbed");
 
         // Real price_change: add new best bid 0.46 and remove ask 0.50 (size 0).
-        let delta = r#"{"event_type":"price_change","price_changes":[
-            {"asset_id":"tokA","price":"0.46","size":"12","side":"BUY"},
-            {"asset_id":"tokA","price":"0.50","size":"0","side":"SELL"}
-        ]}"#;
-        let (batch, saw) = store.apply_frame(delta, &subs);
+        let delta = PriceChange::builder()
+            .market(B256::ZERO)
+            .timestamp(1_700_000_000_003)
+            .price_changes(vec![
+                PriceChangeBatchEntry::builder()
+                    .asset_id(U256::from(1001u64))
+                    .price(dec("0.46"))
+                    .size(dec("12"))
+                    .side(SdkSide::Buy)
+                    .build(),
+                PriceChangeBatchEntry::builder()
+                    .asset_id(U256::from(1001u64))
+                    .price(dec("0.50"))
+                    .size(dec("0"))
+                    .side(SdkSide::Sell)
+                    .build(),
+            ])
+            .build();
+        let (batch, saw) = store.apply_price_change(&delta, &subs);
         assert!(saw);
         assert_eq!(batch.len(), 1);
         let (_, _, bids, asks) = &batch[0];

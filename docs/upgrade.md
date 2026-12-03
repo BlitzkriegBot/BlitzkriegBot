@@ -68,6 +68,11 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 | `--check` | 只跑 step 0–4：fetch、worktree、构建、门禁、暂存，然后退出；不停栈、不安装、不启动 |
 | `--full` | 把 Rust 策略 cdylib 和 Lua 策略包也纳入升级范围（默认只升级核心/面板/脚本桶） |
 | `--clean` | 无论 diff 如何都重建核心、面板和升级脚本（`--full --clean` 时还包括 Rust 策略与 Lua 包），并对面板执行 `npm ci`；用于怀疑缓存损坏或依赖漂移 |
+| `--rebuild-webui` | 强制清理并重新构建面板 `dist/`（别名 `--force-webui`） |
+| `--unit-gate` | 第 3a 步额外运行 5 个核心模块的 `blitzkrieg-core` 单元测试（关闭 `--release` fat-LTO 与 debuginfo） |
+| `--full-gate` | 第 3a 步运行完整 `blitzkrieg-core --lib` 单元测试（关闭 `--release` fat-LTO 与 debuginfo） |
+| `--skip-gate` | 跳过第 3a 步 Rust 本地门禁（等价于 `BLITZKRIEG_UPGRADE_GATE_MODE=skip`） |
+| `--full-workspace` | 第 2 步构建整个 Rust workspace 而非仅运行时产物 |
 | `-h` / `--help` | 打印用法 |
 
 脚本也接受裸词 `full` / `clean`，与带横线形式等价。未知参数直接以退出码 2 拒绝。
@@ -80,7 +85,7 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 | 1 | 确保 `target/bk-main-build` 存在并 detached 到该提交，然后 `reset --hard` + `clean -fd` | 分支引用和主 checkout 不动；清掉上次构建遗留的未跟踪文件，避免版本戳被记成 `dirty` |
 | 1b | 用 `data/update/deployed-sha` 做 diff，决定要构建哪些桶 | 没变化的桶跳过编译；基线不可达时 fail-closed，全量构建 |
 | 2 | release 构建工作区、参考策略 cdylib、面板 bundle | 一次发布要同时换掉二进制、策略代码和前端产物，缺一个都会「构建成功但行为还是旧的」 |
-| 3 | 本地门禁：内核 lib 测试 + 面板 `check:all` | 红色构建不进入停机阶段；门禁失败时线上栈还没被动过 |
+| 3 | 本地门禁：3a 默认构建产物二进制冒烟校验（可选 `--unit-gate` / `--full-gate` 跑内核 lib 测试）+ 3b 面板 `check:all` | 红色构建不进入停机阶段；默认零额外 Rust 编译避免低配 VPS 上 fat-LTO 耗时过长 |
 | 4 | 把本次发布暂存到 `target/upgrade-stage-<ts>`，打印漂移报告 | 在停机前就能看到「这次到底会改哪些文件」 |
 | 5 | `blitzkrieg stop`，最多等 30 秒让旧内核退出 | 不在运行中的栈上换文件；旧内核不退就拒绝换装 |
 | 6 | 安装到主 checkout，旧文件先放进 `target/rollback-<ts>`，再逐字节校验 | 上一代就是回滚保险；`cp` 写坏/磁盘写满必须在这里被发现 |
@@ -98,7 +103,7 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 - Rust：`cargo build --release --workspace --locked`，并显式传入干净提交的 `BLITZKRIEG_GIT_SHA` / `BLITZKRIEG_GIT_DIRTY=0` / `BLITZKRIEG_BUILD_DATE`，确保二进制版本戳可被第 7 步匹配。
 - 策略：`--full` 时构建 `user_layer/parity_strategy` 以及 `user_layer/strategies/*` 下存在的 crate；默认 scope 不构建策略桶。
 - 面板：需要时先判断 `node_modules` 是否落后于 `package-lock.json`，落后（或 `--clean`）才 `npm ci`，然后 `npm run build`。
-- 门禁：有 Rust 变更时跑 `cargo test -p blitzkrieg-core --lib`；有面板变更时跑 `npm run check:all`。任何一项红，脚本报 `nothing was stopped or shipped` 并退出。
+- 门禁：有 Rust 变更时，第 3a 步默认执行 `smoke` 二进制冒烟校验（<1 秒，零额外编译：验证新构建的 `blitzkrieg` 与 `blitzkrieg-core` 的 `--version` 均正常退出、含目标 `g<短SHA>`、无 `dirty` 且版本一致），避免在低配 VPS 上因 `cargo test --release` 触发 `[profile.release]` 的 `lto = "fat"` + `codegen-units = 1` 导致测试二进制编译耗时近 1 小时；如需在本机补跑内核单测，传 `--unit-gate`（5 个核心模块合并单次调用）或 `--full-gate`（全量 `--lib`），两者均走非 release 且关闭 debuginfo 的配置。有面板变更时第 3b 步跑 `npm run check:all`。任何一项红，脚本报 `nothing was stopped or shipped` 并退出。
 
 ### step 4：暂存与漂移报告
 
@@ -125,6 +130,7 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 | `BLITZKRIEG_UPGRADE_REMOTE_URL` | `https://github.com/BlitzkriegBot/BlitzkriegBot.git` | 升级拉取的远端 URL |
 | `BLITZKRIEG_UPGRADE_SOURCE` | `main` | 远端上的分支名（脚本解析 `upgrade/<ref>`） |
 | `BLITZKRIEG_UPGRADE_DEADLINE` | `120` | 第 7 步等待新内核身份的秒数 |
+| `BLITZKRIEG_UPGRADE_GATE_MODE` | `smoke` | 第 3a 步门禁模式：`smoke`（默认，兼容别名 `fast`，秒级二进制冒烟校验）、`unit`、`full`、`skip` |
 
 `.env` 的读取规则（只针对前两个键）：
 

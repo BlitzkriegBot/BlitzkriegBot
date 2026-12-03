@@ -14,7 +14,8 @@
 #      main checkout stay untouched)
 #   2. build: release workspace + the reference strategy cdylib + the panel's
 #      webui bundle
-#   3. LOCAL GATES: core lib tests AND the panel's check:all — both must be green
+#   3. LOCAL GATES: built binary smoke check (default; opt-in --unit-gate / --full-gate
+#      for blitzkrieg-core lib tests without fat-LTO) AND the panel's check:all
 #   4. stage the whole release (binaries, cdylibs, panel bundle, config files) and
 #      report what differs from what is running, before anything is stopped
 #   5. `blitzkrieg stop` (idempotent) and wait for the core to actually exit
@@ -161,7 +162,7 @@ INCLUDE_STRATEGIES=0
 CLEAN_BUILD=0
 REBUILD_WEBUI="${BLITZKRIEG_UPGRADE_REBUILD_WEBUI:-0}"
 FULL_WORKSPACE="${BLITZKRIEG_UPGRADE_FULL_WORKSPACE:-0}"
-GATE_MODE="${BLITZKRIEG_UPGRADE_GATE_MODE:-fast}"
+GATE_MODE="${BLITZKRIEG_UPGRADE_GATE_MODE:-smoke}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -169,9 +170,11 @@ while [ $# -gt 0 ]; do
     --full) INCLUDE_STRATEGIES=1 ;;
     --clean) CLEAN_BUILD=1 ;;
     --rebuild-webui|--force-webui) REBUILD_WEBUI=1 ;;
+    --unit-gate) GATE_MODE="unit" ;;
     --full-gate) GATE_MODE="full" ;;
+    --skip-gate) GATE_MODE="skip" ;;
     --full-workspace) FULL_WORKSPACE=1 ;;
-    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean] [--rebuild-webui] [--full-gate] [--full-workspace]" >&2; exit 0 ;;
+    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean] [--rebuild-webui] [--unit-gate|--full-gate|--skip-gate] [--full-workspace]" >&2; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -297,36 +300,68 @@ else
   echo "skipping WebUI build (unchanged)"
 fi
 
-step "3a. local gate: blitzkrieg-core lib tests (mode=$GATE_MODE)"
+step "3a. local gate: Rust binary smoke / lib tests (mode=$GATE_MODE)"
 if [ "$NEED_CORE" = "1" ] || [ "$NEED_RUST_STRATEGIES" = "1" ]; then
   case "$GATE_MODE" in
     skip)
-      echo "skipped Rust lib tests (BLITZKRIEG_UPGRADE_GATE_MODE=skip)"
+      echo "skipped Rust local gate (mode=skip)"
+      ;;
+    smoke|fast)
+      # Default fast gate for production/VPS upgrades: avoid compiling a separate
+      # cfg(test) harness binary (which under --release triggers whole-program
+      # lto="fat" + codegen-units=1 across blitzkrieg-core and can take ~1 hour
+      # on low-spec VPSs). CI already gates unit tests on main; here we verify
+      # the freshly built release binaries directly in <1s.
+      echo "binary smoke gate (skipping cargo test compilation; pass --unit-gate or --full-gate to run Rust lib tests)"
+      ;;
+    unit)
+      # Opt-in unit smoke gate without --release (no fat LTO / codegen-units=1),
+      # with debuginfo disabled to keep RAM/disk low, running all 5 core modules
+      # in a single cargo test invocation.
+      if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
+          CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 \
+          cargo test -p blitzkrieg-core --lib --locked -- \
+            sre::tests notify::tests startup_warmup_tests market::host::tests ipc::version::tests 2>&1); then
+        printf '%s\n' "$gate_out" | tail -40 >&2
+        die "blitzkrieg-core unit smoke gate failed — nothing was stopped or shipped"
+      fi
+      printf '%s\n' "$gate_out" | grep -E '^test result' | tail -3
       ;;
     full)
-      # Reuse the --release dependency cache built in step 2 instead of compiling debug from scratch.
+      # Opt-in full blitzkrieg-core lib test gate without --release (no fat LTO)
+      # and with debuginfo disabled to avoid swap thrashing on low-RAM hosts.
       if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
-          cargo test -p blitzkrieg-core --release --lib --locked 2>&1); then
+          CARGO_PROFILE_TEST_DEBUG=0 CARGO_PROFILE_DEV_DEBUG=0 \
+          cargo test -p blitzkrieg-core --lib --locked 2>&1); then
         printf '%s\n' "$gate_out" | tail -40 >&2
         die "blitzkrieg-core lib tests failed — nothing was stopped or shipped"
       fi
       printf '%s\n' "$gate_out" | grep -E '^test result' | tail -3
       ;;
-    fast|*)
-      # Fast smoke gate under --release (reuses step 2 cache): covers core SRE,
-      # notify, startup warmup, host stale-tick drop, and version provenance.
-      for filter in sre::tests notify::tests startup_warmup_tests market::host::tests ipc::version::tests; do
-        if ! gate_out=$(cd "$build_wt" && CARGO_TARGET_DIR="$build_wt/target" \
-            cargo test -p blitzkrieg-core --release --lib --locked "$filter" 2>&1); then
-          printf '%s\n' "$gate_out" | tail -40 >&2
-          die "blitzkrieg-core smoke gate ($filter) failed — nothing was stopped or shipped"
-        fi
-        printf '%s\n' "$gate_out" | grep -E '^test result' | tail -1
-      done
+    *)
+      die "unknown BLITZKRIEG_UPGRADE_GATE_MODE: $GATE_MODE (expected: smoke, fast, unit, full, skip)"
       ;;
   esac
-  "$build_wt/target/release/blitzkrieg" --version
-  "$build_wt/target/release/blitzkrieg-core" --version
+  if [ "$GATE_MODE" != "skip" ] && [ "$NEED_CORE" = "1" ]; then
+    cli_ver=$("$build_wt/target/release/blitzkrieg" --version) ||
+      die "built blitzkrieg binary failed --version smoke check"
+    core_ver=$("$build_wt/target/release/blitzkrieg-core" --version) ||
+      die "built blitzkrieg-core binary failed --version smoke check"
+    printf 'binary smoke: blitzkrieg=%s blitzkrieg-core=%s\n' "$cli_ver" "$core_ver"
+    case "$cli_ver" in
+      *"g$SRC_SHORT"*) ;;
+      *) die "blitzkrieg --version ($cli_ver) does not match target commit g$SRC_SHORT" ;;
+    esac
+    case "$core_ver" in
+      *"g$SRC_SHORT"*) ;;
+      *) die "blitzkrieg-core --version ($core_ver) does not match target commit g$SRC_SHORT" ;;
+    esac
+    case "$cli_ver$core_ver" in
+      *dirty*) die "built release binaries carry dirty version stamp ($cli_ver / $core_ver)" ;;
+    esac
+    [ "$cli_ver" = "$core_ver" ] ||
+      die "version mismatch between blitzkrieg ($cli_ver) and blitzkrieg-core ($core_ver)"
+  fi
 else
   echo "skipped (no Rust changes in plan)"
 fi

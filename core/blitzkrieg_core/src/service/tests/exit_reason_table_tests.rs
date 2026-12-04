@@ -337,6 +337,7 @@ fn a_strategy_exit_sells_the_best_bid_not_the_mid() {
         bids: vec![(dec!(0.42), dec!(500))],
         asks: vec![(dec!(0.60), dec!(500))],
         received_ms: 2_000,
+        ..Default::default()
     };
     let bid = super::risk_admission::strategy_signal_sell_bid(Some(&book), 2_000, 60);
     assert_eq!(bid, Some(dec!(0.42)));
@@ -383,6 +384,7 @@ fn a_strategy_exit_without_a_fresh_bid_does_not_sell() {
         bids: vec![],
         asks: vec![(dec!(0.60), dec!(500))],
         received_ms: 2_000,
+        ..Default::default()
     };
     assert_eq!(
         super::risk_admission::strategy_signal_sell_bid(Some(&dark), 2_000, 60),
@@ -393,6 +395,7 @@ fn a_strategy_exit_without_a_fresh_bid_does_not_sell() {
         bids: vec![(dec!(0.42), dec!(500))],
         asks: vec![(dec!(0.60), dec!(500))],
         received_ms: 1_000,
+        ..Default::default()
     };
     assert_eq!(
         super::risk_admission::strategy_signal_sell_bid(Some(&stale), 71_000, 60),

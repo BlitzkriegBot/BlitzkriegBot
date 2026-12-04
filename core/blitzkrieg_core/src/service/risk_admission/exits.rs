@@ -710,6 +710,50 @@ impl Core {
 
     // ── Maintenance: pending-fill retry + maker→taker escalation + exits ────
     pub fn tick(&mut self, now_ms: i64) -> CoreResult<()> {
+        // Scheduled venue maintenance pre-drain: once per configured window,
+        // actively cancel resting opening BUY orders before the venue drops.
+        if !self.replay_sched()
+            && let Some(win) = self.maintenance_guard.take_due_drain(now_ms)
+        {
+            let buy_ids: Vec<String> = self
+                .ome
+                .live_orders()
+                .iter()
+                .filter(|o| {
+                    o.status.is_live()
+                        && o.side == Side::Buy
+                        && !crate::risk::is_close_intent(&o.internal_key)
+                })
+                .map(|o| o.order_id.clone())
+                .collect();
+            let mut cancelled = 0usize;
+            for id in &buy_ids {
+                if self.cancel(id, now_ms).is_ok() {
+                    cancelled += 1;
+                }
+            }
+            let msg = format!(
+                "maintenance_window_pre_drain: cancelled {cancelled}/{} resting opening BUY order(s) ahead of window [{}, {}]",
+                buy_ids.len(),
+                win.start_ms,
+                win.end_ms
+            );
+            tracing::warn!("{msg}");
+            self.emit(Event::RiskAlert {
+                code: CoreErrorCode::RiskRejected,
+                message: msg.clone(),
+            });
+            self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                level: blitzkrieg_market_api::AlertLevel::Warn,
+                event_type: blitzkrieg_market_api::AlertEventType::Custom(
+                    "maintenance_window_pre_drain".to_string(),
+                ),
+                account_id: None,
+                venue: None,
+                message: msg,
+                timestamp_ms: now_ms,
+            });
+        }
         // A folded run of identical rejections lands once its window closes.
         self.intent_audit.flush_due(now_ms);
         // #351: advance in-flight taker legs — the tick path covers rounds

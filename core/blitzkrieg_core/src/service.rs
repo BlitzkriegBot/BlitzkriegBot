@@ -366,6 +366,8 @@ pub struct Core {
     /// restores caps/freezes and default-freezes every account until an
     /// operator resumes it (the fail-closed restart, risk_admission/persist.rs).
     risk_state: Option<RiskStateCell>,
+    /// Scheduled venue maintenance-window guard (pre-drain + entry block + post-cooldown).
+    pub(crate) maintenance_guard: crate::maintenance::MaintenanceGuard,
     /// Last error of any kind recorded this session (venue refusal, failed
     /// self-check or reconcile sweep, kill switch, kernel-side order refusal),
     /// surfaced to the panel as `engine.stats.lastError`. Session-scoped: a

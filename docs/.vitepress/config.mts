@@ -42,6 +42,7 @@ const chapterGuide = [
     { text: '升级（官方路径）', link: '/upgrade' },
     { text: '常用命令与脚本', link: '/cli-reference' },
     { text: '延迟与带宽', link: '/latency-and-bandwidth' },
+    { text: '12/14 撮合升级应对手册', link: '/dec14-clob-upgrade' },
     { text: '异步落盘与崩溃窗口', link: '/perf/async-persistence' },
     { text: '72 小时 dry-run 清单', link: '/soak-72h' },
     { text: '配置迁移', link: '/ENV_MIGRATION' },

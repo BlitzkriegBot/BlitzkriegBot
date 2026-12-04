@@ -336,6 +336,16 @@ impl Core {
                 }
             }
         }
+        let maintenance_guard = crate::maintenance::MaintenanceGuard::from_env_lookup(&env_lookup);
+        if maintenance_guard.is_armed() {
+            tracing::info!(
+                windows = maintenance_guard.window_count(),
+                "maintenance window guard armed from BK_MAINTENANCE_WINDOWS"
+            );
+        }
+        let shadow_epoch = env_lookup("BK_SHADOW_EPOCH")
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
         drop(env_lookup);
         // #1170 (方案 A): per-strategy round-family bindings. The
         // STRATEGY_<NAME>_ROUND_DURATION_SEC grammar (issue 1140's ACCOUNT_
@@ -582,6 +592,7 @@ impl Core {
             // manager runs, or the counterfactual is judged against an exit
             // mechanism the live path never uses.
             c.exit_cfg = config.positions.exit.clone();
+            c.epoch = shadow_epoch;
             c
         };
         let breaker = LossBreakers::new(config.max_consecutive_losses, config.breaker_cooldown_sec);
@@ -1057,6 +1068,7 @@ impl Core {
             // #861: the boot-loaded risk state (None = no risk-state path —
             // the backtester/most-test shape: session-scoped, as always).
             risk_state,
+            maintenance_guard,
         };
         // 操作者裁决 2026-11-14（#1199 第六轮）：库在装配里打开即安装——
         // 风控行、退出纪律、账户设置与进化开关句柄全部来自同一连接。

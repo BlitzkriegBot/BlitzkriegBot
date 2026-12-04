@@ -40,6 +40,11 @@ fn install_tls_provider() {
 }
 
 pub fn apply_reqwest(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder, String> {
+    let builder = builder
+        .tcp_nodelay(true)
+        .tcp_keepalive(Duration::from_secs(30))
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(90));
     match client_proxy_now()? {
         ClientProxy::FromEnvironment => Ok(builder),
         ClientProxy::Disable => Ok(builder.no_proxy()),

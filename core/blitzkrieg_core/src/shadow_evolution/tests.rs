@@ -886,6 +886,7 @@ fn a_legacy_state_json_switch_conflict_is_ignored_the_boot_config_wins() {
         auto_evolve: Some(true),
         last_cycle_ms: 0,
         cycle_seq: 0,
+        epoch: None,
     });
     let m = ShadowEvolution::new(cfg, &refs);
     assert!(
@@ -906,6 +907,7 @@ fn a_legacy_state_json_switch_conflict_is_ignored_the_boot_config_wins() {
         auto_evolve: Some(false),
         last_cycle_ms: 0,
         cycle_seq: 0,
+        epoch: None,
     });
     let m2 = ShadowEvolution::new(fast_cfg(true, "conflict-off"), &refs);
     assert!(

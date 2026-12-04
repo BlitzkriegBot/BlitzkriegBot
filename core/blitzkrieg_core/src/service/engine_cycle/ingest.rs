@@ -314,6 +314,7 @@ impl Core {
                 asks,
                 now_ms: event_ms,
             } => {
+                let prev_best_ask_size = self.books.get(token_id).and_then(|b| b.best_ask_size());
                 self.books.insert(
                     token_id.clone(),
                     crate::sim::Book {
@@ -323,6 +324,7 @@ impl Core {
                         // gates downstream must age THIS book by when the
                         // venue last spoke, not by the host's tick clock.
                         received_ms: *event_ms,
+                        prev_best_ask_size,
                     },
                 );
                 vec![(token_id.clone(), *event_ms)]
@@ -336,12 +338,15 @@ impl Core {
                 now_ms: event_ms,
             } => {
                 for (token_id, bids, asks) in books {
+                    let prev_best_ask_size =
+                        self.books.get(token_id).and_then(|b| b.best_ask_size());
                     self.books.insert(
                         token_id.clone(),
                         crate::sim::Book {
                             bids: bids.clone(),
                             asks: asks.clone(),
                             received_ms: *event_ms,
+                            prev_best_ask_size,
                         },
                     );
                 }
@@ -371,12 +376,15 @@ impl Core {
                 // Only overwrite when we actually have a side (don't clobber a
                 // full book with an empty top-of-book update).
                 if !bids.is_empty() || !asks.is_empty() {
+                    let prev_best_ask_size =
+                        self.books.get(token_id).and_then(|b| b.best_ask_size());
                     self.books.insert(
                         token_id.clone(),
                         crate::sim::Book {
                             bids,
                             asks,
                             received_ms: *event_ms,
+                            prev_best_ask_size,
                         },
                     );
                     vec![(token_id.clone(), *event_ms)]
@@ -584,12 +592,14 @@ impl Core {
         // 镜像（exit/mark 路径）：与 Batch 事件同语义 —— 每本 received_ms
         // 统一为批次时间戳。
         for (token_id, bids, asks) in &books {
+            let prev_best_ask_size = self.books.get(token_id).and_then(|b| b.best_ask_size());
             self.books.insert(
                 token_id.clone(),
                 crate::sim::Book {
                     bids: bids.clone(),
                     asks: asks.clone(),
                     received_ms: ts_ms,
+                    prev_best_ask_size,
                 },
             );
         }

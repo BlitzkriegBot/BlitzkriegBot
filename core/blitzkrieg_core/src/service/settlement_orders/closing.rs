@@ -43,7 +43,6 @@ impl Core {
             //
             //
             //
-            //
         }
         // Per-strategy accounting (P-1.1): session realized PnL + fee totals,
         // keyed (strategy, account) so the panel's per-account slice sums ONLY
@@ -167,6 +166,7 @@ impl Core {
         // reported here (not only on the next tick) so the freeze and the loss
         // land in the same audit window.
         self.emit_daily_trip();
+        self.record_shadow_live_close(closed, now_ms);
     }
 
     /// Record the reason an in-flight close of `token` was submitted with.
@@ -484,6 +484,50 @@ impl Core {
             net_pnl_reversed = %closed.net_pnl_usd,
             "FAILED trade reversed a full close: position inventory restored, close ledgers unwound"
         );
+    }
+}
+
+impl Core {
+    /// Feed realized close into Shadow Evolution 2.0 calibration & canary watch,
+    /// surfacing Sim-to-Real / toxic-fill drift alerts loudly.
+    pub(crate) fn record_shadow_live_close(
+        &mut self,
+        closed: &crate::position::ClosedPosition,
+        now_ms: i64,
+    ) {
+        if self.replay_sched() {
+            return;
+        }
+        if let Some(outcome) =
+            self.shadow_evolution
+                .record_live_trade(&closed.strategy, closed.net_pnl_usd, now_ms)
+        {
+            self.emit_shadow_outcome(outcome);
+        }
+        if let Some(alert_reason) = self
+            .shadow_evolution
+            .calibration_alert_for(&closed.strategy)
+        {
+            let msg = format!(
+                "shadow_calibration_drift [{}]: {alert_reason} — evolution paused",
+                closed.strategy
+            );
+            tracing::warn!("{msg}");
+            self.emit(Event::RiskAlert {
+                code: CoreErrorCode::RiskRejected,
+                message: msg.clone(),
+            });
+            self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                level: blitzkrieg_market_api::AlertLevel::Warn,
+                event_type: blitzkrieg_market_api::AlertEventType::Custom(
+                    "shadow_calibration_drift".to_string(),
+                ),
+                account_id: Some(closed.account_id.as_str().to_string()),
+                venue: None,
+                message: msg,
+                timestamp_ms: now_ms,
+            });
+        }
     }
 }
 

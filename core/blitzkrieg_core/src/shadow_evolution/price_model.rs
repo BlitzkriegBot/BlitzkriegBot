@@ -70,11 +70,11 @@ impl OnlinePriceModel {
     /// Predict expected price change `E[ΔP | features]`.
     pub fn predict_drift(&self, features: PriceFeatures) -> f64 {
         let x = features.to_vec();
-        let mut y = 0.0;
-        for i in 0..DIM {
-            y += self.weights[i] * x[i];
-        }
-        y
+        self.weights
+            .iter()
+            .zip(x.iter())
+            .map(|(w, xi)| w * xi)
+            .sum()
     }
 
     /// Incremental EW-RLS update from one observed `(features, realized_delta_p)`.
@@ -84,17 +84,10 @@ impl OnlinePriceModel {
         }
         let x = features.to_vec();
         let mut px = [0.0; DIM];
-        for i in 0..DIM {
-            let mut sum = 0.0;
-            for j in 0..DIM {
-                sum += self.cov[i][j] * x[j];
-            }
-            px[i] = sum;
+        for (px_i, row) in px.iter_mut().zip(self.cov.iter()) {
+            *px_i = row.iter().zip(x.iter()).map(|(c, xj)| c * xj).sum();
         }
-        let mut xpx = 0.0;
-        for i in 0..DIM {
-            xpx += x[i] * px[i];
-        }
+        let xpx: f64 = x.iter().zip(px.iter()).map(|(xi, pxi)| xi * pxi).sum();
         let denom = FORGETTING_FACTOR + xpx;
         if denom <= 1e-12 || !denom.is_finite() {
             return;
@@ -102,14 +95,14 @@ impl OnlinePriceModel {
         let pred = self.predict_drift(features);
         let err = realized_delta_p - pred;
         let mut k = [0.0; DIM];
-        for i in 0..DIM {
-            k[i] = px[i] / denom;
-            self.weights[i] += k[i] * err;
+        for ((ki, pxi), wi) in k.iter_mut().zip(px.iter()).zip(self.weights.iter_mut()) {
+            *ki = pxi / denom;
+            *wi += *ki * err;
         }
         let inv_lambda = 1.0 / FORGETTING_FACTOR;
-        for i in 0..DIM {
-            for j in 0..DIM {
-                self.cov[i][j] = (self.cov[i][j] - k[i] * px[j]) * inv_lambda;
+        for (row, &ki) in self.cov.iter_mut().zip(k.iter()) {
+            for (cell, &pxj) in row.iter_mut().zip(px.iter()) {
+                *cell = (*cell - ki * pxj) * inv_lambda;
             }
         }
         self.updates += 1;

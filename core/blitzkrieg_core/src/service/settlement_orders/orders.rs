@@ -97,9 +97,9 @@ impl Core {
         now_ms: i64,
     ) -> CoreResult<(OrderId, OrderStatus)> {
         if req.side == Side::Buy {
-            // Same entry gate as `place`: a pending opening order is an opening
-            // order, however it is submitted.
+            // Same entry gate as `place`, plus maintenance-window guard.
             self.audit_entry_gate()?;
+            self.refuse_maintenance_entry(&req, now_ms)?;
         }
         // The #202 equity-relative cap is a percentage of the account as it is
         // AT SUBMISSION, so the gate is handed the live balance here — the same

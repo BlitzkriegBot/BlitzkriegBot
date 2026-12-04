@@ -185,15 +185,42 @@ pub async fn spawn_if_configured(
                 tick.tick().await;
             }
 
-            // 1) Cancels always run immediately (never throttled by 429 entry backoff).
+            // 1) Cancels always run immediately (never throttled by 429 entry backoff)
+            //    and dispatch concurrently so N resting cancels never serialize.
             let mut cancel_strikes = 0u32;
-            for id in host.take_pending_cancels("polymarket").await {
-                match venue.cancel(id.clone()).await {
-                    Ok(()) => host.note_orphan_cancelled(&id).await,
-                    Err(e) => {
-                        cancel_strikes += 1;
-                        eprintln!("polymarket-extension: venue cancel failed for {id}: {e}");
-                        host.report_error(e).await;
+            let cancel_ids = host.take_pending_cancels("polymarket").await;
+            if cancel_ids.len() <= 1 {
+                for id in cancel_ids {
+                    match venue.cancel(id.clone()).await {
+                        Ok(()) => host.note_orphan_cancelled(&id).await,
+                        Err(e) => {
+                            cancel_strikes += 1;
+                            eprintln!("polymarket-extension: venue cancel failed for {id}: {e}");
+                            host.report_error(e).await;
+                        }
+                    }
+                }
+            } else {
+                let mut cancel_set = tokio::task::JoinSet::new();
+                for id in cancel_ids {
+                    let venue = Arc::clone(&venue);
+                    cancel_set.spawn(async move {
+                        let res = venue.cancel(id.clone()).await;
+                        (id, res)
+                    });
+                }
+                while let Some(joined) = cancel_set.join_next().await {
+                    match joined {
+                        Ok((id, Ok(()))) => host.note_orphan_cancelled(&id).await,
+                        Ok((id, Err(e))) => {
+                            cancel_strikes += 1;
+                            eprintln!("polymarket-extension: venue cancel failed for {id}: {e}");
+                            host.report_error(e).await;
+                        }
+                        Err(e) => {
+                            cancel_strikes += 1;
+                            eprintln!("polymarket-extension: cancel task join error: {e}");
+                        }
                     }
                 }
             }

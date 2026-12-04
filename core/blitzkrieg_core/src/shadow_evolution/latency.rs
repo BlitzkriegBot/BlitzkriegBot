@@ -129,17 +129,27 @@ impl LatencyProfile {
 }
 
 /// Tracks Sim-to-Real alignment between the baseline shadow twin and real live
-/// trades for the same strategy. If divergence exceeds tolerance, evolution
-/// pauses so a miscalibrated shadow cannot push bad parameters to live.
+/// trades for the same strategy, plus post-Dec-14 adverse-selection (toxic fill)
+/// and fill-rate collapse telemetry. If divergence exceeds tolerance, evolution
+/// pauses and alerts so a miscalibrated shadow cannot push bad parameters to live.
 #[derive(Debug, Clone, Default)]
 pub struct CalibrationTracker {
     live_pnls: VecDeque<Decimal>,
     baseline_pnls: VecDeque<Decimal>,
+    live_fills: VecDeque<bool>,
+    toxic_fills: VecDeque<bool>,
 }
 
 impl CalibrationTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.live_pnls.clear();
+        self.baseline_pnls.clear();
+        self.live_fills.clear();
+        self.toxic_fills.clear();
     }
 
     pub fn record_live(&mut self, net_pnl: Decimal) {
@@ -150,12 +160,29 @@ impl CalibrationTracker {
         push_bounded(&mut self.baseline_pnls, net_pnl, CALIBRATION_CAP);
     }
 
+    /// Record whether a live entry attempt filled and whether a filled entry
+    /// suffered immediate adverse selection ("toxic fill").
+    pub fn record_live_fill_outcome(&mut self, filled: bool, toxic: bool) {
+        push_bounded(&mut self.live_fills, filled, CALIBRATION_CAP);
+        if filled {
+            push_bounded(&mut self.toxic_fills, toxic, CALIBRATION_CAP);
+        }
+    }
+
     pub fn live_samples(&self) -> usize {
         self.live_pnls.len()
     }
 
     pub fn baseline_samples(&self) -> usize {
         self.baseline_pnls.len()
+    }
+
+    pub fn live_fill_rate(&self) -> Option<Decimal> {
+        bool_rate_of(&self.live_fills)
+    }
+
+    pub fn toxic_fill_rate(&self) -> Option<Decimal> {
+        bool_rate_of(&self.toxic_fills)
     }
 
     /// Returns `true` when either side has fewer than `min_samples` trades or
@@ -175,6 +202,48 @@ impl CalibrationTracker {
         }
         Some((win_rate_of(&self.live_pnls) - win_rate_of(&self.baseline_pnls)).abs())
     }
+
+    /// Returns a human-readable alert reason if Sim-to-Real win-rate drift,
+    /// toxic-fill rate, or fill-rate collapse breaches safety thresholds.
+    pub fn drift_alert_reason(
+        &self,
+        min_samples: usize,
+        max_wr_gap: Decimal,
+        max_toxic_rate: Decimal,
+        min_fill_rate: Decimal,
+    ) -> Option<String> {
+        if !self.is_aligned(min_samples, max_wr_gap) {
+            let gap = self.win_rate_gap().unwrap_or(Decimal::ZERO);
+            return Some(format!(
+                "sim_to_real_wr_drift: live vs shadow win-rate gap {gap} > {max_wr_gap}"
+            ));
+        }
+        if self.toxic_fills.len() >= min_samples
+            && let Some(rate) = self.toxic_fill_rate()
+            && rate > max_toxic_rate
+        {
+            return Some(format!(
+                "toxic_fill_rate_high: adverse-selection fill rate {rate} > {max_toxic_rate}"
+            ));
+        }
+        if self.live_fills.len() >= min_samples
+            && let Some(rate) = self.live_fill_rate()
+            && rate < min_fill_rate
+        {
+            return Some(format!(
+                "fill_rate_collapse: live fill rate {rate} < {min_fill_rate}"
+            ));
+        }
+        None
+    }
+}
+
+fn bool_rate_of(buf: &VecDeque<bool>) -> Option<Decimal> {
+    if buf.is_empty() {
+        return None;
+    }
+    let trues = buf.iter().filter(|v| **v).count();
+    Some(Decimal::from(trues as u64) / Decimal::from(buf.len() as u64))
 }
 
 fn push_bounded<T>(buf: &mut VecDeque<T>, val: T, cap: usize) {
@@ -254,5 +323,32 @@ mod tests {
             ct.record_live(if i < 4 { dec!(0.20) } else { dec!(-0.40) });
         }
         assert!(!ct.is_aligned(10, dec!(0.25)));
+    }
+
+    #[test]
+    fn calibration_tracker_flags_toxic_fill_and_fill_rate_collapse() {
+        let mut ct = CalibrationTracker::new();
+        for i in 0..10 {
+            ct.record_live_fill_outcome(true, i < 6);
+        }
+        let reason = ct.drift_alert_reason(10, dec!(0.25), dec!(0.40), dec!(0.20));
+        assert!(
+            reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("toxic_fill_rate_high")),
+            "expected toxic fill alert, got {reason:?}"
+        );
+
+        ct.reset();
+        for i in 0..10 {
+            ct.record_live_fill_outcome(i == 0, false);
+        }
+        let reason2 = ct.drift_alert_reason(10, dec!(0.25), dec!(0.40), dec!(0.20));
+        assert!(
+            reason2
+                .as_deref()
+                .is_some_and(|r| r.starts_with("fill_rate_collapse")),
+            "expected fill rate collapse alert, got {reason2:?}"
+        );
     }
 }

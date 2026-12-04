@@ -3,7 +3,7 @@
 //! `service/strategies.rs` (pure code motion).
 
 use crate::model::{CoreError, CoreErrorCode, CoreResult};
-use crate::risk::account_store::STRATEGIES_SETTING;
+use crate::risk::account_store::{AUTO_ROUTE_SETTING, STRATEGIES_SETTING};
 use blitzkrieg_market_api::net::now_ms;
 
 use super::Core;
@@ -399,9 +399,95 @@ impl Core {
     ///   `set_account_strategies_persisting` demotes it to EXITS-ONLY so
     ///   stop-loss and closing exits continue uninterrupted.
     /// - Never runs in backtest/replay mode (`self.replay_sched()`).
+    /// Read whether automatic regime-based strategy routing is enabled for one
+    /// account (persisted in SQLite `account_settings` via `StoreApi` under key
+    /// `strategy.auto_route`). When SQLite is attached, absence defaults to
+    /// `false` so unconfigured accounts are never silently overwritten; when no
+    /// DB is attached (in-memory tests), falls back to the guard flag.
+    pub fn account_auto_route_enabled(&self, account_id: Option<&str>) -> bool {
+        let acct = account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.accounts.active_id().as_str());
+        if let Some(db) = self.account_risk_db.as_ref() {
+            if let Ok(all) = db.load_settings() {
+                return all
+                    .get(acct)
+                    .and_then(|m| m.get(AUTO_ROUTE_SETTING))
+                    .map(|v| {
+                        matches!(
+                            v.trim().to_ascii_lowercase().as_str(),
+                            "1" | "true" | "on" | "yes"
+                        )
+                    })
+                    .unwrap_or(false);
+            }
+            return false;
+        }
+        self.spot_panic_guard.auto_route_enabled()
+    }
+
+    /// Persist per-account automatic strategy routing (`account_settings` key
+    /// `strategy.auto_route`) through `StoreApi` and keep the guard's summary
+    /// flag aligned.
+    pub fn set_account_auto_route(
+        &mut self,
+        account_id: Option<&str>,
+        enabled: bool,
+    ) -> CoreResult<(String, bool)> {
+        let target = account_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.accounts.active_id().as_str())
+            .to_string();
+        let acct_id = crate::account::AccountId::from(target.as_str());
+        self.accounts.require(&acct_id)?;
+        if let Some(db) = self.account_risk_db.clone() {
+            db.save_setting(
+                acct_id.as_str(),
+                AUTO_ROUTE_SETTING,
+                Some(if enabled { "true" } else { "false" }),
+            )
+            .map_err(|e| {
+                CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!("strategy.auto_route.set: SQLite 落盘失败（{e}）"),
+                )
+            })?;
+            let any_on = self
+                .accounts
+                .account_list()
+                .into_iter()
+                .any(|a| self.account_auto_route_enabled(Some(a.id.as_str())));
+            self.spot_panic_guard.set_auto_route(any_on);
+        } else {
+            self.spot_panic_guard.set_auto_route(enabled);
+        }
+        Ok((target, enabled))
+    }
+
     pub fn apply_auto_strategy_routing(&mut self, actor: &str, now_ms: i64) -> AutoRouteSyncReport {
+        self.apply_auto_strategy_routing_for(None, actor, now_ms)
+    }
+
+    pub fn apply_auto_strategy_routing_for(
+        &mut self,
+        only_account: Option<&str>,
+        actor: &str,
+        now_ms: i64,
+    ) -> AutoRouteSyncReport {
         let regime = self.spot_panic_guard.regime_wire_name().to_string();
-        if !self.spot_panic_guard.auto_route_enabled() || self.replay_sched() {
+        if self.replay_sched() {
+            return AutoRouteSyncReport {
+                regime,
+                applied: false,
+                target_strategies: Vec::new(),
+                enabled: Vec::new(),
+                disabled: Vec::new(),
+                kept_exits_only: Vec::new(),
+            };
+        }
+        if self.account_risk_db.is_none() && !self.spot_panic_guard.auto_route_enabled() {
             return AutoRouteSyncReport {
                 regime,
                 applied: false,
@@ -502,17 +588,33 @@ impl Core {
             target.iter().map(|s| s.as_str()).collect();
         let reason = format!("auto_route({regime})");
 
-        // 1. Sync per-account SQLite & scope assignments (drives WebUI strategy switches).
-        // Strictly keep only `target` (+ exempt `cross_venue_arb` if already active).
+        // 1. Sync ONLY accounts whose per-account `strategy.auto_route` setting
+        // in SQLite (`StoreApi`) is explicitly enabled. Accounts with auto_route
+        // off or unset are NEVER overwritten.
         let mut kept_exits_only = Vec::new();
+        let mut enabled = Vec::new();
+        let mut disabled = Vec::new();
         if self.account_risk_db.is_some() {
+            let only_trimmed = only_account.map(str::trim).filter(|s| !s.is_empty());
             let active_accounts: Vec<(crate::account::AccountId, Vec<String>)> = self
                 .accounts
                 .account_list()
                 .into_iter()
                 .filter(|a| matches!(a.status, crate::account::AccountStatus::Active))
+                .filter(|a| only_trimmed.is_none_or(|t| a.id.as_str() == t))
+                .filter(|a| self.account_auto_route_enabled(Some(a.id.as_str())))
                 .map(|a| (a.id.clone(), a.strategies.clone()))
                 .collect();
+            if active_accounts.is_empty() {
+                return AutoRouteSyncReport {
+                    regime,
+                    applied: false,
+                    target_strategies: target,
+                    enabled,
+                    disabled,
+                    kept_exits_only,
+                };
+            }
             for (acct_id, current) in active_accounts {
                 let mut next: Vec<String> = current
                     .iter()
@@ -525,6 +627,16 @@ impl Core {
                     }
                 }
                 if next != current {
+                    for s in &next {
+                        if !current.contains(s) && !enabled.contains(s) {
+                            enabled.push(s.clone());
+                        }
+                    }
+                    for s in &current {
+                        if !next.contains(s) && !disabled.contains(s) {
+                            disabled.push(s.clone());
+                        }
+                    }
                     match self
                         .set_account_strategies_persisting(&acct_id, next, actor, &reason, now_ms)
                     {
@@ -545,9 +657,17 @@ impl Core {
                     }
                 }
             }
+            return AutoRouteSyncReport {
+                regime,
+                applied: true,
+                target_strategies: target,
+                enabled,
+                disabled,
+                kept_exits_only,
+            };
         }
 
-        // 2. Sync global engine toggles across ALL installed non-exempt strategies.
+        // 2. Fallback for DB-less in-memory unit tests: sync engine toggles.
         let before_enabled: std::collections::HashSet<String> =
             self.enabled_strategy_names().into_iter().collect();
         let mut enabled = Vec::new();
@@ -638,6 +758,8 @@ mod auto_route_tests {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
                 "late_favorite",
+                "consensus_favorite",
+                "whale_follow",
                 "gamma_spread_scalp",
                 "spot_lead_scalp",
                 "open_anchor_scalp",
@@ -653,17 +775,24 @@ mod auto_route_tests {
             engine.set_strategy_enabled("twap_sniper", true);
             engine.set_strategy_enabled("cross_venue_arb", true);
             engine.set_strategy_enabled("panic_tail_scalp", true);
+            engine.set_strategy_enabled("obi_micro_reversion", true);
+            engine.set_strategy_enabled("gamma_spread_scalp", true);
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime: enables normal-confidence strategies, disables both
-        // panic_tail_scalp and non-target twap_sniper, and leaves cross_venue_arb untouched.
+        // Normal regime: enables +EV hold-to-settlement strategies, disables
+        // spread-bleeding scalpers + panic_tail_scalp + twap_sniper, and leaves
+        // cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
         let en1 = core.enabled_strategy_names();
         assert!(en1.contains(&"late_favorite".to_string()));
-        assert!(en1.contains(&"gamma_spread_scalp".to_string()));
+        assert!(en1.contains(&"consensus_favorite".to_string()));
+        assert!(en1.contains(&"whale_follow".to_string()));
+        assert!(!en1.contains(&"gamma_spread_scalp".to_string()));
+        assert!(!en1.contains(&"obi_micro_reversion".to_string()));
+        assert!(!en1.contains(&"open_anchor_scalp".to_string()));
         assert!(!en1.contains(&"panic_tail_scalp".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
         assert!(en1.contains(&"cross_venue_arb".to_string()));
@@ -675,17 +804,21 @@ mod auto_route_tests {
         core.tick(t0 + 1_000).expect("tick");
         let en2 = core.enabled_strategy_names();
         assert!(!en2.contains(&"late_favorite".to_string()));
+        assert!(!en2.contains(&"consensus_favorite".to_string()));
         assert!(!en2.contains(&"gamma_spread_scalp".to_string()));
+        assert!(!en2.contains(&"obi_micro_reversion".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_tail_scalp".to_string()));
-        assert!(en2.contains(&"obi_micro_reversion".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
         // After full cooldown (1800s), tick recovers back to Normal -> re-enables late_favorite!
         core.tick(t0 + 1_802_000).expect("tick");
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"late_favorite".to_string()));
+        assert!(en3.contains(&"consensus_favorite".to_string()));
+        assert!(en3.contains(&"whale_follow".to_string()));
         assert!(!en3.contains(&"panic_tail_scalp".to_string()));
+        assert!(!en3.contains(&"obi_micro_reversion".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
     }

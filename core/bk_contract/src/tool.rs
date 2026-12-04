@@ -3,7 +3,7 @@
 //! Extends BlitzkriegBot's canonical plugin surface beyond trading venues
 //! ([`crate::MarketPlugin`]) and notification channels ([`crate::NotifyPlugin`])
 //! to cover autonomous, analytical, and data-acquisition tool plugins (such as
-//! `tools/onchain_pull` and `tools/strategy_miner`).
+//! `extensions/onchain_pull` and `extensions/strategy_miner`).
 //!
 //! Design invariants:
 //! - Leaf contract only: zero I/O, zero kernel internals, object-safe async via

@@ -29,9 +29,22 @@ impl Core {
         // history — dropping the row would make realized PnL vanish from the
         // page mid-session.
         let mut names = self.strategy_names();
+        // When no engine is attached (e.g. engine-less unit tests), fall back
+        // to accounting keys so closed-trade slices remain visible. When an
+        // engine IS attached, only include an uninstalled/deleted strategy name
+        // if it still holds open exposure — deleted strategies with no open
+        // positions must not linger as ghost rows (blank source, dead toggle)
+        // in the Strategies list (their trade history remains in `trades`).
+        let engine_attached = self.engine.is_some();
         for k in self.strategy_accounting.keys() {
             if let Some(name) = k.split('\u{1}').next()
                 && !names.iter().any(|n| n == name)
+                && (!engine_attached
+                    || self
+                        .positions
+                        .open_positions()
+                        .iter()
+                        .any(|p| p.strategy == name))
             {
                 names.push(name.to_string());
             }

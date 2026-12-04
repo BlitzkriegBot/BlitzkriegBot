@@ -127,14 +127,18 @@ export const strategyApi = {
   /** E13: undo the last accepted promotion of one strategy (一键回滚). */
   rollbackStrategy: (strategy: string) =>
     request<CommandDoc>('/command', { method: 'POST', body: `rollback ${strategy}` }),
-  /** Regime Detector + Shadow Engine Auto-Strategy Router readout. */
-  strategyAutoRoute: () =>
-    request<StrategyAutoRouteStatusDoc>('/strategy-auto-route'),
-  /** Toggle Regime-based automatic strategy routing (`{ enabled }`). */
-  setStrategyAutoRoute: (enabled: boolean) =>
+  /** Regime Detector + Shadow Engine Auto-Strategy Router readout (per-account). */
+  strategyAutoRoute: (accountId?: string | null) =>
+    request<StrategyAutoRouteStatusDoc>(
+      '/strategy-auto-route',
+      undefined,
+      accountId ? { accountId } : undefined,
+    ),
+  /** Toggle Regime-based automatic strategy routing for one account (`{ enabled, accountId }`). */
+  setStrategyAutoRoute: (enabled: boolean, accountId?: string | null) =>
     request<StrategyAutoRouteSetDoc>('/strategy-auto-route/set', {
       method: 'POST',
-      body: JSON.stringify({ enabled }),
+      body: JSON.stringify(accountId ? { enabled, accountId } : { enabled }),
     }),
 }
 
@@ -151,6 +155,7 @@ export interface ShadowTopVariantDoc {
 }
 
 export interface StrategyAutoRouteStatusDoc {
+  accountId?: string
   enabled: boolean
   guardEnabled: boolean
   regime: 'normal_confidence' | 'low_liquidity' | 'extreme_panic' | string

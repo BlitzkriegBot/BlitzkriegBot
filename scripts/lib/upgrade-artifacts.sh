@@ -32,6 +32,49 @@
 # STAGE layout: bin/<name>, dylibs/<rel_dir>/<name>, dylibs.list, dist/,
 # lua_strategies/, scripts/.
 
+# Discover every binary-producing extension under `<wt_dir>/extensions/*`
+# dynamically (no hardcoded plugin whitelist). Scans each
+# `extensions/*/Cargo.toml` for `[[bin]]` targets (or `src/main.rs`), setting:
+#   EXT_BIN_ARTIFACTS  space-separated binary names to append to ARTIFACTS
+#   EXT_BIN_PKGS       space-separated `-p <pkg>` flags for `cargo build`
+ua_discover_extension_bins() {
+  wt_dir="$1"
+  EXT_BIN_ARTIFACTS=""
+  EXT_BIN_PKGS=""
+  [ -d "$wt_dir/extensions" ] || return 0
+  for ext_dir in "$wt_dir/extensions"/*; do
+    [ -d "$ext_dir" ] || continue
+    manifest="$ext_dir/Cargo.toml"
+    [ -f "$manifest" ] || continue
+    pkg=$(awk '
+      /^\[package\]/ { in_pkg=1; next }
+      /^\[/ { in_pkg=0 }
+      in_pkg && /^[[:space:]]*name[[:space:]]*=/ {
+        sub(/^[^"]*"/, ""); sub(/".*$/, ""); print; exit
+      }
+    ' "$manifest")
+    [ -n "$pkg" ] || continue
+    bins=$(awk '
+      /^\[\[bin\]\]/ { in_bin=1; next }
+      /^\[/ { in_bin=0 }
+      in_bin && /^[[:space:]]*name[[:space:]]*=/ {
+        sub(/^[^"]*"/, ""); sub(/".*$/, ""); print
+      }
+    ' "$manifest")
+    if [ -z "$bins" ] && [ -f "$ext_dir/src/main.rs" ]; then
+      bins="$pkg"
+    fi
+    if [ -n "$bins" ]; then
+      EXT_BIN_PKGS="$EXT_BIN_PKGS -p $pkg"
+      for b in $bins; do
+        EXT_BIN_ARTIFACTS="$EXT_BIN_ARTIFACTS $b"
+      done
+    fi
+  done
+  EXT_BIN_ARTIFACTS=$(printf '%s' "$EXT_BIN_ARTIFACTS" | sed 's/^ *//')
+  EXT_BIN_PKGS=$(printf '%s' "$EXT_BIN_PKGS" | sed 's/^ *//')
+}
+
 # Classify changed repo-relative paths into the 5 upgrade buckets.
 # Reads INCLUDE_STRATEGIES (0/1) and CLEAN_BUILD (0/1); sets NEED_CORE,
 # NEED_WEBUI, NEED_RUST_STRATEGIES, NEED_LUA_STRATEGIES, NEED_SCRIPTS.

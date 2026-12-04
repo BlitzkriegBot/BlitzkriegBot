@@ -8,8 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 ### Added
 
 - **独立策略挖掘引擎与统一工具类插件 API（PR #498、#499）**：
-  - 新增独立策略挖掘引擎 `tools/strategy_miner`（`blitzkrieg-strategy-miner`），实现 8 大行情机制种子库、确定性基因组变异、经验预筛、合规 Lua 策略包生成与 SHA-256 签名、Stone 权威 `+EV` 回测淘汰及与影子进化 / 智能交易的 IPC 热重载闭环（PR #498）。
-  - 在 `core/bk_contract/src/tool.rs` 新增无 I/O 叶子契约 `ToolPlugin` / `ToolPluginRegistry` 与 `ExtensionType::Tool`，将 `tools/strategy_miner`（`StrategyMinerToolPlugin`）与 `tools/onchain_pull`（`OnchainPullToolPlugin`）全部迁移至统一工具插件面（PR #499）。
+  - 新增独立策略挖掘引擎 `extensions/strategy_miner`（`blitzkrieg-strategy-miner`），实现 8 大行情机制种子库、确定性基因组变异、经验预筛、合规 Lua 策略包生成与 SHA-256 签名、Stone 权威 `+EV` 回测淘汰及与影子进化 / 智能交易的 IPC 热重载闭环（PR #498）。
+  - 在 `core/bk_contract/src/tool.rs` 新增无 I/O 叶子契约 `ToolPlugin` / `ToolPluginRegistry` 与 `ExtensionType::Tool`，将 `extensions/strategy_miner`（`StrategyMinerToolPlugin`）与 `extensions/onchain_pull`（`OnchainPullToolPlugin`）全部迁移至统一工具插件面（PR #499）。
   - 网关新增 `/api/strategy-miner/{status,run,stop}` 与只读 `GET /api/tool-plugins`；WebUI 在「策略 → 进化」页内置策略挖掘控制台（`StrategyMinerCard.vue`），并在插件页（`Plugins.vue`）新增只读工具插件注册表与实时健康探测（PR #499）。
 
 ### Fixed
@@ -35,7 +35,7 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 0.4.2 → 0.4.3 的核心升级主线：
 
 - **智能交易完整闭环（Smart Money Reverse-to-Strategy）**：
-  - 落地 `tools/onchain_pull/src/radar.rs`、`smart_money.scan` / `smart_money.analyze` 只读 IPC、网关 `/api/smart-money/scan` & `/api/smart-money/analyze`、前端 `SmartTradingPage.vue` 完整四步量化研究流（全网雷达扫榜 → 单地址行为指纹逆向 → Blueprint JSON 合成落盘 → 样本外 `mode=verify, slippageTicks=1` 回测验真）。
+  - 落地 `extensions/onchain_pull/src/radar.rs`、`smart_money.scan` / `smart_money.analyze` 只读 IPC、网关 `/api/smart-money/scan` & `/api/smart-money/analyze`、前端 `SmartTradingPage.vue` 完整四步量化研究流（全网雷达扫榜 → 单地址行为指纹逆向 → Blueprint JSON 合成落盘 → 样本外 `mode=verify, slippageTicks=1` 回测验真）。
   - 全面迁移至 Polymarket Data API v2（`/v2/leaderboard`、`/v2/trades`、`data` 信封与 `snake_case` 字段），钱包成交拉取升级为 6 并发，并为网关配置 45s/30s IPC 读取超时预算。
 - **蓝图策略 v2 与全仓迁移**：
   - 统一 `BlueprintSchema`（`blueprint.schema` IPC + `GET /api/blueprint/schema`）、`UnifiedTickView` 与原生 Rust `BlueprintStrategy`，将仓库内 20 个策略迁移为等效 v2 蓝图，以 `late_favorite` 作为默认新手模板，并修复画布预载拒绝 v2 文档的问题。

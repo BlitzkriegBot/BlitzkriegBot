@@ -153,6 +153,36 @@ impl Core {
             // `StrategySignal` stamp (old files are never rewritten either
             // way, so history stays stable).
             let reason = exit_reason_from_strategy_tag(&intent.reason);
+            // Anti-instant-spread-stop-loss guard: strategy-emitted `stop_loss`
+            // intents must respect the account's `exit_grace_sec` (default 3s)
+            // whenever the live two-sided mid has not crashed past the kernel's
+            // stop_loss_pct, so a fresh maker fill is never instantaneously
+            // dumped as a Taker on tick 0–2s by the initial bid-ask spread.
+            // `ThesisDeathExit`, `TakeProfit`, `TimeExit`, and real crashes
+            // are unaffected.
+            if reason == ExitReason::StopLoss {
+                let exit_cfg = self.exit_config_for(&pos.account_id);
+                let grace = exit_cfg.exit_grace_sec;
+                let hold_sec = (now_ms.saturating_sub(pos.entered_at_ms)) / 1_000;
+                if grace > 0 && hold_sec < grace {
+                    let mid_crashed = self.books.get(&pos.token_id).is_some_and(|b| {
+                        let view = crate::exit_policy::BookView::from_book(b, b.received_ms);
+                        view.mid_price > Decimal::ZERO
+                            && crate::exit_policy::pnl_pct(view.mid_price, pos.entry_price)
+                                <= -exit_cfg.stop_loss_pct
+                    });
+                    if !mid_crashed {
+                        tracing::debug!(
+                            token = %pos.token_id,
+                            strategy = %pos.strategy,
+                            hold_sec,
+                            grace,
+                            "strategy stop_loss withheld during exit_grace_sec window"
+                        );
+                        continue;
+                    }
+                }
+            }
             // #935 fix 2: a TP-class close may rest as a maker (the advisory
             // rides the intent; the gate + the driver's own `use_maker` have
             // to agree). Stops and time outs never convert — #915's

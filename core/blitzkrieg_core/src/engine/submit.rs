@@ -1225,21 +1225,24 @@ impl Engine {
     /// source and warn-skip).
     pub fn unregister_user_strategy(&mut self, name: &str) -> Result<bool, String> {
         self.bump_inputs();
-        let Some(idx) = self
+        if let Some(idx) = self
             .strategies
             .iter()
             .position(|s| s.strategy.name() == name)
-        else {
-            return Ok(false);
-        };
-        if self.strategies[idx].enabled {
-            return Err(format!(
-                "strategy {name} is ENABLED — disable it first (strategy.enable {name} false)"
-            ));
+        {
+            if self.strategies[idx].enabled {
+                return Err(format!(
+                    "strategy {name} is ENABLED — disable it first (strategy.enable {name} false)"
+                ));
+            }
+            self.strategies.remove(idx);
+            self.package_sources.remove(name);
+            return Ok(true);
         }
-        self.strategies.remove(idx);
-        self.package_sources.remove(name);
-        Ok(true)
+        // Scope may already have been torn down when disabled; still remove
+        // sticky package provenance so the deleted/unloaded strategy vanishes
+        // from `strategy.list` and `strategy_stats`.
+        Ok(self.package_sources.remove(name).is_some())
     }
 
     /// Remove EVERY scope instance of `name` while keeping the package's

@@ -45,7 +45,7 @@ strategy-logic = { path = "../../user_layer/strategy_logic" }
 # The #352 on-chain pull entry point: the `--onchain-pull` dispatch lives in
 # the bin (main.rs) and calls into the implementation crate — same seam the
 # kernel used to own.
-blitzkrieg-onchain-pull = { path = "../../tools/onchain_pull" }
+blitzkrieg-onchain-pull = { path = "../../extensions/onchain_pull" }
 anyhow = { workspace = true }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde_json = "1"

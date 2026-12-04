@@ -1090,3 +1090,76 @@ fn ceiling_tp_banks_near_certain_win_at_098_for_high_entry_and_holders() {
         .is_none()
     );
 }
+
+#[test]
+fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
+    let cfg = ExitConfig::default();
+    assert!(cfg.simple_exit_enabled);
+    assert_eq!(cfg.exit_grace_sec, 3);
+    let st = ExitState::new(dec!(0.40), 0);
+    // Initial bid-ask spread dip right after maker fill: entry 0.40, bid 0.35
+    // (-12.5% <= -12% stop), ask 0.40 -> mid 0.375 (-6.25% > -12%), wick 6.67%
+    // (< 8% wick guard so only the grace guard holds it).
+    let dip = book(0.35, 0.40);
+    for hold_sec in [0, 1, 2] {
+        assert!(
+            decide_exit(ExitTickInput {
+                entry_price: dec!(0.40),
+                book: Some(&dip),
+                fallback_price: None,
+                time_left_sec: 600,
+                hold_sec,
+                state: &st,
+                now_ms: hold_sec * 1_000,
+                cfg: &cfg,
+            })
+            .is_none(),
+            "spread-only StopLoss must not fire during exit_grace_sec (hold_sec={hold_sec})"
+        );
+    }
+    // Once exit_grace_sec elapses, protective StopLoss fires normally.
+    let d = decide_exit(ExitTickInput {
+        entry_price: dec!(0.40),
+        book: Some(&dip),
+        fallback_price: None,
+        time_left_sec: 600,
+        hold_sec: 3,
+        state: &st,
+        now_ms: 3_000,
+        cfg: &cfg,
+    })
+    .expect("StopLoss must fire once exit_grace_sec has elapsed");
+    assert_eq!(d.reason, ExitReason::StopLoss);
+    assert!(!d.use_maker);
+
+    // Genuine crash during grace period (mid 0.31 = -22.5% <= -12%) still cuts
+    // immediately so the single-loss bottom line (#963) is never weakened.
+    let crash = book(0.30, 0.32);
+    let c = decide_exit(ExitTickInput {
+        entry_price: dec!(0.40),
+        book: Some(&crash),
+        fallback_price: None,
+        time_left_sec: 600,
+        hold_sec: 1,
+        state: &st,
+        now_ms: 1_000,
+        cfg: &cfg,
+    })
+    .expect("real mid-confirmed crash must still fire StopLoss immediately");
+    assert_eq!(c.reason, ExitReason::StopLoss);
+
+    // Profit-side ceiling TP still fires immediately even at hold_sec == 0.
+    let b98 = book(0.98, 0.99);
+    let tp = decide_exit(ExitTickInput {
+        entry_price: dec!(0.40),
+        book: Some(&b98),
+        fallback_price: None,
+        time_left_sec: 600,
+        hold_sec: 0,
+        state: &st,
+        now_ms: 0,
+        cfg: &cfg,
+    })
+    .expect("TakeProfit remains active during grace period");
+    assert_eq!(tp.reason, ExitReason::TakeProfit);
+}

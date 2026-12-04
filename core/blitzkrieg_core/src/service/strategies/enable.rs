@@ -541,11 +541,23 @@ impl Core {
                 *entry = (v.sample_count, v.profit_factor, v.total_pnl_usd);
             }
         }
+        let in_panic = self.spot_panic_guard.is_panic();
         for (strat, &(samples, pf, pnl)) in &best_by_strategy {
-            if samples >= 10
+            // In Normal/Elevated regimes, allow any installed compatible +EV
+            // strategy (including all `*_maker` and mined `sm_*` strategies,
+            // excluding panic-only strategies) to be dynamically promoted once
+            // it clears `samples >= 5`, `pnl > 0`, `pf > 1.05`. In Panic mode,
+            // only panic-exempt / panic-pool strategies may be promoted.
+            let regime_allowed = if in_panic {
+                self.spot_panic_guard.is_strategy_exempt(strat)
+                    || eligible_pool.contains(strat.as_str())
+            } else {
+                !strat.starts_with("panic_") || eligible_pool.contains(strat.as_str())
+            };
+            if samples >= 5
                 && pnl > rust_decimal::Decimal::ZERO
-                && pf > rust_decimal_macros::dec!(1.20)
-                && eligible_pool.contains(strat.as_str())
+                && pf > rust_decimal_macros::dec!(1.05)
+                && regime_allowed
                 && installed.contains(strat)
                 && self.compatibility_refusal(strat).is_none()
                 && !target.iter().any(|t| t == strat)
@@ -558,7 +570,7 @@ impl Core {
                 .iter()
                 .filter(|strat| {
                     if let Some(&(samples, pf, pnl)) = best_by_strategy.get(*strat) {
-                        !(samples >= 10
+                        !(samples >= 8
                             && pnl < rust_decimal::Decimal::ZERO
                             && pf < rust_decimal_macros::dec!(0.85))
                     } else {
@@ -760,10 +772,10 @@ mod auto_route_tests {
                 "late_favorite",
                 "consensus_favorite",
                 "whale_follow",
-                "gamma_spread_scalp",
-                "spot_lead_scalp",
-                "open_anchor_scalp",
-                "obi_micro_reversion",
+                "calm_late_lockin_maker",
+                "btc_anchor_trend_maker",
+                "elevated_late_winner_maker",
+                "panic_flight_winner_maker",
                 "panic_tail_scalp",
                 "twap_sniper",
                 "cross_venue_arb",
@@ -775,14 +787,12 @@ mod auto_route_tests {
             engine.set_strategy_enabled("twap_sniper", true);
             engine.set_strategy_enabled("cross_venue_arb", true);
             engine.set_strategy_enabled("panic_tail_scalp", true);
-            engine.set_strategy_enabled("obi_micro_reversion", true);
-            engine.set_strategy_enabled("gamma_spread_scalp", true);
+            engine.set_strategy_enabled("panic_flight_winner_maker", true);
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime: enables +EV hold-to-settlement strategies, disables
-        // spread-bleeding scalpers + panic_tail_scalp + twap_sniper, and leaves
-        // cross_venue_arb untouched.
+        // Normal regime: enables +EV core + calm/anchor maker strategies,
+        // disables panic-only & non-target twap_sniper, leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
@@ -790,10 +800,10 @@ mod auto_route_tests {
         assert!(en1.contains(&"late_favorite".to_string()));
         assert!(en1.contains(&"consensus_favorite".to_string()));
         assert!(en1.contains(&"whale_follow".to_string()));
-        assert!(!en1.contains(&"gamma_spread_scalp".to_string()));
-        assert!(!en1.contains(&"obi_micro_reversion".to_string()));
-        assert!(!en1.contains(&"open_anchor_scalp".to_string()));
+        assert!(en1.contains(&"calm_late_lockin_maker".to_string()));
+        assert!(en1.contains(&"btc_anchor_trend_maker".to_string()));
         assert!(!en1.contains(&"panic_tail_scalp".to_string()));
+        assert!(!en1.contains(&"panic_flight_winner_maker".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
         assert!(en1.contains(&"cross_venue_arb".to_string()));
 
@@ -804,21 +814,20 @@ mod auto_route_tests {
         core.tick(t0 + 1_000).expect("tick");
         let en2 = core.enabled_strategy_names();
         assert!(!en2.contains(&"late_favorite".to_string()));
-        assert!(!en2.contains(&"consensus_favorite".to_string()));
-        assert!(!en2.contains(&"gamma_spread_scalp".to_string()));
-        assert!(!en2.contains(&"obi_micro_reversion".to_string()));
+        assert!(!en2.contains(&"calm_late_lockin_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_tail_scalp".to_string()));
+        assert!(en2.contains(&"panic_flight_winner_maker".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
-        // After full cooldown (1800s), tick recovers back to Normal -> re-enables late_favorite!
+        // After full cooldown (1800s), tick recovers back to Normal -> re-enables normal makers!
         core.tick(t0 + 1_802_000).expect("tick");
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"late_favorite".to_string()));
-        assert!(en3.contains(&"consensus_favorite".to_string()));
-        assert!(en3.contains(&"whale_follow".to_string()));
+        assert!(en3.contains(&"calm_late_lockin_maker".to_string()));
+        assert!(en3.contains(&"btc_anchor_trend_maker".to_string()));
         assert!(!en3.contains(&"panic_tail_scalp".to_string()));
-        assert!(!en3.contains(&"obi_micro_reversion".to_string()));
+        assert!(!en3.contains(&"panic_flight_winner_maker".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
     }

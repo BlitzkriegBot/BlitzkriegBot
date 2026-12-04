@@ -26,7 +26,7 @@
 //! - Transitioning into `Panic` fires a one-shot drain trigger so `Core::tick`
 //!   immediately cancels resting opening BUY orders for non-exempt strategies.
 //! - Strategies explicitly listed in `BK_SPOT_PANIC_EXEMPT_STRATEGIES` (default
-//!   `panic_tail_scalp`) are routed through Regime Routing
+//!   `panic_tail_scalp` + `panic_*_maker`) are routed through Regime Routing
 //!   and may still trade during `Panic` when enabled by the operator.
 //! - Recovery requires all triggers to clear AND the cooldown
 //!   (`BK_SPOT_PANIC_COOLDOWN_SECS`, default `1800s`) to elapse.
@@ -102,7 +102,15 @@ pub struct SpotPanicConfig {
 impl Default for SpotPanicConfig {
     fn default() -> Self {
         let mut exempt_strategies = HashSet::new();
-        exempt_strategies.insert("panic_tail_scalp".to_string());
+        for s in [
+            "panic_tail_scalp",
+            "panic_flight_winner_maker",
+            "panic_late_survivor_maker",
+            "panic_spot_crush_maker",
+            "panic_v_reversal_maker",
+        ] {
+            exempt_strategies.insert(s.to_string());
+        }
         Self {
             enabled: true,
             auto_route: true,
@@ -329,14 +337,40 @@ impl SpotPanicGuard {
 
     pub fn recommended_strategies(&self) -> Vec<&'static str> {
         match self.level() {
-            SpotPanicLevel::Normal => vec!["late_favorite", "consensus_favorite", "whale_follow"],
-            SpotPanicLevel::Elevated => vec!["late_favorite", "consensus_favorite"],
-            SpotPanicLevel::Panic => vec!["panic_tail_scalp"],
+            SpotPanicLevel::Normal => vec![
+                "late_favorite",
+                "consensus_favorite",
+                "whale_follow",
+                "calm_late_lockin_maker",
+                "calm_mid_spot_drift_maker",
+                "calm_range_breakout_maker",
+                "btc_anchor_trend_maker",
+                "late_btc_anchor_maker",
+                "late_fav_lockin_maker",
+                "mid_mean_reclaim_maker",
+                "open_consensus_lead_maker",
+            ],
+            SpotPanicLevel::Elevated => vec![
+                "elevated_late_winner_maker",
+                "elevated_mean_surge_maker",
+                "late_favorite",
+                "consensus_favorite",
+                "late_btc_anchor_maker",
+                "late_fav_lockin_maker",
+            ],
+            SpotPanicLevel::Panic => vec![
+                "panic_flight_winner_maker",
+                "panic_late_survivor_maker",
+                "panic_spot_crush_maker",
+                "panic_v_reversal_maker",
+                "panic_tail_scalp",
+            ],
         }
     }
 
-    /// Eligible strategy pool for the current regime that Shadow Engine 2.0
-    /// may promote when a variant proves strong `+EV`.
+    /// Curated strategy pool for the current regime. In `Normal`/`Elevated`,
+    /// Shadow Engine 2.0 may also dynamically promote any installed compatible
+    /// `+EV` strategy (such as `*_maker` or mined `sm_*` strategies).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
@@ -344,25 +378,78 @@ impl SpotPanicGuard {
                 "consensus_favorite",
                 "fresh_breakout",
                 "whale_follow",
+                "alt_beta_outperform_maker",
+                "btc_anchor_trend_maker",
+                "btc_eth_pair_sync_maker",
+                "calm_late_lockin_maker",
+                "calm_mid_spot_drift_maker",
+                "calm_range_breakout_maker",
+                "late_btc_anchor_maker",
+                "late_fav_lockin_maker",
+                "mean_reclaim_drift_maker",
+                "mid_dip_snapback_maker",
+                "mid_mean_reclaim_maker",
+                "mid_open_lag_maker",
+                "mid_spot_accel_maker",
+                "open_consensus_lead_maker",
+                "open_dip_reclaim_maker",
+                "open_spot_jump_maker",
+                "strong_open_lag_maker",
+                "tri_asset_sync_maker",
             ],
-            SpotPanicLevel::Elevated => vec!["late_favorite", "consensus_favorite", "whale_follow"],
-            SpotPanicLevel::Panic => vec!["panic_tail_scalp"],
+            SpotPanicLevel::Elevated => vec![
+                "elevated_late_winner_maker",
+                "elevated_mean_surge_maker",
+                "late_favorite",
+                "consensus_favorite",
+                "whale_follow",
+                "btc_anchor_trend_maker",
+                "late_btc_anchor_maker",
+                "late_fav_lockin_maker",
+                "mid_dip_snapback_maker",
+                "mean_reclaim_drift_maker",
+            ],
+            SpotPanicLevel::Panic => vec![
+                "panic_flight_winner_maker",
+                "panic_late_survivor_maker",
+                "panic_spot_crush_maker",
+                "panic_v_reversal_maker",
+                "panic_tail_scalp",
+            ],
         }
     }
 
-    /// Full universe of strategies managed by automatic regime routing.
-    /// Strategies outside this pool (e.g. arbitrage or operator custom labs)
-    /// are never forcibly disabled by the router.
+    /// Full universe of built-in strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
             "late_favorite",
             "consensus_favorite",
             "fresh_breakout",
             "whale_follow",
-            "gamma_spread_scalp",
-            "spot_lead_scalp",
-            "open_anchor_scalp",
-            "obi_micro_reversion",
+            "alt_beta_outperform_maker",
+            "btc_anchor_trend_maker",
+            "btc_eth_pair_sync_maker",
+            "calm_late_lockin_maker",
+            "calm_mid_spot_drift_maker",
+            "calm_range_breakout_maker",
+            "elevated_late_winner_maker",
+            "elevated_mean_surge_maker",
+            "late_btc_anchor_maker",
+            "late_fav_lockin_maker",
+            "mean_reclaim_drift_maker",
+            "mid_dip_snapback_maker",
+            "mid_mean_reclaim_maker",
+            "mid_open_lag_maker",
+            "mid_spot_accel_maker",
+            "open_consensus_lead_maker",
+            "open_dip_reclaim_maker",
+            "open_spot_jump_maker",
+            "strong_open_lag_maker",
+            "tri_asset_sync_maker",
+            "panic_flight_winner_maker",
+            "panic_late_survivor_maker",
+            "panic_spot_crush_maker",
+            "panic_v_reversal_maker",
             "panic_tail_scalp",
         ]
     }

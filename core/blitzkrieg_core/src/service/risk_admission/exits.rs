@@ -1581,20 +1581,20 @@ impl Core {
         let mut jobs: Vec<ExitJob> = Vec::new();
         let mut has_job: HashSet<String> = HashSet::new();
 
-        // Hold-to-settlement strategies keep their positions to expiry: selling
-        // a complete-set leg before redemption destroys the pair's riskless
-        // payoff ($1 per share-pair regardless of which side wins). The policy
-        // ladder therefore skips them — but only where the kernel settles
-        // locally (dry/read-only), where `drive_settlement` does the redemption.
-        // On a LIVE kernel the ladder keeps running until venue resolutions are
-        // a proven path: a position sitting unmanaged past expiry would be
-        // strictly worse than one sold early. Strategy-signal intents still
-        // close such positions everywhere — an explicit "get out" is honoured.
-        // Fast path: with every strategy a holder, the set is every strategy —
-        // and its only consumers (the ladder loop, skipped above) are gated
-        // off, so the per-tick rebuild is skipped too.
-        let settlement_holders: HashSet<String> = if !all_hold && self.config.mode.settles_locally()
-        {
+        // Unified single-source-of-truth exit path for hold-to-settlement
+        // strategies across BOTH dry and live modes (zero mode divergence):
+        //   - Single-leg positions are governed directly by
+        //     `PositionManager::check_exits_interval` using
+        //     `ExitConfig::holder_view()` (`holder_stop_pct`,
+        //     `ceiling_tp_price`, `simple_exit_enabled = true`,
+        //     `trailing_enabled = false`, `min_time_left_sec = 0`).
+        //   - Complete-set pair-arb positions (both UP and DOWN held on the
+        //     same `(account_id, condition_id)`) are protected from ladder
+        //     exits identically in dry and live so neither mode breaks a
+        //     riskless $1 pair merge/redemption.
+        //   - Offline replay (`replay_sched()`) keeps its legacy skip for
+        //     byte-identical historical backtest baselines.
+        let settlement_holders: HashSet<String> = if !all_hold {
             self.positions
                 .open_positions()
                 .iter()
@@ -1657,24 +1657,15 @@ impl Core {
                     continue;
                 };
                 if holds_settlement(&pos) {
-                    // Allow ceiling_tp_price (e.g. 0.98) to lock in near-certain
-                    // binary wins for single-leg hold-to-settlement strategies
-                    // outside replay, while preserving complete-set pair-arb
-                    // legs ($1 riskless merge/redemption) and skipping all other
-                    // ladder exits (SL/trailing/ratchet) for settlement holders.
-                    let exit_cfg = self.exit_config_for(&pos.account_id);
-                    let is_single_leg = !self.positions.open_positions().iter().any(|other| {
+                    if self.replay_sched() {
+                        continue;
+                    }
+                    let is_pair_leg = self.positions.open_positions().iter().any(|other| {
                         other.id != pos.id
                             && other.account_id == pos.account_id
                             && other.condition_id == pos.condition_id
                     });
-                    let allow_ceiling_tp = !self.replay_sched()
-                        && is_single_leg
-                        && req.reason == ExitReason::TakeProfit
-                        && exit_cfg.ceiling_tp_price > Decimal::ZERO
-                        && req.exit_price >= exit_cfg.ceiling_tp_price
-                        && req.exit_price > pos.entry_price;
-                    if !allow_ceiling_tp {
+                    if is_pair_leg {
                         continue;
                     }
                 }

@@ -1454,3 +1454,230 @@ fn the_panel_can_see_a_settled_but_unredeemed_claim() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+struct DummySettlementHolder;
+
+impl crate::strategies::EngineStrategy for DummySettlementHolder {
+    fn name(&self) -> &str {
+        "dummy_holder"
+    }
+    fn on_book(&mut self, _t: &str, _s: &crate::model::OrderbookSnapshot, _n: i64) {}
+    fn on_round(&mut self, _slot: i64, _time_left_sec: i64, _now_ms: i64) {}
+    fn holds_to_settlement(&self) -> bool {
+        true
+    }
+    fn find_candidates(
+        &mut self,
+        _ctx: &crate::strategies::StrategyCtx<'_>,
+    ) -> Vec<crate::signal::TradeSignal> {
+        Vec::new()
+    }
+}
+
+/// Dry and Live modes MUST share ONE unified exit path for hold-to-settlement
+/// strategies (zero `settles_locally()` fork):
+///   - Single-leg position dropping -55% triggers `StopLoss` in BOTH Dry & Live.
+///   - Single-leg position rallying to 0.98 triggers `TakeProfit` in BOTH Dry & Live.
+///   - Complete-set pair (UP + DOWN on same account+condition) skips ladder exits
+///     in BOTH Dry & Live so neither mode breaks a riskless $1 pair redemption.
+#[test]
+fn holder_exit_path_is_unified_across_dry_and_live_modes() {
+    for mode in [Mode::Dry, Mode::Live] {
+        let dir = scratch(&format!("holder-parity-{mode:?}"));
+        let path = |name: &str| Some(dir.join(name).to_string_lossy().to_string());
+        let build_core = || {
+            let mut c = Core::new(CoreConfig {
+                mode,
+                round_duration_sec: 300,
+                auto_exits_enabled: true,
+                risk: RiskConfig {
+                    max_order_notional: dec!(100),
+                    ..Default::default()
+                },
+                dry_seed_balance: dec!(100),
+                db_path: Some(dir.join("store.sqlite")),
+                position_log_path: path("positions.jsonl"),
+                trade_log_path: path("trades.jsonl"),
+                settlement_log_path: path("settlements.jsonl"),
+                order_log_path: path("orders.jsonl"),
+                ..Default::default()
+            });
+            c.set_balance(dec!(100));
+            let mut eng = crate::engine::Engine::new(c.config().engine_config());
+            eng.register_user_strategy(Box::new(DummySettlementHolder), "test".into())
+                .unwrap();
+            assert!(eng.set_strategy_enabled("dummy_holder", true));
+            c.enable_engine(eng);
+            c
+        };
+
+        // 1. Single-leg -55% crash -> StopLoss fires in BOTH Dry & Live.
+        {
+            let mut c = build_core();
+            let pos = c.positions.open(
+                crate::position::OpenParams {
+                    strategy: "dummy_holder".into(),
+                    asset: "BTC".into(),
+                    direction: SignalDirection::Up,
+                    token_id: "tok_up".into(),
+                    condition_id: "cond_sl".into(),
+                    entry_price: dec!(0.60),
+                    expires_at_ms: 300_000,
+                    was_maker: true,
+                    target_exit_price: None,
+                    account_id: crate::model::default_account_id(),
+                    venue: String::new(),
+                    partner_token_id: "tok_dn".into(),
+                    round_duration_sec: 300,
+                    round_slot: 1,
+                },
+                1_000,
+            );
+            c.positions
+                .apply_entry_fill(
+                    &pos.id,
+                    dec!(10),
+                    dec!(0.60),
+                    Decimal::ZERO,
+                    OrderRole::Maker,
+                )
+                .unwrap();
+            c.book_snapshot(
+                "tok_up",
+                vec![(dec!(0.25), dec!(100))],
+                vec![(dec!(0.27), dec!(100))],
+                10_000,
+            );
+            c.run_exit_checks(10_000).unwrap();
+            let sells: Vec<_> = c
+                .ome()
+                .all()
+                .into_iter()
+                .filter(|o| o.side == Side::Sell)
+                .collect();
+            assert_eq!(
+                sells.len(),
+                1,
+                "{mode:?}: single-leg -55% crash must submit StopLoss sell"
+            );
+            assert!(
+                sells[0].internal_key.contains("StopLoss"),
+                "{mode:?}: expected StopLoss key, got {}",
+                sells[0].internal_key
+            );
+        }
+
+        // 2. Single-leg 0.98 ceiling TP -> TakeProfit fires in BOTH Dry & Live.
+        {
+            let mut c = build_core();
+            let pos = c.positions.open(
+                crate::position::OpenParams {
+                    strategy: "dummy_holder".into(),
+                    asset: "BTC".into(),
+                    direction: SignalDirection::Up,
+                    token_id: "tok_up".into(),
+                    condition_id: "cond_tp".into(),
+                    entry_price: dec!(0.60),
+                    expires_at_ms: 300_000,
+                    was_maker: true,
+                    target_exit_price: None,
+                    account_id: crate::model::default_account_id(),
+                    venue: String::new(),
+                    partner_token_id: "tok_dn".into(),
+                    round_duration_sec: 300,
+                    round_slot: 1,
+                },
+                1_000,
+            );
+            c.positions
+                .apply_entry_fill(
+                    &pos.id,
+                    dec!(10),
+                    dec!(0.60),
+                    Decimal::ZERO,
+                    OrderRole::Maker,
+                )
+                .unwrap();
+            c.book_snapshot(
+                "tok_up",
+                vec![(dec!(0.98), dec!(100))],
+                vec![(dec!(0.99), dec!(100))],
+                10_000,
+            );
+            c.run_exit_checks(10_000).unwrap();
+            let sells: Vec<_> = c
+                .ome()
+                .all()
+                .into_iter()
+                .filter(|o| o.side == Side::Sell)
+                .collect();
+            assert_eq!(
+                sells.len(),
+                1,
+                "{mode:?}: single-leg 0.98 must submit ceiling TakeProfit sell"
+            );
+            assert!(
+                sells[0].internal_key.contains("TakeProfit"),
+                "{mode:?}: expected TakeProfit key, got {}",
+                sells[0].internal_key
+            );
+        }
+
+        // 3. Complete-set pair (UP + DOWN) -> ladder skipped in BOTH Dry & Live.
+        {
+            let mut c = build_core();
+            for (tok, partner, dir, px) in [
+                ("tok_up", "tok_dn", SignalDirection::Up, dec!(0.48)),
+                ("tok_dn", "tok_up", SignalDirection::Down, dec!(0.48)),
+            ] {
+                let pos = c.positions.open(
+                    crate::position::OpenParams {
+                        strategy: "dummy_holder".into(),
+                        asset: "BTC".into(),
+                        direction: dir,
+                        token_id: tok.into(),
+                        condition_id: "cond_pair".into(),
+                        entry_price: px,
+                        expires_at_ms: 300_000,
+                        was_maker: true,
+                        target_exit_price: None,
+                        account_id: crate::model::default_account_id(),
+                        venue: String::new(),
+                        partner_token_id: partner.into(),
+                        round_duration_sec: 300,
+                        round_slot: 1,
+                    },
+                    1_000,
+                );
+                c.positions
+                    .apply_entry_fill(&pos.id, dec!(10), px, Decimal::ZERO, OrderRole::Maker)
+                    .unwrap();
+            }
+            c.book_snapshot(
+                "tok_up",
+                vec![(dec!(0.10), dec!(100))],
+                vec![(dec!(0.12), dec!(100))],
+                10_000,
+            );
+            c.book_snapshot(
+                "tok_dn",
+                vec![(dec!(0.88), dec!(100))],
+                vec![(dec!(0.90), dec!(100))],
+                10_000,
+            );
+            c.run_exit_checks(10_000).unwrap();
+            let sells: Vec<_> = c
+                .ome()
+                .all()
+                .into_iter()
+                .filter(|o| o.side == Side::Sell)
+                .collect();
+            assert!(
+                sells.is_empty(),
+                "{mode:?}: complete-set pair must NOT be broken by ladder exits: {sells:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

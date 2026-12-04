@@ -1,0 +1,249 @@
+//! BlitzkriegBot Strategy Mining Engine (`blitzkrieg-strategy-miner`).
+//!
+//! Standalone plugin crate for autonomous strategy discovery, empirical regime
+//! screening, compliant Lua package generation & signing, authoritative Stone
+//! backtest `+EV` verification, and closed-loop IPC integration with Shadow
+//! Engine, Shadow Evolution, and Smart Trading.
+
+pub mod corpus;
+pub mod emitter;
+pub mod genome;
+pub mod ipc_bridge;
+pub mod pipeline;
+pub mod screener;
+pub mod stone_verifier;
+
+pub use pipeline::{MiningConfig, MiningCycleReport, run_mining_cycle, run_mining_loop};
+pub use stone_verifier::{AcceptanceGate, StoneMetrics};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus::{build_clean_corpus, parse_corpus};
+    use crate::emitter::{emit_strategy_package, sha256_hex};
+    use crate::genome::{DeterministicRng, MarketRegime, mutate_genome, seed_genomes};
+    use crate::ipc_bridge::KernelIpcClient;
+    use crate::screener::select_diverse_candidates;
+    use crate::stone_verifier::{parse_stone_report, prune_failed_candidates};
+    use serde_json::Value;
+    use std::fs;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let d = std::env::temp_dir().join(format!("bk_miner_test_{tag}_{nanos}"));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn seed_library_covers_all_eight_regimes_and_mutates_deterministically() {
+        let seeds = seed_genomes();
+        assert!(
+            seeds.len() >= 24,
+            "expected at least 24 diverse seed genomes"
+        );
+        for r in MarketRegime::ALL {
+            assert!(
+                seeds.iter().any(|g| g.regime == r),
+                "missing seed genome for regime {:?}",
+                r
+            );
+        }
+        let mut rng1 = DeterministicRng::new(42);
+        let mut rng2 = DeterministicRng::new(42);
+        let c1 = mutate_genome(&seeds[0], 0, &mut rng1);
+        let c2 = mutate_genome(&seeds[0], 0, &mut rng2);
+        assert_eq!(c1.id, c2.id);
+        assert_eq!(c1.generation, 1);
+        assert_eq!(c1.parent_id.as_deref(), Some(seeds[0].id.as_str()));
+        assert!(c1.min_px < c1.max_px);
+        assert!(c1.min_time_left < c1.max_time_left);
+    }
+
+    #[test]
+    fn corpus_clean_parse_screen_and_emit_signed_package() {
+        let dir = temp_dir("e2e");
+        let raw_path = dir.join("events_raw.jsonl");
+        let clean_path = dir.join("clean_300s.jsonl");
+        let lua_dir = dir.join("strategies_lua");
+        fs::create_dir_all(&lua_dir).unwrap();
+
+        // Synthetic 1-round Polymarket 300s corpus with ascending bids & winning UP token
+        let base_ms: i64 = 1_800_000_000_000; // divisible by 300_000
+        let lines = vec![
+            format!(
+                r#"{{"at":{},"k":"round","m":[{{"venue":"polymarket","roundSec":300,"asset":"BTC","conditionId":"0xcond1","upTokenId":"tok_up","downTokenId":"tok_dn"}}]}}"#,
+                base_ms + 500
+            ),
+            format!(
+                r#"{{"at":{},"k":"spot","s":"BTC","p":"100000.0"}}"#,
+                base_ms + 1_000
+            ),
+            format!(
+                r#"{{"at":{},"k":"spot","s":"BTC","p":"100120.0"}}"#,
+                base_ms + 240_000
+            ),
+            format!(
+                r#"{{"at":{},"k":"books","books":[{{"t":"tok_up","b":[["0.50","10"],["0.72","25"]],"a":[["0.74","20"],["0.80","50"]]}}]}}"#,
+                base_ms + 241_000
+            ),
+            format!(
+                r#"{{"at":{},"k":"spot","s":"BTC","p":"100250.0"}}"#,
+                base_ms + 295_000
+            ),
+            format!(
+                r#"{{"at":{},"k":"books","books":[{{"t":"tok_up","b":[["0.95","30"]],"a":[["0.97","20"]]}}]}}"#,
+                base_ms + 296_000
+            ),
+        ];
+        fs::write(&raw_path, lines.join("\n") + "\n").unwrap();
+
+        let written = build_clean_corpus(&[raw_path], &clean_path, 300, 10).unwrap();
+        assert_eq!(written, 6);
+
+        let parsed = parse_corpus(&clean_path, 300).unwrap();
+        assert_eq!(parsed.profile.rounds, 1);
+        assert_eq!(parsed.outcomes.get("tok_up").copied(), Some(1.0));
+        assert!(!parsed.snapshots.is_empty());
+
+        let seeds = seed_genomes();
+        let picked = select_diverse_candidates(&seeds, &parsed, 1, 0.0, 2, 10);
+        assert!(!picked.is_empty(), "expected at least one +EV candidate");
+
+        let (g, m) = &picked[0];
+        let pkg =
+            emit_strategy_package(g, &lua_dir, "-- test decimal lib", Some(m), 12345).unwrap();
+        let lua_bytes = fs::read(pkg.dir.join("strategy.lua")).unwrap();
+        assert_eq!(sha256_hex(&lua_bytes), pkg.sha256);
+
+        let lua_str = String::from_utf8(lua_bytes).unwrap();
+        assert!(lua_str.contains("function bk_thesis_death"));
+        assert!(lua_str.contains("-- BEGIN common/decimal.lua"));
+        assert!(lua_str.contains("-- END common/decimal.lua"));
+
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(pkg.dir.join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(manifest["sha256"].as_str(), Some(pkg.sha256.as_str()));
+        assert_eq!(manifest["holds_to_settlement"].as_bool(), Some(true));
+        assert_eq!(manifest["entry_maker"].as_bool(), Some(true));
+
+        let bp: Value =
+            serde_json::from_str(&fs::read_to_string(pkg.dir.join("blueprint.json")).unwrap())
+                .unwrap();
+        assert_eq!(bp["version"].as_u64(), Some(2));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stone_report_parsing_and_strict_ev_pruning() {
+        let dir = temp_dir("stone_prune");
+        let lua_dir = dir.join("strategies_lua");
+        fs::create_dir_all(lua_dir.join("winner_strat")).unwrap();
+        fs::create_dir_all(lua_dir.join("loser_strat")).unwrap();
+
+        let report_path = dir.join("report.json");
+        let report = serde_json::json!({
+            "strategies": [
+                { "name": "winner_strat", "enabled": true, "closedTrades": 5, "wins": 4, "losses": 1, "netPnlUsd": 4.2, "feesUsd": 0.0, "ordersRejected": 0 },
+                { "name": "loser_strat", "enabled": true, "closedTrades": 5, "wins": 1, "losses": 4, "netPnlUsd": -3.1, "feesUsd": 0.0, "ordersRejected": 0 }
+            ],
+            "tradeLines": [
+                { "strategy": "winner_strat", "netPnlUsd": 1.5 },
+                { "strategy": "winner_strat", "netPnlUsd": -0.5 },
+                { "strategy": "winner_strat", "netPnlUsd": 3.2 },
+                { "strategy": "loser_strat", "netPnlUsd": -3.1 }
+            ]
+        });
+        fs::write(&report_path, serde_json::to_string(&report).unwrap()).unwrap();
+
+        let gate = AcceptanceGate::default();
+        let metrics = parse_stone_report(&report_path, &gate).unwrap();
+        assert_eq!(metrics.len(), 2);
+        assert!(
+            metrics
+                .iter()
+                .find(|m| m.strategy == "winner_strat")
+                .unwrap()
+                .passed_gate
+        );
+        assert!(
+            !metrics
+                .iter()
+                .find(|m| m.strategy == "loser_strat")
+                .unwrap()
+                .passed_gate
+        );
+
+        let pruned = prune_failed_candidates(&lua_dir, &metrics).unwrap();
+        assert_eq!(pruned, vec!["loser_strat".to_string()]);
+        assert!(lua_dir.join("winner_strat").exists());
+        assert!(!lua_dir.join("loser_strat").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ipc_bridge_closed_loop_reload_and_shadow_evolution() {
+        let dir = temp_dir("ipc");
+        let sock_path = dir.join("core.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        // Spawn a mock blitzkrieg-core JSON-RPC 2.0 server
+        let server = tokio::spawn(async move {
+            for _ in 0..7 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (r, mut w) = stream.into_split();
+                let mut reader = BufReader::new(r);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let id = req["id"].clone();
+                let method = req["method"].as_str().unwrap_or("");
+                let result = match method {
+                    "strategy.list" => serde_json::json!({
+                        "strategies": [{ "name": "consensus_favorite", "enabled": true }]
+                    }),
+                    "shadow_evolution.status" => serde_json::json!({
+                        "enabled": true, "autoEvolve": true, "pendingProposals": 1
+                    }),
+                    "execution_policy.list" => serde_json::json!({ "policies": [{}] }),
+                    "strategy.packages.reload" => serde_json::json!({ "reloaded": true }),
+                    "strategy.enable" => serde_json::json!({ "applied": true }),
+                    "shadow_evolution.enable" => serde_json::json!({ "enabled": true }),
+                    "shadow_evolution.set_auto" => serde_json::json!({ "autoEvolve": true }),
+                    _ => serde_json::json!({}),
+                };
+                let resp = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+                w.write_all(format!("{}\n", resp).as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut client = KernelIpcClient::new(&sock_path);
+        let tel = client.fetch_telemetry().await.unwrap();
+        assert_eq!(
+            tel.active_strategies,
+            vec!["consensus_favorite".to_string()]
+        );
+        assert!(tel.shadow_evolution_enabled);
+        assert_eq!(tel.execution_policies, 1);
+
+        let reg = client
+            .register_verified_strategies(&["mined_calm_late_lockin".to_string()], true, true)
+            .await
+            .unwrap();
+        assert!(reg.packages_reloaded);
+        assert_eq!(
+            reg.enabled_strategies,
+            vec!["mined_calm_late_lockin".to_string()]
+        );
+        assert!(reg.shadow_evolution_activated);
+
+        server.await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -1432,6 +1432,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "blitzkrieg-strategy-miner"
+version = "0.4.4"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "blitzkrieg-ui-kit"
 version = "0.4.4"
 dependencies = [

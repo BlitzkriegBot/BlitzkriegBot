@@ -1,0 +1,337 @@
+//! End-to-end closed-loop Strategy Mining Engine orchestrator.
+//!
+//! Coordinates:
+//!   1. Corpus ingestion / cleaning & regime profiling
+//!   2. Optional live kernel telemetry via IPC (Shadow Engine / Shadow Evolution / Smart Trading)
+//!   3. Evolutionary genome synthesis (seed library + mutated champions targeting regime gaps)
+//!   4. Millisecond empirical pre-screening
+//!   5. Compliant Lua package emission + SHA-256 signing + Blueprint v2
+//!   6. Authoritative Stone backtest verification & strict `+EV` pruning
+//!   7. Closed-loop IPC hot-reload & Shadow Evolution / Smart Trading registration
+//!   8. Persistent genealogy ledger & cycle report output
+
+use crate::corpus::{CorpusProfile, build_clean_corpus, parse_corpus};
+use crate::emitter::{emit_strategy_package, load_decimal_lib};
+use crate::genome::{
+    ChampionRecord, DeterministicRng, GenealogyLedger, MarketRegime, StrategyGenome, mutate_genome,
+    seed_genomes,
+};
+use crate::ipc_bridge::{KernelIpcClient, LiveKernelTelemetry, RegistrationOutcome};
+use crate::screener::{ScreenMetrics, select_diverse_candidates};
+use crate::stone_verifier::{
+    AcceptanceGate, StoneMetrics, prune_failed_candidates, verify_candidates_with_stone,
+};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Configuration for a Strategy Mining Engine run or continuous self-iterating daemon.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MiningConfig {
+    /// Pre-cleaned single-family corpus JSONL path (optional if `archive_dir` is given).
+    pub corpus_path: Option<PathBuf>,
+    /// Raw archive directory (`data/archive`) to filter into a clean corpus.
+    pub archive_dir: Option<PathBuf>,
+    /// Target `user_layer/strategies_lua` output directory for verified `+EV` packages.
+    pub lua_strategy_dir: PathBuf,
+    /// Path to the `blitzkrieg-core` binary for authoritative Stone verification.
+    pub blitzkrieg_bin: PathBuf,
+    /// Optional running kernel Unix socket for closed-loop IPC hot-reload & Shadow Evolution.
+    pub kernel_socket: Option<PathBuf>,
+    /// Directory for mining cycle reports, clean corpora, and genealogy ledger.
+    pub state_dir: PathBuf,
+    /// Round cadence in seconds (300 for 5m markets, 900 for 15m markets).
+    pub round_sec: i64,
+    /// Stone backtest tick interval in ms (default 1000).
+    pub stone_tick_ms: u64,
+    /// Strategies per parallel Stone batch.
+    pub stone_batch_size: usize,
+    /// Maximum candidates to send to Stone verification per cycle.
+    pub max_candidates: usize,
+    /// Max candidates per regime to guarantee multi-regime diversity.
+    pub max_per_regime: usize,
+    /// Number of evolutionary children mutated per existing champion each cycle.
+    pub mutations_per_champion: usize,
+    /// Strict `+EV` acceptance gate for Stone verification.
+    pub gate: AcceptanceGate,
+    /// Opt-in: automatically enable newly verified `+EV` strategies in live/smart-trading.
+    pub auto_enable_in_kernel: bool,
+    /// Opt-in: automatically activate Shadow Evolution auto-evolve on verified winners.
+    pub enable_shadow_evolution: bool,
+    /// Skip Stone subprocess verification (dry-run / unit-test mode only).
+    pub skip_stone_verify: bool,
+    /// Optional loop interval in seconds (`None` = single cycle).
+    pub loop_interval_sec: Option<u64>,
+}
+
+/// Complete audit report emitted at the end of every mining & evolution cycle.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MiningCycleReport {
+    pub cycle_seq: u64,
+    pub timestamp_ms: i64,
+    pub corpus_profile: CorpusProfile,
+    pub live_telemetry: Option<LiveKernelTelemetry>,
+    pub genomes_evaluated: usize,
+    pub pre_screened: Vec<ScreenMetrics>,
+    pub stone_verified: Vec<StoneMetrics>,
+    pub promoted_winners: Vec<String>,
+    pub pruned_candidates: Vec<String>,
+    pub ipc_registration: Option<RegistrationOutcome>,
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn load_genealogy(path: &PathBuf) -> GenealogyLedger {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_genealogy(path: &PathBuf, ledger: &GenealogyLedger) -> Result<()> {
+    if let Some(p) = path.parent() {
+        fs::create_dir_all(p)?;
+    }
+    fs::write(path, format!("{}\n", serde_json::to_string_pretty(ledger)?))?;
+    Ok(())
+}
+
+fn resolve_corpus_path(cfg: &MiningConfig) -> Result<PathBuf> {
+    if let Some(p) = &cfg.corpus_path {
+        if p.exists() {
+            return Ok(p.clone());
+        }
+    }
+    if let Some(adir) = &cfg.archive_dir {
+        let mut files: Vec<PathBuf> = fs::read_dir(adir)
+            .with_context(|| format!("read archive dir {}", adir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with("events") && n.ends_with(".jsonl"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        files.sort();
+        if files.is_empty() {
+            anyhow::bail!("no events*.jsonl files found in {}", adir.display());
+        }
+        let clean_path = cfg
+            .state_dir
+            .join(format!("clean_poly_{}s_top10.jsonl", cfg.round_sec));
+        build_clean_corpus(&files, &clean_path, cfg.round_sec, 10)?;
+        return Ok(clean_path);
+    }
+    anyhow::bail!("either --corpus or --archive-dir must be provided")
+}
+
+/// Execute one full self-mining, verification, and closed-loop registration cycle.
+pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
+    fs::create_dir_all(&cfg.state_dir)?;
+    let now_ms = now_epoch_ms();
+    let genealogy_path = cfg.state_dir.join("genealogy.json");
+    let mut genealogy = load_genealogy(&genealogy_path);
+    genealogy.total_cycles += 1;
+    let cycle_seq = genealogy.total_cycles;
+
+    // 1. Live telemetry (if kernel socket is configured and reachable)
+    let live_telemetry = if let Some(sock) = &cfg.kernel_socket {
+        let mut client = KernelIpcClient::new(sock);
+        client.fetch_telemetry().await.ok()
+    } else {
+        None
+    };
+
+    // 2. Corpus ingestion & regime profiling
+    let corpus_path = resolve_corpus_path(cfg)?;
+    let parsed = parse_corpus(&corpus_path, cfg.round_sec)?;
+
+    // 3. Evolutionary candidate pool: seed library + mutated champions
+    let mut pool: Vec<StrategyGenome> = seed_genomes();
+    let mut seen_ids: HashSet<String> = pool.iter().map(|g| g.id.clone()).collect();
+    let mut rng = DeterministicRng::new((now_ms as u64) ^ (cycle_seq * 0x9E37_79B9));
+
+    for champ in genealogy.champions.values() {
+        for m_idx in 0..cfg.mutations_per_champion {
+            let child = mutate_genome(&champ.genome, m_idx, &mut rng);
+            if seen_ids.insert(child.id.clone()) {
+                pool.push(child);
+            }
+        }
+    }
+    // Also mutate top seeds across regimes on cycle 1 to broaden search
+    if genealogy.champions.is_empty() {
+        let base_seeds = pool.clone();
+        for regime in MarketRegime::ALL {
+            if let Some(parent) = base_seeds.iter().find(|g| g.regime == regime) {
+                let child = mutate_genome(parent, 1, &mut rng);
+                if seen_ids.insert(child.id.clone()) {
+                    pool.push(child);
+                }
+            }
+        }
+    }
+
+    // 4. Fast empirical pre-screening
+    let genomes_evaluated = pool.len();
+    let screened = select_diverse_candidates(
+        &pool,
+        &parsed,
+        cfg.gate.min_trades.min(2),
+        0.0,
+        cfg.max_per_regime,
+        cfg.max_candidates,
+    );
+    let pre_screened: Vec<ScreenMetrics> = screened.iter().map(|(_, m)| m.clone()).collect();
+
+    // 5. Emit compliant signed Lua packages for all pre-screened candidates
+    let decimal_lib = load_decimal_lib(&cfg.lua_strategy_dir);
+    let mut candidate_names = Vec::with_capacity(screened.len());
+    let mut genome_by_name = std::collections::HashMap::new();
+    for (g, m) in &screened {
+        emit_strategy_package(g, &cfg.lua_strategy_dir, &decimal_lib, Some(m), now_ms)?;
+        candidate_names.push(g.id.clone());
+        genome_by_name.insert(g.id.clone(), g.clone());
+    }
+
+    // 6. Authoritative Stone backtest verification & strict +EV pruning
+    let (stone_verified, pruned_candidates) = if cfg.skip_stone_verify || candidate_names.is_empty()
+    {
+        (Vec::new(), Vec::new())
+    } else {
+        let batch_report_dir = cfg.state_dir.join(format!("cycle-{cycle_seq}-stone"));
+        let metrics = verify_candidates_with_stone(
+            &cfg.blitzkrieg_bin,
+            &corpus_path,
+            &cfg.lua_strategy_dir,
+            &candidate_names,
+            cfg.round_sec,
+            cfg.stone_tick_ms,
+            cfg.stone_batch_size,
+            &batch_report_dir,
+            &cfg.gate,
+        )
+        .await?;
+        let pruned = prune_failed_candidates(&cfg.lua_strategy_dir, &metrics)?;
+        (metrics, pruned)
+    };
+
+    let promoted_winners: Vec<String> = if cfg.skip_stone_verify {
+        candidate_names.clone()
+    } else {
+        stone_verified
+            .iter()
+            .filter(|m| m.passed_gate)
+            .map(|m| m.strategy.clone())
+            .collect()
+    };
+
+    // Update persistent genealogy ledger with verified champions
+    for m in &stone_verified {
+        if m.passed_gate {
+            if let Some(g) = genome_by_name.get(&m.strategy) {
+                genealogy.champions.insert(
+                    m.strategy.clone(),
+                    ChampionRecord {
+                        genome: g.clone(),
+                        stone_trades: m.closed_trades,
+                        stone_wins: m.wins,
+                        stone_net_pnl_usd: m.net_pnl_usd,
+                        stone_ev_usd: m.ev_per_trade_usd,
+                        stone_profit_factor: m.profit_factor,
+                        stone_max_dd_usd: m.max_drawdown_usd,
+                        promoted_at_ms: now_ms,
+                    },
+                );
+            }
+        }
+    }
+    genealogy.last_cycle_ts_ms = now_ms;
+    save_genealogy(&genealogy_path, &genealogy)?;
+
+    // 7. Closed-loop IPC registration (hot-reload + Shadow Evolution + Smart Trading)
+    let ipc_registration = if let Some(sock) = &cfg.kernel_socket {
+        if !promoted_winners.is_empty() {
+            let mut client = KernelIpcClient::new(sock);
+            client
+                .register_verified_strategies(
+                    &promoted_winners,
+                    cfg.auto_enable_in_kernel,
+                    cfg.enable_shadow_evolution,
+                )
+                .await
+                .ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // 8. Persist structured cycle report
+    let report = MiningCycleReport {
+        cycle_seq,
+        timestamp_ms: now_ms,
+        corpus_profile: parsed.profile,
+        live_telemetry,
+        genomes_evaluated,
+        pre_screened,
+        stone_verified,
+        promoted_winners,
+        pruned_candidates,
+        ipc_registration,
+    };
+    let report_path = cfg
+        .state_dir
+        .join(format!("cycle-{cycle_seq}-{now_ms}.json"));
+    fs::write(
+        &report_path,
+        format!("{}\n", serde_json::to_string_pretty(&report)?),
+    )?;
+
+    Ok(report)
+}
+
+/// Run the Strategy Mining Engine continuously on a timer (self-iterating daemon mode).
+pub async fn run_mining_loop(cfg: &MiningConfig) -> Result<()> {
+    let interval = cfg.loop_interval_sec.unwrap_or(0);
+    loop {
+        match run_mining_cycle(cfg).await {
+            Ok(rep) => {
+                tracing::info!(
+                    cycle = rep.cycle_seq,
+                    evaluated = rep.genomes_evaluated,
+                    winners = rep.promoted_winners.len(),
+                    pruned = rep.pruned_candidates.len(),
+                    "strategy mining cycle completed"
+                );
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "strategy mining cycle failed");
+                if interval == 0 {
+                    return Err(e);
+                }
+            }
+        }
+        if interval == 0 {
+            break;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(interval)) => {}
+            _ = tokio::signal::ctrl_c() => {
+                tracing::info!("strategy miner received shutdown signal");
+                break;
+            }
+        }
+    }
+    Ok(())
+}

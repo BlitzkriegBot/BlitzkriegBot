@@ -1071,9 +1071,15 @@ fn a_profit_exit_with_no_bid_is_reported_never_priced() {
 /// came from); no declaration = follow the kernel value byte-identically.
 #[test]
 fn a_strategy_trailing_declaration_overrides_the_kernel_value_for_its_positions() {
-    // Kernel-wide OFF — the shipped calibration. The book climbs to +60%
-    // then falls back to +25%: a give-back the trail would bank.
-    let mut pm = PositionManager::new(PositionConfig::default());
+    // Kernel-wide OFF explicitly pinned for this override test. The book
+    // climbs to +60% then falls back to +25%: a give-back the trail would bank.
+    let mut pm = PositionManager::new(PositionConfig {
+        exit: ExitConfig {
+            trailing_enabled: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
     // spread_arb declared `true`; a neighbor declared `false`; the default
     // fixture strategy declared nothing.
     pm.set_trailing_overrides(
@@ -1115,9 +1121,15 @@ fn a_strategy_trailing_declaration_overrides_the_kernel_value_for_its_positions(
     );
     assert_eq!(reqs[0].reason, ExitReason::TrailingStop);
 
-    // Kernel OFF + NO declaration ⇒ byte-identical to the historical
-    // kernel: no trailing anywhere (the same give-back is held).
-    let mut quiet = PositionManager::new(PositionConfig::default());
+    // Kernel OFF + NO declaration ⇒ follow the kernel OFF: no trailing
+    // anywhere (the same give-back is held).
+    let mut quiet = PositionManager::new(PositionConfig {
+        exit: ExitConfig {
+            trailing_enabled: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
     let silent = enter(
         &mut quiet,
         params("BTC", SignalDirection::Up, dec!(0.40)),
@@ -1446,6 +1458,7 @@ fn a_long_outage_escalates_through_the_existing_alert_channel() {
     let cfg = PositionConfig {
         exit: ExitConfig {
             max_book_age_sec: 10,
+            stagnant_profit_pct: dec!(99),
             ..Default::default()
         },
         stop_suppression_repeat_sec: 0,

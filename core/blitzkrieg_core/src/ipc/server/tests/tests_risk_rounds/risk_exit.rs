@@ -22,7 +22,7 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
         &core,
         &registry,
         &peer,
-        r#"{"jsonrpc":"2.0","id":1,"method":"risk.setExit","params":{"accountId":"default","stopLossPct":"8","takeProfitPct":"90","forceExitSec":120,"trailingEnabled":true,"reason":"tighten"}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"risk.setExit","params":{"accountId":"default","stopLossPct":"8","takeProfitPct":"90","forceExitSec":120,"trailingEnabled":false,"reason":"tighten"}}"#.to_string(),
     )
     .await;
     assert!(
@@ -55,7 +55,7 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
                 )
             })
     };
-    // The factory calibration: SL 12, TP 100, guillotine OFF (0).
+    // The factory calibration: SL 12, TP 100, guillotine OFF (0), trailing ON.
     assert_eq!(
         change_of("stopLossPct"),
         Some(("12".into(), "8".into(), "live".into())),
@@ -73,8 +73,8 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
     );
     assert_eq!(
         change_of("trailingEnabled"),
-        Some(("false".into(), "true".into(), "live".into())),
-        "the trailing row carries old→new and live — the calibration default OFF re-arms hot: {audit}"
+        Some(("true".into(), "false".into(), "live".into())),
+        "the trailing row carries old→new and live — the factory default ON toggles hot: {audit}"
     );
 
     // The readout answers with the new values.
@@ -102,7 +102,7 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
     );
     assert_eq!(
         read["result"]["exit"]["trailingEnabled"],
-        serde_json::json!(true),
+        serde_json::json!(false),
         "the readout carries the arming switch the panel renders"
     );
 
@@ -112,7 +112,7 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
     {
         let c = core.lock().await;
         assert!(
-            c.config().positions.exit.trailing_enabled,
+            !c.config().positions.exit.trailing_enabled,
             "the write phase must move the LIVE exit config"
         );
     }

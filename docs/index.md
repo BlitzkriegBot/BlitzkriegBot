@@ -258,6 +258,56 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   </div>
 </section>
 
+<section class="bb-sec" id="strategy-miner">
+  <p class="bb-eyebrow">Autonomous Strategy Discovery · ToolPlugin API</p>
+  <h2 class="bb-h2">策略挖掘引擎与工具类插件</h2>
+  <p class="bb-lede">把策略研究抽象为可自我迭代的工具插件。基于统一 <code>bk_contract::ToolPlugin</code> 契约，在 8 大行情机制下自动完成语料清洗、基因组变异、合规 Lua 签名生成与 Stone 权威 <code>+EV</code> 回测淘汰，并与影子进化及智能交易打通 IPC 闭环。</p>
+  <div class="bb-bento">
+    <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">
+      <span class="bb-bento-kicker">8-Regime Seed &amp; Mutation</span>
+      <div class="bb-bento-metric">Stone +EV</div>
+      <h3>权威回测优胜劣汰</h3>
+      <p>每轮候选包均送入真实 <code>blitzkrieg-core --backtest</code> 验真，不满足期望、盈亏比与回撤门禁的策略自动清理，只保留严格正期望冠军。</p>
+    </article>
+    <article class="bb-bento-card bb-bento-feature bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">Closed-Loop Self-Iteration</span>
+          <h3>与影子进化和智能交易打通闭环</h3>
+        </div>
+        <a class="bb-bento-link" href="./strategy-miner">使用指南 →</a>
+      </div>
+      <p>在「策略 → 进化」页一键启动或守护运行策略挖掘，通过内核 IPC 触发策略包热重载并交由影子进化持续校准，全程不接触私钥与实盘开关。</p>
+      <div class="bb-bento-chips">
+        <span>8 大行情机制</span>
+        <span>SHA-256 签名包</span>
+        <span>IPC 热重载闭环</span>
+      </div>
+    </article>
+    <article class="bb-bento-card bb-bento-feature bb-span-7">
+      <div class="bb-bento-head">
+        <div>
+          <span class="bb-bento-kicker">Unified ToolPlugin Surface</span>
+          <h3>统一工具类插件 API 与健康探测</h3>
+        </div>
+        <a class="bb-bento-link" href="./rust-core/EXTENSION_GUIDE">扩展开发 →</a>
+      </div>
+      <p><code>tools/strategy_miner</code> 与 <code>tools/onchain_pull</code> 全部迁入 <code>bk_contract::ToolPlugin</code> 契约，插件页新增只读工具清单与实时健康探针。</p>
+      <div class="bb-bento-chips">
+        <span>ToolPluginRegistry</span>
+        <span>只读健康探针</span>
+        <span>零内核侵入</span>
+      </div>
+    </article>
+    <article class="bb-bento-card bb-span-5">
+      <span class="bb-bento-kicker">Zero-Key Narrow Context</span>
+      <div class="bb-bento-metric-sm">窄化沙箱上下文</div>
+      <h3>研究与实盘物理隔离</h3>
+      <p>工具插件仅接收工作区路径、状态目录与可选 IPC 套接字，物理隔离私钥、签名器与订单引擎内部状态。</p>
+    </article>
+  </div>
+</section>
+
 <section class="bb-sec bb-brands">
   <p class="bb-eyebrow">The stack</p>
   <h2 class="bb-h2">三件法宝</h2>
@@ -460,7 +510,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   <div class="bb-cards">
     <article class="bb-card"><h3>01 快速开始</h3><p class="bb-card-lead">安装、以 dry 模式启动，并查术语。</p><p class="bb-card-foot"><a href="./getting-started">快速开始</a> · <a href="./glossary">术语表</a> · <a href="./community">社群</a></p></article>
     <article class="bb-card"><h3>02 核心架构与概念</h3><p class="bb-card-lead">内核、策略、场地插件和多账户如何共存。</p><p class="bb-card-foot"><a href="./architecture">架构与运行模型</a> · <a href="./accounts">多账户与隔离</a></p></article>
-    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">影子进化 2.0、蓝图、late_favorite、智能交易与跨所套利。</p><p class="bb-card-foot"><a href="./shadow-evolution">影子进化 2.0</a> · <a href="./late-favorite">late_favorite</a> · <a href="./smart-trading">智能交易</a> · <a href="./arbitrage">跨所套利</a></p></article>
+    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">影子进化 2.0、策略挖掘引擎、蓝图、late_favorite、智能交易与跨所套利。</p><p class="bb-card-foot"><a href="./shadow-evolution">影子进化 2.0</a> · <a href="./strategy-miner">策略挖掘引擎</a> · <a href="./smart-trading">智能交易</a> · <a href="./arbitrage">跨所套利</a></p></article>
     <article class="bb-card"><h3>04 风控、账本与资金</h3><p class="bb-card-lead">官方资金口径，以及风控门如何拦住下单。</p><p class="bb-card-foot"><a href="./risk-and-ledger">账本与风控</a> · <a href="./CAPACITY_AND_EQUITY">容量与权益</a></p></article>
     <article class="bb-card"><h3>05 运维、性能与带宽</h3><p class="bb-card-lead">升级、异步落盘，以及 0.4.3 的延迟与流量优化。</p><p class="bb-card-foot"><a href="./operations">运行与升级</a> · <a href="./latency-and-bandwidth">延迟与带宽</a></p></article>
     <article class="bb-card"><h3>06 面板与 API</h3><p class="bb-card-lead">Vue 面板入口，以及本机网关如何接到内核。</p><p class="bb-card-foot"><a href="./panel-and-api">面板与 API</a></p></article>

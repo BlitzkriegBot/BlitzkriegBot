@@ -39,6 +39,7 @@ BlitzkriegBot 是独立交易者的 TradingOS：**Build Once, Trade Everywhere**
 - **多策略与影子进化**：已实现，有离线对照实验证据，实况下**尚未长期运行**。
 - **跨所套利工作台（Cross-Venue Arbitrage）**：独立于单交易所策略页的跨所双腿套利控制面（`arb.config.set/get/clear` + `arb.status`），支持 A/B 交易所共同时间轮次交集锁定、6 项运行就绪体检、扣双腿手续费净空间扫盘（对齐 `spread_open_pct` 真实开仓阈值）以及跨 A/B 账户合并的 PairBook/订单/成交账务。详见 [`arbitrage.md`](arbitrage.md)。
 - **智能交易（聪明钱逆向工作台，0.4.3 新增）**：已实现完整四步闭环（Polymarket Data API v2 6 并发雷达扫榜 → 单地址行为指纹逆向 → Blueprint 策略包合成保存 → 样本外 `verify + 1 tick` 回测验真），有单测与前端门禁覆盖；只生成策略包，不自动开启实盘。详见 [`smart-trading.md`](smart-trading.md)。
+- **策略挖掘引擎与统一工具类插件（ToolPlugin API）**：已验证（离线）。`tools/strategy_miner` 与 `tools/onchain_pull` 统一接入无 I/O 叶子契约 `bk_contract::ToolPlugin`，支持 8 大行情机制种子变异、合规 Lua 签名生成、Stone 权威 `+EV` 回测淘汰、进化页控制台与插件页只读健康探针。详见 [`strategy-miner.md`](strategy-miner.md)。
 - **Live 交易**：已实现；§4 记录部分 Polymarket 真实下单/撤单验证，成交捕获待复验。其余场地与完整成交、结算链路须逐项确认，不作全量已验证声明。
 - **产品化程度**：Vue 面板（总览/行情/回测/策略/插件/设置）与 TUI 可用；多市场数据面
   （polymarket/kalshi/predict.fun，0.4.1 起全默认；polysimulator 为寄生模拟执行插件，
@@ -193,8 +194,8 @@ ECharts + Pinia + VueUse。设计基调：Apple 风格、金橙主调、全站�
 | **蓝图** `BlueprintPage.vue` | 节点式策略搭建与编译 | 面板入口存在（验收见 STRATEGY_GUIDE） |
 | **智能交易** `SmartTradingPage.vue` | 聪明钱扫榜与逆向出蓝图 | 面板入口存在（验收见 [智能交易](/smart-trading)） |
 | **裁决流** `Decisions.vue` | 决策、意图与拒绝原因 | 面板入口存在 |
-| **进化** `EvolutionPage.vue` | 参数进化与影子评估 | 面板入口存在 |
-| **插件** `Plugins.vue` | 策略 / 市场插件 / 扩展 三类状态与启停 | ✅ 已实盘验证 |
+| **进化** `EvolutionPage.vue` | 参数进化、影子评估与策略挖掘引擎控制台（`StrategyMinerCard.vue`） | ✅ 已验证（离线） |
+| **插件** `Plugins.vue` | 扩展 / 行情 / 工具（`ToolPlugin` API）三类只读注册表与实时健康探测（绑定即启用，无写动词） | ✅ 已验证（`check:plugins-readonly`） |
 | **设置** `SettingsPage.vue` | 通用、网关与网络、版本与更新、风控与策略、**通知告警**（`SettingsNotify.vue`） | ✅ 已验证 |
 
 主导航按「总览 / 行情 / 回测 / 策略组（策略、套利、蓝图、智能交易、裁决流、进化）/ 插件 / 设置」分组；设置页有「通用 / 网关与网络 / 版本与更新 / 风控与策略 / 通知告警」五个标签。页面与路由的对照见 [面板与 API](/panel-and-api)。

@@ -30,8 +30,8 @@ outline: [2, 3]
 | **策略组 · 蓝图** | 用节点搭建或编辑策略，见策略编写和蓝图流程 |
 | **策略组 · 智能交易** | 聪明钱扫榜与逆向出蓝图，见 [智能交易](/smart-trading) |
 | **策略组 · 裁决流** | 查看决策、意图和拒绝原因 |
-| **策略组 · 进化** | 参数进化与影子评估入口 |
-| **插件** | 场地插件的挂载与状态 |
+| **策略组 · 进化** | 参数进化、影子评估与内置策略挖掘引擎控制台（见 [策略挖掘引擎](/strategy-miner)） |
+| **插件** | 扩展、行情与工具类插件（`ToolPlugin` API）只读注册表与实时健康探测 |
 | **设置** | 账户、场地绑定、风控限额、退出规则、通知告警、凭证与版本 |
 
 策略相关页面收在侧栏的「策略组」下，与文档的「03 策略」一章对应。
@@ -69,6 +69,7 @@ outline: [2, 3]
 | 账户 | `/api/account-*`、`/api/display-account/set`、冻结与解冻 | 多账户管理 |
 | 策略与蓝图 | `/api/strategy-*`、`/api/blueprint/*` | 启用、参数、编译与保存 |
 | 智能交易 | `/api/smart-money/scan`、`/api/smart-money/analyze` | 只读扫描与分析 |
+| 策略挖掘与工具插件 | `/api/strategy-miner/{status,run,stop}`、`GET /api/tool-plugins` | 策略挖掘启停、冠军谱系状态与工具插件只读健康探测 |
 | 套利 | `/api/arb-config`、`/api/arb-status` | 套利配置与状态 |
 | 风控 | `/api/risk-limits`、`/api/risk/set-systemic`、`/api/risk/set-exit` | 限额与出场 |
 | 订单与成交 | `/api/orders`、`/api/trades`、`/api/trades-export`、强制平仓 | 查询、脱敏交易分析导出与人工干预 |

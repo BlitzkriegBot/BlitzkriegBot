@@ -1,0 +1,92 @@
+---
+title: 策略挖掘引擎与工具类插件
+description: 自主策略挖掘引擎（blitzkrieg-strategy-miner）与统一工具类插件契约（bk_contract::ToolPlugin）的架构、用法与闭环流程。
+outline: [2, 3]
+---
+
+# 策略挖掘引擎与工具类插件
+
+> **这页解决什么**：说明独立策略挖掘引擎（`tools/strategy_miner`）如何与 Stone 回测器、影子进化与智能交易构成自我挖掘、自我验证、自我迭代的闭环，以及 BlitzkriegBot 统一的工具类插件契约（`bk_contract::ToolPlugin`）。
+> **适合谁**：希望自动批量挖掘多行情机制 `+EV` 策略的交易员，以及需要基于 `ToolPlugin` 开发或接入独立工具插件的开发者。
+> **证据边界**：策略挖掘引擎的语料清洗、基因组变异、合规 Lua 生成与签名、Stone 回测优胜劣汰与 IPC 闭环均已通过离线单元测试与 Stone 回测验证（PR #498 已合入 `main`；统一 `ToolPlugin` API 与 WebUI 控制台/健康探针在 PR #499 中交付）。离线 `+EV` 回测结果不代表实盘承诺，`DRY_RUN` 出厂默认保持 `true`。
+
+## 1. 架构定位：为什么抽象为工具类插件
+
+BlitzkriegBot 坚持 **微内核 + 契约化插件** 原则：交易内核（`core/blitzkrieg_core`）只负责订单引擎、风控、账本与撮合状态机，绝不混入离线语料清洗、批量回测编排或链上数据拉取等重型外围任务。
+
+随着 `tools/` 目录演化出多个独立工具（如策略挖掘引擎 `tools/strategy_miner` 与链上历史拉取器 `tools/onchain_pull`），系统在无 I/O 叶子契约 `core/bk_contract/src/tool.rs` 中引入了统一的 **`ToolPlugin` API**（配套 `ToolPluginRegistry` 与 `ExtensionType::Tool`），与市场插件（`MarketPlugin`）、通知插件（`NotifyPlugin`）并列成为三大标准插件面：
+
+| 插件面 | 契约位置 | 职责边界 | 典型实现 |
+| --- | --- | --- | --- |
+| **市场插件** `MarketPlugin` | `core/bk_contract` + `core/market_api` | 行情、发现、下单、对账 | `extensions/polymarket`、`kalshi`、`predictfun`、`polysimulator` |
+| **通知插件** `NotifyPlugin` | `core/bk_contract/src/notify.rs` | 异步告警推送与冷却防轰炸 | `extensions/notify_telegram`、`extensions/notify_wecom` |
+| **工具插件** `ToolPlugin` | `core/bk_contract/src/tool.rs` | 离线研究、策略挖掘、链上数据拉取与只读健康探测 | `tools/strategy_miner`、`tools/onchain_pull` |
+
+`ToolPlugin` 运行时只接收窄化的 `ToolContext`（`workspace_root`、`state_dir`、可选 `kernel_socket`、`dry_run`），**永远拿不到**账户私钥、签名器、OME 内部状态或直接下单能力。
+
+## 2. 策略挖掘引擎五步闭环
+
+`blitzkrieg-strategy-miner`（`tools/strategy_miner`）将策略挖掘抽象为可单次执行（one-shot）或按周期后台守护（`--loop-interval-sec`）的五步流水线：
+
+1. **语料清洗与行情画像（`corpus.rs`）**：从 `--archive-dir`（如 `data/archive`）自动过滤单一轮次族（默认 `300s`），或直接读取 `--corpus` 预清洗 JSONL，还原每轮结算真值并统计各行情机制 Tick 分布。
+2. **8 大行情机制种子库与确定性变异（`genome.rs`）**：内置覆盖 8 种市场机制（冷静开盘锚定、中盘均值回归、盘口失衡微回归、现货领先动量、尾盘共识锁定、高 Gamma 做市点差、恐慌尾部反转、低波动稳态做市）的种子基因组；每轮从历史冠军谱系（`data/strategy_miner/genealogy.json`）派生确定性变异体（`--mutations`）。
+3. **经验预筛与多样性配额（`screener.rs`）**：对候选基因组执行快速经验预筛，按行情机制分配配额（`--max-per-regime`）并截断至总候选上限（`--max-candidates`），避免单一机制扎堆。
+4. **合规 Lua 策略包生成与签名（`emitter.rs`）**：自动生成符合内核沙箱与全部门禁要求的 `strategy.lua`（内联 `common/decimal.lua`、声明 `bk_thesis_death`、纯 Maker 持有至结算）、`manifest.json`（含 `sha256`、`holds_to_settlement: true`、`entry_maker: true`）与 v2 `blueprint.json`。
+5. **Stone 权威 `+EV` 回测淘汰与 IPC 闭环（`stone_verifier.rs`、`ipc_bridge.rs`）**：
+   - 分批调用真实的 `blitzkrieg-core --backtest`（Stone 回测器）对候选包进行权威验证；
+   - 仅保留同时满足 `--min-trades`、`--min-ev`、`--min-pf`、`--max-dd` 且严格 `+EV` 的策略，不达标的候选包自动清理（`prune_failed_candidates`）；
+   - 当提供 `--socket` 时，通过 JSON-RPC 2.0 触发 `strategy.packages.reload` 热重载；如显式开启 `--auto-enable` 与 `--enable-shadow-evolution`，可进一步启用通过验证的策略并激活影子进化自动迭代。
+
+## 3. CLI 用法与关键参数
+
+构建并运行单次挖掘（仅生成与 Stone 验真，不改动运行中内核）：
+
+```bash
+cargo build --release --bin blitzkrieg-core --bin blitzkrieg-strategy-miner
+./target/release/blitzkrieg-strategy-miner \
+  --archive-dir data/archive \
+  --lua-strategy-dir user_layer/strategies_lua \
+  --state-dir data/strategy_miner \
+  --max-candidates 24 \
+  --max-per-regime 4 \
+  --min-trades 3 \
+  --min-ev 0.005 \
+  --min-pf 1.05 \
+  --max-dd 50.0
+```
+
+常用参数一览（与 `tools/strategy_miner/src/main.rs` 逐项对齐）：
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--corpus <path>` | 无 | 指定预清洗的单一轮次族 JSONL 语料 |
+| `--archive-dir <dir>` | 无 | 原始归档目录（自动过滤生成干净语料） |
+| `--lua-strategy-dir <dir>` | `user_layer/strategies_lua` | 签名后的 Lua 策略包输出目录 |
+| `--blitzkrieg-bin <path>` | `target/release/blitzkrieg-core` | 用于 Stone 权威回测的内核二进制路径 |
+| `--socket <path>` | 无 | 运行中内核的 UDS 路径（用于热重载与影子进化联动） |
+| `--state-dir <dir>` | `data/strategy_miner` | 冠军谱系 `genealogy.json` 与每轮报告 `cycle-*.json` 目录 |
+| `--round-sec <sec>` | `300` | 目标轮次周期（秒） |
+| `--stone-tick-ms <ms>` | `1000` | Stone 回测步进间隔（毫秒） |
+| `--stone-batch-size <n>` | `4` | 每批并行 Stone 验真的候选数 |
+| `--max-candidates <n>` | `24` | 每轮送入 Stone 的最大候选策略数 |
+| `--max-per-regime <n>` | `4` | 每个行情机制最多保留的候选数 |
+| `--mutations <n>` | `2` | 每个历史冠军每轮派生的变异体数量 |
+| `--min-trades` / `--min-ev` / `--min-pf` / `--max-dd` | `3` / `0.005` / `1.05` / `50.0` | Stone 权威回测准入门槛（未通过即自动淘汰） |
+| `--auto-enable` | `false` | 经 IPC 自动启用通过验证的 `+EV` 策略 |
+| `--enable-shadow-evolution` | `false` | 经 IPC 激活影子进化自动迭代 |
+| `--skip-stone-verify` | `false` | 干跑模式：跳过 Stone 子进程验证（仅预筛与生成） |
+| `--loop-interval-sec <sec>` | `0`（单次） | 持续自迭代守护间隔秒数（`0` 表示单次运行） |
+
+## 4. 已迁移的工具类插件与 WebUI 入口
+
+当前 `tools/` 目录下的全部工具均已实现 `bk_contract::ToolPlugin`：
+
+- **`strategy_miner`**（`tools/strategy_miner/src/tool_plugin.rs`，分类 `strategy_mining`）：声明动作 `status`、`seeds`、`screen`、`mine`；支持单次执行、后台守护、IPC 闭环、读取归档与生成策略。
+- **`onchain_pull`**（`tools/onchain_pull/src/tool_plugin.rs`，分类 `data_acquisition`）：声明动作 `list`、`pull`；封装 Polymarket Data / Gamma / CLOB 链上历史拉取与回测 JSONL 转换。
+
+在 WebUI 中，这两项能力分为清晰的只读与控制入口：
+
+- **控制入口（策略 → 进化页 `EvolutionPage.vue`）**：内置「策略挖掘引擎」控制台（`StrategyMinerCard.vue`），通过本机鉴权网关 `/api/strategy-miner/status`、`POST /api/strategy-miner/run` 与 `POST /api/strategy-miner/stop` 启动/停止挖掘任务，实时查看冠军谱系、最近一轮 Stone 回测结果与日志尾部。
+- **只读注册表与健康探针（插件页 `Plugins.vue`）**：通过 `GET /api/tool-plugins` 展示全部注册工具插件的版本、分类、健康状态（`健康` / `异常`）、声明能力与动作清单及本地探针详情，严格保持插件页「绑定即启用、零写动词」的只读治理约束。
+
+关于自定义工具类插件的 Rust Trait 签名与注册表用法，见 [扩展开发指南 §2.7](/rust-core/EXTENSION_GUIDE#tool-plugin)。

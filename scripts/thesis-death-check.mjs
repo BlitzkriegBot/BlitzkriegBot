@@ -71,32 +71,16 @@ const EXEMPT = new Map([
     'both-or-nothing maker 对（等份额对冲持有到结算，零 exits）：完整对价值恒 $1；单腿裸露被「一腿失格即弃整单」的入场纪律排除，无论点可死',
   ],
   [
-    'market_maker',
-    '纯做市：论点是波动付价差、非结算结果；take-profit 带 + kernel 阶梯 + merge 已是出场机制，反转带会在正常库存震荡上误触发（0.30 买入回落至 0.225 是库存噪音，不是论点死亡）',
-  ],
-  [
-    'oracle_ruler',
-    '校准探针：无条件挂单测量执行层，故意无门可甩（booked exit_reason 由 oracle-ruler-check.mjs 断言）；没有可死的策略论点',
-  ],
-  [
     'kline_probe',
-    '抛弃式回放二分探针（bisect 1，flash_arb latch 原样复刻）：仅诊断触发链，非生产策略，无独立论点',
+    '抛弃式回放二分探针：仅诊断触发链，非生产策略，无独立论点',
   ],
   [
     'lua_momentum',
     '动量剥头皮（操作员裁决 2026-11-08，实测误杀）：premise flip 在正常盘口抖动上秒级触发、12%→6% 反转带对 0.15-0.50 价区是一个 tick 的幅度——仓位入场 0-24s 即被强平（实测 ~20% WR 窗口 vs 72% 累计基线，全程 thesis_death_exit 小亏滚动）。它自己的 TP 带/trailing/stop_loss_pct=50/持有到结算就是出场机制',
   ],
   [
-    'smart_money_reverse',
-    '自有 thesis_reversed 判决已声明死亡条件（thesis_break_pct 对 rebound_anchor，#847 fix 2 形态）：钩子平移以 mad_dog 同形先例为准，留待专项收敛',
-  ],
-  [
     'spread_arb',
     '#1003 按包关闭（2026-11-08 实测撤销 #961 形态 B 声明）：stdlib 默认判据按单腿自身 bid 判死，而本包论点是 spread —— 25% 的单腿回撤在宽赔率带入场里是轮内普通方差，强制 taker 平仓把会自然恢复的仓位 realize 成损失；A/B 实测 death 臂净利劣于 nodeath（official 费 Δ −$73.10 / legacy 费 Δ −$62.64，误杀率 309/764 = 40.45%，workbuddy W5 复测），调松带宽已测无法收回基线。出场面保持内核 trailing/stop 阶梯 + 结算，不引入策略侧止损。改动入场论点须按模板重新声明',
-  ],
-  [
-    'single_leg_pair',
-    '#1003 按包关闭（2026-11-08 实测撤销 #961 形态 B 声明）：包章约明确「止损不归你管」——裸腿生存权交给内核（结算 / force-exit），而 stdlib 默认的单腿反转带就是策略侧止损；[0.55,0.88] 赔率带内的 25% 逆向波动正是 EV 定价要扛的方差，判死等于把噪声 realize 成损失（误杀率 121/238 = 50.84%；official 费下 death 臂不再优于 nodeath，Δ −$0.07，workbuddy W5 复测）。出场面保持结算 / 内核 force-exit，不引入止损。改动入场论点须按模板重新声明',
   ],
 ]);
 

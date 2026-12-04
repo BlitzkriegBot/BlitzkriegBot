@@ -45,7 +45,7 @@ pub const DEFAULT_ELEVATED_SIZE_SCALE: Decimal = dec!(0.50);
 pub const DEFAULT_BID_DRAIN_PCT: Decimal = dec!(70.0);
 pub const DEFAULT_BID_DRAIN_MIN_BASELINE: Decimal = dec!(50);
 pub const DEFAULT_DRAIN_TOKENS_TRIGGER: usize = 2;
-pub const DEFAULT_COOLDOWN_SECS: i64 = 1_800;
+pub const DEFAULT_COOLDOWN_SECS: i64 = 300;
 
 const WINDOW_1M_MS: i64 = 60_000;
 const WINDOW_15M_MS: i64 = 15 * 60_000;
@@ -731,24 +731,24 @@ impl SpotPanicGuard {
     }
 
     fn enter_panic(&mut self, reason: String, now_ms: i64) {
-        let cooldown_ms = self.cfg.cooldown_secs.saturating_mul(1_000);
-        self.panic_until_ms = self.panic_until_ms.max(now_ms.saturating_add(cooldown_ms));
-        self.elevated_until_ms = self
-            .elevated_until_ms
-            .max(now_ms.saturating_add(cooldown_ms));
         self.last_reason = reason.clone();
         if self.level != SpotPanicLevel::Panic {
+            let cooldown_ms = self.cfg.cooldown_secs.saturating_mul(1_000);
+            self.panic_until_ms = self.panic_until_ms.max(now_ms.saturating_add(cooldown_ms));
+            self.elevated_until_ms = self
+                .elevated_until_ms
+                .max(now_ms.saturating_add(cooldown_ms));
             self.drain_pending = true;
             self.transition_to(SpotPanicLevel::Panic, reason, now_ms);
         }
     }
 
     fn enter_elevated(&mut self, reason: String, now_ms: i64) {
-        let elevated_cd = (self.cfg.cooldown_secs / 2).max(300).saturating_mul(1_000);
-        self.elevated_until_ms = self
-            .elevated_until_ms
-            .max(now_ms.saturating_add(elevated_cd));
         if self.level == SpotPanicLevel::Normal {
+            let elevated_cd = (self.cfg.cooldown_secs / 2).max(120).saturating_mul(1_000);
+            self.elevated_until_ms = self
+                .elevated_until_ms
+                .max(now_ms.saturating_add(elevated_cd));
             self.last_reason = reason.clone();
             self.transition_to(SpotPanicLevel::Elevated, reason, now_ms);
         }
@@ -813,16 +813,17 @@ mod tests {
         assert!(g.take_due_drain().is_none());
 
         // Still halted before cooldown elapses
-        g.tick(t0 + 600_000);
+        g.tick(t0 + 100_000);
         assert_eq!(g.level(), SpotPanicLevel::Panic);
 
-        // Recovers to Normal after full cooldown (1800s)
-        g.tick(t0 + 600 + 1_800_000);
+        // Repeated ticks while already in Panic do not perpetually reset cooldown back to 300s
+        g.on_spot("BTC", dec!(58700), t0 + 100_600);
+        assert_eq!(g.cooldown_remaining_secs(t0 + 100_600), 200);
+
+        // Recovers to Normal after full cooldown (300s)
+        g.tick(t0 + 600 + 300_000);
         assert_eq!(g.level(), SpotPanicLevel::Normal);
-        assert!(
-            g.blocks_new_entry("late_favorite", t0 + 1_800_600)
-                .is_none()
-        );
+        assert!(g.blocks_new_entry("late_favorite", t0 + 300_600).is_none());
     }
 
     #[test]
@@ -842,6 +843,11 @@ mod tests {
         g.on_book_bids("tok-eth-up", &[(dec!(0.47), dec!(25))], t0 + 800);
         assert_eq!(g.level(), SpotPanicLevel::Panic);
         assert!(g.last_reason().contains("bid_depth_vacuum"));
+        assert_eq!(g.cooldown_remaining_secs(t0 + 800), 300);
+
+        // Subsequent drained ticks count down instead of pinning at 300s
+        g.on_book_bids("tok-eth-up", &[(dec!(0.47), dec!(20))], t0 + 5_800);
+        assert_eq!(g.cooldown_remaining_secs(t0 + 5_800), 295);
     }
 
     #[test]

@@ -303,11 +303,11 @@ impl PositionManager {
                     &overridden
                 }
                 // Holder (with or without a trailing declaration — the
-                // kernel's trailing stays OFF by calibration; a `Some(on)`
-                // still wins).
+                // kernel's trailing stays OFF by default for holders; an
+                // explicit per-strategy `Some(on)` still wins).
                 (true, trailing_on) => {
                     overridden = ExitConfig {
-                        trailing_enabled: trailing_on.unwrap_or(cfg.trailing_enabled),
+                        trailing_enabled: trailing_on.unwrap_or(false),
                         ..cfg.holder_view()
                     };
                     &overridden

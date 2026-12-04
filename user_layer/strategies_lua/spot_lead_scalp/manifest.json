@@ -3,24 +3,76 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "ca0451580a44bf85df297cb238da3a6e3ba325d5932f3cb4b5c0c55eb7384305",
+  "sha256": "30a6fd096c8fab0bd12e05ff6163f9757490816bde7c7a3df9e726883775f200",
   "author": "BlitzkriegBot",
   "description": "Spot-impulse second-order momentum scalper for the high-Gamma 0.35-0.65 zone. Enters on verified 3s Binance spot breakouts (>= min_spot_impulse_bps) with tight spread (<= max_spread), and exits via 2-tick trailing profit lock, spot-slope reversal, hard stop-loss, or 40s time stop.",
   "holds_to_settlement": false,
   "entry_maker": false,
   "stop_loss_policy": "declared",
-  "stop_loss_knobs": ["sl_ticks"],
+  "stop_loss_knobs": [
+    "sl_ticks"
+  ],
   "stop_loss_ruling": "Spot-impulse HFT scalper with slope reversal and tick stop-loss",
   "tunables": {
-    "min_px": { "type": "decimal", "default": "0.35", "min": "0.20", "max": "0.50" },
-    "max_px": { "type": "decimal", "default": "0.65", "min": "0.50", "max": "0.80" },
-    "min_spot_impulse_bps": { "type": "decimal", "default": "15", "min": "5", "max": "100" },
-    "max_spread": { "type": "decimal", "default": "0.02", "min": "0.01", "max": "0.08" },
-    "trail_arm_ticks": { "type": "decimal", "default": "0.03", "min": "0.01", "max": "0.10" },
-    "trail_giveback_ticks": { "type": "decimal", "default": "0.02", "min": "0.01", "max": "0.08" },
-    "sl_ticks": { "type": "decimal", "default": "0.03", "min": "0.01", "max": "0.10" },
-    "max_hold_sec": { "type": "int", "default": "40", "min": "10", "max": "120" },
-    "min_time_left": { "type": "int", "default": "150", "min": "60", "max": "600" },
-    "cooldown_sec": { "type": "int", "default": "20", "min": "5", "max": "120" }
+    "min_px": {
+      "type": "decimal",
+      "default": "0.35",
+      "min": "0.20",
+      "max": "0.50"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.65",
+      "min": "0.50",
+      "max": "0.80"
+    },
+    "min_spot_impulse_bps": {
+      "type": "decimal",
+      "default": "15",
+      "min": "5",
+      "max": "100"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.08"
+    },
+    "trail_arm_ticks": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.10"
+    },
+    "trail_giveback_ticks": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.08"
+    },
+    "sl_ticks": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.10"
+    },
+    "max_hold_sec": {
+      "type": "int",
+      "default": "40",
+      "min": "10",
+      "max": "120"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "150",
+      "min": "60",
+      "max": "600"
+    },
+    "cooldown_sec": {
+      "type": "int",
+      "default": "20",
+      "min": "5",
+      "max": "120"
+    }
   }
 }

@@ -3,25 +3,82 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "cbc65e32bdb62d92af173ebb70c12497b2e529c33b486f033cfd5f14745e7cad",
+  "sha256": "849efd7be3acbb94c99eb94913a7da4d654c1caf1e66e831cec51ba396ae58c1",
   "author": "BlitzkriegBot",
   "description": "Long-volatility panic tail scalper (inverse of late_favorite). Active during high-volatility regimes: buys cheap underpriced underdog contracts in 0.10-0.22 when spot shows a short-term bounce/stabilization, then scalps +60% rebound or exits via -35% stop / 90s time stop. Exempt from SpotPanicGuard by default.",
   "holds_to_settlement": false,
   "entry_maker": true,
   "stop_loss_policy": "declared",
-  "stop_loss_knobs": ["sl_pct"],
+  "stop_loss_knobs": [
+    "sl_pct"
+  ],
   "stop_loss_ruling": "Long-vol tail scalper with strict pct stop-loss and time stop",
   "tunables": {
-    "min_px": { "type": "decimal", "default": "0.10", "min": "0.04", "max": "0.25" },
-    "max_px": { "type": "decimal", "default": "0.22", "min": "0.12", "max": "0.35" },
-    "min_spot_vol_bps": { "type": "decimal", "default": "18", "min": "5", "max": "200" },
-    "min_bounce_bps": { "type": "decimal", "default": "3", "min": "0", "max": "50" },
-    "tp_pct": { "type": "decimal", "default": "60", "min": "20", "max": "250" },
-    "sl_pct": { "type": "decimal", "default": "35", "min": "15", "max": "60" },
-    "max_hold_sec": { "type": "int", "default": "90", "min": "20", "max": "240" },
-    "min_time_left": { "type": "int", "default": "120", "min": "60", "max": "300" },
-    "max_time_left": { "type": "int", "default": "360", "min": "180", "max": "720" },
-    "max_spread": { "type": "decimal", "default": "0.03", "min": "0.01", "max": "0.10" },
-    "max_entries_per_round": { "type": "int", "default": "2", "min": "1", "max": "5" }
+    "min_px": {
+      "type": "decimal",
+      "default": "0.10",
+      "min": "0.04",
+      "max": "0.25"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.22",
+      "min": "0.12",
+      "max": "0.35"
+    },
+    "min_spot_vol_bps": {
+      "type": "decimal",
+      "default": "18",
+      "min": "5",
+      "max": "200"
+    },
+    "min_bounce_bps": {
+      "type": "decimal",
+      "default": "3",
+      "min": "0",
+      "max": "50"
+    },
+    "tp_pct": {
+      "type": "decimal",
+      "default": "60",
+      "min": "20",
+      "max": "250"
+    },
+    "sl_pct": {
+      "type": "decimal",
+      "default": "35",
+      "min": "15",
+      "max": "60"
+    },
+    "max_hold_sec": {
+      "type": "int",
+      "default": "90",
+      "min": "20",
+      "max": "240"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "120",
+      "min": "60",
+      "max": "300"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "360",
+      "min": "180",
+      "max": "720"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.10"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "2",
+      "min": "1",
+      "max": "5"
+    }
   }
 }

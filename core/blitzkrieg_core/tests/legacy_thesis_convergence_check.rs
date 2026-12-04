@@ -50,11 +50,11 @@ const TOK: &str = "up";
 /// the declaration (alphabetical, the order the CI gate reports them).
 /// #1003 exempted `single_leg_pair` and `spread_arb` — see
 /// [`exempted_packages_declare_nothing_and_force_no_exit`].
-const FORM_B: &[&str] = &["flash_arb", "hot_side_momentum", "whale_follow"];
+const FORM_B: &[&str] = &[];
 
 /// The packages #1003 closed per-package (the reasoned exemption, NOT a bare
 /// grandfather): the measured death arm misfires on their thesis shapes.
-const EXEMPTED_BY_1003: &[&str] = &["single_leg_pair", "spread_arb"];
+const EXEMPTED_BY_1003: &[&str] = &["spread_arb"];
 
 fn package_dir(pkg: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

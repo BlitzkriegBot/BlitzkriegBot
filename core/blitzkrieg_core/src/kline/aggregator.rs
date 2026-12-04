@@ -226,6 +226,12 @@ impl KlineAggregator {
         self.bars.values().cloned().collect()
     }
 
+    /// Borrowed iterator over every bar currently growing so callers can check
+    /// throttle windows before cloning.
+    pub fn current_bars_iter(&self) -> impl Iterator<Item = &Kline> {
+        self.bars.values()
+    }
+
     pub fn stats(&self) -> AggregatorStats {
         AggregatorStats {
             symbols: self.symbols_seen.len(),

@@ -325,6 +325,7 @@ fn default_stop_is_tight_but_an_explicit_wide_stop_does_not_fire() {
     // An explicit wide stop (the old 50%) still holds through -30%.
     let wide = ExitConfig {
         stop_loss_pct: dec!(50),
+        tight_stop_enabled: false,
         ..Default::default()
     };
     assert!(
@@ -1019,7 +1020,7 @@ fn factory_default_exit_toggles_are_enabled() {
     assert!(cfg.trailing_enabled);
     assert!(cfg.strategy_exit_maker_first);
     assert!(cfg.holder_stop_pct > Decimal::ZERO);
-    assert!(cfg.simple_exit_enabled);
+    assert!(!cfg.simple_exit_enabled);
     assert!(cfg.dynamic_stop_enabled);
     assert!(cfg.tight_stop_enabled);
     assert!(cfg.proportional_trail_enabled);
@@ -1108,7 +1109,10 @@ fn ceiling_tp_banks_near_certain_win_at_098_for_high_entry_and_holders() {
 
 #[test]
 fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
-    let cfg = ExitConfig::default();
+    let cfg = ExitConfig {
+        simple_exit_enabled: true,
+        ..ExitConfig::default()
+    };
     assert!(cfg.simple_exit_enabled);
     assert_eq!(cfg.exit_grace_sec, 3);
     let st = ExitState::new(dec!(0.40), 0);

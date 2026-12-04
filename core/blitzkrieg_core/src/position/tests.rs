@@ -1458,6 +1458,7 @@ fn a_long_outage_escalates_through_the_existing_alert_channel() {
     let cfg = PositionConfig {
         exit: ExitConfig {
             max_book_age_sec: 10,
+            stagnant_profit_pct: dec!(99),
             ..Default::default()
         },
         stop_suppression_repeat_sec: 0,

@@ -288,11 +288,8 @@ impl Default for ExitConfig {
             dynamic_stop_enabled: true,
             stop_tighten_start_sec: 300,
             stop_min_pct: dec!(10),
-            // Calibrated: the proven operator NEVER sells into profit (SELL=0,
-            // every exit is a REDEEM/MERGE) — trailing banking is a counter-
-            // factual behaviour the ladder must not default to. Callers that
-            // want it set the flag explicitly.
-            trailing_enabled: false,
+            // Factory default ON: lock in profits when unrealized gains pull back.
+            trailing_enabled: true,
             trailing_min_high_pct: dec!(15),
             // Node uses 10. A canonical sweep shows 8 locks profit slightly sooner
             // and raises net at essentially unchanged PF; 6 gains only ~$0.5 more
@@ -304,7 +301,7 @@ impl Default for ExitConfig {
             proportional_trail_min_giveback_pct: dec!(3),
             tight_stop_enabled: true,
             tight_stop_pct: dec!(12),
-            ratchet_enabled: false,
+            ratchet_enabled: true,
             ratchet_confirm_ticks: 3,
             ratchet_confirm_tolerance_pct: dec!(0.5),
             max_bid_wick_pct: dec!(8),
@@ -319,9 +316,9 @@ impl Default for ExitConfig {
             stagnant_duration_sec: 30,
             depth_collapse_threshold_pct: dec!(60),
             exit_grace_sec: 3,
-            maker_exits_for_tp_only: false,
+            maker_exits_for_tp_only: true,
             maker_first_exit_enabled: true,
-            strategy_exit_maker_first: false,
+            strategy_exit_maker_first: true,
             // #963: the shipped exit-escalation clock. 250 ms is the same
             // order as the #351 fill model's live latency dial — an exit that
             // has not filled within one round-trip stops queueing and crosses.

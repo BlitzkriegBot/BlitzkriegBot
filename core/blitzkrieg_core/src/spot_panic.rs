@@ -1,0 +1,844 @@
+//! Spot Panic & Market-Wide Liquidity Drain Circuit Breaker
+//! (Regime Detector + Dynamic Strategy Router + Confidence Index).
+//!
+//! Protects short-volatility / confidence-driven strategies (such as
+//! `late_favorite` and momentum strategies) during crypto crash cascades by
+//! monitoring two orthogonal market-stress signals in real time:
+//!
+//! 1. **Macro Spot Crash / Volatility** (anchored on BTC by default):
+//!    - 1-minute drop ≥ `BK_SPOT_PANIC_1M_DROP_PCT` (default `2.0%`) → `Panic` (`extreme_panic`)
+//!    - 15-minute drop ≥ `BK_SPOT_PANIC_15M_DROP_PCT` (default `3.0%`) → `Panic`
+//!    - 1-hour drop ≥ `BK_SPOT_PANIC_1H_DROP_PCT` (default `3.5%`) → `Panic`
+//!    - 24-hour drop ≥ `BK_SPOT_PANIC_24H_DROP_PCT` (default `7.0%`) → `Panic`
+//!    - 1-hour absolute move ≥ `BK_SPOT_PANIC_ELEVATED_1H_MOVE_PCT` (default `2.0%`)
+//!      or 1m drop ≥ 1.0% → `Elevated` (`low_liquidity`, scales opening size by
+//!      `BK_SPOT_PANIC_ELEVATED_SCALE`).
+//! 2. **Market-Wide Bid-Depth Drain (Orderbook Liquidity Vacuum)**:
+//!    - Tracks short-window peak top-3 bid depth per active token (bounded map).
+//!    - When ≥ `BK_SPOT_PANIC_DRAIN_TOKENS` (default `2`) tokens simultaneously
+//!      lose ≥ `BK_SPOT_PANIC_BID_DRAIN_PCT` (default `70%`) of their bid depth
+//!      within 15 seconds, transitions directly into `Panic`.
+//!
+//! Safety doctrine:
+//! - In `Panic` mode (when `auto_route` is enabled), all new opening BUY orders
+//!   for non-exempt strategies are hard-rejected (`spot_panic_halt`).
+//! - Closing / exit / stop-loss SELL orders are NEVER blocked.
+//! - Transitioning into `Panic` fires a one-shot drain trigger so `Core::tick`
+//!   immediately cancels resting opening BUY orders for non-exempt strategies.
+//! - Strategies explicitly listed in `BK_SPOT_PANIC_EXEMPT_STRATEGIES` (default
+//!   `panic_tail_scalp,obi_micro_reversion`) are routed through Regime Routing
+//!   and may still trade during `Panic` when enabled by the operator.
+//! - Recovery requires all triggers to clear AND the cooldown
+//!   (`BK_SPOT_PANIC_COOLDOWN_SECS`, default `1800s`) to elapse.
+
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+pub const DEFAULT_ANCHOR_ASSET: &str = "BTC";
+pub const DEFAULT_PANIC_1M_DROP_PCT: Decimal = dec!(2.0);
+pub const DEFAULT_PANIC_15M_DROP_PCT: Decimal = dec!(3.0);
+pub const DEFAULT_PANIC_1H_DROP_PCT: Decimal = dec!(3.5);
+pub const DEFAULT_PANIC_24H_DROP_PCT: Decimal = dec!(7.0);
+pub const DEFAULT_ELEVATED_1H_MOVE_PCT: Decimal = dec!(2.0);
+pub const DEFAULT_ELEVATED_SIZE_SCALE: Decimal = dec!(0.50);
+pub const DEFAULT_BID_DRAIN_PCT: Decimal = dec!(70.0);
+pub const DEFAULT_BID_DRAIN_MIN_BASELINE: Decimal = dec!(50);
+pub const DEFAULT_DRAIN_TOKENS_TRIGGER: usize = 2;
+pub const DEFAULT_COOLDOWN_SECS: i64 = 1_800;
+
+const WINDOW_1M_MS: i64 = 60_000;
+const WINDOW_15M_MS: i64 = 15 * 60_000;
+const WINDOW_1H_MS: i64 = 60 * 60_000;
+const WINDOW_24H_MS: i64 = 24 * 60 * 60_000;
+const BID_DRAIN_WINDOW_MS: i64 = 15_000;
+const MAX_FAST_SAMPLES: usize = 120;
+const MAX_SLOW_SAMPLES: usize = 1_500;
+const MAX_TRACKED_TOKENS: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpotPanicLevel {
+    Normal,
+    Elevated,
+    Panic,
+}
+
+impl SpotPanicLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpotPanicLevel::Normal => "normal",
+            SpotPanicLevel::Elevated => "elevated",
+            SpotPanicLevel::Panic => "panic",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpotPanicTransition {
+    pub from: SpotPanicLevel,
+    pub to: SpotPanicLevel,
+    pub reason: String,
+    pub at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SpotPanicConfig {
+    pub enabled: bool,
+    pub auto_route: bool,
+    pub anchor_asset: String,
+    pub panic_1m_drop_pct: Decimal,
+    pub panic_15m_drop_pct: Decimal,
+    pub panic_1h_drop_pct: Decimal,
+    pub panic_24h_drop_pct: Decimal,
+    pub elevated_1h_move_pct: Decimal,
+    pub elevated_size_scale: Decimal,
+    pub bid_drain_pct: Decimal,
+    pub bid_drain_min_baseline: Decimal,
+    pub drain_tokens_trigger: usize,
+    pub cooldown_secs: i64,
+    pub exempt_strategies: HashSet<String>,
+}
+
+impl Default for SpotPanicConfig {
+    fn default() -> Self {
+        let mut exempt_strategies = HashSet::new();
+        exempt_strategies.insert("panic_tail_scalp".to_string());
+        exempt_strategies.insert("obi_micro_reversion".to_string());
+        Self {
+            enabled: true,
+            auto_route: true,
+            anchor_asset: DEFAULT_ANCHOR_ASSET.to_string(),
+            panic_1m_drop_pct: DEFAULT_PANIC_1M_DROP_PCT,
+            panic_15m_drop_pct: DEFAULT_PANIC_15M_DROP_PCT,
+            panic_1h_drop_pct: DEFAULT_PANIC_1H_DROP_PCT,
+            panic_24h_drop_pct: DEFAULT_PANIC_24H_DROP_PCT,
+            elevated_1h_move_pct: DEFAULT_ELEVATED_1H_MOVE_PCT,
+            elevated_size_scale: DEFAULT_ELEVATED_SIZE_SCALE,
+            bid_drain_pct: DEFAULT_BID_DRAIN_PCT,
+            bid_drain_min_baseline: DEFAULT_BID_DRAIN_MIN_BASELINE,
+            drain_tokens_trigger: DEFAULT_DRAIN_TOKENS_TRIGGER,
+            cooldown_secs: DEFAULT_COOLDOWN_SECS,
+            exempt_strategies,
+        }
+    }
+}
+
+impl SpotPanicConfig {
+    pub fn disabled() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+
+    pub fn from_env_lookup<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let mut cfg = Self::default();
+        if let Some(raw) = lookup("BK_SPOT_PANIC_ENABLED") {
+            let v = raw.trim().to_ascii_lowercase();
+            cfg.enabled = !matches!(v.as_str(), "0" | "false" | "off" | "no");
+        }
+        if let Some(raw) = lookup("BK_AUTO_STRATEGY_ROUTE") {
+            let v = raw.trim().to_ascii_lowercase();
+            cfg.auto_route = !matches!(v.as_str(), "0" | "false" | "off" | "no");
+        }
+        if let Some(raw) = lookup("BK_SPOT_PANIC_ANCHOR_ASSET")
+            && !raw.trim().is_empty()
+        {
+            cfg.anchor_asset = raw.trim().to_ascii_uppercase();
+        }
+        if let Some(v) = parse_pos_dec(lookup("BK_SPOT_PANIC_1M_DROP_PCT")) {
+            cfg.panic_1m_drop_pct = v;
+        }
+        if let Some(v) = parse_pos_dec(lookup("BK_SPOT_PANIC_15M_DROP_PCT")) {
+            cfg.panic_15m_drop_pct = v;
+        }
+        if let Some(v) = parse_pos_dec(lookup("BK_SPOT_PANIC_1H_DROP_PCT")) {
+            cfg.panic_1h_drop_pct = v;
+        }
+        if let Some(v) = parse_pos_dec(lookup("BK_SPOT_PANIC_24H_DROP_PCT")) {
+            cfg.panic_24h_drop_pct = v;
+        }
+        if let Some(v) = parse_pos_dec(lookup("BK_SPOT_PANIC_ELEVATED_1H_MOVE_PCT")) {
+            cfg.elevated_1h_move_pct = v;
+        }
+        if let Some(v) = parse_pos_dec(lookup("BK_SPOT_PANIC_ELEVATED_SCALE"))
+            && v <= Decimal::ONE
+        {
+            cfg.elevated_size_scale = v;
+        }
+        if let Some(v) = parse_pos_dec(lookup("BK_SPOT_PANIC_BID_DRAIN_PCT"))
+            && v < dec!(100)
+        {
+            cfg.bid_drain_pct = v;
+        }
+        if let Some(v) = lookup("BK_SPOT_PANIC_DRAIN_TOKENS")
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+        {
+            cfg.drain_tokens_trigger = v;
+        }
+        if let Some(v) = lookup("BK_SPOT_PANIC_COOLDOWN_SECS")
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+        {
+            cfg.cooldown_secs = v;
+        }
+        if let Some(raw) = lookup("BK_SPOT_PANIC_EXEMPT_STRATEGIES") {
+            cfg.exempt_strategies = raw
+                .split([',', ';'])
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+        }
+        cfg
+    }
+}
+
+fn parse_pos_dec(raw: Option<String>) -> Option<Decimal> {
+    raw.and_then(|s| s.trim().parse::<Decimal>().ok())
+        .filter(|d| *d > Decimal::ZERO)
+}
+
+#[derive(Debug, Clone)]
+struct BidDepthState {
+    peak_depth: Decimal,
+    peak_at_ms: i64,
+    last_depth: Decimal,
+    last_at_ms: i64,
+    drained_at_ms: Option<i64>,
+}
+
+/// Bounded online Spot Panic & Liquidity Drain guard + Regime Router.
+#[derive(Debug, Clone)]
+pub struct SpotPanicGuard {
+    cfg: SpotPanicConfig,
+    /// 500ms-bucketed samples for 1m window (max 120 entries).
+    fast_samples: VecDeque<(i64, Decimal)>,
+    /// 1-minute downsampled samples for 15m/1h/24h windows (max 1500 entries).
+    slow_samples: VecDeque<(i64, Decimal)>,
+    /// Per-token recent bid-depth tracker (bounded to MAX_TRACKED_TOKENS).
+    bid_depths: HashMap<String, BidDepthState>,
+    level: SpotPanicLevel,
+    auto_route: bool,
+    last_reason: String,
+    panic_until_ms: i64,
+    elevated_until_ms: i64,
+    drain_pending: bool,
+    pending_transitions: VecDeque<SpotPanicTransition>,
+}
+
+impl Default for SpotPanicGuard {
+    fn default() -> Self {
+        Self::new(SpotPanicConfig::default())
+    }
+}
+
+impl SpotPanicGuard {
+    pub fn new(cfg: SpotPanicConfig) -> Self {
+        let auto_route = cfg.auto_route;
+        Self {
+            cfg,
+            fast_samples: VecDeque::with_capacity(MAX_FAST_SAMPLES),
+            slow_samples: VecDeque::with_capacity(64),
+            bid_depths: HashMap::new(),
+            level: SpotPanicLevel::Normal,
+            auto_route,
+            last_reason: String::new(),
+            panic_until_ms: 0,
+            elevated_until_ms: 0,
+            drain_pending: false,
+            pending_transitions: VecDeque::new(),
+        }
+    }
+
+    pub fn disabled() -> Self {
+        Self::new(SpotPanicConfig::disabled())
+    }
+
+    pub fn from_env_lookup<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        Self::new(SpotPanicConfig::from_env_lookup(lookup))
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.cfg.enabled
+    }
+
+    pub fn level(&self) -> SpotPanicLevel {
+        if !self.cfg.enabled {
+            return SpotPanicLevel::Normal;
+        }
+        self.level
+    }
+
+    pub fn is_panic(&self) -> bool {
+        self.level() == SpotPanicLevel::Panic
+    }
+
+    pub fn is_elevated(&self) -> bool {
+        self.level() == SpotPanicLevel::Elevated
+    }
+
+    pub fn last_reason(&self) -> &str {
+        &self.last_reason
+    }
+
+    pub fn elevated_size_scale(&self) -> Decimal {
+        self.cfg.elevated_size_scale
+    }
+
+    pub fn is_strategy_exempt(&self, strategy: &str) -> bool {
+        self.cfg.exempt_strategies.contains(strategy)
+    }
+
+    pub fn auto_route_enabled(&self) -> bool {
+        self.auto_route
+    }
+
+    pub fn set_auto_route(&mut self, enabled: bool) {
+        self.auto_route = enabled;
+    }
+
+    pub fn regime_wire_name(&self) -> &'static str {
+        match self.level() {
+            SpotPanicLevel::Normal => "normal_confidence",
+            SpotPanicLevel::Elevated => "low_liquidity",
+            SpotPanicLevel::Panic => "extreme_panic",
+        }
+    }
+
+    pub fn cooldown_remaining_secs(&self, now_ms: i64) -> i64 {
+        match self.level() {
+            SpotPanicLevel::Panic => (self.panic_until_ms.saturating_sub(now_ms) + 999) / 1_000,
+            SpotPanicLevel::Elevated => {
+                (self.elevated_until_ms.saturating_sub(now_ms) + 999) / 1_000
+            }
+            SpotPanicLevel::Normal => 0,
+        }
+    }
+
+    pub fn exempt_strategies_sorted(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.cfg.exempt_strategies.iter().cloned().collect();
+        v.sort();
+        v
+    }
+
+    pub fn recommended_strategies(&self) -> Vec<&'static str> {
+        match self.level() {
+            SpotPanicLevel::Normal => vec![
+                "late_favorite",
+                "gamma_spread_scalp",
+                "spot_lead_scalp",
+                "open_anchor_scalp",
+            ],
+            SpotPanicLevel::Elevated => vec![
+                "gamma_spread_scalp",
+                "obi_micro_reversion",
+                "open_anchor_scalp",
+            ],
+            SpotPanicLevel::Panic => vec!["panic_tail_scalp", "obi_micro_reversion"],
+        }
+    }
+
+    /// Computes a 0..=100 Confidence Index from live spot drawdown & bid-depth drain.
+    pub fn confidence_index(&self, now_ms: i64) -> u8 {
+        if !self.cfg.enabled {
+            return 100;
+        }
+        let mut score: i32 = match self.level {
+            SpotPanicLevel::Normal => 95,
+            SpotPanicLevel::Elevated => 58,
+            SpotPanicLevel::Panic => 18,
+        };
+        if let Some((_, cur)) = self.fast_samples.back()
+            && let Some(peak_1m) = self.max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS)
+        {
+            let drop = pct_drop(peak_1m, *cur);
+            let pen = (drop * dec!(15)).to_string().parse::<f64>().unwrap_or(0.0) as i32;
+            score -= pen.clamp(0, 40);
+        }
+        let drained = self
+            .bid_depths
+            .values()
+            .filter(|st| {
+                st.drained_at_ms
+                    .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
+            })
+            .count() as i32;
+        score -= (drained * 15).clamp(0, 30);
+        score.clamp(0, 100) as u8
+    }
+
+    /// Feed a live spot tick. Only the configured anchor asset (default `BTC`)
+    /// drives the macro crash detector.
+    pub fn on_spot(&mut self, asset: &str, price: Decimal, now_ms: i64) {
+        if !self.cfg.enabled || price <= Decimal::ZERO || now_ms <= 0 {
+            return;
+        }
+        if !asset.eq_ignore_ascii_case(&self.cfg.anchor_asset) {
+            return;
+        }
+
+        let push_fast = self
+            .fast_samples
+            .back()
+            .is_none_or(|(t, _)| now_ms.saturating_sub(*t) >= 500);
+        if push_fast {
+            self.fast_samples.push_back((now_ms, price));
+        } else if let Some(last) = self.fast_samples.back_mut()
+            && price < last.1
+        {
+            last.1 = price;
+            last.0 = now_ms;
+        }
+        let fast_cutoff = now_ms.saturating_sub(WINDOW_1M_MS);
+        while self
+            .fast_samples
+            .front()
+            .is_some_and(|(t, _)| *t < fast_cutoff)
+        {
+            self.fast_samples.pop_front();
+        }
+        while self.fast_samples.len() > MAX_FAST_SAMPLES {
+            self.fast_samples.pop_front();
+        }
+
+        let push_slow = self
+            .slow_samples
+            .back()
+            .is_none_or(|(t, _)| now_ms.saturating_sub(*t) >= 60_000);
+        if push_slow {
+            self.slow_samples.push_back((now_ms, price));
+        }
+        let slow_cutoff = now_ms.saturating_sub(WINDOW_24H_MS);
+        while self
+            .slow_samples
+            .front()
+            .is_some_and(|(t, _)| *t < slow_cutoff)
+        {
+            self.slow_samples.pop_front();
+        }
+        while self.slow_samples.len() > MAX_SLOW_SAMPLES {
+            self.slow_samples.pop_front();
+        }
+
+        self.evaluate_spot_triggers(price, now_ms);
+    }
+
+    /// Feed a live orderbook snapshot's bid-side levels to detect market-wide
+    /// bid-depth vacuum (sudden liquidity withdrawal across multiple tokens).
+    pub fn on_book_bids(&mut self, token_id: &str, bids: &[(Decimal, Decimal)], now_ms: i64) {
+        if !self.cfg.enabled || now_ms <= 0 {
+            return;
+        }
+        let depth: Decimal = bids.iter().take(3).map(|(_, sz)| *sz).sum();
+
+        if !self.bid_depths.contains_key(token_id)
+            && self.bid_depths.len() >= MAX_TRACKED_TOKENS
+            && let Some(oldest) = self
+                .bid_depths
+                .iter()
+                .min_by_key(|(_, st)| st.last_at_ms)
+                .map(|(k, _)| k.clone())
+        {
+            self.bid_depths.remove(&oldest);
+        }
+
+        let drain_ratio_floor = (dec!(100) - self.cfg.bid_drain_pct) / dec!(100);
+        let min_baseline = self.cfg.bid_drain_min_baseline;
+
+        let entry = self
+            .bid_depths
+            .entry(token_id.to_string())
+            .or_insert(BidDepthState {
+                peak_depth: depth,
+                peak_at_ms: now_ms,
+                last_depth: depth,
+                last_at_ms: now_ms,
+                drained_at_ms: None,
+            });
+
+        if now_ms.saturating_sub(entry.peak_at_ms) > BID_DRAIN_WINDOW_MS
+            || depth >= entry.peak_depth
+        {
+            entry.peak_depth = depth;
+            entry.peak_at_ms = now_ms;
+        }
+        entry.last_depth = depth;
+        entry.last_at_ms = now_ms;
+
+        if entry.peak_depth >= min_baseline && depth <= entry.peak_depth * drain_ratio_floor {
+            entry.drained_at_ms = Some(now_ms);
+        } else if entry.peak_depth > Decimal::ZERO && depth >= entry.peak_depth * dec!(0.60) {
+            entry.drained_at_ms = None;
+        }
+
+        let recent_drained = self
+            .bid_depths
+            .values()
+            .filter(|st| {
+                st.drained_at_ms
+                    .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
+            })
+            .count();
+
+        if recent_drained >= self.cfg.drain_tokens_trigger {
+            let reason = format!(
+                "bid_depth_vacuum: {recent_drained} active token(s) lost >={}% top-3 bid depth within {}s",
+                self.cfg.bid_drain_pct,
+                BID_DRAIN_WINDOW_MS / 1_000
+            );
+            self.enter_panic(reason, now_ms);
+        }
+    }
+
+    /// Periodic clock advance: steps down from `Panic` / `Elevated` once
+    /// cooldown has elapsed and no fresh trigger re-armed it.
+    pub fn tick(&mut self, now_ms: i64) {
+        if !self.cfg.enabled || now_ms <= 0 {
+            return;
+        }
+        match self.level {
+            SpotPanicLevel::Panic if now_ms >= self.panic_until_ms => {
+                let still_drained = self
+                    .bid_depths
+                    .values()
+                    .filter(|st| {
+                        st.drained_at_ms
+                            .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
+                    })
+                    .count();
+                if still_drained >= self.cfg.drain_tokens_trigger {
+                    self.panic_until_ms = now_ms.saturating_add(60_000);
+                    return;
+                }
+                let next = if now_ms < self.elevated_until_ms {
+                    SpotPanicLevel::Elevated
+                } else {
+                    SpotPanicLevel::Normal
+                };
+                self.transition_to(
+                    next,
+                    format!(
+                        "spot_panic_recovered: cooldown elapsed ({}s) and liquidity stabilized -> {}",
+                        self.cfg.cooldown_secs,
+                        next.as_str()
+                    ),
+                    now_ms,
+                );
+            }
+            SpotPanicLevel::Elevated if now_ms >= self.elevated_until_ms => {
+                self.transition_to(
+                    SpotPanicLevel::Normal,
+                    "spot_volatility_normalized: elevated volatility cooldown elapsed".to_string(),
+                    now_ms,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Returns `Some(reason)` when a strategy's opening BUY must be blocked.
+    /// Exempt strategies (`panic_tail_scalp`, `obi_micro_reversion`) are routed
+    /// past `Panic`.
+    pub fn blocks_new_entry(&self, strategy: &str, now_ms: i64) -> Option<String> {
+        if !self.cfg.enabled || !self.auto_route || self.level != SpotPanicLevel::Panic {
+            return None;
+        }
+        if self.is_strategy_exempt(strategy) {
+            return None;
+        }
+        let rem_secs = (self.panic_until_ms.saturating_sub(now_ms) + 999) / 1_000;
+        Some(format!(
+            "spot_panic_halt: {} (strategy `{strategy}` halted; cooldown {rem_secs}s remaining)",
+            self.last_reason
+        ))
+    }
+
+    /// Returns a size multiplier `< 1.0` when `Elevated` volatility applies to
+    /// a non-exempt strategy.
+    pub fn size_scale_for(&self, strategy: &str) -> Decimal {
+        if !self.cfg.enabled
+            || !self.auto_route
+            || self.level != SpotPanicLevel::Elevated
+            || self.is_strategy_exempt(strategy)
+        {
+            return Decimal::ONE;
+        }
+        self.cfg.elevated_size_scale
+    }
+
+    /// Edge-triggered once upon entering `Panic` so `Core::tick` actively
+    /// cancels resting opening BUY orders.
+    pub fn take_due_drain(&mut self) -> Option<String> {
+        if self.drain_pending && self.auto_route {
+            self.drain_pending = false;
+            Some(self.last_reason.clone())
+        } else {
+            self.drain_pending = false;
+            None
+        }
+    }
+
+    pub fn take_transitions(&mut self) -> Vec<SpotPanicTransition> {
+        self.pending_transitions.drain(..).collect()
+    }
+
+    fn evaluate_spot_triggers(&mut self, current_price: Decimal, now_ms: i64) {
+        if let Some(peak_1m) = self.max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS) {
+            let drop_1m = pct_drop(peak_1m, current_price);
+            if drop_1m >= self.cfg.panic_1m_drop_pct {
+                self.enter_panic(
+                    format!(
+                        "{} 1m drop -{drop_1m:.2}% >= -{}% (peak {peak_1m} -> {current_price})",
+                        self.cfg.anchor_asset, self.cfg.panic_1m_drop_pct
+                    ),
+                    now_ms,
+                );
+                return;
+            }
+            if drop_1m >= self.cfg.panic_1m_drop_pct / dec!(2) {
+                self.enter_elevated(
+                    format!(
+                        "{} 1m volatility -{drop_1m:.2}% (elevated regime)",
+                        self.cfg.anchor_asset
+                    ),
+                    now_ms,
+                );
+            }
+        }
+
+        if let Some(peak_15m) = self.max_price_since(&self.slow_samples, now_ms - WINDOW_15M_MS) {
+            let drop_15m = pct_drop(peak_15m, current_price);
+            if drop_15m >= self.cfg.panic_15m_drop_pct {
+                self.enter_panic(
+                    format!(
+                        "{} 15m drop -{drop_15m:.2}% >= -{}% (peak {peak_15m} -> {current_price})",
+                        self.cfg.anchor_asset, self.cfg.panic_15m_drop_pct
+                    ),
+                    now_ms,
+                );
+                return;
+            }
+        }
+
+        if let Some(peak_1h) = self.max_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS) {
+            let drop_1h = pct_drop(peak_1h, current_price);
+            if drop_1h >= self.cfg.panic_1h_drop_pct {
+                self.enter_panic(
+                    format!(
+                        "{} 1h drop -{drop_1h:.2}% >= -{}% (peak {peak_1h} -> {current_price})",
+                        self.cfg.anchor_asset, self.cfg.panic_1h_drop_pct
+                    ),
+                    now_ms,
+                );
+                return;
+            }
+            if drop_1h >= self.cfg.elevated_1h_move_pct {
+                self.enter_elevated(
+                    format!(
+                        "{} 1h drawdown -{drop_1h:.2}% >= {}% (elevated regime)",
+                        self.cfg.anchor_asset, self.cfg.elevated_1h_move_pct
+                    ),
+                    now_ms,
+                );
+            }
+        }
+        if let Some(low_1h) = self.min_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS) {
+            let rally_1h = pct_rise(low_1h, current_price);
+            if rally_1h >= self.cfg.elevated_1h_move_pct {
+                self.enter_elevated(
+                    format!(
+                        "{} 1h surge +{rally_1h:.2}% >= {}% (elevated regime)",
+                        self.cfg.anchor_asset, self.cfg.elevated_1h_move_pct
+                    ),
+                    now_ms,
+                );
+            }
+        }
+
+        if let Some(peak_24h) = self.max_price_since(&self.slow_samples, now_ms - WINDOW_24H_MS) {
+            let drop_24h = pct_drop(peak_24h, current_price);
+            if drop_24h >= self.cfg.panic_24h_drop_pct {
+                self.enter_panic(
+                    format!(
+                        "{} 24h crash -{drop_24h:.2}% >= -{}% (peak {peak_24h} -> {current_price})",
+                        self.cfg.anchor_asset, self.cfg.panic_24h_drop_pct
+                    ),
+                    now_ms,
+                );
+            }
+        }
+    }
+
+    fn max_price_since(&self, ring: &VecDeque<(i64, Decimal)>, since_ms: i64) -> Option<Decimal> {
+        ring.iter()
+            .filter(|(t, _)| *t >= since_ms)
+            .map(|(_, p)| *p)
+            .max()
+    }
+
+    fn min_price_since(&self, ring: &VecDeque<(i64, Decimal)>, since_ms: i64) -> Option<Decimal> {
+        ring.iter()
+            .filter(|(t, _)| *t >= since_ms)
+            .map(|(_, p)| *p)
+            .min()
+    }
+
+    fn enter_panic(&mut self, reason: String, now_ms: i64) {
+        let cooldown_ms = self.cfg.cooldown_secs.saturating_mul(1_000);
+        self.panic_until_ms = self.panic_until_ms.max(now_ms.saturating_add(cooldown_ms));
+        self.elevated_until_ms = self
+            .elevated_until_ms
+            .max(now_ms.saturating_add(cooldown_ms));
+        self.last_reason = reason.clone();
+        if self.level != SpotPanicLevel::Panic {
+            self.drain_pending = true;
+            self.transition_to(SpotPanicLevel::Panic, reason, now_ms);
+        }
+    }
+
+    fn enter_elevated(&mut self, reason: String, now_ms: i64) {
+        let elevated_cd = (self.cfg.cooldown_secs / 2).max(300).saturating_mul(1_000);
+        self.elevated_until_ms = self
+            .elevated_until_ms
+            .max(now_ms.saturating_add(elevated_cd));
+        if self.level == SpotPanicLevel::Normal {
+            self.last_reason = reason.clone();
+            self.transition_to(SpotPanicLevel::Elevated, reason, now_ms);
+        }
+    }
+
+    fn transition_to(&mut self, next: SpotPanicLevel, reason: String, now_ms: i64) {
+        let prev = self.level;
+        self.level = next;
+        if next == SpotPanicLevel::Normal {
+            self.last_reason.clear();
+        }
+        if self.pending_transitions.len() >= 16 {
+            self.pending_transitions.pop_front();
+        }
+        self.pending_transitions.push_back(SpotPanicTransition {
+            from: prev,
+            to: next,
+            reason,
+            at_ms: now_ms,
+        });
+    }
+}
+
+fn pct_drop(peak: Decimal, current: Decimal) -> Decimal {
+    if peak <= Decimal::ZERO || current >= peak {
+        return Decimal::ZERO;
+    }
+    ((peak - current) * dec!(100)) / peak
+}
+
+fn pct_rise(low: Decimal, current: Decimal) -> Decimal {
+    if low <= Decimal::ZERO || current <= low {
+        return Decimal::ZERO;
+    }
+    ((current - low) * dec!(100)) / low
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn btc_1m_drop_over_2pct_triggers_panic_within_1s_halts_normal_and_routes_exempt() {
+        let mut g = SpotPanicGuard::default();
+        let t0 = 1_700_000_000_000i64;
+        g.on_spot("BTC", dec!(60000), t0);
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+        assert_eq!(g.regime_wire_name(), "normal_confidence");
+
+        // -2.1% flash crash within 600ms (< 1 second detection) -> Panic Mode
+        g.on_spot("BTC", dec!(58740), t0 + 600);
+        assert_eq!(g.level(), SpotPanicLevel::Panic);
+        assert_eq!(g.regime_wire_name(), "extreme_panic");
+        assert!(g.confidence_index(t0 + 600) < 35);
+        assert!(g.blocks_new_entry("late_favorite", t0 + 600).is_some());
+        assert!(g.blocks_new_entry("panic_tail_scalp", t0 + 600).is_none());
+        assert!(
+            g.blocks_new_entry("obi_micro_reversion", t0 + 600)
+                .is_none()
+        );
+        assert!(g.take_due_drain().is_some());
+        assert!(g.take_due_drain().is_none());
+
+        // Still halted before cooldown elapses
+        g.tick(t0 + 600_000);
+        assert_eq!(g.level(), SpotPanicLevel::Panic);
+
+        // Recovers to Normal after full cooldown (1800s)
+        g.tick(t0 + 600 + 1_800_000);
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+        assert!(
+            g.blocks_new_entry("late_favorite", t0 + 1_800_600)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn market_wide_bid_depth_vacuum_triggers_panic() {
+        let mut g = SpotPanicGuard::default();
+        let t0 = 1_700_000_000_000i64;
+
+        g.on_book_bids("tok-btc-up", &[(dec!(0.50), dec!(200))], t0);
+        g.on_book_bids("tok-eth-up", &[(dec!(0.50), dec!(200))], t0);
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+
+        // First token drains 80% -> still Normal (requires 2 tokens by default)
+        g.on_book_bids("tok-btc-up", &[(dec!(0.48), dec!(30))], t0 + 400);
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+
+        // Second token drains 85% within 800ms -> Panic Mode immediately
+        g.on_book_bids("tok-eth-up", &[(dec!(0.47), dec!(25))], t0 + 800);
+        assert_eq!(g.level(), SpotPanicLevel::Panic);
+        assert!(g.last_reason().contains("bid_depth_vacuum"));
+    }
+
+    #[test]
+    fn elevated_volatility_scales_opening_size_without_halting() {
+        let mut g = SpotPanicGuard::default();
+        let t0 = 1_700_000_000_000i64;
+        g.on_spot("BTC", dec!(60000), t0);
+        g.on_spot("BTC", dec!(59280), t0 + 20_000);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
+        assert_eq!(g.regime_wire_name(), "low_liquidity");
+        assert!(g.blocks_new_entry("late_favorite", t0 + 20_000).is_none());
+        assert_eq!(g.size_scale_for("late_favorite"), dec!(0.50));
+        assert_eq!(g.size_scale_for("panic_tail_scalp"), Decimal::ONE);
+    }
+
+    #[test]
+    fn toggling_auto_route_off_keeps_detection_without_halting() {
+        let mut g = SpotPanicGuard::default();
+        let t0 = 1_700_000_000_000i64;
+        g.set_auto_route(false);
+        g.on_spot("BTC", dec!(60000), t0);
+        g.on_spot("BTC", dec!(58000), t0 + 1_000);
+        assert_eq!(g.level(), SpotPanicLevel::Panic);
+        assert!(g.blocks_new_entry("late_favorite", t0 + 1_000).is_none());
+    }
+
+    #[test]
+    fn env_lookup_overrides_thresholds_and_exempt_list() {
+        let g = SpotPanicGuard::from_env_lookup(|k| match k {
+            "BK_SPOT_PANIC_1M_DROP_PCT" => Some("1.5".into()),
+            "BK_SPOT_PANIC_COOLDOWN_SECS" => Some("3600".into()),
+            "BK_SPOT_PANIC_EXEMPT_STRATEGIES" => Some("panic_tail_scalp, pair_discount_arb".into()),
+            _ => None,
+        });
+        assert!(g.is_enabled());
+        assert!(g.is_strategy_exempt("panic_tail_scalp"));
+        assert!(g.is_strategy_exempt("pair_discount_arb"));
+        assert!(!g.is_strategy_exempt("late_favorite"));
+    }
+}

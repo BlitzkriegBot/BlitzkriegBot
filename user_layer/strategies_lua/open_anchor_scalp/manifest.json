@@ -1,0 +1,66 @@
+{
+  "name": "open_anchor_scalp",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "c3ca1a2c18ff973180ff1d16d12f30feb25185baf345e9098d3ccc5ce16e434a",
+  "author": "BlitzkriegBot",
+  "description": "New-round opening mispricing scalper. During the first 5-60 seconds of a fresh round when spot has barely moved (< max_spot_drift_bps) yet panic carryover pushes one side <= max_entry_px (default 0.45), enters Maker and takes profit on reversion to target_px (0.50) or exits via -sl_ticks / 90s time stop.",
+  "holds_to_settlement": false,
+  "entry_maker": true,
+  "stop_loss_policy": "declared",
+  "stop_loss_knobs": [
+    "sl_ticks"
+  ],
+  "stop_loss_ruling": "Opening anchor reversion scalper with tick stop-loss and 90s time stop",
+  "tunables": {
+    "min_entry_px": {
+      "type": "decimal",
+      "default": "0.35",
+      "min": "0.20",
+      "max": "0.45"
+    },
+    "max_entry_px": {
+      "type": "decimal",
+      "default": "0.45",
+      "min": "0.35",
+      "max": "0.48"
+    },
+    "target_px": {
+      "type": "decimal",
+      "default": "0.50",
+      "min": "0.47",
+      "max": "0.60"
+    },
+    "sl_ticks": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.10"
+    },
+    "max_spot_drift_bps": {
+      "type": "decimal",
+      "default": "4",
+      "min": "1",
+      "max": "25"
+    },
+    "open_window_sec": {
+      "type": "int",
+      "default": "60",
+      "min": "15",
+      "max": "120"
+    },
+    "max_hold_sec": {
+      "type": "int",
+      "default": "90",
+      "min": "20",
+      "max": "180"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.01",
+      "max": "0.10"
+    }
+  }
+}

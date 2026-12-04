@@ -581,6 +581,8 @@ async fn handle_line(
         method::SE_PROPOSALS => handlers::se::handle_se(method, core, params).await,
         method::SE_DECIDE => handlers::se::handle_se(method, core, params).await,
         method::SE_SET_AUTO => handlers::se::handle_se(method, core, params).await,
+        method::STRATEGY_AUTO_ROUTE_STATUS => handlers::se::handle_se(method, core, params).await,
+        method::STRATEGY_AUTO_ROUTE_SET => handlers::se::handle_se(method, core, params).await,
         method::ENGINE_ROUND => {
             handlers::engine::handle_engine(method, core, registry, session, params).await
         }

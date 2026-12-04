@@ -662,7 +662,9 @@ impl ShadowEvolution {
         net_pnl: Decimal,
         now_ms: i64,
     ) -> Option<EvolutionOutcome> {
-        let mut rollback_reason: Option<(String, LatencyRegime, Vec<(String, bool)>)> = None;
+        /// A canary's auto-rollback trigger: (human reason, latency regime, moved arms).
+        type CanaryRollback = (String, LatencyRegime, Vec<(String, bool)>);
+        let mut rollback_reason: Option<CanaryRollback> = None;
         if let Some(u) = self.units.iter_mut().find(|u| u.strategy == strategy) {
             u.calibration.record_live(net_pnl);
             if let Some(canary) = u.canary.as_mut() {

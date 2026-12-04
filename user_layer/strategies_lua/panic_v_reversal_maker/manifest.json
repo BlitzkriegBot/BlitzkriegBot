@@ -1,0 +1,54 @@
+{
+  "name": "panic_v_reversal_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "833242475f509a27fb17ad2122b33dd01f5382f07a6a974000c208391059fe3c",
+  "author": "BlitzkriegBot",
+  "description": "[Panic / V-Reversal (drop25 >= 0.05)] After a sharp >= 0.05 book drop over 25s, enters 0.35-0.82 pure Maker once spot snaps back >= 8 bps (15s) and >= 3 bps (5s).",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 30
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.35",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.82",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "30",
+      "min": "10",
+      "max": "280"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "260",
+      "min": "30",
+      "max": "295"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.06",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

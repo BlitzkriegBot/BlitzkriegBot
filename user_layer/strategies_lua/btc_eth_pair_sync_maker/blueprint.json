@@ -1,0 +1,88 @@
+{
+  "version": 2,
+  "name": "btc_eth_pair_sync_maker",
+  "meta": {
+    "description": "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps.",
+    "holds_to_settlement": true,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 25
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 260
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.5
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.88
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.08
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ]
+}

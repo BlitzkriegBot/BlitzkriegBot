@@ -11,7 +11,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { ChevronRight, RefreshCw, Save, ShieldCheck } from '@/components/ui/icons'
+import { ChevronRight, RefreshCw, Save, ShieldCheck } from 'lucide-vue-next'
 import { type RiskBound, type RiskLimitsDoc } from '@/api/client'
 import { finiteNumber } from '@/lib/format'
 import { usePanelStore } from '@/stores/panel'

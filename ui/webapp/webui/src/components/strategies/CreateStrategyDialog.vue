@@ -10,7 +10,8 @@
  * 遵循弹窗防误触规范：遮罩层不可点击关闭，仅允许点选卡片或点击取消/关闭按钮。
  */
 import type { Component } from 'vue'
-import { Blueprint3D, StrategyMiner3D, SmartTrading3D, X } from '@/components/ui/icons'
+import { X } from 'lucide-vue-next'
+import { Blueprint3D, StrategyMiner3D, SmartTrading3D } from '@/components/ui/icons'
 import Button from '@/components/ui/button/Button.vue'
 
 export type CreateStrategyTarget = 'blueprint' | 'evolution' | 'smart_trading'

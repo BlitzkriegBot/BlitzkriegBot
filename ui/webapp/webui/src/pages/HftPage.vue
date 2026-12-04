@@ -15,7 +15,7 @@
  */
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useIntervalFn, useIntersectionObserver } from '@vueuse/core'
-import { Activity, Play, Square, Bell, BellOff, X, Clock, Filter, Info, Timer, RefreshCw, Download } from '@/components/ui/icons'
+import { Activity, Play, Square, Bell, BellOff, X, Clock, Filter, Info, Timer, RefreshCw, Download } from 'lucide-vue-next'
 import { api, marketTypeLabel, type MarketPrice, type Position, type TradeRow, type AssetBook, type OrderRow, type NetCheckDoc } from '@/api/client'
 import { accountFrozen, lastErrorBanner } from '@/lib/safety'
 import { usePanelStore } from '@/stores/panel'

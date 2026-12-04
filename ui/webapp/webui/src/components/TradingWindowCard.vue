@@ -9,7 +9,7 @@
  *  - 保存后经 `risk.tradingWindows.set` 写入 SQLite 并热推送到内核，无需重启。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { Clock, Layers, Plus, Save, Trash2 } from '@/components/ui/icons'
+import { Clock, Layers, Plus, Save, Trash2 } from 'lucide-vue-next'
 import {
   api,
   type AccountTradingWindows,

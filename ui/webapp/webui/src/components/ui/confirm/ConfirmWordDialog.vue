@@ -8,7 +8,7 @@
  * `open = false` 收起。
  */
 import { computed, ref, watch } from 'vue'
-import { TriangleAlert } from '@/components/ui/icons'
+import { TriangleAlert } from 'lucide-vue-next'
 import Button from '@/components/ui/button/Button.vue'
 import Input from '@/components/ui/input/Input.vue'
 

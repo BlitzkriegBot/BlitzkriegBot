@@ -5,7 +5,7 @@
  * `+EV` 策略，并通过 IPC 热加载联动影子进化与智能交易。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { Cpu, Play, Square, RefreshCw, Sparkles } from '@/components/ui/icons'
+import { Cpu, Play, Square, RefreshCw, Sparkles } from 'lucide-vue-next'
 import {
   api,
   type StrategyMinerStatusDoc,

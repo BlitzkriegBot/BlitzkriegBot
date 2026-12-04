@@ -7,7 +7,7 @@
  * 九个 JournalKind 的中文标签映射在本卡（单一消费面）。
  */
 import { computed, ref, watch } from 'vue'
-import { ChevronDown } from '@/components/ui/icons'
+import { ChevronDown } from 'lucide-vue-next'
 import { api, type AccountJournalDoc, type AccountJournalRowDoc } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'
 import Card from '@/components/ui/card/Card.vue'

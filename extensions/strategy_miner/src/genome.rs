@@ -121,28 +121,29 @@ pub struct StrategyGenome {
     pub mutation_note: String,
 }
 
+/// Price, round-time, and spread window bounds for a `StrategyGenome`.
+#[derive(Debug, Clone, Copy)]
+pub struct PriceTimeWindow {
+    pub min_px: f64,
+    pub max_px: f64,
+    pub min_time_left: i64,
+    pub max_time_left: i64,
+    pub max_spread: f64,
+}
+
 impl StrategyGenome {
-    pub fn base(
-        id: &str,
-        title: &str,
-        regime: MarketRegime,
-        min_px: f64,
-        max_px: f64,
-        min_time_left: i64,
-        max_time_left: i64,
-        max_spread: f64,
-    ) -> Self {
+    pub fn base(id: &str, title: &str, regime: MarketRegime, window: PriceTimeWindow) -> Self {
         Self {
             id: id.to_string(),
             title: title.to_string(),
             regime,
             execution_mode: ExecutionMode::MakerHoldToSettlement,
             asset_filter: AssetFilter::Any,
-            min_px,
-            max_px,
-            min_time_left,
-            max_time_left,
-            max_spread,
+            min_px: window.min_px,
+            max_px: window.max_px,
+            min_time_left: window.min_time_left,
+            max_time_left: window.max_time_left,
+            max_spread: window.max_spread,
             max_entries_per_round: 1,
             min_vol60_bps: None,
             max_vol60_bps: None,
@@ -232,11 +233,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_calm_late_lockin",
         "Calm Late-Window Settlement Lock-In",
         MarketRegime::CalmLowVol,
-        0.65,
-        0.88,
-        15,
-        95,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.65,
+            max_px: 0.88,
+            min_time_left: 15,
+            max_time_left: 95,
+            max_spread: 0.04,
+        },
     );
     g.max_vol60_bps = Some(24.0);
     g.min_s_open_bps = Some(5.0);
@@ -246,11 +249,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_calm_mid_drift",
         "Calm Mid-Band Spot Drift",
         MarketRegime::CalmLowVol,
-        0.45,
-        0.78,
-        40,
-        250,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.45,
+            max_px: 0.78,
+            min_time_left: 40,
+            max_time_left: 250,
+            max_spread: 0.04,
+        },
     );
     g.max_vol60_bps = Some(20.0);
     g.min_sr15_bps = Some(6.0);
@@ -261,11 +266,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_calm_mean_reclaim",
         "Calm Above-Mean Spot Reclaim",
         MarketRegime::CalmLowVol,
-        0.50,
-        0.82,
-        35,
-        250,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.50,
+            max_px: 0.82,
+            min_time_left: 35,
+            max_time_left: 250,
+            max_spread: 0.04,
+        },
     );
     g.max_vol60_bps = Some(22.0);
     g.min_above_mean25 = Some(0.015);
@@ -276,11 +283,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_calm_range_breakout",
         "Calm Range-Compression Breakout",
         MarketRegime::CalmLowVol,
-        0.48,
-        0.84,
-        35,
-        260,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.48,
+            max_px: 0.84,
+            min_time_left: 35,
+            max_time_left: 260,
+            max_spread: 0.04,
+        },
     );
     g.max_vol60_bps = Some(24.0);
     g.max_range25 = Some(0.07);
@@ -292,11 +301,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_open_spot_jump",
         "Opening Early Spot-Jump",
         MarketRegime::OpeningMicrostructure,
-        0.50,
-        0.82,
-        180,
-        285,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.50,
+            max_px: 0.82,
+            min_time_left: 180,
+            max_time_left: 285,
+            max_spread: 0.05,
+        },
     );
     g.min_s_open_bps = Some(8.0);
     g.min_sr15_bps = Some(6.0);
@@ -306,11 +317,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_open_dip_reclaim",
         "Opening Dip Spot-Reclaim",
         MarketRegime::OpeningMicrostructure,
-        0.42,
-        0.80,
-        150,
-        285,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.42,
+            max_px: 0.80,
+            min_time_left: 150,
+            max_time_left: 285,
+            max_spread: 0.05,
+        },
     );
     g.min_drop25 = Some(0.02);
     g.min_sr15_bps = Some(7.0);
@@ -321,11 +334,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_open_mean_pop",
         "Opening Above-Mean Pop",
         MarketRegime::OpeningMicrostructure,
-        0.48,
-        0.82,
-        160,
-        285,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.48,
+            max_px: 0.82,
+            min_time_left: 160,
+            max_time_left: 285,
+            max_spread: 0.05,
+        },
     );
     g.min_above_mean25 = Some(0.02);
     g.min_s_open_bps = Some(6.0);
@@ -336,11 +351,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_mid_spot_accel",
         "Mid-Round Spot Acceleration",
         MarketRegime::MidRoundTrend,
-        0.55,
-        0.86,
-        80,
-        200,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.55,
+            max_px: 0.86,
+            min_time_left: 80,
+            max_time_left: 200,
+            max_spread: 0.05,
+        },
     );
     g.min_s_open_bps = Some(10.0);
     g.min_sr15_bps = Some(6.0);
@@ -350,11 +367,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_mid_mean_reclaim",
         "Mid-Round Above-Mean Reclaim",
         MarketRegime::MidRoundTrend,
-        0.52,
-        0.85,
-        75,
-        200,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.52,
+            max_px: 0.85,
+            min_time_left: 75,
+            max_time_left: 200,
+            max_spread: 0.04,
+        },
     );
     g.min_above_mean25 = Some(0.02);
     g.min_sr15_bps = Some(6.0);
@@ -364,11 +383,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_mid_open_lag",
         "Mid-Round Spot-Open Fair-Value Lag",
         MarketRegime::MidRoundTrend,
-        0.45,
-        0.76,
-        70,
-        210,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.45,
+            max_px: 0.76,
+            min_time_left: 70,
+            max_time_left: 210,
+            max_spread: 0.05,
+        },
     );
     g.min_s_open_bps = Some(12.0);
     g.min_sr15_bps = Some(5.0);
@@ -378,11 +399,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_mid_dip_snapback",
         "Mid-Round Book-Dip Snapback",
         MarketRegime::MidRoundTrend,
-        0.42,
-        0.82,
-        75,
-        205,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.42,
+            max_px: 0.82,
+            min_time_left: 75,
+            max_time_left: 205,
+            max_spread: 0.05,
+        },
     );
     g.min_drop25 = Some(0.03);
     g.min_sr15_bps = Some(8.0);
@@ -394,11 +417,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_late_fav_lockin",
         "Late-Window Spot-Backed Lock-In",
         MarketRegime::LateRoundSettlement,
-        0.65,
-        0.88,
-        15,
-        90,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.65,
+            max_px: 0.88,
+            min_time_left: 15,
+            max_time_left: 90,
+            max_spread: 0.04,
+        },
     );
     g.min_s_open_bps = Some(5.0);
     seeds.push(g);
@@ -407,11 +432,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_late_mean_hold",
         "Late-Window Above-Mean Hold",
         MarketRegime::LateRoundSettlement,
-        0.62,
-        0.88,
-        15,
-        95,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.62,
+            max_px: 0.88,
+            min_time_left: 15,
+            max_time_left: 95,
+            max_spread: 0.04,
+        },
     );
     g.min_above_mean25 = Some(0.01);
     g.min_s_open_bps = Some(6.0);
@@ -421,11 +448,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_late_btc_anchor",
         "Late-Window BTC Anchor Settlement",
         MarketRegime::LateRoundSettlement,
-        0.62,
-        0.90,
-        15,
-        110,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.62,
+            max_px: 0.90,
+            min_time_left: 15,
+            max_time_left: 110,
+            max_spread: 0.04,
+        },
     );
     g.asset_filter = AssetFilter::BtcOnly;
     g.min_s_open_bps = Some(6.0);
@@ -436,11 +465,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_elev_vol_snapback",
         "Elevated-Vol Book-Lag Snapback",
         MarketRegime::ElevatedVolatility,
-        0.40,
-        0.85,
-        30,
-        260,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.40,
+            max_px: 0.85,
+            min_time_left: 30,
+            max_time_left: 260,
+            max_spread: 0.05,
+        },
     );
     g.min_vol60_bps = Some(15.0);
     g.min_drop25 = Some(0.03);
@@ -451,11 +482,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_elev_open_leader",
         "Elevated-Vol Open-Lead Continuation",
         MarketRegime::ElevatedVolatility,
-        0.56,
-        0.88,
-        25,
-        250,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.56,
+            max_px: 0.88,
+            min_time_left: 25,
+            max_time_left: 250,
+            max_spread: 0.05,
+        },
     );
     g.min_vol60_bps = Some(16.0);
     g.min_s_open_bps = Some(10.0);
@@ -466,11 +499,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_elev_late_winner",
         "Elevated-Vol Late Winner Lock",
         MarketRegime::ElevatedVolatility,
-        0.64,
-        0.90,
-        15,
-        110,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.64,
+            max_px: 0.90,
+            min_time_left: 15,
+            max_time_left: 110,
+            max_spread: 0.05,
+        },
     );
     g.min_vol60_bps = Some(15.0);
     g.min_s_open_bps = Some(8.0);
@@ -481,11 +516,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_panic_flight_winner",
         "Panic Flight-to-Winner Settlement",
         MarketRegime::PanicExtremeVol,
-        0.60,
-        0.92,
-        20,
-        240,
-        0.06,
+        PriceTimeWindow {
+            min_px: 0.60,
+            max_px: 0.92,
+            min_time_left: 20,
+            max_time_left: 240,
+            max_spread: 0.06,
+        },
     );
     g.min_vol60_bps = Some(25.0);
     g.min_s_open_bps = Some(10.0);
@@ -495,11 +532,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_panic_spot_crush",
         "Panic 30s-Impulse Spot Crush",
         MarketRegime::PanicExtremeVol,
-        0.58,
-        0.90,
-        20,
-        240,
-        0.06,
+        PriceTimeWindow {
+            min_px: 0.58,
+            max_px: 0.90,
+            min_time_left: 20,
+            max_time_left: 240,
+            max_spread: 0.06,
+        },
     );
     g.min_vol60_bps = Some(24.0);
     g.min_sr30_bps = Some(12.0);
@@ -510,11 +549,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_panic_v_reversal",
         "Panic Deep-Drop V-Reversal",
         MarketRegime::PanicExtremeVol,
-        0.35,
-        0.82,
-        30,
-        260,
-        0.06,
+        PriceTimeWindow {
+            min_px: 0.35,
+            max_px: 0.82,
+            min_time_left: 30,
+            max_time_left: 260,
+            max_spread: 0.06,
+        },
     );
     g.min_drop25 = Some(0.05);
     g.min_sr15_bps = Some(8.0);
@@ -526,11 +567,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_tri_asset_sync",
         "BTC+ETH+SOL Tri-Asset Spot Sync",
         MarketRegime::CrossAssetSync,
-        0.50,
-        0.90,
-        25,
-        260,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.50,
+            max_px: 0.90,
+            min_time_left: 25,
+            max_time_left: 260,
+            max_spread: 0.05,
+        },
     );
     g.min_btc_sr15_bps = Some(8.0);
     g.min_eth_sr15_bps = Some(8.0);
@@ -541,11 +584,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_btc_eth_sync",
         "BTC+ETH Dual-Major Spot Sync",
         MarketRegime::CrossAssetSync,
-        0.50,
-        0.88,
-        25,
-        260,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.50,
+            max_px: 0.88,
+            min_time_left: 25,
+            max_time_left: 260,
+            max_spread: 0.05,
+        },
     );
     g.asset_filter = AssetFilter::BtcOrEth;
     g.min_btc_sr15_bps = Some(10.0);
@@ -556,11 +601,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_btc_lead_alt",
         "BTC-Lead Altcoin Catch-Up",
         MarketRegime::CrossAssetSync,
-        0.52,
-        0.86,
-        25,
-        250,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.52,
+            max_px: 0.86,
+            min_time_left: 25,
+            max_time_left: 250,
+            max_spread: 0.05,
+        },
     );
     g.asset_filter = AssetFilter::AltsOnly;
     g.min_btc_open_bps = Some(10.0);
@@ -572,11 +619,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_alt_beta_outperform",
         "High-Beta Altcoin Spot Outperformer",
         MarketRegime::CrossAssetSync,
-        0.48,
-        0.86,
-        25,
-        250,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.48,
+            max_px: 0.86,
+            min_time_left: 25,
+            max_time_left: 250,
+            max_spread: 0.05,
+        },
     );
     g.asset_filter = AssetFilter::AltsOnly;
     g.min_sr15_bps = Some(10.0);
@@ -589,11 +638,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_btc_anchor_trend",
         "BTC Primary-Anchor Spot Trend",
         MarketRegime::LateRoundSettlement,
-        0.58,
-        0.90,
-        25,
-        240,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.58,
+            max_px: 0.90,
+            min_time_left: 25,
+            max_time_left: 240,
+            max_spread: 0.04,
+        },
     );
     g.asset_filter = AssetFilter::BtcOnly;
     g.min_s_open_bps = Some(8.0);
@@ -603,11 +654,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_underdog_spot_rev",
         "Asymmetric Underdog Spot-Reversal",
         MarketRegime::UnderdogValue,
-        0.20,
-        0.45,
-        40,
-        250,
-        0.05,
+        PriceTimeWindow {
+            min_px: 0.20,
+            max_px: 0.45,
+            min_time_left: 40,
+            max_time_left: 250,
+            max_spread: 0.05,
+        },
     );
     g.min_sr15_bps = Some(8.0);
     g.min_sr5_bps = Some(3.0);
@@ -617,11 +670,13 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
         "mined_mean_reclaim_drift",
         "All-Regime Above-Mean Spot Drift",
         MarketRegime::MidRoundTrend,
-        0.52,
-        0.86,
-        30,
-        250,
-        0.04,
+        PriceTimeWindow {
+            min_px: 0.52,
+            max_px: 0.86,
+            min_time_left: 30,
+            max_time_left: 250,
+            max_spread: 0.04,
+        },
     );
     g.min_above_mean25 = Some(0.02);
     g.min_sr15_bps = Some(6.0);

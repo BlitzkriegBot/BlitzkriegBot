@@ -60,85 +60,85 @@ pub fn matches_genome(g: &StrategyGenome, s: &MicroSnapshot) -> bool {
             }
         }
     }
-    if let Some(v) = g.min_vol60_bps {
-        if s.vol60_bps < v {
-            return false;
-        }
+    if let Some(v) = g.min_vol60_bps
+        && s.vol60_bps < v
+    {
+        return false;
     }
-    if let Some(v) = g.max_vol60_bps {
-        if s.vol60_bps > v {
-            return false;
-        }
+    if let Some(v) = g.max_vol60_bps
+        && s.vol60_bps > v
+    {
+        return false;
     }
-    if let Some(v) = g.min_sr5_bps {
-        if s.sr5_bps < v {
-            return false;
-        }
+    if let Some(v) = g.min_sr5_bps
+        && s.sr5_bps < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_sr15_bps {
-        if s.sr15_bps < v {
-            return false;
-        }
+    if let Some(v) = g.min_sr15_bps
+        && s.sr15_bps < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_sr30_bps {
-        if s.sr30_bps < v {
-            return false;
-        }
+    if let Some(v) = g.min_sr30_bps
+        && s.sr30_bps < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_s_open_bps {
-        if s.s_open_bps < v {
-            return false;
-        }
+    if let Some(v) = g.min_s_open_bps
+        && s.s_open_bps < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_drop25 {
-        if s.drop25 < v {
-            return false;
-        }
+    if let Some(v) = g.min_drop25
+        && s.drop25 < v
+    {
+        return false;
     }
-    if let Some(v) = g.max_range25 {
-        if s.range25 <= 0.0 || s.range25 > v {
-            return false;
-        }
+    if let Some(v) = g.max_range25
+        && (s.range25 <= 0.0 || s.range25 > v)
+    {
+        return false;
     }
-    if let Some(v) = g.min_above_mean25 {
-        if s.mid < s.avg25 + v {
-            return false;
-        }
+    if let Some(v) = g.min_above_mean25
+        && s.mid < s.avg25 + v
+    {
+        return false;
     }
-    if let Some(v) = g.min_obi {
-        if s.obi < v {
-            return false;
-        }
+    if let Some(v) = g.min_obi
+        && s.obi < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_btc_sr15_bps {
-        if s.btc_sr15_bps < v {
-            return false;
-        }
+    if let Some(v) = g.min_btc_sr15_bps
+        && s.btc_sr15_bps < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_eth_sr15_bps {
-        if s.eth_sr15_bps < v {
-            return false;
-        }
+    if let Some(v) = g.min_eth_sr15_bps
+        && s.eth_sr15_bps < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_sol_sr15_bps {
-        if s.sol_sr15_bps < v {
-            return false;
-        }
+    if let Some(v) = g.min_sol_sr15_bps
+        && s.sol_sr15_bps < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_btc_open_bps {
-        if s.btc_open_bps < v {
-            return false;
-        }
+    if let Some(v) = g.min_btc_open_bps
+        && s.btc_open_bps < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_alt_outperform_bps {
-        if (s.sr15_bps - s.btc_sr15_bps) < v {
-            return false;
-        }
+    if let Some(v) = g.min_alt_outperform_bps
+        && (s.sr15_bps - s.btc_sr15_bps) < v
+    {
+        return false;
     }
-    if let Some(v) = g.min_aligned_fav_cnt {
-        if s.aligned_fav_cnt < v {
-            return false;
-        }
+    if let Some(v) = g.min_aligned_fav_cnt
+        && s.aligned_fav_cnt < v
+    {
+        return false;
     }
     true
 }

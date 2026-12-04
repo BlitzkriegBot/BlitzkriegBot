@@ -165,28 +165,33 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
     Ok(out)
 }
 
+/// Parameters for a batched Stone backtest verification run.
+pub struct StoneVerifyJob<'a> {
+    pub blitzkrieg_bin: &'a Path,
+    pub corpus_path: &'a Path,
+    pub lua_strategy_dir: &'a Path,
+    pub candidate_names: &'a [String],
+    pub round_sec: i64,
+    pub tick_ms: u64,
+    pub batch_size: usize,
+    pub report_dir: &'a Path,
+    pub gate: &'a AcceptanceGate,
+}
+
 /// Run real Stone backtests in parallel batches for the given candidate strategy names.
-pub async fn verify_candidates_with_stone(
-    blitzkrieg_bin: &Path,
-    corpus_path: &Path,
-    lua_strategy_dir: &Path,
-    candidate_names: &[String],
-    round_sec: i64,
-    tick_ms: u64,
-    batch_size: usize,
-    report_dir: &Path,
-    gate: &AcceptanceGate,
-) -> Result<Vec<StoneMetrics>> {
-    fs::create_dir_all(report_dir)?;
-    let bsize = batch_size.max(1);
+pub async fn verify_candidates_with_stone(job: &StoneVerifyJob<'_>) -> Result<Vec<StoneMetrics>> {
+    fs::create_dir_all(job.report_dir)?;
+    let bsize = job.batch_size.max(1);
     let mut handles = Vec::new();
 
-    for (bi, chunk) in candidate_names.chunks(bsize).enumerate() {
-        let bin = blitzkrieg_bin.to_path_buf();
-        let corpus = corpus_path.to_path_buf();
-        let ldir = lua_strategy_dir.to_path_buf();
-        let report_path: PathBuf = report_dir.join(format!("stone-batch-{bi}.json"));
+    for (bi, chunk) in job.candidate_names.chunks(bsize).enumerate() {
+        let bin = job.blitzkrieg_bin.to_path_buf();
+        let corpus = job.corpus_path.to_path_buf();
+        let ldir = job.lua_strategy_dir.to_path_buf();
+        let report_path: PathBuf = job.report_dir.join(format!("stone-batch-{bi}.json"));
         let names: Vec<String> = chunk.to_vec();
+        let round_sec = job.round_sec;
+        let tick_ms = job.tick_ms;
 
         handles.push(tokio::spawn(async move {
             let mut cmd = Command::new(&bin);
@@ -232,7 +237,7 @@ pub async fn verify_candidates_with_stone(
     let mut all_metrics = Vec::new();
     for h in handles {
         let report_path = h.await??;
-        let mut batch_metrics = parse_stone_report(&report_path, gate)?;
+        let mut batch_metrics = parse_stone_report(&report_path, job.gate)?;
         all_metrics.append(&mut batch_metrics);
     }
     all_metrics.sort_by(|a, b| {

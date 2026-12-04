@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "3a2be6c921b766c33af1ba0ea8f456ff919e4ecec370d31f67981feaa1b08467",
+  "sha256": "d97b75b1fa927710e0af8eabf2fd6bf9ef0f0c9845f406a94eb144a4195cc4f3",
   "author": "BlitzkriegBot",
   "description": "High-frequency orderbook-imbalance micro-reversion scalper for crash/panic liquidity overshoots. Enters Maker at best_bid+0.01 when a token drops >= drop_ticks within 3s while spot did not crash proportionally and OBI stabilizes. Exits strictly via +tp_ticks take-profit, -sl_ticks stop-loss, or max_hold_sec time stop — never holds to settlement.",
   "holds_to_settlement": false,

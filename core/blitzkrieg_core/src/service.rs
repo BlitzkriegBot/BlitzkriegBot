@@ -890,6 +890,8 @@ pub(super) fn build_lua_scope(
     adapter = adapter
         .declare(loaded.holds_to_settlement, loaded.gate_exemptions)
         .declare_atomic_batch(loaded.atomic_batch)
+        .declare_trailing_exit(loaded.trailing_exit)
+        .declare_entry_maker(loaded.entry_maker)
         // RFC-645 A-1: the arbiter package's statistics declaration follows
         // the name, exactly as the default-scope load path stamps it.
         .declare_pair_book_stats(name == ARB_STRATEGY);

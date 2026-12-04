@@ -179,7 +179,9 @@ end
 local mid_hist = {}      -- token -> { { t = ms, p = num } }
 local spot_hist = {}     -- asset -> { { t = ms, p = num } }
 local entry_at = {}      -- token -> first observed hold timestamp (ms)
+local last_entry = {}    -- token -> last entry emit timestamp (ms)
 local last_exit = {}     -- token -> last exit timestamp (ms)
+local round_entries = {} -- condition_id -> count
 local slot_seen = nil
 
 local function num_param(params, key, fallback)
@@ -198,7 +200,7 @@ local function fmt_px(p)
 end
 
 local function record_spot(asset, now_ms)
-    if asset == nil or bk.spot == nil then return nil end
+    if asset == nil or bk.spot == nil or now_ms <= 0 then return nil end
     local sp = tonumber(bk.spot(asset))
     if sp == nil or sp <= 0 then return nil end
     local h = spot_hist[asset]
@@ -216,17 +218,18 @@ local function record_spot(asset, now_ms)
     return sp
 end
 
+-- Fail-closed: returns nil until >= 2 spot samples exist within the lookback window.
 local function spot_drop_bps(asset, is_up, cur_sp, now_ms)
     local h = spot_hist[asset]
-    if h == nil or #h == 0 or cur_sp == nil or cur_sp <= 0 then return 0 end
-    local ref = h[1].p
+    if h == nil or #h < 2 or cur_sp == nil or cur_sp <= 0 then return nil end
+    local ref = nil
     for i = 1, #h do
         if (now_ms - h[i].t) <= 3500 then
             ref = h[i].p
             break
         end
     end
-    if ref == nil or ref <= 0 then return 0 end
+    if ref == nil or ref <= 0 then return nil end
     if is_up then
         return (ref - cur_sp) / ref * 10000
     else
@@ -235,12 +238,14 @@ local function spot_drop_bps(asset, is_up, cur_sp, now_ms)
 end
 
 local function record_mid(token, mid, now_ms)
+    if now_ms == nil or now_ms <= 0 then return end
     local h = mid_hist[token]
     if h == nil then
         h = {}
         mid_hist[token] = h
     end
     local last = h[#h]
+    if last ~= nil and now_ms < last.t then return end
     if last == nil or (now_ms - last.t) >= 250 then
         h[#h + 1] = { t = now_ms, p = mid }
         while #h > 1 and (now_ms - h[1].t) > 4000 do
@@ -254,7 +259,8 @@ local function recent_peak_mid(token, now_ms)
     if h == nil then return nil end
     local peak = nil
     for i = 1, #h do
-        if (now_ms - h[i].t) <= 3500 then
+        local age = now_ms - h[i].t
+        if age >= 0 and age <= 3500 then
             if peak == nil or h[i].p > peak then
                 peak = h[i].p
             end
@@ -280,7 +286,9 @@ function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
         mid_hist = {}
         entry_at = {}
+        last_entry = {}
         last_exit = {}
+        round_entries = {}
         slot_seen = round.slot
     end
 end
@@ -303,11 +311,16 @@ function bk_evaluate()
     if slot_seen ~= round.slot then
         mid_hist = {}
         entry_at = {}
+        last_entry = {}
         last_exit = {}
+        round_entries = {}
         slot_seen = round.slot
     end
 
-    local now_ms = bk.now_ms and bk.now_ms() or 0
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then
+        return out
+    end
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.20)
     local max_px = num_param(params, "max_px", 0.75)
@@ -321,6 +334,7 @@ function bk_evaluate()
     local max_tl = int_param(params, "max_time_left", 780)
     local max_spread = num_param(params, "max_spread", 0.04)
     local cooldown_ms = int_param(params, "cooldown_sec", 20) * 1000
+    local max_entries = int_param(params, "max_entries_per_round", 2)
 
     local held = held_index()
 
@@ -364,9 +378,11 @@ function bk_evaluate()
 
     for _, market in ipairs(bk.markets()) do
         local sp = record_spot(market.asset, now_ms)
+        local cond = market.condition_id
+        local used = (cond ~= nil and round_entries[cond]) or 0
         local up_held = market.up_token ~= nil and held[market.up_token] ~= nil
         local dn_held = market.down_token ~= nil and held[market.down_token] ~= nil
-        if not up_held and not dn_held then
+        if cond ~= nil and used < max_entries and not up_held and not dn_held then
             local legs = {
                 { token = market.up_token, is_up = true },
                 { token = market.down_token, is_up = false },
@@ -374,8 +390,9 @@ function bk_evaluate()
             for i = 1, #legs do
                 local tok = legs[i].token
                 local is_up = legs[i].is_up
-                local cooled = last_exit[tok] == nil or (now_ms - last_exit[tok]) >= cooldown_ms
-                if tok ~= nil and cooled then
+                local exit_cooled = last_exit[tok] == nil or (now_ms - last_exit[tok]) >= cooldown_ms
+                local entry_cooled = last_entry[tok] == nil or (now_ms - last_entry[tok]) >= cooldown_ms
+                if tok ~= nil and exit_cooled and entry_cooled then
                     local book = bk.book(tok)
                     if book ~= nil and book.fresh == true then
                         local bid = tonumber(book.best_bid)
@@ -390,14 +407,15 @@ function bk_evaluate()
                             local sp_drop = spot_drop_bps(market.asset, is_up, sp, now_ms)
                             if spread >= 0 and spread <= max_spread
                                 and drop >= drop_ticks
-                                and sp_drop <= max_spot_drop
+                                and sp_drop ~= nil and sp_drop <= max_spot_drop
                                 and obi >= min_obi
                             then
-                                -- Step 1 tick ahead of best_bid while staying strictly below best_ask (Maker)
-                                local quote = (ask - bid >= 0.02) and (bid + 0.01) or bid
+                                -- Rest passively at best_bid (pure Maker) so we do not chase sweeps
+                                last_entry[tok] = now_ms
+                                round_entries[cond] = used + 1
                                 out.entries[#out.entries + 1] = {
                                     token = tok,
-                                    price = fmt_px(quote),
+                                    price = fmt_px(bid),
                                     reason = "obi-reversion-maker",
                                 }
                                 break

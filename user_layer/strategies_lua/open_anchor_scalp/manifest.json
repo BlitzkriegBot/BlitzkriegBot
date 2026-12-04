@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c3ca1a2c18ff973180ff1d16d12f30feb25185baf345e9098d3ccc5ce16e434a",
+  "sha256": "b66dc7b4f1cdaff482b0082032f69eb32a6cabda1d3563050b2f5dedd2aeffb8",
   "author": "BlitzkriegBot",
   "description": "New-round opening mispricing scalper. During the first 5-60 seconds of a fresh round when spot has barely moved (< max_spot_drift_bps) yet panic carryover pushes one side <= max_entry_px (default 0.45), enters Maker and takes profit on reversion to target_px (0.50) or exits via -sl_ticks / 90s time stop.",
   "holds_to_settlement": false,

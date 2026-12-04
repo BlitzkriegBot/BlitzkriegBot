@@ -174,6 +174,8 @@ end
 
 local spot_hist = {}     -- asset -> { { t = ms, p = num } }
 local entry_at = {}      -- token -> first observed hold timestamp (ms)
+local last_entry = {}    -- token -> last entry emit timestamp (ms)
+local last_exit = {}     -- token -> last exit timestamp (ms)
 local round_entries = {} -- condition_id -> count
 local slot_seen = nil
 
@@ -193,7 +195,7 @@ local function fmt_px(p)
 end
 
 local function record_spot(asset, now_ms)
-    if asset == nil or bk.spot == nil then return nil end
+    if asset == nil or bk.spot == nil or now_ms <= 0 then return nil end
     local sp = tonumber(bk.spot(asset))
     if sp == nil or sp <= 0 then return nil end
     local h = spot_hist[asset]
@@ -256,6 +258,8 @@ end
 function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
         entry_at = {}
+        last_entry = {}
+        last_exit = {}
         round_entries = {}
         slot_seen = round.slot
     end
@@ -269,11 +273,16 @@ function bk_evaluate()
     end
     if slot_seen ~= round.slot then
         entry_at = {}
+        last_entry = {}
+        last_exit = {}
         round_entries = {}
         slot_seen = round.slot
     end
 
-    local now_ms = bk.now_ms and bk.now_ms() or 0
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then
+        return out
+    end
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.10)
     local max_px = num_param(params, "max_px", 0.22)
@@ -286,11 +295,13 @@ function bk_evaluate()
     local max_tl = int_param(params, "max_time_left", 360)
     local max_spread = num_param(params, "max_spread", 0.03)
     local max_entries = int_param(params, "max_entries_per_round", 2)
+    local cooldown_ms = int_param(params, "cooldown_sec", 20) * 1000
 
     local held = held_index()
     for tok in pairs(entry_at) do
         if held[tok] == nil then
             entry_at[tok] = nil
+            last_exit[tok] = now_ms
         end
     end
 
@@ -306,12 +317,16 @@ function bk_evaluate()
             local pnl_pct = (bid - entry_px) / entry_px * 100
             if pnl_pct >= tp_pct then
                 out.exits[#out.exits + 1] = { token = tok, reason = "take_profit", use_maker = true }
+                last_exit[tok] = now_ms
             elseif pnl_pct <= -sl_pct then
                 out.exits[#out.exits + 1] = { token = tok, reason = "stop_loss" }
+                last_exit[tok] = now_ms
             elseif max_hold_ms > 0 and (now_ms - entry_at[tok]) >= max_hold_ms then
                 out.exits[#out.exits + 1] = { token = tok, reason = "time_exit" }
+                last_exit[tok] = now_ms
             elseif round.time_left_sec <= 60 then
                 out.exits[#out.exits + 1] = { token = tok, reason = "time_exit" }
+                last_exit[tok] = now_ms
             end
         end
     end
@@ -335,7 +350,9 @@ function bk_evaluate()
             for i = 1, #legs do
                 local tok = legs[i].token
                 local is_up = legs[i].is_up
-                local book = tok ~= nil and bk.book(tok) or nil
+                local exit_cooled = last_exit[tok] == nil or (now_ms - last_exit[tok]) >= cooldown_ms
+                local entry_cooled = last_entry[tok] == nil or (now_ms - last_entry[tok]) >= cooldown_ms
+                local book = (tok ~= nil and exit_cooled and entry_cooled) and bk.book(tok) or nil
                 if book ~= nil and book.fresh == true then
                     local bid = tonumber(book.best_bid)
                     local ask = tonumber(book.best_ask)
@@ -346,6 +363,7 @@ function bk_evaluate()
                             and range_bps >= min_vol
                             and bounce_bps >= min_bounce
                         then
+                            last_entry[tok] = now_ms
                             round_entries[cond] = used + 1
                             out.entries[#out.entries + 1] = {
                                 token = tok,

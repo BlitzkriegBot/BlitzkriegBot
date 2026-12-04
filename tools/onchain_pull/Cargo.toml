@@ -5,6 +5,8 @@ edition = "2024"
 description = "#352 offline on-chain data pull + conversion: Polymarket Data/Gamma/CLOB APIs -> backtest JSONL. Moved verbatim out of the kernel crate (issue #648 C): the kernel keeps the --onchain-pull flag, this crate is the implementation."
 
 [dependencies]
+# Canonical ToolPlugin contract (leaf, zero I/O).
+blitzkrieg-bk-contract = { path = "../../core/bk_contract" }
 # The replay-stream data contract (DataEvent + event_to_json) — the leaf the
 # core itself uses, so the puller produces byte-identical archives.
 blitzkrieg-data-model = { path = "../../core/data_model" }

@@ -33,10 +33,12 @@ blitzkrieg-lua-runtime > blitzkrieg-strategy-api
 blitzkrieg-market-api > blitzkrieg-bk-contract
 blitzkrieg-notify-clawbot > blitzkrieg-bk-contract
 blitzkrieg-notify-telegram > blitzkrieg-bk-contract
+blitzkrieg-onchain-pull > blitzkrieg-bk-contract
 blitzkrieg-onchain-pull > blitzkrieg-data-model
 blitzkrieg-polysimulator > blitzkrieg-bk-contract
 blitzkrieg-predictfun > blitzkrieg-bk-contract
 blitzkrieg-strategy-api > blitzkrieg-market-api
+blitzkrieg-strategy-miner > blitzkrieg-bk-contract
 blitzkrieg-ui-kit > blitzkrieg-bk-contract
 blitzkrieg-ui-panel > blitzkrieg-build-info
 blitzkrieg-ui-panel > blitzkrieg-ui-kit

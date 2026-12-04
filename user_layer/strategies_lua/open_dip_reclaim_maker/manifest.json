@@ -1,0 +1,54 @@
+{
+  "name": "open_dip_reclaim_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "e4d08ed0168afb0294bc1a8caf2cc89c49171cd496bac141c1c1f85bac8ba0a5",
+  "author": "BlitzkriegBot",
+  "description": "[Opening Reversal (150-285s Left)] In the opening half, buys >= 0.02 book dips in 0.42-0.80 as pure Maker once spot snaps >= 7 bps (15s) and >= 2 bps (5s).",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 30
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.42",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.8",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "150",
+      "min": "10",
+      "max": "280"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "285",
+      "min": "30",
+      "max": "295"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.05",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

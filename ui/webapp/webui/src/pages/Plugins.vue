@@ -1,21 +1,22 @@
 <script setup lang="ts">
 /**
- * 插件 — 扩展/行情两类插件的注册表状态视图（E9-g 插件治理页；E11/D-32：策略
+ * 插件 — 扩展/行情/工具三类插件的注册表状态视图（E9-g 插件治理页；E11/D-32：策略
  * 不再作为插件在此显示——策略页是策略的唯一入口，插件页只回答「核心挂了哪些
  * 外部能力」）。身份徽标、状态（行情按账户绑定自动派生，无全局活跃源）。
  *
  * 绑定即启用（2026-10-16 裁决）：插件启用由账户绑定派生，本页是纯读的状态
  * 视图 —— 启用/停用与行情源选择等写动词已移交（绑定在账户切换器里编辑）。
- * 这里只渲染会话事实：注册状态、模式声明、凭据解析（都不改「哪些插件启用」）。
+ * 这里只渲染会话事实：注册状态、模式声明、凭据解析与工具类插件健康探测（都不改
+ * 「哪些插件启用」）。
  *
  * 统一映射（issue 481）不在本页：跨所配对的确认/撤销与目标映射选择，在
  * 策略页「创建套利」弹窗里 —— 插件页只回答「核心挂了哪些外部能力」。venue
  * 一律数据渲染（no-venue-branch 门禁）。
  */
-import { computed, ref } from 'vue'
-import { Puzzle, Radio, Plug, AlertTriangle } from 'lucide-vue-next'
+import { computed, onMounted, ref } from 'vue'
+import { Puzzle, Radio, Plug, AlertTriangle, Wrench } from 'lucide-vue-next'
 import { usePanelStore } from '@/stores/panel'
-import { marketTypeLabel, type PluginRow } from '@/api/client'
+import { api, marketTypeLabel, type PluginRow, type ToolPluginRowDoc } from '@/api/client'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
 import Badge from '@/components/ui/badge/Badge.vue'
@@ -25,10 +26,21 @@ import SegmentedControl from '@/components/ui/segmented/SegmentedControl.vue'
 import RollingNumber from '@/components/ui/roll/RollingNumber.vue'
 
 const store = usePanelStore()
+const toolPlugins = ref<ToolPluginRowDoc[]>([])
+
+onMounted(async () => {
+  try {
+    const doc = await api.toolPlugins()
+    toolPlugins.value = doc.tools ?? []
+  } catch {
+    toolPlugins.value = []
+  }
+})
 
 const KIND_META = {
   extension: { label: '扩展插件', icon: Puzzle },
   market: { label: '行情插件', icon: Radio },
+  tool: { label: '工具插件', icon: Wrench },
 } as const
 type Kind = keyof typeof KIND_META
 
@@ -36,11 +48,32 @@ const sections = computed(() => {
   const p = store.plugins
   if (!p) return []
   return [
-    { key: 'extension' as Kind, rows: p.extensions },
-    { key: 'market' as Kind, rows: p.marketPlugins },
+    { key: 'extension' as const, rows: p.extensions },
+    { key: 'market' as const, rows: p.marketPlugins },
   ].filter((s) => s.rows.length > 0)
 })
 
+const TOOL_CATEGORY_LABELS: Record<string, string> = {
+  strategy_mining: '策略挖掘',
+  data_acquisition: '数据拉取',
+  analytics: '量化分析',
+  diagnostics: '系统诊断',
+}
+function toolCategoryLabel(c: string): string {
+  return TOOL_CATEGORY_LABELS[c] ?? c
+}
+
+const TOOL_CAP_LABELS: Record<string, string> = {
+  one_shot: '单次执行',
+  background_daemon: '后台守护',
+  kernel_ipc_closed_loop: 'IPC 闭环',
+  reads_archive: '读取归档',
+  writes_strategies: '生成策略',
+  network_io: '网络拉取',
+}
+function toolCapLabel(c: string): string {
+  return TOOL_CAP_LABELS[c] ?? c
+}
 
 /** Identity badge: 二元预测市场 / 现货市场 / 合约市场 / 期货实现；未知类型原样展示。 */
 function identity(r: PluginRow): string {
@@ -115,23 +148,45 @@ const totals = computed(() => {
   return {
     extension: p?.extensions.length ?? 0,
     market: p?.marketPlugins.length ?? 0,
+    tool: toolPlugins.value.length,
   }
 })
 
 // kind filter: 'all' | Kind
 const filter = ref<'all' | Kind>('all')
-const visible = computed(() => (filter.value === 'all' ? sections.value : sections.value.filter((s) => s.key === filter.value)))
-const segments = computed(() => [
-  { id: 'all', label: '全部', badge: sections.value.reduce((a, s) => a + s.rows.length, 0) },
-  ...sections.value.map((s) => ({ id: s.key, label: KIND_META[s.key].label, badge: s.rows.length })),
-])
+const visible = computed(() =>
+  filter.value === 'all'
+    ? sections.value
+    : sections.value.filter((s) => s.key === filter.value),
+)
+const showTools = computed(
+  () => toolPlugins.value.length > 0 && (filter.value === 'all' || filter.value === 'tool'),
+)
+const segments = computed(() => {
+  const items: { id: 'all' | Kind; label: string; badge: number }[] = [
+    {
+      id: 'all',
+      label: '全部',
+      badge: sections.value.reduce((a, s) => a + s.rows.length, 0) + toolPlugins.value.length,
+    },
+    ...sections.value.map((s) => ({
+      id: s.key as Kind,
+      label: KIND_META[s.key].label,
+      badge: s.rows.length,
+    })),
+  ]
+  if (toolPlugins.value.length > 0) {
+    items.push({ id: 'tool', label: KIND_META.tool.label, badge: toolPlugins.value.length })
+  }
+  return items
+})
 </script>
 
 <template>
   <div v-if="store.plugins" class="rise-in">
     <!-- identity strip -->
-    <div class="grid gap-3.5 sm:grid-cols-2">
-      <div v-for="k in (['extension', 'market'] as Kind[])" :key="k" class="glass card-pad">
+    <div class="grid gap-3.5 sm:grid-cols-3">
+      <div v-for="k in (['extension', 'market', 'tool'] as Kind[])" :key="k" class="glass card-pad">
         <div class="flex items-center justify-between">
           <span class="label-micro">{{ KIND_META[k].label }}</span>
           <component :is="KIND_META[k].icon" class="size-4 text-primary/70" />
@@ -145,13 +200,16 @@ const segments = computed(() => [
                  自动派生接入，这里只报已注册的行情插件个数。 -->
             已注册 {{ totals.market }} 个行情插件（按账户绑定自动接入）。
           </template>
+          <template v-else-if="k === 'tool'">
+            ToolPlugin API 注册的独立工具插件与健康探测
+          </template>
           <template v-else>核心注册的扩展能力</template>
         </div>
       </div>
     </div>
 
     <!-- kind filter -->
-    <div v-if="sections.length > 1" class="mt-3.5 flex justify-center">
+    <div v-if="segments.length > 2" class="mt-3.5 flex justify-center">
       <SegmentedControl v-model="filter" :segments="segments" size="sm" />
     </div>
 
@@ -226,6 +284,66 @@ const segments = computed(() => [
       </div>
     </Card>
 
+    <!-- 工具插件（ToolPlugin API 只读清单与健康探测） -->
+    <Card v-if="showTools" class="mt-3.5" dense>
+      <CardHeader label="工具插件（ToolPlugin API）">
+        <template #action>
+          <Badge variant="default"><RollingNumber :value="toolPlugins.length" /></Badge>
+        </template>
+      </CardHeader>
+      <p class="mb-3 text-[12px] text-muted-fg">
+        遵循 <span class="num">bk_contract::ToolPlugin</span> 契约的独立工具插件（只读状态与健康探测；策略挖掘控制请前往「策略 → 进化」页）。
+      </p>
+      <div class="-mx-2 overflow-x-auto">
+        <table class="w-full min-w-[720px] text-[13px]">
+          <thead>
+            <tr class="text-left">
+              <th class="label-micro px-2 pb-2.5">名称</th>
+              <th class="label-micro px-2 pb-2.5">分类</th>
+              <th class="label-micro px-2 pb-2.5">健康探测</th>
+              <th class="label-micro px-2 pb-2.5">能力与声明动作</th>
+              <th class="label-micro px-2 pb-2.5">说明与探针详情</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="t in toolPlugins"
+              :key="`tool-${t.name}`"
+              class="border-t border-line transition-colors hover:bg-panel-2"
+            >
+              <td class="px-2 py-2.5 font-semibold">
+                <span class="inline-flex items-center gap-2">
+                  <Wrench class="size-3.5 text-faint-fg" />
+                  {{ t.name }}
+                  <span class="text-[11px] font-normal text-faint-fg num">v{{ t.version }}</span>
+                </span>
+              </td>
+              <td class="px-2 py-2.5 text-[12px] text-muted-fg">{{ toolCategoryLabel(t.category) }}</td>
+              <td class="px-2 py-2.5">
+                <Badge :variant="t.health.healthy ? 'up' : 'down'" dot>
+                  {{ t.health.healthy ? '健康' : '异常' }}
+                </Badge>
+              </td>
+              <td class="px-2 py-2.5">
+                <span class="inline-flex flex-wrap gap-1.5">
+                  <Badge v-for="c in t.capabilities" :key="`cap-${c}`" variant="outline">
+                    {{ toolCapLabel(c) }}
+                  </Badge>
+                  <Badge v-for="a in t.actions" :key="`act-${a}`" variant="gold">
+                    {{ a }}
+                  </Badge>
+                </span>
+              </td>
+              <td class="px-2 py-2.5 text-[12px] text-muted-fg">
+                <div>{{ t.summary }}</div>
+                <div class="mt-0.5 text-[11px] text-faint-fg">{{ t.health.detail }}</div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </Card>
+
     <div v-if="store.plugins.lastError" class="mt-3.5">
       <AlertBanner
         tone="error"
@@ -234,10 +352,10 @@ const segments = computed(() => [
       >{{ store.plugins.lastError }}</AlertBanner>
     </div>
 
-    <Card v-if="!sections.length" class="mt-3.5">
+    <Card v-if="!sections.length && !toolPlugins.length" class="mt-3.5">
       <EmptyState
         text="没有已注册的插件"
-        hint="启动核心并加载插件目录后，扩展与行情插件会自动注册到这里。"
+        hint="启动核心并加载插件目录后，扩展、行情与工具插件会自动注册到这里。"
       />
     </Card>
 

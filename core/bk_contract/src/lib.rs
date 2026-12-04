@@ -29,6 +29,7 @@ pub mod notify;
 pub mod plugin;
 pub mod risk_api;
 pub mod strategy_api;
+pub mod tool;
 pub mod types;
 pub mod unified;
 
@@ -40,6 +41,10 @@ pub use notify::{AlertEventType, AlertLevel, NotifyPlugin, SystemAlertEvent};
 pub use plugin::{
     BoxFuture, DataFamilyPlan, DataFeed, MarketDiscovery, MarketHost, MarketPlugin, OrderExecutor,
     PollUrgency, SubscriptionControl,
+};
+pub use tool::{
+    ToolActionSpec, ToolCapability, ToolCategory, ToolContext, ToolHealth, ToolInvokeRequest,
+    ToolInvokeResponse, ToolPlugin, ToolPluginInfo, ToolPluginRegistry,
 };
 pub use types::*;
 pub use unified::{HedgeVerdict, UnifiedEvent};

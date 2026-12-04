@@ -144,6 +144,8 @@ pub struct WebServer {
     pub(super) bind: Arc<Mutex<Option<BindInfo>>>,
     /// Shared SSE snapshot broadcaster so N browser tabs share one poller.
     pub(super) sse_hub: Arc<super::sse::SseHub>,
+    /// Standalone Strategy Mining Engine supervisor & report reader.
+    pub(super) strategy_miner: Arc<Mutex<strategy_miner::StrategyMinerSupervisor>>,
 }
 
 impl WebServer {
@@ -173,6 +175,9 @@ impl WebServer {
             login_failures: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
             bind: Arc::new(Mutex::new(None)),
             sse_hub: Arc::new(super::sse::SseHub::new()),
+            strategy_miner: Arc::new(Mutex::new(
+                strategy_miner::StrategyMinerSupervisor::default(),
+            )),
         }
     }
 

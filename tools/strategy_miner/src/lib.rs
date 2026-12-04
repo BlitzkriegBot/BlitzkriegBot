@@ -12,9 +12,11 @@ pub mod ipc_bridge;
 pub mod pipeline;
 pub mod screener;
 pub mod stone_verifier;
+pub mod tool_plugin;
 
 pub use pipeline::{MiningConfig, MiningCycleReport, run_mining_cycle, run_mining_loop};
 pub use stone_verifier::{AcceptanceGate, StoneMetrics};
+pub use tool_plugin::StrategyMinerToolPlugin;
 
 #[cfg(test)]
 mod tests {
@@ -244,6 +246,57 @@ mod tests {
         assert!(reg.shadow_evolution_activated);
 
         server.await.unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn tool_plugin_contract_registers_and_invokes_seeds_and_status() {
+        use blitzkrieg_bk_contract::{
+            ToolCategory, ToolContext, ToolInvokeRequest, ToolPluginRegistry,
+        };
+        use std::sync::Arc;
+
+        let mut reg = ToolPluginRegistry::new();
+        reg.register(Arc::new(StrategyMinerToolPlugin::new()))
+            .unwrap();
+        let list = reg.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "strategy_miner");
+        assert_eq!(list[0].category, ToolCategory::StrategyMining);
+
+        let dir = temp_dir("tool_plugin");
+        let ctx = ToolContext {
+            workspace_root: dir.clone(),
+            state_dir: dir.join("state"),
+            kernel_socket: None,
+            dry_run: true,
+        };
+        let resp = reg
+            .invoke(
+                "strategy_miner",
+                &ctx,
+                ToolInvokeRequest {
+                    action: "seeds".to_string(),
+                    params: Value::Null,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(resp.ok);
+        assert!(resp.data.as_array().map(|a| a.len() >= 24).unwrap_or(false));
+
+        let status_resp = reg
+            .invoke(
+                "strategy_miner",
+                &ctx,
+                ToolInvokeRequest {
+                    action: "status".to_string(),
+                    params: Value::Null,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(status_resp.ok);
         let _ = fs::remove_dir_all(&dir);
     }
 }

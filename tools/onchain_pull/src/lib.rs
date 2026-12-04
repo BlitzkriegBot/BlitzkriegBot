@@ -50,6 +50,7 @@ mod pull;
 pub mod radar;
 mod request;
 pub mod reverse;
+pub mod tool_plugin;
 
 pub use dataset::*;
 pub use fetch::*;
@@ -57,6 +58,7 @@ pub use pull::*;
 pub use radar::*;
 pub use request::*;
 pub use reverse::*;
+pub use tool_plugin::OnchainPullToolPlugin;
 
 // Shared helpers: the domain modules reach each other and the externalized
 // test module through the crate root (`use super::*;`). These re-exports are

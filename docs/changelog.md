@@ -13,8 +13,8 @@ outline: [2, 3]
 ## [Unreleased]（0.4.4 后续增量） {#unreleased}
 
 - **独立策略挖掘引擎与统一工具类插件 API（PR #498、#499）**：
-  - 新增 `tools/strategy_miner`（`blitzkrieg-strategy-miner`），提供 8 大行情机制种子库、确定性变异、合规 Lua 策略包生成与签名、Stone 权威 `+EV` 回测淘汰及内核 IPC 热重载闭环；详见 [策略挖掘引擎与工具类插件](/strategy-miner)。
-  - 在 `core/bk_contract/src/tool.rs` 新增 `ToolPlugin` / `ToolPluginRegistry` 契约，将 `tools/strategy_miner` 与 `tools/onchain_pull` 全部迁移至统一工具插件面；网关新增 `/api/strategy-miner/{status,run,stop}` 与只读 `GET /api/tool-plugins`，WebUI 进化页新增策略挖掘控制台，插件页新增只读工具插件清单与实时健康探测。
+  - 新增 `extensions/strategy_miner`（`blitzkrieg-strategy-miner`），提供 8 大行情机制种子库、确定性变异、合规 Lua 策略包生成与签名、Stone 权威 `+EV` 回测淘汰及内核 IPC 热重载闭环；详见 [策略挖掘引擎与工具类插件](/strategy-miner)。
+  - 在 `core/bk_contract/src/tool.rs` 新增 `ToolPlugin` / `ToolPluginRegistry` 契约，将 `extensions/strategy_miner` 与 `tools/onchain_pull` 全部迁移至统一工具插件面；网关新增 `/api/strategy-miner/{status,run,stop}` 与只读 `GET /api/tool-plugins`，WebUI 进化页新增策略挖掘控制台，插件页新增只读工具插件清单与实时健康探测。
 - **Polymarket 实盘对账空 Decimal 容错与 `LTE=` 游标护栏（PR #496）**：恢复 `/data/orders` 与 `/data/trades` 的原始 JSON 宽容解析，修复空小数字符串触发账户误冻结的问题，并在终止游标 `"LTE="` 处停止翻页。
 - **策略库精简与执行修复（PR #493、#495）**：修复 `build_lua_scope` 漏传 `entry_maker` 及剥头皮策略高频刷单/现货过滤缺陷，精简 8 个已证伪/冗余策略（保留 `consensus_favorite` 与 `whale_follow`）并修复恐慌冷却倒计时。
 

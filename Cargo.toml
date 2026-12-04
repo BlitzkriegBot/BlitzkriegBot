@@ -21,6 +21,7 @@ members = [
     "extensions/polysimulator",
     "extensions/notify_telegram",
     "extensions/notify_clawbot",
+    "extensions/strategy_miner", # 独立策略挖掘引擎插件：语料画像 + 进化基因组 + Lua 签名生成 + Stone 回测验证 + 影子进化/智能交易 IPC 闭环
     "user_layer/strategy_api",
     "user_layer/strategy_logic",
     "user_layer/parity_logic",
@@ -31,7 +32,6 @@ members = [
     "ui/ui_kit",
     "ui/ui_kit_panel",
     "tools/onchain_pull", # #648 C: #352 on-chain 拉取器的实现体——内核保留 --onchain-pull 入口，实现在此
-    "tools/strategy_miner", # 独立策略挖掘引擎插件：语料画像 + 进化基因组 + Lua 签名生成 + Stone 回测验证 + 影子进化/智能交易 IPC 闭环
 ]
 # user_layer/strategies and user_layer/parity_strategy are SEPARATE nested
 # workspaces (each has [workspace]) that build example/test cdylibs —

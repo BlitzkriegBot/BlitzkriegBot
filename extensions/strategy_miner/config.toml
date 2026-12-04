@@ -1,0 +1,14 @@
+# Extension config for the standalone Strategy Mining Engine tool plugin.
+#
+# Implements `bk_contract::ToolPlugin` and ships as an executable plugin under
+# `extensions/strategy_miner`, auto-discovered by `scripts/upgrade.sh`.
+
+[meta]
+name = "strategy_miner"
+version = "0.4.4"
+extension_type = "tool"
+enabled = true
+description = "Autonomous regime-aware strategy mining, Stone +EV backtest verification, and Shadow Evolution / Smart Trading IPC closed-loop plugin"
+
+[dependencies]
+blitzkrieg_bk_contract = ">=0.4.4"

@@ -6,7 +6,7 @@ outline: [2, 3]
 
 # 策略挖掘引擎与工具类插件
 
-> **这页解决什么**：说明独立策略挖掘引擎（`tools/strategy_miner`）如何与 Stone 回测器、影子进化与智能交易构成自我挖掘、自我验证、自我迭代的闭环，以及 BlitzkriegBot 统一的工具类插件契约（`bk_contract::ToolPlugin`）。
+> **这页解决什么**：说明独立策略挖掘引擎（`extensions/strategy_miner`）如何与 Stone 回测器、影子进化与智能交易构成自我挖掘、自我验证、自我迭代的闭环，以及 BlitzkriegBot 统一的工具类插件契约（`bk_contract::ToolPlugin`）。
 > **适合谁**：希望自动批量挖掘多行情机制 `+EV` 策略的交易员，以及需要基于 `ToolPlugin` 开发或接入独立工具插件的开发者。
 > **证据边界**：策略挖掘引擎的语料清洗、基因组变异、合规 Lua 生成与签名、Stone 回测优胜劣汰与 IPC 闭环均已通过离线单元测试与 Stone 回测验证（PR #498 已合入 `main`；统一 `ToolPlugin` API 与 WebUI 控制台/健康探针在 PR #499 中交付）。离线 `+EV` 回测结果不代表实盘承诺，`DRY_RUN` 出厂默认保持 `true`。
 
@@ -14,19 +14,19 @@ outline: [2, 3]
 
 BlitzkriegBot 坚持 **微内核 + 契约化插件** 原则：交易内核（`core/blitzkrieg_core`）只负责订单引擎、风控、账本与撮合状态机，绝不混入离线语料清洗、批量回测编排或链上数据拉取等重型外围任务。
 
-随着 `tools/` 目录演化出多个独立工具（如策略挖掘引擎 `tools/strategy_miner` 与链上历史拉取器 `tools/onchain_pull`），系统在无 I/O 叶子契约 `core/bk_contract/src/tool.rs` 中引入了统一的 **`ToolPlugin` API**（配套 `ToolPluginRegistry` 与 `ExtensionType::Tool`），与市场插件（`MarketPlugin`）、通知插件（`NotifyPlugin`）并列成为三大标准插件面：
+随着 `tools/` 目录演化出多个独立工具（如策略挖掘引擎 `extensions/strategy_miner` 与链上历史拉取器 `tools/onchain_pull`），系统在无 I/O 叶子契约 `core/bk_contract/src/tool.rs` 中引入了统一的 **`ToolPlugin` API**（配套 `ToolPluginRegistry` 与 `ExtensionType::Tool`），与市场插件（`MarketPlugin`）、通知插件（`NotifyPlugin`）并列成为三大标准插件面：
 
 | 插件面 | 契约位置 | 职责边界 | 典型实现 |
 | --- | --- | --- | --- |
 | **市场插件** `MarketPlugin` | `core/bk_contract` + `core/market_api` | 行情、发现、下单、对账 | `extensions/polymarket`、`kalshi`、`predictfun`、`polysimulator` |
 | **通知插件** `NotifyPlugin` | `core/bk_contract/src/notify.rs` | 异步告警推送与冷却防轰炸 | `extensions/notify_telegram`、`extensions/notify_wecom` |
-| **工具插件** `ToolPlugin` | `core/bk_contract/src/tool.rs` | 离线研究、策略挖掘、链上数据拉取与只读健康探测 | `tools/strategy_miner`、`tools/onchain_pull` |
+| **工具插件** `ToolPlugin` | `core/bk_contract/src/tool.rs` | 离线研究、策略挖掘、链上数据拉取与只读健康探测 | `extensions/strategy_miner`、`tools/onchain_pull` |
 
 `ToolPlugin` 运行时只接收窄化的 `ToolContext`（`workspace_root`、`state_dir`、可选 `kernel_socket`、`dry_run`），**永远拿不到**账户私钥、签名器、OME 内部状态或直接下单能力。
 
 ## 2. 策略挖掘引擎五步闭环
 
-`blitzkrieg-strategy-miner`（`tools/strategy_miner`）将策略挖掘抽象为可单次执行（one-shot）或按周期后台守护（`--loop-interval-sec`）的五步流水线：
+`blitzkrieg-strategy-miner`（`extensions/strategy_miner`）将策略挖掘抽象为可单次执行（one-shot）或按周期后台守护（`--loop-interval-sec`）的五步流水线：
 
 1. **语料清洗与行情画像（`corpus.rs`）**：从 `--archive-dir`（如 `data/archive`）自动过滤单一轮次族（默认 `300s`），或直接读取 `--corpus` 预清洗 JSONL，还原每轮结算真值并统计各行情机制 Tick 分布。
 2. **8 大行情机制种子库与确定性变异（`genome.rs`）**：内置覆盖 8 种市场机制（冷静开盘锚定、中盘均值回归、盘口失衡微回归、现货领先动量、尾盘共识锁定、高 Gamma 做市点差、恐慌尾部反转、低波动稳态做市）的种子基因组；每轮从历史冠军谱系（`data/strategy_miner/genealogy.json`）派生确定性变异体（`--mutations`）。
@@ -55,7 +55,7 @@ cargo build --release --bin blitzkrieg-core --bin blitzkrieg-strategy-miner
   --max-dd 50.0
 ```
 
-常用参数一览（与 `tools/strategy_miner/src/main.rs` 逐项对齐）：
+常用参数一览（与 `extensions/strategy_miner/src/main.rs` 逐项对齐）：
 
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ cargo build --release --bin blitzkrieg-core --bin blitzkrieg-strategy-miner
 
 当前 `tools/` 目录下的全部工具均已实现 `bk_contract::ToolPlugin`：
 
-- **`strategy_miner`**（`tools/strategy_miner/src/tool_plugin.rs`，分类 `strategy_mining`）：声明动作 `status`、`seeds`、`screen`、`mine`；支持单次执行、后台守护、IPC 闭环、读取归档与生成策略。
+- **`strategy_miner`**（`extensions/strategy_miner/src/tool_plugin.rs`，分类 `strategy_mining`）：声明动作 `status`、`seeds`、`screen`、`mine`；支持单次执行、后台守护、IPC 闭环、读取归档与生成策略。
 - **`onchain_pull`**（`tools/onchain_pull/src/tool_plugin.rs`，分类 `data_acquisition`）：声明动作 `list`、`pull`；封装 Polymarket Data / Gamma / CLOB 链上历史拉取与回测 JSONL 转换。
 
 在 WebUI 中，这两项能力分为清晰的只读与控制入口：

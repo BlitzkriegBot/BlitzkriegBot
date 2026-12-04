@@ -115,7 +115,8 @@ case "$(uname -s)" in
   Darwin) DYLIB_EXT="dylib" ;;
   *)      DYLIB_EXT="so" ;;
 esac
-ARTIFACTS="blitzkrieg blitzkrieg-core blitzkrieg-strategy-miner libpolymarket_extension.$DYLIB_EXT ui_kit_panel"
+ARTIFACTS="blitzkrieg blitzkrieg-core libpolymarket_extension.$DYLIB_EXT ui_kit_panel"
+EXT_BIN_PKGS=""
 # Checkout-relative trees that ship with a release but are not built here (#252).
 # `user_layer/strategies` is absent because that tree ships no strategies any
 # more: it is the empty drop-point for an operator's own crate (see its README),
@@ -433,6 +434,12 @@ old_strat_sha=""
 [ -f "$DEPLOYED_SHA_FILE" ] && old_core_sha=$(tr -d '[:space:]' < "$DEPLOYED_SHA_FILE")
 [ -f "$DEPLOYED_STRAT_SHA_FILE" ] && old_strat_sha=$(tr -d '[:space:]' < "$DEPLOYED_STRAT_SHA_FILE")
 
+ua_discover_extension_bins "$build_wt"
+if [ -n "${EXT_BIN_ARTIFACTS:-}" ]; then
+  ARTIFACTS="$ARTIFACTS $EXT_BIN_ARTIFACTS"
+  export ARTIFACTS
+  echo "extension plugin binaries (auto-discovered): $EXT_BIN_ARTIFACTS"
+fi
 ua_compute_plan "$build_wt" "$old_core_sha" "$old_strat_sha" "$SRC_SHA"
 export NEED_CORE NEED_WEBUI NEED_RUST_STRATEGIES NEED_LUA_STRATEGIES NEED_SCRIPTS
 echo "reason: $PLAN_REASON"
@@ -466,8 +473,9 @@ if [ "$NEED_CORE" = "1" ]; then
   if [ "$FULL_WORKSPACE" = "1" ]; then
     ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked )
   else
-    # Build all runtime & tool-plugin binaries shipped by ARTIFACTS so plugins upgrade with the package.
-    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension -p blitzkrieg-strategy-miner )
+    # Build core runtime packages plus every binary extension auto-discovered under extensions/*.
+    # shellcheck disable=SC2086
+    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension $EXT_BIN_PKGS )
   fi
 else
   echo "skipping workspace Rust build (unchanged)"

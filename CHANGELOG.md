@@ -8,8 +8,8 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 ### Added
 
 - **独立策略挖掘引擎与统一工具类插件 API（PR #498、#499）**：
-  - 新增独立策略挖掘引擎 `tools/strategy_miner`（`blitzkrieg-strategy-miner`），实现 8 大行情机制种子库、确定性基因组变异、经验预筛、合规 Lua 策略包生成与 SHA-256 签名、Stone 权威 `+EV` 回测淘汰及与影子进化 / 智能交易的 IPC 热重载闭环（PR #498）。
-  - 在 `core/bk_contract/src/tool.rs` 新增无 I/O 叶子契约 `ToolPlugin` / `ToolPluginRegistry` 与 `ExtensionType::Tool`，将 `tools/strategy_miner`（`StrategyMinerToolPlugin`）与 `tools/onchain_pull`（`OnchainPullToolPlugin`）全部迁移至统一工具插件面（PR #499）。
+  - 新增独立策略挖掘引擎 `extensions/strategy_miner`（`blitzkrieg-strategy-miner`），实现 8 大行情机制种子库、确定性基因组变异、经验预筛、合规 Lua 策略包生成与 SHA-256 签名、Stone 权威 `+EV` 回测淘汰及与影子进化 / 智能交易的 IPC 热重载闭环（PR #498）。
+  - 在 `core/bk_contract/src/tool.rs` 新增无 I/O 叶子契约 `ToolPlugin` / `ToolPluginRegistry` 与 `ExtensionType::Tool`，将 `extensions/strategy_miner`（`StrategyMinerToolPlugin`）与 `tools/onchain_pull`（`OnchainPullToolPlugin`）全部迁移至统一工具插件面（PR #499）。
   - 网关新增 `/api/strategy-miner/{status,run,stop}` 与只读 `GET /api/tool-plugins`；WebUI 在「策略 → 进化」页内置策略挖掘控制台（`StrategyMinerCard.vue`），并在插件页（`Plugins.vue`）新增只读工具插件注册表与实时健康探测（PR #499）。
 
 ### Fixed

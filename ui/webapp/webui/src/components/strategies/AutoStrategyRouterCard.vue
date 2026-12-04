@@ -8,7 +8,7 @@
  * - 提供一键开关（`/api/strategy-auto-route/set`）控制自动路由启停；不绕过 LossBreaker
  *   与系统资金风控，平仓与止损始终放行。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Activity, ShieldAlert, Sparkles, Zap } from 'lucide-vue-next'
 import { api } from '@/api/client'
 import type { StrategyAutoRouteStatusDoc } from '@/api/strategy'
@@ -26,11 +26,13 @@ const status = ref<StrategyAutoRouteStatusDoc | null>(null)
 const loading = ref(false)
 const toggling = ref(false)
 const loadError = ref<string | null>(null)
-let pollTimer: ReturnType<typeof setInterval> | null = null
+let lastFetchMs = 0
 
-async function refresh(): Promise<void> {
-  if (loading.value) return
+async function refresh(force = false): Promise<void> {
+  const now = Date.now()
+  if (loading.value || (!force && now - lastFetchMs < 4000)) return
   loading.value = true
+  lastFetchMs = now
   try {
     const res = await api.strategyAutoRoute()
     if (res.error) {
@@ -63,7 +65,7 @@ async function toggleAutoRoute(next: boolean): Promise<void> {
         cooldownRemainingSecs: res.cooldownRemainingSecs,
       }
     }
-    await refresh()
+    await refresh(true)
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -71,14 +73,44 @@ async function toggleAutoRoute(next: boolean): Promise<void> {
   }
 }
 
+const versionMismatchHint = computed(() => {
+  const err = loadError.value ?? ''
+  if (!err) return null
+  if (
+    err.includes('Unexpected token') ||
+    err.includes('-32601') ||
+    err.toLowerCase().includes('unknown method')
+  ) {
+    return '当前运行的后端内核或网关尚未包含自动路由接口，请重新编译并重启 blitzkrieg 后刷新页面。'
+  }
+  return null
+})
+
+const switchLabel = computed(() => {
+  if (!status.value) {
+    return loadError.value ? '内核未同步' : '状态同步中…'
+  }
+  return status.value.enabled ? '自动路由已开启' : '自动路由已关闭'
+})
+
 const regimeMeta = computed(() => {
-  const r = status.value?.regime ?? 'normal_confidence'
+  if (!status.value) {
+    return {
+      label: loadError.value ? '内核未同步' : '状态同步中…',
+      badge: 'outline' as const,
+      barColor: 'var(--line)',
+      summary: loadError.value
+        ? (versionMismatchHint.value ?? '暂未获取到内核市场状态，请检查内核连接或稍后重试。')
+        : '正在连接内核获取实时市场状态与影子引擎决策…',
+    }
+  }
+  const r = status.value.regime ?? 'normal_confidence'
   if (r === 'extreme_panic') {
     return {
       label: '极端恐慌 · Extreme_Panic',
       badge: 'down' as const,
       barColor: 'var(--down)',
-      summary: status.value?.enabled
+      summary: status.value.enabled
         ? '⚡ 系统已识别到极端恐慌，动量与尾盘信心策略已自动暂停新开仓（平仓/止损不受影响），仅放行恐慌防守与反抽策略。'
         : '⚠️ 系统已识别到极端恐慌，但自动路由开关已关闭 —— 建议立刻开启以自动保护本金。',
     }
@@ -88,8 +120,8 @@ const regimeMeta = computed(() => {
       label: '低流动性 / 高波动 · Low_Liquidity',
       badge: 'gold' as const,
       barColor: 'var(--primary)',
-      summary: status.value?.enabled
-        ? `⚡ 市场波动放大，系统已自动将常规策略开仓规模缩减至 ${Math.round(Number(status.value?.elevatedSizeScale ?? 0.5) * 100)}%，优先路由高频点差与反抽剥头皮。`
+      summary: status.value.enabled
+        ? `⚡ 市场波动放大，系统已自动将常规策略开仓规模缩减至 ${Math.round(Number(status.value.elevatedSizeScale ?? 0.5) * 100)}%，优先路由高频点差与反抽剥头皮。`
         : '⚠️ 市场波动放大，自动路由未开启 —— 策略按原始仓位运行。',
     }
   }
@@ -97,14 +129,16 @@ const regimeMeta = computed(() => {
     label: '正常信心 · Normal_Confidence',
     badge: 'up' as const,
     barColor: 'var(--up)',
-    summary: status.value?.enabled
+    summary: status.value.enabled
       ? '✅ 市场信心正常，影子引擎 2.0 正在后台实时练兵并监控盘口深度与现货波动，按行情自动路由合适策略。'
       : 'ℹ️ 市场信心正常，当前为手动选策模式；开启后系统将根据行情与影子引擎自动切换与熔断策略。',
   }
 })
 
 const confidencePct = computed(() => {
-  const v = Number(status.value?.confidenceIndex ?? 95)
+  if (!status.value) return null
+  const v = Number(status.value.confidenceIndex)
+  if (!Number.isFinite(v)) return null
   return Math.max(0, Math.min(100, Math.round(v)))
 })
 
@@ -115,18 +149,15 @@ function openEvolution(): void {
 }
 
 onMounted(() => {
-  void refresh()
-  pollTimer = setInterval(() => {
-    void refresh()
-  }, 4000)
+  void refresh(true)
 })
 
-onBeforeUnmount(() => {
-  if (pollTimer !== null) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-})
+watch(
+  () => store.lastUpdated,
+  () => {
+    void refresh()
+  },
+)
 </script>
 
 <template>
@@ -136,7 +167,7 @@ onBeforeUnmount(() => {
         <div class="flex flex-wrap items-center gap-2">
           <Sparkles class="size-4 shrink-0 text-primary" />
           <span class="text-[14px] font-semibold tracking-tight">自动选择合适策略进行交易</span>
-          <Badge :variant="regimeMeta.badge" dot>{{ regimeMeta.label }}</Badge>
+          <Badge :variant="regimeMeta.badge" :dot="Boolean(status)">{{ regimeMeta.label }}</Badge>
           <Badge v-if="status?.shadowEnabled" variant="outline">影子引擎 2.0 运行中</Badge>
           <Badge v-if="status?.shadowFrozenByPanic" variant="down">恐慌期进化已冻结</Badge>
         </div>
@@ -146,11 +177,11 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="flex shrink-0 items-center gap-2.5">
-        <span class="text-[12px] text-muted-fg">
-          {{ status?.enabled ? '自动路由已开启' : '自动路由已关闭' }}
+        <span class="text-[12px]" :class="loadError && !status ? 'text-down' : 'text-muted-fg'">
+          {{ switchLabel }}
         </span>
         <Switch
-          :model-value="status?.enabled ?? true"
+          :model-value="status?.enabled ?? false"
           :disabled="toggling || !status"
           title="开启后由影子引擎与市场状态感知器自动按行情切换/静默策略"
           @update:model-value="toggleAutoRoute"
@@ -167,7 +198,10 @@ onBeforeUnmount(() => {
             市场信心指数（Confidence Index）
           </span>
           <span class="num font-semibold">
-            <RollingNumber :value="confidencePct" /> / 100
+            <template v-if="confidencePct !== null">
+              <RollingNumber :value="confidencePct" /> / 100
+            </template>
+            <template v-else>— / 100</template>
             <span
               v-if="status && status.cooldownRemainingSecs > 0"
               class="ml-2 text-[11px] font-normal text-muted-fg"
@@ -179,7 +213,7 @@ onBeforeUnmount(() => {
         <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-line/60">
           <div
             class="h-full rounded-full transition-all duration-300"
-            :style="{ width: `${confidencePct}%`, background: regimeMeta.barColor }"
+            :style="{ width: `${confidencePct ?? 0}%`, background: regimeMeta.barColor }"
           />
         </div>
         <div class="mt-2.5 flex items-start gap-2 text-[12px] leading-snug text-fg">

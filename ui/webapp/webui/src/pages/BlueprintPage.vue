@@ -25,8 +25,7 @@ import { storeToRefs } from 'pinia'
 import type { Component } from 'vue'
 import { VueFlow, Handle, Panel, Position, MarkerType, useVueFlow } from '@vue-flow/core'
 import type { Edge as FlowEdge, Connection } from '@vue-flow/core'
-import type { LucideProps } from 'lucide-vue-next'
-import { Database, ToggleLeft, ShoppingCart, Tag, PauseCircle, Hash, GitMerge, Split, Save, Download, Upload, Trash2, RefreshCw } from 'lucide-vue-next'
+import { Database, ToggleLeft, ShoppingCart, Tag, PauseCircle, Hash, GitMerge, Split, Save, Download, Upload, Trash2, RefreshCw } from '@/components/ui/icons'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import { api, ApiError } from '@/api/client'
@@ -52,7 +51,7 @@ import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 // ── 面板：8 种节点，图标 + 分组 ─────────────────────────────────────────────
 
 /** 面板条目图标 —— 8 种节点一眼可辨，跟 NODE_SPECS 顺序一致。 */
-const TYPE_ICONS: Record<BlueprintNodeType, Component<LucideProps>> = {
+const TYPE_ICONS: Record<BlueprintNodeType, Component> = {
   data_source: Database,
   condition: ToggleLeft,
   action_buy: ShoppingCart,

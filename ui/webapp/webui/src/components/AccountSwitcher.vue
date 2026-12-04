@@ -15,7 +15,7 @@
  * and this component would not render one if there were.
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { Wallet, ChevronDown, Check, RefreshCw, Link2, Plus, Trash2, Timer } from 'lucide-vue-next'
+import { Wallet, ChevronDown, Check, RefreshCw, Link2, Plus, Trash2, Timer } from '@/components/ui/icons'
 import { api } from '../api/client'
 import { money } from '../lib/format'
 import { usePanelStore, type PanelAccountRow } from '../stores/panel'

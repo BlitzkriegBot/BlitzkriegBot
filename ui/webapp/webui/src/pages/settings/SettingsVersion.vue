@@ -6,7 +6,7 @@
  */
 import { computed } from 'vue'
 import { storeToRefs } from 'pinia'
-import { RefreshCw, Tag } from 'lucide-vue-next'
+import { RefreshCw, Tag } from '@/components/ui/icons'
 import { type StageState } from '@/api/client'
 import { revisionText, versionBadge, stageDependencyHint } from '@/lib/version'
 import { usePanelStore } from '@/stores/panel'

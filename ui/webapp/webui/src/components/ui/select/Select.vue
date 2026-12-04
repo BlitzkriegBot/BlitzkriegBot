@@ -3,7 +3,7 @@
  * Unified Select primitive — pixel-matched in height, radius, border, and focus
  * ring to Input, Button, and SegmentedControl (sm = 32px / default = 36px / lg = 40px).
  */
-import { ChevronDown } from 'lucide-vue-next'
+import { ChevronDown } from '@/components/ui/icons'
 import { cn } from '@/lib/utils'
 
 export interface SelectOption {

@@ -9,7 +9,7 @@
  *   与系统资金风控，平仓与止损始终放行。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { Activity, ShieldAlert, Sparkles, Zap } from 'lucide-vue-next'
+import { Activity, ShieldAlert, Sparkles, Zap } from '@/components/ui/icons'
 import { api } from '@/api/client'
 import type { StrategyAutoRouteStatusDoc } from '@/api/strategy'
 import { usePanelStore } from '@/stores/panel'
@@ -111,8 +111,8 @@ const regimeMeta = computed(() => {
       badge: 'down' as const,
       barColor: 'var(--down)',
       summary: status.value.enabled
-        ? '⚡ 系统已识别到极端恐慌，动量与尾盘信心策略已自动暂停新开仓（平仓/止损不受影响），仅放行恐慌防守与反抽策略。'
-        : '⚠️ 系统已识别到极端恐慌，但自动路由开关已关闭 —— 建议立刻开启以自动保护本金。',
+        ? '系统已识别到极端恐慌，动量与尾盘信心策略已自动暂停新开仓（平仓/止损不受影响），仅放行恐慌防守与反抽策略。'
+        : '系统已识别到极端恐慌，但自动路由开关已关闭 —— 建议立刻开启以自动保护本金。',
     }
   }
   if (r === 'low_liquidity') {
@@ -121,8 +121,8 @@ const regimeMeta = computed(() => {
       badge: 'gold' as const,
       barColor: 'var(--primary)',
       summary: status.value.enabled
-        ? `⚡ 市场波动放大，系统已自动将常规策略开仓规模缩减至 ${Math.round(Number(status.value.elevatedSizeScale ?? 0.5) * 100)}%，优先路由高频点差与反抽剥头皮。`
-        : '⚠️ 市场波动放大，自动路由未开启 —— 策略按原始仓位运行。',
+        ? `市场波动放大，系统已自动将常规策略开仓规模缩减至 ${Math.round(Number(status.value.elevatedSizeScale ?? 0.5) * 100)}%，优先路由高频点差与反抽剥头皮。`
+        : '市场波动放大，自动路由未开启 —— 策略按原始仓位运行。',
     }
   }
   return {
@@ -130,8 +130,8 @@ const regimeMeta = computed(() => {
     badge: 'up' as const,
     barColor: 'var(--up)',
     summary: status.value.enabled
-      ? '✅ 市场信心正常，影子引擎 2.0 正在后台实时练兵并监控盘口深度与现货波动，按行情自动路由合适策略。'
-      : 'ℹ️ 市场信心正常，当前为手动选策模式；开启后系统将根据行情与影子引擎自动切换与熔断策略。',
+      ? '市场信心正常，影子引擎 2.0 正在后台实时练兵并监控盘口深度与现货波动，按行情自动路由合适策略。'
+      : '市场信心正常，当前为手动选策模式；开启后系统将根据行情与影子引擎自动切换与熔断策略。',
   }
 })
 

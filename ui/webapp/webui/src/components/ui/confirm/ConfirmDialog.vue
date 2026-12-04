@@ -6,7 +6,7 @@
  * emit `confirm`，实际 IO 由调用方执行，完成后自行 `open = false` 收起。
  * 忙态由调用方经 `busy` 注入，期间两个按钮均禁用。
  */
-import { TriangleAlert } from 'lucide-vue-next'
+import { TriangleAlert } from '@/components/ui/icons'
 import Button from '@/components/ui/button/Button.vue'
 
 const props = defineProps<{

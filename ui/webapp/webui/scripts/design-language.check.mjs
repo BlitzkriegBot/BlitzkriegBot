@@ -27,7 +27,7 @@
  *   cd ui/webapp/webui && npm run check:design
  */
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -259,12 +259,60 @@ check('modal dialogs keep backdrop non-dismissible to prevent accidental form lo
   const modals = [
     ['AddAccountDialog', read('src', 'components', 'AddAccountDialog.vue')],
     ['CreateArbDialog', read('src', 'components', 'CreateArbDialog.vue')],
+    ['CreateStrategyDialog', read('src', 'components', 'strategies', 'CreateStrategyDialog.vue')],
     ['ConfirmWordDialog', read('src', 'components', 'ui', 'confirm', 'ConfirmWordDialog.vue')],
     ['ConfirmDialog', read('src', 'components', 'ui', 'confirm', 'ConfirmDialog.vue')],
   ]
   for (const [name, src] of modals) {
     assert.ok(!/@click\.self=/.test(src), `${name} must not dismiss on backdrop click.self`)
   }
+})
+
+console.log('iconography — Microsoft Fluent 3D icons only, zero emoji & zero lucide-vue-next')
+
+function walkSrc(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) walkSrc(full, out)
+    else if (/\.(vue|ts|css)$/.test(entry.name)) out.push(full)
+  }
+  return out
+}
+
+const srcRoot = join(here, '..', 'src')
+const allSrcFiles = walkSrc(srcRoot)
+
+check('zero lucide-vue-next imports across webui/src (use @/components/ui/icons Fluent 3D)', () => {
+  const offenders = []
+  for (const file of allSrcFiles) {
+    const content = readFileSync(file, 'utf8')
+    if (/from\s+['"]lucide-vue-next['"]/.test(content)) {
+      offenders.push(file.slice(srcRoot.length + 1))
+    }
+  }
+  assert.deepEqual(offenders, [], `files still importing lucide-vue-next: ${offenders.join(', ')}`)
+})
+
+check('zero Unicode emoji across webui/src (strictly forbidden by design system)', () => {
+  const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{23E9}-\u{23FA}\u{2B50}\u{FE0F}]/u
+  const offenders = []
+  for (const file of allSrcFiles) {
+    const lines = readFileSync(file, 'utf8').split('\n')
+    lines.forEach((line, idx) => {
+      if (EMOJI_RE.test(line)) {
+        offenders.push(`${file.slice(srcRoot.length + 1)}:${idx + 1}: ${line.trim().slice(0, 80)}`)
+      }
+    })
+  }
+  assert.deepEqual(offenders, [], `Unicode emoji found:\n${offenders.join('\n')}`)
+})
+
+check('every Microsoft Fluent 3D icon slug in icons/index.ts exists in public/icons/fluent/', () => {
+  const iconIndex = read('src', 'components', 'ui', 'icons', 'index.ts')
+  const slugs = [...iconIndex.matchAll(/createFluentIcon\('([^']+)'/g)].map((m) => m[1])
+  assert.ok(slugs.length > 0, 'no Fluent 3D icons registered in icons/index.ts')
+  const missing = slugs.filter((s) => !existsSync(join(here, '..', 'public', 'icons', 'fluent', `${s}.svg`)))
+  assert.deepEqual(missing, [], `missing local Microsoft Fluent 3D SVGs: ${missing.join(', ')}`)
 })
 
 console.log(failures === 0 ? '\nRESULT: PASS' : `\nRESULT: FAIL (${failures})`)

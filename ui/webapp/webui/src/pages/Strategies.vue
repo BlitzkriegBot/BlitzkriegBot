@@ -22,7 +22,7 @@
  */
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import { AlertTriangle, ChevronDown, Pencil, Plus, Search, ShieldCheck, ShieldOff, SlidersHorizontal } from 'lucide-vue-next'
+import { AlertTriangle, ChevronDown, Pencil, Plus, Search, ShieldCheck, ShieldOff, SlidersHorizontal } from '@/components/ui/icons'
 import { api, type StrategyStatsRow } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'
 import { useStrategyParamsStore } from '@/stores/strategy-params'
@@ -40,6 +40,7 @@ import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 import Tooltip from '@/components/ui/tooltip/Tooltip.vue'
 import RollingNumber from '@/components/ui/roll/RollingNumber.vue'
 import AutoStrategyRouterCard from '@/components/strategies/AutoStrategyRouterCard.vue'
+import CreateStrategyDialog, { type CreateStrategyTarget } from '@/components/strategies/CreateStrategyDialog.vue'
 
 const store = usePanelStore()
 // 账户↔venue 解耦（2026-10 操作者裁决）：策略列表恒等全部已安装策略
@@ -221,11 +222,13 @@ const expanded = ref<string | null>(null)
 function toggleExpand(name: string): void {
   expanded.value = expanded.value === name ? null : name
 }
-// ── issue 393 (⑤): blueprint entries ─────────────────────────────────────────────
-// 「创建策略」跳蓝图的新建模式（画布首访本就铺示例模板）；「编辑策略」只在
- // Lua 策略行出现（source = `lua:<dir>`），跳蓝图并按名预载该包的蓝图文档。
+// ── 新建策略入口弹窗（蓝图策略 / 策略挖掘 / 智能交易）─────────────────────────
+const createDialogOpen = ref(false)
 function createStrategy(): void {
-  store.requestNav('blueprint')
+  createDialogOpen.value = true
+}
+function onSelectCreateTarget(target: CreateStrategyTarget): void {
+  store.requestNav(target)
 }
 function editStrategy(name: string): void {
   store.requestBlueprintPreload(name)
@@ -296,9 +299,9 @@ function onExpand(name: string): void {
               <Badge variant="gold" dot class="shrink-0">
                 <RollingNumber :value="currentRows.length" /> 行
               </Badge>
-              <!-- issue 393 (⑤): the page's create entry — jumps to the blueprint canvas. -->
-              <Button variant="gold" size="sm" title="在蓝图中新建一个策略" @click="createStrategy" class="shrink-0">
-                <Plus class="size-3.5" />创建策略
+              <!-- 新建策略入口：弹出三卡片弹窗（蓝图策略 / 策略挖掘 / 智能交易） -->
+              <Button variant="gold" size="sm" title="新建策略（蓝图策略 / 策略挖掘 / 智能交易）" @click="createStrategy" class="shrink-0">
+                <Plus class="size-3.5" />新建策略
               </Button>
             </div>
           </template>
@@ -624,9 +627,11 @@ function onExpand(name: string): void {
     >
       <template #default>
         <Button variant="gold" size="sm" class="mt-3" @click="createStrategy">
-          <Plus class="size-3.5" />创建策略
+          <Plus class="size-3.5" />新建策略
         </Button>
       </template>
     </EmptyState>
   </Card>
+
+  <CreateStrategyDialog v-model:open="createDialogOpen" @select="onSelectCreateTarget" />
 </template>

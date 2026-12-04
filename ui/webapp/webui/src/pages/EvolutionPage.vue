@@ -13,7 +13,7 @@
  *      实时读数 —— 卡内脚注必须写明这一点，别把「记录」说成「现在生效」。
  */
 import { computed, ref } from 'vue'
-import { FlaskConical, RotateCcw, Clock } from 'lucide-vue-next'
+import { FlaskConical, RotateCcw, Clock } from '@/components/ui/icons'
 import {
   api,
   type EvolutionProposalRow,

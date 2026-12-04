@@ -310,7 +310,12 @@ impl Core {
         // reads (`run_exit_checks`). Without this, a Rust-native feed (--feed-ws)
         // left Core.books empty, so open positions never re-valued and NO
         // non-forced exit (TP/trailing/SL) could ever fire.
-        let mirrored_tokens: Vec<(String, i64)> = match &ev {
+        enum MirroredTokens<'a> {
+            None,
+            One(&'a str),
+            Many(Vec<&'a str>),
+        }
+        let mirrored_tokens = match &ev {
             crate::engine::DataEvent::Book {
                 token_id,
                 bids,
@@ -321,20 +326,28 @@ impl Core {
                     self.spot_panic_guard
                         .on_book_bids(token_id, bids, *event_ms);
                 }
-                let prev_best_ask_size = self.books.get(token_id).and_then(|b| b.best_ask_size());
-                self.books.insert(
-                    token_id.clone(),
-                    crate::sim::Book {
-                        bids: bids.clone(),
-                        asks: asks.clone(),
-                        // #462: keep the FEED's receive time — the freshness
-                        // gates downstream must age THIS book by when the
-                        // venue last spoke, not by the host's tick clock.
-                        received_ms: *event_ms,
-                        prev_best_ask_size,
-                    },
-                );
-                vec![(token_id.clone(), *event_ms)]
+                if let Some(book) = self.books.get_mut(token_id) {
+                    book.prev_best_ask_size = book.best_ask_size();
+                    book.bids.clear();
+                    book.bids.extend_from_slice(bids);
+                    book.asks.clear();
+                    book.asks.extend_from_slice(asks);
+                    // #462: keep the FEED's receive time — the freshness
+                    // gates downstream must age THIS book by when the
+                    // venue last spoke, not by the host's tick clock.
+                    book.received_ms = *event_ms;
+                } else {
+                    self.books.insert(
+                        token_id.clone(),
+                        crate::sim::Book {
+                            bids: bids.clone(),
+                            asks: asks.clone(),
+                            received_ms: *event_ms,
+                            prev_best_ask_size: None,
+                        },
+                    );
+                }
+                MirroredTokens::One(token_id.as_str())
             }
             // 盘口批次原子化：整批按事件顺序逐本镜像（每本自己的批次时间戳
             // `received_ms`）。镜像本身无撕裂可言 —— 它只喂 exit 的 mark，
@@ -349,22 +362,26 @@ impl Core {
                         self.spot_panic_guard
                             .on_book_bids(token_id, bids, *event_ms);
                     }
-                    let prev_best_ask_size =
-                        self.books.get(token_id).and_then(|b| b.best_ask_size());
-                    self.books.insert(
-                        token_id.clone(),
-                        crate::sim::Book {
-                            bids: bids.clone(),
-                            asks: asks.clone(),
-                            received_ms: *event_ms,
-                            prev_best_ask_size,
-                        },
-                    );
+                    if let Some(book) = self.books.get_mut(token_id) {
+                        book.prev_best_ask_size = book.best_ask_size();
+                        book.bids.clear();
+                        book.bids.extend_from_slice(bids);
+                        book.asks.clear();
+                        book.asks.extend_from_slice(asks);
+                        book.received_ms = *event_ms;
+                    } else {
+                        self.books.insert(
+                            token_id.clone(),
+                            crate::sim::Book {
+                                bids: bids.clone(),
+                                asks: asks.clone(),
+                                received_ms: *event_ms,
+                                prev_best_ask_size: None,
+                            },
+                        );
+                    }
                 }
-                books
-                    .iter()
-                    .map(|(t, _, _)| (t.clone(), *event_ms))
-                    .collect()
+                MirroredTokens::Many(books.iter().map(|(t, _, _)| t.as_str()).collect())
             }
             crate::engine::DataEvent::TopOfBook {
                 token_id,
@@ -372,38 +389,47 @@ impl Core {
                 best_ask,
                 now_ms: event_ms,
             } => {
-                let mut bids = Vec::new();
-                let mut asks = Vec::new();
-                if let Some(b) = best_bid
-                    && *b > Decimal::ZERO
-                {
-                    bids.push((*b, Decimal::ONE));
-                }
-                if let Some(a) = best_ask
-                    && *a > Decimal::ZERO
-                {
-                    asks.push((*a, Decimal::ONE));
-                }
+                let bid = best_bid.filter(|b| *b > Decimal::ZERO);
+                let ask = best_ask.filter(|a| *a > Decimal::ZERO);
                 // Only overwrite when we actually have a side (don't clobber a
                 // full book with an empty top-of-book update).
-                if !bids.is_empty() || !asks.is_empty() {
-                    let prev_best_ask_size =
-                        self.books.get(token_id).and_then(|b| b.best_ask_size());
-                    self.books.insert(
-                        token_id.clone(),
-                        crate::sim::Book {
-                            bids,
-                            asks,
-                            received_ms: *event_ms,
-                            prev_best_ask_size,
-                        },
-                    );
-                    vec![(token_id.clone(), *event_ms)]
+                if bid.is_some() || ask.is_some() {
+                    if let Some(book) = self.books.get_mut(token_id) {
+                        book.prev_best_ask_size = book.best_ask_size();
+                        book.bids.clear();
+                        if let Some(b) = bid {
+                            book.bids.push((b, Decimal::ONE));
+                        }
+                        book.asks.clear();
+                        if let Some(a) = ask {
+                            book.asks.push((a, Decimal::ONE));
+                        }
+                        book.received_ms = *event_ms;
+                    } else {
+                        let mut bids = Vec::with_capacity(usize::from(bid.is_some()));
+                        if let Some(b) = bid {
+                            bids.push((b, Decimal::ONE));
+                        }
+                        let mut asks = Vec::with_capacity(usize::from(ask.is_some()));
+                        if let Some(a) = ask {
+                            asks.push((a, Decimal::ONE));
+                        }
+                        self.books.insert(
+                            token_id.clone(),
+                            crate::sim::Book {
+                                bids,
+                                asks,
+                                received_ms: *event_ms,
+                                prev_best_ask_size: None,
+                            },
+                        );
+                    }
+                    MirroredTokens::One(token_id.as_str())
                 } else {
-                    Vec::new()
+                    MirroredTokens::None
                 }
             }
-            _ => Vec::new(),
+            _ => MirroredTokens::None,
         };
 
         // Replay fast path: the mirrored book is the ONLY input a position's
@@ -412,8 +438,24 @@ impl Core {
         // nofast replay needs the same wake — its ladder runs on deadlines
         // plus dirty tokens, so a book event must reach the next tick's pass
         // there too. The set is a pure dirty marker; both paths consume it.
-        for (token, _) in &mirrored_tokens {
-            self.fast_path.fast_dirty_tokens.insert(token.clone());
+        match &mirrored_tokens {
+            MirroredTokens::None => {}
+            MirroredTokens::One(token) => {
+                if !self.fast_path.fast_dirty_tokens.contains(*token) {
+                    self.fast_path
+                        .fast_dirty_tokens
+                        .insert((*token).to_string());
+                }
+            }
+            MirroredTokens::Many(tokens) => {
+                for token in tokens {
+                    if !self.fast_path.fast_dirty_tokens.contains(*token) {
+                        self.fast_path
+                            .fast_dirty_tokens
+                            .insert((*token).to_string());
+                    }
+                }
+            }
         }
 
         // KI-1: the market path must also settle resting maker orders the way
@@ -421,16 +463,33 @@ impl Core {
         // dry maker fill would happen at the venue, and skipping it made every
         // dry entry escalate to taker (a systematically more expensive economy).
         if self.config.mode.settles_locally() {
-            for (token, _) in &mirrored_tokens {
-                let ids: Vec<String> = self
-                    .ome
-                    .live_on_token(token)
-                    .into_iter()
-                    .filter(|o| rests_on_book(o.mode))
-                    .map(|o| o.order_id.clone())
-                    .collect();
-                for id in ids {
-                    self.try_maker_fill(&id, now_ms);
+            match &mirrored_tokens {
+                MirroredTokens::None => {}
+                MirroredTokens::One(token) => {
+                    let ids: Vec<String> = self
+                        .ome
+                        .live_on_token(token)
+                        .into_iter()
+                        .filter(|o| rests_on_book(o.mode))
+                        .map(|o| o.order_id.clone())
+                        .collect();
+                    for id in ids {
+                        self.try_maker_fill(&id, now_ms);
+                    }
+                }
+                MirroredTokens::Many(tokens) => {
+                    for token in tokens {
+                        let ids: Vec<String> = self
+                            .ome
+                            .live_on_token(token)
+                            .into_iter()
+                            .filter(|o| rests_on_book(o.mode))
+                            .map(|o| o.order_id.clone())
+                            .collect();
+                        for id in ids {
+                            self.try_maker_fill(&id, now_ms);
+                        }
+                    }
                 }
             }
         }
@@ -606,19 +665,29 @@ impl Core {
             if !self.replay_sched() {
                 self.spot_panic_guard.on_book_bids(token_id, bids, ts_ms);
             }
-            let prev_best_ask_size = self.books.get(token_id).and_then(|b| b.best_ask_size());
-            self.books.insert(
-                token_id.clone(),
-                crate::sim::Book {
-                    bids: bids.clone(),
-                    asks: asks.clone(),
-                    received_ms: ts_ms,
-                    prev_best_ask_size,
-                },
-            );
+            if let Some(book) = self.books.get_mut(token_id) {
+                book.prev_best_ask_size = book.best_ask_size();
+                book.bids.clear();
+                book.bids.extend_from_slice(bids);
+                book.asks.clear();
+                book.asks.extend_from_slice(asks);
+                book.received_ms = ts_ms;
+            } else {
+                self.books.insert(
+                    token_id.clone(),
+                    crate::sim::Book {
+                        bids: bids.clone(),
+                        asks: asks.clone(),
+                        received_ms: ts_ms,
+                        prev_best_ask_size: None,
+                    },
+                );
+            }
         }
         for (token_id, _, _) in &books {
-            self.fast_path.fast_dirty_tokens.insert(token_id.clone());
+            if !self.fast_path.fast_dirty_tokens.contains(token_id) {
+                self.fast_path.fast_dirty_tokens.insert(token_id.clone());
+            }
         }
         // KI-1：与 engine_on_data 同规则 —— 本地结算内核在盘口事件落地时
         // 结算 resting maker 单（逐 token，跨整批）。

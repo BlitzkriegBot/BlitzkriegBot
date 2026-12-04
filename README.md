@@ -222,7 +222,7 @@ blitzkrieg service uninstall                      # 停止并移除系统服务
 | --- | --- |
 | 01 快速开始 | [快速开始](./docs/getting-started.md) · [术语表](./docs/glossary.md) |
 | 02 核心架构与概念 | [架构与运行模型](./docs/architecture.md) · [多账户与隔离](./docs/accounts.md) · [功能与验证范围](./docs/FEATURES.md) |
-| 03 策略与交易引擎 | [late_favorite](./docs/late-favorite.md) · [智能交易](./docs/smart-trading.md) · [跨所套利](./docs/arbitrage.md) · [策略编写指南](./docs/rust-core/STRATEGY_GUIDE.md) |
+| 03 策略与交易引擎 | [策略挖掘引擎](./docs/strategy-miner.md) · [late_favorite](./docs/late-favorite.md) · [智能交易](./docs/smart-trading.md) · [跨所套利](./docs/arbitrage.md) · [策略编写指南](./docs/rust-core/STRATEGY_GUIDE.md) |
 | 04 风控、账本与资金 | [账本与风控](./docs/risk-and-ledger.md) · [容量与权益](./docs/CAPACITY_AND_EQUITY.md) |
 | 05 运维、性能与带宽 | [运行与升级](./docs/operations.md) · [延迟与带宽](./docs/latency-and-bandwidth.md) |
 | 06 面板与 API | [面板与 API](./docs/panel-and-api.md) · [接口契约](./docs/rust-core/INTERFACES.md) |
@@ -267,6 +267,7 @@ blitzkrieg service uninstall                      # 停止并移除系统服务
 core/                  blitzkrieg_core（交易内核）· blitzkrieg_launcher（组合根）· bk_contract / market_api / data_model
 extensions/*           市场：polymarket（封装 rs-clob-client-v2 + Nex 适配）/ kalshi / predictfun / polysimulator
                        数据源与通知：chainlink · notify_telegram · notify_wecom
+tools/*                工具类插件（统一实现 bk_contract::ToolPlugin）：strategy_miner · onchain_pull
 user_layer/            strategy_api · lua_runtime · strategies_lua（官方 Lua 策略包）· configs
 ui/                    ui_kit（Web 网关）· ui_kit_panel（TUI + 单二进制启动器）· webapp/webui（WebUI，Vue 3 + Vite）
 scripts/               门禁与运维脚本（零 npm 依赖）

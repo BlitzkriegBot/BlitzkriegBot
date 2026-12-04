@@ -13,7 +13,7 @@
  * 保存后清空。真正的 env 变量名永远来自内核读数，UI 不写第二张表。
  */
 import { computed, ref, watch } from 'vue'
-import { Plus, ShieldCheck } from 'lucide-vue-next'
+import { Plus, ShieldCheck } from '@/components/ui/icons'
 import { api, type PluginCredentialRowDoc } from '@/api/client'
 import Button from '@/components/ui/button/Button.vue'
 import Input from '@/components/ui/input/Input.vue'

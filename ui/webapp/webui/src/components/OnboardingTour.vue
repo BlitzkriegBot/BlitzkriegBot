@@ -7,7 +7,7 @@
  * comes back. 跳过 retires it immediately — a pro user's choice, respected.
  */
 import { computed, ref, watch } from 'vue'
-import { Sparkles } from 'lucide-vue-next'
+import { Sparkles } from '@/components/ui/icons'
 import Button from '@/components/ui/button/Button.vue'
 import { usePanelStore } from '@/stores/panel'
 import {

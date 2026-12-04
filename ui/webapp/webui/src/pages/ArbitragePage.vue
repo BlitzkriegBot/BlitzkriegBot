@@ -18,7 +18,7 @@ import {
   RefreshCw,
   Trash2,
   XCircle,
-} from 'lucide-vue-next'
+} from '@/components/ui/icons'
 import { api, type ArbStatusDoc } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'
 import { clockTime, num, signedMoney } from '@/lib/format'

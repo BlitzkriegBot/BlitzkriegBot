@@ -7,7 +7,7 @@
 import { computed, ref } from 'vue'
 import {
   ShieldCheck, ArrowUpRight, ArrowDownRight, CircleDot,
-} from 'lucide-vue-next'
+} from '@/components/ui/icons'
 import { usePanelStore } from '@/stores/panel'
 import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 import {

@@ -14,7 +14,7 @@
  * 一律数据渲染（no-venue-branch 门禁）。
  */
 import { computed, onMounted, ref } from 'vue'
-import { Puzzle, Radio, Plug, AlertTriangle, Wrench } from 'lucide-vue-next'
+import { Puzzle, Radio, Plug, AlertTriangle, Wrench } from '@/components/ui/icons'
 import { usePanelStore } from '@/stores/panel'
 import { api, marketTypeLabel, type PluginRow, type ToolPluginRowDoc } from '@/api/client'
 import Card from '@/components/ui/card/Card.vue'

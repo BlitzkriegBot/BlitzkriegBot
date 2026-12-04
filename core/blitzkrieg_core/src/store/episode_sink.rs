@@ -7,7 +7,7 @@
 //! files (`episodes-YYYYMMDD.jsonl`).
 
 use crate::shadow_evolution::episode::ShadowEpisode;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};

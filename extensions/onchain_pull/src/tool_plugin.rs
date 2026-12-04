@@ -30,15 +30,14 @@ fn list_manifest_datasets(dir: &Path) -> Vec<Value> {
     for entry in entries.flatten() {
         let p = entry.path();
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.ends_with(".manifest.json") {
-            if let Ok(raw) = fs::read_to_string(&p) {
-                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                    out.push(json!({
-                        "manifestPath": p.display().to_string(),
-                        "manifest": v,
-                    }));
-                }
-            }
+        if name.ends_with(".manifest.json")
+            && let Ok(raw) = fs::read_to_string(&p)
+            && let Ok(v) = serde_json::from_str::<Value>(&raw)
+        {
+            out.push(json!({
+                "manifestPath": p.display().to_string(),
+                "manifest": v,
+            }));
         }
     }
     out

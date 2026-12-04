@@ -8,7 +8,7 @@
  * - 提供一键开关（`/api/strategy-auto-route/set`）控制自动路由启停；不绕过 LossBreaker
  *   与系统资金风控，平仓与止损始终放行。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Activity, ShieldAlert, Sparkles, Zap } from 'lucide-vue-next'
 import { api } from '@/api/client'
 import type { StrategyAutoRouteStatusDoc } from '@/api/strategy'
@@ -26,11 +26,13 @@ const status = ref<StrategyAutoRouteStatusDoc | null>(null)
 const loading = ref(false)
 const toggling = ref(false)
 const loadError = ref<string | null>(null)
-let pollTimer: ReturnType<typeof setInterval> | null = null
+let lastFetchMs = 0
 
-async function refresh(): Promise<void> {
-  if (loading.value) return
+async function refresh(force = false): Promise<void> {
+  const now = Date.now()
+  if (loading.value || (!force && now - lastFetchMs < 4000)) return
   loading.value = true
+  lastFetchMs = now
   try {
     const res = await api.strategyAutoRoute()
     if (res.error) {
@@ -63,7 +65,7 @@ async function toggleAutoRoute(next: boolean): Promise<void> {
         cooldownRemainingSecs: res.cooldownRemainingSecs,
       }
     }
-    await refresh()
+    await refresh(true)
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -147,18 +149,15 @@ function openEvolution(): void {
 }
 
 onMounted(() => {
-  void refresh()
-  pollTimer = setInterval(() => {
-    void refresh()
-  }, 4000)
+  void refresh(true)
 })
 
-onBeforeUnmount(() => {
-  if (pollTimer !== null) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-})
+watch(
+  () => store.lastUpdated,
+  () => {
+    void refresh()
+  },
+)
 </script>
 
 <template>

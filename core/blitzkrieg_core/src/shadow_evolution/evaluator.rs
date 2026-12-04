@@ -63,6 +63,12 @@ pub fn evaluate(
         if m.sample_count < cfg.min_sample_count {
             continue;
         }
+        // Hard +EV floor: a variant that loses money net of fees (EV <= 0 or
+        // profit factor <= 1.0) must NEVER be promoted even if it loses less
+        // than a losing baseline.
+        if m.total_pnl <= Decimal::ZERO || m.profit_factor() <= Decimal::ONE {
+            continue;
+        }
         let wr_ok = m.win_rate() > base_wr + cfg.min_win_rate_improvement;
         let pf_ok =
             m.profit_factor() > base_pf * (Decimal::ONE + cfg.min_profit_factor_improvement);
@@ -495,5 +501,41 @@ mod tests {
             total_pnl: dec!(0),
         };
         assert!(evaluate(&cfg(), "cap", &mut vs, &baseline, 100_000, 0).is_none());
+    }
+
+    #[test]
+    fn a_negative_ev_variant_never_qualifies_even_if_better_than_losing_baseline() {
+        let m = evo_market();
+        let mut vs = set_for(2);
+        vs.on_round(std::slice::from_ref(&m), &[], 0);
+        let mut now = 10_000;
+        for _ in 0..2 {
+            now += 1_000;
+            vs.variants[1].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(0.41, 0.41),
+                1,
+                880,
+                now,
+            ));
+            now += 1_000;
+            vs.variants[1].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(0.20, 0.22),
+                1,
+                880,
+                now,
+            ));
+        }
+        let losing_baseline = Metrics {
+            sample_count: 2,
+            wins: 0,
+            gross_profit: dec!(0),
+            gross_loss: dec!(10),
+            total_pnl: dec!(-10),
+        };
+        assert!(evaluate(&cfg(), "cap", &mut vs, &losing_baseline, 100_000, 0).is_none());
     }
 }

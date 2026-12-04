@@ -1,9 +1,9 @@
 {
   "name": "consensus_favorite",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "57c229d70a7eb176ecbbd98284a3a382b4c076f397781f75ffcbbf59d38b932a",
+  "sha256": "13023ab23abf27fb4bcd13845accdb4f8bb5384ccae07bfee7d6c1753b725a5b",
   "author": "BlitzkriegBot",
   "description": "Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement.",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_consensus": {
       "type": "int",
-      "default": "2",
+      "default": "3",
       "min": "1",
       "max": "8"
     },
@@ -34,7 +34,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.92",
       "min": "0.55",
       "max": "0.99"
     },
@@ -58,7 +58,7 @@
     },
     "min_spot_buffer_bps": {
       "type": "decimal",
-      "default": "6",
+      "default": "10",
       "min": "0",
       "max": "100"
     },
@@ -70,7 +70,7 @@
     },
     "confirm_ms": {
       "type": "int",
-      "default": "1000",
+      "default": "2000",
       "min": "0",
       "max": "15000"
     },
@@ -82,7 +82,7 @@
     },
     "thesis_exit_drop_pct": {
       "type": "decimal",
-      "default": "35",
+      "default": "25",
       "min": "0",
       "max": "50"
     },
@@ -91,6 +91,24 @@
       "default": "3000",
       "min": "0",
       "max": "30000"
+    },
+    "max_spot_vol_60s_bps": {
+      "type": "decimal",
+      "default": "45",
+      "min": "0",
+      "max": "500"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "0.15",
+      "min": "-1.0",
+      "max": "1.0"
+    },
+    "min_bid_depth": {
+      "type": "decimal",
+      "default": "50",
+      "min": "0",
+      "max": "5000"
     }
   }
 }

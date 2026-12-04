@@ -1,9 +1,9 @@
 {
   "name": "late_favorite",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7015b26811e552b347a86d5f23bfb5de51206f2d87ed6e690bb79e6ed9059e69",
+  "sha256": "43c6743f33f84b4a1f7354053abfa0926896d2d1fba9a3062b21ebd6636b311d",
   "author": "BlitzkriegBot",
   "description": "Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite.",
   "holds_to_settlement": true,
@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.92",
       "min": "0.55",
       "max": "0.99"
     },
@@ -52,13 +52,13 @@
     },
     "min_spot_bps": {
       "type": "decimal",
-      "default": "6",
+      "default": "10",
       "min": "0",
       "max": "200"
     },
     "confirm_ms": {
       "type": "int",
-      "default": "1000",
+      "default": "2000",
       "min": "0",
       "max": "15000"
     },
@@ -70,7 +70,7 @@
     },
     "thesis_exit_drop_pct": {
       "type": "decimal",
-      "default": "35",
+      "default": "25",
       "min": "0",
       "max": "50"
     },
@@ -79,6 +79,24 @@
       "default": "3000",
       "min": "0",
       "max": "30000"
+    },
+    "max_spot_vol_60s_bps": {
+      "type": "decimal",
+      "default": "45",
+      "min": "0",
+      "max": "500"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "0.15",
+      "min": "-1.0",
+      "max": "1.0"
+    },
+    "min_bid_depth": {
+      "type": "decimal",
+      "default": "50",
+      "min": "0",
+      "max": "5000"
     }
   }
 }

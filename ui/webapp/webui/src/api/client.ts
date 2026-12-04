@@ -63,6 +63,7 @@ import { backtestApi, type OnchainPullParams, type BacktestRunParams, type Backt
 import { executionPolicyApi, type PolicyConditionField, type PolicyOpWire, type PolicyThenAction, type PolicyWhenView, type PolicyThenView, type PolicyRuleView, type ExecutionPolicySectionDoc, type ExecutionPolicyListDoc, type ExecutionPolicyPreviewRow, type ExecutionPolicyPreviewDoc, type ExecutionPolicyAuditLine, type ExecutionPolicyHistoryDoc, type ExecutionPolicySetParams } from './execution-policy.ts'
 import { blueprintApi, type BlueprintCompileDoc, type BlueprintSaveBody, type BlueprintSaveDoc, type BlueprintLoadDoc, type BlueprintLoadSourceDoc, type BlueprintSaveSourceBody, type BlueprintSaveSourceDoc, type BlueprintSchemaDoc } from './blueprint.ts'
 import { smartMoneyApi, type RadarCandidateDoc, type RadarScanDoc, type SmartMoneyAnalyzeDoc, type StrategyArchetype, type WalletFingerprintDoc } from './smart-money.ts'
+import { strategyMinerApi, type MinerChampionRow, type MinerGenealogyDoc, type MinerStoneRow, type MinerCycleDoc, type StrategyMinerStatusDoc, type StrategyMinerRunBody, type StrategyMinerActionDoc } from './strategy-miner.ts'
 import { ApiError, ping, login, logout, getToken, setToken, clearToken, hasToken, LOGIN_AT_KEY, loginAt, request } from './core.ts'
 
 export type {
@@ -102,6 +103,8 @@ export type {
   BlueprintCompileDoc, BlueprintSaveBody, BlueprintSaveDoc, BlueprintLoadDoc,
   BlueprintLoadSourceDoc, BlueprintSaveSourceBody, BlueprintSaveSourceDoc,
   RadarCandidateDoc, RadarScanDoc, SmartMoneyAnalyzeDoc, StrategyArchetype, WalletFingerprintDoc,
+  MinerChampionRow, MinerGenealogyDoc, MinerStoneRow, MinerCycleDoc,
+  StrategyMinerStatusDoc, StrategyMinerRunBody, StrategyMinerActionDoc,
 }
 
 export {
@@ -128,6 +131,7 @@ export const api = {
   ...executionPolicyApi,
   ...blueprintApi,
   ...smartMoneyApi,
+  ...strategyMinerApi,
 
   /** Dispatch a gateway command verb (`status`/`start`/`stop`/…). */
   command: (cmd: string) =>

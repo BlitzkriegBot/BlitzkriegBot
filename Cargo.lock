@@ -1377,6 +1377,7 @@ dependencies = [
 name = "blitzkrieg-onchain-pull"
 version = "0.4.4"
 dependencies = [
+ "blitzkrieg-bk-contract",
  "blitzkrieg-data-model",
  "futures-util",
  "reqwest 0.13.5",
@@ -1436,6 +1437,7 @@ name = "blitzkrieg-strategy-miner"
 version = "0.4.4"
 dependencies = [
  "anyhow",
+ "blitzkrieg-bk-contract",
  "serde",
  "serde_json",
  "sha2",

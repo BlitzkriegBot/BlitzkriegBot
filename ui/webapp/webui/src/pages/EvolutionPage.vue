@@ -31,6 +31,7 @@ import EmptyState from '@/components/ui/empty/EmptyState.vue'
 import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 import ConfirmDialog from '@/components/ui/confirm/ConfirmDialog.vue'
 import RollingNumber from '@/components/ui/roll/RollingNumber.vue'
+import StrategyMinerCard from '@/components/evolution/StrategyMinerCard.vue'
 
 const store = usePanelStore()
 
@@ -392,6 +393,9 @@ function metricsRows(b: EvolutionMetricsRow, v: EvolutionMetricsRow): MetricRow[
 
 <template>
   <div class="rise-in">
+    <!-- 策略挖掘引擎控制面与冠军谱系 -->
+    <StrategyMinerCard />
+
     <!-- 开关 + 周期钟 -->
     <div class="grid gap-3.5 sm:grid-cols-3">
       <Card dense>

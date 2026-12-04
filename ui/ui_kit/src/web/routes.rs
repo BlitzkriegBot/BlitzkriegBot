@@ -263,6 +263,9 @@ impl WebServer {
                 &req.body,
                 std::time::Duration::from_secs(30),
             ),
+            ("GET", "/api/strategy-miner/status") => self.strategy_miner_status(),
+            ("POST", "/api/strategy-miner/run") => self.strategy_miner_run(&req.body),
+            ("POST", "/api/strategy-miner/stop") => self.strategy_miner_stop(),
             ("GET", "/api/risk-limits") => {
                 // E26 (§4.4): the settings page's risk card reads the EFFECTIVE
                 // systemic limits through the SAME core client the snapshot

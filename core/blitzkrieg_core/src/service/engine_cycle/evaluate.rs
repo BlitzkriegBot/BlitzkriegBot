@@ -107,6 +107,9 @@ impl Core {
     /// RFC 568 阶段一：本周期每策略的配对簿视图快照（owner 过滤在 Core 侧做完
     /// —— 实例主账户 + arb 腿账户白名单）。
     fn cycle_pair_views(&self) -> Vec<crate::pair::PairView> {
+        if self.pair_book.is_empty() {
+            return Vec::new();
+        }
         self.engine
             .as_ref()
             .map(|e| {

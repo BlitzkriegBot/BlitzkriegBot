@@ -1149,6 +1149,11 @@ impl Engine {
         self.klines.current_bars()
     }
 
+    /// E29: borrowed view of the still-growing bars for zero-allocation throttle checks.
+    pub fn kline_current_bars_iter(&self) -> impl Iterator<Item = &crate::kline::Kline> {
+        self.klines.current_bars_iter()
+    }
+
     /// E29: `kline.history` body — closed tail + the growing bar last.
     pub fn kline_history(
         &self,

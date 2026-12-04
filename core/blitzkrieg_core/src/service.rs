@@ -480,7 +480,8 @@ pub struct Core {
     /// state lives here — the bars live in the engine's aggregator; the map
     /// is touched only where an engine exists, so a core without one
     /// allocates nothing.
-    kline_preview_last_ms: std::collections::HashMap<(String, crate::kline::KlineInterval), i64>,
+    kline_preview_last_ms:
+        std::collections::HashMap<String, Vec<(crate::kline::KlineInterval, i64)>>,
     /// #363: the account-isolated execution policy. Loaded fail-closed at
     /// boot (a malformed file refuses the boot, with a `load-refused` audit
     /// line), replaced WHOLESALE on an IPC set/reset (hot reload — no

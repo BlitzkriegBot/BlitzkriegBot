@@ -919,19 +919,34 @@ impl Core {
         // live semantics; dropping them in replay changes no byte of the
         // report — the A/B in docs/perf/backtest-perf-plan.md measured the
         // output bit-identical with the pass off.
-        if !self.replay_sched()
-            && let Some(engine) = self.engine.as_ref()
-        {
-            for bar in engine.kline_current_bars() {
-                let key = (bar.symbol.clone(), bar.interval);
-                let due = self
-                    .kline_preview_last_ms
-                    .get(&key)
-                    .is_none_or(|last| now_ms - *last >= 1_000);
-                if due {
-                    self.kline_preview_last_ms.insert(key, now_ms);
-                    self.emit(Event::KlineUpdate { kline: bar });
+        if !self.replay_sched() {
+            let mut due_bars: Vec<crate::kline::Kline> = Vec::new();
+            if let Some(engine) = self.engine.as_ref() {
+                for bar in engine.kline_current_bars_iter() {
+                    let due = self
+                        .kline_preview_last_ms
+                        .get(bar.symbol.as_str())
+                        .and_then(|by_iv| by_iv.iter().find(|(iv, _)| *iv == bar.interval))
+                        .is_none_or(|(_, last)| now_ms - *last >= 1_000);
+                    if due {
+                        due_bars.push(bar.clone());
+                    }
                 }
+            }
+            for bar in due_bars {
+                let by_iv = match self.kline_preview_last_ms.get_mut(bar.symbol.as_str()) {
+                    Some(v) => v,
+                    None => self
+                        .kline_preview_last_ms
+                        .entry(bar.symbol.clone())
+                        .or_default(),
+                };
+                if let Some((_, last)) = by_iv.iter_mut().find(|(iv, _)| *iv == bar.interval) {
+                    *last = now_ms;
+                } else {
+                    by_iv.push((bar.interval, now_ms));
+                }
+                self.emit(Event::KlineUpdate { kline: bar });
             }
         }
 

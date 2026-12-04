@@ -1,1554 +1,695 @@
 /*
- * BlitzkriegBot 设计体系 → VitePress
- * 令牌取自 ui/webapp/webui/src/styles/theme.css：
- *   - 深色（默认身份，等同于 WebUI 的 :root）
- *   - 亮色（WebUI 的 .light）
- * 两套都必须存在，只做深色会让切换主题时全部走样。
- * 改色只改这里，不要在页面里写死颜色。
+ * BlitzkriegBot — "Trade Like Renaissance" Dark Terminal Theme
+ * Palette:
+ *   Canvas:   #09090B (deep obsidian)
+ *   Surface:  #111114 / #141417 (elevated glass)
+ *   Hairline: rgba(255, 255, 255, 0.1)
+ *   Accent:   #EAB308 (Simons Gold) / #FACC15 (hover) / #CA8A04 (active)
+ *   Text:     #FAFAFA (primary) / #A1A1AA (secondary) / #71717A (muted)
  */
 
 :root {
-  --vp-font-family-base: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI',
+  --vp-font-family-base: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text',
     'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
-  --vp-font-family-mono: 'SF Mono', 'JetBrains Mono', ui-monospace, 'Menlo', monospace;
+  --vp-font-family-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, 'Menlo', monospace;
 
-  /* ── 深色（= WebUI :root）────────────────────────────────────────── */
-  --vp-c-bg: oklch(0.145 0.014 268);
-  --vp-c-bg-alt: oklch(0.115 0.014 268);
-  --vp-c-bg-soft: oklch(0.2 0.016 268);
-  --vp-c-bg-elv: oklch(0.2 0.016 268);
+  /* ── Dark Mode (Default) ─────────────────────────────────────────────── */
+  --vp-c-bg: #09090B;
+  --vp-c-bg-alt: #0E0E11;
+  --vp-c-bg-soft: #121216;
+  --vp-c-bg-elv: #16161B;
 
-  --vp-c-text-1: oklch(0.97 0.004 268);
-  --vp-c-text-2: oklch(0.68 0.018 268);
-  --vp-c-text-3: oklch(0.52 0.016 268);
+  --vp-c-text-1: #FAFAFA;
+  --vp-c-text-2: #A1A1AA;
+  --vp-c-text-3: #71717A;
 
-  --vp-c-divider: oklch(1 0 0 / 0.09);
-  --vp-c-gutter: oklch(1 0 0 / 0.09);
-  --vp-c-border: oklch(1 0 0 / 0.16);
+  --vp-c-divider: rgba(255, 255, 255, 0.08);
+  --vp-c-gutter: rgba(255, 255, 255, 0.08);
+  --vp-c-border: rgba(255, 255, 255, 0.1);
 
-  --vp-c-brand-1: oklch(0.78 0.16 68);
-  --vp-c-brand-2: oklch(0.84 0.13 72);
-  --vp-c-brand-3: oklch(0.7 0.17 62);
-  --vp-c-brand-soft: oklch(0.78 0.16 68 / 0.14);
+  /* Simons Gold Accent */
+  --vp-c-brand-1: #EAB308;
+  --vp-c-brand-2: #FACC15;
+  --vp-c-brand-3: #CA8A04;
+  --vp-c-brand-soft: rgba(234, 179, 8, 0.12);
 
-  --vp-c-tip-1: oklch(0.72 0.13 240);
-  --vp-c-tip-soft: oklch(0.72 0.13 240 / 0.14);
-  --vp-c-warning-1: oklch(0.84 0.13 72);
+  --vp-c-tip-1: #EAB308;
+  --vp-c-tip-soft: rgba(234, 179, 8, 0.1);
+  --vp-c-warning-1: #F59E0B;
+  --vp-c-danger-1: #EF4444;
 
-  /* 中性色阶：次要按钮 / 边框 / 图标都从这里取色 */
-  --vp-c-default-1: oklch(0.97 0.004 268);
-  --vp-c-default-2: oklch(0.68 0.018 268);
-  --vp-c-default-3: oklch(0.24 0.016 268);
-  --vp-c-default-4: oklch(0.2 0.016 268);
-  --vp-c-default-soft: oklch(0.24 0.016 268 / 0.6);
-  --vp-c-gray-1: oklch(0.97 0.004 268);
-  --vp-c-gray-2: oklch(0.68 0.018 268);
-  --vp-c-gray-3: oklch(0.24 0.016 268);
-  --vp-c-gray-4: oklch(0.2 0.016 268);
-  --vp-c-gray-soft: oklch(0.24 0.016 268 / 0.6);
+  --vp-c-default-1: #FAFAFA;
+  --vp-c-default-2: #A1A1AA;
+  --vp-c-default-3: #27272A;
+  --vp-c-default-4: #18181B;
+  --vp-c-default-soft: rgba(255, 255, 255, 0.06);
+  --vp-c-gray-1: #FAFAFA;
+  --vp-c-gray-2: #A1A1AA;
+  --vp-c-gray-3: #27272A;
+  --vp-c-gray-4: #18181B;
+  --vp-c-gray-soft: rgba(255, 255, 255, 0.06);
 
-  --vp-code-block-bg: oklch(0.115 0.014 268);
-  --vp-code-line-highlight-color: oklch(0.78 0.16 68 / 0.08);
+  --vp-code-block-bg: #0E0E11;
+  --vp-code-tab-bg: #0E0E11;
+  --vp-code-line-highlight-color: rgba(234, 179, 8, 0.08);
+  --vp-code-color: #FDE047;
+  --vp-code-bg: rgba(255, 255, 255, 0.06);
 
-  --vp-button-brand-bg: oklch(0.78 0.16 68);
+  --vp-button-brand-bg: #EAB308;
   --vp-button-brand-border: transparent;
-  --vp-button-brand-hover-bg: oklch(0.86 0.14 74);
-  --vp-button-brand-active-bg: oklch(0.7 0.17 62);
-  --vp-button-brand-text: oklch(0.2 0.05 60);
-  --vp-button-brand-hover-text: oklch(0.2 0.05 60);
+  --vp-button-brand-text: #09090B;
+  --vp-button-brand-hover-bg: #FACC15;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: #09090B;
+  --vp-button-brand-active-bg: #CA8A04;
+  --vp-button-brand-active-text: #09090B;
 
-  --vp-button-alt-bg: oklch(0.24 0.016 268);
-  --vp-button-alt-border: oklch(1 0 0 / 0.16);
-  --vp-button-alt-text: oklch(0.97 0.004 268);
-  --vp-button-alt-hover-bg: oklch(0.3 0.016 268);
-  --vp-button-alt-hover-border: oklch(0.78 0.16 68 / 0.45);
-  --vp-button-alt-hover-text: oklch(0.97 0.004 268);
-  --vp-button-alt-active-bg: oklch(0.2 0.016 268);
+  --vp-button-alt-bg: rgba(255, 255, 255, 0.04);
+  --vp-button-alt-border: rgba(255, 255, 255, 0.12);
+  --vp-button-alt-text: #FAFAFA;
+  --vp-button-alt-hover-bg: rgba(255, 255, 255, 0.08);
+  --vp-button-alt-hover-border: rgba(234, 179, 8, 0.45);
+  --vp-button-alt-hover-text: #FAFAFA;
+  --vp-button-alt-active-bg: rgba(255, 255, 255, 0.06);
 
-  --vp-nav-bg-color: oklch(0.145 0.014 268 / 0.72);
-  --vp-sidebar-bg-color: oklch(0.145 0.014 268);
-  --vp-local-search-bg: oklch(0.2 0.016 268);
+  --vp-nav-bg-color: rgba(9, 9, 11, 0.78);
+  --vp-sidebar-bg-color: #09090B;
+  --vp-local-search-bg: #121216;
 
-  /* 面板 / 玻璃 / 阴影 / 辉光（= WebUI 的 panel、glass-*、shadow-1/2、glow） */
-  --bb-panel: oklch(0.2 0.016 268 / 0.72);
-  /* SegmentedControl 的 bg-panel-2（menu 胶囊底） */
-  --bb-menu-bg: oklch(0.24 0.016 268 / 0.6);
-  --bb-sheen: oklch(1 0 0 / 0.06);
-  --bb-sheen-hi: oklch(1 0 0 / 0.05);
-  --bb-glass-edge: oklch(1 0 0 / 0.12);
-  --bb-shadow-1: 0 1px 2px oklch(0 0 0 / 0.4), 0 8px 24px oklch(0 0 0 / 0.35);
-  --bb-shadow-2: 0 2px 6px oklch(0 0 0 / 0.45), 0 18px 48px oklch(0 0 0 / 0.5);
-  --bb-glow: 0 0 0 1px oklch(0.78 0.16 68 / 0.28), 0 6px 28px oklch(0.78 0.16 68 / 0.18);
+  /* Hairline glass surfaces */
+  --ren-glass-bg: rgba(20, 20, 24, 0.72);
+  --ren-glass-border: rgba(255, 255, 255, 0.1);
+  --ren-glass-border-hover: rgba(234, 179, 8, 0.42);
+  --ren-hairline: rgba(255, 255, 255, 0.08);
+  --bb-panel: var(--ren-glass-bg);
+  --bb-glass-edge: var(--ren-glass-border);
+  --bb-sheen: rgba(255, 255, 255, 0.05);
+  --bb-sheen-hi: rgba(255, 255, 255, 0.03);
+  --bb-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --bb-menu-bg: rgba(255, 255, 255, 0.04);
 
-  /* header 重玻璃（= WebUI .glass-header 的 glass-*） */
-  --bb-glass-fill: oklch(0.22 0.016 268 / 0.42);
-  --bb-glass-hi: oklch(1 0 0 / 0.1);
-  --bb-glass-rim: oklch(0 0 0 / 0.4);
-
-  /* 提示块：tip 用品牌金，info 用 WebUI 的 info，warning 用品牌亮金，danger 用 down 红 */
-  --vp-custom-block-tip-border: oklch(0.78 0.16 68);
-  --vp-custom-block-tip-text: oklch(0.9 0.05 70);
-  --vp-custom-block-tip-bg: oklch(0.78 0.16 68 / 0.1);
-  --vp-custom-block-info-border: oklch(0.72 0.13 240);
-  --vp-custom-block-info-text: oklch(0.85 0.06 240);
-  --vp-custom-block-info-bg: oklch(0.72 0.13 240 / 0.1);
-  --vp-custom-block-warning-border: oklch(0.84 0.13 72);
-  --vp-custom-block-warning-text: oklch(0.9 0.08 75);
-  --vp-custom-block-warning-bg: oklch(0.84 0.13 72 / 0.1);
-  --vp-custom-block-danger-border: oklch(0.68 0.2 22);
-  --vp-custom-block-danger-text: oklch(0.86 0.08 25);
-  --vp-custom-block-danger-bg: oklch(0.68 0.2 22 / 0.1);
-  --vp-custom-block-details-bg: oklch(0.2 0.016 268);
-  --vp-custom-block-details-border: oklch(1 0 0 / 0.09);
-  --vp-custom-block-details-text: oklch(0.97 0.004 268);
+  /* Custom blocks */
+  --vp-custom-block-tip-border: rgba(234, 179, 8, 0.45);
+  --vp-custom-block-tip-text: #FEF08A;
+  --vp-custom-block-tip-bg: rgba(234, 179, 8, 0.06);
+  --vp-custom-block-info-border: rgba(255, 255, 255, 0.16);
+  --vp-custom-block-info-text: #E4E4E7;
+  --vp-custom-block-info-bg: rgba(255, 255, 255, 0.03);
+  --vp-custom-block-warning-border: rgba(245, 158, 11, 0.45);
+  --vp-custom-block-warning-text: #FDE68A;
+  --vp-custom-block-warning-bg: rgba(245, 158, 11, 0.07);
+  --vp-custom-block-danger-border: rgba(239, 68, 68, 0.45);
+  --vp-custom-block-danger-text: #FECACA;
+  --vp-custom-block-danger-bg: rgba(239, 68, 68, 0.07);
 }
 
-/* ── 亮色（= WebUI .light）─────────────────────────────────────────────
-   用 html:not(.dark) 提高优先级，确保压过 VitePress 自带的 :root 亮色值。
-   同时它也让「缺少 dark 类」回落为深色之外的唯一分支。 */
+/* ── Light Mode Fallback (when user explicitly toggles appearance) ───── */
 html:not(.dark) {
-  --vp-c-bg: oklch(0.975 0.004 268);
-  --vp-c-bg-alt: oklch(0.945 0.006 268);
-  --vp-c-bg-soft: oklch(0.958 0.005 268);
-  --vp-c-bg-elv: oklch(1 0 0);
+  --vp-c-bg: #FAFAFA;
+  --vp-c-bg-alt: #F4F4F5;
+  --vp-c-bg-soft: #F4F4F5;
+  --vp-c-bg-elv: #FFFFFF;
 
-  --vp-c-text-1: oklch(0.21 0.02 268);
-  --vp-c-text-2: oklch(0.52 0.02 268);
-  --vp-c-text-3: oklch(0.64 0.018 268);
+  --vp-c-text-1: #09090B;
+  --vp-c-text-2: #52525B;
+  --vp-c-text-3: #71717A;
 
-  --vp-c-divider: oklch(0.2 0.02 268 / 0.1);
-  --vp-c-gutter: oklch(0.2 0.02 268 / 0.1);
-  --vp-c-border: oklch(0.2 0.02 268 / 0.18);
+  --vp-c-divider: rgba(9, 9, 11, 0.08);
+  --vp-c-gutter: rgba(9, 9, 11, 0.08);
+  --vp-c-border: rgba(9, 9, 11, 0.12);
 
-  --vp-c-brand-1: oklch(0.66 0.17 58);
-  --vp-c-brand-2: oklch(0.74 0.16 64);
-  --vp-c-brand-3: oklch(0.6 0.17 55);
-  --vp-c-brand-soft: oklch(0.66 0.17 58 / 0.12);
+  --vp-c-brand-1: #B45309;
+  --vp-c-brand-2: #D97706;
+  --vp-c-brand-3: #92400E;
+  --vp-c-brand-soft: rgba(180, 83, 9, 0.1);
 
-  --vp-c-tip-1: oklch(0.6 0.15 240);
-  --vp-c-tip-soft: oklch(0.6 0.15 240 / 0.12);
-  --vp-c-warning-1: oklch(0.74 0.16 64);
+  --vp-code-block-bg: #F4F4F5;
+  --vp-code-color: #92400E;
+  --vp-code-bg: rgba(9, 9, 11, 0.05);
 
-  --vp-c-default-1: oklch(0.21 0.02 268);
-  --vp-c-default-2: oklch(0.52 0.02 268);
-  --vp-c-default-3: oklch(0.93 0.005 268);
-  --vp-c-default-4: oklch(0.96 0.004 268);
-  --vp-c-default-soft: oklch(0.2 0.02 268 / 0.06);
-  --vp-c-gray-1: oklch(0.21 0.02 268);
-  --vp-c-gray-2: oklch(0.52 0.02 268);
-  --vp-c-gray-3: oklch(0.93 0.005 268);
-  --vp-c-gray-4: oklch(0.96 0.004 268);
-  --vp-c-gray-soft: oklch(0.2 0.02 268 / 0.06);
+  --vp-button-brand-bg: #09090B;
+  --vp-button-brand-text: #FAFAFA;
+  --vp-button-brand-hover-bg: #27272A;
+  --vp-button-brand-hover-text: #FAFAFA;
 
-  --vp-code-block-bg: oklch(0.945 0.006 268);
-  --vp-code-line-highlight-color: oklch(0.66 0.17 58 / 0.08);
+  --vp-button-alt-bg: #FFFFFF;
+  --vp-button-alt-border: rgba(9, 9, 11, 0.14);
+  --vp-button-alt-text: #09090B;
+  --vp-button-alt-hover-bg: #F4F4F5;
+  --vp-button-alt-hover-border: rgba(180, 83, 9, 0.45);
+  --vp-button-alt-hover-text: #09090B;
 
-  --vp-button-brand-bg: oklch(0.66 0.17 58);
-  --vp-button-brand-border: transparent;
-  --vp-button-brand-hover-bg: oklch(0.74 0.16 64);
-  --vp-button-brand-active-bg: oklch(0.6 0.17 55);
-  --vp-button-brand-text: oklch(0.99 0.01 80);
-  --vp-button-brand-hover-text: oklch(0.99 0.01 80);
+  --vp-nav-bg-color: rgba(250, 250, 250, 0.85);
+  --vp-sidebar-bg-color: #FAFAFA;
 
-  --vp-button-alt-bg: oklch(0.93 0.005 268);
-  --vp-button-alt-border: oklch(0.2 0.02 268 / 0.18);
-  --vp-button-alt-text: oklch(0.21 0.02 268);
-  --vp-button-alt-hover-bg: oklch(0.9 0.005 268);
-  --vp-button-alt-hover-border: oklch(0.66 0.17 58 / 0.45);
-  --vp-button-alt-hover-text: oklch(0.21 0.02 268);
-  --vp-button-alt-active-bg: oklch(0.96 0.004 268);
-
-  --vp-nav-bg-color: oklch(0.975 0.004 268 / 0.72);
-  --vp-sidebar-bg-color: oklch(0.975 0.004 268);
-  --vp-local-search-bg: oklch(1 0 0);
-
-  --bb-panel: oklch(1 0 0 / 0.72);
-  /* SegmentedControl 的 bg-panel-2（亮色） */
-  --bb-menu-bg: oklch(1 0 0 / 0.55);
-  --bb-sheen: oklch(1 0 0 / 0.8);
-  --bb-sheen-hi: oklch(1 0 0 / 0.55);
-  --bb-glass-edge: oklch(0.2 0.02 268 / 0.09);
-  --bb-shadow-1: 0 1px 2px oklch(0.2 0.02 268 / 0.06), 0 10px 30px oklch(0.2 0.02 268 / 0.08);
-  --bb-shadow-2: 0 2px 8px oklch(0.2 0.02 268 / 0.08), 0 22px 56px oklch(0.2 0.02 268 / 0.12);
-  --bb-glow: 0 0 0 1px oklch(0.66 0.17 58 / 0.3), 0 8px 30px oklch(0.66 0.17 58 / 0.16);
-
-  /* header 重玻璃（= WebUI .light .glass-header 的 glass-*） */
-  --bb-glass-fill: oklch(1 0 0 / 0.44);
-  --bb-glass-hi: oklch(1 0 0 / 0.72);
-  --bb-glass-rim: oklch(0.2 0.02 268 / 0.07);
-
-  /* 提示块：亮底上用更深的 border 与更深的文字，保证 AA 对比度 */
-  --vp-custom-block-tip-border: oklch(0.66 0.17 58);
-  --vp-custom-block-tip-text: oklch(0.45 0.12 55);
-  --vp-custom-block-tip-bg: oklch(0.66 0.17 58 / 0.09);
-  --vp-custom-block-info-border: oklch(0.6 0.15 240);
-  --vp-custom-block-info-text: oklch(0.42 0.12 245);
-  --vp-custom-block-info-bg: oklch(0.6 0.15 240 / 0.08);
-  --vp-custom-block-warning-border: oklch(0.74 0.16 64);
-  --vp-custom-block-warning-text: oklch(0.45 0.12 60);
-  --vp-custom-block-warning-bg: oklch(0.74 0.16 64 / 0.1);
-  --vp-custom-block-danger-border: oklch(0.58 0.2 22);
-  --vp-custom-block-danger-text: oklch(0.45 0.17 25);
-  --vp-custom-block-danger-bg: oklch(0.58 0.2 22 / 0.07);
-  --vp-custom-block-details-bg: oklch(0.945 0.006 268);
-  --vp-custom-block-details-border: oklch(0.2 0.02 268 / 0.1);
-  --vp-custom-block-details-text: oklch(0.21 0.02 268);
+  --ren-glass-bg: rgba(255, 255, 255, 0.82);
+  --ren-glass-border: rgba(9, 9, 11, 0.1);
+  --ren-glass-border-hover: rgba(180, 83, 9, 0.42);
+  --ren-hairline: rgba(9, 9, 11, 0.08);
+  --bb-panel: var(--ren-glass-bg);
+  --bb-glass-edge: var(--ren-glass-border);
+  --bb-sheen: rgba(255, 255, 255, 0.7);
+  --bb-sheen-hi: rgba(255, 255, 255, 0.5);
+  --bb-shadow-1: 0 1px 3px rgba(9, 9, 11, 0.06);
+  --bb-menu-bg: rgba(9, 9, 11, 0.04);
 }
 
-/* ── 品牌标识 ─────────────────────────────────────────────────────────── */
+/* ── Global Typography & Custom Scrollbar ────────────────────────────── */
 
-.VPNavBar .logo {
-  height: 32px;
-  width: 32px;
-  border-radius: 50%;
-  /* WebUI 的 brand 图只有投影，没有描边圈 */
-  filter: drop-shadow(0 2px 6px rgb(0 0 0 / 0.35));
+html {
+  background-color: var(--vp-c-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
-/* ── 顶栏：照 WebUI 的浮动玻璃胶囊 ─────────────────────────────────────
-   WebUI 的顶栏没有任何横向条线：VitePress 自带的 .VPNav 纱罩、
-   .content-body 滚动后铺的全宽底色（--vp-nav-bg-color）、条目之间的
-   1px 竖分隔线，全部关掉，只留悬浮胶囊本身。 */
+body {
+  background-color: var(--vp-c-bg);
+  color: var(--vp-c-text-1);
+  letter-spacing: -0.006em;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--vp-c-bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(234, 179, 8, 0.45);
+}
+
+html:not(.dark) ::-webkit-scrollbar-thumb {
+  background: rgba(9, 9, 11, 0.18);
+}
+
+/* ── Navbar: Quiet Frosted Glass Hairline ────────────────────────────── */
 
 .VPNavBar {
-  background-color: transparent;
-  background-image: none;
-  border-bottom: none;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  background-color: var(--vp-nav-bg-color) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  border-bottom: 1px solid var(--ren-glass-border);
 }
 
-.VPNav {
-  background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+.VPNavBar.has-sidebar .content-body,
+.VPNavBar:not(.home.top) .content-body {
+  background-color: transparent !important;
 }
 
-.VPNavBar::after {
-  content: none;
-}
-
-/* 内容区顶栏占位 padding 移除：胶囊悬浮，正文直接从顶部开始
-   （scoped 规则 .VPContent[data-v] 为 (0,2,0)，用 div 双写类压过） */
-div.VPContent.VPContent {
-  padding-top: 0;
-}
-
-/* 非侧栏页顶栏的默认底色移除：顶栏就是悬浮胶囊本体
-   （scoped 规则含两个 :not，共 (0,4,0)，加 body 抬到 (0,5,0) 压过） */
-body .VPNav .VPNavBar:not(.has-sidebar):not(.home.top) {
-  background-color: transparent;
-}
-
-/* 侧栏页：标题列与内容区自带的白底色块清除（scoped (0,3,0)，body 抬到 (0,3,1)） */
-body .VPNavBar.has-sidebar .title,
-body .VPNavBar.has-sidebar .content {
-  background-color: transparent;
-  border-bottom: none;
-}
-
-/* 文档页正文回到胶囊之下：scoped 基础 padding-top 已全局移除（含首页），
-   首页 hero 自带 padding 不受影响，但桌面端文档页正文会顶到视口顶端被
-   胶囊遮住，只给非首页文档页补回：胶囊块高 68px（56+12）+ 28px 呼吸。
-   断点 768px（#1090）：<768 时 VPLocalNav 占位、H1 本就不被遮挡，
-   96px 在移动端是纯开销（375px 实测 gap +188）；768 与 menu/汉堡断点一致 */
-@media (min-width: 768px) {
-  body .VPContent.VPContent.has-sidebar:not(.is-home) {
-    padding-top: 96px;
-  }
-}
-
-/* 侧栏页布局中和成首页形态：
-   scoped 把 .container 放宽到 100%、.title 绝对定位钉在最左（width:sidebar）、
-   .content 填 padding-left:sidebar、.content-body 铺 nav 底色——全部压回，
-   让标题回到胶囊流内、胶囊恢复首页同款 1280px 居中。
-   scoped 规则含 [data-v] 属性选择器，共 (0,4,0)；
-   body+双写类抬到 (0,4,1) 压过 */
-@media (min-width: 960px) {
-  body .VPNavBar.VPNavBar.has-sidebar .container {
-    max-width: 1280px;
-  }
-
-  body .VPNavBar.VPNavBar.has-sidebar .title {
-    position: static;
-    width: auto;
-    padding: 0;
-  }
-
-  body .VPNavBar.VPNavBar.has-sidebar .content {
-    padding-left: 0;
-    padding-right: 0;
-  }
-
-  body .VPNav .VPNavBar:not(.home.top) .content-body {
-    background-color: transparent;
-  }
-}
-
-/* 内容压回胶囊内部：默认内容条/标题高 --vp-nav-height(55px) > 胶囊 52px，
-   多出的 3px 让中轴线下坠（标题最明显），统一撑满胶囊高度居中 */
-.VPNavBar .container > .content,
-.VPNavBar .content-body,
-.VPNavBarTitle .title {
-  height: 100%;
-}
-
-/* container 是「标题列 | 内容体」两列 flex 布局，默认顶对齐导致
-   标题列（32px）贴顶偏上 11px；两列都改为在胶囊内垂直居中。
-   注意必须用 .wrapper > .container 精确命中真胶囊：汉堡按钮内部的
-   三道杠容器恰好也叫 .container（VitePress 模板同名），后代选择器
-   会把玻璃样式/伪元素 leak 到它身上，让汉堡裹上一层气泡。 */
-.VPNavBar .wrapper > .container {
-  align-items: center;
-}
-
-/* 标题列（.container > .title）自带 63px 高、比胶囊还高且上溢，
-   内部的 VPNavBarTitle 默认贴顶——列内居中，标题行才落在胶囊中轴 */
-.VPNavBar .container > .title {
-  display: flex;
-  align-items: center;
-}
-
-/* 自带的灰分隔线整根去掉（divider 是纯装饰条，直接 display:none） */
 .VPNavBar .divider,
-.VPNavBar.has-sidebar .divider,
 .VPNavBar .divider-line {
   display: none;
 }
 
-/* 默认主题在滚动后给 content-body 铺一条全宽底色，就是那根「横线」 */
-.VPNavBar .content-body,
-.VPNavBar:not(.home.top) .content-body,
-.VPNavBar:not(.has-sidebar):not(.home.top) .content-body {
-  background-color: transparent;
-}
-
-/* 条目之间的 1px 竖分隔线（menu/appearance/social 之间自动插入） */
-.VPNavBar .menu + .translations::before,
-.VPNavBar .menu + .appearance::before,
-.VPNavBar .menu + .social-links::before,
-.VPNavBar .translations + .appearance::before,
-.VPNavBar .translations + .social-links::before,
-.VPNavBar .appearance + .social-links::before {
-  content: none;
-}
-
-/* 容器 = WebUI 的 .glass-header：重玻璃、18px 圆角、金发丝线、镜面扫光
-   （.wrapper > .container 子选择器：避免命中汉堡内部的同名 .container） */
-.VPNavBar .wrapper > .container {
-  position: relative;
-  max-width: 1280px;
-  height: 56px;
-  margin: 12px auto 0;
-  padding: 0 16px;
-  border: 1px solid var(--bb-glass-edge);
-  border-radius: 18px;
-  background-color: var(--bb-glass-fill);
-  background-image: linear-gradient(180deg, var(--bb-glass-hi), transparent 46%);
-  box-shadow:
-    var(--bb-shadow-2),
-    inset 0 1px 0 var(--bb-sheen),
-    inset 0 -1px 0 var(--bb-glass-rim);
-  -webkit-backdrop-filter: blur(40px) saturate(180%) brightness(1.05);
-  backdrop-filter: blur(40px) saturate(180%) brightness(1.05);
-}
-
-/* 金色折射发丝线沿顶边（= .glass-header::before） */
-.VPNavBar .wrapper > .container::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent 3%,
-    oklch(0.78 0.16 68 / 0.6) 50%,
-    transparent 97%
-  );
-  opacity: 0.85;
-  pointer-events: none;
-}
-
-/* 镜面斜扫高光，垫在玻璃自身上、文字之下（= .glass-header::after） */
-.VPNavBar .wrapper > .container::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  background: linear-gradient(
-    104deg,
-    oklch(1 0 0 / 0.08) 0%,
-    transparent 38%,
-    transparent 64%,
-    oklch(1 0 0 / 0.045) 100%
-  );
-  pointer-events: none;
+.VPNavBar .logo {
+  height: 28px;
+  width: 28px;
+  border-radius: 50%;
 }
 
 .VPNavBarTitle .title {
-  gap: 9px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  transition: color 0.2s ease;
-}
-
-.VPNavBarTitle .title:hover {
-  color: var(--vp-c-brand-1);
-}
-
-/* 导航项：复刻 WebUI SegmentedControl——
-   容器 inline-grid gap-0.5 rounded-full border border-line bg-panel-2 p-1 backdrop-blur-md。
-   断点用 VitePress 原生的 960px（与汉堡按钮 <960 显示互补）：
-   这组 display:inline-flex 若全局生效，(0,3,0) 会压过 VitePress scoped
-   的移动端 display:none，menu 在汉堡模式下挤占胶囊（已踩坑）。 */
-@media (min-width: 960px) {
-  .VPNavBar.VPNavBar .VPNavBarMenu {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    height: 38px;
-    padding: 4px;
-    border: 1px solid var(--bb-glass-edge);
-    border-radius: 999px;
-    background-color: var(--bb-menu-bg);
-    -webkit-backdrop-filter: blur(12px) saturate(150%);
-    backdrop-filter: blur(12px) saturate(150%);
-  }
-
-  .VPNavBar.VPNavBar .VPNavBarMenuLink {
-    display: inline-flex;
-    align-items: center;
-    height: 30px;
-    padding: 0 16px;
-    border-radius: 999px;
-    font-size: 12.5px;
-    font-weight: 600;
-    line-height: 1;
-    color: var(--vp-c-text-2);
-    transition: color 0.2s ease;
-  }
-
-  .VPNavBar.VPNavBar .VPNavBarMenuLink:hover {
-    color: var(--vp-c-text-1);
-  }
-
-  .VPNavBar.VPNavBar .VPNavBarMenuLink.active {
-    color: oklch(0.2 0.05 60);
-    background: linear-gradient(
-      135deg,
-      var(--vp-c-brand-2),
-      var(--vp-c-brand-1) 60%,
-      oklch(0.66 0.17 58)
-    );
-    box-shadow:
-      inset 0 1px 0 oklch(1 0 0 / 0.25),
-      0 6px 20px oklch(0.78 0.16 68 / 0.28);
-  }
-}
-
-/* 内部按钮排列对齐 WebUI：标题 | tab 胶囊 ……(空隙)…… 搜索 主题 GitHub。
-   默认主题把搜索 flex-grow:1 撑满中段（贴着标题），主题/GitHub 在
-   768–1280px 还会被折叠成「⋯」，这里全部接管。 */
-.VPNavBar .content-body {
-  column-gap: 8px;
-}
-
-.VPNavBar .menu {
-  order: 0;
-  /* WebUI 的 nav 是 mx-auto：胶囊在标题与右侧按钮组之间居中 */
-  margin-inline: auto;
-}
-
-.VPNavBar .search {
-  order: 1;
-  flex-grow: 0;
-  margin-left: 12px;
-  padding-left: 0;
-}
-
-.VPNavBar .appearance {
-  order: 2;
-}
-
-.VPNavBar .social-links {
-  order: 3;
-}
-
-.VPNavBar .hamburger {
-  order: 4;
-}
-
-/* 「⋯」折叠菜单不再需要：主题/社交按钮改为大屏常显内联 */
-.VPNavBar .extra,
-.VPNavBar .translations {
-  display: none;
-}
-
-@media (min-width: 768px) {
-  .VPNavBar .appearance,
-  .VPNavBar .social-links {
-    display: flex;
-  }
-}
-
-/* 外观切换、GitHub：WebUI 的 ghost 按钮——无边框无底色，hover 才起淡底 */
-.VPNavBarAppearance .VPSwitchAppearance,
-.VPSocialLink {
-  border: none;
-  background-color: transparent;
-  box-shadow: none;
-  transition:
-    color 0.2s ease,
-    background-color 0.2s ease;
-}
-
-.VPNavBarAppearance .VPSwitchAppearance,
-.VPSocialLink {
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-}
-
-.VPNavBarAppearance .VPSwitchAppearance:hover,
-.VPSocialLink:hover {
-  color: var(--vp-c-brand-1);
-  background-color: color-mix(in oklab, var(--vp-c-text-1) 8%, transparent);
-  box-shadow: none;
-}
-
-/* 日夜切换：VPSwitch 默认是开关滑块（轨道+18px 滑块球+图标），这里全部
-   去形态化，只留当前主题图标居中，成为和 GitHub 同款的 ghost 圆钮 */
-.VPNavBar .appearance .VPSwitch {
-  width: 34px;
-  height: 34px;
-  border: none;
-  border-radius: 50%;
-  background-color: transparent;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition:
-    color 0.2s ease,
-    background-color 0.2s ease;
-}
-
-.VPNavBar .appearance .VPSwitch:hover {
-  background-color: color-mix(in oklab, var(--vp-c-text-1) 8%, transparent);
-}
-
-.VPNavBar .appearance .VPSwitch .check {
-  position: static;
-  width: 16px;
-  height: 16px;
-  border-radius: 0;
-  background-color: transparent;
-  box-shadow: none;
-  transform: none !important;
-}
-
-.VPNavBar .appearance .VPSwitch .icon {
-  display: block;
-  position: relative;
-  width: 16px;
-  height: 16px;
-  overflow: visible;
-  border-radius: 0;
-}
-
-.VPNavBar .appearance .VPSwitch .icon [class^='vpi-'] {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 16px;
-  height: 16px;
-  color: var(--vp-c-text-2);
-}
-
-.VPNavBar .appearance .VPSwitch:hover .icon [class^='vpi-'] {
-  color: var(--vp-c-brand-1);
-}
-
-/* 搜索框：与导航菜单同款胶囊。
-   搜索按钮不是 DocSearch，是 vitepress-plugin-pagefind 的 nav-search-btn
-   （默认 8px 圆角 / 40px 高 / bg-alt 底）；插件样式带 scoped 属性，
-   这里用 .VPNavBar .blog-search 提高特异性稳定压过。 */
-.VPNavBar .blog-search .nav-search-btn-wait,
-.VPNavBar .blog-search .nav-search-btn {
-  height: 36px;
-  border: 1px solid var(--bb-glass-edge);
-  border-radius: 999px;
-  padding: 0 5px 0 13px;
-  background-color: color-mix(in oklab, var(--vp-c-bg) 42%, transparent);
-  color: var(--vp-c-text-2);
-  transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease,
-    color 0.2s ease;
-}
-
-.VPNavBar .blog-search .nav-search-btn-wait:hover,
-.VPNavBar .blog-search .nav-search-btn:hover {
-  border-color: color-mix(in oklab, var(--vp-c-brand-1) 45%, transparent);
-  background-color: color-mix(in oklab, var(--vp-c-text-1) 8%, transparent);
-}
-
-/* 插件 hover 自带 8px 圆角和 padding 变化（scoped (0,3,0) 平手注入更晚），
-   抬到 (0,4,1) 把 hover 状态钉回胶囊形态 */
-.VPNavBar.VPNavBar .blog-search button:hover {
-  border-radius: 999px;
-  padding: 0 5px 0 13px;
-}
-
-.VPNavBar .blog-search .search-tip {
-  font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--vp-c-text-1);
 }
 
-/* ⌘ K 键帽：对齐菜单内的 pill 形态
-   （scoped 规则 .blog-search .nav-search-btn-wait .metaKey[data-v] 是
-   三个类+属性 = (0,4,0)，双写 .VPNavBar.VPNavBar 抬到 (0,4,1) 压过，
-   button 层级同时兼容水合前后的两种类名） */
-.VPNavBar.VPNavBar .blog-search button .metaKey {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  border: 1px solid var(--bb-glass-edge);
-  border-radius: 999px;
-  padding: 0 6px;
-  background-color: color-mix(in oklab, var(--vp-c-text-1) 6%, transparent);
-  font-family: var(--vp-font-family-mono);
-  font-size: 11px;
-  font-weight: 600;
+.VPNavBarMenuLink {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--vp-c-text-2);
+  transition: color 0.18s ease;
 }
 
-@media (max-width: 959px) {
-  /* 汉堡/搜索对齐胶囊中轴：VitePress 内部高度都挂在 --vp-nav-height
-     （55px > 胶囊 48px），flex 行被撑高导致图标整体偏下——统一改 48px */
-  .VPNavBar {
-    --vp-nav-height: 48px;
-  }
-
-  .VPNavBar .wrapper > .container {
-    height: 48px;
-    margin: 8px 8px 0;
-    border-radius: 14px;
-    padding: 0 6px 0 12px;
-    /* #1091：375px 视口下胶囊内子项（搜索按钮 / 导航菜单）不得横向溢出视口 */
-    overflow-x: hidden;
-  }
-
-  /* 导航胶囊隐藏 = WebUI 的 nav md:hidden，入口由汉堡屏菜单接管 */
-  .VPNavBar .VPNavBarMenu {
-    display: none;
-  }
-
-  /* 标题对齐 WebUI 移动端 13px 档 */
-  .VPNavBarTitle .title {
-    font-size: 14px;
-  }
-
-  /* 搜索 → 纯图标 ghost 圆钮：去边框去底色，只留 icon（对齐 WebUI ghost 按钮）。
-     wrapper 同步满高居中：pagefind 按钮曾整体偏上 6px（中心 26 vs 胶囊 32） */
-  .VPNavBar .blog-search {
-    display: flex;
-    align-items: center;
-    height: var(--vp-nav-height);
-  }
-
-  .VPNavBar .blog-search .nav-search-btn-wait,
-  .VPNavBar .blog-search .nav-search-btn {
-    width: 34px;
-    min-width: 34px;
-    height: 34px;
-    padding: 0;
-    border: none;
-    background: none;
-    justify-content: center;
-  }
-
-  .VPNavBar .blog-search .nav-search-btn-wait:hover,
-  .VPNavBar .blog-search .nav-search-btn:hover {
-    border: none;
-    background: none;
-    color: var(--vp-c-brand-1);
-  }
-
-  .VPNavBar .blog-search .search-tip,
-  .VPNavBar.VPNavBar .blog-search button .metaKey {
-    display: none;
-  }
-
-  /* 插件 hover 的 padding/圆角补丁在 ghost 形态下全部收回 */
-  .VPNavBar.VPNavBar .blog-search button:hover {
-    padding: 0;
-    border-radius: 50%;
-  }
-
-  /* 汉堡：与搜索按钮同款 ghost——不裹卡片，只留三道杠 icon
-     （默认 48px 宽 / 55px 高会溢出胶囊） */
-  .VPNavBar .VPNavBarHamburger {
-    width: 34px;
-    height: 34px;
-    padding: 0;
-    border: none;
-    background: none;
-    border-radius: 0;
-    justify-content: center;
-    align-items: center;
-  }
-
-  .VPNavBar .VPNavBarHamburger:hover {
-    background: none;
-  }
-
-  .VPNavBar .VPNavBarHamburger:hover .top,
-  .VPNavBar .VPNavBarHamburger:hover .middle,
-  .VPNavBar .VPNavBarHamburger:hover .bottom {
-    background-color: var(--vp-c-brand-1);
-  }
-
-  /* 汉堡内部三道杠容器恰好也叫 .container，会被外层
-     `.VPNavBar .container` 玻璃胶囊规则命中——套出一枚 menu 同款
-     迷你气泡。在此剥掉全部胶囊外观，只留裸 icon。 */
-  .VPNavBar .VPNavBarHamburger .container {
-    width: 16px;
-    height: 14px;
-    padding: 0;
-    border: none;
-    border-radius: 0;
-    background: none;
-    background-image: none;
-    box-shadow: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
-}
-
-.VPHero .name .clip {
-  background: linear-gradient(120deg, var(--vp-c-brand-2), var(--vp-c-brand-1) 55%, var(--vp-c-brand-3));
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-}
-
-.VPHero .image-bg {
-  background: radial-gradient(circle at 50% 40%, var(--vp-c-brand-soft), transparent 68%);
-}
-
-.VPHero .image-container .image-src {
-  max-width: 240px;
-  max-height: 240px;
-  filter: drop-shadow(0 18px 48px oklch(0 0 0 / 0.35));
-}
-
-/* 特性卡：玻璃面板 + 顶部高光 + 双层阴影，hover 只加品牌辉光，不做位移 */
-.VPFeature {
-  background-color: var(--bb-panel);
-  background-image: linear-gradient(180deg, var(--bb-sheen-hi), transparent 46%);
-  border: 1px solid var(--bb-glass-edge);
-  border-radius: 14px;
-  box-shadow: var(--bb-shadow-1), inset 0 1px 0 var(--bb-sheen);
-  transition:
-    border-color 0.22s cubic-bezier(0.22, 0.61, 0.36, 1),
-    box-shadow 0.22s cubic-bezier(0.22, 0.61, 0.36, 1);
-}
-
-.VPFeature:hover {
-  border-color: var(--vp-c-brand-soft);
-  box-shadow: var(--bb-shadow-2), inset 0 1px 0 var(--bb-sheen), var(--bb-glow);
-}
-
-.VPFeature .icon {
-  background: var(--vp-c-brand-soft);
-  border-radius: 10px;
-  /* 内联 SVG 用 currentColor，这里给品牌金色，明暗两套主题自动跟随 */
+.VPNavBarMenuLink:hover,
+.VPNavBarMenuLink.active {
   color: var(--vp-c-brand-1);
 }
 
-/* 按钮：主按钮走金色渐变 + 内高光，hover 加辉光；次按钮是玻璃面板 */
-.VPButton {
-  border-radius: 10px;
-  transition:
-    background-color 0.22s cubic-bezier(0.22, 0.61, 0.36, 1),
-    border-color 0.22s cubic-bezier(0.22, 0.61, 0.36, 1),
-    box-shadow 0.22s cubic-bezier(0.22, 0.61, 0.36, 1);
-}
+/* ── Sidebar & Doc Prose ─────────────────────────────────────────────── */
 
-.VPButton.brand {
-  background-image: linear-gradient(180deg, var(--vp-c-brand-2), var(--vp-c-brand-1));
-  border-color: transparent;
-  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.32), var(--bb-shadow-1);
-}
-
-.VPButton.brand:hover {
-  background-image: linear-gradient(180deg, var(--vp-c-brand-2), var(--vp-c-brand-1));
-  filter: brightness(1.06);
-  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.32), var(--bb-glow);
-}
-
-.VPButton.alt {
-  background-color: var(--bb-panel);
-  background-image: linear-gradient(180deg, var(--bb-sheen-hi), transparent 60%);
-  border: 1px solid var(--bb-glass-edge);
-  box-shadow: inset 0 1px 0 var(--bb-sheen);
-}
-
-.VPButton.alt:hover {
-  border-color: var(--vp-c-brand-soft);
-  box-shadow: inset 0 1px 0 var(--bb-sheen), var(--bb-glow);
+.VPSidebar {
+  background-color: var(--vp-sidebar-bg-color) !important;
+  border-right: 1px solid var(--ren-hairline);
 }
 
 .VPSidebarItem.is-active > .item > .link > .text {
   color: var(--vp-c-brand-1);
+  font-weight: 600;
 }
 
-div[class*='language-'] {
-  border-radius: 12px;
-  border: 1px solid var(--vp-c-divider);
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  letter-spacing: -0.024em;
+  font-weight: 600;
+}
+
+.vp-doc p,
+.vp-doc li {
+  line-height: 1.78;
+}
+
+.vp-doc blockquote {
+  border-left: 2px solid var(--vp-c-brand-1);
+  background: rgba(234, 179, 8, 0.04);
+  padding: 12px 18px;
+  border-radius: 0 8px 8px 0;
+  color: var(--vp-c-text-1);
+}
+
+.vp-doc div[class*='language-'] {
+  border: 1px solid var(--ren-glass-border);
+  border-radius: 10px;
+  background-color: var(--vp-code-block-bg);
 }
 
 .vp-doc table {
-  border-radius: 12px;
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--ren-glass-border);
+  border-radius: 10px;
   overflow: hidden;
 }
 
 .vp-doc th {
-  background: var(--vp-c-bg-soft);
+  background-color: var(--vp-c-bg-soft);
   color: var(--vp-c-text-1);
-}
-
-.VPFooter .message {
-  font-size: 13px;
-  letter-spacing: 0.02em;
-  color: var(--vp-c-text-3);
-}
-
-/* ---------- 产品官网（首页） ---------- */
-
-.bb-landing {
-  --bb-max: 1152px;
-}
-
-html,
-body,
-#app {
-  background-color: var(--vp-c-bg);
-}
-
-.Layout.bb-landing,
-.Layout.bb-landing .VPContent,
-.Layout.bb-landing .VPPage {
-  width: 100%;
-  max-width: none;
-  background-color: var(--vp-c-bg);
-}
-
-.bb-landing .bb-sec,
-.bb-landing .bb-hero {
-  width: 100%;
-  max-width: none;
-  margin: 0;
-  box-sizing: border-box;
-  padding-left: max(24px, calc((100% - var(--bb-max)) / 2));
-  padding-right: max(24px, calc((100% - var(--bb-max)) / 2));
-  background-color: transparent;
-}
-
-.bb-landing .bb-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
-  gap: 56px;
-  align-items: center;
-  padding-top: 88px;
-  padding-bottom: 72px;
-}
-
-.bb-landing .bb-sec {
-  padding-top: 64px;
-  padding-bottom: 64px;
-  border-top: 1px solid var(--vp-c-divider);
-}
-
-.bb-eyebrow {
-  margin: 0 0 14px;
-  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font-size: 13px;
+}
+
+.vp-doc td,
+.vp-doc th {
+  border-color: var(--ren-hairline);
+}
+
+/* ── Home Layout: Hero & Features (Unslop Simons Aesthetic) ──────────── */
+
+.bb-renaissance-home .VPHero {
+  padding-top: calc(var(--vp-nav-height) + var(--vp-layout-top-height, 0px) + 72px);
+  padding-bottom: 56px;
+}
+
+.bb-renaissance-home .VPHero .container {
+  max-width: 1152px;
+}
+
+.bb-renaissance-home .VPHero .name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.4;
+  margin-bottom: 14px;
   color: var(--vp-c-brand-1);
 }
 
-.bb-hero-title {
+.bb-renaissance-home .VPHero .name .clip {
+  background: none;
+  -webkit-text-fill-color: var(--vp-c-brand-1);
+  color: var(--vp-c-brand-1);
+}
+
+.bb-renaissance-home .VPHero .text {
+  font-size: clamp(36px, 5.2vw, 60px);
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: -0.035em;
+  color: var(--vp-c-text-1);
+  max-width: 18ch;
+}
+
+.bb-renaissance-home .VPHero .tagline {
+  margin-top: 20px;
+  font-size: 17px;
+  line-height: 1.72;
+  color: var(--vp-c-text-2);
+  max-width: 56ch;
+}
+
+.bb-renaissance-home .VPHero .actions {
+  padding-top: 32px;
+  gap: 12px;
+}
+
+.VPButton {
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.VPButton.brand {
+  background-color: var(--vp-button-brand-bg);
+  color: var(--vp-button-brand-text);
+  border: 1px solid transparent;
+}
+
+.VPButton.brand:hover {
+  background-color: var(--vp-button-brand-hover-bg);
+  color: var(--vp-button-brand-hover-text);
+}
+
+.VPButton.alt {
+  background-color: var(--vp-button-alt-bg);
+  border: 1px solid var(--ren-glass-border);
+  color: var(--vp-button-alt-text);
+}
+
+.VPButton.alt:hover {
+  background-color: var(--vp-button-alt-hover-bg);
+  border-color: var(--ren-glass-border-hover);
+}
+
+/* VitePress Features Cards — Hairline Glass, Zero Glow/Bounce */
+.bb-renaissance-home .VPFeatures {
+  padding-top: 12px;
+  padding-bottom: 56px;
+}
+
+.bb-renaissance-home .VPFeatures .items {
+  margin: -8px;
+}
+
+.bb-renaissance-home .VPFeatures .item {
+  padding: 8px;
+}
+
+.bb-renaissance-home .VPFeature {
+  height: 100%;
+  border: 1px solid var(--ren-glass-border);
+  border-radius: 12px;
+  background-color: var(--ren-glass-bg);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.bb-renaissance-home .VPFeature:hover {
+  border-color: var(--ren-glass-border-hover);
+  background-color: rgba(24, 24, 29, 0.88);
+}
+
+html:not(.dark) .bb-renaissance-home .VPFeature:hover {
+  background-color: #FFFFFF;
+}
+
+.bb-renaissance-home .VPFeature .title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--vp-c-text-1);
+}
+
+.bb-renaissance-home .VPFeature .details {
+  font-size: 14px;
+  line-height: 1.68;
+  color: var(--vp-c-text-2);
+}
+
+.bb-renaissance-home .VPFeature .link-text-value {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--vp-c-brand-1);
+}
+
+/* ── Custom Home Sections Below Features ─────────────────────────────── */
+
+.ren-band {
+  max-width: 1152px;
+  margin: 0 auto;
+  padding: 56px 24px;
+  border-top: 1px solid var(--ren-hairline);
+}
+
+.ren-manifesto {
+  padding-top: 48px;
+  padding-bottom: 48px;
+}
+
+.ren-quote {
   margin: 0;
-  font-size: clamp(40px, 6vw, 62px);
-  font-weight: 800;
-  line-height: 1.05;
+  padding: 0 0 0 20px;
+  border-left: 2px solid var(--vp-c-brand-1);
+  background: transparent;
+  font-size: clamp(20px, 2.6vw, 28px);
+  font-weight: 500;
+  line-height: 1.45;
   letter-spacing: -0.02em;
   color: var(--vp-c-text-1);
 }
 
-.bb-hero-tag {
-  margin: 16px 0 0;
-  font-size: clamp(20px, 2.6vw, 26px);
-  font-weight: 600;
-  color: var(--vp-c-brand-1);
-}
-
-.bb-hero-slogan {
-  margin: 10px 0 0;
-  font-size: 15px;
-  letter-spacing: 0.06em;
+.ren-quote-meta {
+  margin: 14px 0 0 22px;
+  font-size: 13px;
   color: var(--vp-c-text-3);
 }
 
-.bb-hero-pitch {
-  margin: 22px 0 0;
-  font-size: 16px;
-  line-height: 1.75;
-  color: var(--vp-c-text-2);
-  max-width: 46ch;
+.ren-section-head {
+  margin-bottom: 28px;
 }
 
-.bb-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 30px;
-}
-
-.bb-btn {
-  display: inline-flex;
-  align-items: center;
-  padding: 10px 20px;
-  border-radius: 10px;
-  border: 1px solid var(--bb-glass-edge);
-  background-color: var(--bb-panel);
-  background-image: linear-gradient(180deg, var(--bb-sheen-hi), transparent 60%);
-  box-shadow: inset 0 1px 0 var(--bb-sheen);
-  color: var(--vp-c-text-1);
-  font-size: 14px;
-  font-weight: 600;
-  text-decoration: none !important;
-  transition:
-    background-color 0.22s cubic-bezier(0.22, 0.61, 0.36, 1),
-    border-color 0.22s cubic-bezier(0.22, 0.61, 0.36, 1),
-    box-shadow 0.22s cubic-bezier(0.22, 0.61, 0.36, 1);
-}
-
-.bb-btn:hover {
-  border-color: var(--vp-c-brand-soft);
-  color: var(--vp-c-text-1);
-  box-shadow: inset 0 1px 0 var(--bb-sheen), var(--bb-glow);
-}
-
-.bb-btn-brand {
-  background-image: linear-gradient(180deg, var(--vp-c-brand-2), var(--vp-c-brand-1));
-  border-color: transparent;
-  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.32), var(--bb-shadow-1);
-  color: #17130a !important;
-}
-
-.bb-btn-brand:hover {
-  background-image: linear-gradient(180deg, var(--vp-c-brand-2), var(--vp-c-brand-1));
-  color: #17130a !important;
-  filter: brightness(1.06);
-  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.32), var(--bb-glow);
-}
-
-.bb-h2 {
-  margin: 0 0 26px;
-  font-size: clamp(24px, 3vw, 32px);
-  font-weight: 700;
-  letter-spacing: -0.01em;
+.ren-section-head h2 {
+  margin: 0;
+  padding: 0;
   border: none;
-  padding: 0;
-  color: var(--vp-c-text-1);
-}
-
-.bb-lede {
-  max-width: 68ch;
-  margin: 0 0 28px;
-  font-size: 15px;
-  line-height: 1.8;
-  color: var(--vp-c-text-2);
-}
-
-.bb-cards {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 18px;
-}
-
-.bb-cards-2 {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.bb-card {
-  padding: 22px 20px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 14px;
-  background: var(--vp-c-bg-soft);
-}
-
-.bb-card h3 {
-  margin: 0 0 8px;
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--vp-c-text-1);
-}
-
-.bb-card-lead {
-  margin: 0 0 14px;
-  font-size: 14px;
-  color: var(--vp-c-text-2);
-}
-
-.bb-card-foot {
-  margin: 14px 0 0;
-  padding-top: 12px;
-  border-top: 1px dashed var(--vp-c-divider);
-  font-size: 13px;
-  color: var(--vp-c-text-3);
-}
-
-.bb-brand-mark {
-  display: block;
-  width: 48px;
-  height: 48px;
-  margin-bottom: 16px;
-  background-repeat: no-repeat;
-  background-position: center;
-  background-size: contain;
-}
-
-.bb-brand-mark.is-song {
-  background-image: url('./icons/song.svg');
-}
-
-.bb-brand-mark.is-stone {
-  background-image: url('./icons/stone.svg');
-}
-
-.bb-brand-mark.is-ui {
-  background-image: url('./icons/ui.svg');
-}
-
-.bb-brand-card h3.bb-brand-name {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  color: var(--vp-c-brand-1);
-}
-
-.bb-brand-role {
-  margin: 4px 0 12px;
-  font-size: 12px;
-  letter-spacing: 0.03em;
-  color: var(--vp-c-text-3);
-}
-
-.bb-brand-desc {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.7;
-  color: var(--vp-c-text-2);
-}
-
-.bb-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.bb-list li {
-  position: relative;
-  padding-left: 16px;
-  margin: 7px 0;
-  font-size: 13.5px;
-  line-height: 1.6;
-  color: var(--vp-c-text-2);
-}
-
-.bb-list li::before {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 9px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--vp-c-brand-1);
-}
-
-.bb-list.check li::before {
-  background: var(--vp-c-brand-1);
-}
-
-.bb-list.todo li::before {
-  background: transparent;
-  border: 1px solid var(--vp-c-divider);
-  width: 6px;
-  height: 6px;
-  top: 8px;
-}
-
-.bb-badge {
-  display: inline-block;
-  margin-right: 8px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
+  font-size: 24px;
   font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.bb-badge.on {
-  color: var(--vp-c-brand-1);
-  background: var(--vp-c-brand-soft);
-}
-
-.bb-badge.off {
-  color: var(--vp-c-text-3);
-  background: var(--vp-c-bg-alt, var(--vp-c-bg-soft));
-  border: 1px solid var(--vp-c-divider);
-}
-
-.bb-note {
-  margin: 22px 0 0;
-  font-size: 14px;
-  line-height: 1.7;
-  color: var(--vp-c-text-3);
-}
-
-.bb-arch {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 0 4px;
-}
-
-.bb-arch-box {
-  width: min(420px, 100%);
-  padding: 14px 18px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 12px;
-  background: var(--vp-c-bg-soft);
-  text-align: center;
-}
-
-.bb-arch-box strong {
-  display: block;
-  font-size: 15px;
+  letter-spacing: -0.022em;
   color: var(--vp-c-text-1);
 }
 
-.bb-arch-box span {
-  display: block;
-  margin-top: 3px;
-  font-size: 12.5px;
-  color: var(--vp-c-text-3);
-}
-
-.bb-arch-box.accent {
-  border-color: var(--vp-c-brand-1);
-  background: var(--vp-c-brand-soft);
-}
-
-.bb-arrow,
-.bb-flow-arrow {
-  color: var(--vp-c-text-3);
-  font-size: 15px;
-  line-height: 1.4;
-}
-
-.bb-markets {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  width: min(560px, 100%);
-  margin-top: 4px;
-}
-
-.bb-market {
-  padding: 6px 14px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  border: 1px solid var(--vp-c-divider);
+.ren-section-head p {
+  margin: 8px 0 0;
+  font-size: 14.5px;
   color: var(--vp-c-text-2);
-  background: var(--vp-c-bg-soft);
 }
 
-.bb-market.on {
-  border-color: var(--vp-c-brand-1);
-  color: var(--vp-c-brand-1);
-}
-
-.bb-market.off {
-  border-style: dashed;
-  color: var(--vp-c-text-3);
-}
-
-.bb-flow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.bb-step {
-  padding: 8px 14px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 10px;
-  background: var(--vp-c-bg-soft);
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--vp-c-text-1);
-}
-
-.bb-step.accent {
-  border-color: var(--vp-c-brand-1);
-  background: var(--vp-c-brand-soft);
-  color: var(--vp-c-brand-1);
-}
-
-.bb-shot {
-  margin: 0;
-}
-
-.bb-shot img {
-  display: block;
-  width: 100%;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 12px;
-}
-
-.bb-shot figcaption {
-  margin-top: 8px;
-  font-size: 12.5px;
-  color: var(--vp-c-text-3);
-}
-
-.bb-shots {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-}
-
-.bb-shots .bb-shot:first-child {
-  grid-column: 1 / -1;
-}
-
-.bb-hero-shot .bb-shot img {
-  box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.55);
-}
-
-.bb-stats {
+.ren-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 18px;
+  gap: 16px;
+}
+
+.ren-metric {
+  padding: 20px;
+  border: 1px solid var(--ren-glass-border);
+  border-radius: 12px;
+  background-color: var(--ren-glass-bg);
+}
+
+.ren-metric-val {
+  font-family: var(--vp-font-family-mono);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--vp-c-brand-1);
+  line-height: 1.15;
+}
+
+.ren-metric-label {
+  margin-top: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--vp-c-text-1);
+}
+
+.ren-metric-sub {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--vp-c-text-3);
+}
+
+.ren-repo-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 16px;
 }
 
 .bb-stat {
-  padding: 20px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 14px;
-  background: var(--vp-c-bg-soft);
-  text-align: center;
+  padding: 16px 20px;
+  border: 1px solid var(--ren-glass-border);
+  border-radius: 12px;
+  background-color: var(--ren-glass-bg);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .bb-stat b {
-  display: block;
-  font-size: clamp(26px, 3.4vw, 34px);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  color: var(--vp-c-brand-1);
+  font-family: var(--vp-font-family-mono);
+  font-size: 22px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--vp-c-text-1);
 }
 
 .bb-stat span {
+  font-size: 13px;
+  color: var(--vp-c-text-3);
+}
+
+.ren-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.ren-card {
+  padding: 24px 20px;
+  border: 1px solid var(--ren-glass-border);
+  border-radius: 12px;
+  background-color: var(--ren-glass-bg);
+}
+
+.ren-card-kicker {
+  font-family: var(--vp-font-family-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--vp-c-brand-1);
+  margin-bottom: 8px;
+}
+
+.ren-card h3 {
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--vp-c-text-1);
+}
+
+.ren-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.68;
+  color: var(--vp-c-text-2);
+}
+
+.ren-shots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.ren-shot {
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--ren-glass-border);
+  border-radius: 14px;
+  background-color: var(--ren-glass-bg);
+}
+
+.ren-shot-wide {
+  grid-column: 1 / -1;
+}
+
+.ren-shot img {
   display: block;
-  margin-top: 4px;
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--ren-hairline);
+}
+
+.ren-shot figcaption {
+  margin-top: 10px;
+  padding: 0 6px 2px;
   font-size: 12.5px;
   color: var(--vp-c-text-3);
 }
 
-.bb-code {
-  margin: 0 0 20px;
+.ren-cta-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 24px;
+  align-items: center;
+  padding: 28px;
+  border: 1px solid var(--ren-glass-border);
+  border-radius: 14px;
+  background-color: var(--ren-glass-bg);
+}
+
+.ren-cta-box h2 {
+  margin: 0 0 8px;
+  padding: 0;
+  border: none;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--vp-c-text-1);
+}
+
+.ren-cta-box p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.68;
+  color: var(--vp-c-text-2);
+}
+
+.ren-cmd {
+  margin: 0;
   padding: 16px 18px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 12px;
-  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--ren-glass-border);
+  border-radius: 10px;
+  background-color: var(--vp-code-block-bg);
   overflow-x: auto;
 }
 
-.bb-code code {
-  font-size: 13.5px;
-  line-height: 1.8;
+.ren-cmd code {
+  font-family: var(--vp-font-family-mono);
+  font-size: 13px;
+  line-height: 1.75;
   color: var(--vp-c-text-1);
   background: transparent;
-  padding: 0;
-}
-
-.bb-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.bb-tags span {
-  padding: 5px 12px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 999px;
-  font-size: 12.5px;
-  color: var(--vp-c-text-2);
-  background: var(--vp-c-bg-soft);
-}
-
-.bb-mission p {
-  max-width: 62ch;
-  font-size: 15px;
-  line-height: 1.85;
-  color: var(--vp-c-text-2);
-}
-
-.bb-quote {
-  margin: 22px 0 0;
-  padding-left: 16px;
-  border-left: 2px solid var(--vp-c-brand-1);
-  font-size: 17px !important;
-  line-height: 1.8 !important;
-  color: var(--vp-c-text-1) !important;
 }
 
 @media (max-width: 900px) {
-  .bb-landing .bb-hero {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 36px;
-    padding-top: 56px;
-    padding-bottom: 48px;
+  .ren-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-
-  .bb-cards,
-  .bb-cards-2,
-  .bb-shots,
-  .bb-stats {
+  .ren-grid-3,
+  .ren-shots,
+  .ren-cta-box {
     grid-template-columns: minmax(0, 1fr);
   }
-
-  .bb-shots .bb-shot:first-child {
+  .ren-shot-wide {
     grid-column: auto;
   }
 }
 
-/* ---------- 动效 ----------
-   初始隐藏态只在 <html class="bb-anim"> 时生效（由主题脚本添加），
-   脚本没跑或用户关掉动效时内容照常可见。 */
-
-.bb-anim .bb-sec {
-  opacity: 0;
-  transform: translateY(16px);
-  transition:
-    opacity 0.6s cubic-bezier(0.22, 0.61, 0.36, 1) var(--bb-delay, 0ms),
-    transform 0.6s cubic-bezier(0.22, 0.61, 0.36, 1) var(--bb-delay, 0ms);
-}
-
-.bb-anim .bb-sec.is-in {
-  opacity: 1;
-  transform: none;
-}
-
-.bb-anim .bb-shot {
-  opacity: 0;
-  transform: scale(0.985);
-  transition:
-    opacity 0.55s ease var(--bb-delay, 0ms),
-    transform 0.55s cubic-bezier(0.22, 0.61, 0.36, 1) var(--bb-delay, 0ms),
-    border-color 0.25s ease,
-    box-shadow 0.25s ease;
-}
-
-.bb-anim .bb-shot.is-in {
-  opacity: 1;
-  transform: none;
-}
-
-.bb-anim .bb-stat {
-  opacity: 0;
-  transform: translateY(10px);
-  transition:
-    opacity 0.5s ease var(--bb-delay, 0ms),
-    transform 0.5s cubic-bezier(0.22, 0.61, 0.36, 1) var(--bb-delay, 0ms);
-}
-
-.bb-anim .bb-stat.is-in {
-  opacity: 1;
-  transform: none;
-}
-
-/* Hero 入场：文案逐条落下，截图略晚一步 */
-.bb-hero-copy > * {
-  animation: bb-rise 0.7s cubic-bezier(0.22, 0.61, 0.36, 1) both;
-}
-
-.bb-hero-copy > *:nth-child(1) {
-  animation-delay: 0.02s;
-}
-.bb-hero-copy > *:nth-child(2) {
-  animation-delay: 0.08s;
-}
-.bb-hero-copy > *:nth-child(3) {
-  animation-delay: 0.14s;
-}
-.bb-hero-copy > *:nth-child(4) {
-  animation-delay: 0.2s;
-}
-.bb-hero-copy > *:nth-child(5) {
-  animation-delay: 0.26s;
-}
-.bb-hero-copy > *:nth-child(6) {
-  animation-delay: 0.32s;
-}
-
-.bb-hero-shot > * {
-  animation: bb-rise 0.8s cubic-bezier(0.22, 0.61, 0.36, 1) 0.18s both;
-}
-
-/* Hero 背后的两团光，缓慢漂移 */
-.bb-hero {
-  position: relative;
-  isolation: isolate;
-  overflow-x: clip;
-}
-
-.bb-hero::before {
-  content: '';
-  position: absolute;
-  inset: -6% -18% 34%;
-  z-index: -1;
-  pointer-events: none;
-  filter: blur(30px);
-  background:
-    radial-gradient(46% 42% at 16% 24%, var(--bb-glow-warm), transparent 72%),
-    radial-gradient(40% 38% at 84% 10%, var(--bb-glow-cool), transparent 74%);
-  animation: bb-drift 18s ease-in-out infinite alternate;
-}
-
-.bb-landing {
-  --bb-glow-warm: color-mix(in oklab, var(--vp-c-brand-1) 26%, transparent);
-  --bb-glow-cool: color-mix(in oklab, #6ea8fe 16%, transparent);
-}
-
-/* 卡片悬停：抬起 + 金边 + 投影 */
-.bb-card,
-.bb-brand-card {
-  transition:
-    transform 0.25s cubic-bezier(0.22, 0.61, 0.36, 1),
-    border-color 0.25s ease,
-    box-shadow 0.25s ease;
-}
-
-.bb-card:hover,
-.bb-brand-card:hover {
-  transform: translateY(-4px);
-  border-color: color-mix(in oklab, var(--vp-c-brand-1) 45%, var(--vp-c-divider));
-  box-shadow:
-    0 14px 34px -16px rgb(0 0 0 / 0.5),
-    0 0 0 1px color-mix(in oklab, var(--vp-c-brand-1) 22%, transparent);
-}
-
-/* 截图不加 hover 效果（用户要求），transition 一并去掉 */
-.bb-shot {
-  transition: none;
-}
-
-/* 按钮：一道高光扫过 */
-.bb-btn {
-  position: relative;
-  overflow: hidden;
-}
-
-.bb-btn::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    100deg,
-    transparent 32%,
-    rgb(255 255 255 / 0.32) 46%,
-    transparent 60%
-  );
-  transform: translateX(-130%);
-  transition: transform 0.75s cubic-bezier(0.22, 0.61, 0.36, 1);
-  pointer-events: none;
-}
-
-.bb-btn:hover::after {
-  transform: translateX(130%);
-}
-
-/* 标语后的闪烁光标 */
-.bb-hero-slogan::after {
-  content: '';
-  display: inline-block;
-  width: 2px;
-  height: 0.9em;
-  margin-left: 6px;
-  vertical-align: -0.08em;
-  background: var(--vp-c-brand-1);
-  animation: bb-caret 1.1s steps(2, start) infinite;
-}
-
-/* 数字等宽，滚动时不抖动 */
-.bb-stat b {
-  font-variant-numeric: tabular-nums;
-}
-
-@keyframes bb-rise {
-  from {
-    opacity: 0;
-    transform: translateY(14px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
+@media (max-width: 560px) {
+  .ren-metrics,
+  .ren-repo-strip {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@keyframes bb-drift {
-  from {
-    transform: translate3d(-2%, -1%, 0) scale(1);
-  }
-  to {
-    transform: translate3d(2%, 2%, 0) scale(1.06);
-  }
+/* ── Footer ──────────────────────────────────────────────────────────── */
+
+.VPFooter {
+  border-top: 1px solid var(--ren-hairline) !important;
+  background-color: var(--vp-c-bg) !important;
 }
 
-@keyframes bb-caret {
-  0%,
-  50% {
-    opacity: 1;
-  }
-  50.01%,
-  100% {
-    opacity: 0;
-  }
+.VPFooter .message,
+.VPFooter .copyright {
+  font-size: 12.5px;
+  color: var(--vp-c-text-3);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .bb-landing *,
-  .bb-landing *::before,
-  .bb-landing *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.001ms !important;
-  }
-}
+/* ── Release Banner (preserved) ──────────────────────────────────────── */
 
-/* 最新 release 横幅：贴在视口最顶，导航用 --vp-layout-top-height 让到它下面。 */
 html.bb-release-open {
   --vp-layout-top-height: 36px;
 }
@@ -1570,9 +711,9 @@ html.bb-release-dismissed .bb-release {
   min-height: 36px;
   margin: 0;
   padding: 7px 40px;
-  background: color-mix(in oklab, var(--vp-c-brand-1) 14%, var(--vp-c-bg));
+  background: rgba(234, 179, 8, 0.1);
   color: var(--vp-c-text-2);
-  border-bottom: 1px solid color-mix(in oklab, var(--vp-c-brand-1) 32%, transparent);
+  border-bottom: 1px solid rgba(234, 179, 8, 0.28);
   font-size: 13px;
   line-height: 1.4;
   text-align: center;
@@ -1583,7 +724,7 @@ html.bb-release-dismissed .bb-release {
 }
 .bb-release-link {
   color: var(--vp-c-brand-1);
-  font-weight: 650;
+  font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
 }
@@ -1599,7 +740,7 @@ html.bb-release-dismissed .bb-release {
   width: 28px;
   height: 28px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
   color: var(--vp-c-text-3);
   font-size: 16px;
@@ -1610,385 +751,8 @@ html.bb-release-dismissed .bb-release {
   background: var(--vp-c-default-soft);
   color: var(--vp-c-text-1);
 }
-@media (max-width: 640px) {
-  html.bb-release-open {
-    --vp-layout-top-height: 64px;
-  }
-  .bb-release {
-    white-space: normal;
-    min-height: 44px;
-    padding: 8px 36px 8px 12px;
-    font-size: 12px;
-    line-height: 1.45;
-  }
-}
 
-/* ==========================================================================
-   Apple Pro × Fintech Refinement Layer (additive polish on original oklch)
-   ========================================================================== */
-
-html {
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
-}
-
-:root {
-  --vp-font-family-base: 'SF Pro Display', 'SF Pro Text', -apple-system, BlinkMacSystemFont,
-    'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', system-ui, sans-serif;
-}
-
-/* Apple 级标题字重与字距（保持精致张力，去掉过闷的 800 块感） */
-.bb-hero-title {
-  font-weight: 700;
-  letter-spacing: -0.03em;
-}
-
-.bb-h2 {
-  font-weight: 650;
-  letter-spacing: -0.022em;
-}
-
-.bb-stat b,
-.bb-kpi-val,
-.vp-doc table {
-  font-variant-numeric: tabular-nums;
-}
-
-/* 卡片、统计卡、架构层、代码块升级为与顶栏同源的 Apple 磨砂玻璃面板 */
-.bb-card,
-.bb-stat,
-.bb-arch-box,
-.bb-code {
-  position: relative;
-  border: 1px solid var(--bb-glass-edge);
-  background-color: var(--bb-panel);
-  background-image: linear-gradient(180deg, var(--bb-sheen-hi), transparent 48%);
-  box-shadow: var(--bb-shadow-1), inset 0 1px 0 var(--bb-sheen);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  backdrop-filter: blur(18px) saturate(140%);
-}
-
-.bb-arch-box.accent {
-  border-color: color-mix(in oklab, var(--vp-c-brand-1) 55%, var(--bb-glass-edge));
-  background-color: color-mix(in oklab, var(--vp-c-brand-1) 12%, var(--bb-panel));
-  box-shadow: var(--bb-shadow-1), inset 0 1px 0 oklch(1 0 0 / 0.14), var(--bb-glow);
-}
-
-/* Apple 硬件视窗感截图画框（外发丝线 + 内顶高光 + 嵌套圆角） */
-.bb-shot {
-  padding: 8px;
-  border-radius: 18px;
-  border: 1px solid var(--bb-glass-edge);
-  background-color: var(--bb-panel);
-  background-image: linear-gradient(180deg, var(--bb-sheen-hi), transparent 42%);
-  box-shadow: var(--bb-shadow-2), inset 0 1px 0 var(--bb-sheen);
-  -webkit-backdrop-filter: blur(20px) saturate(150%);
-  backdrop-filter: blur(20px) saturate(150%);
-}
-
-.bb-shot img {
-  border-radius: 10px;
-  border: 1px solid var(--vp-c-divider);
-  box-shadow: none;
-}
-
-.bb-shot figcaption {
-  margin-top: 10px;
-  padding: 0 6px 2px;
-  font-size: 12px;
-  letter-spacing: 0.01em;
-}
-
-/* late_favorite 金融终端级 4 格等宽 KPI 指标条 */
-.bb-kpi-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-  margin: 20px 0 24px;
-}
-
-.bb-kpi {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 18px 20px;
-  border-radius: 14px;
-  border: 1px solid var(--bb-glass-edge);
-  background-color: var(--bb-panel);
-  background-image: linear-gradient(180deg, var(--bb-sheen-hi), transparent 52%);
-  box-shadow: var(--bb-shadow-1), inset 0 1px 0 var(--bb-sheen);
-  -webkit-backdrop-filter: blur(18px) saturate(140%);
-  backdrop-filter: blur(18px) saturate(140%);
-  overflow: hidden;
-  transition:
-    transform 0.24s cubic-bezier(0.22, 0.61, 0.36, 1),
-    border-color 0.24s ease,
-    box-shadow 0.24s ease;
-}
-
-.bb-kpi.is-accent::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent 8%,
-    color-mix(in oklab, var(--vp-c-brand-1) 72%, transparent) 50%,
-    transparent 92%
-  );
-  pointer-events: none;
-}
-
-.bb-kpi:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in oklab, var(--vp-c-brand-1) 42%, var(--bb-glass-edge));
-  box-shadow: var(--bb-shadow-2), inset 0 1px 0 var(--bb-sheen);
-}
-
-.bb-kpi-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--vp-c-text-3);
-}
-
-.bb-kpi-val {
-  font-family: var(--vp-font-family-mono);
-  font-size: clamp(22px, 2.5vw, 28px);
-  font-weight: 650;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
-  color: var(--vp-c-text-1);
-}
-
-.bb-kpi.is-accent .bb-kpi-val {
-  color: var(--vp-c-brand-1);
-}
-
-.bb-kpi-sub {
-  font-size: 11.5px;
-  color: var(--vp-c-text-3);
-}
-
-@media (max-width: 900px) {
-  .bb-kpi-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 520px) {
-  .bb-kpi-strip {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-/* ==========================================================================
-   Apple Bento Grid（跨所套利 / 智能交易工作台：紧凑 7+5 / 5+7 非对称便当盒）
-   ========================================================================== */
-
-.bb-bento {
-  display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-  gap: 16px;
-  align-items: stretch;
-}
-
-.bb-span-5 {
-  grid-column: span 5;
-}
-
-.bb-span-7 {
-  grid-column: span 7;
-}
-
-.bb-bento-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 24px;
-  border-radius: 20px;
-  border: 1px solid var(--bb-glass-edge);
-  background-color: var(--bb-panel);
-  background-image: linear-gradient(180deg, var(--bb-sheen-hi), transparent 46%);
-  box-shadow: var(--bb-shadow-1), inset 0 1px 0 var(--bb-sheen);
-  -webkit-backdrop-filter: blur(20px) saturate(145%);
-  backdrop-filter: blur(20px) saturate(145%);
-  overflow: hidden;
-  transition:
-    transform 0.25s cubic-bezier(0.22, 0.61, 0.36, 1),
-    border-color 0.25s ease,
-    box-shadow 0.25s ease;
-}
-
-.bb-bento-card:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in oklab, var(--vp-c-brand-1) 42%, var(--bb-glass-edge));
-  box-shadow: var(--bb-shadow-2), inset 0 1px 0 var(--bb-sheen);
-}
-
-.bb-bento-card.is-accent::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto 0;
-  height: 1px;
-  background: linear-gradient(
-    90deg,
-    transparent 6%,
-    color-mix(in oklab, var(--vp-c-brand-1) 75%, transparent) 50%,
-    transparent 94%
-  );
-  pointer-events: none;
-}
-
-.bb-bento-kicker {
-  font-family: var(--vp-font-family-mono);
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--vp-c-text-3);
-}
-
-.bb-bento-card.is-accent .bb-bento-kicker {
-  color: var(--vp-c-brand-1);
-}
-
-.bb-bento-hero-stat {
-  justify-content: center;
-  gap: 12px;
-}
-
-.bb-bento-metric {
-  font-family: var(--vp-font-family-mono);
-  font-size: clamp(32px, 3.6vw, 44px);
-  font-weight: 700;
-  letter-spacing: -0.035em;
-  line-height: 1.08;
-  font-variant-numeric: tabular-nums;
-  color: var(--vp-c-brand-1);
-}
-
-.bb-bento-metric-sm {
-  font-family: var(--vp-font-family-mono);
-  font-size: clamp(20px, 2.1vw, 24px);
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.15;
-  font-variant-numeric: tabular-nums;
-  color: var(--vp-c-text-1);
-}
-
-.bb-bento-card h3 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 650;
-  letter-spacing: -0.015em;
-  color: var(--vp-c-text-1);
-}
-
-.bb-bento-card p {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 1.68;
-  color: var(--vp-c-text-2);
-}
-
-.bb-bento-visual {
-  padding-bottom: 14px;
-  gap: 14px;
-}
-
-.bb-bento-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.bb-bento-head h3 {
-  margin-top: 4px;
-  font-size: 18px;
-}
-
-.bb-bento-pill {
-  flex-shrink: 0;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in oklab, var(--vp-c-brand-1) 35%, var(--bb-glass-edge));
-  background: var(--vp-c-brand-soft);
-  color: var(--vp-c-brand-1);
-  font-family: var(--vp-font-family-mono);
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.bb-bento-media {
-  margin-top: auto;
-  border-radius: 12px;
-  padding: 6px;
-  border: 1px solid var(--vp-c-divider);
-  background: color-mix(in oklab, var(--vp-c-bg-alt) 85%, transparent);
-  box-shadow: inset 0 1px 0 var(--bb-sheen);
-  overflow: hidden;
-}
-
-.bb-bento-media img {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: 8px;
-}
-
-.bb-bento-feature {
-  justify-content: space-between;
-  gap: 14px;
-}
-
-.bb-bento-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.bb-bento-chips span {
-  padding: 4px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--bb-glass-edge);
-  background: var(--bb-menu-bg);
-  font-family: var(--vp-font-family-mono);
-  font-size: 11.5px;
-  font-weight: 550;
-  color: var(--vp-c-text-2);
-}
-
-.bb-bento-link {
-  flex-shrink: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--vp-c-brand-1);
-  text-decoration: none;
-  transition: color 0.18s ease;
-}
-
-.bb-bento-link:hover {
-  color: var(--vp-c-brand-2);
-  text-decoration: underline;
-}
-
-@media (max-width: 900px) {
-  .bb-span-5,
-  .bb-span-7 {
-    grid-column: span 12;
-  }
-}
-
-/* ==========================================================================
-   加入我们的社群（community.md QQ 二维码玻璃展示卡）
-   ========================================================================== */
+/* ── Community Page QR Card (preserved for community.md) ─────────────── */
 
 .bb-community-grid {
   display: grid;
@@ -2004,6 +768,23 @@ html {
   gap: 16px;
 }
 
+.bb-bento-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 24px;
+  border-radius: 14px;
+  border: 1px solid var(--ren-glass-border);
+  background-color: var(--ren-glass-bg);
+}
+
+.bb-bento-kicker {
+  font-family: var(--vp-font-family-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+}
+
 .bb-community-qr-card {
   align-items: center;
   text-align: center;
@@ -2012,10 +793,9 @@ html {
 .bb-qr-frame {
   margin: 12px 0 0;
   padding: 14px;
-  border-radius: 16px;
-  border: 1px solid var(--bb-glass-edge);
+  border-radius: 14px;
+  border: 1px solid var(--ren-glass-border);
   background: #ffffff;
-  box-shadow: var(--bb-shadow-1);
   max-width: 300px;
   width: 100%;
 }
@@ -2024,7 +804,7 @@ html {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: 10px;
+  border-radius: 8px;
 }
 
 .bb-qr-frame figcaption {

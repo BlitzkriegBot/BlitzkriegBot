@@ -64,7 +64,7 @@ BK_SHADOW_EPOCH=2026-12-14-clob-v2
 
 ### 网络层长连接与 `TCP_NODELAY`
 
-[extensions/polymarket/src/proxy.rs](../extensions/polymarket/src/proxy.rs) 统一为所有 Polymarket HTTP 客户端开启：
+`extensions/polymarket/src/proxy.rs` 统一为所有 Polymarket HTTP 客户端开启：
 
 * `tcp_nodelay(true)`：禁用 Nagle 算法，撤单与下单包零等待直出。
 * `tcp_keepalive(30s)` + `pool_max_idle_per_host(8)` + `pool_idle_timeout(90s)`：保持热 TCP/TLS 长连接池复用，避免撤单时重复握手。
@@ -72,11 +72,11 @@ BK_SHADOW_EPOCH=2026-12-14-clob-v2
 
 ### 极速撤单热路径（零 `.await` 阻塞）
 
-策略触发撤单或维护窗口进入 `PreDrain` 时，内核同步调用 `Core::cancel` → `queue_venue_cancel` → `order_activity_notify.notify_waiters()`，热路径无磁盘 I/O 与 `.await` 挂起；执行器 [extensions/polymarket/src/live.rs](../extensions/polymarket/src/live.rs) 被 `Notify` 即刻唤醒，优先于新下单并发派发全部撤单（`tokio::task::JoinSet`），且永不受 429 入场退避节流。
+策略触发撤单或维护窗口进入 `PreDrain` 时，内核同步调用 `Core::cancel` → `queue_venue_cancel` → `order_activity_notify.notify_waiters()`，热路径无磁盘 I/O 与 `.await` 挂起；执行器 `extensions/polymarket/src/live.rs` 被 `Notify` 即刻唤醒，优先于新下单并发派发全部撤单（`tokio::task::JoinSet`），且永不受 429 入场退避节流。
 
 ### 盘口微观毒流风控与延迟衰减门禁
 
-[core/blitzkrieg_core/src/service/risk_admission/admission.rs](../core/blitzkrieg_core/src/service/risk_admission/admission.rs) 在 `place_gated` 中对新开仓买单（平仓/止损豁免）执行两道微秒级物理防御：
+`core/blitzkrieg_core/src/service/risk_admission/admission.rs` 在 `place_gated` 中对新开仓买单（平仓/止损豁免）执行两道微秒级物理防御：
 
 1. **Toxicity Guard（10× 抛压突增拒单）**：对比前档卖一量（`Book::ask_surge_ratio`），若卖一深度单 tick 暴增 ≥ 10 倍，立即以 `toxic_flow_ask_surge` 拒单并触发告警。
 2. **Latency Decay Penalty（P90 延迟衰减扣减）**：读取 `shadow_evolution.latency_edge_buffer_bps()`，若 `best_ask + P90 预期漂移 > buy_limit`，判定延迟后净边际转负并直接放弃入场。

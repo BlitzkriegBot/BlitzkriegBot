@@ -1,82 +1,104 @@
 ---
-title: 架构与运行模型
-description: 用一张分层图说明内核、策略、场地插件和面板如何协作，以及决策如何变成订单。
+title: TradingOS 架构总览
+description: 用微内核架构图拆解 ome-song 微内核、stone 回测引擎、PonyYiDan UI、StoreApi 与 NotifyPlugin 的物理隔离与零策略设计。
 outline: [2, 3]
 ---
 
-# 架构与运行模型
+# TradingOS 架构总览
 
-> **这页解决什么**：建立对 BlitzkriegBot 的整体图景，知道每一层允许做什么、禁止做什么。
-> **适合谁**：要用面板的交易者，以及要写策略或扩展的开发者。
-> **读完你能做什么**：分清策略、风控、账本和场地插件的边界，并找到更细的权威文档。
+> **原则：策略可以换，市场可以换，交易内核保持稳定。dry、backtest 与 live 永远运行同一份 Rust 内核、同一套风控与同一本账。**
 
-BlitzkriegBot 是给独立交易者用的 TradingOS。原则是：**策略可以换，市场可以换，交易内核保持稳定**。dry 和 live 走同一本账、同一套风控，差别只在场地是不是真的对外发单。
+BlitzkriegBot 采用**微内核 + 插件化**架构。核心进程不绑定任何具体交易所，也不内置任何写死的交易策略，所有扩展点通过强类型契约与沙箱边界严格隔离。
 
-## 分层
+## 一、微内核全景架构图
 
+```mermaid
+flowchart TB
+    subgraph UI["PonyYiDan 交互与运维层"]
+        WebUI["WebUI (Vue 3 + TS)"]
+        TUI["Rust TUI / CLI"]
+        HTTP["本机 HTTP 网关"]
+    end
+
+    subgraph Sandbox["策略与进化沙箱（零直连交易所）"]
+        Lua["Lua / Blueprint 策略包"]
+        CABI["C ABI v2 原生策略"]
+        Shadow["Shadow Evolution 2.0 影子引擎"]
+    end
+
+    subgraph Kernel["ome-song Rust 微内核（核心锁原子执行）"]
+        Regime["Regime Detector 市场状态感知器"]
+        Risk["RiskGate & LossBreaker 四道物理安全锁"]
+        OME["OME 订单与撮合引擎"]
+        Ledger["AccountLedgers 多账户物理隔离账本"]
+    end
+
+    subgraph Storage["持久化与通知外设"]
+        Store["StoreApi (SQLite WAL 事务)"]
+        Notify["NotifyPlugin (Telegram / 微信 ClawBot)"]
+    end
+
+    subgraph Venues["MarketPlugin 市场插件层 / 回测底座"]
+        Poly["Polymarket"]
+        Kalshi["Kalshi / PredictFun"]
+        Stone["stone 回测与历史盘口重放引擎"]
+    end
+
+    WebUI --> HTTP
+    TUI --> Kernel
+    HTTP -->|Unix Domain Socket JSON-RPC| Kernel
+
+    Lua -->|OrderIntent| Risk
+    CABI -->|OrderIntent| Risk
+    Shadow -.->|ArcSwap 零锁热参| Lua
+
+    Regime -->|开仓门禁| Risk
+    Risk --> OME
+    OME --> Ledger
+    Ledger -->|原子落盘| Store
+    Risk -->|风控/回撤告警| Notify
+
+    OME <--> Poly
+    OME <--> Kalshi
+    OME <--> Stone
 ```
-策略层（Blueprint / Lua 策略包）
-        │  只表达意图，不直接碰交易所
-        ▼
-内核（Rust）
-  评估 → 执行策略 → 风控门 / 账本 → 订单引擎（OME）
-        │
-        ▼
-场地插件（Polymarket / Kalshi / predict.fun / PolySimulator）
-        │
-        ▲
-面板与网关（Vue /panel + 本机 HTTP API + TUI）
-        │  Unix 域套接字 JSON-RPC
-        ▼
-                  同一个内核快照
-```
 
-| 层 | 负责什么 | 不负责什么 |
-|---|---|---|
-| **策略包** | 根据行情和持仓提出开平仓意图、调整参数 | 不跳过风控，不自己改账本，不直接调交易所 SDK |
-| **内核** | 规则、风控、订单、持仓、结算、对账、多账户隔离 | 不内置具体交易所协议，不把市场细节写死在核心里 |
-| **场地插件** | 发现市场、拉盘口、下单撤单、回报成交 | 不决定「该不该做」；那是策略 + 风控的事 |
-| **面板 / TUI / API** | 展示同一份内核快照，发出配置和操作命令 | 不另做一套账，不把模拟数字写成实盘 |
+## 二、五大核心子系统职责边界
 
-更细的分层、trait 与目录见 [内核架构说明](/rust-core/ARCHITECTURE)。
+| 子系统 | 角色定位 | 核心纪律（禁止越界） |
+| --- | --- | --- |
+| **`ome-song` 微内核** | 订单生命周期、风控闸门、多账户账本、市场状态感知与 UDS JSON-RPC 调度 | **零策略内核**：出厂不内置硬编码策略，热路径无 GC、无阻塞 I/O，参数读取走 `ArcSwap` 零锁路径 |
+| **`stone` 回测引擎** | 历史盘口重放、250ms+ 延迟与滑点穿透、样本外验真 | 复用实盘同一套内核、策略包与费率曲线，杜绝“回测一套逻辑、实盘另一套代码” |
+| **`PonyYiDan` UI** | Vue 3 WebUI、纯 Rust TUI 与本机 HTTP 网关 | 纯只读快照展示 + 显式 RPC 指令下发，绝不自建平行账本，不接触私钥明文 |
+| **`StoreApi`** | 账户配置、订单成交、风控参数与加密凭据持久化 | 统一收口于 SQLite 事务与 WAL 日志，状态变更遵循“先落盘后生效”的原子一致性 |
+| **`NotifyPlugin`** | 异常回撤、熔断触发、影子进化提案与实盘成交通知 | 独立异步通道（Telegram / 微信 ClawBot），通知超时或故障绝不阻塞实盘撮合热路径 |
 
-## 一条单子怎么走完
+更底层的 crate 划分、依赖方向门禁与模块目录见 [内核架构说明](/rust-core/ARCHITECTURE)。
 
-热路径可以概括成：
+## 三、物理级隔离与原子执行
 
-1. 场地把盘口交给内核；
-2. 内核评估已启用的策略，得到一份 intent；
-3. 执行策略与风控门（RiskGate）检查账户、限额、冻结和重复下单；
-4. 通过之后，OME 把订单交给对应场地插件；
-5. 成交、挂单生效、撤单回报再回到内核记账，并出现在面板上。
+1. **多账户物理隔离**：单进程可同时托管多个独立账户，每个账户拥有独立的 `AccountLedger` 账本、独立的风控限额与冻结闸门，以及独立的场地绑定（跨账户平仓在内核级被硬拒绝）。
+2. **零策略内核与沙箱防爆**：所有 Lua 策略在受限内存与指令预算沙箱中执行，文件入口经 `manifest.json` SHA-256 校验；策略崩溃或越界仅隔离该策略实例，绝不拖垮内核与其他账户。
+3. **决策与下单的原子性**：内核以核心锁保护“盘口摄入 → 策略评估 → 风控核验 → 订单路由”的原子节拍，而落盘、审计与通知全部卸载至后台异步队列，详见 [延迟与带宽](/latency-and-bandwidth) 与 [异步落盘与崩溃窗口](/perf/async-persistence)。
 
-0.4.3 对这条路径做了延迟和流量优化：交易与查询分成两条通道、签名改用受守护的本机时钟、盘口请求启用 gzip 和自适应轮询、落盘与审计改走后台。详见[延迟与带宽](/latency-and-bandwidth)。
+## 四、一条订单的完整热路径
 
-::: info 决策和下单是原子的
-内核用一把核心锁保证「这一拍的决策和由此产生的下单」不会被交错打乱。优化热路径时不会拆掉这层原子性。
-:::
+1. **行情摄入**：场地插件将 L2 盘口快照与现货价格推送至内核；`Regime Detector` 同步更新当前市场状态。
+2. **意图生成**：已启用的策略包读取只读上下文，产出标准化的 `OrderIntent`（禁止包含私自止损覆盖键）。
+3. **四道物理闸门**：`RiskGate` 依次校验账户状态、单笔/组合名义上限、日亏熔断与市场恐慌状态；任何一条不满足立即拒绝并写入 `intents.jsonl` 审计日志。
+4. **撮合与记账**：通过闸门的订单由 `OME` 路由至对应场地插件（或在 `stone` 回测中进入延迟队列撮合），成交回报实时更新 `AccountLedger` 并经 `StoreApi` 事务落盘。
 
-## 一个进程里可以同时跑什么
+## 五、三套对外契约 API
 
-一个内核进程可以同时：
+| 契约接口 | 面向角色 | 权威文档 |
+| --- | --- | --- |
+| **BlitzkriegStrategy API** | 编写交易策略（Lua / Blueprint / Rust C ABI v2） | [策略编写指南](/rust-core/STRATEGY_GUIDE) |
+| **BlitzkriegExtension API** | 接入新交易所、数据源或通知插件 | [扩展开发指南](/rust-core/EXTENSION_GUIDE) |
+| **BlitzkriegUIKit & IPC** | 面板、TUI 与外部自动化控制 | [面板与 API](/panel-and-api)、[内核接口契约](/rust-core/INTERFACES) |
 
-- 挂 **多个账户**，每个账户有自己的账本、风控闸门和场地绑定；
-- 挂 **多个场地插件**（例如一边 Polymarket、一边 Kalshi）；
-- 跟踪 **多个轮次**（5 分钟、15 分钟等），换轮时不得误清其他场地的行情；
-- 按「账户 × 策略」启用 **多份策略实例**。
+## 六、延伸阅读
 
-账户是隔离单位，详见[多账户与隔离](/accounts)。
-
-## 三套对外 API
-
-| 名称 | 给谁用 | 权威文档 |
-|---|---|---|
-| **BlitzkriegStrategy API** | 写策略（Rust / Lua，C ABI v2） | [策略编写指南](/rust-core/STRATEGY_GUIDE) |
-| **BlitzkriegExtensionAPI** | 接一个新市场或数据源 | [扩展开发指南](/rust-core/EXTENSION_GUIDE) |
-| **BlitzkriegUIKit** | 面板、TUI、本机 HTTP 网关 | [面板与 API](/panel-and-api)、[接口契约](/rust-core/INTERFACES) |
-
-## 相关页面
-
-- [功能与验证范围](/FEATURES)
+- [像文艺复兴一样交易](/renaissance-philosophy)
+- [多账户与隔离](/accounts)
 - [账本与风控](/risk-and-ledger)
-- [运行与升级](/operations)
+- [功能与验证范围](/FEATURES)

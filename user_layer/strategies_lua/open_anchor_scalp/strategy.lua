@@ -233,7 +233,10 @@ function bk_evaluate()
         round_first_tl = round.time_left_sec
     end
 
-    local now_ms = bk.now_ms and bk.now_ms() or 0
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then
+        return out
+    end
     local params = bk.params() or {}
     local min_px = num_param(params, "min_entry_px", 0.35)
     local max_px = num_param(params, "max_entry_px", 0.45)
@@ -268,13 +271,12 @@ function bk_evaluate()
         end
     end
 
-    -- 2) Only enter inside the first 5..open_win seconds of the round
-    local elapsed = round_first_tl - round.time_left_sec
-    if elapsed < 5 or elapsed > open_win then
-        return out
-    end
-
     for _, market in ipairs(bk.markets()) do
+        -- 2) Only enter inside the true first 5..open_win seconds of the round
+        local dur = tonumber(market.round_duration_sec)
+        local elapsed = (dur ~= nil and dur > 0)
+            and (dur - round.time_left_sec)
+            or (round_first_tl - round.time_left_sec)
         local sp = (bk.spot ~= nil and market.asset ~= nil) and tonumber(bk.spot(market.asset)) or nil
         if sp ~= nil and sp > 0 and round_open_spot[market.asset] == nil then
             round_open_spot[market.asset] = sp
@@ -282,7 +284,9 @@ function bk_evaluate()
         local cond = market.condition_id
         local up_held = market.up_token ~= nil and held[market.up_token] ~= nil
         local dn_held = market.down_token ~= nil and held[market.down_token] ~= nil
-        if cond ~= nil and not traded_cond[cond] and not up_held and not dn_held and sp ~= nil then
+        if elapsed >= 5 and elapsed <= open_win
+            and cond ~= nil and not traded_cond[cond] and not up_held and not dn_held and sp ~= nil
+        then
             local open_sp = round_open_spot[market.asset]
             local drift_bps = (open_sp ~= nil and open_sp > 0)
                 and (math.abs(sp - open_sp) / open_sp * 10000)

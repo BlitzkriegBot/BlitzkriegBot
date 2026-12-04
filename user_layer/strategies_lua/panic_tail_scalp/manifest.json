@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "849efd7be3acbb94c99eb94913a7da4d654c1caf1e66e831cec51ba396ae58c1",
+  "sha256": "6bd9881c96f85a518bae7e0f01e28fd3fd76b11ec5adbf95f28a9ed0f7ec10fa",
   "author": "BlitzkriegBot",
   "description": "Long-volatility panic tail scalper (inverse of late_favorite). Active during high-volatility regimes: buys cheap underpriced underdog contracts in 0.10-0.22 when spot shows a short-term bounce/stabilization, then scalps +60% rebound or exits via -35% stop / 90s time stop. Exempt from SpotPanicGuard by default.",
   "holds_to_settlement": false,

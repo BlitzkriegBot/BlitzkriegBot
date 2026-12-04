@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "30a6fd096c8fab0bd12e05ff6163f9757490816bde7c7a3df9e726883775f200",
+  "sha256": "0987b768e5375b433df3728e84dcb70278c6b568ebc067286c161dbc4bcba273",
   "author": "BlitzkriegBot",
   "description": "Spot-impulse second-order momentum scalper for the high-Gamma 0.35-0.65 zone. Enters on verified 3s Binance spot breakouts (>= min_spot_impulse_bps) with tight spread (<= max_spread), and exits via 2-tick trailing profit lock, spot-slope reversal, hard stop-loss, or 40s time stop.",
   "holds_to_settlement": false,

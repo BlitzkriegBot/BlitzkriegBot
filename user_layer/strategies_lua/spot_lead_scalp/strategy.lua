@@ -174,7 +174,9 @@ end
 local spot_hist = {}     -- asset -> { { t = ms, p = num } }
 local entry_at = {}      -- token -> ms
 local peak_bid = {}      -- token -> best bid seen while held
+local last_entry = {}    -- token -> ms
 local last_exit = {}     -- token -> ms
+local round_entries = {} -- condition_id -> count
 local slot_seen = nil
 
 local function num_param(params, key, fallback)
@@ -193,7 +195,7 @@ local function fmt_px(p)
 end
 
 local function record_spot(asset, now_ms)
-    if asset == nil or bk.spot == nil then return nil end
+    if asset == nil or bk.spot == nil or now_ms <= 0 then return nil end
     local sp = tonumber(bk.spot(asset))
     if sp == nil or sp <= 0 then return nil end
     local h = spot_hist[asset]
@@ -213,7 +215,7 @@ end
 
 local function spot_move_bps(asset, window_ms, cur_sp, now_ms)
     local h = spot_hist[asset]
-    if h == nil or #h == 0 or cur_sp == nil or cur_sp <= 0 then return 0 end
+    if h == nil or #h < 2 or cur_sp == nil or cur_sp <= 0 then return 0 end
     local ref = nil
     for i = 1, #h do
         if (now_ms - h[i].t) <= window_ms then
@@ -250,7 +252,9 @@ function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
         entry_at = {}
         peak_bid = {}
+        last_entry = {}
         last_exit = {}
+        round_entries = {}
         slot_seen = round.slot
     end
 end
@@ -264,11 +268,16 @@ function bk_evaluate()
     if slot_seen ~= round.slot then
         entry_at = {}
         peak_bid = {}
+        last_entry = {}
         last_exit = {}
+        round_entries = {}
         slot_seen = round.slot
     end
 
-    local now_ms = bk.now_ms and bk.now_ms() or 0
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then
+        return out
+    end
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.35)
     local max_px = num_param(params, "max_px", 0.65)
@@ -280,6 +289,7 @@ function bk_evaluate()
     local max_hold_ms = int_param(params, "max_hold_sec", 40) * 1000
     local min_tl = int_param(params, "min_time_left", 150)
     local cooldown_ms = int_param(params, "cooldown_sec", 20) * 1000
+    local max_entries = int_param(params, "max_entries_per_round", 4)
 
     local held = held_index()
     for tok in pairs(entry_at) do
@@ -329,9 +339,11 @@ function bk_evaluate()
     -- 2) Enter on clean 3s spot impulse in 0.35-0.65 high-Gamma band
     for _, market in ipairs(bk.markets()) do
         local sp = record_spot(market.asset, now_ms)
+        local cond = market.condition_id
+        local used = (cond ~= nil and round_entries[cond]) or 0
         local up_held = market.up_token ~= nil and held[market.up_token] ~= nil
         local dn_held = market.down_token ~= nil and held[market.down_token] ~= nil
-        if not up_held and not dn_held and sp ~= nil then
+        if cond ~= nil and used < max_entries and not up_held and not dn_held and sp ~= nil then
             local mv_3s = spot_move_bps(market.asset, 3200, sp, now_ms)
             local target_tok = nil
             if mv_3s >= min_impulse then
@@ -339,9 +351,11 @@ function bk_evaluate()
             elseif mv_3s <= -min_impulse then
                 target_tok = market.down_token
             end
-            local cooled = target_tok ~= nil
+            local exit_cooled = target_tok ~= nil
                 and (last_exit[target_tok] == nil or (now_ms - last_exit[target_tok]) >= cooldown_ms)
-            if target_tok ~= nil and cooled then
+            local entry_cooled = target_tok ~= nil
+                and (last_entry[target_tok] == nil or (now_ms - last_entry[target_tok]) >= cooldown_ms)
+            if target_tok ~= nil and exit_cooled and entry_cooled then
                 local book = bk.book(target_tok)
                 if book ~= nil and book.fresh == true then
                     local bid = tonumber(book.best_bid)
@@ -349,6 +363,8 @@ function bk_evaluate()
                     if bid ~= nil and ask ~= nil and ask >= min_px and ask <= max_px then
                         local spread = ask - bid
                         if spread >= 0 and spread <= max_spread then
+                            last_entry[target_tok] = now_ms
+                            round_entries[cond] = used + 1
                             out.entries[#out.entries + 1] = {
                                 token = target_tok,
                                 price = fmt_px(ask),

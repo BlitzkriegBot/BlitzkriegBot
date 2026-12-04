@@ -172,7 +172,9 @@ end
 -- END common/decimal.lua
 
 local entry_meta = {}    -- token -> { at_ms = num, spot = num, is_up = bool }
+local last_entry = {}    -- token -> ms
 local last_exit = {}     -- token -> ms
+local round_entries = {} -- condition_id -> count
 local slot_seen = nil
 
 local function num_param(params, key, fallback)
@@ -214,7 +216,9 @@ end
 function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
         entry_meta = {}
+        last_entry = {}
         last_exit = {}
+        round_entries = {}
         slot_seen = round.slot
     end
 end
@@ -227,11 +231,16 @@ function bk_evaluate()
     end
     if slot_seen ~= round.slot then
         entry_meta = {}
+        last_entry = {}
         last_exit = {}
+        round_entries = {}
         slot_seen = round.slot
     end
 
-    local now_ms = bk.now_ms and bk.now_ms() or 0
+    local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
+    if now_ms <= 0 then
+        return out
+    end
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.30)
     local max_px = num_param(params, "max_px", 0.70)
@@ -243,6 +252,7 @@ function bk_evaluate()
     local max_hold_ms = int_param(params, "max_hold_sec", 25) * 1000
     local min_tl = int_param(params, "min_time_left", 180)
     local cooldown_ms = int_param(params, "cooldown_sec", 10) * 1000
+    local max_entries = int_param(params, "max_entries_per_round", 6)
 
     local held = held_index()
     for tok in pairs(entry_meta) do
@@ -293,15 +303,18 @@ function bk_evaluate()
 
     -- 2) Quote Maker bid on the stronger OBI side in 0.30-0.70 when spread >= min_spread
     for _, market in ipairs(bk.markets()) do
+        local cond = market.condition_id
+        local used = (cond ~= nil and round_entries[cond]) or 0
         local up_held = market.up_token ~= nil and held[market.up_token] ~= nil
         local dn_held = market.down_token ~= nil and held[market.down_token] ~= nil
-        if not up_held and not dn_held then
+        if cond ~= nil and used < max_entries and not up_held and not dn_held then
             local best_leg = nil
             local legs = { market.up_token, market.down_token }
             for i = 1, #legs do
                 local tok = legs[i]
-                local cooled = last_exit[tok] == nil or (now_ms - last_exit[tok]) >= cooldown_ms
-                if tok ~= nil and cooled then
+                local exit_cooled = last_exit[tok] == nil or (now_ms - last_exit[tok]) >= cooldown_ms
+                local entry_cooled = last_entry[tok] == nil or (now_ms - last_entry[tok]) >= cooldown_ms
+                if tok ~= nil and exit_cooled and entry_cooled then
                     local book = bk.book(tok)
                     if book ~= nil and book.fresh == true then
                         local bid = tonumber(book.best_bid)
@@ -319,6 +332,8 @@ function bk_evaluate()
                 end
             end
             if best_leg ~= nil then
+                last_entry[best_leg.token] = now_ms
+                round_entries[cond] = used + 1
                 out.entries[#out.entries + 1] = {
                     token = best_leg.token,
                     price = fmt_px(best_leg.bid),

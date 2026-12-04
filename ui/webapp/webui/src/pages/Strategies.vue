@@ -22,7 +22,7 @@
  */
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import { AlertTriangle, ChevronDown, Pencil, Plus, Search, ShieldCheck, ShieldOff, SlidersHorizontal } from '@/components/ui/icons'
+import { AlertTriangle, ChevronDown, Pencil, Plus, Search, ShieldCheck, ShieldOff, SlidersHorizontal } from 'lucide-vue-next'
 import { api, type StrategyStatsRow } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'
 import { useStrategyParamsStore } from '@/stores/strategy-params'

@@ -5,7 +5,7 @@
  * AES-256-GCM 加密落库并热重载 NotifyDispatcher，绝不向前端回显明文。
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Bell, ExternalLink, QrCode, RefreshCw, Send, ShieldCheck, Trash2, X } from '@/components/ui/icons'
+import { Bell, ExternalLink, QrCode, RefreshCw, Send, ShieldCheck, Trash2, X } from 'lucide-vue-next'
 import { api } from '@/api/client'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'

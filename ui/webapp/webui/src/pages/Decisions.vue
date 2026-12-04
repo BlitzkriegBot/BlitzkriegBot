@@ -7,7 +7,7 @@
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import { Gavel } from '@/components/ui/icons'
+import { Gavel } from 'lucide-vue-next'
 import { useIntentAuditStore } from '@/stores/intent-audit'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'

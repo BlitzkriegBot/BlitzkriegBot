@@ -19,7 +19,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { RefreshCw, LockOpen, Minus, Plug } from '@/components/ui/icons'
+import { RefreshCw, LockOpen, Minus, Plug } from 'lucide-vue-next'
 import {
   api,
   type ExecutionPolicySectionDoc,

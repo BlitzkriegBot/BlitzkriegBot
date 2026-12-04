@@ -9,7 +9,7 @@
  * 未绑定 faces stay gated by the same named props so the 清空 semantics stay
  * greppable (hft-venue-switch 门禁扫的就是这些消费点).
  */
-import { TrendingUp, TrendingDown } from '@/components/ui/icons'
+import { TrendingUp, TrendingDown } from 'lucide-vue-next'
 import type { AssetBook, MarketPrice } from '@/api/client'
 import Card from '@/components/ui/card/Card.vue'
 import Badge from '@/components/ui/badge/Badge.vue'

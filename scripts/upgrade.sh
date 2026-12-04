@@ -115,7 +115,7 @@ case "$(uname -s)" in
   Darwin) DYLIB_EXT="dylib" ;;
   *)      DYLIB_EXT="so" ;;
 esac
-ARTIFACTS="blitzkrieg blitzkrieg-core libpolymarket_extension.$DYLIB_EXT ui_kit_panel"
+ARTIFACTS="blitzkrieg blitzkrieg-core blitzkrieg-strategy-miner libpolymarket_extension.$DYLIB_EXT ui_kit_panel"
 # Checkout-relative trees that ship with a release but are not built here (#252).
 # `user_layer/strategies` is absent because that tree ships no strategies any
 # more: it is the empty drop-point for an operator's own crate (see its README),
@@ -466,8 +466,8 @@ if [ "$NEED_CORE" = "1" ]; then
   if [ "$FULL_WORKSPACE" = "1" ]; then
     ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked )
   else
-    # Build only the runtime packages shipped by ARTIFACTS (skip unused tools/extensions/bins).
-    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension )
+    # Build all runtime & tool-plugin binaries shipped by ARTIFACTS so plugins upgrade with the package.
+    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension -p blitzkrieg-strategy-miner )
   fi
 else
   echo "skipping workspace Rust build (unchanged)"

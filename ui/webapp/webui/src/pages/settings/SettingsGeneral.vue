@@ -6,7 +6,7 @@
  * 提示音、行情快速轮询）。
  */
 import { computed, onMounted, ref } from 'vue'
-import { Copy, Check, KeyRound, RefreshCw, ShieldCheck, ShieldAlert, ShieldQuestion, LogOut, Info, SlidersHorizontal, RotateCcw, FileKey } from '@/components/ui/icons'
+import { Copy, Check, KeyRound, RefreshCw, ShieldCheck, ShieldAlert, ShieldQuestion, LogOut, Info, SlidersHorizontal, RotateCcw, FileKey } from 'lucide-vue-next'
 import { getToken, loginAt, logout, ping, probeSession, api } from '@/api/client'
 import type { ResetTradingResultDoc } from '@/api/client'
 import { adjudicateSession } from '@/lib/session'

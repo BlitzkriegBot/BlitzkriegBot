@@ -7,7 +7,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   RefreshCw, ShieldCheck, TerminalSquare, Play, RotateCw, Square, Info, Server, Network,
-} from '@/components/ui/icons'
+} from 'lucide-vue-next'
 import { api, type CommandDoc } from '@/api/client'
 import { readNetCheck } from '@/lib/net-check'
 import { usePanelStore } from '@/stores/panel'

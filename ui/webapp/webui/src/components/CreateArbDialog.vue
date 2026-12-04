@@ -49,7 +49,7 @@
  * 账户说成独立执行体的旧词（见 arb-dialog-v2 gate 的禁词表）。
  */
 import { computed, ref, watch } from 'vue'
-import { Link2, SlidersHorizontal, Wallet, Zap } from '@/components/ui/icons'
+import { Link2, SlidersHorizontal, Wallet, Zap } from 'lucide-vue-next'
 import {
   api,
   type PluginCredentialRowDoc,

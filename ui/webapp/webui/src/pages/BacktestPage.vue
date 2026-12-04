@@ -9,7 +9,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { EChartsOption } from 'echarts'
-import { Download, HardDriveDownload, Play, RefreshCw, Trash2 } from '@/components/ui/icons'
+import { Download, HardDriveDownload, Play, RefreshCw, Trash2 } from 'lucide-vue-next'
 import { api, ApiError } from '@/api/client'
 import type { BacktestDataset } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'

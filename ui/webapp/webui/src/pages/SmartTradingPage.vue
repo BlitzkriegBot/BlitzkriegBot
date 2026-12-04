@@ -22,7 +22,7 @@ import {
   Save,
   Search,
   SlidersHorizontal,
-} from '@/components/ui/icons'
+} from 'lucide-vue-next'
 import {
   api,
   ApiError,

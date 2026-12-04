@@ -7,7 +7,7 @@
  */
 import { ref } from 'vue'
 import type { ExecutionPolicyPreviewDoc, PolicyRuleView, PolicyThenView } from '@/api/client'
-import { Plus, RotateCcw } from '@/components/ui/icons'
+import { Plus, RotateCcw } from 'lucide-vue-next'
 import { dateTime } from '@/lib/format'
 import { clonePlain } from '@/lib/clone-plain'
 import Badge from '@/components/ui/badge/Badge.vue'

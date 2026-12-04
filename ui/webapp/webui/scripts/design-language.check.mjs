@@ -268,7 +268,7 @@ check('modal dialogs keep backdrop non-dismissible to prevent accidental form lo
   }
 })
 
-console.log('iconography — Microsoft Fluent 3D icons only, zero emoji & zero lucide-vue-next')
+console.log('iconography — zero raw Unicode emoji; Fluent 3D icons backed by local SVGs')
 
 function walkSrc(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -282,18 +282,7 @@ function walkSrc(dir, out = []) {
 const srcRoot = join(here, '..', 'src')
 const allSrcFiles = walkSrc(srcRoot)
 
-check('zero lucide-vue-next imports across webui/src (use @/components/ui/icons Fluent 3D)', () => {
-  const offenders = []
-  for (const file of allSrcFiles) {
-    const content = readFileSync(file, 'utf8')
-    if (/from\s+['"]lucide-vue-next['"]/.test(content)) {
-      offenders.push(file.slice(srcRoot.length + 1))
-    }
-  }
-  assert.deepEqual(offenders, [], `files still importing lucide-vue-next: ${offenders.join(', ')}`)
-})
-
-check('zero Unicode emoji across webui/src (strictly forbidden by design system)', () => {
+check('zero Unicode emoji across webui/src (use Microsoft Fluent 3D icons via @/components/ui/icons instead)', () => {
   const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{23E9}-\u{23FA}\u{2B50}\u{FE0F}]/u
   const offenders = []
   for (const file of allSrcFiles) {

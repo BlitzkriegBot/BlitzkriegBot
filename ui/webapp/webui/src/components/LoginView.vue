@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** Login gate — user/password against the gateway, gold identity, glass card. */
 import { ref } from 'vue'
-import { KeyRound, User, LogIn } from '@/components/ui/icons'
+import { KeyRound, User, LogIn } from 'lucide-vue-next'
 import { login } from '@/api/client'
 import Button from '@/components/ui/button/Button.vue'
 import Input from '@/components/ui/input/Input.vue'

@@ -10,7 +10,7 @@
  * 不变。
  */
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Moon, Sun, SunMoon, Bell, BellOff, LogOut, Radio } from '@/components/ui/icons'
+import { Moon, Sun, SunMoon, Bell, BellOff, LogOut, Radio } from 'lucide-vue-next'
 import { useIntervalFn, useNow } from '@vueuse/core'
 import { usePanelStore } from './stores/panel'
 import { hasToken, getToken, logout, ping } from './api/client'

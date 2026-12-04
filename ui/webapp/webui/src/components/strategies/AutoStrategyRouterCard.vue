@@ -9,7 +9,7 @@
  *   与系统资金风控，平仓与止损始终放行。
  */
 import { computed, onMounted, ref, watch } from 'vue'
-import { Activity, ShieldAlert, Sparkles, Zap } from '@/components/ui/icons'
+import { Activity, ShieldAlert, Sparkles, Zap } from 'lucide-vue-next'
 import { api } from '@/api/client'
 import type { StrategyAutoRouteStatusDoc } from '@/api/strategy'
 import { usePanelStore } from '@/stores/panel'

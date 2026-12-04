@@ -412,31 +412,14 @@ impl Core {
             };
         }
 
-        let installed: std::collections::HashSet<String> =
-            self.strategy_names().into_iter().collect();
-        let managed: std::collections::HashSet<&str> = self
-            .spot_panic_guard
-            .managed_strategies()
-            .iter()
-            .copied()
-            .collect();
-        let installed_managed: Vec<String> = self
-            .spot_panic_guard
-            .managed_strategies()
-            .iter()
-            .filter(|s| installed.contains(**s))
-            .map(|s| (*s).to_string())
-            .collect();
-        if installed_managed.is_empty() {
-            return AutoRouteSyncReport {
-                regime,
-                applied: false,
-                target_strategies: Vec::new(),
-                enabled: Vec::new(),
-                disabled: Vec::new(),
-                kept_exits_only: Vec::new(),
-            };
-        }
+        let all_installed: Vec<String> = self.strategy_names();
+        let installed: std::collections::HashSet<String> = all_installed.iter().cloned().collect();
+        // Only `cross_venue_arb` (dedicated Cross-Venue Arb workbench) is
+        // exempt from being turned off when auto-routing is active; every
+        // other installed strategy (including `twap_sniper`, momentum, etc.)
+        // is strictly governed by the active regime's target list.
+        const AUTO_ROUTE_EXEMPT: &[&str] = &["cross_venue_arb"];
+        let is_exempt = |name: &str| AUTO_ROUTE_EXEMPT.contains(&name);
 
         // Base target set from current Regime, filtered to installed + compatible.
         let mut target: Vec<String> = self
@@ -504,11 +487,23 @@ impl Core {
             target = filtered;
         }
 
+        if target.is_empty() {
+            return AutoRouteSyncReport {
+                regime,
+                applied: false,
+                target_strategies: Vec::new(),
+                enabled: Vec::new(),
+                disabled: Vec::new(),
+                kept_exits_only: Vec::new(),
+            };
+        }
+
         let target_set: std::collections::HashSet<&str> =
             target.iter().map(|s| s.as_str()).collect();
         let reason = format!("auto_route({regime})");
 
         // 1. Sync per-account SQLite & scope assignments (drives WebUI strategy switches).
+        // Strictly keep only `target` (+ exempt `cross_venue_arb` if already active).
         let mut kept_exits_only = Vec::new();
         if self.account_risk_db.is_some() {
             let active_accounts: Vec<(crate::account::AccountId, Vec<String>)> = self
@@ -521,7 +516,7 @@ impl Core {
             for (acct_id, current) in active_accounts {
                 let mut next: Vec<String> = current
                     .iter()
-                    .filter(|s| !managed.contains(s.as_str()))
+                    .filter(|s| is_exempt(s.as_str()))
                     .cloned()
                     .collect();
                 for s in &target {
@@ -552,12 +547,15 @@ impl Core {
             }
         }
 
-        // 2. Sync global engine toggles for every installed managed strategy.
+        // 2. Sync global engine toggles across ALL installed non-exempt strategies.
         let before_enabled: std::collections::HashSet<String> =
             self.enabled_strategy_names().into_iter().collect();
         let mut enabled = Vec::new();
         let mut disabled = Vec::new();
-        for name in &installed_managed {
+        for name in &all_installed {
+            if is_exempt(name.as_str()) {
+                continue;
+            }
             let want = target_set.contains(name.as_str());
             let was = before_enabled.contains(name);
             if want != was && self.set_strategy_enabled(name, want) {
@@ -645,19 +643,21 @@ mod auto_route_tests {
                 "open_anchor_scalp",
                 "obi_micro_reversion",
                 "panic_tail_scalp",
-                "custom_unrelated_lab",
+                "twap_sniper",
+                "cross_venue_arb",
             ] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
             }
-            engine.set_strategy_enabled("custom_unrelated_lab", true);
+            engine.set_strategy_enabled("twap_sniper", true);
+            engine.set_strategy_enabled("cross_venue_arb", true);
             engine.set_strategy_enabled("panic_tail_scalp", true);
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime: enables normal-confidence strategies, disables panic_tail_scalp,
-        // and leaves custom_unrelated_lab untouched.
+        // Normal regime: enables normal-confidence strategies, disables both
+        // panic_tail_scalp and non-target twap_sniper, and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
@@ -665,7 +665,8 @@ mod auto_route_tests {
         assert!(en1.contains(&"late_favorite".to_string()));
         assert!(en1.contains(&"gamma_spread_scalp".to_string()));
         assert!(!en1.contains(&"panic_tail_scalp".to_string()));
-        assert!(en1.contains(&"custom_unrelated_lab".to_string()));
+        assert!(!en1.contains(&"twap_sniper".to_string()));
+        assert!(en1.contains(&"cross_venue_arb".to_string()));
 
         // Trigger Extreme_Panic (-2.5% BTC drop in 1m) and advance tick -> automatic switch!
         core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
@@ -675,15 +676,17 @@ mod auto_route_tests {
         let en2 = core.enabled_strategy_names();
         assert!(!en2.contains(&"late_favorite".to_string()));
         assert!(!en2.contains(&"gamma_spread_scalp".to_string()));
+        assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_tail_scalp".to_string()));
         assert!(en2.contains(&"obi_micro_reversion".to_string()));
-        assert!(en2.contains(&"custom_unrelated_lab".to_string()));
+        assert!(en2.contains(&"cross_venue_arb".to_string()));
 
         // After full cooldown (1800s), tick recovers back to Normal -> re-enables late_favorite!
         core.tick(t0 + 1_802_000).expect("tick");
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"late_favorite".to_string()));
         assert!(!en3.contains(&"panic_tail_scalp".to_string()));
-        assert!(en3.contains(&"custom_unrelated_lab".to_string()));
+        assert!(!en3.contains(&"twap_sniper".to_string()));
+        assert!(en3.contains(&"cross_venue_arb".to_string()));
     }
 }

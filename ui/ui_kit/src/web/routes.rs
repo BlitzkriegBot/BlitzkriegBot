@@ -363,7 +363,14 @@ impl WebServer {
                 self.proxy_backtest_body("strategy.params.set", &req.body)
             }
             ("GET", "/api/strategy-auto-route") => {
-                self.proxy_read("strategy.auto_route.status", serde_json::json!({}))
+                let mut params = serde_json::Map::new();
+                if let Some(a) = req.query_param("accountId") {
+                    params.insert("accountId".into(), serde_json::Value::String(a));
+                }
+                self.proxy_read(
+                    "strategy.auto_route.status",
+                    serde_json::Value::Object(params),
+                )
             }
             ("POST", "/api/strategy-auto-route/set") => {
                 self.proxy_backtest_body("strategy.auto_route.set", &req.body)

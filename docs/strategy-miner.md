@@ -14,13 +14,13 @@ outline: [2, 3]
 
 BlitzkriegBot 坚持 **微内核 + 契约化插件** 原则：交易内核（`core/blitzkrieg_core`）只负责订单引擎、风控、账本与撮合状态机，绝不混入离线语料清洗、批量回测编排或链上数据拉取等重型外围任务。
 
-随着 `tools/` 目录演化出多个独立工具（如策略挖掘引擎 `extensions/strategy_miner` 与链上历史拉取器 `tools/onchain_pull`），系统在无 I/O 叶子契约 `core/bk_contract/src/tool.rs` 中引入了统一的 **`ToolPlugin` API**（配套 `ToolPluginRegistry` 与 `ExtensionType::Tool`），与市场插件（`MarketPlugin`）、通知插件（`NotifyPlugin`）并列成为三大标准插件面：
+随着 `tools/` 目录演化出多个独立工具（如策略挖掘引擎 `extensions/strategy_miner` 与链上历史拉取器 `extensions/onchain_pull`），系统在无 I/O 叶子契约 `core/bk_contract/src/tool.rs` 中引入了统一的 **`ToolPlugin` API**（配套 `ToolPluginRegistry` 与 `ExtensionType::Tool`），与市场插件（`MarketPlugin`）、通知插件（`NotifyPlugin`）并列成为三大标准插件面：
 
 | 插件面 | 契约位置 | 职责边界 | 典型实现 |
 | --- | --- | --- | --- |
 | **市场插件** `MarketPlugin` | `core/bk_contract` + `core/market_api` | 行情、发现、下单、对账 | `extensions/polymarket`、`kalshi`、`predictfun`、`polysimulator` |
 | **通知插件** `NotifyPlugin` | `core/bk_contract/src/notify.rs` | 异步告警推送与冷却防轰炸 | `extensions/notify_telegram`、`extensions/notify_wecom` |
-| **工具插件** `ToolPlugin` | `core/bk_contract/src/tool.rs` | 离线研究、策略挖掘、链上数据拉取与只读健康探测 | `extensions/strategy_miner`、`tools/onchain_pull` |
+| **工具插件** `ToolPlugin` | `core/bk_contract/src/tool.rs` | 离线研究、策略挖掘、链上数据拉取与只读健康探测 | `extensions/strategy_miner`、`extensions/onchain_pull` |
 
 `ToolPlugin` 运行时只接收窄化的 `ToolContext`（`workspace_root`、`state_dir`、可选 `kernel_socket`、`dry_run`），**永远拿不到**账户私钥、签名器、OME 内部状态或直接下单能力。
 
@@ -82,7 +82,7 @@ cargo build --release --bin blitzkrieg-core --bin blitzkrieg-strategy-miner
 当前 `tools/` 目录下的全部工具均已实现 `bk_contract::ToolPlugin`：
 
 - **`strategy_miner`**（`extensions/strategy_miner/src/tool_plugin.rs`，分类 `strategy_mining`）：声明动作 `status`、`seeds`、`screen`、`mine`；支持单次执行、后台守护、IPC 闭环、读取归档与生成策略。
-- **`onchain_pull`**（`tools/onchain_pull/src/tool_plugin.rs`，分类 `data_acquisition`）：声明动作 `list`、`pull`；封装 Polymarket Data / Gamma / CLOB 链上历史拉取与回测 JSONL 转换。
+- **`onchain_pull`**（`extensions/onchain_pull/src/tool_plugin.rs`，分类 `data_acquisition`）：声明动作 `list`、`pull`；封装 Polymarket Data / Gamma / CLOB 链上历史拉取与回测 JSONL 转换。
 
 在 WebUI 中，这两项能力分为清晰的只读与控制入口：
 

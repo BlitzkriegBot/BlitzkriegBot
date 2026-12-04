@@ -14,7 +14,7 @@ outline: [2, 3]
 
 - **独立策略挖掘引擎与统一工具类插件 API（PR #498、#499）**：
   - 新增 `extensions/strategy_miner`（`blitzkrieg-strategy-miner`），提供 8 大行情机制种子库、确定性变异、合规 Lua 策略包生成与签名、Stone 权威 `+EV` 回测淘汰及内核 IPC 热重载闭环；详见 [策略挖掘引擎与工具类插件](/strategy-miner)。
-  - 在 `core/bk_contract/src/tool.rs` 新增 `ToolPlugin` / `ToolPluginRegistry` 契约，将 `extensions/strategy_miner` 与 `tools/onchain_pull` 全部迁移至统一工具插件面；网关新增 `/api/strategy-miner/{status,run,stop}` 与只读 `GET /api/tool-plugins`，WebUI 进化页新增策略挖掘控制台，插件页新增只读工具插件清单与实时健康探测。
+  - 在 `core/bk_contract/src/tool.rs` 新增 `ToolPlugin` / `ToolPluginRegistry` 契约，将 `extensions/strategy_miner` 与 `extensions/onchain_pull` 全部迁移至统一工具插件面；网关新增 `/api/strategy-miner/{status,run,stop}` 与只读 `GET /api/tool-plugins`，WebUI 进化页新增策略挖掘控制台，插件页新增只读工具插件清单与实时健康探测。
 - **Polymarket 实盘对账空 Decimal 容错与 `LTE=` 游标护栏（PR #496）**：恢复 `/data/orders` 与 `/data/trades` 的原始 JSON 宽容解析，修复空小数字符串触发账户误冻结的问题，并在终止游标 `"LTE="` 处停止翻页。
 - **策略库精简与执行修复（PR #493、#495）**：修复 `build_lua_scope` 漏传 `entry_maker` 及剥头皮策略高频刷单/现货过滤缺陷，精简 8 个已证伪/冗余策略（保留 `consensus_favorite` 与 `whale_follow`）并修复恐慌冷却倒计时。
 
@@ -23,7 +23,7 @@ outline: [2, 3]
 0.4.2 → 0.4.3 的核心升级主线：
 
 - **智能交易完整闭环（Smart Money Reverse-to-Strategy）**：
-  - 落地 `tools/onchain_pull/src/radar.rs`、`smart_money.scan` / `smart_money.analyze` 只读 IPC、网关 `/api/smart-money/scan` & `/api/smart-money/analyze`、前端 `SmartTradingPage.vue` 完整四步量化研究流（全网雷达扫榜 → 单地址行为指纹逆向 → Blueprint JSON 合成落盘 → 样本外 `mode=verify, slippageTicks=1` 回测验真）。
+  - 落地 `extensions/onchain_pull/src/radar.rs`、`smart_money.scan` / `smart_money.analyze` 只读 IPC、网关 `/api/smart-money/scan` & `/api/smart-money/analyze`、前端 `SmartTradingPage.vue` 完整四步量化研究流（全网雷达扫榜 → 单地址行为指纹逆向 → Blueprint JSON 合成落盘 → 样本外 `mode=verify, slippageTicks=1` 回测验真）。
   - 全面迁移至 Polymarket Data API v2（`/v2/leaderboard`、`/v2/trades`、`data` 信封与 `snake_case` 字段），钱包成交拉取升级为 6 并发，并为网关配置 45s/30s IPC 读取超时预算。
 - **蓝图策略 v2 与全仓迁移**：
   - 统一 `BlueprintSchema`（`blueprint.schema` IPC + `GET /api/blueprint/schema`）、`UnifiedTickView` 与原生 Rust `BlueprintStrategy`，将仓库内 20 个策略迁移为等效 v2 蓝图，以 `late_favorite` 作为默认新手模板，并修复画布预载拒绝 v2 文档的问题。

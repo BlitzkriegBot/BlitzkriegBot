@@ -226,7 +226,17 @@ pub(crate) async fn handle_se(
         },
         method::STRATEGY_AUTO_ROUTE_STATUS => {
             let now = now_ms();
+            let account_id = params
+                .get("accountId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
             let mut c = core.lock().await;
+            let resolved_acct = account_id
+                .clone()
+                .unwrap_or_else(|| c.accounts.active_id().to_string());
+            let acct_enabled = c.account_auto_route_enabled(Some(&resolved_acct));
             let mut variants = c.shadow_evolution_variants(now);
             variants.sort_by(|a, b| {
                 b.profit_factor
@@ -235,10 +245,15 @@ pub(crate) async fn handle_se(
                     .then_with(|| b.sample_count.cmp(&a.sample_count))
             });
             variants.truncate(6);
-            let active_strategies = c.enabled_strategy_names();
+            let active_strategies = c
+                .accounts
+                .account(&crate::account::AccountId::from(resolved_acct.as_str()))
+                .map(|a| a.strategies.clone())
+                .unwrap_or_else(|| c.enabled_strategy_names());
             let g = &c.spot_panic_guard;
             Ok(serde_json::json!({
-                "enabled": g.auto_route_enabled(),
+                "accountId": resolved_acct,
+                "enabled": acct_enabled,
                 "guardEnabled": g.is_enabled(),
                 "regime": g.regime_wire_name(),
                 "confidenceIndex": g.confidence_index(now),
@@ -262,16 +277,29 @@ pub(crate) async fn handle_se(
             )),
             Some(on) => {
                 let now = now_ms();
+                let account_id = params
+                    .get("accountId")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
                 let mut c = core.lock().await;
-                c.spot_panic_guard.set_auto_route(on);
-                let sync = if on {
-                    Some(c.apply_auto_strategy_routing("auto_route_toggle", now))
+                let (resolved_acct, saved_on) = c
+                    .set_account_auto_route(account_id.as_deref(), on)
+                    .map_err(|e| (Failure::APPLICATION, e.to_string(), None))?;
+                let sync = if saved_on {
+                    Some(c.apply_auto_strategy_routing_for(
+                        Some(&resolved_acct),
+                        "auto_route_toggle",
+                        now,
+                    ))
                 } else {
                     None
                 };
                 let g = &c.spot_panic_guard;
                 Ok(serde_json::json!({
-                    "enabled": g.auto_route_enabled(),
+                    "accountId": resolved_acct,
+                    "enabled": saved_on,
                     "guardEnabled": g.is_enabled(),
                     "regime": g.regime_wire_name(),
                     "confidenceIndex": g.confidence_index(now),

@@ -14,7 +14,7 @@ outline: [2, 3]
 > - **市场插件**（`MarketPlugin`，本指南 §2.5）：接入一个**市场**，有下单/行情/发现能力，
 >   经 `MarketHost` 与内核交互。Polymarket 就是它。要加新市场看 §2.5。
 > - **工具类插件**（`ToolPlugin`，本指南 §2.7）：封装离线研究、策略挖掘、链上数据拉取等外围工具，
->   实现 `core/bk_contract/src/tool.rs`，只拿窄化的 `ToolContext`，不碰私钥与 OME。`extensions/strategy_miner` 与 `tools/onchain_pull` 均实现它。
+>   实现 `core/bk_contract/src/tool.rs`，只拿窄化的 `ToolContext`，不碰私钥与 OME。`extensions/strategy_miner` 与 `extensions/onchain_pull` 均实现它。
 > - **通用扩展**（`Extension`，§2–§4）：只有**生命周期钩子**（`on_load`/`on_unload` + 日志），
 >   **没有事件输入**，**无交易能力**。要加生命周期钩子看 §2–§4。
 
@@ -23,7 +23,7 @@ outline: [2, 3]
 | 类型 | 说明 | 示例 |
 |:---|:---|:---|
 | `market` | 新市场接入 | Polymarket、Kalshi、predict.fun、PolySimulator（均已实现于 `extensions/*`） |
-| `tool` | 工具类插件（`ToolPlugin` API） | `extensions/strategy_miner`（策略挖掘引擎）、`tools/onchain_pull`（链上历史拉取与转换） |
+| `tool` | 工具类插件（`ToolPlugin` API） | `extensions/strategy_miner`（策略挖掘引擎）、`extensions/onchain_pull`（链上历史拉取与转换） |
 | `strategy` | 新策略引擎 | Lua 策略包（`user_layer/strategies_lua/`）、cdylib 策略 |
 | `ui` / `notify` | 界面与告警通知 | Web UI、TUI、`extensions/notify_telegram`、`extensions/notify_wecom` |
 | `data` | 新数据源 | `extensions/chainlink`（Chainlink 60s TWAP） |
@@ -159,7 +159,7 @@ pub trait ToolPlugin: Send + Sync {
 
 **边界与展示**：
 - `ToolContext` 仅提供 `workspace_root`、`state_dir`、可选 `kernel_socket` 与 `dry_run` 标志，**绝不暴露**私钥、签名器、OME 或账本写通道。
-- 仓库 `tools/` 下的工具已统一迁移至该契约：`extensions/strategy_miner`（`StrategyMinerToolPlugin`）与 `tools/onchain_pull`（`OnchainPullToolPlugin`）。
+- 仓库 `tools/` 下的工具已统一迁移至该契约：`extensions/strategy_miner`（`StrategyMinerToolPlugin`）与 `extensions/onchain_pull`（`OnchainPullToolPlugin`）。
 - 网关提供只读路由 `GET /api/tool-plugins`，在 WebUI 插件页展示工具插件注册表与实时健康探针，保持插件页零写动词。详细闭环说明见 [策略挖掘引擎与工具类插件](/strategy-miner)。
 
 ## 3. 生命周期

@@ -1657,7 +1657,26 @@ impl Core {
                     continue;
                 };
                 if holds_settlement(&pos) {
-                    continue;
+                    // Allow ceiling_tp_price (e.g. 0.98) to lock in near-certain
+                    // binary wins for single-leg hold-to-settlement strategies
+                    // outside replay, while preserving complete-set pair-arb
+                    // legs ($1 riskless merge/redemption) and skipping all other
+                    // ladder exits (SL/trailing/ratchet) for settlement holders.
+                    let exit_cfg = self.exit_config_for(&pos.account_id);
+                    let is_single_leg = !self.positions.open_positions().iter().any(|other| {
+                        other.id != pos.id
+                            && other.account_id == pos.account_id
+                            && other.condition_id == pos.condition_id
+                    });
+                    let allow_ceiling_tp = !self.replay_sched()
+                        && is_single_leg
+                        && req.reason == ExitReason::TakeProfit
+                        && exit_cfg.ceiling_tp_price > Decimal::ZERO
+                        && req.exit_price >= exit_cfg.ceiling_tp_price
+                        && req.exit_price > pos.entry_price;
+                    if !allow_ceiling_tp {
+                        continue;
+                    }
                 }
                 has_job.insert(pos.id.clone());
                 jobs.push(ExitJob {

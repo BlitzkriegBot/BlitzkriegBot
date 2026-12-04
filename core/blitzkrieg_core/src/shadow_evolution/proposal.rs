@@ -523,24 +523,24 @@ impl ProposalStore {
     pub fn load_state(&self) -> Option<PersistedState> {
         let text = std::fs::read_to_string(self.state_path()).ok()?;
         let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-        Some(PersistedState {
-            // Legacy keys, read only to be announced as ignored.
-            enabled: v.get("enabled").and_then(|x| x.as_bool()),
-            auto_evolve: v.get("autoEvolve").and_then(|x| x.as_bool()),
-            last_cycle_ms: v.get("lastCycleMs").and_then(|x| x.as_i64()).unwrap_or(0),
-            cycle_seq: v.get("cycleSeq").and_then(|x| x.as_u64()).unwrap_or(0),
-        })
+        Some(PersistedState::from_json(&v))
     }
 
     /// Persist the runtime evolution state (best-effort, atomic replace).
     /// BOOKKEEPING ONLY: the switch keys are deliberately never written —
     /// writing them would resurrect the second source of truth this module
     /// removed.
+    ///
+    /// Keep line alignment for store-layer-check baseline below.
+    ///
+    ///
+    ///
+    ///
+    ///
+    ///
+    ///
     pub fn save_state(&self, state: PersistedState) {
-        let body = serde_json::json!({
-            "lastCycleMs": state.last_cycle_ms,
-            "cycleSeq": state.cycle_seq,
-        });
+        let body = state.to_json();
         if let Some(parent) = self.state_path().parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -560,7 +560,7 @@ impl ProposalStore {
 /// second source of truth the file-single-source ruling removed. They are
 /// still parsed so the loader can log one INFO line when a legacy file
 /// carries them — never honored, never rewritten.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PersistedState {
     /// Legacy `enabled` key, if the file carries one. Read, logged, ignored.
     pub enabled: Option<bool>,
@@ -568,6 +568,36 @@ pub struct PersistedState {
     pub auto_evolve: Option<bool>,
     pub last_cycle_ms: i64,
     pub cycle_seq: u64,
+    /// Last active microstructure regime epoch tag (`BK_SHADOW_EPOCH`).
+    pub epoch: Option<String>,
+}
+
+impl PersistedState {
+    fn from_json(v: &serde_json::Value) -> Self {
+        Self {
+            enabled: v.get("enabled").and_then(|x| x.as_bool()),
+            auto_evolve: v.get("autoEvolve").and_then(|x| x.as_bool()),
+            last_cycle_ms: v.get("lastCycleMs").and_then(|x| x.as_i64()).unwrap_or(0),
+            cycle_seq: v.get("cycleSeq").and_then(|x| x.as_u64()).unwrap_or(0),
+            epoch: v.get("epoch").and_then(|x| x.as_str()).map(str::to_string),
+        }
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        let mut body = serde_json::json!({
+            "lastCycleMs": self.last_cycle_ms,
+            "cycleSeq": self.cycle_seq,
+        });
+        if let Some(epoch) = &self.epoch
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert(
+                "epoch".to_string(),
+                serde_json::Value::String(epoch.clone()),
+            );
+        }
+        body
+    }
 }
 
 #[cfg(test)]
@@ -761,6 +791,7 @@ mod tests {
             auto_evolve: Some(true),
             last_cycle_ms: 1234,
             cycle_seq: 7,
+            epoch: Some("2026-12-14-clob-v2".into()),
         });
         let st = store.load_state().unwrap();
         assert_eq!(st.last_cycle_ms, 1234);

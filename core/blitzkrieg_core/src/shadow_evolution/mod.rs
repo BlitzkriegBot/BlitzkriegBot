@@ -252,6 +252,7 @@ pub struct ShadowEvolution {
     price_model: price_model::OnlinePriceModel,
     last_spot: HashMap<String, Decimal>,
     prev_spot: HashMap<String, Decimal>,
+    epoch: Option<String>,
 }
 
 impl ShadowEvolution {
@@ -310,7 +311,18 @@ impl ShadowEvolution {
         let enabled = cfg.enabled;
         // The audit log's own gate is read from this config.
         let audit = AuditLog::new(&cfg);
-        let (last_cycle_ms, cycle_seq) = (st.last_cycle_ms, st.cycle_seq);
+        let epoch_changed = cfg.epoch.is_some() && cfg.epoch != st.epoch;
+        let (last_cycle_ms, cycle_seq) = if epoch_changed {
+            tracing::info!(
+                prev_epoch = ?st.epoch,
+                new_epoch = ?cfg.epoch,
+                "shadow evolution microstructure epoch changed — resetting cycle clock & model state"
+            );
+            (0, 0)
+        } else {
+            (st.last_cycle_ms, st.cycle_seq)
+        };
+        let epoch = cfg.epoch.clone().or(st.epoch);
         let auto_evolve = cfg.auto_evolve;
         let episodes = episode::EpisodeRecorder::new(&cfg.audit_dir, enabled);
         let mut me = Self {
@@ -331,8 +343,12 @@ impl ShadowEvolution {
             price_model: price_model::OnlinePriceModel::new(),
             last_spot: HashMap::new(),
             prev_spot: HashMap::new(),
+            epoch,
         };
         me.proposal_store.load();
+        if epoch_changed {
+            me.persist_state();
+        }
         // A real wall clock, never a placeholder: this is an entry point no
         // engine clock reaches (every other lifecycle timestamp arrives with a
         // tick or an IPC call), and a variant's age is measured against this
@@ -655,6 +671,51 @@ impl ShadowEvolution {
         &self.price_model
     }
 
+    pub fn epoch(&self) -> Option<&str> {
+        self.epoch.as_deref()
+    }
+
+    /// Reset EW-RLS drift weights, bandit memory, canary watches, calibration
+    /// windows and shadow twins for a new market microstructure epoch (e.g.
+    /// `2026-12-14-clob-v2`). Lock 0–3 immutable risk config is untouched.
+    pub fn reset_for_epoch(&mut self, epoch: &str, now_ms: i64) {
+        self.price_model = price_model::OnlinePriceModel::new();
+        self.epoch = Some(epoch.to_string());
+        self.cfg.epoch = Some(epoch.to_string());
+        self.last_cycle_ms = 0;
+        self.cycle_seq = 0;
+        let delay_ms = self.latency.effective_exec_delay_ms();
+        for u in self.units.iter_mut() {
+            u.bandit = bandit::KnobBandit::new();
+            u.calibration.reset();
+            u.canary = None;
+            if self.enabled {
+                u.scaffold(&self.cfg, delay_ms, now_ms);
+            }
+        }
+        self.persist_state();
+        tracing::info!(epoch, "shadow evolution reset for new microstructure epoch");
+    }
+
+    /// Record live entry fill/toxic-fill outcome for adverse-selection monitoring.
+    pub fn record_live_fill_outcome(&mut self, strategy: &str, filled: bool, toxic: bool) {
+        if let Some(u) = self.units.iter_mut().find(|u| u.strategy == strategy) {
+            u.calibration.record_live_fill_outcome(filled, toxic);
+        }
+    }
+
+    /// Returns an alert message if this strategy breached Sim-to-Real drift,
+    /// toxic-fill rate (>40%), or fill-rate collapse (<20%).
+    pub fn calibration_alert_for(&self, strategy: &str) -> Option<String> {
+        let u = self.units.iter().find(|u| u.strategy == strategy)?;
+        u.calibration.drift_alert_reason(
+            10,
+            rust_decimal_macros::dec!(0.25),
+            rust_decimal_macros::dec!(0.40),
+            rust_decimal_macros::dec!(0.20),
+        )
+    }
+
     /// Record a realized live trade for Sim-to-Real calibration & canary watch.
     pub fn record_live_trade(
         &mut self,
@@ -896,15 +957,19 @@ impl ShadowEvolution {
         let mut adopted: Option<EvolutionProposal> = None;
         {
             let u = &mut self.units[i];
-            // Sim-to-Real calibration gate: freeze evolution if baseline shadow
-            // diverges sharply from realized live performance.
-            if !u
-                .calibration
-                .is_aligned(10, rust_decimal_macros::dec!(0.25))
-            {
+            // Sim-to-Real calibration + toxic-fill gate: freeze evolution if
+            // baseline shadow diverges sharply from realized live performance or
+            // adverse selection / fill-rate collapse breaches safety bounds.
+            if let Some(reason) = u.calibration.drift_alert_reason(
+                10,
+                rust_decimal_macros::dec!(0.25),
+                rust_decimal_macros::dec!(0.40),
+                rust_decimal_macros::dec!(0.20),
+            ) {
                 tracing::warn!(
                     strategy = %u.strategy,
-                    "sim-to-real drift exceeded threshold — pausing evolution"
+                    %reason,
+                    "sim-to-real / adverse-selection threshold breached — pausing evolution"
                 );
                 return None;
             }
@@ -1473,6 +1538,7 @@ impl ShadowEvolution {
             auto_evolve: None,
             last_cycle_ms: self.last_cycle_ms,
             cycle_seq: self.cycle_seq,
+            epoch: self.epoch.clone(),
         });
     }
 

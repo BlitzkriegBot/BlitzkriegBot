@@ -16,6 +16,7 @@ impl Core {
                 bids,
                 asks,
                 received_ms: now_ms,
+                ..Default::default()
             },
         );
         let ids: Vec<String> = self

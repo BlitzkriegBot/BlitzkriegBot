@@ -85,6 +85,7 @@ pub(crate) mod jsonl;
 pub mod kline;
 pub mod ledger;
 pub mod logging;
+pub mod maintenance;
 pub mod market;
 pub mod marketdata;
 /// issue #181: the ONE carrier of the win-rate formula (`Tally`). Every

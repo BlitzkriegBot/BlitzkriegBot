@@ -299,6 +299,20 @@ impl Core {
         self.test_escalation_snapshot_fill = Some(fill);
     }
 
+    pub(crate) fn refuse_maintenance_entry(
+        &self,
+        req: &OrderRequest,
+        now_ms: i64,
+    ) -> CoreResult<()> {
+        if req.side == Side::Buy
+            && !crate::risk::is_close_intent(&req.internal_key)
+            && let Some(reason) = self.maintenance_guard.blocks_new_entries(now_ms)
+        {
+            return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+        }
+        Ok(())
+    }
+
     pub(crate) fn place_gated(
         &mut self,
         mut req: OrderRequest,
@@ -321,6 +335,58 @@ impl Core {
                 "read-only core refuses execution: no order is registered, no \
                  simulated fill is booked and no position is opened",
             ));
+        }
+        // Scheduled venue maintenance-window guard: block new opening BUY
+        // entries during PreDrain / InWindow / PostCooldown; exits (SELL /
+        // close intents) are never blocked.
+        if entry_gates {
+            self.refuse_maintenance_entry(&req, now_ms)?;
+        }
+        // Microstructure Toxicity Guard & Latency Decay Penalty (Dec 14 CLOB
+        // anti-bagholder defense): opening BUY entries only — closes are NEVER
+        // blocked here.
+        if entry_gates
+            && req.side == Side::Buy
+            && !crate::risk::is_close_intent(&req.internal_key)
+            && let Some(book) = self.books.get(&req.token_id)
+        {
+            // 1) Toxicity Guard: if best-ask sell-wall depth surged >= 10x in
+            //    one tick, treat as toxic flow dumping into bids and refuse.
+            if let Some(ratio) = book.ask_surge_ratio()
+                && ratio >= Decimal::from(10)
+            {
+                let msg = format!(
+                    "toxic_flow_ask_surge: best-ask depth jumped {ratio:.1}x on {} (strategy {}) — refusing opening buy",
+                    req.token_id, req.strategy
+                );
+                self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                    level: blitzkrieg_market_api::AlertLevel::Warn,
+                    event_type: blitzkrieg_market_api::AlertEventType::SlippageRejected,
+                    account_id: Some(req.account_id.as_str().to_string()),
+                    venue: None,
+                    message: msg.clone(),
+                    timestamp_ms: now_ms,
+                });
+                return Err(CoreError::new(CoreErrorCode::WouldCross, msg));
+            }
+            // 2) Latency Decay Penalty: deduct EW-RLS expected adverse drift
+            //    for this host's P90 delay; refuse if net price exceeds limit.
+            let decay_bps = self.shadow_evolution.latency_edge_buffer_bps();
+            if decay_bps > Decimal::ZERO
+                && let Some(best_ask) = book.best_ask()
+                && best_ask > Decimal::ZERO
+            {
+                let drift = best_ask * decay_bps / Decimal::from(10_000u32);
+                if best_ask + drift > req.price {
+                    return Err(CoreError::new(
+                        CoreErrorCode::WouldCross,
+                        format!(
+                            "latency_decay_negative_edge: best_ask {best_ask} + P90 decay {drift:.4} ({decay_bps} bps) > buy limit {} (strategy {})",
+                            req.price, req.strategy
+                        ),
+                    ));
+                }
+            }
         }
         // Entry-only slippage guard: reject entries whose limit deviates from
         // the live top-of-book beyond `max_slippage_tolerance`. Exits and risk

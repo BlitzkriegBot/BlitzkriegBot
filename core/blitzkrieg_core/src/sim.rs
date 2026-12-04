@@ -30,6 +30,8 @@ pub struct Book {
     /// of letting a stale quote pass as fresh. `0` = never stamped (synthetic
     /// fixtures): the historical "age unknown counts as fresh" rule applies.
     pub received_ms: i64,
+    /// Previous snapshot's best-ask depth for 10x toxic-flow sell-wall surge detection.
+    pub prev_best_ask_size: Option<Decimal>,
 }
 
 impl Book {
@@ -38,6 +40,22 @@ impl Book {
     }
     pub fn best_ask(&self) -> Option<Decimal> {
         self.asks.iter().map(|(p, _)| *p).min()
+    }
+    pub fn best_ask_size(&self) -> Option<Decimal> {
+        let best = self.best_ask()?;
+        let sum: Decimal = self
+            .asks
+            .iter()
+            .filter(|(p, _)| *p == best)
+            .map(|(_, s)| *s)
+            .sum();
+        (sum > Decimal::ZERO).then_some(sum)
+    }
+    /// Ratio of current best-ask depth to previous snapshot's best-ask depth.
+    pub fn ask_surge_ratio(&self) -> Option<Decimal> {
+        let prev = self.prev_best_ask_size.filter(|s| *s > Decimal::ZERO)?;
+        let cur = self.best_ask_size()?;
+        Some(cur / prev)
     }
     pub fn mid(&self) -> Option<Decimal> {
         match (self.best_bid(), self.best_ask()) {
@@ -604,6 +622,7 @@ mod tests {
                 (dec!(0.40), dec!(3)),
                 (dec!(0.41), dec!(2)),
             ],
+            ..Default::default()
         };
         // BUY at 0.41 reaches the 0.40 and 0.41 asks; the 0.45 ask is out of
         // reach and must not inflate the depth.

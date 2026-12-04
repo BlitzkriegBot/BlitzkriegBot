@@ -95,6 +95,11 @@ pub struct ShadowEvolutionConfig {
     /// How many knobs one DEEP-cycle variant moves simultaneously (>= 1).
     /// 1 collapses the deep round back to the directed single-knob sweep.
     pub deep_dims: usize,
+    /// Optional microstructure regime epoch tag (`BK_SHADOW_EPOCH`, e.g.
+    /// `2026-12-14-clob-v2`). Changing this resets EW-RLS, UCB1 bandit memory
+    /// and calibration windows so pre-upgrade dynamics never pollute post-upgrade
+    /// shadow evolution.
+    pub epoch: Option<String>,
 }
 
 impl Default for ShadowEvolutionConfig {
@@ -117,6 +122,7 @@ impl Default for ShadowEvolutionConfig {
             evolution_cycle_secs: 72 * 3600,
             proposal_ttl_secs: 7 * 24 * 3600,
             deep_dims: 2,
+            epoch: None,
         }
     }
 }

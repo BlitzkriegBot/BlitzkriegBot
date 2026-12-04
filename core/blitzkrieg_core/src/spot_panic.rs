@@ -345,6 +345,46 @@ impl SpotPanicGuard {
         }
     }
 
+    /// Eligible strategy pool for the current regime that Shadow Engine 2.0
+    /// may promote when a variant proves strong `+EV`.
+    pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
+        match self.level() {
+            SpotPanicLevel::Normal => vec![
+                "late_favorite",
+                "consensus_favorite",
+                "fresh_breakout",
+                "whale_follow",
+                "gamma_spread_scalp",
+                "spot_lead_scalp",
+                "open_anchor_scalp",
+            ],
+            SpotPanicLevel::Elevated => vec![
+                "gamma_spread_scalp",
+                "obi_micro_reversion",
+                "open_anchor_scalp",
+                "spot_lead_scalp",
+            ],
+            SpotPanicLevel::Panic => vec!["panic_tail_scalp", "obi_micro_reversion"],
+        }
+    }
+
+    /// Full universe of strategies managed by automatic regime routing.
+    /// Strategies outside this pool (e.g. arbitrage or operator custom labs)
+    /// are never forcibly disabled by the router.
+    pub fn managed_strategies(&self) -> &'static [&'static str] {
+        &[
+            "late_favorite",
+            "consensus_favorite",
+            "fresh_breakout",
+            "whale_follow",
+            "gamma_spread_scalp",
+            "spot_lead_scalp",
+            "open_anchor_scalp",
+            "obi_micro_reversion",
+            "panic_tail_scalp",
+        ]
+    }
+
     /// Computes a 0..=100 Confidence Index from live spot drawdown & bid-depth drain.
     pub fn confidence_index(&self, now_ms: i64) -> u8 {
         if !self.cfg.enabled {

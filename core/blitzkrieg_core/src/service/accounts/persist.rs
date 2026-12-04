@@ -1059,6 +1059,12 @@ impl Core {
                 }
             }
         }
+        if self.spot_panic_guard.auto_route_enabled() && !self.replay_sched() {
+            let _ = self.apply_auto_strategy_routing(
+                "auto_route_boot",
+                blitzkrieg_market_api::net::now_ms(),
+            );
+        }
         Ok(Vec::new())
     }
 

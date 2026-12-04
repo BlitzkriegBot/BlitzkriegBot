@@ -386,4 +386,304 @@ impl Core {
             }
         }
     }
+
+    /// Actively enable/disable regime-managed strategies according to the
+    /// current Market Regime (SpotPanicGuard) and Shadow Evolution 2.0 `+EV`
+    /// telemetry.
+    ///
+    /// Safety guarantees:
+    /// - Only touches strategies inside `spot_panic_guard.managed_strategies()`
+    ///   that are actually installed and venue-compatible; unrelated strategies
+    ///   (arbitrage, operator custom labs, test fixtures) are left untouched.
+    /// - When disabling a strategy that currently holds an open position,
+    ///   `set_account_strategies_persisting` demotes it to EXITS-ONLY so
+    ///   stop-loss and closing exits continue uninterrupted.
+    /// - Never runs in backtest/replay mode (`self.replay_sched()`).
+    pub fn apply_auto_strategy_routing(&mut self, actor: &str, now_ms: i64) -> AutoRouteSyncReport {
+        let regime = self.spot_panic_guard.regime_wire_name().to_string();
+        if !self.spot_panic_guard.auto_route_enabled() || self.replay_sched() {
+            return AutoRouteSyncReport {
+                regime,
+                applied: false,
+                target_strategies: Vec::new(),
+                enabled: Vec::new(),
+                disabled: Vec::new(),
+                kept_exits_only: Vec::new(),
+            };
+        }
+
+        let installed: std::collections::HashSet<String> =
+            self.strategy_names().into_iter().collect();
+        let managed: std::collections::HashSet<&str> = self
+            .spot_panic_guard
+            .managed_strategies()
+            .iter()
+            .copied()
+            .collect();
+        let installed_managed: Vec<String> = self
+            .spot_panic_guard
+            .managed_strategies()
+            .iter()
+            .filter(|s| installed.contains(**s))
+            .map(|s| (*s).to_string())
+            .collect();
+        if installed_managed.is_empty() {
+            return AutoRouteSyncReport {
+                regime,
+                applied: false,
+                target_strategies: Vec::new(),
+                enabled: Vec::new(),
+                disabled: Vec::new(),
+                kept_exits_only: Vec::new(),
+            };
+        }
+
+        // Base target set from current Regime, filtered to installed + compatible.
+        let mut target: Vec<String> = self
+            .spot_panic_guard
+            .recommended_strategies()
+            .into_iter()
+            .filter(|s| installed.contains(*s) && self.compatibility_refusal(s).is_none())
+            .map(|s| s.to_string())
+            .collect();
+
+        // Shadow Evolution 2.0 EV refinement: promote proven +EV strategies
+        // eligible for this regime, and demote proven -EV strategies (while
+        // keeping at least 1 strategy when candidates exist).
+        let variants = self.shadow_evolution_variants(now_ms);
+        let eligible_pool: std::collections::HashSet<&str> = self
+            .spot_panic_guard
+            .eligible_pool_for_regime()
+            .into_iter()
+            .collect();
+        let mut best_by_strategy: std::collections::HashMap<
+            String,
+            (u32, rust_decimal::Decimal, rust_decimal::Decimal),
+        > = std::collections::HashMap::new();
+        for v in &variants {
+            let entry = best_by_strategy.entry(v.strategy.clone()).or_insert((
+                v.sample_count,
+                v.profit_factor,
+                v.total_pnl_usd,
+            ));
+            if v.profit_factor > entry.1
+                || (v.profit_factor == entry.1 && v.total_pnl_usd > entry.2)
+            {
+                *entry = (v.sample_count, v.profit_factor, v.total_pnl_usd);
+            }
+        }
+        for (strat, &(samples, pf, pnl)) in &best_by_strategy {
+            if samples >= 10
+                && pnl > rust_decimal::Decimal::ZERO
+                && pf > rust_decimal_macros::dec!(1.20)
+                && eligible_pool.contains(strat.as_str())
+                && installed.contains(strat)
+                && self.compatibility_refusal(strat).is_none()
+                && !target.iter().any(|t| t == strat)
+            {
+                target.push(strat.clone());
+            }
+        }
+        if target.len() > 1 {
+            let mut filtered: Vec<String> = target
+                .iter()
+                .filter(|strat| {
+                    if let Some(&(samples, pf, pnl)) = best_by_strategy.get(*strat) {
+                        !(samples >= 10
+                            && pnl < rust_decimal::Decimal::ZERO
+                            && pf < rust_decimal_macros::dec!(0.85))
+                    } else {
+                        true
+                    }
+                })
+                .cloned()
+                .collect();
+            if filtered.is_empty() {
+                filtered.push(target[0].clone());
+            }
+            target = filtered;
+        }
+
+        let target_set: std::collections::HashSet<&str> =
+            target.iter().map(|s| s.as_str()).collect();
+        let reason = format!("auto_route({regime})");
+
+        // 1. Sync per-account SQLite & scope assignments (drives WebUI strategy switches).
+        let mut kept_exits_only = Vec::new();
+        if self.account_risk_db.is_some() {
+            let active_accounts: Vec<(crate::account::AccountId, Vec<String>)> = self
+                .accounts
+                .account_list()
+                .into_iter()
+                .filter(|a| matches!(a.status, crate::account::AccountStatus::Active))
+                .map(|a| (a.id.clone(), a.strategies.clone()))
+                .collect();
+            for (acct_id, current) in active_accounts {
+                let mut next: Vec<String> = current
+                    .iter()
+                    .filter(|s| !managed.contains(s.as_str()))
+                    .cloned()
+                    .collect();
+                for s in &target {
+                    if !next.iter().any(|x| x == s) {
+                        next.push(s.clone());
+                    }
+                }
+                if next != current {
+                    match self
+                        .set_account_strategies_persisting(&acct_id, next, actor, &reason, now_ms)
+                    {
+                        Ok(kept) => {
+                            for k in kept {
+                                if !kept_exits_only.contains(&k) {
+                                    kept_exits_only.push(k);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                account = %acct_id,
+                                error = %e,
+                                "auto strategy routing failed to update account strategies"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Sync global engine toggles for every installed managed strategy.
+        let before_enabled: std::collections::HashSet<String> =
+            self.enabled_strategy_names().into_iter().collect();
+        let mut enabled = Vec::new();
+        let mut disabled = Vec::new();
+        for name in &installed_managed {
+            let want = target_set.contains(name.as_str());
+            let was = before_enabled.contains(name);
+            if want != was && self.set_strategy_enabled(name, want) {
+                if want {
+                    enabled.push(name.clone());
+                } else {
+                    disabled.push(name.clone());
+                }
+            }
+        }
+
+        if !enabled.is_empty() || !disabled.is_empty() || !kept_exits_only.is_empty() {
+            tracing::info!(
+                target: "risk",
+                actor = %actor,
+                regime = %regime,
+                target = ?target,
+                enabled = ?enabled,
+                disabled = ?disabled,
+                exits_only = ?kept_exits_only,
+                "auto strategy routing applied to engine & accounts"
+            );
+        }
+
+        AutoRouteSyncReport {
+            regime,
+            applied: true,
+            target_strategies: target,
+            enabled,
+            disabled,
+            kept_exits_only,
+        }
+    }
+}
+
+/// Summary of an automatic regime-based strategy routing pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoRouteSyncReport {
+    pub regime: String,
+    pub applied: bool,
+    pub target_strategies: Vec<String>,
+    pub enabled: Vec<String>,
+    pub disabled: Vec<String>,
+    pub kept_exits_only: Vec<String>,
+}
+
+#[cfg(test)]
+mod auto_route_tests {
+    use super::*;
+    use crate::service::CoreConfig;
+    use crate::strategies::{EngineStrategy, StrategyCtx};
+    use rust_decimal_macros::dec;
+    use strategy_logic::{OrderbookSnapshot, TradeSignal};
+
+    struct DummyStrategy {
+        name: &'static str,
+    }
+
+    impl EngineStrategy for DummyStrategy {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn on_book(&mut self, _token_id: &str, _snap: &OrderbookSnapshot, _now_ms: i64) {}
+        fn on_round(&mut self, _slot: i64, _time_left_sec: i64, _now_ms: i64) {}
+        fn find_candidates(&mut self, _ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn auto_route_enables_and_disables_strategies_across_regime_transitions() {
+        let cfg = CoreConfig {
+            dry_seed_balance: dec!(1000),
+            engine_enabled: true,
+            ..Default::default()
+        };
+        let mut core = Core::new(cfg.clone());
+        cfg.install_engine(&mut core).expect("engine install");
+        {
+            let engine = core.engine.as_mut().expect("engine installed");
+            for name in [
+                "late_favorite",
+                "gamma_spread_scalp",
+                "spot_lead_scalp",
+                "open_anchor_scalp",
+                "obi_micro_reversion",
+                "panic_tail_scalp",
+                "custom_unrelated_lab",
+            ] {
+                engine
+                    .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
+                    .expect("register strategy");
+            }
+            engine.set_strategy_enabled("custom_unrelated_lab", true);
+            engine.set_strategy_enabled("panic_tail_scalp", true);
+        }
+
+        let t0 = 1_700_000_000_000i64;
+        // Normal regime: enables normal-confidence strategies, disables panic_tail_scalp,
+        // and leaves custom_unrelated_lab untouched.
+        let r1 = core.apply_auto_strategy_routing("test", t0);
+        assert!(r1.applied);
+        assert_eq!(r1.regime, "normal_confidence");
+        let en1 = core.enabled_strategy_names();
+        assert!(en1.contains(&"late_favorite".to_string()));
+        assert!(en1.contains(&"gamma_spread_scalp".to_string()));
+        assert!(!en1.contains(&"panic_tail_scalp".to_string()));
+        assert!(en1.contains(&"custom_unrelated_lab".to_string()));
+
+        // Trigger Extreme_Panic (-2.5% BTC drop in 1m) and advance tick -> automatic switch!
+        core.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(58500), t0 + 1_000);
+        core.tick(t0 + 1_000).expect("tick");
+        let en2 = core.enabled_strategy_names();
+        assert!(!en2.contains(&"late_favorite".to_string()));
+        assert!(!en2.contains(&"gamma_spread_scalp".to_string()));
+        assert!(en2.contains(&"panic_tail_scalp".to_string()));
+        assert!(en2.contains(&"obi_micro_reversion".to_string()));
+        assert!(en2.contains(&"custom_unrelated_lab".to_string()));
+
+        // After full cooldown (1800s), tick recovers back to Normal -> re-enables late_favorite!
+        core.tick(t0 + 1_802_000).expect("tick");
+        let en3 = core.enabled_strategy_names();
+        assert!(en3.contains(&"late_favorite".to_string()));
+        assert!(!en3.contains(&"panic_tail_scalp".to_string()));
+        assert!(en3.contains(&"custom_unrelated_lab".to_string()));
+    }
 }

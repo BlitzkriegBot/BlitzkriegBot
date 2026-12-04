@@ -487,6 +487,11 @@ impl PairBook {
     /// `owner_strategy` 匹配且（主）账户在 `accounts` 白名单内的配对。
     /// 跨策略/跨账户不可见；视图不含凭证字段 —— 腿上的 `account_id` 是
     /// 策略本来就知道的盖章结果（v2 的 venue→account 映射），非秘密。
+    /// 配对簿是否为空（供热路径快速跳过视图构建）。
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty()
+    }
+
     pub fn views_for(&self, strategy: &str, accounts: &HashSet<String>) -> Vec<PairView> {
         self.pairs
             .values()

@@ -149,6 +149,13 @@ blitzkrieg-predictfun :: tracing
 blitzkrieg-predictfun :: url
 blitzkrieg-strategy-api :: rust_decimal
 blitzkrieg-strategy-api :: serde_json
+blitzkrieg-strategy-miner :: anyhow
+blitzkrieg-strategy-miner :: serde
+blitzkrieg-strategy-miner :: serde_json
+blitzkrieg-strategy-miner :: sha2
+blitzkrieg-strategy-miner :: tokio
+blitzkrieg-strategy-miner :: tracing
+blitzkrieg-strategy-miner :: tracing-subscriber
 blitzkrieg-ui-kit :: serde
 blitzkrieg-ui-kit :: serde_json
 blitzkrieg-ui-kit :: subtle

@@ -65,12 +65,7 @@ fn resolve_miner_binary() -> Option<PathBuf> {
     }
     candidates.push(PathBuf::from("target/release/blitzkrieg-strategy-miner"));
     candidates.push(PathBuf::from("target/debug/blitzkrieg-strategy-miner"));
-    for c in candidates {
-        if c.is_file() {
-            return Some(c);
-        }
-    }
-    None
+    candidates.into_iter().find(|c| c.is_file())
 }
 
 fn resolve_core_binary() -> PathBuf {

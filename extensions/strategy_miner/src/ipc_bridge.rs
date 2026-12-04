@@ -77,18 +77,17 @@ impl KernelIpcClient {
     pub async fn fetch_telemetry(&mut self) -> Result<LiveKernelTelemetry> {
         let mut t = LiveKernelTelemetry::default();
 
-        if let Ok(v) = self.call("strategy.list", json!({})).await {
-            if let Some(arr) = v.get("strategies").and_then(|x| x.as_array()) {
-                for item in arr {
-                    if item
-                        .get("enabled")
-                        .and_then(|x| x.as_bool())
-                        .unwrap_or(false)
-                    {
-                        if let Some(name) = item.get("name").and_then(|x| x.as_str()) {
-                            t.active_strategies.push(name.to_string());
-                        }
-                    }
+        if let Ok(v) = self.call("strategy.list", json!({})).await
+            && let Some(arr) = v.get("strategies").and_then(|x| x.as_array())
+        {
+            for item in arr {
+                if item
+                    .get("enabled")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false)
+                    && let Some(name) = item.get("name").and_then(|x| x.as_str())
+                {
+                    t.active_strategies.push(name.to_string());
                 }
             }
         }
@@ -106,10 +105,10 @@ impl KernelIpcClient {
                 .unwrap_or(0) as usize;
         }
 
-        if let Ok(v) = self.call("execution_policy.list", json!({})).await {
-            if let Some(arr) = v.get("policies").and_then(|x| x.as_array()) {
-                t.execution_policies = arr.len();
-            }
+        if let Ok(v) = self.call("execution_policy.list", json!({})).await
+            && let Some(arr) = v.get("policies").and_then(|x| x.as_array())
+        {
+            t.execution_policies = arr.len();
         }
 
         Ok(t)

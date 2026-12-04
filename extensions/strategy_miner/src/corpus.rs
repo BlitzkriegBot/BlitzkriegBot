@@ -154,18 +154,18 @@ pub fn build_clean_corpus(
                                 continue;
                             }
                             let mut b_trimmed = b.clone();
-                            if top_levels > 0 {
-                                if let Some(obj) = b_trimmed.as_object_mut() {
-                                    // Polymarket bids are often ascending (best bid at the END).
-                                    if let Some(bids) = obj.get("b").and_then(|x| x.as_array()) {
-                                        let trimmed = trim_levels(bids, top_levels, true);
-                                        obj.insert("b".to_string(), Value::Array(trimmed));
-                                    }
-                                    // Asks are ascending (best ask at the START) or descending.
-                                    if let Some(asks) = obj.get("a").and_then(|x| x.as_array()) {
-                                        let trimmed = trim_levels(asks, top_levels, false);
-                                        obj.insert("a".to_string(), Value::Array(trimmed));
-                                    }
+                            if top_levels > 0
+                                && let Some(obj) = b_trimmed.as_object_mut()
+                            {
+                                // Polymarket bids are often ascending (best bid at the END).
+                                if let Some(bids) = obj.get("b").and_then(|x| x.as_array()) {
+                                    let trimmed = trim_levels(bids, top_levels, true);
+                                    obj.insert("b".to_string(), Value::Array(trimmed));
+                                }
+                                // Asks are ascending (best ask at the START) or descending.
+                                if let Some(asks) = obj.get("a").and_then(|x| x.as_array()) {
+                                    let trimmed = trim_levels(asks, top_levels, false);
+                                    obj.insert("a".to_string(), Value::Array(trimmed));
                                 }
                             }
                             filtered_books.push(b_trimmed);
@@ -271,19 +271,20 @@ pub fn parse_corpus(corpus_path: &Path, round_sec: i64) -> Result<ParsedCorpus> 
                             .get("downTokenId")
                             .or_else(|| m.get("downToken"))
                             .and_then(|x| x.as_str());
-                        if let (Some(ut), Some(dt)) = (ut, dt) {
-                            if !asset.is_empty() && !cond.is_empty() {
-                                tok_to_info.insert(
-                                    ut.to_string(),
-                                    (slot, asset.to_string(), true, cond.to_string()),
-                                );
-                                tok_to_info.insert(
-                                    dt.to_string(),
-                                    (slot, asset.to_string(), false, cond.to_string()),
-                                );
-                                cur_round_tokens.push((ut.to_string(), true));
-                                cur_round_tokens.push((dt.to_string(), false));
-                            }
+                        if let (Some(ut), Some(dt)) = (ut, dt)
+                            && !asset.is_empty()
+                            && !cond.is_empty()
+                        {
+                            tok_to_info.insert(
+                                ut.to_string(),
+                                (slot, asset.to_string(), true, cond.to_string()),
+                            );
+                            tok_to_info.insert(
+                                dt.to_string(),
+                                (slot, asset.to_string(), false, cond.to_string()),
+                            );
+                            cur_round_tokens.push((ut.to_string(), true));
+                            cur_round_tokens.push((dt.to_string(), false));
                         }
                     }
                 }

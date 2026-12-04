@@ -19,7 +19,8 @@ use crate::genome::{
 use crate::ipc_bridge::{KernelIpcClient, LiveKernelTelemetry, RegistrationOutcome};
 use crate::screener::{ScreenMetrics, select_diverse_candidates};
 use crate::stone_verifier::{
-    AcceptanceGate, StoneMetrics, prune_failed_candidates, verify_candidates_with_stone,
+    AcceptanceGate, StoneMetrics, StoneVerifyJob, prune_failed_candidates,
+    verify_candidates_with_stone,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -105,10 +106,10 @@ fn save_genealogy(path: &PathBuf, ledger: &GenealogyLedger) -> Result<()> {
 }
 
 fn resolve_corpus_path(cfg: &MiningConfig) -> Result<PathBuf> {
-    if let Some(p) = &cfg.corpus_path {
-        if p.exists() {
-            return Ok(p.clone());
-        }
+    if let Some(p) = &cfg.corpus_path
+        && p.exists()
+    {
+        return Ok(p.clone());
     }
     if let Some(adir) = &cfg.archive_dir {
         let mut files: Vec<PathBuf> = fs::read_dir(adir)
@@ -209,17 +210,17 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         (Vec::new(), Vec::new())
     } else {
         let batch_report_dir = cfg.state_dir.join(format!("cycle-{cycle_seq}-stone"));
-        let metrics = verify_candidates_with_stone(
-            &cfg.blitzkrieg_bin,
-            &corpus_path,
-            &cfg.lua_strategy_dir,
-            &candidate_names,
-            cfg.round_sec,
-            cfg.stone_tick_ms,
-            cfg.stone_batch_size,
-            &batch_report_dir,
-            &cfg.gate,
-        )
+        let metrics = verify_candidates_with_stone(&StoneVerifyJob {
+            blitzkrieg_bin: &cfg.blitzkrieg_bin,
+            corpus_path: &corpus_path,
+            lua_strategy_dir: &cfg.lua_strategy_dir,
+            candidate_names: &candidate_names,
+            round_sec: cfg.round_sec,
+            tick_ms: cfg.stone_tick_ms,
+            batch_size: cfg.stone_batch_size,
+            report_dir: &batch_report_dir,
+            gate: &cfg.gate,
+        })
         .await?;
         let pruned = prune_failed_candidates(&cfg.lua_strategy_dir, &metrics)?;
         (metrics, pruned)
@@ -237,22 +238,22 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
 
     // Update persistent genealogy ledger with verified champions
     for m in &stone_verified {
-        if m.passed_gate {
-            if let Some(g) = genome_by_name.get(&m.strategy) {
-                genealogy.champions.insert(
-                    m.strategy.clone(),
-                    ChampionRecord {
-                        genome: g.clone(),
-                        stone_trades: m.closed_trades,
-                        stone_wins: m.wins,
-                        stone_net_pnl_usd: m.net_pnl_usd,
-                        stone_ev_usd: m.ev_per_trade_usd,
-                        stone_profit_factor: m.profit_factor,
-                        stone_max_dd_usd: m.max_drawdown_usd,
-                        promoted_at_ms: now_ms,
-                    },
-                );
-            }
+        if m.passed_gate
+            && let Some(g) = genome_by_name.get(&m.strategy)
+        {
+            genealogy.champions.insert(
+                m.strategy.clone(),
+                ChampionRecord {
+                    genome: g.clone(),
+                    stone_trades: m.closed_trades,
+                    stone_wins: m.wins,
+                    stone_net_pnl_usd: m.net_pnl_usd,
+                    stone_ev_usd: m.ev_per_trade_usd,
+                    stone_profit_factor: m.profit_factor,
+                    stone_max_dd_usd: m.max_drawdown_usd,
+                    promoted_at_ms: now_ms,
+                },
+            );
         }
     }
     genealogy.last_cycle_ts_ms = now_ms;

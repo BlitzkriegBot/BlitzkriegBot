@@ -315,7 +315,7 @@ const segments = computed(() => {
                 <span class="inline-flex items-center gap-2">
                   <Wrench class="size-3.5 text-faint-fg" />
                   {{ t.name }}
-                  <span class="text-[11px] font-normal text-faint-fg num">v{{ t.version }}</span>
+                  <span class="font-mono text-[11px] font-normal text-faint-fg">v{{ t.version }}</span>
                 </span>
               </td>
               <td class="px-2 py-2.5 text-[12px] text-muted-fg">{{ toolCategoryLabel(t.category) }}</td>

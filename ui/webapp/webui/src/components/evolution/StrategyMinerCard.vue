@@ -4,12 +4,13 @@
  * 在驾驶舱内一键启动单轮挖掘或持续自迭代守护进程，自动经 Stone 真实回测验收
  * `+EV` 策略，并通过 IPC 热加载联动影子进化与智能交易。
  */
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Cpu, Play, Square, RefreshCw, Sparkles } from '@/components/ui/icons'
 import {
   api,
   type StrategyMinerStatusDoc,
 } from '@/api/client'
+import { usePanelStore } from '@/stores/panel'
 import { dateTime, signedMoney } from '@/lib/format'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
@@ -19,6 +20,7 @@ import Switch from '@/components/ui/switch/Switch.vue'
 import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 import EmptyState from '@/components/ui/empty/EmptyState.vue'
 
+const store = usePanelStore()
 const status = ref<StrategyMinerStatusDoc | null>(null)
 const loading = ref(false)
 const busy = ref<'run' | 'stop' | null>(null)
@@ -33,8 +35,6 @@ const loopIntervalSec = ref(0)
 const autoEnable = ref(false)
 const enableShadowEvolution = ref(true)
 const showLog = ref(false)
-
-let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const REGIME_LABELS: Record<string, string> = {
   calm_low_vol: '低波/Calm',
@@ -116,14 +116,14 @@ onMounted(async () => {
   loading.value = true
   await refresh()
   loading.value = false
-  pollTimer = setInterval(() => {
-    if (running.value) void refresh()
-  }, 4000)
 })
 
-onUnmounted(() => {
-  if (pollTimer) clearInterval(pollTimer)
-})
+watch(
+  () => store.lastUpdated,
+  () => {
+    if (running.value) void refresh()
+  },
+)
 </script>
 
 <template>
@@ -258,7 +258,7 @@ onUnmounted(() => {
     <!-- 最近一轮摘要 -->
     <div v-if="lastCycle" class="mt-3 rounded-lg border border-line bg-panel-2/40 px-3 py-2 text-[12px] text-muted-fg">
       最近第 <span class="num font-semibold text-primary">{{ lastCycle.cycleSeq }}</span> 轮
-      （{{ dateTime(lastCycle.timestampMs) }}）：
+      （<span class="figures">{{ dateTime(lastCycle.timestampMs) }}</span>）：
       评估 <span class="num font-semibold">{{ lastCycle.genomesEvaluated }}</span> 个基因组，
       Stone 验收晋级 <span class="num font-semibold text-up">{{ lastCycle.promotedWinners.length }}</span> 个 `+EV` 策略，
       自动裁剪 <span class="num font-semibold">{{ lastCycle.prunedCandidates.length }}</span> 个。

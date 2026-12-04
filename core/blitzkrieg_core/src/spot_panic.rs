@@ -26,7 +26,7 @@
 //! - Transitioning into `Panic` fires a one-shot drain trigger so `Core::tick`
 //!   immediately cancels resting opening BUY orders for non-exempt strategies.
 //! - Strategies explicitly listed in `BK_SPOT_PANIC_EXEMPT_STRATEGIES` (default
-//!   `panic_tail_scalp,obi_micro_reversion`) are routed through Regime Routing
+//!   `panic_tail_scalp`) are routed through Regime Routing
 //!   and may still trade during `Panic` when enabled by the operator.
 //! - Recovery requires all triggers to clear AND the cooldown
 //!   (`BK_SPOT_PANIC_COOLDOWN_SECS`, default `1800s`) to elapse.
@@ -103,7 +103,6 @@ impl Default for SpotPanicConfig {
     fn default() -> Self {
         let mut exempt_strategies = HashSet::new();
         exempt_strategies.insert("panic_tail_scalp".to_string());
-        exempt_strategies.insert("obi_micro_reversion".to_string());
         Self {
             enabled: true,
             auto_route: true,
@@ -330,18 +329,9 @@ impl SpotPanicGuard {
 
     pub fn recommended_strategies(&self) -> Vec<&'static str> {
         match self.level() {
-            SpotPanicLevel::Normal => vec![
-                "late_favorite",
-                "gamma_spread_scalp",
-                "spot_lead_scalp",
-                "open_anchor_scalp",
-            ],
-            SpotPanicLevel::Elevated => vec![
-                "gamma_spread_scalp",
-                "obi_micro_reversion",
-                "open_anchor_scalp",
-            ],
-            SpotPanicLevel::Panic => vec!["panic_tail_scalp", "obi_micro_reversion"],
+            SpotPanicLevel::Normal => vec!["late_favorite", "consensus_favorite", "whale_follow"],
+            SpotPanicLevel::Elevated => vec!["late_favorite", "consensus_favorite"],
+            SpotPanicLevel::Panic => vec!["panic_tail_scalp"],
         }
     }
 
@@ -354,17 +344,9 @@ impl SpotPanicGuard {
                 "consensus_favorite",
                 "fresh_breakout",
                 "whale_follow",
-                "gamma_spread_scalp",
-                "spot_lead_scalp",
-                "open_anchor_scalp",
             ],
-            SpotPanicLevel::Elevated => vec![
-                "gamma_spread_scalp",
-                "obi_micro_reversion",
-                "open_anchor_scalp",
-                "spot_lead_scalp",
-            ],
-            SpotPanicLevel::Panic => vec!["panic_tail_scalp", "obi_micro_reversion"],
+            SpotPanicLevel::Elevated => vec!["late_favorite", "consensus_favorite", "whale_follow"],
+            SpotPanicLevel::Panic => vec!["panic_tail_scalp"],
         }
     }
 
@@ -807,7 +789,7 @@ mod tests {
         assert!(g.blocks_new_entry("panic_tail_scalp", t0 + 600).is_none());
         assert!(
             g.blocks_new_entry("obi_micro_reversion", t0 + 600)
-                .is_none()
+                .is_some()
         );
         assert!(g.take_due_drain().is_some());
         assert!(g.take_due_drain().is_none());

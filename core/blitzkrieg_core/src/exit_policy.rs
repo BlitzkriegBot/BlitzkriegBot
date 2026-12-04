@@ -1242,14 +1242,28 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
         {
             return ExitVerdict::exit(ExitReason::TakeProfit, false, None);
         }
-        match stop_verdict(
-            entry_price,
-            effective_stop_pct(cfg.stop_loss_pct, time_left_sec, cfg),
-            stop_ref,
-        ) {
-            StopVerdict::Fire => return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref),
-            StopVerdict::Suppressed(s) => suppressed = Some(s),
-            StopVerdict::Nothing => {}
+        let stop_pct = effective_stop_pct(cfg.stop_loss_pct, time_left_sec, cfg);
+        // During `exit_grace_sec` right after a fill, withhold protective
+        // StopLoss when the offer side has not even dropped below `entry_price`
+        // (`best_ask >= entry_price`) and the mid has not breached `-stop_pct`
+        // — i.e. the raw bid dip is purely the initial bid-ask spread. A real
+        // downward move where the whole book drops below entry still cuts
+        // immediately to preserve the single-loss risk bottom line (#963).
+        let spread_only_during_grace = hold_sec < cfg.exit_grace_sec
+            && book.is_some_and(|b| {
+                b.has_asks()
+                    && b.best_ask() >= entry_price
+                    && b.mid_price() > Decimal::ZERO
+                    && pnl_pct(b.mid_price(), entry_price) > -stop_pct
+            });
+        if !spread_only_during_grace {
+            match stop_verdict(entry_price, stop_pct, stop_ref) {
+                StopVerdict::Fire => {
+                    return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref);
+                }
+                StopVerdict::Suppressed(s) => suppressed = Some(s),
+                StopVerdict::Nothing => {}
+            }
         }
         if profit_judge.is_some()
             && cfg.trailing_enabled

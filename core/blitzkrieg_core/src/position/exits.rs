@@ -509,6 +509,13 @@ impl PositionManager {
                     .ladder_stop_floor
                     .entry(pos.id.clone())
                     .or_insert(Decimal::ZERO);
+                let spread_only_during_grace = hold_sec < pos_cfg.exit_grace_sec
+                    && book.as_ref().is_some_and(|b| {
+                        b.has_asks
+                            && b.best_ask >= pos.entry_price
+                            && b.mid_price > Decimal::ZERO
+                            && pnl_pct(b.mid_price, pos.entry_price) > -stop_pct
+                    });
                 let ladder_fired = if let Some(req) = Self::apply_exit_ladder_step(
                     pos,
                     &ladder,
@@ -518,6 +525,7 @@ impl PositionManager {
                     exit_price,
                     verdict,
                     cfg.maker_first_exit_enabled,
+                    !spread_only_during_grace,
                 ) {
                     out.push(req);
                     true
@@ -592,12 +600,17 @@ impl PositionManager {
         exit_price: Decimal,
         verdict: Option<(ExitReason, bool)>,
         maker_first: bool,
+        stop_armed: bool,
     ) -> Option<ExitRequest> {
         // (1) The raised stop: policy's effective stop price vs. the ladder's
         // absolute floor, compared at PRICE so the two sources cannot drift.
+        // Respects `exit_grace_sec` (`stop_armed`) so a fresh maker fill is
+        // never instantaneously stopped out by the initial bid-ask spread.
         let policy_stop_price = pos.entry_price * (Decimal::ONE - stop_pct / Decimal::ONE_HUNDRED);
         let stop_price = (*floor).max(policy_stop_price);
-        if pnl_pct(exit_price, pos.entry_price) <= -stop_pct || exit_price <= stop_price {
+        if stop_armed
+            && (pnl_pct(exit_price, pos.entry_price) <= -stop_pct || exit_price <= stop_price)
+        {
             tracing::info!(
                 position = %pos.id,
                 token = %pos.token_id,

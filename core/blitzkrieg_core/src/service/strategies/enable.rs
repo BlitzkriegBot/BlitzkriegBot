@@ -387,18 +387,6 @@ impl Core {
         }
     }
 
-    /// Actively enable/disable regime-managed strategies according to the
-    /// current Market Regime (SpotPanicGuard) and Shadow Evolution 2.0 `+EV`
-    /// telemetry.
-    ///
-    /// Safety guarantees:
-    /// - Only touches strategies inside `spot_panic_guard.managed_strategies()`
-    ///   that are actually installed and venue-compatible; unrelated strategies
-    ///   (arbitrage, operator custom labs, test fixtures) are left untouched.
-    /// - When disabling a strategy that currently holds an open position,
-    ///   `set_account_strategies_persisting` demotes it to EXITS-ONLY so
-    ///   stop-loss and closing exits continue uninterrupted.
-    /// - Never runs in backtest/replay mode (`self.replay_sched()`).
     /// Read whether automatic regime-based strategy routing is enabled for one
     /// account (persisted in SQLite `account_settings` via `StoreApi` under key
     /// `strategy.auto_route`). When SQLite is attached, absence defaults to
@@ -466,6 +454,18 @@ impl Core {
         Ok((target, enabled))
     }
 
+    /// Actively enable/disable regime-managed strategies according to the
+    /// current Market Regime (SpotPanicGuard) and Shadow Evolution 2.0 `+EV`
+    /// telemetry.
+    ///
+    /// Safety guarantees:
+    /// - Only touches strategies inside `spot_panic_guard.managed_strategies()`
+    ///   that are actually installed and venue-compatible; unrelated strategies
+    ///   (arbitrage, operator custom labs, test fixtures) are left untouched.
+    /// - When disabling a strategy that currently holds an open position,
+    ///   `set_account_strategies_persisting` demotes it to EXITS-ONLY so
+    ///   stop-loss and closing exits continue uninterrupted.
+    /// - Never runs in backtest/replay mode (`self.replay_sched()`).
     pub fn apply_auto_strategy_routing(&mut self, actor: &str, now_ms: i64) -> AutoRouteSyncReport {
         self.apply_auto_strategy_routing_for(None, actor, now_ms)
     }

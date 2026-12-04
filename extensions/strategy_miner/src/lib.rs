@@ -77,7 +77,7 @@ mod tests {
 
         // Synthetic 1-round Polymarket 300s corpus with ascending bids & winning UP token
         let base_ms: i64 = 1_800_000_000_000; // divisible by 300_000
-        let lines = vec![
+        let lines = [
             format!(
                 r#"{{"at":{},"k":"round","m":[{{"venue":"polymarket","roundSec":300,"asset":"BTC","conditionId":"0xcond1","upTokenId":"tok_up","downTokenId":"tok_dn"}}]}}"#,
                 base_ms + 500

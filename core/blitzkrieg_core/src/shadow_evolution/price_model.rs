@@ -95,14 +95,14 @@ impl OnlinePriceModel {
         let pred = self.predict_drift(features);
         let err = realized_delta_p - pred;
         let mut k = [0.0; DIM];
-        for ((ki, pxi), wi) in k.iter_mut().zip(px.iter()).zip(self.weights.iter_mut()) {
-            *ki = pxi / denom;
-            *wi += *ki * err;
+        for ((k_i, w_i), &px_i) in k.iter_mut().zip(self.weights.iter_mut()).zip(px.iter()) {
+            *k_i = px_i / denom;
+            *w_i += *k_i * err;
         }
         let inv_lambda = 1.0 / FORGETTING_FACTOR;
-        for (row, &ki) in self.cov.iter_mut().zip(k.iter()) {
-            for (cell, &pxj) in row.iter_mut().zip(px.iter()) {
-                *cell = (*cell - ki * pxj) * inv_lambda;
+        for (row, &k_i) in self.cov.iter_mut().zip(k.iter()) {
+            for (c, &px_j) in row.iter_mut().zip(px.iter()) {
+                *c = (*c - k_i * px_j) * inv_lambda;
             }
         }
         self.updates += 1;

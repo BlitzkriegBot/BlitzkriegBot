@@ -255,9 +255,6 @@ pub struct ShadowEvolution {
     epoch: Option<String>,
 }
 
-/// A canary's auto-rollback trigger: (human reason, latency regime, moved arms).
-type CanaryRollback = (String, LatencyRegime, Vec<(String, bool)>);
-
 impl ShadowEvolution {
     /// Build the manager from the config and the strategies the engine hosts.
     ///
@@ -726,6 +723,8 @@ impl ShadowEvolution {
         net_pnl: Decimal,
         now_ms: i64,
     ) -> Option<EvolutionOutcome> {
+        /// A canary's auto-rollback trigger: (human reason, latency regime, moved arms).
+        type CanaryRollback = (String, LatencyRegime, Vec<(String, bool)>);
         let mut rollback_reason: Option<CanaryRollback> = None;
         if let Some(u) = self.units.iter_mut().find(|u| u.strategy == strategy) {
             u.calibration.record_live(net_pnl);

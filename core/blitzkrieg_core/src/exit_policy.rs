@@ -240,8 +240,11 @@ impl ExitConfig {
             stop_loss_pct: self.holder_stop_pct,
             stop_min_pct: self.holder_stop_pct,
             tight_stop_pct: self.holder_stop_pct,
-            // Hold-to-settlement strategies must not be stopped early by the
-            // ratchet floor in full exit mode.
+            // Hold-to-settlement strategies stay in simple mode with trailing
+            // and ratchet off so only ceiling_tp_price (0.98) and the wide
+            // holder containment stop (50%) act on them.
+            simple_exit_enabled: true,
+            trailing_enabled: false,
             ratchet_enabled: false,
             // Hold-to-settlement strategies enter near expiry (5-90s left) and
             // intend to hold to $1 settlement; the scanner's `min_time_left_sec`

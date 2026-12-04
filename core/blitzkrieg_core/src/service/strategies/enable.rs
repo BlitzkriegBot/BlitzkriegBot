@@ -775,7 +775,9 @@ mod auto_route_tests {
                 "calm_late_lockin_maker",
                 "btc_anchor_trend_maker",
                 "elevated_late_winner_maker",
+                "open_consensus_lead_maker",
                 "panic_flight_winner_maker",
+                "panic_late_survivor_maker",
                 "panic_tail_scalp",
                 "twap_sniper",
                 "cross_venue_arb",
@@ -786,13 +788,16 @@ mod auto_route_tests {
             }
             engine.set_strategy_enabled("twap_sniper", true);
             engine.set_strategy_enabled("cross_venue_arb", true);
+            engine.set_strategy_enabled("open_consensus_lead_maker", true);
             engine.set_strategy_enabled("panic_tail_scalp", true);
             engine.set_strategy_enabled("panic_flight_winner_maker", true);
+            engine.set_strategy_enabled("panic_late_survivor_maker", true);
         }
 
         let t0 = 1_700_000_000_000i64;
         // Normal regime: enables +EV core + calm/anchor maker strategies,
-        // disables panic-only & non-target twap_sniper, leaves cross_venue_arb untouched.
+        // disables pruned -EV makers, panic-only & non-target twap_sniper,
+        // and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
@@ -802,8 +807,10 @@ mod auto_route_tests {
         assert!(en1.contains(&"whale_follow".to_string()));
         assert!(en1.contains(&"calm_late_lockin_maker".to_string()));
         assert!(en1.contains(&"btc_anchor_trend_maker".to_string()));
+        assert!(!en1.contains(&"open_consensus_lead_maker".to_string()));
         assert!(!en1.contains(&"panic_tail_scalp".to_string()));
         assert!(!en1.contains(&"panic_flight_winner_maker".to_string()));
+        assert!(!en1.contains(&"panic_late_survivor_maker".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
         assert!(en1.contains(&"cross_venue_arb".to_string()));
 
@@ -816,8 +823,9 @@ mod auto_route_tests {
         assert!(!en2.contains(&"late_favorite".to_string()));
         assert!(!en2.contains(&"calm_late_lockin_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
+        assert!(!en2.contains(&"panic_flight_winner_maker".to_string()));
         assert!(en2.contains(&"panic_tail_scalp".to_string()));
-        assert!(en2.contains(&"panic_flight_winner_maker".to_string()));
+        assert!(en2.contains(&"panic_late_survivor_maker".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
         // After full cooldown (1800s), tick recovers back to Normal -> re-enables normal makers!
@@ -826,8 +834,10 @@ mod auto_route_tests {
         assert!(en3.contains(&"late_favorite".to_string()));
         assert!(en3.contains(&"calm_late_lockin_maker".to_string()));
         assert!(en3.contains(&"btc_anchor_trend_maker".to_string()));
+        assert!(!en3.contains(&"open_consensus_lead_maker".to_string()));
         assert!(!en3.contains(&"panic_tail_scalp".to_string()));
         assert!(!en3.contains(&"panic_flight_winner_maker".to_string()));
+        assert!(!en3.contains(&"panic_late_survivor_maker".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
     }

@@ -433,4 +433,104 @@ impl WebServer {
         };
         (200, "application/json", doc.to_string().into_bytes())
     }
+
+    /// Read-only registry list + live readiness probes for all canonical
+    /// `bk_contract::ToolPlugin` tools (`GET /api/tool-plugins`).
+    pub(super) fn tool_plugins_list(&self) -> (u16, &'static str, Vec<u8>) {
+        let checked_at_ms = now_epoch_ms();
+        let version = env!("CARGO_PKG_VERSION");
+
+        let miner_bin = resolve_miner_binary();
+        let lua_dir = PathBuf::from("user_layer/strategies_lua");
+        let miner_healthy = miner_bin.is_some() || lua_dir.exists();
+        let miner_detail = match (&miner_bin, lua_dir.exists()) {
+            (Some(b), true) => format!("ready (binary: {})", b.display()),
+            (Some(b), false) => format!("binary found ({}), lua strategy dir missing", b.display()),
+            (None, true) => {
+                "lua strategy dir ready; build blitzkrieg-strategy-miner to enable one-click mining"
+                    .to_string()
+            }
+            (None, false) => {
+                "blitzkrieg-strategy-miner binary and lua strategy dir not found".to_string()
+            }
+        };
+
+        let onchain_bin = resolve_named_binary("BLITZKRIEG_ONCHAIN_PULL_BIN", "onchain-pull");
+        let onchain_dir = PathBuf::from("data/onchain");
+        let onchain_detail = match (&onchain_bin, onchain_dir.exists()) {
+            (Some(b), true) => format!("ready (binary: {}, dataset dir present)", b.display()),
+            (Some(b), false) => format!(
+                "ready (binary: {}, dataset dir will be created on first pull)",
+                b.display()
+            ),
+            (None, true) => format!("dataset dir ready ({})", onchain_dir.display()),
+            (None, false) => "ready (dataset dir will be created on first pull)".to_string(),
+        };
+
+        let tools = serde_json::json!([
+            {
+                "name": "strategy_miner",
+                "version": version,
+                "category": "strategy_mining",
+                "summary": "Autonomous regime-aware strategy mining, Stone +EV backtest verification, and Shadow Evolution / Smart Trading IPC closed-loop plugin.",
+                "capabilities": [
+                    "one_shot",
+                    "background_daemon",
+                    "kernel_ipc_closed_loop",
+                    "reads_archive",
+                    "writes_strategies"
+                ],
+                "actions": ["status", "seeds", "screen", "mine"],
+                "enabled": true,
+                "binaryAvailable": miner_bin.is_some(),
+                "binaryPath": miner_bin.as_ref().map(|p| p.display().to_string()),
+                "health": {
+                    "healthy": miner_healthy,
+                    "detail": miner_detail,
+                    "checkedAtMs": checked_at_ms
+                }
+            },
+            {
+                "name": "onchain_pull",
+                "version": version,
+                "category": "data_acquisition",
+                "summary": "Polymarket Data/Gamma/CLOB on-chain history puller and backtest JSONL converter.",
+                "capabilities": [
+                    "one_shot",
+                    "reads_archive",
+                    "network_io"
+                ],
+                "actions": ["list", "pull"],
+                "enabled": true,
+                "binaryAvailable": onchain_bin.is_some(),
+                "binaryPath": onchain_bin.as_ref().map(|p| p.display().to_string()),
+                "health": {
+                    "healthy": true,
+                    "detail": onchain_detail,
+                    "checkedAtMs": checked_at_ms
+                }
+            }
+        ]);
+
+        let doc = serde_json::json!({ "tools": tools });
+        (200, "application/json", doc.to_string().into_bytes())
+    }
+}
+
+fn resolve_named_binary(env_var: &str, bin_name: &str) -> Option<PathBuf> {
+    if let Ok(p) = std::env::var(env_var) {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(bin_name));
+        }
+    }
+    candidates.push(PathBuf::from(format!("target/release/{bin_name}")));
+    candidates.push(PathBuf::from(format!("target/debug/{bin_name}")));
+    candidates.into_iter().find(|c| c.is_file())
 }

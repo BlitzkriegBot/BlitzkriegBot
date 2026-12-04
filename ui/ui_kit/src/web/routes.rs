@@ -266,6 +266,7 @@ impl WebServer {
             ("GET", "/api/strategy-miner/status") => self.strategy_miner_status(),
             ("POST", "/api/strategy-miner/run") => self.strategy_miner_run(&req.body),
             ("POST", "/api/strategy-miner/stop") => self.strategy_miner_stop(),
+            ("GET", "/api/tool-plugins") => self.tool_plugins_list(),
             ("GET", "/api/risk-limits") => {
                 // E26 (§4.4): the settings page's risk card reads the EFFECTIVE
                 // systemic limits through the SAME core client the snapshot

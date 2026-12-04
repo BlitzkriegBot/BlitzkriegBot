@@ -94,6 +94,29 @@ export interface StrategyMinerActionDoc {
   status: StrategyMinerStatusDoc
 }
 
+export interface ToolPluginHealthDoc {
+  healthy: boolean
+  detail: string
+  checkedAtMs: number
+}
+
+export interface ToolPluginRowDoc {
+  name: string
+  version: string
+  category: string
+  summary: string
+  capabilities: string[]
+  actions: string[]
+  enabled: boolean
+  binaryAvailable?: boolean
+  binaryPath?: string | null
+  health: ToolPluginHealthDoc
+}
+
+export interface ToolPluginsDoc {
+  tools: ToolPluginRowDoc[]
+}
+
 export const strategyMinerApi = {
   strategyMinerStatus: () =>
     request<StrategyMinerStatusDoc>('/strategy-miner/status'),
@@ -111,4 +134,7 @@ export const strategyMinerApi = {
       headers: { 'Content-Type': 'application/json' },
       body: '{}',
     }),
+
+  toolPlugins: () =>
+    request<ToolPluginsDoc>('/tool-plugins'),
 }

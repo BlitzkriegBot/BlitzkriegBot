@@ -84,7 +84,7 @@ blitzkrieg-data-model = { path = "../data_model" }
 # only the `--onchain-pull` dispatch (the operator entry point) and the IPC
 # pull jobs calling into the crate that owns the implementation. No pull logic
 # lives in the kernel any more.
-blitzkrieg-onchain-pull = { path = "../../tools/onchain_pull" }
+blitzkrieg-onchain-pull = { path = "../../extensions/onchain_pull" }
 async-trait = "0.1"
 # Lock-free atomic parameter swap for Shadow Evolution (strategy hot path).
 arc-swap = "1"

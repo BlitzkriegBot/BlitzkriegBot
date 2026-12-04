@@ -292,7 +292,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
         </div>
         <a class="bb-bento-link" href="./rust-core/EXTENSION_GUIDE">扩展开发 →</a>
       </div>
-      <p><code>extensions/strategy_miner</code> 与 <code>tools/onchain_pull</code> 全部迁入 <code>bk_contract::ToolPlugin</code> 契约，插件页新增只读工具清单与实时健康探针。</p>
+      <p><code>extensions/strategy_miner</code> 与 <code>extensions/onchain_pull</code> 全部迁入 <code>bk_contract::ToolPlugin</code> 契约，插件页新增只读工具清单与实时健康探针。</p>
       <div class="bb-bento-chips">
         <span>ToolPluginRegistry</span>
         <span>只读健康探针</span>

@@ -34,7 +34,7 @@ async function refresh(force = false): Promise<void> {
   loading.value = true
   lastFetchMs = now
   try {
-    const res = await api.strategyAutoRoute()
+    const res = await api.strategyAutoRoute(store.activeAccount)
     if (res.error) {
       loadError.value = String(res.error)
       return
@@ -51,7 +51,7 @@ async function refresh(force = false): Promise<void> {
 async function toggleAutoRoute(next: boolean): Promise<void> {
   toggling.value = true
   try {
-    const res = await api.setStrategyAutoRoute(next)
+    const res = await api.setStrategyAutoRoute(next, store.activeAccount)
     if (res.error) {
       throw new Error(String(res.error))
     }
@@ -156,6 +156,13 @@ watch(
   () => store.lastUpdated,
   () => {
     void refresh()
+  },
+)
+
+watch(
+  () => store.activeAccount,
+  () => {
+    void refresh(true)
   },
 )
 </script>

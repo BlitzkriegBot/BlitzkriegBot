@@ -1,0 +1,15 @@
+# Extension config for the onchain_pull tool plugin.
+#
+# Implements `bk_contract::ToolPlugin` and is statically linked by
+# `blitzkrieg-core` for `--onchain-pull` and `smart_money.*` IPC verbs.
+
+[meta]
+name = "onchain_pull"
+version = "0.4.4"
+extension_type = "tool"
+enabled = true
+description = "Polymarket Data/Gamma/CLOB on-chain history puller, backtest JSONL converter, and Smart Money radar/reverse analyzer"
+
+[dependencies]
+blitzkrieg_bk_contract = ">=0.4.4"
+blitzkrieg_data_model = ">=0.4.4"

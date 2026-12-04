@@ -88,6 +88,7 @@ export function laneOf(name, manifestPath, root = ROOT) {
   const rel = relative(root, manifestPath).split('\\').join('/');
   if (name === 'blitzkrieg-bk-contract' || name === 'blitzkrieg-market-api') return LANE.CONTRACT;
   if (name === 'blitzkrieg-core') return LANE.CORE;
+  if (name === 'blitzkrieg-onchain-pull') return LANE.TOOLS; // #648 C carved tool-plugin crate living under extensions/
   if (rel.startsWith('extensions/')) return LANE.PLUGIN;
   if (rel.startsWith('ui/')) return LANE.UI;
   if (rel.startsWith('tools/')) return LANE.TOOLS;

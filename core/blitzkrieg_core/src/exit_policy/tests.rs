@@ -325,6 +325,7 @@ fn default_stop_is_tight_but_an_explicit_wide_stop_does_not_fire() {
     // An explicit wide stop (the old 50%) still holds through -30%.
     let wide = ExitConfig {
         stop_loss_pct: dec!(50),
+        tight_stop_enabled: false,
         ..Default::default()
     };
     assert!(
@@ -982,8 +983,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     let e = doc.get("exit").expect("exit section");
     assert_eq!(
         e.get("strategyExitMakerFirst"),
-        Some(&serde_json::json!(false)),
-        "the gate must ride the readout, default off — its ABSENCE is what kept the panel toggle disabled"
+        Some(&serde_json::json!(true)),
+        "the gate must ride the readout, default on — its ABSENCE is what kept the panel toggle disabled"
     );
     assert_eq!(
         e.get("trailingEnabled"),
@@ -997,20 +998,35 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
 
     // Hot-writable mirrors hot-read: flip the knob, readout follows.
-    let on = ExitConfig {
-        strategy_exit_maker_first: true,
+    let off = ExitConfig {
+        strategy_exit_maker_first: false,
         ..ExitConfig::default()
     };
     let doc = serde_json::to_value(crate::schema::RiskLimitsResult::snapshot(
         &crate::risk::limits::SystemicRiskLimits::default(),
-        &on,
+        &off,
     ))
     .expect("readout serializes");
     assert_eq!(
         doc.get("exit")
             .and_then(|e| e.get("strategyExitMakerFirst")),
-        Some(&serde_json::json!(true))
+        Some(&serde_json::json!(false))
     );
+}
+
+#[test]
+fn factory_default_exit_toggles_are_enabled() {
+    let cfg = ExitConfig::default();
+    assert!(cfg.trailing_enabled);
+    assert!(cfg.strategy_exit_maker_first);
+    assert!(cfg.holder_stop_pct > Decimal::ZERO);
+    assert!(!cfg.simple_exit_enabled);
+    assert!(cfg.dynamic_stop_enabled);
+    assert!(cfg.tight_stop_enabled);
+    assert!(cfg.proportional_trail_enabled);
+    assert!(cfg.ratchet_enabled);
+    assert!(cfg.maker_first_exit_enabled);
+    assert!(cfg.maker_exits_for_tp_only);
 }
 
 #[test]
@@ -1093,7 +1109,10 @@ fn ceiling_tp_banks_near_certain_win_at_098_for_high_entry_and_holders() {
 
 #[test]
 fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
-    let cfg = ExitConfig::default();
+    let cfg = ExitConfig {
+        simple_exit_enabled: true,
+        ..ExitConfig::default()
+    };
     assert!(cfg.simple_exit_enabled);
     assert_eq!(cfg.exit_grace_sec, 3);
     let st = ExitState::new(dec!(0.40), 0);

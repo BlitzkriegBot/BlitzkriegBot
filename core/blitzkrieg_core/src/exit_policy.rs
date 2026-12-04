@@ -240,6 +240,9 @@ impl ExitConfig {
             stop_loss_pct: self.holder_stop_pct,
             stop_min_pct: self.holder_stop_pct,
             tight_stop_pct: self.holder_stop_pct,
+            // Hold-to-settlement strategies must not be stopped early by the
+            // ratchet floor in full exit mode.
+            ratchet_enabled: false,
             // Hold-to-settlement strategies enter near expiry (5-90s left) and
             // intend to hold to $1 settlement; the scanner's `min_time_left_sec`
             // (e.g. 180s scaled to 60s on 5m) must not immediately trigger a
@@ -284,15 +287,14 @@ impl Default for ExitConfig {
             // wide enough that the 0.4 → 0.25 pre-settlement drift survives
             // unrealized, narrow enough to catch a real slide to zero.
             holder_stop_pct: HOLDS_STOP_PCT,
-            simple_exit_enabled: true,
+            // Full exit ladder by default so tight stop, ratchet floor, and
+            // maker time-exit are active out of the box.
+            simple_exit_enabled: false,
             dynamic_stop_enabled: true,
             stop_tighten_start_sec: 300,
             stop_min_pct: dec!(10),
-            // Calibrated: the proven operator NEVER sells into profit (SELL=0,
-            // every exit is a REDEEM/MERGE) — trailing banking is a counter-
-            // factual behaviour the ladder must not default to. Callers that
-            // want it set the flag explicitly.
-            trailing_enabled: false,
+            // Factory default ON: lock in profits when unrealized gains pull back.
+            trailing_enabled: true,
             trailing_min_high_pct: dec!(15),
             // Node uses 10. A canonical sweep shows 8 locks profit slightly sooner
             // and raises net at essentially unchanged PF; 6 gains only ~$0.5 more
@@ -304,7 +306,7 @@ impl Default for ExitConfig {
             proportional_trail_min_giveback_pct: dec!(3),
             tight_stop_enabled: true,
             tight_stop_pct: dec!(12),
-            ratchet_enabled: false,
+            ratchet_enabled: true,
             ratchet_confirm_ticks: 3,
             ratchet_confirm_tolerance_pct: dec!(0.5),
             max_bid_wick_pct: dec!(8),
@@ -319,9 +321,9 @@ impl Default for ExitConfig {
             stagnant_duration_sec: 30,
             depth_collapse_threshold_pct: dec!(60),
             exit_grace_sec: 3,
-            maker_exits_for_tp_only: false,
+            maker_exits_for_tp_only: true,
             maker_first_exit_enabled: true,
-            strategy_exit_maker_first: false,
+            strategy_exit_maker_first: true,
             // #963: the shipped exit-escalation clock. 250 ms is the same
             // order as the #351 fill model's live latency dial — an exit that
             // has not filled within one round-trip stops queueing and crosses.
@@ -1286,11 +1288,6 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
         };
     }
 
-    // Full mode: grace period right after a maker fill.
-    if hold_sec < cfg.exit_grace_sec {
-        return ExitVerdict::hold();
-    }
-
     if profit_judge.is_some() && pct >= cfg.take_profit_pct {
         return ExitVerdict::exit(ExitReason::TakeProfit, cfg.maker_first_exit_enabled, None);
     }
@@ -1303,18 +1300,35 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
     }
 
     let base_stop = if cfg.tight_stop_enabled {
-        cfg.tight_stop_pct
+        cfg.tight_stop_pct.min(cfg.stop_loss_pct)
     } else {
         cfg.stop_loss_pct
     };
-    match stop_verdict(
-        entry_price,
-        effective_stop_pct(base_stop, time_left_sec, cfg),
-        stop_ref,
-    ) {
-        StopVerdict::Fire => return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref),
-        StopVerdict::Suppressed(s) => suppressed = Some(s),
-        StopVerdict::Nothing => {}
+    let stop_pct = effective_stop_pct(base_stop, time_left_sec, cfg);
+    // During `exit_grace_sec` right after a fill, withhold spread-only
+    // StopLoss dips (best_ask >= entry_price and mid > -stop_pct), while still
+    // cutting genuine mid-confirmed crashes immediately (#963).
+    let spread_only_during_grace = hold_sec < cfg.exit_grace_sec
+        && book.is_some_and(|b| {
+            b.has_asks()
+                && b.best_ask() >= entry_price
+                && b.mid_price() > Decimal::ZERO
+                && pnl_pct(b.mid_price(), entry_price) > -stop_pct
+        });
+    if !spread_only_during_grace {
+        match stop_verdict(entry_price, stop_pct, stop_ref) {
+            StopVerdict::Fire => return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref),
+            StopVerdict::Suppressed(s) => suppressed = Some(s),
+            StopVerdict::Nothing => {}
+        }
+    }
+
+    if hold_sec < cfg.exit_grace_sec {
+        return ExitVerdict {
+            decision: None,
+            suppressed_stop: suppressed,
+            stop_reference: stop_ref,
+        };
     }
 
     if let Some(judge) = profit_judge {
@@ -1326,7 +1340,7 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
         // for that.
         if cfg.ratchet_enabled {
             let confirmed_high_pct = pnl_pct(state.confirmed_high, entry_price);
-            if pct <= get_ratchet_floor(confirmed_high_pct) {
+            if confirmed_high_pct >= Decimal::ONE && pct <= get_ratchet_floor(confirmed_high_pct) {
                 return ExitVerdict::exit(ExitReason::RatchetFloor, false, None);
             }
         }

@@ -751,7 +751,10 @@ fn the_maker_advisory_converts_only_profit_side_exits_behind_the_gate() {
         ExitReason::StrategySignal
     ));
 
-    let mut c = core();
+    let mut cfg_off = cfg();
+    cfg_off.positions.exit.strategy_exit_maker_first = false;
+    let mut c = Core::new(cfg_off);
+    c.set_balance(dec!(1000));
     open_position(&mut c, "tok", 1_000);
     c.book_snapshot(
         "tok",
@@ -759,7 +762,7 @@ fn the_maker_advisory_converts_only_profit_side_exits_behind_the_gate() {
         vec![(dec!(0.60), dec!(500))],
         2_000,
     );
-    // Advisory on, gate OFF (the shipped default): the order goes out taker.
+    // Advisory on, gate OFF: the order goes out taker.
     c.strategy_exits
         .push(crate::strategies::StrategyExitIntent {
             token_id: "tok".into(),

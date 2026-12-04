@@ -46,6 +46,7 @@ pub enum ExtensionType {
     Ui,
     Data,
     Risk,
+    Tool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

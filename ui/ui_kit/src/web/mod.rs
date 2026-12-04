@@ -32,6 +32,7 @@ mod render;
 mod routes;
 mod server;
 mod sse;
+mod strategy_miner;
 
 pub use auth::PANEL_CREDENTIALS_MISSING;
 use auth::*;

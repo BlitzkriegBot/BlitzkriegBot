@@ -65,7 +65,7 @@ async function toggleAutoRoute(next: boolean): Promise<void> {
         cooldownRemainingSecs: res.cooldownRemainingSecs,
       }
     }
-    await refresh(true)
+    await Promise.all([refresh(true), store.refresh()])
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e)
   } finally {

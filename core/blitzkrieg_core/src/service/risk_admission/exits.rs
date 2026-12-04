@@ -759,7 +759,9 @@ impl Core {
         // non-exempt strategies upon entering Panic Mode.
         if !self.replay_sched() {
             self.spot_panic_guard.tick(now_ms);
-            for tr in self.spot_panic_guard.take_transitions() {
+            let transitions = self.spot_panic_guard.take_transitions();
+            let had_transition = !transitions.is_empty();
+            for tr in transitions {
                 let tag = match tr.to {
                     crate::spot_panic::SpotPanicLevel::Panic => "spot_panic_halt",
                     crate::spot_panic::SpotPanicLevel::Elevated => "spot_panic_elevated",
@@ -788,6 +790,9 @@ impl Core {
                     message: tr.reason,
                     timestamp_ms: tr.at_ms,
                 });
+            }
+            if had_transition && self.spot_panic_guard.auto_route_enabled() {
+                let _ = self.apply_auto_strategy_routing("regime_transition", now_ms);
             }
             if let Some(reason) = self.spot_panic_guard.take_due_drain() {
                 let buy_ids: Vec<String> = self

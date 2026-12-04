@@ -342,25 +342,6 @@ impl Core {
         if entry_gates {
             self.refuse_maintenance_entry(&req, now_ms)?;
         }
-        // Spot Panic & Liquidity Vacuum Circuit Breaker (Toxicity & Volatility
-        // Guard + Strategy Halt + Regime Routing): opening BUY entries only —
-        // exits / close intents are NEVER blocked.
-        if entry_gates && req.side == Side::Buy && !crate::risk::is_close_intent(&req.internal_key)
-        {
-            if let Some(reason) = self
-                .spot_panic_guard
-                .blocks_new_entry(&req.strategy, now_ms)
-            {
-                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-            }
-            let scale = self.spot_panic_guard.size_scale_for(&req.strategy);
-            if scale < Decimal::ONE && scale > Decimal::ZERO {
-                let scaled = (req.size * scale).round_dp(2);
-                if scaled > Decimal::ZERO {
-                    req.size = scaled;
-                }
-            }
-        }
         // Microstructure Toxicity Guard & Latency Decay Penalty (Dec 14 CLOB
         // anti-bagholder defense): opening BUY entries only — closes are NEVER
         // blocked here.

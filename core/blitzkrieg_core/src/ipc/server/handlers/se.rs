@@ -235,6 +235,7 @@ pub(crate) async fn handle_se(
                     .then_with(|| b.sample_count.cmp(&a.sample_count))
             });
             variants.truncate(6);
+            let active_strategies = c.enabled_strategy_names();
             let g = &c.spot_panic_guard;
             Ok(serde_json::json!({
                 "enabled": g.auto_route_enabled(),
@@ -246,6 +247,7 @@ pub(crate) async fn handle_se(
                 "elevatedSizeScale": g.elevated_size_scale().to_string(),
                 "exemptStrategies": g.exempt_strategies_sorted(),
                 "recommendedStrategies": g.recommended_strategies(),
+                "activeStrategies": active_strategies,
                 "shadowEnabled": c.shadow_evolution().is_enabled(),
                 "shadowAutoEvolve": c.shadow_evolution().auto_evolve(),
                 "shadowFrozenByPanic": g.is_panic(),
@@ -262,6 +264,11 @@ pub(crate) async fn handle_se(
                 let now = now_ms();
                 let mut c = core.lock().await;
                 c.spot_panic_guard.set_auto_route(on);
+                let sync = if on {
+                    Some(c.apply_auto_strategy_routing("auto_route_toggle", now))
+                } else {
+                    None
+                };
                 let g = &c.spot_panic_guard;
                 Ok(serde_json::json!({
                     "enabled": g.auto_route_enabled(),
@@ -270,6 +277,10 @@ pub(crate) async fn handle_se(
                     "confidenceIndex": g.confidence_index(now),
                     "reason": g.last_reason(),
                     "cooldownRemainingSecs": g.cooldown_remaining_secs(now),
+                    "appliedStrategies": sync.as_ref().map(|s| &s.target_strategies),
+                    "enabledStrategies": sync.as_ref().map(|s| &s.enabled),
+                    "disabledStrategies": sync.as_ref().map(|s| &s.disabled),
+                    "keptExitsOnly": sync.as_ref().map(|s| &s.kept_exits_only),
                 }))
             }
         },

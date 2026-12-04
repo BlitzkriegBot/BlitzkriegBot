@@ -358,6 +358,12 @@ impl WebServer {
                 // and lands the audit rows.
                 self.proxy_backtest_body("strategy.params.set", &req.body)
             }
+            ("GET", "/api/strategy-auto-route") => {
+                self.proxy_read("strategy.auto_route.status", serde_json::json!({}))
+            }
+            ("POST", "/api/strategy-auto-route/set") => {
+                self.proxy_backtest_body("strategy.auto_route.set", &req.body)
+            }
             ("GET", "/api/round-duration") => {
                 // 轮次时间周期设置卡的读路径：the body IS the
                 // `round_duration.get` params object (`{}`), forwarded

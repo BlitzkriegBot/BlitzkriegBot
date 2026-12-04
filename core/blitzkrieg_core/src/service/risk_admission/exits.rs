@@ -754,6 +754,68 @@ impl Core {
                 timestamp_ms: now_ms,
             });
         }
+        // Spot Panic & Liquidity Vacuum Guard: advance cooldown clock, emit
+        // state transitions, and one-shot cancel resting opening BUY orders for
+        // non-exempt strategies upon entering Panic Mode.
+        if !self.replay_sched() {
+            self.spot_panic_guard.tick(now_ms);
+            for tr in self.spot_panic_guard.take_transitions() {
+                let tag = match tr.to {
+                    crate::spot_panic::SpotPanicLevel::Panic => "spot_panic_halt",
+                    crate::spot_panic::SpotPanicLevel::Elevated => "spot_panic_elevated",
+                    crate::spot_panic::SpotPanicLevel::Normal => "spot_panic_recovered",
+                };
+                let level = if tr.to == crate::spot_panic::SpotPanicLevel::Panic {
+                    blitzkrieg_market_api::AlertLevel::Critical
+                } else {
+                    blitzkrieg_market_api::AlertLevel::Warn
+                };
+                tracing::warn!(
+                    from = tr.from.as_str(),
+                    to = tr.to.as_str(),
+                    reason = %tr.reason,
+                    "spot panic guard regime transition"
+                );
+                self.emit(Event::RiskAlert {
+                    code: CoreErrorCode::RiskRejected,
+                    message: format!("{tag}: {}", tr.reason),
+                });
+                self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                    level,
+                    event_type: blitzkrieg_market_api::AlertEventType::Custom(tag.to_string()),
+                    account_id: None,
+                    venue: None,
+                    message: tr.reason,
+                    timestamp_ms: tr.at_ms,
+                });
+            }
+            if let Some(reason) = self.spot_panic_guard.take_due_drain() {
+                let buy_ids: Vec<String> = self
+                    .ome
+                    .live_orders()
+                    .iter()
+                    .filter(|o| {
+                        o.status.is_live()
+                            && o.side == Side::Buy
+                            && !crate::risk::is_close_intent(&o.internal_key)
+                            && !self.spot_panic_guard.is_strategy_exempt(&o.strategy)
+                    })
+                    .map(|o| o.order_id.clone())
+                    .collect();
+                let mut cancelled = 0usize;
+                for id in &buy_ids {
+                    if self.cancel(id, now_ms).is_ok() {
+                        cancelled += 1;
+                    }
+                }
+                tracing::warn!(
+                    cancelled,
+                    total = buy_ids.len(),
+                    %reason,
+                    "spot_panic_halt: cancelled resting opening BUY orders"
+                );
+            }
+        }
         // A folded run of identical rejections lands once its window closes.
         self.intent_audit.flush_due(now_ms);
         // #351: advance in-flight taker legs — the tick path covers rounds

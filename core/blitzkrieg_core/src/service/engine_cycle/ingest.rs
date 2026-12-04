@@ -63,8 +63,11 @@ impl Core {
                     self.fast_path.fast_eval_wake = true;
                 }
             }
-            crate::engine::DataEvent::Spot { .. } => {
+            crate::engine::DataEvent::Spot { asset, price, .. } => {
                 self.stats.spots += 1;
+                if !self.replay_sched() {
+                    self.spot_panic_guard.on_spot(asset, *price, now_ms);
+                }
                 // 探针：spot 源仍在更新（信号失效监控的"活着"信号）；
                 // spot 也算数据——spot-only 部署的停更监控才有起点。
                 self.probe_health.probe_spot.note(now_ms);
@@ -314,6 +317,10 @@ impl Core {
                 asks,
                 now_ms: event_ms,
             } => {
+                if !self.replay_sched() {
+                    self.spot_panic_guard
+                        .on_book_bids(token_id, bids, *event_ms);
+                }
                 let prev_best_ask_size = self.books.get(token_id).and_then(|b| b.best_ask_size());
                 self.books.insert(
                     token_id.clone(),
@@ -338,6 +345,10 @@ impl Core {
                 now_ms: event_ms,
             } => {
                 for (token_id, bids, asks) in books {
+                    if !self.replay_sched() {
+                        self.spot_panic_guard
+                            .on_book_bids(token_id, bids, *event_ms);
+                    }
                     let prev_best_ask_size =
                         self.books.get(token_id).and_then(|b| b.best_ask_size());
                     self.books.insert(
@@ -592,6 +603,9 @@ impl Core {
         // 镜像（exit/mark 路径）：与 Batch 事件同语义 —— 每本 received_ms
         // 统一为批次时间戳。
         for (token_id, bids, asks) in &books {
+            if !self.replay_sched() {
+                self.spot_panic_guard.on_book_bids(token_id, bids, ts_ms);
+            }
             let prev_best_ask_size = self.books.get(token_id).and_then(|b| b.best_ask_size());
             self.books.insert(
                 token_id.clone(),

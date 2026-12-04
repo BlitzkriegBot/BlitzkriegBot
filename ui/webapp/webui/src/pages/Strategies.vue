@@ -39,6 +39,7 @@ import EmptyState from '@/components/ui/empty/EmptyState.vue'
 import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 import Tooltip from '@/components/ui/tooltip/Tooltip.vue'
 import RollingNumber from '@/components/ui/roll/RollingNumber.vue'
+import AutoStrategyRouterCard from '@/components/strategies/AutoStrategyRouterCard.vue'
 
 const store = usePanelStore()
 // 账户↔venue 解耦（2026-10 操作者裁决）：策略列表恒等全部已安装策略
@@ -254,6 +255,7 @@ function onExpand(name: string): void {
 
 <template>
   <div v-if="rows.length" class="rise-in">
+    <AutoStrategyRouterCard />
     <!-- fleet KPIs — 3 tiles（重设计：拦截三计数本就是表格三列，胜负并进净 PnL sub） -->
     <div class="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-2">
       <StatTile label="策略规模" :value="String(totals.count)" tone="gold">

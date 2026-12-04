@@ -1,0 +1,90 @@
+{
+  "name": "obi_micro_reversion",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "3a2be6c921b766c33af1ba0ea8f456ff919e4ecec370d31f67981feaa1b08467",
+  "author": "BlitzkriegBot",
+  "description": "High-frequency orderbook-imbalance micro-reversion scalper for crash/panic liquidity overshoots. Enters Maker at best_bid+0.01 when a token drops >= drop_ticks within 3s while spot did not crash proportionally and OBI stabilizes. Exits strictly via +tp_ticks take-profit, -sl_ticks stop-loss, or max_hold_sec time stop — never holds to settlement.",
+  "holds_to_settlement": false,
+  "entry_maker": true,
+  "stop_loss_policy": "declared",
+  "stop_loss_knobs": [
+    "sl_ticks"
+  ],
+  "stop_loss_ruling": "HFT scalper hard tick stop-loss and time-stop discipline",
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.20",
+      "min": "0.05",
+      "max": "0.70"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.75",
+      "min": "0.30",
+      "max": "0.90"
+    },
+    "drop_ticks": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.02",
+      "max": "0.20"
+    },
+    "max_spot_drop_bps": {
+      "type": "decimal",
+      "default": "20",
+      "min": "5",
+      "max": "200"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "-0.35",
+      "min": "-1.0",
+      "max": "0.5"
+    },
+    "tp_ticks": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.02",
+      "max": "0.15"
+    },
+    "sl_ticks": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_hold_sec": {
+      "type": "int",
+      "default": "45",
+      "min": "10",
+      "max": "180"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "180",
+      "min": "60",
+      "max": "600"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "780",
+      "min": "300",
+      "max": "900"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "cooldown_sec": {
+      "type": "int",
+      "default": "20",
+      "min": "5",
+      "max": "180"
+    }
+  }
+}

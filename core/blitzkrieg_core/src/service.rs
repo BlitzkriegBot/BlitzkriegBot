@@ -368,6 +368,7 @@ pub struct Core {
     risk_state: Option<RiskStateCell>,
     /// Scheduled venue maintenance-window guard (pre-drain + entry block + post-cooldown).
     pub(crate) maintenance_guard: crate::maintenance::MaintenanceGuard,
+    pub(crate) spot_panic_guard: crate::spot_panic::SpotPanicGuard,
     /// Last error of any kind recorded this session (venue refusal, failed
     /// self-check or reconcile sweep, kill switch, kernel-side order refusal),
     /// surfaced to the panel as `engine.stats.lastError`. Session-scoped: a

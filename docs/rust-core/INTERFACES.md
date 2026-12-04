@@ -323,6 +323,8 @@ PR 直接红。接入 `.github/workflows/ci.yml` 的 `core-gates`（§A.4 反向
 | `shadow_evolution.history` | `{ limit?, strategy? }` | `{ version, history: [AuditRecord...] }` |
 | `shadow_evolution.apply` | `{ strategy, params }` | `{ "applied": true, "strategy": "…" }` |
 | `shadow_evolution.rollback` | `{ strategy }` | `{ "rolledBack": true, "strategy": "…" }`（无历史则返回 error） |
+| `strategy.auto_route.status` | `{}` | `{ version, enabled, regime, panicActive, panicReason?, activeStrategies[], recommendedStrategies[], shadowActive, updatedAtMs }` —— 只读：返回当前市场状态感知器（Spot Panic & Liquidity Drain）与策略自动路由状态及影子引擎推荐组合 |
+| `strategy.auto_route.set` | `{ enabled: <bool> }` | 同 `strategy.auto_route.status` 返回形状 —— 写方法：开启或关闭基于影子引擎与行情结构的策略自动路由 |
 
 `status` 的聚合键（`currentParams`/`variantCount`/…）**语义与形状保持不变**，另加
 `strategies[]` 逐策略明细：

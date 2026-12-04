@@ -89,7 +89,7 @@ pub const DEFAULT_INTERVALS: [KlineInterval; 9] = [
 /// for the two disciplines (visible drops, data-driven closing).
 pub struct KlineAggregator {
     intervals: Vec<KlineInterval>,
-    bars: HashMap<(String, KlineInterval), Kline>,
+    bars: HashMap<String, Vec<(KlineInterval, Kline)>>,
     /// Bounded CLOSED tail per bucket, oldest first — the `kline.history` body.
     /// In-memory only: dropped on restart, never written to disk.
     closed: HashMap<(String, KlineInterval), VecDeque<Kline>>,
@@ -142,15 +142,21 @@ impl KlineAggregator {
             self.symbols_seen.insert(symbol.to_string());
         }
         let mut closed = Vec::new();
-        for interval in &self.intervals {
-            let key = (symbol.to_string(), *interval);
+        let intervals_len = self.intervals.len();
+        let symbol_bars = match self.bars.get_mut(symbol) {
+            Some(v) => v,
+            None => self
+                .bars
+                .entry(symbol.to_string())
+                .or_insert_with(|| Vec::with_capacity(intervals_len)),
+        };
+        for &interval in &self.intervals {
             let bucket = interval.bucket_open_ms(ts_ms);
-            match self.bars.get(&key) {
+            match symbol_bars.iter_mut().find(|(iv, _)| *iv == interval) {
                 None => {
-                    self.bars
-                        .insert(key, Kline::new(symbol, *interval, bucket, price, size));
+                    symbol_bars.push((interval, Kline::new(symbol, interval, bucket, price, size)));
                 }
-                Some(bar) => {
+                Some((_, bar)) => {
                     let bar_open = bar.open_time_ms;
                     if ts_ms < bar_open {
                         // A tick from BEFORE the growing bar: out of order for
@@ -159,28 +165,27 @@ impl KlineAggregator {
                         continue;
                     }
                     if bucket == bar_open {
-                        self.bars
-                            .get_mut(&key)
-                            .expect("bar present")
-                            .apply_trade(price, size);
+                        bar.apply_trade(price, size);
                         continue;
                     }
                     // Later bucket: close what is growing (if it never received
                     // a second tick it is still a real bar — one tick = one
                     // bar), count the buckets the silence skipped, open anew.
-                    let mut bar = self.bars.remove(&key).expect("bar present");
-                    bar.is_closed = true;
+                    let mut closed_bar =
+                        std::mem::replace(bar, Kline::new(symbol, interval, bucket, price, size));
+                    closed_bar.is_closed = true;
                     let interval_ms = interval.secs() * 1000;
                     let skipped = (bucket.saturating_sub(bar_open) / interval_ms).saturating_sub(1);
                     self.no_data_bars += skipped as u64;
-                    let tail = self.closed.entry(key.clone()).or_default();
+                    let tail = self
+                        .closed
+                        .entry((symbol.to_string(), interval))
+                        .or_default();
                     if tail.len() >= CLOSED_HISTORY_CAP {
                         tail.pop_front();
                     }
-                    tail.push_back(bar.clone());
-                    closed.push(bar);
-                    self.bars
-                        .insert(key, Kline::new(symbol, *interval, bucket, price, size));
+                    tail.push_back(closed_bar.clone());
+                    closed.push(closed_bar);
                 }
             }
         }
@@ -193,7 +198,11 @@ impl KlineAggregator {
     /// Snapshot of the bar currently growing for `(symbol, interval)`
     /// (`is_closed = false`), if any.
     pub fn current(&self, symbol: &str, interval: KlineInterval) -> Option<&Kline> {
-        self.bars.get(&(symbol.to_string(), interval))
+        self.bars
+            .get(symbol)?
+            .iter()
+            .find(|(iv, _)| *iv == interval)
+            .map(|(_, bar)| bar)
     }
 
     /// The `kline.history` body: the bounded closed tail (oldest first) plus
@@ -206,7 +215,7 @@ impl KlineAggregator {
             .get(&(symbol.to_string(), interval))
             .map(|tail| tail.iter().cloned().collect())
             .unwrap_or_default();
-        if let Some(bar) = self.bars.get(&(symbol.to_string(), interval)) {
+        if let Some(bar) = self.current(symbol, interval) {
             out.push(bar.clone());
         }
         if out.len() > limit {
@@ -223,19 +232,22 @@ impl KlineAggregator {
 
     /// Snapshots of every bar currently growing (for throttled "正在长" pushes).
     pub fn current_bars(&self) -> Vec<Kline> {
-        self.bars.values().cloned().collect()
+        self.bars
+            .values()
+            .flat_map(|v| v.iter().map(|(_, b)| b.clone()))
+            .collect()
     }
 
     /// Borrowed iterator over every bar currently growing so callers can check
     /// throttle windows before cloning.
     pub fn current_bars_iter(&self) -> impl Iterator<Item = &Kline> {
-        self.bars.values()
+        self.bars.values().flat_map(|v| v.iter().map(|(_, b)| b))
     }
 
     pub fn stats(&self) -> AggregatorStats {
         AggregatorStats {
             symbols: self.symbols_seen.len(),
-            live_bars: self.bars.len(),
+            live_bars: self.bars.values().map(Vec::len).sum(),
             closed_bars: self.closed.values().map(|t| t.len()).sum(),
             dropped_out_of_order: self.dropped_out_of_order,
             no_data_bars: self.no_data_bars,

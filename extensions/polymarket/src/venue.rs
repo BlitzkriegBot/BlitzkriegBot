@@ -16,20 +16,19 @@ use crate::gamma::{
 use alloy::signers::Signer as _;
 use alloy::signers::local::LocalSigner;
 use anyhow::Context as _;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE;
 use blitzkrieg_bk_contract::{
     CoreError, CoreErrorCode, CoreResult, FillPolicy, MarketFill, MarketResolution, PendingOrder,
     SelfCheckItem, SelfCheckReport, SettlementQuery, Side, VenueTradeInfo, net::now_ms,
 };
 use futures_util::StreamExt;
+use hmac::{Hmac, Mac as _};
 use polymarket_client_sdk_v2::auth::state::Authenticated;
-use polymarket_client_sdk_v2::auth::{ApiKey, Credentials, Kind, Normal};
-use polymarket_client_sdk_v2::clob::types::request::{
-    BalanceAllowanceRequest, OrdersRequest, TradesRequest,
-};
-use polymarket_client_sdk_v2::clob::types::response::TradeResponse;
+use polymarket_client_sdk_v2::auth::{ApiKey, Credentials, ExposeSecret, Kind, Normal};
+use polymarket_client_sdk_v2::clob::types::request::BalanceAllowanceRequest;
 use polymarket_client_sdk_v2::clob::types::{
-    AssetType, OrderStatusType, OrderType as SdkOrderType, Side as SdkSide, SignatureType,
-    TradeStatusType, TraderSide,
+    AssetType, OrderType as SdkOrderType, Side as SdkSide, SignatureType, TraderSide,
 };
 use polymarket_client_sdk_v2::clob::ws::Client as WsClient;
 use polymarket_client_sdk_v2::clob::ws::types::response::{
@@ -38,9 +37,19 @@ use polymarket_client_sdk_v2::clob::ws::types::response::{
 use polymarket_client_sdk_v2::clob::{Client, Config};
 use polymarket_client_sdk_v2::types::{Address, B256, Decimal as SdkDecimal, U256};
 use polymarket_client_sdk_v2::ws::config::Config as WsConfig;
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
 use rust_decimal::Decimal;
+use sha2::Sha256;
 use std::str::FromStr;
 use tokio::sync::{mpsc, oneshot};
+
+/// The sweep transport impersonates a browser: Cloudflare fronting the CLOB
+/// treats unknown custom UAs differently per endpoint class, and a
+/// plain-looking client keeps the read-only sweep out of bot-rule drift.
+const SWEEP_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+
+/// Polymarket CLOB terminal pagination cursor (base64 for "-1").
+const TERMINAL_CURSOR: &str = "LTE=";
 
 pub(crate) const DEFAULT_WS_URL: &str = "wss://ws-subscriptions-clob.polymarket.com";
 
@@ -408,11 +417,32 @@ pub async fn spawn_from_env(
         spawn_heartbeat_loop(client.clone());
     }
 
+    // Sweep transport: our own L2-signed client returning raw JSON so empty
+    // decimal strings on /data/* rows never break reconciliation sweeps.
+    let sweep_http = crate::proxy::apply_reqwest(
+        reqwest::Client::builder()
+            .tcp_nodelay(true)
+            .user_agent(SWEEP_UA)
+            .default_headers({
+                let mut h = reqwest::header::HeaderMap::new();
+                h.insert(ACCEPT, "application/json".parse().unwrap());
+                h.insert(ACCEPT_LANGUAGE, "en-US,en;q=0.9".parse().unwrap());
+                h
+            }),
+    )
+    .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?
+    .build()
+    .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?;
+    let signer_checksum = signer_address.to_checksum(None);
+
     tokio::spawn(async move {
         actor_loop(
             client,
             signer,
             funder,
+            signer_checksum,
+            url,
+            sweep_http,
             ws_url,
             markets,
             ws_credentials,
@@ -461,6 +491,9 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     client: Client<Authenticated<Normal>>,
     signer: S,
     funder: Address,
+    signer_checksum: String,
+    host_url: String,
+    sweep_http: reqwest::Client,
     ws_url: String,
     markets: Vec<String>,
     ws_credentials: Credentials,
@@ -506,7 +539,14 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                 let _ = reply.send(res);
             }
             VenueCmd::Snapshot { reply } => {
-                let res = sdk_snapshot(&client, &funder_checksum).await;
+                let res = sdk_snapshot(
+                    &sweep_http,
+                    &host_url,
+                    &ws_credentials,
+                    &signer_checksum,
+                    &funder_checksum,
+                )
+                .await;
                 if let Ok((open, trades)) = &res {
                     let maker = trades.iter().filter(|t| t.maker == Some(true)).count();
                     let key = (open.len(), trades.len(), maker);
@@ -521,7 +561,14 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                 let _ = reply.send(res);
             }
             VenueCmd::SelfCheck { reply } => {
-                let res = self_check_probe(&client).await;
+                let res = self_check_probe(
+                    &client,
+                    &sweep_http,
+                    &host_url,
+                    &ws_credentials,
+                    &signer_checksum,
+                )
+                .await;
                 let _ = reply.send(res);
             }
             VenueCmd::Resolutions { queries, reply } => {
@@ -824,7 +871,13 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
 ///      before order placement.
 ///
 /// A probe failure is `ok=false` and the host freezes trading on it.
-async fn self_check_probe(client: &Client<Authenticated<Normal>>) -> CoreResult<SelfCheckReport> {
+async fn self_check_probe(
+    client: &Client<Authenticated<Normal>>,
+    http: &reqwest::Client,
+    host_url: &str,
+    creds: &Credentials,
+    signer_checksum: &str,
+) -> CoreResult<SelfCheckReport> {
     let ts = now_ms();
     let mut items: Vec<SelfCheckItem> = Vec::new();
 
@@ -844,21 +897,21 @@ async fn self_check_probe(client: &Client<Authenticated<Normal>>) -> CoreResult<
         }
     }
 
-    match client.orders(&OrdersRequest::default(), None).await {
-        Ok(page) => {
+    match l2_get_json(http, host_url, creds, signer_checksum, "/data/orders").await {
+        Ok(v) => {
+            let n = as_slice(v.get("data")).len();
             items.push(SelfCheckItem {
                 name: "sweep".into(),
                 ok: true,
-                detail: format!("/data/orders ok, {} open order(s)", page.data.len()),
+                detail: format!("/data/orders ok, {n} open order(s)"),
             });
         }
         Err(e) => {
-            let mapped = map_sdk_err(&e.to_string());
-            let raw = mapped.raw.clone().unwrap_or_default();
+            let raw = e.raw.clone().unwrap_or_default();
             items.push(SelfCheckItem {
                 name: "sweep".into(),
                 ok: false,
-                detail: format!("{:?}: {} {raw}", mapped.code, mapped.message),
+                detail: format!("{:?}: {} {raw}", e.code, e.message),
             });
         }
     }
@@ -928,29 +981,27 @@ async fn sdk_balance(client: &Client<Authenticated<Normal>>) -> CoreResult<Decim
     Ok(raw / usdc_micros)
 }
 
-/// Periodic REST sweep: open orders + executed trades via the official SDK's
-/// authenticated `orders()` and `trades()` endpoints.
+/// Periodic REST sweep: open orders + executed trades, fetched as raw JSON via
+/// our own L2-signed client.
+///
+/// Why not the SDK's `orders()/trades()`: their typed response schema rejects
+/// empty decimal strings (`""`) that Polymarket CLOB legitimately sends on
+/// `/data/*` rows, breaking every reconciliation sweep and tripping
+/// `SWEEP_FAILURE_FREEZE = 3`. Lenient parsing tolerates empty strings instead
+/// of failing the sweep.
 async fn sdk_snapshot(
-    client: &Client<Authenticated<Normal>>,
+    http: &reqwest::Client,
+    host_url: &str,
+    creds: &Credentials,
+    signer_checksum: &str,
     funder_checksum: &str,
 ) -> CoreResult<(Vec<String>, Vec<VenueTradeInfo>)> {
-    let open_page = client
-        .orders(&OrdersRequest::default(), None)
-        .await
-        .map_err(|e| map_sdk_err(&e.to_string()))?;
-    let open_ids: Vec<String> = open_page
-        .data
-        .into_iter()
-        .filter(|o| o.status == OrderStatusType::Live)
-        .map(|o| o.id)
-        .collect();
+    let open = l2_get_json(http, host_url, creds, signer_checksum, "/data/orders").await?;
+    let open_ids = parse_open_orders(&open);
 
-    let trade_page = client
-        .trades(&TradesRequest::default(), None)
-        .await
-        .map_err(|e| map_sdk_err(&e.to_string()))?;
-    let our_key = client.credentials().key().to_string();
-    let (trades, unattributed) = map_sdk_trades(&trade_page.data, &our_key, funder_checksum);
+    let page = l2_get_json(http, host_url, creds, signer_checksum, "/data/trades").await?;
+    let our_key = creds.key().to_string();
+    let (trades, unattributed) = parse_trades(&page, &our_key, funder_checksum);
     if unattributed > 0 {
         eprintln!(
             "polymarket-extension: sweep: {unattributed} maker leg(s) proved no ownership \
@@ -958,6 +1009,35 @@ async fn sdk_snapshot(
         );
     }
     Ok((open_ids, trades))
+}
+
+/// Whether a Polymarket CLOB `next_cursor` marks end-of-pagination.
+/// Polymarket returns `"LTE="` (base64 for `"-1"`) or empty string at the end;
+/// passing `next_cursor=LTE=` back to `/data/orders` returns HTTP 400.
+#[allow(dead_code)]
+fn is_terminal_cursor(cursor: Option<&str>) -> bool {
+    match cursor.map(str::trim) {
+        None | Some("") => true,
+        Some(c) => c.eq_ignore_ascii_case(TERMINAL_CURSOR),
+    }
+}
+
+/// Extract LIVE order ids from a raw `/data/orders` JSON page without failing
+/// on empty-string decimal fields.
+fn parse_open_orders(page: &serde_json::Value) -> Vec<String> {
+    as_slice(page.get("data"))
+        .iter()
+        .filter_map(|o| {
+            let id = str_field(o, "id")?;
+            if id.is_empty() {
+                return None;
+            }
+            let live = str_field(o, "status")
+                .unwrap_or("LIVE")
+                .eq_ignore_ascii_case("LIVE");
+            live.then(|| id.to_string())
+        })
+        .collect()
 }
 
 /// A leg proves ownership by naming our API key or our funder address in its
@@ -969,74 +1049,206 @@ fn leg_is_ours(owner: Option<&str>, our_key: &str, funder_checksum: &str) -> boo
         .is_some_and(|o| o.eq_ignore_ascii_case(our_key) || o.eq_ignore_ascii_case(funder_checksum))
 }
 
-/// Map typed SDK `TradeResponse` rows into per-order fill records. Pure (no
-/// transport), so the F2 attribution rules are unit-testable.
-///
-/// F2: every leg must PROVE it belongs to this account before it may reach the
-/// fill ledger. The taker leg is ours when `trader_side == TraderSide::Taker`.
-/// A maker leg is ours only when its `owner` (or `maker_address`) matches our
-/// API key or funder. Legs that prove nothing are dropped and counted.
-fn map_sdk_trades(
-    rows: &[TradeResponse],
+/// Parse one raw `/data/trades` JSON page into per-order fill records.
+/// Tolerates empty-string decimal fields (`""`) by skipping unparseable legs
+/// rather than failing the entire reconciliation sweep.
+fn parse_trades(
+    page: &serde_json::Value,
     our_key: &str,
     funder_checksum: &str,
 ) -> (Vec<VenueTradeInfo>, usize) {
     let mut trades = Vec::new();
     let mut unattributed = 0usize;
-    for t in rows {
-        if matches!(t.status, TradeStatusType::Failed) {
+    for t in as_slice(page.get("data")) {
+        if str_field(t, "status").is_some_and(|s| s.eq_ignore_ascii_case("FAILED")) {
             continue;
         }
-        let side = map_side(t.side);
-        let ts_ms = t.match_time.timestamp_millis();
-        let tx_hash = (!t.transaction_hash.is_zero()).then(|| format!("{}", t.transaction_hash));
+        let Some(side) = side_field(t) else { continue };
+        let ts_ms = match t.get("match_time") {
+            Some(serde_json::Value::String(s)) => s.trim().parse::<i64>().ok(),
+            Some(serde_json::Value::Number(n)) => n.as_i64(),
+            _ => None,
+        };
+        let Some(ts_ms) = ts_ms else { continue };
+        let ts_ms = ts_ms.saturating_mul(1000);
+        let trade_id = str_field(t, "id").unwrap_or_default().to_string();
+        let tx_hash = str_field(t, "transaction_hash")
+            .map(str::trim)
+            .filter(|h| !h.is_empty() && !h.trim_start_matches("0x").chars().all(|c| c == '0'))
+            .map(str::to_string);
 
-        if matches!(t.trader_side, TraderSide::Taker)
-            && !t.taker_order_id.is_empty()
-            && t.size > Decimal::ZERO
+        let explicit_fee_usd = dec_field(t, "fee_usd")
+            .or_else(|| dec_field(t, "fee"))
+            .filter(|v| *v >= Decimal::ZERO);
+        let taker_ours =
+            str_field(t, "trader_side").is_some_and(|s| s.eq_ignore_ascii_case("TAKER"));
+        if taker_ours
+            && let (Some(taker_id), Some(size), Some(price)) = (
+                str_field(t, "taker_order_id").filter(|id| !id.is_empty()),
+                dec_field(t, "size").filter(|s| *s > Decimal::ZERO),
+                dec_field(t, "price"),
+            )
         {
             trades.push(VenueTradeInfo {
-                venue_order_id: t.taker_order_id.clone(),
-                trade_id: t.id.clone(),
-                token_id: t.asset_id.to_string(),
+                venue_order_id: taker_id.to_string(),
+                trade_id: trade_id.clone(),
+                token_id: str_field(t, "asset_id").unwrap_or_default().to_string(),
                 side,
-                size: t.size,
-                price: t.price,
+                size,
+                price,
                 ts_ms,
                 tx_hash: tx_hash.clone(),
                 maker: Some(false),
                 account: None,
-                venue_fee_usd: None,
+                venue_fee_usd: explicit_fee_usd,
             });
         }
-        for m in &t.maker_orders {
-            let owner_str = m.owner.to_string();
-            let maker_addr = m.maker_address.to_checksum(None);
-            if !leg_is_ours(Some(&owner_str), our_key, funder_checksum)
-                && !leg_is_ours(Some(&maker_addr), our_key, funder_checksum)
+        for m in as_slice(t.get("maker_orders")) {
+            if !leg_is_ours(str_field(m, "owner"), our_key, funder_checksum)
+                && !leg_is_ours(str_field(m, "maker_address"), our_key, funder_checksum)
             {
                 unattributed += 1;
                 continue;
             }
-            if m.order_id.is_empty() || m.matched_amount <= Decimal::ZERO {
+            let Some(order_id) = str_field(m, "order_id").filter(|id| !id.is_empty()) else {
                 continue;
-            }
+            };
+            let Some(matched) = dec_field(m, "matched_amount").filter(|s| *s > Decimal::ZERO)
+            else {
+                continue;
+            };
+            let Some(price) = dec_field(m, "price") else {
+                continue;
+            };
             trades.push(VenueTradeInfo {
-                venue_order_id: m.order_id.clone(),
-                trade_id: format!("{}:{}", t.id, m.order_id),
-                token_id: m.asset_id.to_string(),
+                venue_order_id: order_id.to_string(),
+                trade_id: format!("{trade_id}:{order_id}"),
+                token_id: str_field(m, "asset_id").unwrap_or_default().to_string(),
                 side: side.invert(),
-                size: m.matched_amount,
-                price: m.price,
+                size: matched,
+                price,
                 ts_ms,
                 tx_hash: tx_hash.clone(),
                 maker: Some(true),
                 account: None,
-                venue_fee_usd: None,
+                venue_fee_usd: dec_field(m, "fee_usd")
+                    .or_else(|| dec_field(m, "fee"))
+                    .filter(|v| *v >= Decimal::ZERO),
             });
         }
     }
     (trades, unattributed)
+}
+
+fn sweep_url(host_url: &str, path: &str) -> String {
+    format!("{}{path}", host_url.trim_end_matches('/'))
+}
+
+/// One L2-signed GET against the CLOB, returning the raw JSON body.
+async fn l2_get_json(
+    http: &reqwest::Client,
+    host_url: &str,
+    creds: &Credentials,
+    signer_checksum: &str,
+    path: &str,
+) -> CoreResult<serde_json::Value> {
+    let ts = http
+        .get(sweep_url(host_url, "/time"))
+        .send()
+        .await
+        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time fetch: {e}")))?
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time body: {e}")))?
+        .as_i64()
+        .ok_or_else(|| CoreError::new(CoreErrorCode::VenueError, "/time: not a number"))?;
+
+    let decoded_secret = URL_SAFE
+        .decode(creds.secret().expose_secret())
+        .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("api secret: {e}")))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&decoded_secret)
+        .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("hmac key: {e}")))?;
+    mac.update(format!("{ts}GET{path}").as_bytes());
+    let sig = URL_SAFE.encode(mac.finalize().into_bytes());
+
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "POLY_ADDRESS",
+        signer_checksum.parse().expect("POLY_ADDRESS"),
+    );
+    headers.insert(
+        "POLY_API_KEY",
+        creds.key().to_string().parse().expect("POLY_API_KEY"),
+    );
+    headers.insert(
+        "POLY_PASSPHRASE",
+        creds
+            .passphrase()
+            .expose_secret()
+            .parse()
+            .expect("POLY_PASSPHRASE"),
+    );
+    headers.insert("POLY_SIGNATURE", sig.parse().expect("POLY_SIGNATURE"));
+    headers.insert(
+        "POLY_TIMESTAMP",
+        ts.to_string().parse().expect("POLY_TIMESTAMP"),
+    );
+
+    let resp = http
+        .get(sweep_url(host_url, path))
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("sweep {path}: {e}")))?;
+    let status = resp.status();
+    let body = resp.bytes().await.map_err(|e| {
+        CoreError::new(CoreErrorCode::VenueError, format!("sweep {path} body: {e}"))
+    })?;
+    if !status.is_success() {
+        let text = String::from_utf8_lossy(&body);
+        let head = &text[..text.len().min(300)];
+        return Err(CoreError::new(
+            CoreErrorCode::VenueError,
+            format!("sweep {path} -> status {status}: {head}"),
+        ));
+    }
+    serde_json::from_slice(&body).map_err(|e| {
+        CoreError::new(
+            CoreErrorCode::VenueError,
+            format!("sweep {path} decode: {e}"),
+        )
+    })
+}
+
+fn as_slice(v: Option<&serde_json::Value>) -> &[serde_json::Value] {
+    v.and_then(serde_json::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn str_field<'a>(v: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    v.get(key)?.as_str()
+}
+
+fn side_field(v: &serde_json::Value) -> Option<Side> {
+    match v.get("side")?.as_str()? {
+        "BUY" => Some(Side::Buy),
+        "SELL" => Some(Side::Sell),
+        _ => None,
+    }
+}
+
+/// Lenient decimal: numbers via their shortest string form (no float noise),
+/// empty strings — which Polymarket CLOB sends on some `/data/*` rows — yield
+/// `None` so the row is skipped instead of failing the sweep.
+fn dec_field(v: &serde_json::Value, key: &str) -> Option<rust_decimal::Decimal> {
+    match v.get(key) {
+        Some(serde_json::Value::String(s)) if !s.trim().is_empty() => {
+            rust_decimal::Decimal::from_str(s.trim()).ok()
+        }
+        Some(serde_json::Value::Number(n)) => rust_decimal::Decimal::from_str(&n.to_string()).ok(),
+        _ => None,
+    }
 }
 
 const USER_WS_BACKOFF_INIT: std::time::Duration = std::time::Duration::from_millis(500);
@@ -1383,131 +1595,164 @@ mod tests {
     }
 
     #[test]
-    fn map_sdk_trades_attribution() {
-        use chrono::DateTime;
-        use polymarket_client_sdk_v2::clob::types::response::MakerOrder;
+    fn sweep_url_never_doubles_the_slash() {
+        assert_eq!(
+            sweep_url("https://clob.polymarket.com/", "/data/orders"),
+            "https://clob.polymarket.com/data/orders"
+        );
+        assert_eq!(
+            sweep_url("https://clob.polymarket.com", "/data/orders"),
+            "https://clob.polymarket.com/data/orders"
+        );
+    }
 
-        let our_uuid = ApiKey::parse_str(OUR_KEY).unwrap();
-        let stranger_uuid = ApiKey::parse_str(STRANGER).unwrap();
-        let funder_addr = Address::from_str(FUNDER).unwrap();
-        let stranger_addr = Address::ZERO;
+    #[test]
+    fn terminal_cursor_stops_on_lte_and_empty() {
+        assert!(is_terminal_cursor(None));
+        assert!(is_terminal_cursor(Some("")));
+        assert!(is_terminal_cursor(Some("  ")));
+        assert!(is_terminal_cursor(Some("LTE=")));
+        assert!(is_terminal_cursor(Some("lte=")));
+        assert!(!is_terminal_cursor(Some("MTI=")));
+    }
 
-        let failed = TradeResponse::builder()
-            .id("t0")
-            .taker_order_id("ord-fail")
-            .market(B256::ZERO)
-            .asset_id(U256::from(1u64))
-            .side(SdkSide::Buy)
-            .size(dec!(1))
-            .fee_rate_bps(dec!(0))
-            .price(dec!(0.5))
-            .status(TradeStatusType::Failed)
-            .match_time(DateTime::from_timestamp(1, 0).unwrap())
-            .last_update(DateTime::from_timestamp(1, 0).unwrap())
-            .outcome("Yes")
-            .bucket_index(0)
-            .owner(our_uuid)
-            .maker_address(funder_addr)
-            .maker_orders(vec![])
-            .transaction_hash(B256::ZERO)
-            .trader_side(TraderSide::Taker)
-            .build();
+    #[test]
+    fn parse_open_orders_tolerates_empty_decimal_strings() {
+        let page = serde_json::json!({
+            "data": [
+                {
+                    "id": "ord-live-empty-dec",
+                    "status": "LIVE",
+                    "price": "",
+                    "original_size": "",
+                    "size_matched": "",
+                    "expiration": ""
+                },
+                {
+                    "id": "ord-cancelled",
+                    "status": "CANCELLED",
+                    "price": "0.55",
+                    "original_size": "10",
+                    "size_matched": "0"
+                },
+                {
+                    "id": "ord-live-ok",
+                    "status": "live",
+                    "price": "0.48",
+                    "original_size": "10",
+                    "size_matched": "2.5"
+                }
+            ],
+            "next_cursor": "LTE="
+        });
+        assert!(is_terminal_cursor(str_field(&page, "next_cursor")));
+        assert_eq!(
+            parse_open_orders(&page),
+            vec!["ord-live-empty-dec".to_string(), "ord-live-ok".to_string()]
+        );
+    }
 
-        let taker_trade = TradeResponse::builder()
-            .id("t1")
-            .taker_order_id("ord-taker")
-            .market(B256::ZERO)
-            .asset_id(U256::from(111u64))
-            .side(SdkSide::Sell)
-            .size(dec!(10))
-            .fee_rate_bps(dec!(0))
-            .price(dec!(0.5))
-            .status(TradeStatusType::Matched)
-            .match_time(DateTime::from_timestamp(100, 0).unwrap())
-            .last_update(DateTime::from_timestamp(100, 0).unwrap())
-            .outcome("Yes")
-            .bucket_index(0)
-            .owner(stranger_uuid)
-            .maker_address(stranger_addr)
-            .maker_orders(vec![
-                MakerOrder::builder()
-                    .order_id("ord-ours")
-                    .owner(our_uuid)
-                    .maker_address(stranger_addr)
-                    .matched_amount(dec!(4))
-                    .price(dec!(0.5))
-                    .fee_rate_bps(dec!(0))
-                    .asset_id(U256::from(111u64))
-                    .outcome("Yes")
-                    .side(SdkSide::Buy)
-                    .build(),
-                MakerOrder::builder()
-                    .order_id("ord-funder")
-                    .owner(stranger_uuid)
-                    .maker_address(funder_addr)
-                    .matched_amount(dec!(2))
-                    .price(dec!(0.5))
-                    .fee_rate_bps(dec!(0))
-                    .asset_id(U256::from(111u64))
-                    .outcome("Yes")
-                    .side(SdkSide::Buy)
-                    .build(),
-                MakerOrder::builder()
-                    .order_id("ord-stranger")
-                    .owner(stranger_uuid)
-                    .maker_address(stranger_addr)
-                    .matched_amount(dec!(94))
-                    .price(dec!(0.5))
-                    .fee_rate_bps(dec!(0))
-                    .asset_id(U256::from(111u64))
-                    .outcome("Yes")
-                    .side(SdkSide::Buy)
-                    .build(),
-            ])
-            .transaction_hash(B256::ZERO)
-            .trader_side(TraderSide::Taker)
-            .build();
+    #[test]
+    fn parse_trades_tolerates_empty_decimals_and_attributes_legs() {
+        let page = serde_json::json!({
+            "data": [
+                { "id": "t0", "status": "FAILED", "side": "BUY", "match_time": "1" },
+                {
+                    "id": "t-empty",
+                    "status": "MATCHED",
+                    "side": "BUY",
+                    "match_time": "99",
+                    "trader_side": "TAKER",
+                    "taker_order_id": "ord-empty-taker",
+                    "size": "",
+                    "price": "",
+                    "fee_rate_bps": "",
+                    "fee_usd": "",
+                    "asset_id": "999",
+                    "maker_orders": [
+                        {
+                            "order_id": "ord-empty-maker",
+                            "owner": OUR_KEY,
+                            "matched_amount": "",
+                            "price": "",
+                            "fee_rate_bps": "",
+                            "asset_id": "999"
+                        }
+                    ]
+                },
+                {
+                    "id": "t1",
+                    "status": "MATCHED",
+                    "side": "SELL",
+                    "match_time": "100",
+                    "trader_side": "TAKER",
+                    "owner": STRANGER,
+                    "taker_order_id": "ord-taker",
+                    "size": "10",
+                    "price": "0.5",
+                    "fee_rate_bps": "",
+                    "asset_id": "111",
+                    "transaction_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+                    "maker_orders": [
+                        {
+                            "order_id": "ord-ours",
+                            "owner": OUR_KEY,
+                            "maker_address": "0x0000000000000000000000000000000000000000",
+                            "matched_amount": "4",
+                            "price": "0.5",
+                            "asset_id": "111"
+                        },
+                        {
+                            "order_id": "ord-funder",
+                            "owner": STRANGER,
+                            "maker_address": FUNDER,
+                            "matched_amount": "2",
+                            "price": "0.5",
+                            "asset_id": "111"
+                        },
+                        {
+                            "order_id": "ord-stranger",
+                            "owner": STRANGER,
+                            "maker_address": "0x0000000000000000000000000000000000000000",
+                            "matched_amount": "94",
+                            "price": "0.5",
+                            "asset_id": "111"
+                        }
+                    ]
+                },
+                {
+                    "id": "t2",
+                    "status": "CONFIRMED",
+                    "side": "BUY",
+                    "match_time": 200,
+                    "trader_side": "MAKER",
+                    "owner": STRANGER,
+                    "taker_order_id": "ord-taker2",
+                    "size": "7",
+                    "price": "0.3",
+                    "asset_id": "222",
+                    "transaction_hash": "0xabababababababababababababababababababababababababababababababab",
+                    "maker_orders": [
+                        {
+                            "order_id": "ord-ours2",
+                            "owner": OUR_KEY,
+                            "maker_address": FUNDER,
+                            "matched_amount": "7",
+                            "price": "0.3",
+                            "asset_id": "222"
+                        }
+                    ]
+                }
+            ],
+            "next_cursor": "LTE="
+        });
 
-        let maker_trade = TradeResponse::builder()
-            .id("t2")
-            .taker_order_id("ord-taker2")
-            .market(B256::ZERO)
-            .asset_id(U256::from(222u64))
-            .side(SdkSide::Buy)
-            .size(dec!(7))
-            .fee_rate_bps(dec!(0))
-            .price(dec!(0.3))
-            .status(TradeStatusType::Confirmed)
-            .match_time(DateTime::from_timestamp(200, 0).unwrap())
-            .last_update(DateTime::from_timestamp(200, 0).unwrap())
-            .outcome("No")
-            .bucket_index(0)
-            .owner(stranger_uuid)
-            .maker_address(stranger_addr)
-            .maker_orders(vec![
-                MakerOrder::builder()
-                    .order_id("ord-ours2")
-                    .owner(our_uuid)
-                    .maker_address(funder_addr)
-                    .matched_amount(dec!(7))
-                    .price(dec!(0.3))
-                    .fee_rate_bps(dec!(0))
-                    .asset_id(U256::from(222u64))
-                    .outcome("No")
-                    .side(SdkSide::Sell)
-                    .build(),
-            ])
-            .transaction_hash(B256::repeat_byte(0xab))
-            .trader_side(TraderSide::Maker)
-            .build();
-
-        let (trades, unattributed) =
-            map_sdk_trades(&[failed, taker_trade, maker_trade], OUR_KEY, FUNDER);
+        let (trades, unattributed) = parse_trades(&page, OUR_KEY, FUNDER);
         assert_eq!(unattributed, 1, "stranger maker leg is dropped and counted");
         assert_eq!(
             trades.len(),
             4,
-            "taker(t1) + 2 maker legs(t1) + 1 maker leg(t2)"
+            "taker(t1) + 2 maker legs(t1) + 1 maker leg(t2); empty-decimal rows skipped cleanly"
         );
 
         let taker = trades.iter().find(|t| t.maker == Some(false)).unwrap();

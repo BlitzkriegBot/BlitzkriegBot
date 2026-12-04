@@ -44,6 +44,7 @@ const chapterGuide = [
     { text: '延迟与带宽', link: '/latency-and-bandwidth' },
     { text: '12/14 撮合升级应对手册', link: '/dec14-clob-upgrade' },
     { text: '现货恐慌熔断与高频剥头皮', link: '/spot-panic-and-scalping' },
+    { text: '全策略 +EV 重构研究报告', link: '/strategy-ev-refactor-report' },
     { text: '异步落盘与崩溃窗口', link: '/perf/async-persistence' },
     { text: '72 小时 dry-run 清单', link: '/soak-72h' },
     { text: '配置迁移', link: '/ENV_MIGRATION' },

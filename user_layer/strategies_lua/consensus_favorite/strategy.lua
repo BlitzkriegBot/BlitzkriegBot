@@ -266,12 +266,25 @@ local function observe_spot(asset)
         local last = h[#h]
         if last == nil or (now_ms - last.t) >= 500 then
             h[#h + 1] = { t = now_ms, p = sp }
-            while #h > 1 and (now_ms - h[1].t) > 6000 do
+            while #h > 1 and (now_ms - h[1].t) > 60000 do
                 table.remove(h, 1)
             end
         end
     end
     return sp, spot_open[asset]
+end
+
+local function spot_range_60s_bps(asset)
+    local h = spot_hist[asset]
+    if h == nil or #h < 2 then return 0 end
+    local hi, lo = h[1].p, h[1].p
+    for i = 2, #h do
+        local p = h[i].p
+        if p > hi then hi = p end
+        if p < lo then lo = p end
+    end
+    if lo <= 0 then return 0 end
+    return (hi - lo) / lo * 10000
 end
 
 local function spot_slope_ok(asset, is_up, sp)
@@ -288,18 +301,35 @@ local function spot_slope_ok(asset, is_up, sp)
     end
     if ref == nil or ref <= 0 then return true end
     local slope_bps = is_up and ((sp - ref) / ref * 10000) or ((ref - sp) / ref * 10000)
-    return slope_bps >= -1.5
+    return slope_bps >= -1.0
 end
 
-local function spot_buffer_ok(asset, is_up, min_bps)
-    if min_bps <= 0 then return true end
+local function spot_buffer_ok(asset, is_up, min_bps, max_vol_60s)
     local sp, so = observe_spot(asset)
     if sp == nil or so == nil or so <= 0 then
         return true
     end
+    local vol60 = spot_range_60s_bps(asset)
+    if max_vol_60s > 0 and vol60 >= max_vol_60s then
+        return false
+    end
+    local req_bps = math.max(min_bps, vol60 * 0.5)
+    if req_bps <= 0 then return true end
     local bps = is_up and ((sp - so) / so * 10000) or ((so - sp) / so * 10000)
-    if bps < min_bps then return false end
+    if bps < req_bps then return false end
     return spot_slope_ok(asset, is_up, sp)
+end
+
+local function micro_ok(book, min_obi, min_bid_depth)
+    if min_obi ~= nil and book.obi ~= nil then
+        local obi = tonumber(book.obi)
+        if obi ~= nil and obi < min_obi then return false end
+    end
+    if min_bid_depth > 0 and book.bid_depth ~= nil then
+        local bd = tonumber(book.bid_depth)
+        if bd ~= nil and bd < min_bid_depth then return false end
+    end
+    return true
 end
 
 local function int_p(params, name, fallback)
@@ -371,13 +401,16 @@ function bk_evaluate()
     local params = bk.params()
     local maker = int_p(params, "maker_entry", 0) == 1
     local lo = num_p(params, "min_px", 0.85)
-    local hi = num_p(params, "max_px", 0.95)
+    local hi = num_p(params, "max_px", 0.92)
     local t_min = int_p(params, "min_time_left", 30)
     local t_max = int_p(params, "max_time_left", 60)
-    local min_cons = int_p(params, "min_consensus", 2)
+    local min_cons = int_p(params, "min_consensus", 3)
     local peer_th = num_p(params, "peer_min_px", 0.85)
-    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 6)
-    local confirm_ms = int_p(params, "confirm_ms", 1000)
+    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 10)
+    local max_vol_60s = num_p(params, "max_spot_vol_60s_bps", 45)
+    local min_obi = num_p(params, "min_obi", 0.15)
+    local min_bid_depth = num_p(params, "min_bid_depth", 50)
+    local confirm_ms = int_p(params, "confirm_ms", 2000)
     local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.03"
     local max_spread = dec_parse(max_spread_raw) or dec_parse("0.03")
     local zero_dec = dec_parse("0")
@@ -438,7 +471,7 @@ function bk_evaluate()
                     local qualified = false
                     local px = nil
                     local n = nil
-                    if leg.cons_ok and book ~= nil and book.fresh == true and spread_ok_for(book, max_spread, zero_dec) and spot_buffer_ok(market.asset, leg.is_up, min_spot_bps) then
+                    if leg.cons_ok and book ~= nil and book.fresh == true and spread_ok_for(book, max_spread, zero_dec) and micro_ok(book, min_obi, min_bid_depth) and spot_buffer_ok(market.asset, leg.is_up, min_spot_bps, max_vol_60s) then
                         px = maker and book.best_bid or book.best_ask
                         n = tonumber(px)
                         if n ~= nil and n >= lo and n <= hi then

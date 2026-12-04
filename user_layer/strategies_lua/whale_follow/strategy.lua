@@ -271,7 +271,32 @@ local function read_config()
     min_established_move = dec_param(p, "min_established_move", { m = 5, s = 2 }),
     max_drift_60s = dec_param(p, "max_drift_60s", { m = 10, s = 2 }),
     drift_window_sec = int_param(p, "drift_window_sec", 60),
+    max_spread = dec_param(p, "max_spread", { m = 3, s = 2 }),
+    min_obi = tonumber(p.min_obi) or 0.10,
+    min_bid_depth = tonumber(p.min_bid_depth) or 50,
+    max_spot_vol_60s_bps = tonumber(p.max_spot_vol_60s_bps) or 45,
   }
+end
+
+local spot_hist = {}
+local function spot_calm_ok(asset, now_ms, max_vol_60s)
+  if asset == nil or bk.spot == nil or max_vol_60s <= 0 then return true end
+  local sp = tonumber(bk.spot(asset))
+  if sp == nil or sp <= 0 then return true end
+  local h = spot_hist[asset]
+  if h == nil then h = {}; spot_hist[asset] = h end
+  local last = h[#h]
+  if last == nil or (now_ms - last.t) >= 500 then
+    h[#h + 1] = { t = now_ms, p = sp }
+    while #h > 1 and (now_ms - h[1].t) > 60000 do table.remove(h, 1) end
+  end
+  if #h < 2 then return true end
+  local hi, lo = h[1].p, h[1].p
+  for i = 2, #h do
+    if h[i].p > hi then hi = h[i].p end
+    if h[i].p < lo then lo = h[i].p end
+  end
+  return lo > 0 and ((hi - lo) / lo * 10000) < max_vol_60s
 end
 
 --- "BTC,SOL" -> { BTC=true, SOL=true }; "" / missing -> nil (all assets).
@@ -510,7 +535,18 @@ function bk_evaluate()
               -- gate 4 — the entry band on the price actually paid
               local in_band = dec_cmp(ask, cfg.min_entry_price) >= 0
                 and dec_cmp(ask, cfg.max_entry_price) <= 0
-              if established and drift_ok and at_extreme and in_band then
+              -- gate 5 — microstructure friction & panic shield (spread / OBI / depth / 60s spot ATR)
+              local spread_ok = true
+              local bid_d = dec_parse(book.best_bid)
+              if bid_d ~= nil and cfg.max_spread.m > 0 then
+                local sp_d = dec_sub(ask, bid_d)
+                spread_ok = sp_d.m >= 0 and dec_cmp(sp_d, cfg.max_spread) <= 0
+              end
+              local obi_ok = (book.obi == nil) or ((tonumber(book.obi) or 0) >= cfg.min_obi)
+              local depth_ok = (book.bid_depth == nil) or cfg.min_bid_depth <= 0
+                or ((tonumber(book.bid_depth) or 0) >= cfg.min_bid_depth)
+              local calm_ok = spot_calm_ok(m.asset, round.now_ms or book.ts_ms, cfg.max_spot_vol_60s_bps)
+              if established and drift_ok and at_extreme and in_band and spread_ok and obi_ok and depth_ok and calm_ok then
                 entries[#entries + 1] = {
                   token = tok,
                   price = dec_fmt(ask),

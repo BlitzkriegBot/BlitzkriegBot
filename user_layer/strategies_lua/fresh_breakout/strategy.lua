@@ -44,14 +44,22 @@ function bk_thesis_death(h)
     if book == nil or book.fresh ~= true then
         return false
     end
-    local px = tonumber(book.best_bid)
-    if px == nil or px <= 0 then
-        px = tonumber(book.mid)
-    end
-    if px == nil or px <= 0 then
+    local bid = tonumber(book.best_bid)
+    local mid = tonumber(book.mid)
+    local has_bid = bid ~= nil and bid > 0
+    local has_mid = mid ~= nil and mid > 0
+    if not has_bid and not has_mid then
         return false
     end
-    if px > floor_px then
+    local breached = false
+    if has_bid and has_mid then
+        breached = (bid <= floor_px) and (mid <= floor_px)
+    elseif has_mid then
+        breached = (mid <= floor_px)
+    else
+        breached = (bid <= floor_px)
+    end
+    if not breached then
         thesis_breach_since[h.token_id] = nil
         return false
     end
@@ -259,12 +267,25 @@ local function observe_spot(asset)
         local last = h[#h]
         if last == nil or (now_ms - last.t) >= 500 then
             h[#h + 1] = { t = now_ms, p = sp }
-            while #h > 1 and (now_ms - h[1].t) > 6000 do
+            while #h > 1 and (now_ms - h[1].t) > 60000 do
                 table.remove(h, 1)
             end
         end
     end
     return sp, spot_open[asset]
+end
+
+local function spot_range_60s_bps(asset)
+    local h = spot_hist[asset]
+    if h == nil or #h < 2 then return 0 end
+    local hi, lo = h[1].p, h[1].p
+    for i = 2, #h do
+        local p = h[i].p
+        if p > hi then hi = p end
+        if p < lo then lo = p end
+    end
+    if lo <= 0 then return 0 end
+    return (hi - lo) / lo * 10000
 end
 
 local function spot_slope_ok(asset, is_up, sp)
@@ -281,20 +302,35 @@ local function spot_slope_ok(asset, is_up, sp)
     end
     if ref == nil or ref <= 0 then return true end
     local slope_bps = is_up and ((sp - ref) / ref * 10000) or ((ref - sp) / ref * 10000)
-    return slope_bps >= -1.5
+    return slope_bps >= -1.0
 end
 
-local function spot_buffer_ok(asset, is_up, min_bps)
-    if min_bps <= 0 then return true end
+local function spot_buffer_ok(asset, is_up, min_bps, max_vol_60s)
     local sp, so = observe_spot(asset)
     if sp == nil or so == nil or so <= 0 then
-        -- If no spot stream is attached (e.g. offline book-only replay), do not
-        -- fabricate a rejection; enforce strictly whenever spot is present.
         return true
     end
+    local vol60 = spot_range_60s_bps(asset)
+    if max_vol_60s > 0 and vol60 >= max_vol_60s then
+        return false
+    end
+    local req_bps = math.max(min_bps, vol60 * 0.5)
+    if req_bps <= 0 then return true end
     local bps = is_up and ((sp - so) / so * 10000) or ((so - sp) / so * 10000)
-    if bps < min_bps then return false end
+    if bps < req_bps then return false end
     return spot_slope_ok(asset, is_up, sp)
+end
+
+local function micro_ok(book, min_obi, min_bid_depth)
+    if min_obi ~= nil and book.obi ~= nil then
+        local obi = tonumber(book.obi)
+        if obi ~= nil and obi < min_obi then return false end
+    end
+    if min_bid_depth > 0 and book.bid_depth ~= nil then
+        local bd = tonumber(book.bid_depth)
+        if bd ~= nil and bd < min_bid_depth then return false end
+    end
+    return true
 end
 
 
@@ -370,13 +406,16 @@ function bk_evaluate()
 
     local params = bk.params()
     local maker = int_p(params, "maker_entry", 0) == 1
-    local cap = num_p(params, "neutral_cap", 0.60)
+    local cap = num_p(params, "neutral_cap", 0.55)
     local lo = num_p(params, "min_px", 0.85)
-    local hi = num_p(params, "max_px", 0.95)
+    local hi = num_p(params, "max_px", 0.92)
     local t_min = int_p(params, "min_time_left", 30)
     local t_max = int_p(params, "max_time_left", 60)
-    local confirm_ms = int_p(params, "breakout_confirm_ms", 1500)
-    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 6)
+    local confirm_ms = int_p(params, "breakout_confirm_ms", 3000)
+    local min_spot_bps = num_p(params, "min_spot_buffer_bps", 10)
+    local max_vol_60s = num_p(params, "max_spot_vol_60s_bps", 45)
+    local min_obi = num_p(params, "min_obi", 0.15)
+    local min_bid_depth = num_p(params, "min_bid_depth", 50)
     local max_spread_raw = (params ~= nil and params["max_spread"] ~= nil) and tostring(params["max_spread"]) or "0.03"
     local max_spread = dec_parse(max_spread_raw) or dec_parse("0.03")
     local zero_dec = dec_parse("0")
@@ -407,7 +446,8 @@ function bk_evaluate()
                         and seen_low[tok_key] == true
                         and px_n ~= nil and px_n >= lo and px_n <= hi
                         and spread_ok_for(book, max_spread, zero_dec)
-                        and spot_buffer_ok(market.asset, i == 1, min_spot_bps)
+                        and micro_ok(book, min_obi, min_bid_depth)
+                        and spot_buffer_ok(market.asset, i == 1, min_spot_bps, max_vol_60s)
                     if dwell_ok then
                         local prev_peak = breakout_peak[tok_key]
                         if prev_peak ~= nil and (prev_peak - px_n) > 0.02 then
@@ -457,9 +497,9 @@ function bk_evaluate()
                             and tok_key ~= nil
                             and breakout_since[tok_key] ~= nil
                             and (now_ms - breakout_since[tok_key]) >= confirm_ms)
-                    if token ~= nil and seen_low[tok_key] == true and confirmed and spot_buffer_ok(market.asset, i == 1, min_spot_bps) then
+                    if token ~= nil and seen_low[tok_key] == true and confirmed and spot_buffer_ok(market.asset, i == 1, min_spot_bps, max_vol_60s) then
                         local book = bk.book(token)
-                        if book ~= nil and book.fresh == true and spread_ok_for(book, max_spread, zero_dec) then
+                        if book ~= nil and book.fresh == true and spread_ok_for(book, max_spread, zero_dec) and micro_ok(book, min_obi, min_bid_depth) then
                             local px = maker and book.best_bid or book.best_ask
                             local n = tonumber(px)
                             if n ~= nil and n >= lo and n <= hi and (best == nil or n > best.n) then

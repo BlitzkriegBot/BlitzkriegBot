@@ -127,4 +127,52 @@ export const strategyApi = {
   /** E13: undo the last accepted promotion of one strategy (一键回滚). */
   rollbackStrategy: (strategy: string) =>
     request<CommandDoc>('/command', { method: 'POST', body: `rollback ${strategy}` }),
+  /** Regime Detector + Shadow Engine Auto-Strategy Router readout. */
+  strategyAutoRoute: () =>
+    request<StrategyAutoRouteStatusDoc>('/strategy-auto-route'),
+  /** Toggle Regime-based automatic strategy routing (`{ enabled }`). */
+  setStrategyAutoRoute: (enabled: boolean) =>
+    request<StrategyAutoRouteSetDoc>('/strategy-auto-route/set', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
+}
+
+export interface ShadowTopVariantDoc {
+  id: string
+  label: string
+  strategy: string
+  sampleCount: number
+  winRate: string | number
+  profitFactor: string | number
+  totalPnlUsd: string | number
+  ageSec: number
+  isBaseline: boolean
+}
+
+export interface StrategyAutoRouteStatusDoc {
+  enabled: boolean
+  guardEnabled: boolean
+  regime: 'normal_confidence' | 'low_liquidity' | 'extreme_panic' | string
+  confidenceIndex: number
+  reason: string
+  cooldownRemainingSecs: number
+  elevatedSizeScale: string
+  exemptStrategies: string[]
+  recommendedStrategies: string[]
+  shadowEnabled: boolean
+  shadowAutoEvolve: boolean
+  shadowFrozenByPanic: boolean
+  topVariants: ShadowTopVariantDoc[]
+  error?: string
+}
+
+export interface StrategyAutoRouteSetDoc {
+  enabled: boolean
+  guardEnabled: boolean
+  regime: string
+  confidenceIndex: number
+  reason: string
+  cooldownRemainingSecs: number
+  error?: string
 }

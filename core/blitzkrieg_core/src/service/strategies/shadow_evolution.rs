@@ -174,6 +174,12 @@ impl Core {
     /// engine can neither evaluate nor adopt, and cannot silently stop ageing the
     /// queue it left behind either.
     pub fn shadow_evolution_evaluate(&mut self, now_ms: i64) {
+        // During macro Spot Panic Mode, keep recording crash episodes for
+        // offline training but freeze parameter promotion so black-swan noise
+        // never corrupts production knobs.
+        if !self.replay_sched() && self.spot_panic_guard.is_panic() {
+            return;
+        }
         for outcome in self.shadow_evolution.evaluate(now_ms) {
             self.emit_shadow_outcome(outcome);
         }

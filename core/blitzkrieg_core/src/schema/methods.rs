@@ -165,6 +165,11 @@ pub mod method {
     /// `params: {}` (no arguments). Returns the names freshly loaded so
     /// `strategy.list` shows them again.
     pub const STRATEGY_PACKAGES_RELOAD: &str = "strategy.packages.reload";
+    /// Regime Detector + Dynamic Strategy Router readout (Confidence Index,
+    /// market regime, auto-route switch, and top Shadow Evolution variants).
+    pub const STRATEGY_AUTO_ROUTE_STATUS: &str = "strategy.auto_route.status";
+    /// Toggle Regime-based automatic strategy routing (`{ enabled: bool }`).
+    pub const STRATEGY_AUTO_ROUTE_SET: &str = "strategy.auto_route.set";
     /// Issue #481 (G4): the confirmed cross-venue mappings as a read-only
     /// snapshot — per event: status, the venues holding a leg, and the
     /// discrepancy marks. The panel's 配对视图 data source.

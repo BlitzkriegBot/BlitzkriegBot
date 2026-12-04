@@ -97,6 +97,7 @@ pub mod model;
 pub mod ome;
 pub mod round_id;
 pub mod round_id_migrate;
+pub mod spot_panic;
 // #648 C: the #352 on-chain pull (Polymarket Data/Gamma/CLOB APIs → the
 // backtest JSONL event stream, with resume + cache + SHA256 manifests) MOVED
 // to the `blitzkrieg-onchain-pull` crate. The kernel keeps only the

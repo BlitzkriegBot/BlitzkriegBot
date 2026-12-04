@@ -343,6 +343,7 @@ impl Core {
                 "maintenance window guard armed from BK_MAINTENANCE_WINDOWS"
             );
         }
+        let spot_panic_guard = crate::spot_panic::SpotPanicGuard::from_env_lookup(&env_lookup);
         let shadow_epoch = env_lookup("BK_SHADOW_EPOCH")
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
@@ -1069,6 +1070,7 @@ impl Core {
             // the backtester/most-test shape: session-scoped, as always).
             risk_state,
             maintenance_guard,
+            spot_panic_guard,
         };
         // 操作者裁决 2026-11-14（#1199 第六轮）：库在装配里打开即安装——
         // 风控行、退出纪律、账户设置与进化开关句柄全部来自同一连接。

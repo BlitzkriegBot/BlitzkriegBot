@@ -224,6 +224,55 @@ pub(crate) async fn handle_se(
                 Ok(serde_json::json!({ "autoEvolve": auto }))
             }
         },
+        method::STRATEGY_AUTO_ROUTE_STATUS => {
+            let now = now_ms();
+            let mut c = core.lock().await;
+            let mut variants = c.shadow_evolution_variants(now);
+            variants.sort_by(|a, b| {
+                b.profit_factor
+                    .cmp(&a.profit_factor)
+                    .then_with(|| b.win_rate.cmp(&a.win_rate))
+                    .then_with(|| b.sample_count.cmp(&a.sample_count))
+            });
+            variants.truncate(6);
+            let g = &c.spot_panic_guard;
+            Ok(serde_json::json!({
+                "enabled": g.auto_route_enabled(),
+                "guardEnabled": g.is_enabled(),
+                "regime": g.regime_wire_name(),
+                "confidenceIndex": g.confidence_index(now),
+                "reason": g.last_reason(),
+                "cooldownRemainingSecs": g.cooldown_remaining_secs(now),
+                "elevatedSizeScale": g.elevated_size_scale().to_string(),
+                "exemptStrategies": g.exempt_strategies_sorted(),
+                "recommendedStrategies": g.recommended_strategies(),
+                "shadowEnabled": c.shadow_evolution().is_enabled(),
+                "shadowAutoEvolve": c.shadow_evolution().auto_evolve(),
+                "shadowFrozenByPanic": g.is_panic(),
+                "topVariants": variants,
+            }))
+        }
+        method::STRATEGY_AUTO_ROUTE_SET => match params.get("enabled").and_then(|v| v.as_bool()) {
+            None => Err((
+                Failure::INVALID_PARAMS,
+                "enabled (bool) required".into(),
+                None,
+            )),
+            Some(on) => {
+                let now = now_ms();
+                let mut c = core.lock().await;
+                c.spot_panic_guard.set_auto_route(on);
+                let g = &c.spot_panic_guard;
+                Ok(serde_json::json!({
+                    "enabled": g.auto_route_enabled(),
+                    "guardEnabled": g.is_enabled(),
+                    "regime": g.regime_wire_name(),
+                    "confidenceIndex": g.confidence_index(now),
+                    "reason": g.last_reason(),
+                    "cooldownRemainingSecs": g.cooldown_remaining_secs(now),
+                }))
+            }
+        },
         // Routed here only from `handle_line`'s dispatch, which sends exactly
         // this family's verbs; `&str` matching needs the exhaustive arm.
         _ => unreachable!("family handler called with a verb of another family"),

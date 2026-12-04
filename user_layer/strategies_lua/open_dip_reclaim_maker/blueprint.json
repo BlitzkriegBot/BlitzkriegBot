@@ -1,0 +1,88 @@
+{
+  "version": 2,
+  "name": "open_dip_reclaim_maker",
+  "meta": {
+    "description": "[Opening Reversal (150-285s Left)] In the opening half, buys >= 0.02 book dips in 0.42-0.80 as pure Maker once spot snaps >= 7 bps (15s) and >= 2 bps (5s).",
+    "holds_to_settlement": true,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 150
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 285
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.42
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.8
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.08
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ]
+}

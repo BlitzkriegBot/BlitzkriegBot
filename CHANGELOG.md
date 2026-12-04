@@ -5,6 +5,18 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 
 ## [Unreleased]
 
+### Added
+
+- **独立策略挖掘引擎与统一工具类插件 API（PR #498、#499）**：
+  - 新增独立策略挖掘引擎 `tools/strategy_miner`（`blitzkrieg-strategy-miner`），实现 8 大行情机制种子库、确定性基因组变异、经验预筛、合规 Lua 策略包生成与 SHA-256 签名、Stone 权威 `+EV` 回测淘汰及与影子进化 / 智能交易的 IPC 热重载闭环（PR #498）。
+  - 在 `core/bk_contract/src/tool.rs` 新增无 I/O 叶子契约 `ToolPlugin` / `ToolPluginRegistry` 与 `ExtensionType::Tool`，将 `tools/strategy_miner`（`StrategyMinerToolPlugin`）与 `tools/onchain_pull`（`OnchainPullToolPlugin`）全部迁移至统一工具插件面（PR #499）。
+  - 网关新增 `/api/strategy-miner/{status,run,stop}` 与只读 `GET /api/tool-plugins`；WebUI 在「策略 → 进化」页内置策略挖掘控制台（`StrategyMinerCard.vue`），并在插件页（`Plugins.vue`）新增只读工具插件注册表与实时健康探测（PR #499）。
+
+### Fixed
+
+- **Polymarket 实盘对账空字符串 Decimal 容错与 `LTE=` 游标护栏（PR #496）**：恢复 `/data/orders` 与 `/data/trades` 的 L2 原始 JSON 宽容解析，避免 Polymarket CLOB 返回 `""` 空小数字符串导致对账失败并触发 `SWEEP_FAILURE_FREEZE` 自动冻结，同时在终止游标 `"LTE="` 处停止翻页并补齐回归单测。
+- **策略库精简、剥头皮现货过滤与恐慌冷却修复（PR #493、#495）**：修复 `build_lua_scope` 漏传 `entry_maker` 及剥头皮策略高频刷单/现货过滤缺陷；精简 8 个已证伪/冗余策略（保留 `consensus_favorite` 与 `whale_follow`）并修复恐慌冷却倒计时。
+
 ## [0.4.4] - 2026-12-02
 
 0.4.3 → 0.4.4 的核心升级主线：

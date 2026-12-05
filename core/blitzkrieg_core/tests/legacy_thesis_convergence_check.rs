@@ -57,9 +57,13 @@ const FORM_B: &[&str] = &["whale_follow"];
 const EXEMPTED_BY_1003: &[&str] = &["spread_arb"];
 
 fn package_dir(pkg: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua")
-        .join(pkg)
+    let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let live = base.join("../../user_layer/strategies_lua").join(pkg);
+    if live.exists() {
+        live
+    } else {
+        base.join("tests/fixtures/strategies_lua").join(pkg)
+    }
 }
 
 fn adapter(pkg: &str) -> LuaEngineAdapter {

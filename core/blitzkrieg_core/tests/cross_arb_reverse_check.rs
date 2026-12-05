@@ -64,8 +64,7 @@ const KX_DOWN: &str = "kx-down";
 // ── 夹具 ────────────────────────────────────────────────────────────────────
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/cross_venue_arb")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/cross_venue_arb")
 }
 
 /// REAL cross_venue_arb 包经 LuaEngineAdapter 装载（service 加载路径同款），

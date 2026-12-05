@@ -156,7 +156,7 @@ function teeth() {
   // 1. A DECLARING package with its declaration stripped must go red.
   const stripped = join(sandbox, 'stripped');
   mkdirSync(stripped, { recursive: true });
-  cpSync(join(LUA_DIR, 'lua_momentum'), join(stripped, 'lua_momentum'), { recursive: true });
+  cpSync(join(ROOT, 'core', 'blitzkrieg_core', 'tests', 'fixtures', 'strategies_lua', 'lua_momentum'), join(stripped, 'lua_momentum'), { recursive: true });
   const entryPath = join(stripped, 'lua_momentum', 'strategy.lua');
   let src = readFileSync(entryPath, 'utf8');
   src = src.replace(/function\s+bk_thesis_death[\s\S]*?\nend/, '-- declaration stripped');

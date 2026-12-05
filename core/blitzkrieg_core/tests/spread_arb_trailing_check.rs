@@ -9,7 +9,7 @@ use blitzkrieg_core::strategy_engine::lua_loader::{LuaEngineAdapter, load_lua_pa
 use std::path::PathBuf;
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../user_layer/strategies_lua/spread_arb")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/spread_arb")
 }
 
 #[test]

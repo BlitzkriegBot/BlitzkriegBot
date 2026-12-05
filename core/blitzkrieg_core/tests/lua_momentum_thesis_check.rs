@@ -41,7 +41,7 @@ const UP: &str = "up";
 const DOWN: &str = "down";
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../user_layer/strategies_lua/lua_momentum")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/lua_momentum")
 }
 
 fn adapter() -> LuaEngineAdapter {

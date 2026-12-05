@@ -79,8 +79,7 @@ fn legs_config() -> CrossVenueArbConfig {
 }
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/cross_venue_arb")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/cross_venue_arb")
 }
 
 /// The adapter WITH the v2 leg configuration hot-pushed (the `arb.config.set`

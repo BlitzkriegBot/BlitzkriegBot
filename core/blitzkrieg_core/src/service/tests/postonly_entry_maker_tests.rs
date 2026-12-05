@@ -38,7 +38,7 @@ const DOWN: &str = "po-down";
 
 fn package_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/postonly_pair")
+        .join("tests/fixtures/strategies_lua/postonly_pair")
 }
 
 fn pair_market() -> Vec<CryptoMarket> {

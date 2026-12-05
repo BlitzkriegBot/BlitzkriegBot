@@ -47,8 +47,7 @@ const KX_UP: &str = "kx-up";
 const KX_DOWN: &str = "kx-down";
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/cross_venue_arb")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/cross_venue_arb")
 }
 
 fn host() -> LuaEngineAdapter {

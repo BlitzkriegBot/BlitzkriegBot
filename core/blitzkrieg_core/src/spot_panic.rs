@@ -140,6 +140,16 @@ impl Default for SpotPanicConfig {
             "panic_sharp_30s_flush_maker",
             "panic_range_break_snap_maker",
             "panic_alt_lag_catchup_maker",
+            "panic_btc_60s_dominance_maker",
+            "panic_4asset_8bps_swarm_maker",
+            "panic_early_btc_eth_shock_maker",
+            "panic_open_extreme_25bps_maker",
+            "panic_eth_60s_flush_sync_maker",
+            "panic_rebound_rocket_maker",
+            "panic_5s_flash_impulse_maker",
+            "panic_above_avg_disloc_maker",
+            "panic_tri_30s_cascade_maker",
+            "panic_btc_eth_crash_sync_maker",
         ] {
             exempt_strategies.insert(s.to_string());
         }
@@ -468,6 +478,17 @@ impl SpotPanicGuard {
                 "calm_mid_30s_breakout_maker",
                 "calm_mid_btc_open_sync_maker",
                 "calm_mid_60s_momentum_maker",
+                "calm_btc_30s_lead_all_maker",
+                "calm_tight_spread_30s_trend_maker",
+                "calm_btc_5s_snap_maker",
+                "calm_tight_spread_burst_maker",
+                "calm_mid_30s_tri_sync_maker",
+                "calm_range_rebound_mid_maker",
+                "calm_eth_30s_lead_all_maker",
+                "calm_btc_open_14bps_sync_maker",
+                "calm_mid_8bps_swarm_maker",
+                "calm_open_18bps_trend_maker",
+                "calm_sol_open_lead_maker",
             ],
             SpotPanicLevel::Elevated => vec![
                 "mid_dip_snapback_maker",
@@ -482,6 +503,16 @@ impl SpotPanicGuard {
                 "elevated_vol_breakout_maker",
                 "elevated_range_expand_maker",
                 "elevated_rebound_snap_maker",
+                "elevated_btc_30s_vol_lead_maker",
+                "elevated_btc_5s_vol_snap_maker",
+                "elevated_sol_eth_open_vol_maker",
+                "elevated_btc_eth_open_vol_maker",
+                "elevated_tri_30s_surge_maker",
+                "elevated_8bps_swarm_vol_maker",
+                "elevated_eth_30s_vol_lead_maker",
+                "elevated_4asset_vol_sync_maker",
+                "elevated_open_18bps_vol_maker",
+                "elevated_tight_spread_vol_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 "panic_spot_crush_maker",
@@ -493,6 +524,16 @@ impl SpotPanicGuard {
                 "panic_sharp_30s_flush_maker",
                 "panic_range_break_snap_maker",
                 "panic_alt_lag_catchup_maker",
+                "panic_btc_60s_dominance_maker",
+                "panic_4asset_8bps_swarm_maker",
+                "panic_early_btc_eth_shock_maker",
+                "panic_open_extreme_25bps_maker",
+                "panic_eth_60s_flush_sync_maker",
+                "panic_rebound_rocket_maker",
+                "panic_5s_flash_impulse_maker",
+                "panic_above_avg_disloc_maker",
+                "panic_tri_30s_cascade_maker",
+                "panic_btc_eth_crash_sync_maker",
             ],
             // Fail-closed: never force a strategy pick when regime is unsure.
             SpotPanicLevel::Unsure => Vec::new(),
@@ -523,6 +564,17 @@ impl SpotPanicGuard {
                 "calm_mid_30s_breakout_maker",
                 "calm_mid_btc_open_sync_maker",
                 "calm_mid_60s_momentum_maker",
+                "calm_btc_30s_lead_all_maker",
+                "calm_tight_spread_30s_trend_maker",
+                "calm_btc_5s_snap_maker",
+                "calm_tight_spread_burst_maker",
+                "calm_mid_30s_tri_sync_maker",
+                "calm_range_rebound_mid_maker",
+                "calm_eth_30s_lead_all_maker",
+                "calm_btc_open_14bps_sync_maker",
+                "calm_mid_8bps_swarm_maker",
+                "calm_open_18bps_trend_maker",
+                "calm_sol_open_lead_maker",
             ],
             SpotPanicLevel::Elevated => vec![
                 "late_favorite",
@@ -538,6 +590,16 @@ impl SpotPanicGuard {
                 "elevated_vol_breakout_maker",
                 "elevated_range_expand_maker",
                 "elevated_rebound_snap_maker",
+                "elevated_btc_30s_vol_lead_maker",
+                "elevated_btc_5s_vol_snap_maker",
+                "elevated_sol_eth_open_vol_maker",
+                "elevated_btc_eth_open_vol_maker",
+                "elevated_tri_30s_surge_maker",
+                "elevated_8bps_swarm_vol_maker",
+                "elevated_eth_30s_vol_lead_maker",
+                "elevated_4asset_vol_sync_maker",
+                "elevated_open_18bps_vol_maker",
+                "elevated_tight_spread_vol_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 "panic_flight_winner_maker",
@@ -549,6 +611,16 @@ impl SpotPanicGuard {
                 "panic_sharp_30s_flush_maker",
                 "panic_range_break_snap_maker",
                 "panic_alt_lag_catchup_maker",
+                "panic_btc_60s_dominance_maker",
+                "panic_4asset_8bps_swarm_maker",
+                "panic_early_btc_eth_shock_maker",
+                "panic_open_extreme_25bps_maker",
+                "panic_eth_60s_flush_sync_maker",
+                "panic_rebound_rocket_maker",
+                "panic_5s_flash_impulse_maker",
+                "panic_above_avg_disloc_maker",
+                "panic_tri_30s_cascade_maker",
+                "panic_btc_eth_crash_sync_maker",
             ],
             SpotPanicLevel::Unsure => Vec::new(),
         }
@@ -575,12 +647,33 @@ impl SpotPanicGuard {
             "calm_mid_30s_breakout_maker",
             "calm_mid_btc_open_sync_maker",
             "calm_mid_60s_momentum_maker",
+            "calm_btc_30s_lead_all_maker",
+            "calm_tight_spread_30s_trend_maker",
+            "calm_btc_5s_snap_maker",
+            "calm_tight_spread_burst_maker",
+            "calm_mid_30s_tri_sync_maker",
+            "calm_range_rebound_mid_maker",
+            "calm_eth_30s_lead_all_maker",
+            "calm_btc_open_14bps_sync_maker",
+            "calm_mid_8bps_swarm_maker",
+            "calm_open_18bps_trend_maker",
+            "calm_sol_open_lead_maker",
             "elevated_dual_major_sync_maker",
             "elevated_early_vol_jump_maker",
             "elevated_consensus_surge_maker",
             "elevated_vol_breakout_maker",
             "elevated_range_expand_maker",
             "elevated_rebound_snap_maker",
+            "elevated_btc_30s_vol_lead_maker",
+            "elevated_btc_5s_vol_snap_maker",
+            "elevated_sol_eth_open_vol_maker",
+            "elevated_btc_eth_open_vol_maker",
+            "elevated_tri_30s_surge_maker",
+            "elevated_8bps_swarm_vol_maker",
+            "elevated_eth_30s_vol_lead_maker",
+            "elevated_4asset_vol_sync_maker",
+            "elevated_open_18bps_vol_maker",
+            "elevated_tight_spread_vol_maker",
             "panic_flight_winner_maker",
             "panic_spot_crush_maker",
             "panic_v_reversal_maker",
@@ -590,6 +683,16 @@ impl SpotPanicGuard {
             "panic_sharp_30s_flush_maker",
             "panic_range_break_snap_maker",
             "panic_alt_lag_catchup_maker",
+            "panic_btc_60s_dominance_maker",
+            "panic_4asset_8bps_swarm_maker",
+            "panic_early_btc_eth_shock_maker",
+            "panic_open_extreme_25bps_maker",
+            "panic_eth_60s_flush_sync_maker",
+            "panic_rebound_rocket_maker",
+            "panic_5s_flash_impulse_maker",
+            "panic_above_avg_disloc_maker",
+            "panic_tri_30s_cascade_maker",
+            "panic_btc_eth_crash_sync_maker",
         ]
     }
 
@@ -1178,5 +1281,72 @@ mod tests {
         g.on_book_bids("tok-mid-2", &[(dec!(0.45), dec!(20))], t0 + 1_500);
         assert_eq!(g.level(), SpotPanicLevel::Panic);
         assert!(g.last_reason().contains("bid_depth_vacuum"));
+    }
+
+    #[test]
+    fn managed_strategies_pool_reaches_64_without_duplicates() {
+        let mut g = SpotPanicGuard::default();
+        let managed = g.managed_strategies();
+        assert_eq!(
+            managed.len(),
+            64,
+            "managed_strategies should contain 64 strategies"
+        );
+        let unique: HashSet<&str> = managed.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            64,
+            "managed_strategies must not contain duplicates"
+        );
+
+        // Normal regime
+        assert_eq!(g.recommended_strategies().len(), 28);
+        assert_eq!(g.eligible_pool_for_regime().len(), 29);
+        for s in g
+            .recommended_strategies()
+            .into_iter()
+            .chain(g.eligible_pool_for_regime())
+        {
+            assert!(
+                unique.contains(s),
+                "Normal strategy {s} missing from managed_strategies"
+            );
+        }
+
+        // Elevated regime (> 2.5% 1h move without panic drop)
+        let t0 = 1_700_000_000_000i64;
+        g.on_spot("BTC", dec!(60000), t0);
+        g.on_spot("BTC", dec!(61600), t0 + 120_000);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
+        assert_eq!(g.recommended_strategies().len(), 22);
+        assert_eq!(g.eligible_pool_for_regime().len(), 23);
+        for s in g
+            .recommended_strategies()
+            .into_iter()
+            .chain(g.eligible_pool_for_regime())
+        {
+            assert!(
+                unique.contains(s),
+                "Elevated strategy {s} missing from managed_strategies"
+            );
+        }
+
+        // Panic regime (> 2% 1m crash)
+        g.on_spot("BTC", dec!(58000), t0 + 121_000);
+        assert_eq!(g.level(), SpotPanicLevel::Panic);
+        assert_eq!(g.recommended_strategies().len(), 19);
+        assert_eq!(g.eligible_pool_for_regime().len(), 19);
+        assert_eq!(g.exempt_strategies_sorted().len(), 19);
+        for s in g
+            .recommended_strategies()
+            .into_iter()
+            .chain(g.eligible_pool_for_regime())
+        {
+            assert!(
+                unique.contains(s),
+                "Panic strategy {s} missing from managed_strategies"
+            );
+            assert!(g.is_strategy_exempt(s), "Panic strategy {s} must be exempt");
+        }
     }
 }

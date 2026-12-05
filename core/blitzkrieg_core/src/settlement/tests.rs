@@ -597,3 +597,40 @@ fn legacy_three_segment_key_dedupes_same_account_only() {
     );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// P0-2: `oldest_fallback_claim_age_ms` must return the MAXIMUM age (the
+/// oldest claim), never the minimum (newest claim) — otherwise a fresh claim
+/// resets the aging clock and hides long-overdue unverified receivables.
+#[test]
+fn oldest_fallback_claim_age_returns_maximum_age_not_minimum() {
+    let mut book = SettlementBook::new(None);
+    book.book_fallback_claim(
+        "hft-old",
+        "cond-1",
+        "tok-1",
+        "default",
+        dec!(10),
+        dec!(1),
+        "binary_threshold",
+        dec!(5),
+        1_000,
+        1_000,
+    );
+    book.book_fallback_claim(
+        "hft-new",
+        "cond-2",
+        "tok-2",
+        "default",
+        dec!(10),
+        dec!(0),
+        "unobserved",
+        dec!(-4),
+        9_000,
+        9_000,
+    );
+    assert_eq!(
+        book.oldest_fallback_claim_age_ms(10_000),
+        Some(9_000),
+        "oldest claim age is 10_000 - 1_000 = 9_000, not the newer claim's 1_000"
+    );
+}

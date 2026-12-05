@@ -354,12 +354,71 @@ impl Core {
         Ok(n)
     }
 
-    /// #987: the unverified exposure report — positions closed via the fallback
-    /// path whose exit price was a bookkeeping value (last known mid, else entry
-    /// price) that no venue verdict ever confirmed. Separate from realized PnL;
-    /// never merged into it.
+    /// #987 / P0-4: the unverified exposure report — backed by SQLite
+    /// `trades` when a durable trade log is configured (so restarts and the
+    /// 5,000-row in-memory cap never erase unverified exposure), falling back
+    /// to the in-memory `PositionManager` closed book only when no store is
+    /// wired (backtester / in-memory tests). Parked unattributed venue fills
+    /// always ride along from `PositionManager`.
     pub fn unverified_exposure_report(&self) -> crate::position::UnverifiedExposureReport {
-        self.positions.unverified_exposure_report()
+        use crate::contracts::trades::{TradeRead, TradeScope};
+        let mut mem = self.positions.unverified_exposure_report();
+        let Some(log) = self.trade_log.as_ref() else {
+            return mem;
+        };
+        match log.load_trades(TradeScope::AllAccounts, 0, std::num::NonZeroU32::MAX) {
+            Ok(all_rows) => {
+                let total_closed_cost: Decimal = all_rows.iter().map(|r| r.cost_usd).sum();
+                let mut entries: Vec<crate::position::UnverifiedExposureEntry> = Vec::new();
+                let mut total_fallback_cost = Decimal::ZERO;
+                for r in all_rows {
+                    if r.source != "fallback" && r.source != "reconciled" {
+                        continue;
+                    }
+                    total_fallback_cost += r.cost_usd;
+                    entries.push(crate::position::UnverifiedExposureEntry {
+                        position_id: r.id,
+                        condition_id: r.condition_id,
+                        token_id: r.token_id,
+                        account_id: r.account_id,
+                        strategy: r.strategy,
+                        shares: r.shares,
+                        cost_usd: r.cost_usd,
+                        fallback_price: r.exit_price,
+                        original_fallback_price: r.original_fallback_price,
+                        net_pnl_usd: r.net_pnl_usd,
+                        source: r.source,
+                        exited_at_ms: r.exit_time,
+                        percentage_of_total_cost: if total_closed_cost > Decimal::ZERO {
+                            (r.cost_usd / total_closed_cost) * Decimal::ONE_HUNDRED
+                        } else {
+                            Decimal::ZERO
+                        },
+                    });
+                }
+                entries.sort_by_key(|b| std::cmp::Reverse(b.cost_usd));
+                let total_positions = entries.len();
+                let total_shares = entries.iter().map(|e| e.shares).sum();
+                let total_percentage_of_closed_cost = if total_closed_cost > Decimal::ZERO {
+                    (total_fallback_cost / total_closed_cost) * Decimal::ONE_HUNDRED
+                } else {
+                    Decimal::ZERO
+                };
+                mem.entries = entries;
+                mem.total_positions = total_positions;
+                mem.total_shares = total_shares;
+                mem.total_cost_usd = total_fallback_cost;
+                mem.total_percentage_of_closed_cost = total_percentage_of_closed_cost;
+                mem
+            }
+            Err(e) => {
+                tracing::error!(
+                    error = ?e,
+                    "unverified_exposure_report could not read SQLite trades — falling back to in-memory closed book"
+                );
+                mem
+            }
+        }
     }
 
     /// Test-only: rebind an account's venue. Market host/set tests keep
@@ -488,5 +547,92 @@ mod async_persist_tests {
         let alerts = risk_alerts(&mut rx);
         assert_eq!(alerts.len(), 1, "{alerts:?}");
         assert!(alerts[0].starts_with("persist_positions_failed_repeatedly"));
+    }
+
+    /// P0-4: `Core::unverified_exposure_report` reads durable SQLite `trades`
+    /// across restarts (empty in-memory `PositionManager::closed`) and retains
+    /// both `fallback` and `reconciled` rows.
+    #[test]
+    fn unverified_exposure_report_survives_restart_via_sqlite() {
+        use crate::model::{ExitReason, OrderRole, SignalDirection};
+        use crate::position::ClosedPosition;
+        use rust_decimal::Decimal;
+        use rust_decimal_macros::dec;
+
+        let dir = std::env::temp_dir().join(format!(
+            "bk-r1-unverified-{}-{}",
+            std::process::id(),
+            blitzkrieg_market_api::net::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("store.sqlite");
+        let mk_cfg = || CoreConfig {
+            db_path: Some(db_path.clone()),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        };
+
+        // Session 1: persist one fallback close + one venue close, then mark reconciled.
+        {
+            let mut c = Core::new(mk_cfg());
+            let mk_closed = |id: &str, exit_ms: i64, source: &str| ClosedPosition {
+                id: id.into(),
+                strategy: "spread_arb".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok".into(),
+                condition_id: "cond-r1".into(),
+                entry_price: dec!(0.40),
+                exit_price: dec!(0),
+                shares: dec!(10),
+                cost_usd: dec!(4),
+                was_maker_entry: true,
+                was_maker_exit: true,
+                entry_fee_pct: Decimal::ZERO,
+                exit_fee_pct: Decimal::ZERO,
+                maker_rebate_usd: Decimal::ZERO,
+                pnl_usd: dec!(-4),
+                pnl_pct: dec!(-100),
+                net_pnl_usd: dec!(-4),
+                net_pnl_pct: dec!(-100),
+                high_pnl_pct: Decimal::ZERO,
+                low_pnl_pct: dec!(-100),
+                hold_time_sec: 10,
+                exit_reason: ExitReason::UnverifiableExpiry,
+                entered_at_ms: exit_ms - 10_000,
+                exited_at_ms: exit_ms,
+                entry_role: OrderRole::Maker,
+                exit_role: OrderRole::Maker,
+                dust_shares: dec!(10),
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                source: source.into(),
+                original_fallback_price: (source == "fallback").then_some(dec!(0)),
+                price_source: if source == "fallback" {
+                    "unobserved".into()
+                } else {
+                    String::new()
+                },
+            };
+            let fb = mk_closed("hft-1", 10_000, "fallback");
+            let vn = mk_closed("hft-2", 20_000, "venue");
+            c.on_position_closed(&fb, 10_000);
+            c.on_position_closed(&vn, 20_000);
+            assert_eq!(c.backfill_fallback_to_venue("cond-r1"), 1);
+        }
+
+        // Session 2 (fresh Core = restart, in-memory PositionManager::closed is empty):
+        let restarted = Core::new(mk_cfg());
+        assert!(restarted.positions.closed_positions().is_empty());
+        let report = restarted.unverified_exposure_report();
+        assert_eq!(report.total_positions, 1);
+        assert_eq!(report.entries[0].position_id, "hft-1");
+        assert_eq!(report.entries[0].source, "reconciled");
+        assert_eq!(report.total_cost_usd, dec!(4));
+        assert_eq!(report.total_percentage_of_closed_cost, dec!(50));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

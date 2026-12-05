@@ -214,7 +214,7 @@ blitzkrieg service uninstall                      # 停止并移除系统服务
 
 **Q：数据存哪里？** 账户、风控、账本、交易与运行时状态在 SQLite（`data/blitzkrieg.sqlite`，凭证为 AES-256-GCM 密文）；历史 JSONL 文件只读留档。`blitzkrieg backup` 一键备份（每日轻量 + 周日全量）。
 
-**Q：怎么升级？** `blitzkrieg upgrade`（构建 → 停栈 → 换装 → 起栈 → 身份校验，全自动，上一代日志轮转保留）；或 `git pull && cargo build --release --workspace --locked`。正式版本以 [Releases](https://github.com/BlitzkriegBot/BlitzkriegBot/releases) tag 为准（当前 **0.4.4**）。
+**Q：怎么升级？** `blitzkrieg upgrade`（构建 → 停栈 → 换装 → 起栈 → 身份校验，全自动，上一代日志轮转保留）；或 `git pull && cargo build --release --workspace --locked`。正式版本以 [Releases](https://github.com/BlitzkriegBot/BlitzkriegBot/releases) tag 为准（当前 **0.4.5**）。
 
 **Q：能拿真钱跑吗？** 平台实现了 live 模式，但开启需真人明确授权。已有文档记录部分场地下单/撤单验证，不能等同于全部场地、成交和结算链路完成端到端验收；详见 [docs/FEATURES.md](./docs/FEATURES.md)。钱包里放你亏得起的钱，本项目不对任何损失负责。
 
@@ -234,7 +234,7 @@ blitzkrieg service uninstall                      # 停止并移除系统服务
 | 04 风控、账本与资金 | [账本与风控](./docs/risk-and-ledger.md) · [容量与权益](./docs/CAPACITY_AND_EQUITY.md) |
 | 05 运维、性能与带宽 | [运行与升级](./docs/operations.md) · [延迟与带宽](./docs/latency-and-bandwidth.md) |
 | 06 面板与 API | [面板与 API](./docs/panel-and-api.md) · [接口契约](./docs/rust-core/INTERFACES.md) |
-| 07 更新日志与发布 | [0.4.4 发布说明](./docs/release-notes-v0.4.4.md) · [更新日志](./CHANGELOG.md) |
+| 07 更新日志与发布 | [0.4.5 发布说明](./docs/release-notes-v0.4.5.md) · [更新日志](./CHANGELOG.md) |
 | 开发者补充 | [扩展开发指南](./docs/rust-core/EXTENSION_GUIDE.md) · [版本管理](./docs/VERSIONING.md) · [scripts/README.md](./scripts/README.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [.env.example](./.env.example) |
 
 **三大 API**（UI 框架由 `ui/` 下的 BlitzkriegUIKit 提供，含 Web 网关与 Vue 面板）：
@@ -303,7 +303,7 @@ mutator，#825 起该 feature 不再在 default 里——release 构建照旧走
 
 ### 分支与版本
 
-`main` 仅经 PR 合入（全绿检查）；版本唯一事实来源是根 `Cargo.toml` 的 `version`（当前 **0.4.4**），tag `v<version>` 由 Release 工作流构建双平台资产，同一 tag 永不覆盖。详见 [`docs/VERSIONING.md`](./docs/VERSIONING.md)。
+`main` 仅经 PR 合入（全绿检查）；版本唯一事实来源是根 `Cargo.toml` 的 `version`（当前 **0.4.5**），tag `v<version>` 由 Release 工作流构建双平台资产，同一 tag 永不覆盖。详见 [`docs/VERSIONING.md`](./docs/VERSIONING.md)。
 
 </details>
 

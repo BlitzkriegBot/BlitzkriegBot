@@ -1,14 +1,33 @@
 ---
 title: 更新日志
-description: BlitzkriegBot 的版本记录。0.4.4 与 0.4.3 正文与仓库根目录 CHANGELOG.md 同步。
+description: BlitzkriegBot 的版本记录。0.4.5、0.4.4 与 0.4.3 正文与仓库根目录 CHANGELOG.md 同步。
 outline: [2, 3]
 ---
 
 # 更新日志
 
-本页的 0.4.4 与 0.4.3 正文与仓库根目录 `CHANGELOG.md` 同步，格式遵循 [Keep a Changelog](https://keepachangelog.com)，版本号遵循 SemVer。更完整的历史条目仍保留在仓库根目录的 `CHANGELOG.md`。
+本页的 0.4.5、0.4.4 与 0.4.3 正文与仓库根目录 `CHANGELOG.md` 同步，格式遵循 [Keep a Changelog](https://keepachangelog.com)，版本号遵循 SemVer。更完整的历史条目仍保留在仓库根目录的 `CHANGELOG.md`。
 
-当前发布版本是 **[0.4.4](/release-notes-v0.4.4)**（2026-12-05）。若你想先看摘要，请读 [0.4.4 发布说明](/release-notes-v0.4.4)。
+当前发布版本是 **[0.4.5](/release-notes-v0.4.5)**（2026-12-05）。若你想先看摘要，请读 [0.4.5 发布说明](/release-notes-v0.4.5)。
+
+## [0.4.5] - 2026-12-05 {#v0.4.5}
+
+0.4.4 → 0.4.5 聚焦 **度量与选拔层（PR #535）** 与 **西蒙斯（Simons）策略挖掘引擎 64 策略全兼容智能路由池（PR #530–#534）**：
+
+- **P0 账本还账与严格现金闭合（PR #535）**：
+  - 产出 12-02 红旗只读取证报告 `docs/audit-2026-12-02-red-flags.md`。
+  - 全面移除 `fallback.rs` 与 `settlement.rs`（`force_close`）的 `fallback_binary_price` 伪判决路径，默认收敛为 `UnverifiedExpiryPolicy::Receivable` + `price_source = "unobserved"` 保守 `$0` 入账，由 `reconcile` 按真实资金流水回填。
+  - live 现金闭合差额非零时一律 fail-closed 并告警（禁止静默抹平）；`JournalKind::Realign` 强制携带来源口径。
+- **策略归因基建与相关性矩阵（PR #535）**：
+  - 新增唯一 EV 真值源 `attribution::compute_strategy_ev`（拆分毛利、费用、可追溯滑点、结算 vs 盘中收益、净 EV/笔、经验 P99 单笔亏损与逐笔 `trades.id` 溯源）。
+  - 新增滚动 ≥200 笔日收益相关性矩阵，相关系数 `r > 0.70` 标注 **伪分散**，并通过只读 IPC `strategy.attribution` 暴露查询。
+- **体制分类器 `Unsure` 一等状态与战绩审计（PR #535）**：
+  - `SpotPanicGuard` 输出体制置信度，低置信度进入 `Unsure` 执行 fail-closed（降敞口/只平不开）；新增 `regime_classifier_audit` 历史分笔回放统计判对率与误判代价。
+- **统计晋升 / 退役自动门（PR #535）**：
+  - 新增 `lifecycle_gate`：新策略默认 `probation`（0.25 仓位），基于 95% Bootstrap CI + 回撤惩罚自动晋升或退役归档，运营者覆盖严格只严不松（禁止绕过）。
+- **西蒙斯策略挖掘引擎与 64 策略全兼容智能路由池（PR #530–#534）**：
+  - 挖掘并签名 49 个样本外双正纯 Maker 策略（18 + 31），使 `SpotPanicGuard::managed_strategies()` 达到 **64 / 64 全兼容**（Normal 28 / Elevated 22 / Panic 19 全豁免），彻底清理 14 个负期望策略与 8 个不兼容智能路由策略。
+  - 纯 `@almach` 结算优先默认风控（关闭持有到期强制止损/移动止盈误杀），到期前 `< 45s` 自动豁免 `bid_depth_vacuum` 误熔断。
 
 ## [0.4.4] - 2026-12-05 {#v0.4.4}
 

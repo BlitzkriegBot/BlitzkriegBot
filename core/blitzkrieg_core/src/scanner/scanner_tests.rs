@@ -745,6 +745,9 @@ fn off_pool_refusal_info_is_once_per_venue_and_family() {
 
     let (capture, got) = OffPoolLogCapture::new();
     tracing::subscriber::with_default(registry().with(capture), || {
+        // Refresh global callsite interest cache so parallel tests with
+        // narrower tracing filters cannot suppress the first INFO event.
+        tracing::callsite::rebuild_interest_cache();
         for _ in 0..3 {
             assert_eq!(
                 s.can_trade_reason_for(&sol, now),

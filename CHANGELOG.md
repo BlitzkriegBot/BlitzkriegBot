@@ -5,6 +5,16 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-05
+
+0.4.4 → 0.4.5 聚焦 **度量与选拔层（PR #535）** 与 **西蒙斯（Simons）策略挖掘引擎 64 策略全兼容智能路由池（PR #530–#534）**：
+
+- **P0 账本还账与严格现金闭合（PR #535）**：产出 12-02 红旗只读取证报告 `docs/audit-2026-12-02-red-flags.md`；移除 `fallback.rs` 与 `settlement.rs` 的 `fallback_binary_price` 伪判决路径，默认收敛为 `UnverifiedExpiryPolicy::Receivable` + `price_source = "unobserved"` 保守 `$0` 入账并由 `reconcile` 按场内真实流水回填；live 现金闭合差额非零时 fail-closed 并告警；`JournalKind::Realign` 强制携带显式来源口径。
+- **策略归因基建与相关性矩阵（PR #535）**：新增唯一 EV 真值源 `attribution::compute_strategy_ev`（成交/费用/可追溯滑点/结算/净 EV/P99 单笔亏损/逐笔 `trades.id` 溯源）与滚动 ≥200 笔日收益相关性矩阵（`r > 0.70` 标注“伪分散”），暴露只读 IPC `strategy.attribution`。
+- **体制分类器 `Unsure` 一等状态与战绩审计（PR #535）**：`SpotPanicGuard` 低置信度进入 `Unsure` 执行 fail-closed（降敞口/只平不开）；新增 `regime_classifier_audit` 历史分笔回放统计判对率与误判代价。
+- **统计晋升 / 退役自动门（PR #535）**：新增 `lifecycle_gate`，新策略默认 `probation`（0.25 仓位），基于 95% Bootstrap CI + 回撤惩罚自动晋升或退役归档，运营者覆盖严格只严不松（禁止绕过）。
+- **西蒙斯策略挖掘引擎与 64 策略全兼容智能路由池（PR #530–#534）**：新增 49 个样本外双正纯 Maker 策略使智能路由池达 **64 / 64 全兼容**（Normal 28 / Elevated 22 / Panic 19 全豁免），彻底清理 14 个负期望策略与 8 个不兼容旧策略；采用纯 `@almach` 结算优先默认风控与到期前 `< 45s` `bid_depth_vacuum` 豁免。
+
 ## [0.4.4] - 2026-12-05
 
 0.4.3 → 0.4.4 共合入 140 个 PR（256 个提交，含 #411–#514），六大升级主线：

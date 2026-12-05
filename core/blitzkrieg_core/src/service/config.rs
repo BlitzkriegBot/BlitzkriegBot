@@ -607,12 +607,12 @@ pub struct CoreConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UnverifiedExpiryPolicy {
-    /// Direct cash credit at the thresholded pre-expiry binary quote
-    /// (`Ledger::credit_expiry_fallback`). Live mode syncs against venue wallet.
-    #[default]
+    /// Legacy cash credit model (opt-in only; never the default since v0.4.5).
     Cash,
-    /// Opt-in receivable model: books a claim in `SettlementBook` and credits
-    /// cash only when venue truth redeems it.
+    /// Default receivable model (v0.4.5 P0): unverifiable expiries book an
+    /// explicit unknown/conservative fallback claim in `SettlementBook` and
+    /// credit cash only when venue truth / reconcile redeems it.
+    #[default]
     Receivable,
 }
 
@@ -803,12 +803,10 @@ impl Default for CoreConfig {
             replay_scheduling: false,
             // Event-driven live evaluation on by default (see the field).
             event_driven_eval: true,
-            // Operator decision 2026-11-27: direct cash credit on expiry
-            // fallback by default (live mode syncs against the venue wallet;
-            // `PriceState` still prevents unobserved dead feeds from using
-            // `entry_price`). Set `BK_UNVERIFIED_EXPIRY_POLICY=receivable` to
-            // opt into the receivable claim pool.
-            unverified_expiry_policy: UnverifiedExpiryPolicy::Cash,
+            // v0.4.5 P0: unverifiable expiries default to `Receivable` so
+            // unconfirmed fallback closes never mint spendable cash; reconcile
+            // backfills from real venue cash flow.
+            unverified_expiry_policy: UnverifiedExpiryPolicy::Receivable,
             // Issue #991 boundary 1: the shipped 48h aging bound.
             receivable_max_age_ms: RECEIVABLE_MAX_AGE_MS_DEFAULT,
             startup_entry_warmup_ms: 0,

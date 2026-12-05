@@ -159,29 +159,31 @@ fn an_expired_never_answered_position_falls_back_closed() {
         crate::model::ExitReason::UnverifiableExpiry,
         "the record must carry the unverifiable-expiry label"
     );
-    // 0.97 > 0.5 → 二值化结算价 1（旧语义会错按 0.40 记账，少回笼 3%）。
-    assert_eq!(closed.exit_price, dec!(1));
+    // v0.4.5 P0: unverifiable expiry never fabricates a $1/$0 binary_threshold
+    // verdict; it retains explicit unknown (unobserved) at conservative zero.
+    assert_eq!(closed.exit_price, dec!(0));
     assert_eq!(
         c.recent_trades(10)[0]["priceSource"],
-        serde_json::json!("binary_threshold"),
-        "trade record names the threshold source"
+        serde_json::json!("unobserved"),
+        "trade record retains explicit unknown source"
     );
-    // Operator decision 2026-11-27: default Cash policy credits 1.00 × 5 = 5.00 directly to cash.
+    // v0.4.5 P0: default Receivable policy books conservative zero claim and
+    // never mints spendable cash on unverifiable fallback closes.
     let stats = c.engine_stats_at(bound + 2_000)["settlement"].clone();
     assert_eq!(
         stats["fallbackReceivableUsd"],
         serde_json::json!(0.0),
-        "cash policy books no receivable claim"
+        "conservative zero claim booked at fallback"
     );
     assert_eq!(
         stats["pendingFallbackClaims"],
-        serde_json::json!(0),
-        "no pending fallback claims under cash policy"
+        serde_json::json!(1),
+        "one pending fallback claim awaiting venue truth"
     );
     assert_eq!(
         c.accounts().active_ledger().balance(),
-        cash_before + dec!(5.0),
-        "the fallback close credits 1.00 × 5 directly to spendable cash"
+        cash_before,
+        "unverifiable fallback never credits spendable cash"
     );
     assert_eq!(stats["pendingRedemptions"], serde_json::json!(0));
     assert!(c.take_pending_redemptions(i64::MAX / 2).is_empty());
@@ -293,8 +295,8 @@ fn an_answered_market_past_the_estimate_bound_falls_back_closed() {
     assert_eq!(closed.len(), 1, "exactly one fallback close");
     assert_eq!(
         closed[0].exit_price,
-        dec!(1),
-        "mid 0.97 settles 1 (binary threshold), not 0.40"
+        dec!(0),
+        "v0.4.5 P0: unverifiable expiry books conservative 0 (unknown)"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -569,11 +571,15 @@ fn binary_threshold_books_zero_at_and_below_half() {
         c.tick(bound + 1_000).unwrap();
 
         let closed = &c.positions().closed_positions()[0];
-        assert_eq!(closed.exit_price, dec!(0), "mid 0.01 settles 0, not 0.01");
+        assert_eq!(
+            closed.exit_price,
+            dec!(0),
+            "unverifiable expiry books conservative 0"
+        );
         assert_eq!(
             c.recent_trades(10)[0]["priceSource"],
-            serde_json::json!("binary_threshold"),
-            "threshold-priced at or below 0.5"
+            serde_json::json!("unobserved"),
+            "v0.4.5 P0: explicit unknown price source"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -594,10 +600,14 @@ fn binary_threshold_books_zero_at_and_below_half() {
         c.tick(bound + 1_000).unwrap();
 
         let closed = &c.positions().closed_positions()[0];
-        assert_eq!(closed.exit_price, dec!(0), "the exact-0.5 tie settles 0");
+        assert_eq!(
+            closed.exit_price,
+            dec!(0),
+            "v0.4.5 P0: exact-0.5 tie books conservative 0"
+        );
         assert_eq!(
             c.recent_trades(10)[0]["priceSource"],
-            serde_json::json!("binary_threshold"),
+            serde_json::json!("unobserved"),
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -726,8 +736,8 @@ fn reconcile_backfill_flips_fallback_to_venue() {
     let fallback_price = closed_before.exit_price;
     assert_eq!(
         fallback_price,
-        dec!(1),
-        "fixture: binary 0.97 settles 1 (the fallback price)"
+        dec!(0),
+        "v0.4.5 P0 fixture: unverifiable expiry books conservative 0"
     );
     assert_eq!(
         closed_before.original_fallback_price,
@@ -1013,33 +1023,26 @@ fn binary_above_half_settles_one_and_books_the_receivable() {
         c.tick(bound + 1_000).unwrap();
 
         let closed = &c.positions().closed_positions()[0];
-        assert_eq!(closed.exit_price, dec!(1), "mid {price} settles 1",);
+        assert_eq!(
+            closed.exit_price,
+            dec!(0),
+            "v0.4.5 P0: mid {price} books conservative 0",
+        );
         assert_eq!(
             c.recent_trades(10)[0]["priceSource"],
-            serde_json::json!("binary_threshold"),
+            serde_json::json!("unobserved"),
         );
-        // Under default Cash policy, `1 × dust_shares` credits directly to spendable cash.
+        // v0.4.5 P0: default Receivable policy never mints spendable cash on
+        // unverifiable fallback closes; reconcile backfills from venue truth.
         assert_eq!(
             c.engine_stats_at(bound + 2_000)["settlement"]["fallbackReceivableUsd"],
             serde_json::json!(0.0),
-            "cash policy books no receivable claim: price={price}",
+            "conservative zero claim booked at fallback: price={price}",
         );
         assert_eq!(
             c.accounts().active_ledger().balance(),
-            cash_before + dec!(5.0),
-            "1 USDC × 5 unsold shares credits directly to spendable cash: price={price}"
-        );
-        let credited: Decimal = c
-            .ledger()
-            .journal_snapshot()
-            .iter()
-            .filter(|e| matches!(e.kind, crate::ledger::JournalKind::ExpiryFallback))
-            .map(|e| e.amount)
-            .sum();
-        assert_eq!(
-            credited,
-            dec!(5.0),
-            "ExpiryFallback journal row records the direct cash credit: price={price}",
+            cash_before,
+            "unverifiable fallback never mints spendable cash: price={price}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1065,10 +1068,10 @@ fn binary_at_or_below_half_settles_zero_no_credit() {
     c.tick(bound + 1_000).unwrap();
 
     let closed = &c.positions().closed_positions()[0];
-    assert_eq!(closed.exit_price, dec!(0), "mid 0.4 settles 0");
+    assert_eq!(closed.exit_price, dec!(0), "mid 0.4 books conservative 0");
     assert_eq!(
         c.recent_trades(10)[0]["priceSource"],
-        serde_json::json!("binary_threshold"),
+        serde_json::json!("unobserved"),
     );
     // 0 × dust_shares = 0 → no ExpiryFallback journal row, no cash credit.
     let journal = c.ledger().journal_snapshot();
@@ -1128,10 +1131,14 @@ fn force_close_and_sweep_price_converge() {
         c_b.recent_trades(10)[0]["priceSource"],
         "force close and sweep converge on price source"
     );
-    assert_eq!(closed_a.exit_price, dec!(1), "0.55 并阈结算为 1");
     assert_eq!(
-        closed_a.price_source, "binary_threshold",
-        "price source names the binary threshold"
+        closed_a.exit_price,
+        dec!(0),
+        "v0.4.5 P0: force_close 与 sweep 统一保守记 0"
+    );
+    assert_eq!(
+        closed_a.price_source, "unobserved",
+        "price source retains explicit unknown"
     );
 
     let _ = std::fs::remove_dir_all(&dir_a);
@@ -1161,15 +1168,19 @@ fn receivable_policy_credits_no_cash_on_fallback_close() {
 
     assert!(c.positions().open_positions().is_empty());
     let closed = &c.positions().closed_positions()[0];
-    assert_eq!(closed.exit_price, dec!(1), "0.55 > 0.5 结算为 1");
+    assert_eq!(
+        closed.exit_price,
+        dec!(0),
+        "v0.4.5 P0: unverifiable expiry books conservative 0"
+    );
     assert_eq!(
         c.recent_trades(10)[0]["priceSource"],
-        serde_json::json!("binary_threshold"),
+        serde_json::json!("unobserved"),
     );
-    // 1 × dust_shares = 5 过入应收池，现金账不增一分；审计恒等式仍成立。
+    // 保守 0 估值入账，现金账不增一分；待 reconcile 按真实场内流水回填。
     assert_eq!(
         c.engine_stats_at(bound + 2_000)["settlement"]["receivableUsd"],
-        serde_json::json!(5.0),
+        serde_json::json!(0.0),
     );
     assert_eq!(
         c.accounts().active_ledger().balance(),

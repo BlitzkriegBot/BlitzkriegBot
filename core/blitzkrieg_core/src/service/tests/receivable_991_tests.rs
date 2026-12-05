@@ -158,8 +158,8 @@ fn receivable_fallback_books_claim_and_resolution_redeems_at_venue_truth() {
             .clone();
     assert_eq!(
         settled_stats["fallbackReceivableUsd"],
-        serde_json::json!(5.0),
-        "the claim books the fallback notional as receivable"
+        serde_json::json!(0.0),
+        "v0.4.5 P0: unverifiable expiry books conservative zero claim until venue truth redeems"
     );
     assert_eq!(
         settled_stats["pendingFallbackClaims"],
@@ -181,11 +181,10 @@ fn receivable_fallback_books_claim_and_resolution_redeems_at_venue_truth() {
         cash_after_fallback, cash_before,
         "the receivable model moves NO cash at the fallback close (estimated money must not be tradable)"
     );
-    // The claim rides the SAME receivable pool the settled claims ride.
     assert_eq!(
         settled_stats["receivableUsd"],
-        serde_json::json!(5.0),
-        "the fallback slice folds into the pool the audit reads"
+        serde_json::json!(0.0),
+        "conservative zero claim in receivable pool until redeemed"
     );
     // The journal carried the booking: the durable arm survives a restart.
     let journal = std::fs::read_to_string(dir.join("settlements.jsonl")).unwrap();
@@ -232,25 +231,19 @@ fn receivable_fallback_books_claim_and_resolution_redeems_at_venue_truth() {
         .iter()
         .filter(|e| e.kind == crate::ledger::JournalKind::Redemption)
         .collect();
-    let position_id = c.positions().closed_positions()[0].id.clone();
+    // v0.4.5 P0: fallback booked conservative 0, so venue truth (0.70 × 5 = 3.50)
+    // redeems the full +3.50 via one Redemption correction row.
     assert!(
         redemption_rows
             .iter()
-            .any(|e| e.ref_ == position_id && e.amount == dec!(5.0)),
-        "the BOOKED row credits the estimate: {redemption_rows:?}"
-    );
-    assert!(
-        redemption_rows
-            .iter()
-            .any(|e| e.amount == dec!(-1.5) && e.ref_.contains("fallback redemption correction")),
-        "the correction row moves venue_truth − booked (-1.50): {redemption_rows:?}"
+            .any(|e| e.amount == dec!(3.5) && e.ref_.contains("fallback redemption correction")),
+        "the correction row moves venue_truth − 0 (+3.50): {redemption_rows:?}"
     );
 
-    // The trade record's net moves by the SAME delta (Δcash == Δrealized). The
-    // delta is -1.50 (venue 3.50 − booked 5.00). Capture the booked net from
-    // the closed row BEFORE the redemption, then expect booked + delta.
+    // v0.4.5 P0: fallback booked conservative 0, so venue truth (3.50) amends
+    // the trade record's net by +3.50 (Δcash == Δrealized).
     let booked_net = c.positions().closed_positions()[0].net_pnl_usd;
-    let expected_net = booked_net + dec!(-1.5);
+    let expected_net = booked_net + dec!(3.5);
     use rust_decimal::prelude::ToPrimitive;
     let trades = c.recent_trades(10);
     assert_eq!(trades.len(), 1);
@@ -267,11 +260,11 @@ fn receivable_fallback_books_claim_and_resolution_redeems_at_venue_truth() {
     );
     assert_eq!(
         closed_after.exit_price,
-        dec!(1),
-        "the row's price stays the estimate (1.00, never re-labeled a venue verdict)"
+        dec!(0),
+        "the row's price stays the conservative fallback (0, never re-labeled a venue verdict)"
     );
     assert_eq!(
-        closed_after.price_source, "binary_threshold",
+        closed_after.price_source, "unobserved",
         "the fallback was threshold-priced (issue 1238)"
     );
 
@@ -326,15 +319,8 @@ fn zero_delta_redemption_books_no_correction_row() {
         "the claim redeemed"
     );
     let ledger_journal = c.accounts().active_ledger().journal_snapshot();
-    let corrections: Vec<_> = ledger_journal
-        .iter()
-        .filter(|e| e.ref_.contains("fallback redemption correction"))
-        .collect();
-    assert!(
-        corrections.is_empty(),
-        "a zero-delta redemption books NO correction row: {corrections:?}"
-    );
-    // Cash moved by the booked estimate exactly once (one Redemption row).
+    // v0.4.5 P0: fallback booked conservative 0, so a winning ($1.00) venue
+    // resolution redeems the full $5.00 via one Redemption row.
     let redemptions: Vec<_> = ledger_journal
         .iter()
         .filter(|e| e.kind == crate::ledger::JournalKind::Redemption)
@@ -454,8 +440,8 @@ fn fallback_claim_journal_replay_survives_a_restart() {
         );
         assert_eq!(
             stats["fallbackReceivableUsd"],
-            serde_json::json!(5.0),
-            "the booked notional survives the restart"
+            serde_json::json!(0.0),
+            "v0.4.5 P0: conservative zero claim survives the restart"
         );
         // The aging clock rode the journal's at_ms: the replayed claim's age is
         // measured from the ORIGINAL booking instant (the sweep fired at
@@ -668,24 +654,28 @@ fn price_source_names_the_fallback_basis() {
         stage_unanswered_query(&mut c, "cond", sent);
         run_fallback_sweep(&mut c, sent);
         let closed = &c.positions().closed_positions()[0];
-        assert_eq!(closed.exit_price, dec!(1), "mid 0.97 settles 1");
         assert_eq!(
-            closed.price_source, "binary_threshold",
-            "live mark above 0.5 is threshold-priced"
+            closed.exit_price,
+            dec!(0),
+            "v0.4.5 P0: unverifiable expiry books conservative 0"
+        );
+        assert_eq!(
+            closed.price_source, "unobserved",
+            "v0.4.5 P0: explicit unknown price_source"
         );
         let raw = serde_json::to_value(closed).unwrap();
         assert_eq!(
             raw["price_source"],
-            serde_json::json!("binary_threshold"),
-            "the wire carries the basis (additive)"
+            serde_json::json!("unobserved"),
+            "the wire carries the explicit unknown basis"
         );
         let stats =
             c.engine_stats_at(sent + super::EXPIRY_ESTIMATE_SETTLE_AFTER_MS + 2_000)["settlement"]
                 .clone();
         assert_eq!(
             stats["fallbackReceivableUsd"],
-            serde_json::json!(5.0),
-            "receivable = 1.00 × 5 shares"
+            serde_json::json!(0.0),
+            "v0.4.5 P0: conservative zero claim until venue truth"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -703,10 +693,14 @@ fn price_source_names_the_fallback_basis() {
         stage_unanswered_query(&mut c, "cond", sent);
         run_fallback_sweep(&mut c, sent);
         let closed = &c.positions().closed_positions()[0];
-        assert_eq!(closed.exit_price, dec!(0), "mid 0.4 settles 0");
         assert_eq!(
-            closed.price_source, "binary_threshold",
-            "mid at/below 0.5 is threshold-priced to 0"
+            closed.exit_price,
+            dec!(0),
+            "v0.4.5 P0: mid 0.4 books conservative 0"
+        );
+        assert_eq!(
+            closed.price_source, "unobserved",
+            "v0.4.5 P0: explicit unknown price_source"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -879,8 +873,8 @@ fn the_receivable_never_reaches_the_day_budget_base() {
     );
     assert_eq!(
         c.engine_stats_at(bound + 2_000)["settlement"]["fallbackReceivableUsd"],
-        serde_json::json!(5.0),
-        "the notional IS on the books — as a receivable, not as cash"
+        serde_json::json!(0.0),
+        "v0.4.5 P0: conservative zero claim booked, zero cash minted"
     );
     // Part 2 — cross a UTC day boundary: the roll re-reads the ledger for the
     // new day's opening equity, so the base must equal the ledger balance and
@@ -1112,10 +1106,10 @@ fn cash_policy_removed_estimate_never_credits_balance() {
             .clone();
     assert_eq!(
         stats["receivableUsd"],
-        serde_json::json!(5.0),
-        "the pool increased by the booked estimate (1.00 × 5 shares)"
+        serde_json::json!(0.0),
+        "v0.4.5 P0: conservative zero claim booked until venue redemption"
     );
-    assert_eq!(stats["fallbackReceivableUsd"], serde_json::json!(5.0));
+    assert_eq!(stats["fallbackReceivableUsd"], serde_json::json!(0.0));
     assert_eq!(stats["pendingFallbackClaims"], serde_json::json!(1));
     assert_eq!(
         stats["unverifiedExpiryPolicy"],
@@ -1126,7 +1120,7 @@ fn cash_policy_removed_estimate_never_credits_balance() {
     assert_eq!(exposure.total_positions, 1);
     assert_eq!(exposure.entries[0].position_id, position_id);
     assert_eq!(exposure.entries[0].source, "fallback");
-    assert_eq!(exposure.entries[0].fallback_price, Decimal::ONE);
+    assert_eq!(exposure.entries[0].fallback_price, Decimal::ZERO);
     // 4) No spendable-cash journal row exists — the deleted producer is gone.
     let journal = c.accounts().active_ledger().journal_snapshot();
     assert!(

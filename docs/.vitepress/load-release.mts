@@ -203,7 +203,7 @@ function countFromLocalGit(previousTag: string, latestTag: string): number | nul
       { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] },
     ).trim()
     const n = Number(out)
-    return Number.isFinite(n) && n >= 0 ? n : null
+    return Number.isFinite(n) && n > 0 ? n : null
   } catch {
     return null
   }
@@ -218,7 +218,7 @@ async function changesSincePrevious(latestTag: string, previousTag: string | nul
     const ahead = cmp.ok && cmp.json && typeof cmp.json === 'object'
       ? (cmp.json as { ahead_by?: unknown }).ahead_by
       : null
-    if (typeof ahead === 'number' && ahead >= 0) return ahead
+    if (typeof ahead === 'number' && ahead > 0) return ahead
   } catch {
     /* fall through to local git */
   }

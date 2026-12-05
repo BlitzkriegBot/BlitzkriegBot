@@ -118,14 +118,14 @@ pub struct ExitConfig {
     pub floor_stop_price: Decimal,
     pub stop_loss_pct: Decimal,
     /// Percentage stop width for hold-to-settlement strategies (`0` disables;
-    /// default `40` — cuts high-entry tail risk around the 50/50 thesis
-    /// inversion point before waiting all the way to `floor_stop_price = 0.15`).
-    /// Operators can still override hot via `risk.setExit` (including `0`).
+    /// default `0` — pure `@almach` settlement-first so 5m binary positions
+    /// ride to 0%-fee `$1.00`/`$0.00` settlement without mid-round whipsaw).
+    /// Operators can still opt in hot via `risk.setExit`.
     pub holder_stop_pct: Decimal,
     /// Unrealized profit percentage that arms breakeven protection for
-    /// hold-to-settlement / simple-exit positions (0 disables; default `18`).
-    /// Once `high_pnl_pct >= holder_breakeven_trigger_pct`, if the
-    /// wick-guarded stop reference drops back to or below `entry_price`,
+    /// hold-to-settlement / simple-exit positions (`0` disables; default `0`).
+    /// When explicitly set > 0, once `high_pnl_pct >= holder_breakeven_trigger_pct`,
+    /// if the wick-guarded stop reference drops back to or below `entry_price`,
     /// exit immediately as a taker (`ExitReason::BreakevenLock`).
     pub holder_breakeven_trigger_pct: Decimal,
     pub simple_exit_enabled: bool,
@@ -217,37 +217,32 @@ const QUOTE_TRUST_SEC: i64 = 30;
 /// while a remembered price has no one standing behind it.
 const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
-/// Default percentage stop width for hold-to-settlement strategies (`40%`,
-/// flat across time-to-expiry). Cuts high-entry tail losses (e.g. $0.85 ->
-/// $0.51) while tolerating normal 5m volatility; `floor_stop_price` ($0.15)
-/// remains active as an absolute floor. Set `holder_stop_pct = 0` to disable.
-pub const HOLDS_STOP_PCT: Decimal = dec!(40);
+/// Default percentage stop width for hold-to-settlement strategies (`0%` —
+/// pure `@almach` settlement-first discipline). 107-round 500ms orderbook
+/// replay proved that mid-round percentage stops (`40%`), breakeven taker
+/// locks (`18%`), and floor stops (`$0.15`) chop winning 5m binary positions
+/// during normal gamma swings while paying peak taker fees (swinging 311
+/// +EV trades from `+$153.50` / 76.2% WR down to `-$96.95` / 38.9% WR).
+/// Operators can still opt into a non-zero stop hot via `risk.setExit`.
+pub const HOLDS_STOP_PCT: Decimal = Decimal::ZERO;
 
 impl ExitConfig {
     /// The config-in-force for a position whose strategy declared
-    /// hold-to-settlement: the protective stop's BASE (both the simple and
-    /// the tight-stop form) and the tightening ramp's FLOOR all sit at
-    /// [`ExitConfig::holder_stop_pct`], so `effective_stop_pct` — the one
-    /// function every stop reader already calls — comes out FLAT at that
-    /// width. Flat on purpose: the ramp's job is to close the exit window as
-    /// settlement approaches, which is exactly the window a holder must ride
-    /// out (a re-tightened stop would re-open the 12%-style bleed through
-    /// the back door).
-    ///
-    /// Why a view and not a parameter: the verdict functions, the ladder
-    /// step, the suppressed-stop reports and the PHYSICS projection all read
-    /// a `&ExitConfig`. Rewiring the view at the two points that KNOW the
-    /// declaration (the position walker's per-strategy overlay, the
-    /// arbitration ctx) keeps one arithmetic and one number everywhere —
-    /// no threshold has two truths.
+    /// hold-to-settlement: pure settlement-first (`0%` default stop, `0%`
+    /// breakeven lock, `floor_stop_price = 0`, `ceiling_tp_price = 0`,
+    /// `min_time_left_sec = 0`, trailing/ratchet off) so positions ride to
+    /// 0%-fee binary settlement (`$1.00`/`$0.00`). If an operator explicitly
+    /// sets a positive `holder_stop_pct` via `risk.setExit`, the stop stays
+    /// FLAT at that width across time-to-expiry.
     pub fn holder_view(&self) -> ExitConfig {
         ExitConfig {
             stop_loss_pct: self.holder_stop_pct,
             stop_min_pct: self.holder_stop_pct,
             tight_stop_pct: self.holder_stop_pct,
-            // Hold-to-settlement strategies stay in simple mode with trailing
-            // and ratchet off so only ceiling_tp_price (0.98) and the wide
-            // holder containment stop (50%) act on them.
+            // Pure @almach hold-to-settlement: disable mid-round taker
+            // floor/ceiling exits so binary positions settle at 0% fee.
+            ceiling_tp_price: Decimal::ZERO,
+            floor_stop_price: Decimal::ZERO,
             simple_exit_enabled: true,
             trailing_enabled: false,
             ratchet_enabled: false,
@@ -292,10 +287,10 @@ impl Default for ExitConfig {
             // 12% caps the loss near $0.55; the canonical exit sweep over 62
             // path-recorded trades puts SL12 as the profit/PF sweet spot.
             stop_loss_pct: dec!(12),
-            // Hold-to-settlement flat percentage stop (`40%` default) alongside
-            // absolute `floor_stop_price` (`$0.15`) and `holder_breakeven_trigger_pct` (`18%`).
+            // Hold-to-settlement pure settlement defaults (`0%` stop, `0%` breakeven lock);
+            // operators can still set non-zero values hot via `risk.setExit`.
             holder_stop_pct: HOLDS_STOP_PCT,
-            holder_breakeven_trigger_pct: dec!(18),
+            holder_breakeven_trigger_pct: Decimal::ZERO,
             // Full exit ladder by default so tight stop, ratchet floor, and
             // maker time-exit are active out of the box.
             simple_exit_enabled: false,

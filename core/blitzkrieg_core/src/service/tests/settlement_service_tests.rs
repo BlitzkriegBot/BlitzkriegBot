@@ -1476,20 +1476,26 @@ impl crate::strategies::EngineStrategy for DummySettlementHolder {
 
 /// Dry and Live modes MUST share ONE unified exit path for hold-to-settlement
 /// strategies (zero `settles_locally()` fork):
-///   - Single-leg position dropping -55% triggers `StopLoss` in BOTH Dry & Live.
-///   - Single-leg position rallying to 0.98 triggers `TakeProfit` in BOTH Dry & Live.
+///   - Under factory defaults (pure `@almach` settlement-first), single-leg
+///     positions hold through `$0.14` and `$0.98` in BOTH Dry & Live.
+///   - When an operator explicitly sets `holder_stop_pct = 50`, single-leg
+///     position dropping to `$0.14` (-76.7%) triggers `StopLoss` in BOTH Dry & Live.
 ///   - Complete-set pair (UP + DOWN on same account+condition) skips ladder exits
-///     in BOTH Dry & Live so neither mode breaks a riskless $1 pair redemption.
+///     even with explicit `holder_stop_pct = 50` in BOTH Dry & Live so neither
+///     mode breaks a riskless $1 pair redemption.
 #[test]
 fn holder_exit_path_is_unified_across_dry_and_live_modes() {
     for mode in [Mode::Dry, Mode::Live] {
         let dir = scratch(&format!("holder-parity-{mode:?}"));
         let path = |name: &str| Some(dir.join(name).to_string_lossy().to_string());
-        let build_core = || {
+        let build_core = |holder_stop_pct: Decimal| {
+            let mut positions = crate::position::PositionConfig::default();
+            positions.exit.holder_stop_pct = holder_stop_pct;
             let mut c = Core::new(CoreConfig {
                 mode,
                 round_duration_sec: 300,
                 auto_exits_enabled: true,
+                positions,
                 risk: RiskConfig {
                     max_order_notional: dec!(100),
                     ..Default::default()
@@ -1511,9 +1517,62 @@ fn holder_exit_path_is_unified_across_dry_and_live_modes() {
             c
         };
 
-        // 1. Single-leg crash to floor_stop_price ($0.15) -> StopLoss fires in BOTH Dry & Live.
+        // 1. Default pure @almach settlement: single-leg holds at $0.14 and $0.98 in BOTH Dry & Live.
+        for (cond, bid, ask) in [
+            ("cond_hold_low", dec!(0.14), dec!(0.16)),
+            ("cond_hold_hi", dec!(0.98), dec!(0.99)),
+        ] {
+            let mut c = build_core(Decimal::ZERO);
+            let pos = c.positions.open(
+                crate::position::OpenParams {
+                    strategy: "dummy_holder".into(),
+                    asset: "BTC".into(),
+                    direction: SignalDirection::Up,
+                    token_id: "tok_up".into(),
+                    condition_id: cond.into(),
+                    entry_price: dec!(0.60),
+                    expires_at_ms: 300_000,
+                    was_maker: true,
+                    target_exit_price: None,
+                    account_id: crate::model::default_account_id(),
+                    venue: String::new(),
+                    partner_token_id: "tok_dn".into(),
+                    round_duration_sec: 300,
+                    round_slot: 1,
+                },
+                1_000,
+            );
+            c.positions
+                .apply_entry_fill(
+                    &pos.id,
+                    dec!(10),
+                    dec!(0.60),
+                    Decimal::ZERO,
+                    OrderRole::Maker,
+                )
+                .unwrap();
+            c.book_snapshot(
+                "tok_up",
+                vec![(bid, dec!(100))],
+                vec![(ask, dec!(100))],
+                10_000,
+            );
+            c.run_exit_checks(10_000).unwrap();
+            let sells: Vec<_> = c
+                .ome()
+                .all()
+                .into_iter()
+                .filter(|o| o.side == Side::Sell)
+                .collect();
+            assert!(
+                sells.is_empty(),
+                "{mode:?}: default pure-settlement holder must hold at bid={bid}: {sells:?}"
+            );
+        }
+
+        // 2. Explicit operator override holder_stop_pct = 50 -> StopLoss fires in BOTH Dry & Live.
         {
-            let mut c = build_core();
+            let mut c = build_core(dec!(50));
             let pos = c.positions.open(
                 crate::position::OpenParams {
                     strategy: "dummy_holder".into(),
@@ -1558,7 +1617,7 @@ fn holder_exit_path_is_unified_across_dry_and_live_modes() {
             assert_eq!(
                 sells.len(),
                 1,
-                "{mode:?}: single-leg drop to $0.14 (<= $0.15 floor) must submit StopLoss sell"
+                "{mode:?}: explicit holder_stop_pct=50 drop to $0.14 must submit StopLoss sell"
             );
             assert!(
                 sells[0].internal_key.contains("StopLoss"),
@@ -1567,65 +1626,9 @@ fn holder_exit_path_is_unified_across_dry_and_live_modes() {
             );
         }
 
-        // 2. Single-leg 0.98 ceiling TP -> TakeProfit fires in BOTH Dry & Live.
+        // 3. Complete-set pair (UP + DOWN) -> ladder skipped even with holder_stop_pct = 50 in BOTH Dry & Live.
         {
-            let mut c = build_core();
-            let pos = c.positions.open(
-                crate::position::OpenParams {
-                    strategy: "dummy_holder".into(),
-                    asset: "BTC".into(),
-                    direction: SignalDirection::Up,
-                    token_id: "tok_up".into(),
-                    condition_id: "cond_tp".into(),
-                    entry_price: dec!(0.60),
-                    expires_at_ms: 300_000,
-                    was_maker: true,
-                    target_exit_price: None,
-                    account_id: crate::model::default_account_id(),
-                    venue: String::new(),
-                    partner_token_id: "tok_dn".into(),
-                    round_duration_sec: 300,
-                    round_slot: 1,
-                },
-                1_000,
-            );
-            c.positions
-                .apply_entry_fill(
-                    &pos.id,
-                    dec!(10),
-                    dec!(0.60),
-                    Decimal::ZERO,
-                    OrderRole::Maker,
-                )
-                .unwrap();
-            c.book_snapshot(
-                "tok_up",
-                vec![(dec!(0.98), dec!(100))],
-                vec![(dec!(0.99), dec!(100))],
-                10_000,
-            );
-            c.run_exit_checks(10_000).unwrap();
-            let sells: Vec<_> = c
-                .ome()
-                .all()
-                .into_iter()
-                .filter(|o| o.side == Side::Sell)
-                .collect();
-            assert_eq!(
-                sells.len(),
-                1,
-                "{mode:?}: single-leg 0.98 must submit ceiling TakeProfit sell"
-            );
-            assert!(
-                sells[0].internal_key.contains("TakeProfit"),
-                "{mode:?}: expected TakeProfit key, got {}",
-                sells[0].internal_key
-            );
-        }
-
-        // 3. Complete-set pair (UP + DOWN) -> ladder skipped in BOTH Dry & Live.
-        {
-            let mut c = build_core();
+            let mut c = build_core(dec!(50));
             for (tok, partner, dir, px) in [
                 ("tok_up", "tok_dn", SignalDirection::Up, dec!(0.48)),
                 ("tok_dn", "tok_up", SignalDirection::Down, dec!(0.48)),

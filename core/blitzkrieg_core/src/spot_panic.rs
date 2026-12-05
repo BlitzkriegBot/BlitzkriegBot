@@ -356,32 +356,34 @@ impl SpotPanicGuard {
                 "late_favorite",
                 "consensus_favorite",
                 "whale_follow",
-                "calm_late_lockin_maker",
+                "mid_dip_snapback_maker",
+                "calm_mid_spot_drift_maker",
                 "calm_range_breakout_maker",
-                "btc_anchor_trend_maker",
-                "late_btc_anchor_maker",
+                "mid_spot_accel_maker",
+                "btc_eth_pair_sync_maker",
                 "late_fav_lockin_maker",
+                "open_dip_reclaim_maker",
+                "calm_late_lockin_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                "elevated_late_winner_maker",
-                "elevated_mean_surge_maker",
+                "mid_dip_snapback_maker",
+                "mid_spot_accel_maker",
+                "btc_eth_pair_sync_maker",
+                "late_fav_lockin_maker",
                 "late_favorite",
                 "consensus_favorite",
-                "late_btc_anchor_maker",
-                "late_fav_lockin_maker",
             ],
             SpotPanicLevel::Panic => vec![
-                "panic_late_survivor_maker",
                 "panic_spot_crush_maker",
+                "panic_flight_winner_maker",
                 "panic_v_reversal_maker",
-                "panic_tail_scalp",
             ],
         }
     }
 
-    /// Curated strategy pool for the current regime. In `Normal`/`Elevated`,
-    /// Shadow Engine 2.0 may also dynamically promote any installed compatible
-    /// `+EV` strategy (such as `*_maker` or mined `sm_*` strategies).
+    /// Curated +EV strategy pool for the current regime (pruned 14 negative-EV
+    /// bleeders from 107-round 5m replay so auto-route / Shadow Engine 2.0
+    /// only routes verified +EV makers).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
@@ -389,43 +391,28 @@ impl SpotPanicGuard {
                 "consensus_favorite",
                 "fresh_breakout",
                 "whale_follow",
-                "alt_beta_outperform_maker",
-                "btc_anchor_trend_maker",
                 "btc_eth_pair_sync_maker",
                 "calm_late_lockin_maker",
                 "calm_mid_spot_drift_maker",
                 "calm_range_breakout_maker",
-                "late_btc_anchor_maker",
                 "late_fav_lockin_maker",
-                "mean_reclaim_drift_maker",
                 "mid_dip_snapback_maker",
-                "mid_mean_reclaim_maker",
-                "mid_open_lag_maker",
                 "mid_spot_accel_maker",
-                "open_consensus_lead_maker",
                 "open_dip_reclaim_maker",
-                "open_spot_jump_maker",
-                "strong_open_lag_maker",
-                "tri_asset_sync_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                "elevated_late_winner_maker",
-                "elevated_mean_surge_maker",
                 "late_favorite",
                 "consensus_favorite",
                 "whale_follow",
-                "btc_anchor_trend_maker",
-                "late_btc_anchor_maker",
+                "btc_eth_pair_sync_maker",
                 "late_fav_lockin_maker",
                 "mid_dip_snapback_maker",
-                "mean_reclaim_drift_maker",
+                "mid_spot_accel_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 "panic_flight_winner_maker",
-                "panic_late_survivor_maker",
                 "panic_spot_crush_maker",
                 "panic_v_reversal_maker",
-                "panic_tail_scalp",
             ],
         }
     }

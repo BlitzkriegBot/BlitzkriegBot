@@ -1307,10 +1307,11 @@ fn a_holder_declaration_widens_the_protective_stop_for_its_positions() {
     assert_eq!(reqs[0].reason, ExitReason::StopLoss);
 }
 
-/// Even when global `trailing_enabled = true`, a hold-to-settlement strategy
-/// without an explicit `wants_trailing_exit` override MUST keep trailing OFF
-/// (respecting `ExitConfig::holder_view()`), while `ceiling_tp_price` (0.98)
-/// and `holder_stop_pct` (-50%) both fire as expected.
+/// Even when global `trailing_enabled = true` and `ceiling_tp_price = 0.98`,
+/// a hold-to-settlement strategy without an explicit `wants_trailing_exit`
+/// override MUST keep trailing AND ceiling TP OFF (respecting pure `@almach`
+/// `ExitConfig::holder_view()` so winners settle at `$1.00` with 0% fee),
+/// while an explicitly configured `holder_stop_pct` (-50%) still fires.
 #[test]
 fn holder_keeps_trailing_off_under_global_trailing_while_ceiling_tp_and_stop_fire() {
     let mut pm = PositionManager::new(PositionConfig {
@@ -1355,7 +1356,7 @@ fn holder_keeps_trailing_off_under_global_trailing_while_ceiling_tp_and_stop_fir
         "holder must not fire TrailingStop even when global trailing_enabled=true: {reqs:?}"
     );
 
-    // Reaching ceiling_tp_price (0.98) banks the near-certain win immediately.
+    // Pure @almach holder_view disables ceiling_tp_price so winners settle at $1.00 (0% fee).
     let now = 30_000;
     let reqs = pm.check_exits(
         &|_| {
@@ -1367,9 +1368,30 @@ fn holder_keeps_trailing_off_under_global_trailing_while_ceiling_tp_and_stop_fir
         },
         now,
     );
-    assert_eq!(reqs.len(), 1, "ceiling TP fires at 0.98: {reqs:?}");
-    assert_eq!(reqs[0].reason, ExitReason::TakeProfit);
-    assert!(!reqs[0].use_maker, "ceiling TP crosses as taker");
+    assert!(
+        reqs.is_empty(),
+        "holder_view must hold at 0.98 for 0%-fee settlement: {reqs:?}"
+    );
+
+    // An explicitly configured holder_stop_pct (-50%) still fires at -56% (bid 0.22).
+    let now = 40_000;
+    let reqs = pm.check_exits(
+        &|_| {
+            Some(BookView::from_snapshot(&two_sided_book(
+                dec!(0.22),
+                dec!(0.24),
+                now,
+            )))
+        },
+        now,
+    );
+    assert_eq!(
+        reqs.len(),
+        1,
+        "explicit holder_stop_pct fires at -56%: {reqs:?}"
+    );
+    assert_eq!(reqs[0].reason, ExitReason::StopLoss);
+    assert!(!reqs[0].use_maker, "stop loss crosses as taker");
 }
 
 /// #268, item 2: a stale book is an outage, not a thin market. Nothing is

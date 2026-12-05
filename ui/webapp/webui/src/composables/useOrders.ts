@@ -41,47 +41,11 @@ export function useOrders(
     o.status === 'LIVE' || o.status === 'PARTIALLY_FILLED' || o.status === 'PENDING'
   const openOrderRows = computed(() => orderRows.value.filter(isLiveOrder))
 
-  // ── 终态死单自动落历史页签（裁决「过期轮次订单自动进入历史订单」）───────
-  // 历史页签的行源是 trades（成交流水），从未成交的死单在里面没有行。这里把
-  // orderRows 里的非拒单终态行合成 TradeRow 形状补进历史页签：
-  //   * 只并三种「无成交终态」（FAILED/FORCE_CLOSED/CANCELLED）；REJECTED 拒单
-  //     不写入历史订单表（拒单统计与原因仍保留在策略页/决策审计页）。
-  //     FILLED 天然有成交，trades 里已有（或将有）对应行，并进去必然重复，
-  //     故不合成 —— 这就是去重：按状态语义划界，不做 (asset, side, price,
-  //     size, submittedAtMs) 的近似匹配（那是在给两个独立台账硬造一致性）。
-  //   * 合成行是「未成交」不是「亏了零块钱」：净利/收益率/费用/出场全占位
-  //     （—），字段给 0 只为 TradeRow 形状完整，盈亏统计（cumStats /
-  //     filteredStats / winBands / 权益曲线）全部只吃 historyRows（成交行），
-  //     口径不动 —— 历史徽标（cumStats.total）也不改，两口径差异是既有语义。
-  //   * entryTime = submittedAtMs（wire 一直带，见 OrderRow 注释），exitTime
-  //     不设：时间筛选与 newestFirst 都回落 entryTime（lib/trades 同一处理），
-  //     买入时间 = 提交时刻、卖出时间 = —（从未出场，诚实）；更重要的是
-  //     tradeIdentity 的键——双时间戳齐会按 (asset, entry, exit) 合成键，同毫秒
-  //     批量提交的两单会撞键（Vue patch 错乱），缺 exitTime 落 i:order:<orderId>
-  //     的 id 键，orderId 内核唯一，天然不撞。
-  //   * strategy/venue 照抄订单行：历史页签的资产/策略筛选器对合成行照常
-  //     生效；「结果」筛选（仅盈利/仅亏损）按净利 0 把合成行划进「亏损」
-  //     桶的边界之外（pnl > 0 才算盈），「全部」下总能看到。
-  const terminalOrderRows = computed<TradeRow[]>(() =>
-    orderRows.value
-      .filter((o) => o.status === 'FAILED' || o.status === 'FORCE_CLOSED' || o.status === 'CANCELLED')
-      .map((o) => ({
-        id: `order:${o.orderId}`,
-        strategy: o.strategy || undefined,
-        asset: o.asset,
-        direction: o.direction,
-        entryPrice: Number(o.price) || 0,
-        exitPrice: 0,
-        shares: Number(o.size) || 0,
-        netPnlUsd: 0,
-        feesUsd: 0,
-        entryTime: o.submittedAtMs,
-        venue: o.venue,
-        orderStatus: o.status,
-        orderRoundSlot: o.roundSlot,
-        orderRejectedReason: o.rejectedReason ?? undefined,
-      })),
-  )
+  // ── 历史订单仅展示实际成交记录（不再混入已撤销/失败/强平等未成交死单）──
+  // 历史页签的行源是 trades（真实成交流水）。CANCELLED / FAILED / FORCE_CLOSED /
+  // REJECTED 均为未实际成交的终态单，不再合成占位行写入历史订单列表，避免噪音
+  // 干扰成交复盘；保留同名计算属性返回空数组以维持调用面稳定。
+  const terminalOrderRows = computed<TradeRow[]>(() => [])
 
   /**
    * E28 (§9.5): the account these 挂单/历史 rows belong to. issue 561: that

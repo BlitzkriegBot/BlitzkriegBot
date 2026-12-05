@@ -249,7 +249,7 @@ const activePositions = computed(() => props.positions)
         </tbody>
       </table>
     </div>
-    <EmptyState v-else text="无挂单" hint="策略报出的活单（挂单中/部分成交）会出现在这里；过期活单由内核自动强平归历史，被拒/撤销的死单在历史订单页签。" compact />
+    <EmptyState v-else text="无挂单" hint="策略报出的活单（挂单中/部分成交）会出现在这里；已撤销或未成交的终态挂单不会混入历史订单，历史订单仅展示实际成交记录。" compact />
   </div>
 
   <!-- history waterfall -->

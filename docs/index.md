@@ -514,7 +514,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
     <article class="bb-card"><h3>04 风控、账本与资金</h3><p class="bb-card-lead">官方资金口径，以及风控门如何拦住下单。</p><p class="bb-card-foot"><a href="./risk-and-ledger">账本与风控</a> · <a href="./CAPACITY_AND_EQUITY">容量与权益</a></p></article>
     <article class="bb-card"><h3>05 运维、性能与带宽</h3><p class="bb-card-lead">升级、异步落盘，以及 0.4.3 的延迟与流量优化。</p><p class="bb-card-foot"><a href="./operations">运行与升级</a> · <a href="./latency-and-bandwidth">延迟与带宽</a></p></article>
     <article class="bb-card"><h3>06 面板与 API</h3><p class="bb-card-lead">Vue 面板入口，以及本机网关如何接到内核。</p><p class="bb-card-foot"><a href="./panel-and-api">面板与 API</a></p></article>
-    <article class="bb-card"><h3>07 更新日志与发布</h3><p class="bb-card-lead">当前版本是 0.4.3。</p><p class="bb-card-foot"><a href="./release-notes-v0.4.3">0.4.3 发布说明</a> · <a href="./changelog">更新日志</a></p></article>
+    <article class="bb-card"><h3>07 更新日志与发布</h3><p class="bb-card-lead">当前版本是 0.4.4。</p><p class="bb-card-foot"><a href="./release-notes-v0.4.4">0.4.4 发布说明</a> · <a href="./changelog">更新日志</a></p></article>
   </div>
 </section>
 

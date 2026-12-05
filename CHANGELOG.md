@@ -5,30 +5,38 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-05
+
+0.4.3 → 0.4.4 共合入 140 个 PR（256 个提交，含 #411–#514），六大升级主线：
+
 ### Added
 
-- **独立策略挖掘引擎与统一工具类插件 API（PR #498、#499）**：
-  - 新增独立策略挖掘引擎 `extensions/strategy_miner`（`blitzkrieg-strategy-miner`），实现 8 大行情机制种子库、确定性基因组变异、经验预筛、合规 Lua 策略包生成与 SHA-256 签名、Stone 权威 `+EV` 回测淘汰及与影子进化 / 智能交易的 IPC 热重载闭环（PR #498）。
-  - 在 `core/bk_contract/src/tool.rs` 新增无 I/O 叶子契约 `ToolPlugin` / `ToolPluginRegistry` 与 `ExtensionType::Tool`，将 `extensions/strategy_miner`（`StrategyMinerToolPlugin`）与 `extensions/onchain_pull`（`OnchainPullToolPlugin`）全部迁移至统一工具插件面（PR #499）。
-  - 网关新增 `/api/strategy-miner/{status,run,stop}` 与只读 `GET /api/tool-plugins`；WebUI 在「策略 → 进化」页内置策略挖掘控制台（`StrategyMinerCard.vue`），并在插件页（`Plugins.vue`）新增只读工具插件注册表与实时健康探测（PR #499）。
+- **风控一致性与绝对地板止损价（PR #509、#512、#513、#514）**：
+  - **持有到期策略改用绝对地板止损价（默认 `$0.15`）**：关闭 `holds_to_settlement` 策略的百分比止损（`HOLDS_STOP_PCT` 默认 `0`），新增与 `ceiling_tp_price`（`$0.98`）完全对称的 `ExitConfig.floor_stop_price`（默认 `$0.15`，`0` = 关闭），在高低价入场单上保持一致的尾部底线保护，贯通环境变量、SQLite、IPC（`risk.setExit`）与 WebUI「生效风控 → 地板止损价」控件。
+  - **账户级全局风控时段默认黑名单（00:00–04:00 UTC+8）**：通过 `EngineConfig.default_trading_windows` 下发账户级默认拒绝时段（`AccountTradingWindows.account`），已有账户与运行期动态新建账户在未显式覆盖时自动继承，并可在面板按账户独立调整。
+  - **默认完整退出梯与开仓宽限期**：出厂启用完整退出梯（`simple_exit_enabled = false`、`trailing_enabled = true`、`ratchet_enabled = true`、`strategy_exit_maker_first = true`），并在 `exit_grace_sec` 内屏蔽仅由初始买卖价差触发的瞬时止损（保留真实下跌保护）。
+- **独立策略挖掘引擎与统一工具类插件 API（PR #497–#500、#503、#504）**：
+  - 新增独立策略挖掘引擎 `extensions/strategy_miner`（`blitzkrieg-strategy-miner`），实现 8 大行情机制种子库、确定性基因组变异、合规 Lua 策略包生成与 SHA-256 签名、Stone 权威 `+EV` 回测淘汰及与影子进化 / 智能交易的 IPC 热重载闭环（#498）。
+  - 在 `core/bk_contract/src/tool.rs` 新增无 I/O 叶子契约 `ToolPlugin` / `ToolPluginRegistry` 与 `ExtensionType::Tool`，将 `extensions/strategy_miner` 与 `extensions/onchain_pull` 统一迁入 `extensions/` 并退役 `tools/`；网关新增 `/api/strategy-miner/{status,run,stop}` 与只读 `GET /api/tool-plugins`，WebUI 进化页新增策略挖掘控制台、插件页新增工具插件注册表与实时健康探测（#499、#504）。
+- **影子引擎与影子进化引擎 2.0 + 行情体制自动路由（PR #480、#481、#486、#487、#489–#491、#504–#506）**：
+  - 影子引擎与影子进化引擎 2.0 出厂默认开启，引入本机真实延迟飞行撮合、全息盘口微观结构记录、多延迟反事实轨迹、配对 Bootstrap `+EV` 统计晋升铁门与金丝雀自动回滚。
+  - 新增现货恐慌熔断器与 `Calm / Choppy / Trending / Panic` 四态按账户自动路由（经 `StoreApi` 持久化，仅豁免 `cross_venue_arb`），精简已证伪的负期望中段剥头皮策略。
+- **插件化告警、微信 ClawBot 与双向 ChatOps（PR #452、#462–#469、#510）**：
+  - 新增零 I/O `NotifyPlugin` 契约与容量 256 的零阻塞 `NotifyDispatcher`，支持 `extensions/notify_telegram`（基于 `teloxide-core 0.13` 重构）与微信 `extensions/notify_clawbot`（iLink Bot 扫码绑定，替代企业微信），内置 5 分钟防轰炸冷却与设置页热配置/测试推送。
+  - 新增全通知插件通用的双向 ChatOps 指令路由、定时汇总及 `/accounts`、`/switch` 多账户切换命令。
+- **交易所 SDK 升级与 12/14 撮合反接盘架构（PR #454、#456、#458、#485）**：
+  - Polymarket 核心协议与 WS 全面委托 `rs-clob-client-v2` SDK，预留 Nex 引擎适配层与切量仅平仓保护；补齐 Kalshi / Predict.fun 官方 SDK 最佳实践与 12/14 极速撤单/毒流风控/epoch 重置护栏。
+- **SRE 容灾、低配 VPS 适配与数据配额（PR #451、#459、#460、#464、#482）**：
+  - 新增 `place_gated` 开仓滑点守卫（`BK_MAX_SLIPPAGE_TOLERANCE=0.02`，不拦截止损/平仓）、Live 余额漂移仅告警不冻结、主循环看门狗 `MainLoopWatchdog`、`BK_MAX_TICK_LAG_MS=500`、`BK_STARTUP_WARMUP_MS=15000` 及 `data/` 目录默认 `5120MB` 循环配额上限。
+  - 新增一键导出脱敏交易分析文件；升级脚本支持自举更新、`--rebuild-webui`、自动构建扩展二进制及 Linux VPS 低内存构建优化。
+- **WebUI 交互与视觉升级（PR #446–#453、#475–#477、#501–#503）**：
+  - 统一全站卡片为半透明 `.glass` 毛玻璃样式，新增 3 卡式 `CreateStrategyDialog` 与 Microsoft Fluent 3D 图标规范（标准 UI 控件保持 `lucide-vue-next`）；WebUI 开启 `.gz` 预压缩、`SseHub` 单共享轮询广播与 SQLite 分页读异步卸载。
 
-### Fixed
+### Fixed & Performance
 
-- **Polymarket 实盘对账空字符串 Decimal 容错与 `LTE=` 游标护栏（PR #496）**：恢复 `/data/orders` 与 `/data/trades` 的 L2 原始 JSON 宽容解析，避免 Polymarket CLOB 返回 `""` 空小数字符串导致对账失败并触发 `SWEEP_FAILURE_FREEZE` 自动冻结，同时在终止游标 `"LTE="` 处停止翻页并补齐回归单测。
-- **策略库精简、剥头皮现货过滤与恐慌冷却修复（PR #493、#495）**：修复 `build_lua_scope` 漏传 `entry_maker` 及剥头皮策略高频刷单/现货过滤缺陷；精简 8 个已证伪/冗余策略（保留 `consensus_favorite` 与 `whale_follow`）并修复恐慌冷却倒计时。
-
-## [0.4.4] - 2026-12-02
-
-0.4.3 → 0.4.4 的核心升级主线：
-
-- **插件化告警体系与 SRE 容灾强化**：
-  - `core/bk_contract/src/notify.rs` 与 `market_api` 新增零 I/O `NotifyPlugin`、`SystemAlertEvent`、`AlertLevel` 与 `AlertEventType` 契约。
-  - 新增独立通知扩展 `extensions/notify_telegram` 与 `extensions/notify_wecom`（支持企业微信群机器人与 Server酱 Webhook），均内置按 `(event_type, account_id, venue)` 维度的 5 分钟防轰炸冷却。
-  - `core/blitzkrieg_core/src/notify.rs` 接入容量 256 的零阻塞有界异步 `NotifyDispatcher`，在 `LossBreaker`、账户自动冻结、行情断流 ≥10s、`unverifiable_expiry` 强平/回退时自动广播；启动器按 `BK_NOTIFY_PLUGINS` 动态挂载。
-  - 落地仅拦截新开仓的 `place_gated` 滑点守卫（`BK_MAX_SLIPPAGE_TOLERANCE=0.02`，绝不拦截止损/平仓）、Live 专属仅告警不冻结的余额漂移观测（`report_live_reconcile_drift`），以及独立 OS 线程主循环看门狗 `MainLoopWatchdog`（`BK_WATCHDOG_TIMEOUT_SECS=10`）。
-- **低配 VPS 适配、冷启动保护与 WebUI 首屏提速**：
-  - 落地 `BK_MAX_TICK_LAG_MS=500` DataFeed 出队与 `CoreHost` 锁核前后过期 Tick 丢弃、`BK_STARTUP_WARMUP_MS=15000` 冷启动仅拦截新开仓预热（放行既有持仓平仓/止损）。
-  - WebUI 开启 `.gz` 预压缩、暗色加载骨架屏及静态资源长缓存；`ui_kit_web` SSE 改造为单共享轮询广播器 `SseHub`（1000ms 默认降频），`trades.history` SQLite 分页读卸载至 `tokio::task::spawn_blocking`。
+- **模拟盘与实盘风控/出场绝对一致（PR #513、#514）**：统一 `holds_to_settlement` 在 dry 与 live 下的退出路径（单一真源 `ExitConfig::holder_view()`），修复多账户退出策略隔离、模拟盘 `risk_admission` 旁路、日亏与熔断边界等 6 项内核风控缺陷。
+- **内核热路径零分配优化（PR #511）**：复用 `engine_on_data` 盘口 `Vec` 缓冲、`KlineAggregator` 按 symbol 分组消除每 tick `String` 分配、`cycle_pair_views` 空表短路与 `Core::tick` K 线预览 1s 节流前置。
+- **实盘对账、到期撤单与音频/UI 修复（PR #461、#473、#474、#476、#478、#493、#495、#496）**：修复 Polymarket CLOB 空小数字符串对账误冻结并增加 `"LTE="` 终止游标护栏；修复实盘到期扫描撤单保证金锁定期、`thesis_death_exit` 插针保护、FAK 无对手盘误冻结、音频播报爆音及 `workspace` 全部 Clippy 告警清零（#507、#508）。
 
 ## [0.4.3] - 2026-12-01
 

@@ -1060,10 +1060,39 @@ impl Core {
             }
         }
         if self.spot_panic_guard.auto_route_enabled() && !self.replay_sched() {
-            let _ = self.apply_auto_strategy_routing(
+            // The router owns the strategy set, so a boot pass can add AND
+            // remove strategies. Discarding this report made the removal
+            // invisible: an operator whose own package dropped out of the set
+            // had nothing to read. Both halves are reported.
+            let report = self.apply_auto_strategy_routing(
                 "auto_route_boot",
                 blitzkrieg_market_api::net::now_ms(),
             );
+            if report.applied {
+                if !report.enabled.is_empty() {
+                    eprintln!(
+                        "blitzkrieg-core: auto-route ({}): enabled {:?}",
+                        report.regime, report.enabled
+                    );
+                }
+                if !report.disabled.is_empty() {
+                    eprintln!(
+                        "blitzkrieg-core: auto-route ({}): disabled {:?}",
+                        report.regime, report.disabled
+                    );
+                }
+                if !report.kept_exits_only.is_empty() {
+                    eprintln!(
+                        "blitzkrieg-core: auto-route ({}): kept exits-only {:?}",
+                        report.regime, report.kept_exits_only
+                    );
+                }
+            } else {
+                eprintln!(
+                    "blitzkrieg-core: auto-route ({}): no change (empty target or nothing enabled)",
+                    report.regime
+                );
+            }
         }
         Ok(Vec::new())
     }

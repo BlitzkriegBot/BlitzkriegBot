@@ -416,8 +416,8 @@ impl Ledger {
     /// interchangeable, because only a venue report makes a live balance
     /// something the panel may show.
     pub fn apply_venue_report(&mut self, balance: Decimal) {
-        self.venue_reported = true;
-        self.set_balance(balance);
+        // Explicit provenance reason on JournalKind::Realign (v0.4.5 P0).
+        self.apply_venue_report_with_reason(balance, "venue:balance_sync");
     }
 
     /// issue 749: whether a venue has reported this book's cash since the
@@ -801,6 +801,22 @@ impl Ledger {
             },
             None => true,
         }
+    }
+}
+
+impl Ledger {
+    /// v0.4.5 P0: apply a VENUE's reported cash balance with an explicit,
+    /// auditable provenance reason written into `JournalEntry::ref_` (e.g.
+    /// `venue:balance_sync:polymarket`) so no `JournalKind::Realign` row is
+    /// left without an accounting classification.
+    pub fn apply_venue_report_with_reason(&mut self, balance: Decimal, reason: &str) {
+        self.venue_reported = true;
+        let label = if reason.trim().is_empty() {
+            "venue:balance_sync"
+        } else {
+            reason.trim()
+        };
+        self.apply(JournalKind::Realign, balance - self.balance, label);
     }
 }
 

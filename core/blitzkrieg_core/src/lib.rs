@@ -23,6 +23,7 @@ pub mod account;
 /// strategy advises; the kernel adjudicates; every suggestion is audited.
 pub mod arbitration;
 pub mod async_persist;
+pub mod attribution;
 pub mod backtest;
 /// #353: the in-kernel backtest job registry — the WebUI's 拉数据→配置→回测→
 /// 看结果 flow runs as tokio tasks inside the core process, addressed over
@@ -87,6 +88,7 @@ pub mod ipc;
 pub(crate) mod jsonl;
 pub mod kline;
 pub mod ledger;
+pub mod lifecycle_gate;
 pub mod logging;
 pub mod maintenance;
 pub mod market;
@@ -124,6 +126,7 @@ pub mod position_db;
 pub mod price_state;
 pub mod probe;
 pub mod reconcile;
+pub mod regime_classifier_audit;
 pub mod regime_eval;
 pub mod registry;
 pub mod risk;

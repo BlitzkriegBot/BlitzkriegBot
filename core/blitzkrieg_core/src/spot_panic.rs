@@ -60,11 +60,22 @@ const MAX_FAST_SAMPLES: usize = 120;
 const MAX_SLOW_SAMPLES: usize = 1_500;
 const MAX_TRACKED_TOKENS: usize = 128;
 
+/// Default confidence floor below which the regime classifier enters
+/// first-class [`SpotPanicLevel::Unsure`] (fail-closed: close-only, no forced strategy).
+pub const DEFAULT_UNSURE_CONFIDENCE_FLOOR: u8 = 60;
+/// Maximum age (ms) of the anchor spot feed before the regime classifier
+/// refuses to assert Normal/Elevated and reports [`SpotPanicLevel::Unsure`].
+pub const DEFAULT_SPOT_STALE_UNSURE_MS: i64 = 60_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpotPanicLevel {
     Normal,
     Elevated,
     Panic,
+    /// v0.4.5 Step 2: explicit first-class uncertainty state.
+    /// Behavior is fail-closed: reduce exposure / close-only (block all new
+    /// entries, recommend zero strategies — never force a strategy pick).
+    Unsure,
 }
 
 impl SpotPanicLevel {
@@ -73,8 +84,20 @@ impl SpotPanicLevel {
             SpotPanicLevel::Normal => "normal",
             SpotPanicLevel::Elevated => "elevated",
             SpotPanicLevel::Panic => "panic",
+            SpotPanicLevel::Unsure => "unsure",
         }
     }
+}
+
+/// Structured regime classification output with explicit confidence (v0.4.5 Step 2).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegimeAssessment {
+    pub level: String,
+    pub wire_name: String,
+    pub confidence_pct: u8,
+    pub is_unsure: bool,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,11 +363,16 @@ impl SpotPanicGuard {
         self.auto_route = enabled;
     }
 
+    pub fn is_unsure(&self) -> bool {
+        self.level() == SpotPanicLevel::Unsure
+    }
+
     pub fn regime_wire_name(&self) -> &'static str {
         match self.level() {
             SpotPanicLevel::Normal => "normal_confidence",
             SpotPanicLevel::Elevated => "low_liquidity",
             SpotPanicLevel::Panic => "extreme_panic",
+            SpotPanicLevel::Unsure => "unsure",
         }
     }
 
@@ -354,7 +382,73 @@ impl SpotPanicGuard {
             SpotPanicLevel::Elevated => {
                 (self.elevated_until_ms.saturating_sub(now_ms) + 999) / 1_000
             }
-            SpotPanicLevel::Normal => 0,
+            SpotPanicLevel::Normal | SpotPanicLevel::Unsure => 0,
+        }
+    }
+
+    /// v0.4.5 Step 2: evaluate regime with explicit confidence & uncertainty.
+    /// Returns `SpotPanicLevel::Unsure` (fail-closed) whenever the anchor feed
+    /// is missing/stale or confidence drops below `DEFAULT_UNSURE_CONFIDENCE_FLOOR`
+    /// outside an active confirmed `Panic`.
+    pub fn assess_regime(&self, now_ms: i64) -> (SpotPanicLevel, RegimeAssessment) {
+        if !self.cfg.enabled {
+            let a = RegimeAssessment {
+                level: "normal".to_string(),
+                wire_name: "normal_confidence".to_string(),
+                confidence_pct: 100,
+                is_unsure: false,
+                reason: "guard_disabled".to_string(),
+            };
+            return (SpotPanicLevel::Normal, a);
+        }
+        let conf = self.confidence_index(now_ms);
+        let last_spot_ts = self.fast_samples.back().map(|(t, _)| *t);
+        let spot_missing_or_stale = match last_spot_ts {
+            None => true,
+            Some(t) => now_ms > 0 && now_ms.saturating_sub(t) > DEFAULT_SPOT_STALE_UNSURE_MS,
+        };
+        let (eff_level, reason) = if self.level == SpotPanicLevel::Panic {
+            (SpotPanicLevel::Panic, self.last_reason.clone())
+        } else if self.level == SpotPanicLevel::Unsure {
+            (SpotPanicLevel::Unsure, self.last_reason.clone())
+        } else if spot_missing_or_stale {
+            (
+                SpotPanicLevel::Unsure,
+                "anchor_spot_missing_or_stale".to_string(),
+            )
+        } else if self.level == SpotPanicLevel::Normal && conf < DEFAULT_UNSURE_CONFIDENCE_FLOOR {
+            (
+                SpotPanicLevel::Unsure,
+                format!("low_confidence({conf}% < {DEFAULT_UNSURE_CONFIDENCE_FLOOR}%)"),
+            )
+        } else {
+            (self.level, self.last_reason.clone())
+        };
+        let wire = match eff_level {
+            SpotPanicLevel::Normal => "normal_confidence",
+            SpotPanicLevel::Elevated => "low_liquidity",
+            SpotPanicLevel::Panic => "extreme_panic",
+            SpotPanicLevel::Unsure => "unsure",
+        };
+        let assessment = RegimeAssessment {
+            level: eff_level.as_str().to_string(),
+            wire_name: wire.to_string(),
+            confidence_pct: if eff_level == SpotPanicLevel::Unsure && spot_missing_or_stale {
+                0
+            } else {
+                conf
+            },
+            is_unsure: eff_level == SpotPanicLevel::Unsure,
+            reason,
+        };
+        (eff_level, assessment)
+    }
+
+    /// Explicitly transition the classifier into fail-closed `Unsure` state.
+    pub fn enter_unsure(&mut self, reason: String, now_ms: i64) {
+        self.last_reason = reason.clone();
+        if self.level != SpotPanicLevel::Unsure {
+            self.transition_to(SpotPanicLevel::Unsure, reason, now_ms);
         }
     }
 
@@ -441,6 +535,8 @@ impl SpotPanicGuard {
                 "panic_tri_30s_cascade_maker",
                 "panic_btc_eth_crash_sync_maker",
             ],
+            // Fail-closed: never force a strategy pick when regime is unsure.
+            SpotPanicLevel::Unsure => Vec::new(),
         }
     }
 
@@ -526,6 +622,7 @@ impl SpotPanicGuard {
                 "panic_tri_30s_cascade_maker",
                 "panic_btc_eth_crash_sync_maker",
             ],
+            SpotPanicLevel::Unsure => Vec::new(),
         }
     }
 
@@ -608,6 +705,7 @@ impl SpotPanicGuard {
             SpotPanicLevel::Normal => 95,
             SpotPanicLevel::Elevated => 58,
             SpotPanicLevel::Panic => 18,
+            SpotPanicLevel::Unsure => 25,
         };
         if let Some((_, cur)) = self.fast_samples.back()
             && let Some(peak_1m) = self.max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS)
@@ -842,7 +940,16 @@ impl SpotPanicGuard {
     /// Exempt strategies (`panic_spot_crush_maker`, `panic_flight_winner_maker`,
     /// `panic_v_reversal_maker`) are routed past `Panic`.
     pub fn blocks_new_entry(&self, strategy: &str, now_ms: i64) -> Option<String> {
-        if !self.cfg.enabled || !self.auto_route || self.level != SpotPanicLevel::Panic {
+        if !self.cfg.enabled || !self.auto_route {
+            return None;
+        }
+        if self.level == SpotPanicLevel::Unsure {
+            return Some(format!(
+                "spot_regime_unsure: {} (strategy `{strategy}` close-only; fail-closed)",
+                self.last_reason
+            ));
+        }
+        if self.level != SpotPanicLevel::Panic {
             return None;
         }
         if self.is_strategy_exempt(strategy) {
@@ -856,13 +963,15 @@ impl SpotPanicGuard {
     }
 
     /// Returns a size multiplier `< 1.0` when `Elevated` volatility applies to
-    /// a non-exempt strategy.
+    /// a non-exempt strategy, or `0` (fail-closed) when `Unsure`.
     pub fn size_scale_for(&self, strategy: &str) -> Decimal {
-        if !self.cfg.enabled
-            || !self.auto_route
-            || self.level != SpotPanicLevel::Elevated
-            || self.is_strategy_exempt(strategy)
-        {
+        if !self.cfg.enabled || !self.auto_route {
+            return Decimal::ONE;
+        }
+        if self.level == SpotPanicLevel::Unsure {
+            return Decimal::ZERO;
+        }
+        if self.level != SpotPanicLevel::Elevated || self.is_strategy_exempt(strategy) {
             return Decimal::ONE;
         }
         self.cfg.elevated_size_scale

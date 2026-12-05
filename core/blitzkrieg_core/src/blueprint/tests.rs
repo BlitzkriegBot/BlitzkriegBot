@@ -983,7 +983,7 @@ fn native_blueprint_pair_discount_arb_emits_paired_signals() {
     use rust_decimal_macros::dec;
 
     let bp_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/pair_discount_arb/blueprint.json");
+        .join("tests/fixtures/strategies_lua/pair_discount_arb/blueprint.json");
     let raw = std::fs::read_to_string(&bp_path).expect("read pair_discount_arb/blueprint.json");
     let mut strat = BlueprintStrategy::from_json(&raw).expect("parse pair_discount_arb");
 

@@ -83,13 +83,12 @@ const KALSHI: &str = "kalshi";
 // ── 夹具（arb_batch_precheck_check 同款）────────────────────────────────────
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/cross_venue_arb")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/cross_venue_arb")
 }
 
 fn pair_discount_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/pair_discount_arb")
+        .join("tests/fixtures/strategies_lua/pair_discount_arb")
 }
 
 /// REAL cross_venue_arb 包经 LuaEngineAdapter 装载，部署线收费表

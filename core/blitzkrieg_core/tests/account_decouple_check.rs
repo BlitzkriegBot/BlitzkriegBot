@@ -144,8 +144,7 @@ fn accounts_env_path(toml_path: &Path) -> PathBuf {
 }
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/cross_venue_arb")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/cross_venue_arb")
 }
 
 /// 生产装配同款的 provenance：`lua:<dir>`。scope 重建（`build_lua_scope`）

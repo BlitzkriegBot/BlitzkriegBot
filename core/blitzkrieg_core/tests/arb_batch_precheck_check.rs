@@ -68,8 +68,7 @@ const KALSHI: &str = "kalshi";
 // ── 夹具 ────────────────────────────────────────────────────────────────────
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/cross_venue_arb")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/cross_venue_arb")
 }
 
 /// REAL cross_venue_arb 包（manifest 声明 `atomic_batch: true`）经

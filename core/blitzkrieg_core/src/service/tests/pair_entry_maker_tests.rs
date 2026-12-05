@@ -47,7 +47,7 @@ const DOWN: &str = "pair-down";
 
 fn package_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/pair_discount_arb")
+        .join("tests/fixtures/strategies_lua/pair_discount_arb")
 }
 
 /// The one-condition round the package prices: 0.48 + 0.45 + fees ≈ 0.945 <

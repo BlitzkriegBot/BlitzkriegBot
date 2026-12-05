@@ -42,7 +42,7 @@ const DOWN: &str = "tok-down";
 const COND: &str = "cond-1";
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../user_layer/strategies_lua/postonly_pair")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/postonly_pair")
 }
 
 /// service 装配路径的镜像（`load_lua_package_inner` 的 declare 链）。

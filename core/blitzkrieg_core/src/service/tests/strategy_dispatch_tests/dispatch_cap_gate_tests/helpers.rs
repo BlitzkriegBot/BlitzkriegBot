@@ -14,7 +14,7 @@ pub(super) fn core_with_cross_venue_arb(virtual_cap: Option<Decimal>) -> Core {
     // engine plumbing), DISABLED — the test enables it explicitly, the same
     // opt-in an operator makes.
     let package_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/cross_venue_arb");
+        .join("tests/fixtures/strategies_lua/cross_venue_arb");
     let mut virtual_limits = HashMap::new();
     if let Some(cap) = virtual_cap {
         virtual_limits.insert(

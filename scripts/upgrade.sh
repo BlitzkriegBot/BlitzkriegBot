@@ -513,7 +513,7 @@ if ua_low_mem_decide "$LOW_MEM" "$HOST_MEM_MB"; then
   # capping peak RSS under ~800 MB.
   export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-off}"
   export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
-  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
   # aws-lc-sys builds its C half through cmake, which does NOT inherit
   # CARGO_BUILD_JOBS: without this it still fans out to every host core and can
   # OOM inside a job count of 1. Same for the bundled SQLite and vendored Lua.

@@ -75,9 +75,24 @@ pub fn evaluate(
         if !wr_ok || !pf_ok {
             continue;
         }
-        // Statistical gate (Evolution 2.0): when sample depth is production-sized,
-        // require the 95% paired bootstrap lower confidence bound to exceed zero.
-        if cfg.min_sample_count >= 10 && base_trades.len() >= 10 && v_trades.len() >= 10 {
+        // Statistical gate (Evolution 2.0 / P1-2): when sample depth is
+        // production-sized (>= 10), fail-closed if the baseline twin lacks
+        // sufficient trade history (never silently bypass), and require BOTH:
+        //   1. the variant's own two-sided 95% bootstrap CI lower bound > 0;
+        //   2. the two-sample bootstrap improvement LCB over baseline > 0.
+        if cfg.min_sample_count >= 10 {
+            if base_trades.len() < 10 || v_trades.len() < 10 {
+                continue;
+            }
+            let v_pnls: Vec<Decimal> = v_trades.iter().map(|(_, p)| *p).collect();
+            let self_ci_ok = crate::strategy_lifecycle::bootstrap_mean_ci(
+                &v_pnls,
+                crate::strategy_lifecycle::DEFAULT_BOOTSTRAP_RESAMPLES,
+            )
+            .is_some_and(|ci| ci.lower_95 > Decimal::ZERO);
+            if !self_ci_ok {
+                continue;
+            }
             let lcb = paired_bootstrap_lcb_95(&v_trades, &base_trades);
             if lcb <= Decimal::ZERO {
                 continue;
@@ -175,40 +190,25 @@ pub fn risk_adjusted_utility(trades: &[(i64, Decimal)]) -> Decimal {
     equity - Decimal::new(5, 1) * max_dd - Decimal::new(3, 1) * tail_loss
 }
 
-/// Deterministic 200-resample paired bootstrap lower 95% confidence bound of
-/// `mean(variant) - mean(baseline)`.
+/// Deterministic 1000-resample two-sample bootstrap one-sided 95% lower
+/// confidence bound of `mean(variant) - mean(baseline)` (P1-2).
+///
+/// Delegates to [`crate::strategy_lifecycle::bootstrap_diff_lcb_95`] so
+/// asymmetric trade counts and non-aligned timestamps never manufacture fake
+/// index-by-index pairing. Returns `Decimal::ZERO` (non-passing) when either
+/// sample has fewer than 2 trades.
 pub fn paired_bootstrap_lcb_95(
     variant_trades: &[(i64, Decimal)],
     baseline_trades: &[(i64, Decimal)],
 ) -> Decimal {
-    let n = variant_trades.len().min(baseline_trades.len());
-    if n == 0 {
-        return Decimal::ZERO;
-    }
-    let diffs: Vec<Decimal> = variant_trades
-        .iter()
-        .rev()
-        .take(n)
-        .zip(baseline_trades.iter().rev().take(n))
-        .map(|((_, v), (_, b))| *v - *b)
-        .collect();
-    let resamples = 200usize;
-    let mut means: Vec<Decimal> = Vec::with_capacity(resamples);
-    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15 ^ (n as u64);
-    for _ in 0..resamples {
-        let mut sum = Decimal::ZERO;
-        for _ in 0..n {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            let idx = (seed as usize) % n;
-            sum += diffs[idx];
-        }
-        means.push(sum / Decimal::from(n as u64));
-    }
-    means.sort();
-    // 5th percentile of 200 samples = index 10.
-    means[resamples / 20]
+    let v: Vec<Decimal> = variant_trades.iter().map(|(_, p)| *p).collect();
+    let b: Vec<Decimal> = baseline_trades.iter().map(|(_, p)| *p).collect();
+    crate::strategy_lifecycle::bootstrap_diff_lcb_95(
+        &v,
+        &b,
+        crate::strategy_lifecycle::DEFAULT_BOOTSTRAP_RESAMPLES,
+    )
+    .unwrap_or(Decimal::ZERO)
 }
 
 #[cfg(test)]
@@ -537,5 +537,29 @@ mod tests {
             total_pnl: dec!(-10),
         };
         assert!(evaluate(&cfg(), "cap", &mut vs, &losing_baseline, 100_000, 0).is_none());
+    }
+
+    /// P1-2: when min_sample_count >= 10, a cold baseline twin (0 windowed
+    /// trades) must FAIL CLOSED instead of silently bypassing the bootstrap gate.
+    #[test]
+    fn cold_baseline_twin_fails_closed_instead_of_bypassing_bootstrap() {
+        let m = evo_market();
+        let mut vs = set_for(2);
+        vs.on_round(std::slice::from_ref(&m), &[], 0);
+        drive_wins(&mut vs.variants[1], &m, 10_000, 12);
+
+        let mut prod_cfg = cfg();
+        prod_cfg.min_sample_count = 10;
+        let synthetic_baseline = Metrics {
+            sample_count: 12,
+            wins: 6,
+            gross_profit: dec!(6),
+            gross_loss: dec!(6),
+            total_pnl: dec!(0),
+        };
+        assert!(
+            evaluate(&prod_cfg, "cap", &mut vs, &synthetic_baseline, 100_000, 0).is_none(),
+            "missing baseline trade stream must fail closed, never skip bootstrap"
+        );
     }
 }

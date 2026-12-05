@@ -4,7 +4,7 @@
 
 1. **市场状态感知与恐慌熔断器（`SpotPanicGuard` / Regime Detector）**
 2. **按账户独立的策略自动路由（Dynamic Router）与策略页顶部“自动选择合适策略进行交易”卡片**
-3. **极端恐慌尾部反抽策略（`panic_tail_scalp`）**
+3. **极端恐慌正期望 Maker 策略（`panic_spot_crush_maker`、`panic_flight_winner_maker`、`panic_v_reversal_maker`）**
 
 ## 一、市场状态感知器与自动熔断（`SpotPanicGuard`）
 
@@ -30,19 +30,17 @@ BK_SPOT_PANIC_ELEVATED_SCALE=0.50
 BK_SPOT_PANIC_BID_DRAIN_PCT=70.0
 BK_SPOT_PANIC_DRAIN_TOKENS=2
 BK_SPOT_PANIC_COOLDOWN_SECS=300
-BK_SPOT_PANIC_EXEMPT_STRATEGIES=panic_tail_scalp
+BK_SPOT_PANIC_EXEMPT_STRATEGIES=panic_spot_crush_maker,panic_flight_winner_maker,panic_v_reversal_maker
 ```
 
 ## 二、WebUI 策略页“自动选择合适策略进行交易”卡片
 
 在策略页顶部可以直接看到：
 - **市场状态徽标**（绿 / 黄 / 红）与 **信心指数（0–100）**；
-- **按账户独立开关**（通过 `strategy.auto_route.set` 写入 SQLite `account_settings`，默认关闭，不影响其它账户）；
-- **当前行情适配策略**（常态/高波动推荐持仓结算正期望策略 `late_favorite`、`consensus_favorite`、`whale_follow`，极端恐慌仅保留 `panic_tail_scalp`）与**影子榜（后台最强变体）**。
+- **按账户独立开关**（通过 `strategy.auto_route.set` 写入 SQLite `account_settings`，不影响其它账户）；
+- **当前行情适配策略**（常态/高波动推荐持仓结算正期望策略，极端恐慌仅保留 3 个正期望恐慌 Maker：`panic_spot_crush_maker`、`panic_flight_winner_maker`、`panic_v_reversal_maker`）与**影子榜（后台最强变体）**。
 
-## 三、极端恐慌尾部策略（`panic_tail_scalp`）
+## 三、极端恐慌正期望策略与下线记录
 
-位于 `user_layer/strategies_lua/panic_tail_scalp`，默认不自动启用，建议先在 `dry` 模式配合影子引擎 2.0 观察：
-
-- **`panic_tail_scalp`**（恐慌尾部廉价期权剥头皮）：反做 `late_favorite`，高波动期在 `0.10–0.22` 低价区间捕捉现货止跌收脚反弹，`+60%` 止盈 / `-35%` 硬止损 / `90s` 时间止损，默认在 `Panic Mode` 豁免。
-- 注：早期中价位高频剥头皮策略（`obi_micro_reversion`、`gamma_spread_scalp`、`open_anchor_scalp`、`spot_lead_scalp`）在 Polymarket 官方 `0.07 * p * (1 - p)` 费率曲线下结构性负期望，已下线移除。
+- **保留的 3 个极端恐慌正期望 Maker**（均默认在 `Panic Mode` 豁免，0% Maker 手续费持有结算）：`panic_spot_crush_maker`、`panic_flight_winner_maker`、`panic_v_reversal_maker`。
+- **已从仓库彻底移除的负期望策略**：107 轮 5m 实盘盘口回测中结构性负期望的 14 个策略（含 `panic_tail_scalp`、`panic_late_survivor_maker`、`alt_beta_outperform_maker`、`elevated_mean_surge_maker`、`mean_reclaim_drift_maker` 等）及早期中价位高频剥头皮策略均已下线移除。

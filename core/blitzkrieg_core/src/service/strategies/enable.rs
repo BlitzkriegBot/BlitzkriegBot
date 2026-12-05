@@ -774,12 +774,8 @@ mod auto_route_tests {
                 "consensus_favorite",
                 "whale_follow",
                 "calm_late_lockin_maker",
-                "btc_anchor_trend_maker",
-                "elevated_late_winner_maker",
-                "open_consensus_lead_maker",
                 "panic_flight_winner_maker",
-                "panic_late_survivor_maker",
-                "panic_tail_scalp",
+                "panic_spot_crush_maker",
                 "twap_sniper",
                 "cross_venue_arb",
             ] {
@@ -789,16 +785,13 @@ mod auto_route_tests {
             }
             engine.set_strategy_enabled("twap_sniper", true);
             engine.set_strategy_enabled("cross_venue_arb", true);
-            engine.set_strategy_enabled("open_consensus_lead_maker", true);
-            engine.set_strategy_enabled("panic_tail_scalp", true);
             engine.set_strategy_enabled("panic_flight_winner_maker", true);
-            engine.set_strategy_enabled("panic_late_survivor_maker", true);
+            engine.set_strategy_enabled("panic_spot_crush_maker", true);
         }
 
         let t0 = 1_700_000_000_000i64;
         // Normal regime: enables +EV core + verified calm/mid maker strategies,
-        // disables pruned -EV makers (btc_anchor_trend_maker, open_consensus_lead_maker),
-        // panic-only & non-target twap_sniper, and leaves cross_venue_arb untouched.
+        // disables panic-only & non-target twap_sniper, and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
@@ -807,11 +800,8 @@ mod auto_route_tests {
         assert!(en1.contains(&"consensus_favorite".to_string()));
         assert!(en1.contains(&"whale_follow".to_string()));
         assert!(en1.contains(&"calm_late_lockin_maker".to_string()));
-        assert!(!en1.contains(&"btc_anchor_trend_maker".to_string()));
-        assert!(!en1.contains(&"open_consensus_lead_maker".to_string()));
-        assert!(!en1.contains(&"panic_tail_scalp".to_string()));
         assert!(!en1.contains(&"panic_flight_winner_maker".to_string()));
-        assert!(!en1.contains(&"panic_late_survivor_maker".to_string()));
+        assert!(!en1.contains(&"panic_spot_crush_maker".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
         assert!(en1.contains(&"cross_venue_arb".to_string()));
 
@@ -825,8 +815,7 @@ mod auto_route_tests {
         assert!(!en2.contains(&"calm_late_lockin_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_flight_winner_maker".to_string()));
-        assert!(!en2.contains(&"panic_tail_scalp".to_string()));
-        assert!(!en2.contains(&"panic_late_survivor_maker".to_string()));
+        assert!(en2.contains(&"panic_spot_crush_maker".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
         // After full cooldown (1800s), tick recovers back to Normal -> re-enables normal makers!
@@ -834,11 +823,8 @@ mod auto_route_tests {
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"late_favorite".to_string()));
         assert!(en3.contains(&"calm_late_lockin_maker".to_string()));
-        assert!(!en3.contains(&"btc_anchor_trend_maker".to_string()));
-        assert!(!en3.contains(&"open_consensus_lead_maker".to_string()));
-        assert!(!en3.contains(&"panic_tail_scalp".to_string()));
         assert!(!en3.contains(&"panic_flight_winner_maker".to_string()));
-        assert!(!en3.contains(&"panic_late_survivor_maker".to_string()));
+        assert!(!en3.contains(&"panic_spot_crush_maker".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
     }
@@ -851,27 +837,30 @@ mod auto_route_tests {
 
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let strategies_root = manifest_dir.join("../../user_layer/strategies_lua");
-        let elevated_dir = strategies_root.join("elevated_mean_surge_maker");
+        let normal_dir = strategies_root.join("mid_dip_snapback_maker");
         let panic_dir = strategies_root.join("panic_spot_crush_maker");
         assert!(
-            elevated_dir.is_dir() && panic_dir.is_dir(),
+            normal_dir.is_dir() && panic_dir.is_dir(),
             "expected strategy packages under {}",
             strategies_root.display()
         );
 
+        let mut positions = crate::position::PositionConfig::default();
+        positions.exit.holder_stop_pct = dec!(40);
         let cfg = CoreConfig {
             dry_seed_balance: dec!(1000),
             engine_enabled: true,
+            positions,
             ..Default::default()
         };
         let mut core = Core::new(cfg.clone());
         cfg.install_engine(&mut core).expect("engine install");
 
-        let r_elev = core.load_lua_package_inner(&elevated_dir, false);
+        let r_norm = core.load_lua_package_inner(&normal_dir, false);
         let r_panic = core.load_lua_package_inner(&panic_dir, false);
         assert!(
-            r_elev.contains("registered into the engine dispatch"),
-            "elevated load failed: {r_elev}"
+            r_norm.contains("registered into the engine dispatch"),
+            "normal load failed: {r_norm}"
         );
         assert!(
             r_panic.contains("registered into the engine dispatch"),
@@ -879,16 +868,16 @@ mod auto_route_tests {
         );
 
         let default_id = AccountId::from("default");
-        // 1. Switch to Panic-only: drops `elevated_mean_surge_maker` and rewires overrides.
+        // 1. Switch to Panic-only: drops `mid_dip_snapback_maker` and rewires overrides.
         core.rebuild_account_scopes(&default_id, &["panic_spot_crush_maker".to_string()], &[]);
-        // 2. Recover to Elevated: re-instantiates `elevated_mean_surge_maker` from disk;
+        // 2. Recover to Normal/Elevated: re-instantiates `mid_dip_snapback_maker` from disk;
         //    `rebuild_account_scopes` MUST rewire `holder_stop_overrides`.
-        core.rebuild_account_scopes(&default_id, &["elevated_mean_surge_maker".to_string()], &[]);
+        core.rebuild_account_scopes(&default_id, &["mid_dip_snapback_maker".to_string()], &[]);
 
         let t0 = 1_796_467_600_000i64;
         let pos = core.positions.open(
             OpenParams {
-                strategy: "elevated_mean_surge_maker".to_string(),
+                strategy: "mid_dip_snapback_maker".to_string(),
                 asset: "ETH".to_string(),
                 direction: SignalDirection::Up,
                 token_id: "tok-eth-up".to_string(),
@@ -935,7 +924,7 @@ mod auto_route_tests {
             "holder must not fire RatchetFloor/BreakevenLock on +4%->+1.3% pullback: {exits_pb:?}"
         );
 
-        // Drop to -14.47% (0.65): a non-holder fires 12% StopLoss; holder (40% stop) must HOLD.
+        // Drop to -14.47% (0.65): a non-holder fires 12% StopLoss; holder (explicit 40% stop) must HOLD.
         let ts_dip = t0 + 15_000;
         let b_dip = mk_book(dec!(0.65), dec!(0.66), ts_dip);
         let exits_dip = core.positions.check_exits(&|_| Some(b_dip), ts_dip);
@@ -944,7 +933,7 @@ mod auto_route_tests {
             "holder must not fire 12% StopLoss at -14.47% drawdown: {exits_dip:?}"
         );
 
-        // Drop to -40.79% (0.45): breaches 40% holder stop -> MUST fire StopLoss.
+        // Drop to -40.79% (0.45): breaches explicit 40% holder stop -> MUST fire StopLoss.
         let ts_stop = t0 + 20_000;
         let b_stop = mk_book(dec!(0.45), dec!(0.46), ts_stop);
         let exits_stop = core.positions.check_exits(&|_| Some(b_stop), ts_stop);

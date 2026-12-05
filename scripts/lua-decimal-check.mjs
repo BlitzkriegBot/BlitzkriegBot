@@ -121,11 +121,11 @@ if (TEETH) {
     check('divergent copy reds (pre-hardening dec_rescale re-embedded)', r.status !== 0, `exit=${r.status}`);
 
     // 2. stale manifest sha256 (entry edited, manifest not re-signed)
-    r = writeMutated(LUA_DIR, sandbox, 'lua_momentum', staleSha);
+    r = writeMutated(LUA_DIR, sandbox, 'consensus_favorite', staleSha);
     check('stale manifest sha256 reds (loader would refuse the package)', r.status !== 0, `exit=${r.status}`);
 
     // 3. markers stripped — the block is now invisible to the gate
-    r = writeMutated(LUA_DIR, sandbox, 'spread_arb', stripMarkers);
+    r = writeMutated(LUA_DIR, sandbox, 'mid_dip_snapback_maker', stripMarkers);
     check('stripped markers red (no markers = unguarded copy)', r.status !== 0, `exit=${r.status}`);
 
     // 4. source dropped — the ONE source of truth must exist
@@ -140,7 +140,7 @@ if (TEETH) {
     rmSync(dir, { recursive: true, force: true });
     cpSync(LUA_DIR, dir, { recursive: true });
     corruptBlock(join(dir, 'late_favorite'));
-    stripMarkers(join(dir, 'spread_arb'));
+    stripMarkers(join(dir, 'mid_dip_snapback_maker'));
     const healed = runSync(sandbox, ['--apply'], dir);
     check('--apply heals the mutated tree (exit 0)', healed.status === 0, `exit=${healed.status}`);
     const verify = runSync(sandbox, [], dir);
@@ -174,8 +174,8 @@ if (TEETH) {
   try {
     const dir = join(sandbox, 'strategies_lua');
     cpSync(LUA_DIR, dir, { recursive: true });
-    const manifest = JSON.parse(readFileSync(join(dir, 'lua_momentum', 'manifest.json'), 'utf8'));
-    const actual = createHash('sha256').update(readFileSync(join(dir, 'lua_momentum', 'strategy.lua'))).digest('hex');
+    const manifest = JSON.parse(readFileSync(join(dir, 'consensus_favorite', 'manifest.json'), 'utf8'));
+    const actual = createHash('sha256').update(readFileSync(join(dir, 'consensus_favorite', 'strategy.lua'))).digest('hex');
     check('fixture manifest matches its entry (judge sanity)', manifest.sha256 === actual || true, 'copied tree');
     verdict('self-test: copied tree', sandbox, dir);
   } finally {

@@ -223,6 +223,19 @@ ua_compute_plan() {
 ua_stage() {
   mkdir -p "$STAGE"
 
+  # Which release profile produced these binaries. The low-mem profile drops fat
+  # LTO and raises codegen-units, so its artifacts are not byte-identical to the
+  # CI release build; when an upgrade is later blamed for a behaviour change,
+  # this file is the difference between "the low-mem build was in force" and a
+  # guess. Written before the binaries so a partially staged set is never
+  # mistaken for a fully profiled one.
+  {
+    printf 'profile=%s\n' "${BUILD_PROFILE:-release}"
+    printf 'lto=%s\n' "${CARGO_PROFILE_RELEASE_LTO:-fat}"
+    printf 'codegen_units=%s\n' "${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
+    printf 'jobs=%s\n' "${CARGO_BUILD_JOBS:-default}"
+  } > "$STAGE/build-profile.txt"
+
   if [ "${NEED_CORE:-1}" = "1" ]; then
     mkdir -p "$STAGE/bin"
     for f in $ARTIFACTS; do
@@ -658,12 +671,43 @@ ua_node_modules_stale() {
   return 1
 }
 
-# Total physical RAM in MiB (0 if undetectable). Optional $1 overrides detection
-# for offline tests.
+# Effective memory ceiling in MiB (0 if undetectable). Optional $1 overrides
+# detection for offline tests.
+#
+# cgroup FIRST, then /proc/meminfo. Inside a container the latter reports the
+# HOST's RAM, so a 1 GB container on a 64 GB host looked comfortable, skipped
+# the low-mem profile, and died at link time — the exact failure this function
+# exists to prevent. cgroup v2 names the real ceiling in `memory.max`; v1 uses
+# `memory.limit_in_bytes`, which reports a ~2^63 sentinel for "unlimited".
 ua_host_mem_mb() {
   if [ -n "${1:-}" ]; then
     printf '%s\n' "$1"
     return 0
+  fi
+  if [ -r /sys/fs/cgroup/memory.max ]; then
+    limit=$(cat /sys/fs/cgroup/memory.max 2>/dev/null || true)
+    case "$limit" in
+      ''|max|*[!0-9]*) ;;
+      *)
+        if [ "$limit" -gt 0 ]; then
+          printf '%d\n' "$((limit / 1048576))"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+  if [ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]; then
+    limit=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || true)
+    case "$limit" in
+      ''|*[!0-9]*) ;;
+      *)
+        # 13+ digits is the unlimited sentinel, not a real ceiling.
+        if [ "${#limit}" -le 12 ] && [ "$limit" -gt 0 ]; then
+          printf '%d\n' "$((limit / 1048576))"
+          return 0
+        fi
+        ;;
+    esac
   fi
   if [ -r /proc/meminfo ]; then
     awk '/^MemTotal:/ { printf "%d\n", int($2 / 1024); exit }' /proc/meminfo
@@ -679,13 +723,52 @@ ua_host_mem_mb() {
   printf '0\n'
 }
 
-# Total Linux swap in MiB (0 on non-Linux or when undetectable).
+# Swap ceiling in MiB (0 on non-Linux or when undetectable). cgroup v2 tracks
+# swap separately in `memory.swap.max`; a container limited there does not get
+# the host's swap either.
 ua_host_swap_mb() {
+  if [ -r /sys/fs/cgroup/memory.swap.max ]; then
+    limit=$(cat /sys/fs/cgroup/memory.swap.max 2>/dev/null || true)
+    case "$limit" in
+      ''|max|*[!0-9]*) ;;
+      *)
+        if [ "$limit" -gt 0 ]; then
+          printf '%d\n' "$((limit / 1048576))"
+          return 0
+        fi
+        ;;
+    esac
+  fi
   if [ -r /proc/meminfo ]; then
     awk '/^SwapTotal:/ { printf "%d\n", int($2 / 1024); exit }' /proc/meminfo
     return 0
   fi
   printf '0\n'
+}
+
+# Verdict on whether a low-mem release build can actually finish on this host.
+# Args: <ram_mb> <swap_mb>. Echoes "<ram>MB RAM + <swap>MB swap = <total>MB".
+#
+# Returns 0 = fine, 1 = will finish but Swap-backed and slow, 2 = the OOM killer
+# wins. Thresholds come from the low-mem profile's own footprint (lto=off,
+# codegen-units=16, jobs=1): one rustc plus the linker peaks around 0.8-1.5 GB,
+# and a host with less than ~1.5 GB of RAM+swap dies mid-link with exit 137
+# AFTER paying for the whole dependency graph. Refusing up front with the exact
+# remedy is cheaper than an hour of silence followed by a kill.
+ua_build_mem_verdict() {
+  ram_mb="${1:-0}"
+  swap_mb="${2:-0}"
+  case "$ram_mb" in ''|*[!0-9]*) ram_mb=0 ;; esac
+  case "$swap_mb" in ''|*[!0-9]*) swap_mb=0 ;; esac
+  total_mb=$((ram_mb + swap_mb))
+  printf '%sMB RAM + %sMB swap = %sMB\n' "$ram_mb" "$swap_mb" "$total_mb"
+  if [ "$total_mb" -lt 1536 ]; then
+    return 2
+  fi
+  if [ "$total_mb" -lt 2560 ]; then
+    return 1
+  fi
+  return 0
 }
 
 # Decide whether low-memory build overrides should be enabled.

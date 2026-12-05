@@ -32,13 +32,14 @@ export const EXIT_ADVANCED_GROUPS: readonly ExitFieldGroupMeta[] = [
   { id: 'quote-maker', title: '行情保护与挂单出场' },
 ]
 
-/** ExitConfig 全部 36 项的单一真源定义（主视图 4 项 + 高级分组 32 项）。 */
+/** ExitConfig 全部 37 项的单一真源定义（主视图 5 项 + 高级分组 32 项）。 */
 export const EXIT_FIELD_DEFS: readonly ExitFieldDef[] = [
-  // 主视图 4 项
+  // 主视图 5 项
   { key: 'stopLossPct', label: '止损', unit: '%', kind: 'pos-decimal', group: 'main' },
   { key: 'takeProfitPct', label: '止盈', unit: '%', kind: 'pos-decimal', group: 'main' },
   { key: 'ceilingTpPrice', label: '天花板止盈价', hint: '0 = 关闭，买一达此价即吃单落袋', unit: 'USD', kind: 'price', group: 'main' },
   { key: 'floorStopPrice', label: '地板止损价', hint: '0 = 关闭，价格跌至此价即吃单止损', unit: 'USD', kind: 'price', group: 'main' },
+  { key: 'holderBreakevenTriggerPct', label: '持仓保本触发浮盈', hint: '0 = 关闭，浮盈达此比例后回踩入场价即吃单保本', unit: '%', kind: 'nonneg-decimal', group: 'main' },
 
   // 1. 时间与基础模式
   { key: 'forceExitSec', label: '到期前强平', hint: '0 = 关闭', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },

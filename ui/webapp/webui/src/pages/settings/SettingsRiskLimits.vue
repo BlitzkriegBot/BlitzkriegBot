@@ -189,6 +189,7 @@ function exitPriceText(v: unknown): string {
 
 const ceilingTpSupported = computed(() => riskDoc.value?.exit.ceilingTpPrice !== undefined)
 const floorStopSupported = computed(() => riskDoc.value?.exit.floorStopPrice !== undefined)
+const holderBreakevenSupported = computed(() => riskDoc.value?.exit.holderBreakevenTriggerPct !== undefined)
 
 function trailingOn(): boolean {
   return (editBufs.value['trailingEnabled'] ?? 'false') === 'true'
@@ -466,6 +467,26 @@ onMounted(() => void loadRisk())
                 aria-label="地板止损价"
               />
               <span class="w-8 text-[11px] text-faint-fg">USD</span>
+            </span>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
+            <div>
+              <span class="text-fg">持仓保本触发浮盈</span>
+              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPctText(riskDoc.exit.holderBreakevenTriggerPct) }}（0 = 关闭）</span>
+            </div>
+            <span class="flex items-center gap-1.5">
+              <Input
+                v-model="editBufs['holderBreakevenTriggerPct']"
+                class="num h-7 w-24 text-right text-[12px]"
+                type="text"
+                min="0"
+                step="any"
+                :disabled="!holderBreakevenSupported"
+                placeholder="18"
+                aria-label="持仓保本触发浮盈"
+              />
+              <span class="w-8 text-[11px] text-faint-fg">%</span>
             </span>
           </div>
         </div>

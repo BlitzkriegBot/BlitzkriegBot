@@ -1013,6 +1013,11 @@ fn exit_readout_carries_the_maker_first_gate() {
         Some(&serde_json::json!("0.15")),
         "floorStopPrice rides the readout with 0.15 factory default"
     );
+    assert_eq!(
+        e.get("holderBreakevenTriggerPct"),
+        Some(&serde_json::json!("18")),
+        "holderBreakevenTriggerPct rides the readout with 18% factory default"
+    );
 
     // Hot-writable mirrors hot-read: flip the knob, readout follows.
     let off = ExitConfig {
@@ -1038,6 +1043,7 @@ fn factory_default_exit_toggles_are_enabled() {
     assert!(cfg.strategy_exit_maker_first);
     assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
+    assert_eq!(cfg.holder_breakeven_trigger_pct, dec!(18));
     assert!(!cfg.simple_exit_enabled);
     assert!(cfg.dynamic_stop_enabled);
     assert!(cfg.tight_stop_enabled);
@@ -1289,6 +1295,103 @@ fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_st
             time_left_sec: 120,
             hold_sec: 20,
             state: &st_mid,
+            now_ms: 20_000,
+            cfg: &off,
+        })
+        .is_none()
+    );
+}
+
+#[test]
+fn holder_breakeven_lock_protects_reversals_after_18_pct_gain_with_wick_guard() {
+    let hv = ExitConfig::default().holder_view();
+    assert_eq!(hv.holder_breakeven_trigger_pct, dec!(18));
+    assert!(hv.simple_exit_enabled);
+
+    // Below 18% peak (e.g. +15%), pulling back to entry does NOT fire BreakevenLock.
+    let mut st_low = ExitState::new(dec!(0.73), 0);
+    st_low.high_pnl_pct = dec!(15);
+    let at_entry = book(0.73, 0.74);
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.73),
+            book: Some(&at_entry),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st_low,
+            now_ms: 20_000,
+            cfg: &hv,
+        })
+        .is_none(),
+        "peak +15% < 18% must not arm holder breakeven lock"
+    );
+
+    // Once peak >= 18% (e.g. 0.73 -> 0.96 = +31.5%), pulling back to <= entry
+    // after exit_grace_sec immediately exits as taker with BreakevenLock.
+    let mut st_armed = ExitState::new(dec!(0.73), 0);
+    st_armed.high_pnl_pct = dec!(31.5);
+    let d = decide_exit(ExitTickInput {
+        entry_price: dec!(0.73),
+        book: Some(&at_entry),
+        fallback_price: None,
+        time_left_sec: 120,
+        hold_sec: 20,
+        state: &st_armed,
+        now_ms: 20_000,
+        cfg: &hv,
+    })
+    .expect("armed holder breakeven lock must fire when bid returns to entry");
+    assert_eq!(d.reason, ExitReason::BreakevenLock);
+    assert!(
+        !d.use_maker,
+        "breakeven lock must exit immediately as taker"
+    );
+
+    // During exit_grace_sec (< 3s), breakeven lock waits.
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.73),
+            book: Some(&at_entry),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 2,
+            state: &st_armed,
+            now_ms: 2_000,
+            cfg: &hv,
+        })
+        .is_none()
+    );
+
+    // Wick guard: a dislocated bid (0.65 vs ask 0.95 -> mid 0.80 > 0.73, wick 18.75% > 8%)
+    // must NOT misfire BreakevenLock and must report SuppressedStop.
+    let wick = book(0.65, 0.95);
+    let verdict = decide_exit_verdict(ExitTickInput {
+        entry_price: dec!(0.73),
+        book: Some(&wick),
+        fallback_price: None,
+        time_left_sec: 120,
+        hold_sec: 20,
+        state: &st_armed,
+        now_ms: 20_000,
+        cfg: &hv,
+    });
+    assert!(verdict.decision.is_none());
+    assert!(verdict.suppressed_stop.is_some());
+
+    // Setting holder_breakeven_trigger_pct = 0 disables the rule.
+    let off = ExitConfig {
+        holder_breakeven_trigger_pct: Decimal::ZERO,
+        ..hv
+    };
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.73),
+            book: Some(&at_entry),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st_armed,
             now_ms: 20_000,
             cfg: &off,
         })

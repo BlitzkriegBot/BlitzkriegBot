@@ -40,6 +40,7 @@ export interface RiskExitView {
   // Full ExitConfig options (additive optional — undefined on older kernels)
   ceilingTpPrice?: number | string
   floorStopPrice?: number | string
+  holderBreakevenTriggerPct?: number | string
   minTimeLeftSec?: number
   simpleExitEnabled?: boolean
   dynamicStopEnabled?: boolean
@@ -146,6 +147,7 @@ export interface RiskSetExitBody {
   ceilingTpPrice?: string | number
   floorStopPrice?: string | number
   holderStopPct?: string | number
+  holderBreakevenTriggerPct?: string | number
   forceExitSec?: number
   minTimeLeftSec?: number
   simpleExitEnabled?: boolean

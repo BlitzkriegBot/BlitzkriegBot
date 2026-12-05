@@ -357,6 +357,11 @@ impl SqliteStore {
                         exit.holder_stop_pct = v;
                     }
                 }
+                "holderBreakevenTriggerPct" => {
+                    if let Ok(v) = raw.parse::<Decimal>() {
+                        exit.holder_breakeven_trigger_pct = v;
+                    }
+                }
                 "forceExitSec" => {
                     if let Ok(v) = raw.parse::<i64>() {
                         exit.force_exit_sec = v;

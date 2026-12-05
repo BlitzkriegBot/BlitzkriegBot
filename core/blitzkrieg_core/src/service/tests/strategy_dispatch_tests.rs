@@ -45,6 +45,7 @@ fn engine_cfg() -> EngineConfig {
         account_max_shares: HashMap::new(),
         strategy_sizes: HashMap::new(),
         spot_freshness_max_ms: None,
+        default_trading_windows: None,
     }
 }
 

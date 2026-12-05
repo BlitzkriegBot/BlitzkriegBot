@@ -188,6 +188,7 @@ function exitPriceText(v: unknown): string {
 }
 
 const ceilingTpSupported = computed(() => riskDoc.value?.exit.ceilingTpPrice !== undefined)
+const floorStopSupported = computed(() => riskDoc.value?.exit.floorStopPrice !== undefined)
 
 function trailingOn(): boolean {
   return (editBufs.value['trailingEnabled'] ?? 'false') === 'true'
@@ -442,6 +443,27 @@ onMounted(() => void loadRisk())
                 :disabled="!ceilingTpSupported"
                 placeholder="0.98"
                 aria-label="天花板止盈价"
+              />
+              <span class="w-8 text-[11px] text-faint-fg">USD</span>
+            </span>
+          </div>
+
+          <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
+            <div>
+              <span class="text-fg">地板止损价</span>
+              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPriceText(riskDoc.exit.floorStopPrice) }}（0 = 关闭）</span>
+            </div>
+            <span class="flex items-center gap-1.5">
+              <Input
+                v-model="editBufs['floorStopPrice']"
+                class="num h-7 w-24 text-right text-[12px]"
+                type="text"
+                min="0"
+                max="1"
+                step="any"
+                :disabled="!floorStopSupported"
+                placeholder="0.15"
+                aria-label="地板止损价"
               />
               <span class="w-8 text-[11px] text-faint-fg">USD</span>
             </span>

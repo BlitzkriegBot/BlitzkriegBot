@@ -360,6 +360,28 @@ pub struct AccountTradingWindows {
     pub strategies: BTreeMap<String, TradingWindowPolicy>,
 }
 
+/// Factory default risk trading-window policy applied to accounts without an
+/// explicit override: blocks all new entries during 00:00–04:00 Beijing Time
+/// (`Asia/Shanghai`, UTC+8) every day while keeping exits open.
+pub fn default_risk_trading_windows() -> AccountTradingWindows {
+    AccountTradingWindows {
+        account: Some(TradingWindowPolicy {
+            enabled: true,
+            mode: TradingWindowMode::Deny,
+            tz_offset_min: default_tz_offset_min(),
+            timezone: Some("Asia/Shanghai".to_string()),
+            intervals: vec![TimeInterval {
+                start_min: 0,
+                end_min: 4 * 60,
+                weekdays: Vec::new(),
+            }],
+            label: Some("默认风控黑名单 00:00-04:00 (UTC+8)".to_string()),
+        }),
+        groups: Vec::new(),
+        strategies: BTreeMap::new(),
+    }
+}
+
 impl AccountTradingWindows {
     pub fn validate(&self) -> Result<(), String> {
         if let Some(p) = &self.account {
@@ -591,6 +613,32 @@ mod tests {
         assert!(err.contains("group:亚盘温和组"));
         assert!(
             tw.check_entry("cross_venue_arb", utc_ms(2026, 11, 27, 9, 0))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn default_risk_blackout_blocks_00_to_04_utc8_and_allows_outside() {
+        let tw = default_risk_trading_windows();
+        assert!(tw.validate().is_ok());
+        // 2026-12-04 16:00 UTC == 2026-12-05 00:00 UTC+8 -> blocked
+        assert!(
+            tw.check_entry("any_strategy", utc_ms(2026, 12, 4, 16, 0))
+                .is_err()
+        );
+        // 2026-12-04 19:59 UTC == 2026-12-05 03:59 UTC+8 -> blocked
+        assert!(
+            tw.check_entry("any_strategy", utc_ms(2026, 12, 4, 19, 59))
+                .is_err()
+        );
+        // 2026-12-04 20:00 UTC == 2026-12-05 04:00 UTC+8 -> allowed
+        assert!(
+            tw.check_entry("any_strategy", utc_ms(2026, 12, 4, 20, 0))
+                .is_ok()
+        );
+        // 2026-12-04 15:59 UTC == 2026-12-04 23:59 UTC+8 -> allowed
+        assert!(
+            tw.check_entry("any_strategy", utc_ms(2026, 12, 4, 15, 59))
                 .is_ok()
         );
     }

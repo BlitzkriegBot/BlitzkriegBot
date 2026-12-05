@@ -263,6 +263,10 @@ pub struct Ome {
     /// position's entry?") answered in O(log n) instead of a full-table scan
     /// per open position per tick. Append-only: one entry per completed sell.
     filled_sell_times: HashMap<String, BTreeSet<i64>>,
+    /// Account-scoped completion times of FILLED SELL orders so multi-account
+    /// residual backstop checks never cross-trigger between accounts holding
+    /// the same token.
+    filled_sell_times_by_account: HashMap<(AccountId, String), BTreeSet<i64>>,
     applied: HashMap<String, AppliedFill>,
     /// Mutations of `applied`, in application order; the caller drains this and
     /// persists it. Empty on a core that never persists (the OME does no I/O).
@@ -288,6 +292,7 @@ impl Ome {
             live_by_submitted: BTreeSet::new(),
             live_by_token: HashMap::new(),
             filled_sell_times: HashMap::new(),
+            filled_sell_times_by_account: HashMap::new(),
             applied: HashMap::new(),
             applied_journal: Vec::new(),
             applied_seq: 0,
@@ -394,9 +399,14 @@ impl Ome {
         // scanning every order ever placed, per position, per tick.
         if was_live && !is_live && o.side == Side::Sell && o.status == OrderStatus::Filled {
             let token = o.token_id.clone();
+            let account_id = o.account_id.clone();
             let completed_at = o.updated_at_ms;
             self.filled_sell_times
-                .entry(token)
+                .entry(token.clone())
+                .or_default()
+                .insert(completed_at);
+            self.filled_sell_times_by_account
+                .entry((account_id, token))
                 .or_default()
                 .insert(completed_at);
         }
@@ -429,6 +439,7 @@ impl Ome {
             let sell_completed = o.side == Side::Sell && o.status == OrderStatus::Filled;
             let completed_at_ms = o.updated_at_ms;
             let token_id = o.token_id.clone();
+            let account_id = o.account_id.clone();
             self.index_remove(&order_id);
             self.orders.insert(order_id.clone(), o);
             self.index_insert(submitted_at_ms, &order_id, &token_id, live);
@@ -438,7 +449,11 @@ impl Ome {
             // completion proxy a snapshot carries (the last delta's now_ms).
             if sell_completed {
                 self.filled_sell_times
-                    .entry(token_id)
+                    .entry(token_id.clone())
+                    .or_default()
+                    .insert(completed_at_ms);
+                self.filled_sell_times_by_account
+                    .entry((account_id, token_id))
                     .or_default()
                     .insert(completed_at_ms);
             }
@@ -685,6 +700,20 @@ impl Ome {
     pub fn has_filled_sell_since(&self, token_id: &str, since_ms: i64) -> bool {
         self.filled_sell_times
             .get(token_id)
+            .is_some_and(|ts| ts.range(since_ms..).next().is_some())
+    }
+
+    /// Account-scoped variant of [`Self::has_filled_sell_since`] so one
+    /// account's completed sell never triggers a residual close on another
+    /// account holding the same token.
+    pub fn has_filled_sell_since_for_account(
+        &self,
+        account_id: &AccountId,
+        token_id: &str,
+        since_ms: i64,
+    ) -> bool {
+        self.filled_sell_times_by_account
+            .get(&(account_id.clone(), token_id.to_string()))
             .is_some_and(|ts| ts.range(since_ms..).next().is_some())
     }
 

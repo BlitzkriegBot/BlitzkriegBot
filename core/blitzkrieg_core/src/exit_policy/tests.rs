@@ -84,8 +84,11 @@ fn official_is_never_cheaper_than_legacy_conservative_default_direction() {
 #[test]
 fn holder_view_flattens_the_stop_at_the_wide_width() {
     let cfg = ExitConfig::default();
-    // The @almach containment compromise, pinned: 50% wide vs 12% base.
+    // Factory default: holder percentage stop is OFF (0), superseded by
+    // absolute floor_stop_price = 0.15; non-holder base remains 12%.
     assert_eq!(cfg.holder_stop_pct, HOLDS_STOP_PCT);
+    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
+    assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.stop_loss_pct, dec!(12));
 
     // Non-holder: the ramp tightens from 12% (far) toward the 10% floor
@@ -100,11 +103,15 @@ fn holder_view_flattens_the_stop_at_the_wide_width() {
         "mid-ramp between 10 and 12: {near}"
     );
 
-    // Holder: flat at the wide width at EVERY time-left — the ramp may
-    // not re-open the bleed through the back door.
+    // Holder with an explicit percentage stop: flat at the wide width at
+    // EVERY time-left — the ramp may not re-open the bleed through the back door.
+    let pinned = ExitConfig {
+        holder_stop_pct: dec!(50),
+        ..cfg.clone()
+    };
     for t in [600i64, 300, 60, 10, 1] {
         assert_eq!(
-            holder_effective_stop_pct(t, &cfg),
+            holder_effective_stop_pct(t, &pinned),
             dec!(50),
             "holder stop must be flat 50% at t={t}s"
         );
@@ -481,7 +488,12 @@ fn deep_bid_crash_with_mostly_confirmed_mid_bypasses_wick_guard() {
     // -> mid 0.415 (-48.77%) vs 50% holder stop. Not a single-sided wick: the
     // mid has already lost >75% of the stop budget and bid is >15 pct-pts past
     // the stop line, so the protective stop must fire.
-    let cfg = ExitConfig::default().holder_view();
+    let cfg = ExitConfig {
+        holder_stop_pct: dec!(50),
+        floor_stop_price: Decimal::ZERO,
+        ..ExitConfig::default()
+    }
+    .holder_view();
     let st = ExitState::new(dec!(0.81), 0);
     let b = book(0.24, 0.59);
     let verdict = decide_exit_verdict(ExitTickInput {
@@ -993,8 +1005,13 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderStopPct"),
-        Some(&serde_json::json!(50.0)),
-        "the calibrated 50% display row stays (PR 936 fix 3 regression guard)"
+        Some(&serde_json::json!(0.0)),
+        "holderStopPct defaults to 0 (off; superseded by floorStopPrice)"
+    );
+    assert_eq!(
+        e.get("floorStopPrice"),
+        Some(&serde_json::json!("0.15")),
+        "floorStopPrice rides the readout with 0.15 factory default"
     );
 
     // Hot-writable mirrors hot-read: flip the knob, readout follows.
@@ -1019,7 +1036,8 @@ fn factory_default_exit_toggles_are_enabled() {
     let cfg = ExitConfig::default();
     assert!(cfg.trailing_enabled);
     assert!(cfg.strategy_exit_maker_first);
-    assert!(cfg.holder_stop_pct > Decimal::ZERO);
+    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
+    assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert!(!cfg.simple_exit_enabled);
     assert!(cfg.dynamic_stop_enabled);
     assert!(cfg.tight_stop_enabled);
@@ -1181,4 +1199,99 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
     })
     .expect("TakeProfit remains active during grace period");
     assert_eq!(tp.reason, ExitReason::TakeProfit);
+}
+
+#[test]
+fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_stop() {
+    let hv = ExitConfig::default().holder_view();
+    assert_eq!(hv.stop_loss_pct, Decimal::ZERO);
+    assert_eq!(hv.floor_stop_price, dec!(0.15));
+
+    // Both high-price ($0.85) and low-price ($0.40) entries hold above $0.15
+    // (proving holder_stop_pct = 0 does NOT fire at breakeven or -60%), and
+    // both fire StopLoss as taker at $0.15.
+    let above = book(0.16, 0.17);
+    let at_floor = book(0.15, 0.16);
+    for entry in [dec!(0.85), dec!(0.40)] {
+        let st = ExitState::new(entry, 0);
+        assert!(
+            decide_exit(ExitTickInput {
+                entry_price: entry,
+                book: Some(&above),
+                fallback_price: None,
+                time_left_sec: 120,
+                hold_sec: 20,
+                state: &st,
+                now_ms: 20_000,
+                cfg: &hv,
+            })
+            .is_none(),
+            "entry {entry}: bid 0.16 > floor 0.15 must hold when holder_stop_pct=0"
+        );
+        let d = decide_exit(ExitTickInput {
+            entry_price: entry,
+            book: Some(&at_floor),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st,
+            now_ms: 20_000,
+            cfg: &hv,
+        })
+        .expect("entry must fire StopLoss at floor_stop_price 0.15");
+        assert_eq!(d.reason, ExitReason::StopLoss);
+        assert!(!d.use_maker);
+    }
+
+    // Entry at or below floor_stop_price ($0.10 <= $0.15) must NOT misfire.
+    let st_low = ExitState::new(dec!(0.10), 0);
+    let b_low = book(0.09, 0.10);
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.10),
+            book: Some(&b_low),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st_low,
+            now_ms: 20_000,
+            cfg: &hv,
+        })
+        .is_none()
+    );
+
+    // Wick guard protects floor stop when mid is well above $0.15.
+    let st_mid = ExitState::new(dec!(0.60), 0);
+    let wick = book(0.14, 0.50); // mid 0.32 > 0.15
+    let verdict = decide_exit_verdict(ExitTickInput {
+        entry_price: dec!(0.60),
+        book: Some(&wick),
+        fallback_price: None,
+        time_left_sec: 120,
+        hold_sec: 20,
+        state: &st_mid,
+        now_ms: 20_000,
+        cfg: &hv,
+    });
+    assert!(verdict.decision.is_none());
+    assert!(verdict.suppressed_stop.is_some());
+
+    // Setting floor_stop_price = 0 disables the floor stop.
+    let off = ExitConfig {
+        floor_stop_price: Decimal::ZERO,
+        ..hv
+    };
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.60),
+            book: Some(&at_floor),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st_mid,
+            now_ms: 20_000,
+            cfg: &off,
+        })
+        .is_none()
+    );
 }

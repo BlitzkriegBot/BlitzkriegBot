@@ -1511,7 +1511,7 @@ fn holder_exit_path_is_unified_across_dry_and_live_modes() {
             c
         };
 
-        // 1. Single-leg -55% crash -> StopLoss fires in BOTH Dry & Live.
+        // 1. Single-leg crash to floor_stop_price ($0.15) -> StopLoss fires in BOTH Dry & Live.
         {
             let mut c = build_core();
             let pos = c.positions.open(
@@ -1544,8 +1544,8 @@ fn holder_exit_path_is_unified_across_dry_and_live_modes() {
                 .unwrap();
             c.book_snapshot(
                 "tok_up",
-                vec![(dec!(0.25), dec!(100))],
-                vec![(dec!(0.27), dec!(100))],
+                vec![(dec!(0.14), dec!(100))],
+                vec![(dec!(0.16), dec!(100))],
                 10_000,
             );
             c.run_exit_checks(10_000).unwrap();
@@ -1558,7 +1558,7 @@ fn holder_exit_path_is_unified_across_dry_and_live_modes() {
             assert_eq!(
                 sells.len(),
                 1,
-                "{mode:?}: single-leg -55% crash must submit StopLoss sell"
+                "{mode:?}: single-leg drop to $0.14 (<= $0.15 floor) must submit StopLoss sell"
             );
             assert!(
                 sells[0].internal_key.contains("StopLoss"),

@@ -647,7 +647,9 @@ impl Engine {
         &self,
         account_id: &str,
     ) -> Option<&crate::risk::trading_window::AccountTradingWindows> {
-        self.trading_windows.get(account_id)
+        self.trading_windows
+            .get(account_id)
+            .or(self.cfg.default_trading_windows.as_ref())
     }
 
     /// The per-strategy gate exemptions registered strategies declared

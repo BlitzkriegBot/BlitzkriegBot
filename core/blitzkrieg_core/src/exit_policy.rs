@@ -109,18 +109,18 @@ pub struct ExitConfig {
     /// near-certain binary win immediately as a taker instead of risking a
     /// last-second reversal to `$0.00` for the final 1–2 cents.
     pub ceiling_tp_price: Decimal,
+    /// Absolute price floor stop-loss (0 disables; default `0.15`): the
+    /// symmetric mirror of `ceiling_tp_price`. Once the confirmed stop
+    /// reference drops to or below this absolute price (when
+    /// `entry_price > floor_stop_price`), exit immediately as a taker.
+    /// Gives consistent tail protection across high-price ($0.85) and
+    /// low-price ($0.40) entries without percentage-stop distortion.
+    pub floor_stop_price: Decimal,
     pub stop_loss_pct: Decimal,
-    /// The stop width a hold-to-settlement strategy's positions run on when
-    /// the exit ladder is still LIVE-enforced (the ladder skip at
-    /// `risk_admission` only holds where the kernel settles locally — the
-    /// live ladder keeps walking until venue resolution is proven, by
-    /// design). @almach's containment compromise: a holder's exit is SUPPOSED
-    /// to be the settlement, so the shipped 12% stop keeps converting the
-    /// normal 0.4 → 0.25 pre-settlement drift into realized losses (the
-    /// live line's managed window bled net -$9.77 with 63% of exits
-    /// stop_loss); 50% only guards the tail before a total wipeout. Wider
-    /// than `stop_loss_pct`, still a stop — nothing here re-enables the
-    /// profit side (trailing stays OFF by calibration).
+    /// Percentage stop width for hold-to-settlement strategies (0 disables;
+    /// default `0` — superseded by the absolute `floor_stop_price` default of
+    /// `$0.15` so high-price and low-price entries share a consistent floor).
+    /// Operators can still set a positive percentage if desired.
     pub holder_stop_pct: Decimal,
     pub simple_exit_enabled: bool,
     pub dynamic_stop_enabled: bool,
@@ -211,12 +211,10 @@ const QUOTE_TRUST_SEC: i64 = 30;
 /// while a remembered price has no one standing behind it.
 const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
-/// The stop width a hold-to-settlement strategy's positions run on (`HOLDS_
-/// STOP_PCT`, the task's calibration): containment only — see
-/// [`ExitConfig::holder_stop_pct`]. A `const` because it is the calibrated
-/// DEFAULT the config ships with, not a runtime variable; an operator can
-/// still pin a different width in the config file.
-pub const HOLDS_STOP_PCT: Decimal = Decimal::from_parts(50, 0, 0, false, 0);
+/// Default percentage stop width for hold-to-settlement strategies (`0` = off;
+/// tail protection is handled by the absolute [`ExitConfig::floor_stop_price`]
+/// default of `$0.15`). Operators can still pin a positive percentage.
+pub const HOLDS_STOP_PCT: Decimal = Decimal::ZERO;
 
 impl ExitConfig {
     /// The config-in-force for a position whose strategy declared
@@ -281,14 +279,14 @@ impl Default for ExitConfig {
             // short and hand the profit-taking job back to a static level.
             take_profit_pct: dec!(100),
             ceiling_tp_price: dec!(0.98),
+            floor_stop_price: dec!(0.15),
             // Was 50. A 50% stop meant a binary contract (entry ~0.40-0.45) could
             // ride to ~0.20 before exiting — a ~$2.4 loss vs a ~$0.45 median win.
             // 12% caps the loss near $0.55; the canonical exit sweep over 62
             // path-recorded trades puts SL12 as the profit/PF sweet spot.
             stop_loss_pct: dec!(12),
-            // Hold-to-settlement containment (see the field's doc): 50% —
-            // wide enough that the 0.4 → 0.25 pre-settlement drift survives
-            // unrealized, narrow enough to catch a real slide to zero.
+            // Hold-to-settlement percentage stop disabled by default (`0`);
+            // absolute `floor_stop_price` (`$0.15`) guards tail risk uniformly.
             holder_stop_pct: HOLDS_STOP_PCT,
             // Full exit ladder by default so tight stop, ratchet floor, and
             // maker time-exit are active out of the box.
@@ -928,6 +926,38 @@ fn stop_verdict(
     StopVerdict::Nothing
 }
 
+/// Absolute price floor stop-loss verdict (symmetric mirror of
+/// `ceiling_tp_price`). Disabled when `floor_price <= 0` or when the position
+/// was entered at or below the floor (`entry_price <= floor_price`).
+fn floor_stop_verdict(
+    entry_price: Decimal,
+    floor_price: Decimal,
+    reference: Option<StopReference>,
+) -> StopVerdict {
+    if floor_price <= Decimal::ZERO || entry_price <= floor_price {
+        return StopVerdict::Nothing;
+    }
+    let Some(reference) = reference else {
+        return StopVerdict::Nothing;
+    };
+    if reference.price <= floor_price {
+        return StopVerdict::Fire;
+    }
+    if let Some(bid) = reference.suppressed_bid
+        && bid <= floor_price
+    {
+        let equiv_stop_pct = ((entry_price - floor_price) / entry_price) * Decimal::ONE_HUNDRED;
+        return StopVerdict::Suppressed(SuppressedStop {
+            bid,
+            mid: reference.price,
+            pnl_pct_at_bid: pnl_pct(bid, entry_price),
+            pnl_pct_at_mid: pnl_pct(reference.price, entry_price),
+            stop_pct: equiv_stop_pct,
+        });
+    }
+    StopVerdict::Nothing
+}
+
 /// Update HWM / staleness / depth from a fresh book, using the executable price.
 pub fn update_exit_state<B: BookScalarView + ?Sized>(
     state: &mut ExitState,
@@ -1261,12 +1291,32 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                     && b.mid_price() > Decimal::ZERO
                     && pnl_pct(b.mid_price(), entry_price) > -stop_pct
             });
-        if !spread_only_during_grace {
+        if stop_pct > Decimal::ZERO && !spread_only_during_grace {
             match stop_verdict(entry_price, stop_pct, stop_ref) {
                 StopVerdict::Fire => {
                     return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref);
                 }
                 StopVerdict::Suppressed(s) => suppressed = Some(s),
+                StopVerdict::Nothing => {}
+            }
+        }
+        let floor_spread_only_during_grace = hold_sec < cfg.exit_grace_sec
+            && book.is_some_and(|b| {
+                b.has_asks()
+                    && b.best_ask() >= entry_price
+                    && b.mid_price() > Decimal::ZERO
+                    && b.mid_price() > cfg.floor_stop_price
+            });
+        if cfg.floor_stop_price > Decimal::ZERO && !floor_spread_only_during_grace {
+            match floor_stop_verdict(entry_price, cfg.floor_stop_price, stop_ref) {
+                StopVerdict::Fire => {
+                    return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref);
+                }
+                StopVerdict::Suppressed(s) => {
+                    if suppressed.is_none() {
+                        suppressed = Some(s);
+                    }
+                }
                 StopVerdict::Nothing => {}
             }
         }
@@ -1318,10 +1368,28 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                 && b.mid_price() > Decimal::ZERO
                 && pnl_pct(b.mid_price(), entry_price) > -stop_pct
         });
-    if !spread_only_during_grace {
+    if stop_pct > Decimal::ZERO && !spread_only_during_grace {
         match stop_verdict(entry_price, stop_pct, stop_ref) {
             StopVerdict::Fire => return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref),
             StopVerdict::Suppressed(s) => suppressed = Some(s),
+            StopVerdict::Nothing => {}
+        }
+    }
+    let floor_spread_only_during_grace = hold_sec < cfg.exit_grace_sec
+        && book.is_some_and(|b| {
+            b.has_asks()
+                && b.best_ask() >= entry_price
+                && b.mid_price() > Decimal::ZERO
+                && b.mid_price() > cfg.floor_stop_price
+        });
+    if cfg.floor_stop_price > Decimal::ZERO && !floor_spread_only_during_grace {
+        match floor_stop_verdict(entry_price, cfg.floor_stop_price, stop_ref) {
+            StopVerdict::Fire => return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref),
+            StopVerdict::Suppressed(s) => {
+                if suppressed.is_none() {
+                    suppressed = Some(s);
+                }
+            }
             StopVerdict::Nothing => {}
         }
     }

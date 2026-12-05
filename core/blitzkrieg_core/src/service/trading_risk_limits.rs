@@ -620,7 +620,7 @@ impl Core {
             .as_ref()
             .and_then(|e| e.account_trading_windows(&target).cloned())
             .or_else(|| self.config.account_trading_windows.get(&target).cloned())
-            .unwrap_or_default()
+            .unwrap_or_else(crate::risk::trading_window::default_risk_trading_windows)
     }
 
     /// Validate, persist (`account_settings.risk.trading_windows`), and hot-apply

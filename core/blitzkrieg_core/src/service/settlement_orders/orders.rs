@@ -403,15 +403,23 @@ impl Core {
                 if let Some((_, worst)) =
                     self.marketable_walk(o.side, &o.token_id, remaining, cap, now_ms)
                 {
-                    // issue 568 阶段一：追单是同一入腿事实链的续段 —— 其
-                    // 成交/死亡事实必须寻址回声明腿。原腿的 key 已随死亡
-                    // 事实落在簿里；续段 key（{id}:escalated）在此登记。
-                    self.pair_book.bind_continuation(
-                        &o.strategy,
-                        o.account_id.as_str(),
-                        &o.token_id,
-                        &format!("{id}:escalated"),
-                    );
+                    let close_leg = is_close_intent(&o.internal_key);
+                    let escalated_key = if close_leg {
+                        format!("exit-escalated:{id}")
+                    } else {
+                        format!("{id}:escalated")
+                    };
+                    if !close_leg {
+                        // issue 568 阶段一：追单是同一入腿事实链的续段 —— 其
+                        // 成交/死亡事实必须寻址回声明腿。原腿的 key 已随死亡
+                        // 事实落在簿里；续段 key（{id}:escalated）在此登记。
+                        self.pair_book.bind_continuation(
+                            &o.strategy,
+                            o.account_id.as_str(),
+                            &o.token_id,
+                            &escalated_key,
+                        );
+                    }
                     let req = OrderRequest {
                         token_id: o.token_id.clone(),
                         condition_id: o.condition_id.clone(),
@@ -419,11 +427,12 @@ impl Core {
                         mode: FillPolicy::Taker,
                         price: worst,
                         size: remaining,
-                        // Only the engine's ENTRY order is `maker_then_taker`
-                        // (exits are Maker or Taker), so this escalated leg is
-                        // always new exposure and rightly stays subject to the
-                        // kill switch — it is not a close intent (P0 #174).
-                        internal_key: format!("{id}:escalated"),
+                        // #963 parity: a maker-first EXIT (`MakerThenTaker`)
+                        // that hits `WouldCross` MUST keep close-intent status
+                        // (`exit-escalated:{id}`) so kill switch, freeze,
+                        // systemic limits, and duration-family gates never trap
+                        // an exit. Entries keep `{id}:escalated`.
+                        internal_key: escalated_key,
                         strategy: o.strategy.clone(),
                         asset: o.asset.clone(),
                         direction: o.direction.clone(),

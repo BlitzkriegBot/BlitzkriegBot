@@ -171,6 +171,7 @@ fn engine_cfg() -> EngineConfig {
         account_max_shares: std::collections::HashMap::new(),
         strategy_sizes: std::collections::HashMap::new(),
         spot_freshness_max_ms: None,
+        default_trading_windows: None,
     }
 }
 

@@ -32,17 +32,18 @@ export const EXIT_ADVANCED_GROUPS: readonly ExitFieldGroupMeta[] = [
   { id: 'quote-maker', title: '行情保护与挂单出场' },
 ]
 
-/** ExitConfig 全部 35 项的单一真源定义（主视图 3 项 + 高级分组 32 项）。 */
+/** ExitConfig 全部 36 项的单一真源定义（主视图 4 项 + 高级分组 32 项）。 */
 export const EXIT_FIELD_DEFS: readonly ExitFieldDef[] = [
-  // 主视图 3 项
+  // 主视图 4 项
   { key: 'stopLossPct', label: '止损', unit: '%', kind: 'pos-decimal', group: 'main' },
   { key: 'takeProfitPct', label: '止盈', unit: '%', kind: 'pos-decimal', group: 'main' },
   { key: 'ceilingTpPrice', label: '天花板止盈价', hint: '0 = 关闭，买一达此价即吃单落袋', unit: 'USD', kind: 'price', group: 'main' },
+  { key: 'floorStopPrice', label: '地板止损价', hint: '0 = 关闭，价格跌至此价即吃单止损', unit: 'USD', kind: 'price', group: 'main' },
 
   // 1. 时间与基础模式
   { key: 'forceExitSec', label: '到期前强平', hint: '0 = 关闭', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },
   { key: 'minTimeLeftSec', label: '最小剩余时间退出', hint: '0 = 仅到期结算', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },
-  { key: 'holderStopPct', label: '持有到期策略止损', hint: 'holds_to_settlement 保护宽止损', unit: '%', kind: 'pos-decimal', group: 'time-mode' },
+  { key: 'holderStopPct', label: '持有到期策略止损', hint: '0 = 关闭，holds_to_settlement 比例止损', unit: '%', kind: 'nonneg-decimal', group: 'time-mode' },
   { key: 'simpleExitEnabled', label: '简单退出模式', hint: '关 = 启用完整退出梯（棘轮/滞涨/深度）', kind: 'bool', group: 'time-mode' },
   { key: 'exitGraceSec', label: '开仓宽限期', hint: '完整模式生效', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },
 

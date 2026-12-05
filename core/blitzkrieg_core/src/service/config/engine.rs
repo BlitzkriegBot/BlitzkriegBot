@@ -119,13 +119,26 @@ impl CoreConfig {
     /// [`CoreConfig::allow_zero_strategies`] is the acknowledged opt-out.
     pub fn install_engine(&self, core: &mut Core) -> Result<(), String> {
         let mut engine_cfg = self.engine_config();
-        // LIVE safety guard: enforce a 10s spot-freshness ceiling by default so
-        // a stalled Binance/Chainlink feed never lets momentum_ok or bk.spot
-        // trade on stale prices. Dry/backtest stay configurable (None unless set).
-        if core.config().mode == crate::model::Mode::Live
+        // Unified dry/live spot-freshness guard: enforce a 10s spot-freshness
+        // ceiling in BOTH dry and live runtime (outside offline replay) so a
+        // stalled Binance/Chainlink feed never lets momentum_ok or bk.spot
+        // trade on stale prices in either mode.
+        let is_replay = core.replay_sched();
+        if !is_replay
+            && matches!(
+                core.config().mode,
+                crate::model::Mode::Live | crate::model::Mode::Dry
+            )
             && engine_cfg.spot_freshness_max_ms.is_none()
         {
             engine_cfg.spot_freshness_max_ms = Some(10_000);
+        }
+        // Account-level global default risk trading window (00:00–04:00
+        // Asia/Shanghai, UTC+8 Deny) for every account without an explicit
+        // persisted override (including accounts created at runtime).
+        if !is_replay && engine_cfg.default_trading_windows.is_none() {
+            engine_cfg.default_trading_windows =
+                Some(crate::risk::trading_window::default_risk_trading_windows());
         }
         core.enable_engine(crate::engine::Engine::new(engine_cfg));
         // Grid-pool membership and per-account anchors must come from Core's

@@ -347,6 +347,11 @@ impl SqliteStore {
                         exit.ceiling_tp_price = v;
                     }
                 }
+                "floorStopPrice" => {
+                    if let Ok(v) = raw.parse::<Decimal>() {
+                        exit.floor_stop_price = v;
+                    }
+                }
                 "holderStopPct" => {
                     if let Ok(v) = raw.parse::<Decimal>() {
                         exit.holder_stop_pct = v;

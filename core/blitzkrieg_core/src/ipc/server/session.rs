@@ -64,7 +64,17 @@ pub async fn run(
         })?;
     if let Some(raw) = raw {
         match raw.trim() {
-            "true" => config.shadow_evolution_enabled = true,
+            "true" => {
+                if config.low_spec_mode && !config.shadow_evolution_enabled {
+                    eprintln!(
+                        "blitzkrieg-core: low-spec profile kept shadow_evolution OFF \
+                         (ignoring kernel_meta shadow_enabled=true to protect core.lock; \
+                         override via BK_RESOURCE_PROFILE=standard or --shadow-evolution)"
+                    );
+                } else {
+                    config.shadow_evolution_enabled = true;
+                }
+            }
             "false" => config.shadow_evolution_enabled = false,
             other => eprintln!(
                 "blitzkrieg-core: WARNING: kernel_meta shadow_enabled=`{other}` is not \
@@ -440,7 +450,9 @@ pub async fn run(
         }
         eprintln!("blitzkrieg-core: self-driving engine enabled");
     }
-    let read_cache = Arc::new(ReadCache::with_ttl_ms(100));
+    let ui_cache_ttl_ms =
+        i64::try_from(config.performance.ui_polling_interval_ms.max(100)).unwrap_or(i64::MAX);
+    let read_cache = Arc::new(ReadCache::with_ttl_ms(ui_cache_ttl_ms));
     read_cache.set_ready_meta(ReadyMeta {
         mode: core.mode(),
         started_at_ms: core.started_at_ms(),

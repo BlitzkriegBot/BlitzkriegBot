@@ -174,29 +174,75 @@ use bin_support::subcommands::{
     run_replay_near_miss,
 };
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // Detect host CPU/RAM and resolve the Elastic Architecture performance
+    // profile BEFORE building the Tokio runtime so blocking thread pools and
+    // log filters are physically pruned at startup (zero resource occupation).
+    let host_profile = blitzkrieg_core::host_profile::ResourceProfileDecision::detect_from_env();
+    let toml_perf = std::env::var("BK_PERFORMANCE_CONFIG")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .and_then(
+            |p| match blitzkrieg_core::host_profile::PerformanceConfig::load_from_toml_path(
+                std::path::Path::new(&p),
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("blitzkrieg-core: WARNING {e} — using profile defaults");
+                    None
+                }
+            },
+        );
+    let perf =
+        blitzkrieg_core::host_profile::PerformanceConfig::resolve(host_profile, toml_perf, |k| {
+            std::env::var(k).ok()
+        });
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .max_blocking_threads(perf.max_blocking_threads)
+        .build()?;
+    rt.block_on(async_main(host_profile, perf))
+}
+
+async fn async_main(
+    host_profile: blitzkrieg_core::host_profile::ResourceProfileDecision,
+    perf: blitzkrieg_core::host_profile::PerformanceConfig,
+) -> anyhow::Result<()> {
     // Install an explicit process-wide rustls CryptoProvider before any WS/HTTP
     // TLS handshake runs. The workspace links both reqwest 0.13 (aws-lc-rs) and
     // teloxide-core/reqwest 0.12 (ring); without an explicit default, rustls 0.23
     // panics inside tokio-tungstenite on the first TLS connection.
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    // #184: INFO by default, not ERROR — `EnvFilter::from_default_env()` with no
-    // RUST_LOG kept only ERROR, so a deployed run's warn/error breadcrumbs never
-    // reached the run log while the process looked healthy. An explicit RUST_LOG
-    // still wins outright. `logging` is the one spelling of that rule; the
-    // effective level is echoed below so the run log states it.
+    // #184: INFO by default on Standard hosts, WARN on LowSpec hosts (cuts
+    // 5x/sec poll INFO spam). An explicit RUST_LOG always wins outright.
+    let rust_log_explicit = std::env::var("RUST_LOG")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let (env_filter, eff_level, eff_source) = if rust_log_explicit {
+        (
+            blitzkrieg_core::logging::log_filter(),
+            blitzkrieg_core::logging::effective_level(),
+            blitzkrieg_core::logging::level_source(),
+        )
+    } else if host_profile.profile.is_low_spec() || perf.log_level != "info" {
+        let filter = tracing_subscriber::EnvFilter::try_new(&perf.log_level)
+            .unwrap_or_else(|_| blitzkrieg_core::logging::log_filter());
+        (filter, perf.log_level.clone(), "performance")
+    } else {
+        (
+            blitzkrieg_core::logging::log_filter(),
+            blitzkrieg_core::logging::effective_level(),
+            blitzkrieg_core::logging::level_source(),
+        )
+    };
     tracing_subscriber::fmt()
-        .with_env_filter(blitzkrieg_core::logging::log_filter())
+        .with_env_filter(env_filter)
         .with_writer(blitzkrieg_core::logging::NonBlockingStderr::spawn(4096))
         .with_ansi(false)
         .init();
-    eprintln!(
-        "blitzkrieg-core: log level {} (source: {})",
-        blitzkrieg_core::logging::effective_level(),
-        blitzkrieg_core::logging::level_source()
-    );
+    eprintln!("blitzkrieg-core: log level {eff_level} (source: {eff_source})");
 
     // Configuration is loaded BEFORE the arguments, because the arguments are
     // resolved against it (CLI > env > default).
@@ -1038,6 +1084,69 @@ async fn main() -> anyhow::Result<()> {
     // `Core::new` reads them, restore and the first append write them — so the
     // latch is taken HERE. That placement is the whole reason a refused boot
     // writes nothing: no lock file, no ledger line, no side file, anywhere.
+    // Apply Elastic Architecture performance profile (already resolved before
+    // Tokio runtime startup). Explicit CLI flags still win over auto-shedding.
+    config.low_spec_mode = host_profile.profile.is_low_spec();
+    config.performance = perf.clone();
+    let effective_tick_ms = args.tick_ms.max(perf.housekeeping_tick_ms);
+    let mut shed: Vec<&'static str> = Vec::new();
+    if !perf.enable_event_archive
+        && args.event_archive.is_none()
+        && config.event_archive_path.is_some()
+    {
+        config.event_archive_path = None;
+        config.event_archive_max_mb = 0;
+        config.event_archive_rotate_mb = 0;
+        config.event_archive_min_free_mb = 0;
+        shed.push("event_archive=off");
+    }
+    if !perf.enable_near_miss && args.near_miss_path.is_none() && config.near_miss_path.is_some() {
+        config.near_miss_path = None;
+        shed.push("near_miss=off");
+    }
+    if !perf.enable_shadow_engine && !args.shadow_evolution {
+        config.shadow_evolution_enabled = false;
+        shed.push("shadow_engine=off");
+    }
+    if !perf.enable_ml_inference {
+        shed.push("ml_inference=off");
+    }
+    if !perf.enable_kline_preview {
+        shed.push("kline_preview=off");
+    }
+    if config.audit_interval_sec > 0 && config.audit_interval_sec < perf.audit_interval_sec {
+        config.audit_interval_sec = perf.audit_interval_sec;
+        shed.push("audit=60s");
+    }
+    if effective_tick_ms != args.tick_ms {
+        shed.push("tick_floor=50ms");
+    }
+    if host_profile.profile.is_low_spec() {
+        eprintln!(
+            "blitzkrieg-core: WARNING low-spec host detected (source={}, cpu={} ram={}MB) — \
+             Elastic Low-Spec Mode active [{}]; ui_cache={}ms log={} db_pool={} blocking_threads={}; \
+             trading/OME/exits/risk/ledger unchanged (override: BK_RESOURCE_PROFILE=standard)",
+            host_profile.source,
+            host_profile.resources.cpu_cores,
+            host_profile.resources.ram_mb,
+            shed.join(", "),
+            perf.ui_polling_interval_ms,
+            perf.log_level,
+            perf.max_db_connections,
+            perf.max_blocking_threads
+        );
+    } else {
+        eprintln!(
+            "blitzkrieg-core: resource profile=standard (source={}, cpu={} ram={}MB, \
+             ui_cache={}ms, blocking_threads={})",
+            host_profile.source,
+            host_profile.resources.cpu_cores,
+            host_profile.resources.ram_mb,
+            perf.ui_polling_interval_ms,
+            perf.max_blocking_threads
+        );
+    }
+
     let mode_str = match mode {
         Mode::Dry => "dry",
         Mode::Live => "live",
@@ -1370,7 +1479,7 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    server::run(args.socket.clone(), config, args.tick_ms, rx, registry).await?;
+    server::run(args.socket.clone(), config, effective_tick_ms, rx, registry).await?;
     eprintln!("blitzkrieg-core stopped");
     Ok(())
 }

@@ -266,6 +266,77 @@ pub fn is_tick_lag_stale(tick_ts_ms: i64, now_ms: i64, budget_ms: i64) -> bool {
     budget_ms > 0 && tick_ts_ms >= MIN_EPOCH_MS && now_ms.saturating_sub(tick_ts_ms) > budget_ms
 }
 
+/// Drain and coalesce a burst of queued `FeedEvent`s into a single latest-per-token
+/// batch so WebSocket bursts never back up the FIFO channel behind `core.lock()`.
+///
+/// Latest update wins per `token_id` while preserving any earlier `Some(min_order_size)`
+/// in the same burst when a subsequent WS delta omits it (`None`). `FeedEvent::Info`
+/// items encountered in the burst are logged immediately.
+fn coalesce_feed_burst(
+    first: FeedEvent,
+    ev_rx: &mut mpsc::Receiver<FeedEvent>,
+) -> Option<(Vec<BookUpdate>, i64, usize)> {
+    let mut by_token: std::collections::HashMap<String, BookUpdate> =
+        std::collections::HashMap::new();
+    let mut latest_ts_ms: i64 = 0;
+    let mut frames: usize = 0;
+
+    let mut fold = |ev: FeedEvent| match ev {
+        FeedEvent::Book {
+            token_id,
+            bids,
+            asks,
+            now_ms,
+        } => {
+            frames += 1;
+            latest_ts_ms = latest_ts_ms.max(now_ms);
+            let prev_min = by_token.get(&token_id).and_then(|u| u.min_order_size);
+            by_token.insert(
+                token_id.clone(),
+                BookUpdate {
+                    token_id,
+                    bids,
+                    asks,
+                    ts_ms: now_ms,
+                    min_order_size: prev_min,
+                },
+            );
+        }
+        FeedEvent::Books { books, now_ms } => {
+            frames += 1;
+            latest_ts_ms = latest_ts_ms.max(now_ms);
+            for (token_id, min_order_size, bids, asks) in books {
+                let merged_min = min_order_size
+                    .or_else(|| by_token.get(&token_id).and_then(|u| u.min_order_size));
+                by_token.insert(
+                    token_id.clone(),
+                    BookUpdate {
+                        token_id,
+                        bids,
+                        asks,
+                        ts_ms: now_ms,
+                        min_order_size: merged_min,
+                    },
+                );
+            }
+        }
+        FeedEvent::Info(msg) => {
+            tracing::info!(feed = %msg, "feed");
+        }
+    };
+
+    fold(first);
+    while let Ok(next) = ev_rx.try_recv() {
+        fold(next);
+    }
+
+    if by_token.is_empty() {
+        None
+    } else {
+        Some((by_token.into_values().collect(), latest_ts_ms, frames))
+    }
+}
+
 /// Run all feeds, forwarding every update to the [`MarketHost`]. `token_ids` is
 /// the initial subscription set; the caller may add more via [`FeedHandle`].
 pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> FeedHandle {
@@ -273,67 +344,30 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
     let max_tick_lag_ms =
         resolve_max_tick_lag_ms(std::env::var("BK_MAX_TICK_LAG_MS").ok().as_deref());
 
-    // Event pump: feed → host (the market seam).
+    // Event pump: feed → host (the market seam). Drains and coalesces any
+    // queued WS/REST burst per token before acquiring `core.lock()` once.
     {
         let host = host.clone();
         let mut ev_rx = ev_rx;
         tokio::spawn(async move {
             while let Some(ev) = ev_rx.recv().await {
+                let Some((updates, latest_ts_ms, frames)) = coalesce_feed_burst(ev, &mut ev_rx)
+                else {
+                    continue;
+                };
                 let dequeue_now = blitzkrieg_bk_contract::net::now_ms();
-                match ev {
-                    FeedEvent::Book {
-                        token_id,
-                        bids,
-                        asks,
-                        now_ms,
-                    } => {
-                        if is_tick_lag_stale(now_ms, dequeue_now, max_tick_lag_ms) {
-                            tracing::warn!(
-                                token_id = %token_id,
-                                tick_ts_ms = now_ms,
-                                lag_ms = dequeue_now.saturating_sub(now_ms),
-                                budget_ms = max_tick_lag_ms,
-                                "stale book tick dropped at feed dequeue"
-                            );
-                            continue;
-                        }
-                        host.on_book(BookUpdate {
-                            token_id,
-                            bids,
-                            asks,
-                            ts_ms: now_ms,
-                            min_order_size: None,
-                        })
-                        .await;
-                    }
-                    // 盘口批次原子化：整批一次进核（单锁、单批次时间戳）。
-                    FeedEvent::Books { books, now_ms } => {
-                        if is_tick_lag_stale(now_ms, dequeue_now, max_tick_lag_ms) {
-                            tracing::warn!(
-                                batch_len = books.len(),
-                                tick_ts_ms = now_ms,
-                                lag_ms = dequeue_now.saturating_sub(now_ms),
-                                budget_ms = max_tick_lag_ms,
-                                "stale book batch dropped at feed dequeue"
-                            );
-                            continue;
-                        }
-                        let updates: Vec<BookUpdate> = books
-                            .into_iter()
-                            .map(|(token_id, min_order_size, bids, asks)| BookUpdate {
-                                token_id,
-                                bids,
-                                asks,
-                                ts_ms: now_ms,
-                                min_order_size,
-                            })
-                            .collect();
-                        host.on_books(updates, now_ms).await;
-                    }
-                    FeedEvent::Info(msg) => {
-                        tracing::info!(feed = %msg, "feed");
-                    }
+                if is_tick_lag_stale(latest_ts_ms, dequeue_now, max_tick_lag_ms) {
+                    tracing::warn!(
+                        batch_len = updates.len(),
+                        coalesced_frames = frames,
+                        tick_ts_ms = latest_ts_ms,
+                        lag_ms = dequeue_now.saturating_sub(latest_ts_ms),
+                        budget_ms = max_tick_lag_ms,
+                        "stale book batch dropped at feed dequeue"
+                    );
+                    continue;
                 }
+                host.on_books(updates, latest_ts_ms).await;
             }
         });
     }
@@ -1751,5 +1785,68 @@ mod tests {
         assert_eq!(resolve_max_tick_lag_ms(None), 500);
         assert_eq!(resolve_max_tick_lag_ms(Some("200")), 200);
         assert_eq!(resolve_max_tick_lag_ms(Some("0")), 0);
+    }
+
+    #[tokio::test]
+    async fn coalesce_feed_burst_keeps_latest_per_token_and_preserves_min_size() {
+        let (tx, mut rx) = mpsc::channel::<FeedEvent>(16);
+        let a = token(1);
+        let b = token(2);
+
+        tx.send(FeedEvent::Books {
+            books: vec![(
+                a.clone(),
+                Some(dec("5")),
+                vec![(dec("0.40"), dec("10"))],
+                vec![(dec("0.50"), dec("5"))],
+            )],
+            now_ms: 1_000,
+        })
+        .await
+        .unwrap();
+        tx.send(FeedEvent::Info("ignored in coalesced batch".to_string()))
+            .await
+            .unwrap();
+        tx.send(FeedEvent::Books {
+            books: vec![
+                (
+                    a.clone(),
+                    None,
+                    vec![(dec("0.42"), dec("12"))],
+                    vec![(dec("0.48"), dec("8"))],
+                ),
+                (
+                    b.clone(),
+                    Some(dec("10")),
+                    vec![(dec("0.51"), dec("20"))],
+                    vec![(dec("0.59"), dec("15"))],
+                ),
+            ],
+            now_ms: 1_050,
+        })
+        .await
+        .unwrap();
+
+        let first = rx.recv().await.unwrap();
+        let (updates, latest_ts, frames) =
+            coalesce_feed_burst(first, &mut rx).expect("coalesced batch");
+        assert_eq!(frames, 2);
+        assert_eq!(latest_ts, 1_050);
+        assert_eq!(updates.len(), 2);
+
+        let by_tok: HashMap<String, BookUpdate> = updates
+            .into_iter()
+            .map(|u| (u.token_id.clone(), u))
+            .collect();
+        let ua = by_tok.get(&a).expect("token a");
+        assert_eq!(ua.bids, vec![(dec("0.42"), dec("12"))]);
+        assert_eq!(ua.asks, vec![(dec("0.48"), dec("8"))]);
+        assert_eq!(
+            ua.min_order_size,
+            Some(dec("5")),
+            "WS delta with None must preserve earlier min_order_size in the same burst"
+        );
+        let ub = by_tok.get(&b).expect("token b");
+        assert_eq!(ub.min_order_size, Some(dec("10")));
     }
 }

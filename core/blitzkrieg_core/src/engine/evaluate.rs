@@ -1202,7 +1202,11 @@ impl Engine {
         strategy: &str,
         now_ms: i64,
     ) -> Result<(), String> {
-        let Some(tw) = self.trading_windows.get(account_id) else {
+        let Some(tw) = self
+            .trading_windows
+            .get(account_id)
+            .or(self.cfg.default_trading_windows.as_ref())
+        else {
             return Ok(());
         };
         tw.check_entry(strategy, now_ms)

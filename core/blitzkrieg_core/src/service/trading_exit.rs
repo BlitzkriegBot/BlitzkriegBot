@@ -189,7 +189,23 @@ impl Core {
                 effect: "live",
             });
         }
-        plan_pos_dec(
+        if let Some(v) = patch.floor_stop_price {
+            if v < Decimal::ZERO || v > Decimal::ONE {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "floorStopPrice must be in [0, 1] (0 = off), got {v}; nothing was applied"
+                    ),
+                ));
+            }
+            changes.push(ExitSetChange {
+                field: "floorStopPrice",
+                from: current.floor_stop_price.to_string(),
+                to: v.to_string(),
+                effect: "live",
+            });
+        }
+        plan_nonneg_dec(
             &mut changes,
             "holderStopPct",
             current.holder_stop_pct,

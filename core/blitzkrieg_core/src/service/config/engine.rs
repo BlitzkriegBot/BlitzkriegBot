@@ -123,7 +123,8 @@ impl CoreConfig {
         // ceiling in BOTH dry and live runtime (outside offline replay) so a
         // stalled Binance/Chainlink feed never lets momentum_ok or bk.spot
         // trade on stale prices in either mode.
-        if !core.replay_sched()
+        let is_replay = core.replay_sched();
+        if !is_replay
             && matches!(
                 core.config().mode,
                 crate::model::Mode::Live | crate::model::Mode::Dry
@@ -131,6 +132,13 @@ impl CoreConfig {
             && engine_cfg.spot_freshness_max_ms.is_none()
         {
             engine_cfg.spot_freshness_max_ms = Some(10_000);
+        }
+        // Account-level global default risk trading window (00:00–04:00
+        // Asia/Shanghai, UTC+8 Deny) for every account without an explicit
+        // persisted override (including accounts created at runtime).
+        if !is_replay && engine_cfg.default_trading_windows.is_none() {
+            engine_cfg.default_trading_windows =
+                Some(crate::risk::trading_window::default_risk_trading_windows());
         }
         core.enable_engine(crate::engine::Engine::new(engine_cfg));
         // Grid-pool membership and per-account anchors must come from Core's
@@ -152,34 +160,12 @@ impl CoreConfig {
         // into `core.config()` (not `&self`). Push them into the newly
         // installed engine so non-default accounts execute with their own
         // stored knobs from the first cycle.
-        let is_replay = core.replay_sched();
-        let account_ids: Vec<String> = core
-            .accounts
-            .account_list()
-            .into_iter()
-            .map(|a| a.id.to_string())
-            .collect();
         if let Some(e) = core.engine.as_mut() {
             for (acct, &pct) in &live.account_size_pct {
                 e.set_account_size_pct(acct, pct);
             }
             for (acct, tw) in &live.account_trading_windows {
                 e.set_account_trading_windows(acct, tw.clone());
-            }
-            // Default risk blackout window (00:00–04:00 Asia/Shanghai, UTC+8)
-            // for all accounts without an explicit stored override (outside
-            // offline historical replay).
-            if !is_replay {
-                let default_tw = crate::risk::trading_window::default_risk_trading_windows();
-                let default_acct = crate::model::default_account_id().to_string();
-                if !live.account_trading_windows.contains_key(&default_acct) {
-                    e.set_account_trading_windows(&default_acct, default_tw.clone());
-                }
-                for id in &account_ids {
-                    if !live.account_trading_windows.contains_key(id.as_str()) {
-                        e.set_account_trading_windows(id, default_tw.clone());
-                    }
-                }
             }
             let mut band_accounts: std::collections::HashSet<&str> = live
                 .account_min_shares

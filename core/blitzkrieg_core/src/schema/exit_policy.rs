@@ -27,7 +27,10 @@ pub struct SetExitParams {
     /// 价格天花板止盈（绝对价格，0 = 关闭，出厂 0.98）。
     #[serde(default, with = "crate::decimal::opt")]
     pub ceiling_tp_price: Option<Decimal>,
-    /// 持有到期策略保护止损带宽（%，出厂 50）。
+    /// 价格地板止损（绝对价格，0 = 关闭，出厂 0.15）。
+    #[serde(default, with = "crate::decimal::opt")]
+    pub floor_stop_price: Option<Decimal>,
+    /// 持有到期策略比例止损（%，0 = 关闭，出厂 0；改用地板止损价兜底）。
     #[serde(default, with = "crate::decimal::opt")]
     pub holder_stop_pct: Option<Decimal>,
     /// 强平秒数（轮剩余时间降到该值即硬性离场）。0 = 关闭强平。
@@ -135,6 +138,7 @@ impl SetExitParams {
         self.stop_loss_pct.is_none()
             && self.take_profit_pct.is_none()
             && self.ceiling_tp_price.is_none()
+            && self.floor_stop_price.is_none()
             && self.holder_stop_pct.is_none()
             && self.force_exit_sec.is_none()
             && self.min_time_left_sec.is_none()

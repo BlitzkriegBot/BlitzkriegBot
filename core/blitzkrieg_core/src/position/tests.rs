@@ -1208,7 +1208,15 @@ fn a_strategy_trailing_declaration_overrides_the_kernel_value_for_its_positions(
 /// unrealized; only a real slide to zero (−50%) may be cut.
 #[test]
 fn a_holder_declaration_widens_the_protective_stop_for_its_positions() {
-    let mut pm = PositionManager::new(PositionConfig::default());
+    let exit = ExitConfig {
+        holder_stop_pct: dec!(50),
+        floor_stop_price: Decimal::ZERO,
+        ..Default::default()
+    };
+    let mut pm = PositionManager::new(PositionConfig {
+        exit: exit.clone(),
+        ..Default::default()
+    });
     // lua_momentum declared; the default fixture strategy did not.
     pm.set_holder_stop_overrides(
         [("holder".into(), pm.config.exit.holder_stop_pct)]
@@ -1251,7 +1259,10 @@ fn a_holder_declaration_widens_the_protective_stop_for_its_positions() {
     // Near expiry (inside the 300 s tightening ramp): the ramp's floor would
     // pull a widened stop back to ~10% — the holder's width stays FLAT, so
     // the very same drift is still not exitable.
-    let mut pm2 = PositionManager::new(PositionConfig::default());
+    let mut pm2 = PositionManager::new(PositionConfig {
+        exit: exit.clone(),
+        ..Default::default()
+    });
     pm2.set_holder_stop_overrides(
         [("holder".into(), pm2.config.exit.holder_stop_pct)]
             .into_iter()
@@ -1269,7 +1280,10 @@ fn a_holder_declaration_widens_the_protective_stop_for_its_positions() {
 
     // Containment still bites: a slide past the wide width (0.40 → 0.18 is
     // −55% > 50%) IS cut — the compromise is a wider stop, not no stop.
-    let mut pm3 = PositionManager::new(PositionConfig::default());
+    let mut pm3 = PositionManager::new(PositionConfig {
+        exit,
+        ..Default::default()
+    });
     pm3.set_holder_stop_overrides(
         [("holder".into(), pm3.config.exit.holder_stop_pct)]
             .into_iter()

@@ -593,7 +593,10 @@ mod tests {
     /// the same discipline the position walker enforces.
     #[test]
     fn holder_projection_binds_the_wide_containment_stop() {
-        let (mut ledger, risk, breaker, exit_cfg, tokens) = setup();
+        let (mut ledger, risk, breaker, mut exit_cfg, tokens) = setup();
+        // Pin an explicit holder_stop_pct (factory default is 0 = off,
+        // superseded by absolute floor_stop_price = 0.15).
+        exit_cfg.holder_stop_pct = dec!(50);
         let mut c = ctx(&mut ledger, &risk, &breaker, &exit_cfg, &tokens);
         c.strategy_holds_to_settlement = true;
         let out = process_intent(

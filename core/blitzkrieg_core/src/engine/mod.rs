@@ -113,6 +113,10 @@ pub struct EngineConfig {
     /// a present override is always clamped so it can never exceed the global
     /// risk values — global is both the fallback and the ceiling.
     pub strategy_sizes: HashMap<String, StrategySize>,
+    /// Account-level global default trading window applied to every account
+    /// without an explicit persisted override (including accounts created at
+    /// runtime). `None` in offline historical replay / synthetic tests.
+    pub default_trading_windows: Option<crate::risk::trading_window::AccountTradingWindows>,
 }
 
 /// Optional per-strategy sizing knobs (E2-a). Every field is optional; `None`
@@ -218,6 +222,7 @@ impl Default for EngineConfig {
             account_max_shares: HashMap::new(),
             strategy_sizes: HashMap::new(),
             spot_freshness_max_ms: None,
+            default_trading_windows: None,
         }
     }
 }
@@ -1696,6 +1701,7 @@ mod tests {
             account_max_shares: HashMap::new(),
             strategy_sizes: HashMap::new(),
             spot_freshness_max_ms: None,
+            default_trading_windows: None,
         }
     }
 

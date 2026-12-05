@@ -48,7 +48,14 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
     let mut no_strategy_dir = false;
     let mut lua_strategy_dir: Option<String> = None;
     let mut no_lua_strategy_dir = false;
-    let mut engine = false;
+    // The engine is ON by default: a deployment that reaches this parser has
+    // already chosen a mode, and a process that loads strategies but never
+    // evaluates them reports itself healthy while trading nothing. `--engine`
+    // stays accepted (idempotent) so existing supervisor argv keeps working;
+    // `--no-engine` is the explicit opt-out, and `BK_AUTO_STRATEGY_ROUTE=0`
+    // remains the one-shot kill switch (checked where routing is applied).
+    let mut engine = true;
+    let mut no_engine = false;
     // File-settable settings are collected as Option so the precedence chain can
     // resolve them at the end; a concrete default would erase the "was this flag
     // given?" question that TOML-vs-CLI depends on.
@@ -245,6 +252,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
             }
             "--no-auto-exits" => auto_exits = false,
             "--engine" => engine = true,
+            "--no-engine" => no_engine = true,
             "--feed-ws" => feed_ws = true,
             "--replay" => replay = Some(path_value!(it, "--replay")),
             "--replay-near-miss" => replay_near_miss = Some(path_value!(it, "--replay-near-miss")),
@@ -1312,7 +1320,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         daily_loss_pct: daily_loss_pct.value,
         daily_loss_source: daily_loss_usd.source,
         daily_loss_echo,
-        engine,
+        engine: engine && !no_engine,
         min_round_age,
         min_time_left,
         trend_confirm,

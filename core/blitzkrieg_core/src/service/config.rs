@@ -71,7 +71,7 @@ pub struct CoreConfig {
     pub strategy_round_families: HashMap<String, i64>,
     /// Fallback round length for accounts without an explicit
     /// `ACCOUNT_<ID>_ROUND_DURATION_SEC`. Populated from
-    /// `ACCOUNT_DEFAULT_ROUND_DURATION_SEC` env key (default 900), or from
+    /// `ACCOUNT_DEFAULT_ROUND_DURATION_SEC` env key (default 300), or from
     /// the deprecated `RUNTIME_ROUND_DURATION_SEC` with a deprecation warning.
     pub default_round_duration_sec: i64,
     /// Deprecated: kept for test compatibility. Use `default_round_duration_sec`
@@ -681,8 +681,8 @@ impl Default for CoreConfig {
             // #1170 (方案 A): empty = every strategy unbound (the historic
             // whole-table dispatch).
             strategy_round_families: HashMap::new(),
-            default_round_duration_sec: 900,
-            round_duration_sec: 900,
+            default_round_duration_sec: 300,
+            round_duration_sec: 300,
             allowed_round_secs: Vec::new(),
             round_labels: BTreeMap::new(),
             runtime_config_path: None,

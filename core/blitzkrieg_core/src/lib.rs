@@ -74,6 +74,7 @@ pub mod execution_policy;
 pub mod exit_fees;
 pub mod exit_policy;
 pub mod extension;
+pub mod fee_audit;
 /// #426: cross-venue hedge execution — the atomic two-leg state machine,
 /// the fully-fee-loaded feasibility gate, and the hedge audit trail. The
 /// stage-3 mapping (`blitzkrieg_market_api::unified`) is the ONLY way in:
@@ -146,7 +147,9 @@ pub mod sre;
 /// runtime; SQLite (`config.db_path`) is the durable write face.
 pub mod store;
 pub mod strategies;
+pub mod strategy_attribution;
 pub mod strategy_engine;
+pub mod strategy_lifecycle;
 pub mod strategy_state;
 #[cfg(test)]
 pub(crate) mod test_fixtures;

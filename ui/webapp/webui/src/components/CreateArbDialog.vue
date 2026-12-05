@@ -307,7 +307,7 @@ watch(
     } else if (list.length === 1) {
       selectedRoundSec.value = list[0]
     } else if (!selectedRoundSec.value || !list.includes(selectedRoundSec.value)) {
-      selectedRoundSec.value = list.includes(900) ? 900 : list[0]
+      selectedRoundSec.value = list.includes(300) ? 300 : list[0]
     }
   },
   { immediate: true },

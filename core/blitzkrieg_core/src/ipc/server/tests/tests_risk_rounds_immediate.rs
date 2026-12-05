@@ -316,8 +316,8 @@ async fn round_duration_set_refused_when_flag_locked() {
     .await;
     assert_eq!(
         after["result"]["engineActiveSec"],
-        serde_json::json!(900),
-        "the grid must not switch under flag_locked: {after}"
+        serde_json::json!(300),
+        "the grid must not switch under flag_locked, and the factory grid is 5m: {after}"
     );
 }
 
@@ -417,7 +417,7 @@ async fn round_duration_set_unfilled_close_refuses_and_keeps_grid() {
     .await;
     assert_eq!(
         after["result"]["engineActiveSec"],
-        serde_json::json!(900),
+        serde_json::json!(300),
         "the grid must not switch when the close did not complete: {after}"
     );
 }
@@ -498,8 +498,8 @@ async fn round_duration_set_reset_closes_positions_and_clears_grid() {
     assert_eq!(reset["result"]["reset"], serde_json::json!(true));
     assert_eq!(
         reset["result"]["nextSessionSec"],
-        serde_json::json!(900),
-        "reset falls back to the default grid: {reset}"
+        serde_json::json!(300),
+        "reset falls back to the compiled default grid: {reset}"
     );
     assert_eq!(
         positions_len(&core, &registry, &peer).await,
@@ -522,8 +522,8 @@ async fn round_duration_set_reset_closes_positions_and_clears_grid() {
     );
     assert_eq!(
         after["result"]["engineActiveSec"],
-        serde_json::json!(900),
-        "the engine clock returns to the default grid: {after}"
+        serde_json::json!(300),
+        "the engine clock returns to the compiled default grid: {after}"
     );
     let env_text = std::fs::read_to_string(&env_path).unwrap_or_default();
     assert!(
@@ -627,7 +627,7 @@ async fn round_duration_set_refuses_off_whitelist_before_touching_positions() {
     .await;
     assert_eq!(
         after["result"]["engineActiveSec"],
-        serde_json::json!(900),
+        serde_json::json!(300),
         "the grid must not switch: {after}"
     );
     let env_text = std::fs::read_to_string(&env_path).unwrap_or_default();

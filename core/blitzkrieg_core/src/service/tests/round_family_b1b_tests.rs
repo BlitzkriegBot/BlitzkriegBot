@@ -157,7 +157,11 @@ fn a_placed_order_carries_its_family_stamp() {
     // A token belonging to NO live market falls back to the global grid.
     c.place(order("ghost-up", "k3"), 0, 3).unwrap();
     let o = &c.list_orders()[2];
-    assert_eq!(o.round_duration_sec, 900, "no market: the global grid");
+    assert_eq!(
+        o.round_duration_sec,
+        crate::scanner::ScannerConfig::default().round_duration_sec,
+        "no market: the global grid (the compiled default, not a hardcoded family)"
+    );
 }
 
 #[test]

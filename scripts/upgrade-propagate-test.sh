@@ -114,8 +114,11 @@ check "no config dir is staged at all (#763)" "0" \
   "$(find "$STAGE" -name '*.toml' | wc -l | tr -d ' ')"
 check_same "bundle staged" "$BUILD_WT/$DIST_DIR/index.html" "$STAGE/dist/index.html"
 check_same "nested bundle file staged" "$BUILD_WT/$DIST_DIR/bundle.js" "$STAGE/dist/bundle.js"
-# 4 binaries + 2 cdylibs + dylibs.list + 2 bundle files.
-check "staged file count" "9" "$(find "$STAGE" -type f | wc -l | tr -d ' ')"
+# 4 binaries + 2 cdylibs + dylibs.list + 2 bundle files + build-profile.txt.
+check "staged file count" "10" "$(find "$STAGE" -type f | wc -l | tr -d ' ')"
+# The profile record is the only provenance an operator has after an upgrade:
+# it must name the shipped profile, not just exist.
+check "staged build profile says release" "profile=release" "$(head -1 "$STAGE/build-profile.txt")"
 if ( BUILD_WT="$tmp/empty-build" ua_stage ) >/dev/null 2>&1; then
   no "an empty build is refused" "non-zero exit" "exit 0"
 else
@@ -497,6 +500,24 @@ if sh "$here/upgrade.sh" --low-mem --no-low-mem --help >/dev/null 2>&1; then
 else
   no "cli: --low-mem and --no-low-mem parse cleanly" "exit 0" "non-zero"
 fi
+
+# Memory verdict: 0 = fits, 1 = fits but Swap-backed, 2 = the OOM killer wins.
+# The refusal path must exist offline: it is what stops a 1GB VPS from spending
+# an hour compiling before being killed at link time with no explanation.
+rc=0; ua_build_mem_verdict 1024 0 >/dev/null 2>&1 || rc=$?
+check "mem verdict: 1GB RAM and no swap is refused" "2" "$rc"
+rc=0; ua_build_mem_verdict 2048 0 >/dev/null 2>&1 || rc=$?
+check "mem verdict: 2GB RAM and no swap builds but is tight" "1" "$rc"
+rc=0; ua_build_mem_verdict 1024 1024 >/dev/null 2>&1 || rc=$?
+check "mem verdict: 1GB RAM plus 1GB swap builds but is tight" "1" "$rc"
+rc=0; ua_build_mem_verdict 1024 4096 >/dev/null 2>&1 || rc=$?
+check "mem verdict: 1GB RAM plus 4GB swap is comfortable" "0" "$rc"
+rc=0; ua_build_mem_verdict 4096 0 >/dev/null 2>&1 || rc=$?
+check "mem verdict: 4GB RAM and no swap is comfortable" "0" "$rc"
+rc=0; ua_build_mem_verdict 0 0 >/dev/null 2>&1 || rc=$?
+check "mem verdict: undetectable memory is refused, not assumed fine" "2" "$rc"
+rc=0; ua_build_mem_verdict 512 512 >/dev/null 2>&1 || rc=$?
+check "mem verdict: 1GB total is still refused" "2" "$rc"
 
 printf '\n%s\n' "upgrade-propagate: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] || exit 1

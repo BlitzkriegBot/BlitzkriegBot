@@ -290,7 +290,7 @@ daily_loss_usd=0\n\
 daily_loss_pct=20\n\
 daily_loss_source=default\n\
 daily_loss_echo[0]=daily loss breaker: absolute cap $0 (default), relative cap 20% of the day's opening cash equity (default); the TIGHTER applies, 0 = off\n\
-engine=false\n\
+engine=true\n\
 min_round_age=30\n\
 min_time_left=180\n\
 trend_confirm=60\n\
@@ -310,7 +310,7 @@ feed_ws=false\n\
 net_check=false\n\
 replay=None\n\
 replay_near_miss=None\n\
-round_sec=900\n\
+round_sec=300\n\
 near_miss_path=None\n\
 trade_log=None\n\
 no_trade_log=false\n\
@@ -537,7 +537,7 @@ fn snapshot_single_flag_moves_exactly_its_own_lines() {
 
 #[test]
 fn snapshot_env_layer_is_visible_and_cli_outranks_it() {
-    let env = env_of(&[("BK_ROUND_SEC", "300"), ("BK_SIZE_PCT", "7.5")]);
+    let env = env_of(&[("BK_ROUND_SEC", "900"), ("BK_SIZE_PCT", "7.5")]);
     let base = snapshot(&parse_args(&[], &EnvVars::default()));
     // env supplies: the value lines AND the report's (env) lines move, and
     // nothing else does.
@@ -548,11 +548,11 @@ fn snapshot_env_layer_is_visible_and_cli_outranks_it() {
         ["size_pct", "sizing_echo", "round_sec", "config_report"],
         "the env layer must move ONLY the keys it owns"
     );
-    assert_eq!(moved(&d, "round_sec"), ("900", "300"));
+    assert_eq!(moved(&d, "round_sec"), ("300", "900"));
     assert_eq!(moved(&d, "size_pct"), ("0", "7.5"));
     assert_eq!(
         moved(&d, "config_report").1,
-        "engine.round_sec=300 (env); engine.size_pct=7.5 (env)"
+        "engine.round_sec=900 (env); engine.size_pct=7.5 (env)"
     );
     let echo = moved(&d, "sizing_echo").1;
     assert!(
@@ -570,7 +570,7 @@ fn snapshot_env_layer_is_visible_and_cli_outranks_it() {
         changed_keys(&d),
         ["size_pct", "sizing_echo", "round_sec", "config_report"]
     );
-    assert_eq!(moved(&d, "round_sec"), ("900", "60"));
+    assert_eq!(moved(&d, "round_sec"), ("300", "60"));
     assert_eq!(moved(&d, "size_pct"), ("0", "7.5"));
     assert_eq!(
         moved(&d, "config_report").1,

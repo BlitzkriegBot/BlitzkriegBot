@@ -129,7 +129,9 @@ check('nested workspace locks track the root version', () => {
   }
   const stale = [];
   let inspected = 0;
-  for (const dir of excluded) {
+  // Also guard standalone test-fixture workspaces built with `--locked` in CI.
+  const lockDirs = [...new Set([...excluded, 'user_layer/optional_capability_fixture'])];
+  for (const dir of lockDirs) {
     let lock;
     try {
       lock = read(dir, 'Cargo.lock');

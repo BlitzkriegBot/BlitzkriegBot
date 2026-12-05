@@ -81,6 +81,8 @@ pub mod fee_audit;
 /// an event not confirmed (or discrepancy-marked) by the ledger never
 /// reaches a hedge.
 pub mod hedge;
+/// Host CPU/RAM detection and automatic low-spec VPS overhead shedding.
+pub mod host_profile;
 pub mod ipc;
 pub(crate) mod jsonl;
 pub mod kline;

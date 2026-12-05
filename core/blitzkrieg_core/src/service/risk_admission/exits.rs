@@ -919,7 +919,12 @@ impl Core {
         // live semantics; dropping them in replay changes no byte of the
         // report — the A/B in docs/perf/backtest-perf-plan.md measured the
         // output bit-identical with the pass off.
-        if !self.replay_sched() {
+        // Low-spec VPS profile also skips the cosmetic 1s growing-bar preview
+        // broadcast (closed bars still push immediately on `engine_on_data`).
+        if !self.replay_sched()
+            && !self.config.low_spec_mode
+            && self.config.performance.enable_kline_preview
+        {
             let mut due_bars: Vec<crate::kline::Kline> = Vec::new();
             if let Some(engine) = self.engine.as_ref() {
                 for bar in engine.kline_current_bars_iter() {

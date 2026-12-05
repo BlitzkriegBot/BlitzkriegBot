@@ -586,6 +586,13 @@ pub struct CoreConfig {
     pub reconcile_drift: crate::sre::ReconcileDriftConfig,
     /// Production main-loop heartbeat watchdog timeout in seconds (0 = disabled).
     pub watchdog_timeout_secs: u64,
+    /// Automatic low-spec VPS profile (`<= 2` vCPU or `<= 4 GB` RAM): sheds
+    /// non-trading overhead (1s kline preview broadcasts, persisted shadow
+    /// evolution auto-restore, etc.) while keeping trading decisions identical.
+    /// Default `false` so unit tests and replays stay byte-identical.
+    pub low_spec_mode: bool,
+    /// Configuration-driven performance & degradation knobs (`[performance]`).
+    pub performance: crate::host_profile::PerformanceConfig,
 }
 
 /// Issue #991/#1002 + operator decision 2026-11-27: the two models an
@@ -811,6 +818,8 @@ impl Default for CoreConfig {
             max_slippage_tolerance: Decimal::ZERO,
             reconcile_drift: crate::sre::ReconcileDriftConfig::default(),
             watchdog_timeout_secs: 0,
+            low_spec_mode: false,
+            performance: crate::host_profile::PerformanceConfig::standard(),
         }
     }
 }

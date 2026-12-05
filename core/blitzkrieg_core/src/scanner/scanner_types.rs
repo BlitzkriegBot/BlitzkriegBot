@@ -27,7 +27,7 @@ impl Default for ScannerConfig {
     fn default() -> Self {
         Self {
             assets: vec!["BTC".into(), "ETH".into(), "SOL".into(), "XRP".into()],
-            round_duration_sec: 900,
+            round_duration_sec: 300,
             min_round_age_sec: 30,
             min_time_left_sec: 180,
         }

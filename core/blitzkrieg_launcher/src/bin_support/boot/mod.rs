@@ -665,7 +665,7 @@ pub(crate) fn bad_value(flag: &str, raw: &str, want: &str) -> ! {
 /// Defaults for the file-settable settings. Named constants because each one now
 /// has three potential suppliers (CLI, env, file) and a bare literal at the
 /// bottom of a four-deep chain is unreadable.
-pub(crate) const DEFAULT_ROUND_SEC: i64 = 900;
+pub(crate) const DEFAULT_ROUND_SEC: i64 = 300;
 pub(crate) const DEFAULT_MIN_ROUND_AGE_SEC: i64 = 30;
 pub(crate) const DEFAULT_MIN_TIME_LEFT_SEC: i64 = 180;
 pub(crate) const DEFAULT_ASSETS: [&str; 4] = ["BTC", "ETH", "SOL", "XRP"];

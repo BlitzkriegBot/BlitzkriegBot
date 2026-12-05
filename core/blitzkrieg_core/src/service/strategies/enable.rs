@@ -390,8 +390,9 @@ impl Core {
     /// Read whether automatic regime-based strategy routing is enabled for one
     /// account (persisted in SQLite `account_settings` via `StoreApi` under key
     /// `strategy.auto_route`). When SQLite is attached, absence defaults to
-    /// `false` so unconfigured accounts are never silently overwritten; when no
-    /// DB is attached (in-memory tests), falls back to the guard flag.
+    /// `true` so new/unconfigured accounts automatically route suitable
+    /// strategies unless explicitly disabled (`false`); when no DB is attached
+    /// (in-memory tests), falls back to the guard flag.
     pub fn account_auto_route_enabled(&self, account_id: Option<&str>) -> bool {
         let acct = account_id
             .map(str::trim)
@@ -408,9 +409,9 @@ impl Core {
                             "1" | "true" | "on" | "yes"
                         )
                     })
-                    .unwrap_or(false);
+                    .unwrap_or(true);
             }
-            return false;
+            return self.spot_panic_guard.auto_route_enabled();
         }
         self.spot_panic_guard.auto_route_enabled()
     }

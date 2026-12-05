@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn defaults_hold_without_a_file_or_flags() {
     let a = args_from(&[]);
-    assert_eq!(a.round_sec, 900);
+    assert_eq!(a.round_sec, 300);
     assert_eq!(a.min_round_age, 30);
     assert_eq!(a.min_time_left, 180);
     assert_eq!(a.assets, vec!["BTC", "ETH", "SOL", "XRP"]);
@@ -24,7 +24,7 @@ fn the_compiled_defaults_carry_the_former_factory_file_values() {
     // file-driven 5m is a measured regression (MIGRATION_LOG §12) that
     // `scripts/soak-health.sh` alarms on.
     assert_eq!(DEFAULT_ASSETS, ["BTC", "ETH", "SOL", "XRP"]);
-    assert_eq!(DEFAULT_ROUND_SEC, 900);
+    assert_eq!(DEFAULT_ROUND_SEC, 300);
     assert_eq!(DEFAULT_MIN_ROUND_AGE_SEC, 30);
     assert_eq!(DEFAULT_MIN_TIME_LEFT_SEC, 180);
 }

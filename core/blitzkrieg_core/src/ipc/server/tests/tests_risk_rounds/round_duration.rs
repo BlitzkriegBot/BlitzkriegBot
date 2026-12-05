@@ -58,8 +58,8 @@ async fn round_duration_set_writes_the_cell_and_get_reads_it_back() {
         )
     };
 
-    // The readout before any write: effective 900 from the compiled default,
-    // empty per-account map, the declared union with its labels.
+    // The readout before any write: the compiled default (5m), an empty
+    // per-account map, the declared union with its labels.
     let read = rpc(
         &core,
         &registry,
@@ -68,7 +68,7 @@ async fn round_duration_set_writes_the_cell_and_get_reads_it_back() {
     )
     .await;
     assert!(read.get("error").is_none(), "readout must answer: {read}");
-    assert_eq!(read["result"]["effectiveSec"], serde_json::json!(900));
+    assert_eq!(read["result"]["effectiveSec"], serde_json::json!(300));
     assert_eq!(read["result"]["source"], serde_json::json!("default"));
     assert_eq!(
         read["result"]["perAccount"],
@@ -77,7 +77,7 @@ async fn round_duration_set_writes_the_cell_and_get_reads_it_back() {
     );
     assert_eq!(
         read["result"]["nextSessionSec"],
-        serde_json::json!(900),
+        serde_json::json!(300),
         "next session re-resolves to the effective value: {read}"
     );
     let labels: Vec<(i64, &str)> = read["result"]["allowed"]
@@ -96,13 +96,14 @@ async fn round_duration_set_writes_the_cell_and_get_reads_it_back() {
         "the whitelist carries the plugins' declared labels: {labels:?}"
     );
 
-    // The write path: set account "default" to 300s. Immediate effect — the
-    // running grid for that account moves now, not at restart.
+    // The write path: set account "default" to 15m. A value equal to the
+    // compiled default would be identity and assert nothing, so the override
+    // is deliberately a different declared family.
     let set = rpc(
         &core,
         &registry,
         &peer,
-        r#"{"jsonrpc":"2.0","id":2,"method":"round_duration.set","params":{"accountId":"default","durationSec":300,"reason":"faster rounds"}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"round_duration.set","params":{"accountId":"default","durationSec":900,"reason":"slower rounds"}}"#.to_string(),
     )
     .await;
     assert!(set.get("error").is_none(), "the set must land: {set}");
@@ -113,7 +114,7 @@ async fn round_duration_set_writes_the_cell_and_get_reads_it_back() {
     );
     assert_eq!(
         set["result"]["nextSessionSec"],
-        serde_json::json!(300),
+        serde_json::json!(900),
         "the reply names the account's value: {set}"
     );
     assert_eq!(set["result"]["reset"], serde_json::json!(false));
@@ -126,7 +127,7 @@ async fn round_duration_set_writes_the_cell_and_get_reads_it_back() {
         let c = core.lock().await;
         assert_eq!(
             c.config().account_round_durations.get("default").copied(),
-            Some(300),
+            Some(900),
             "in-memory per-account map updated immediately",
         );
     }
@@ -141,23 +142,23 @@ async fn round_duration_set_writes_the_cell_and_get_reads_it_back() {
     .await;
     assert_eq!(
         read2["result"]["perAccount"]["default"],
-        serde_json::json!(300),
+        serde_json::json!(900),
         "per-account map shows the override: {read2}"
     );
     assert_eq!(
         read2["result"]["effectiveSec"],
-        serde_json::json!(900),
-        "default effective stays 900 (the account override is separate): {read2}"
+        serde_json::json!(300),
+        "the factory effective stays 5m (the account override is separate): {read2}"
     );
     assert_eq!(
         read2["result"]["engineActiveSec"],
-        serde_json::json!(300),
+        serde_json::json!(900),
         "the running default-account grid is the override: {read2}"
     );
     assert_eq!(
         read2["result"]["nextSessionSec"],
-        serde_json::json!(300),
-        "nextSessionSec is what the default account will run, not the factory 900: {read2}"
+        serde_json::json!(900),
+        "nextSessionSec is what the default account will run, not the factory default: {read2}"
     );
 
     // An off-whitelist value is refused.
@@ -211,8 +212,8 @@ async fn round_duration_set_writes_the_cell_and_get_reads_it_back() {
     );
     assert_eq!(
         reset["result"]["nextSessionSec"],
-        serde_json::json!(900),
-        "after a reset the account falls back to the default: {reset}"
+        serde_json::json!(300),
+        "after a reset the account falls back to the compiled default: {reset}"
     );
     // In-memory map no longer has the account's override.
     {
@@ -266,7 +267,7 @@ async fn round_duration_lands_in_sqlite_and_the_next_boot_reads_it_back() {
     let registry = crate::market::registry::MarketPluginRegistry::new();
     let peer = PeerAuth::SameUid { uid: own_uid() };
 
-    // 第一个会话：写入 300。
+    // 第一个会话：写入 900（非出厂默认的族，否则写的是恒等，测不到覆盖）。
     {
         let c = cfg();
         let mut core = Core::new(c.clone());
@@ -277,7 +278,7 @@ async fn round_duration_lands_in_sqlite_and_the_next_boot_reads_it_back() {
             &core,
             &registry,
             &peer,
-            r#"{"jsonrpc":"2.0","id":1,"method":"round_duration.set","params":{"accountId":"default","durationSec":300,"reason":"sql round trip"}}"#
+            r#"{"jsonrpc":"2.0","id":1,"method":"round_duration.set","params":{"accountId":"default","durationSec":900,"reason":"sql round trip"}}"#
                 .to_string(),
         )
         .await;
@@ -294,7 +295,7 @@ async fn round_duration_lands_in_sqlite_and_the_next_boot_reads_it_back() {
         .cloned();
     assert_eq!(
         stored.as_deref(),
-        Some("300"),
+        Some("900"),
         "the grid is an account_settings row"
     );
     let env_text = std::fs::read_to_string(&env_path).unwrap_or_default();
@@ -303,7 +304,7 @@ async fn round_duration_lands_in_sqlite_and_the_next_boot_reads_it_back() {
         "the round grid must never be written to .env: {env_text}"
     );
 
-    // 第二个会话：同一个库 → 读回 300。默认账户的行同时是进程默认网格。
+    // 第二个会话：同一个库 → 读回 900。默认账户的行同时是进程默认网格。
     {
         let c = cfg();
         let mut core = Core::new(c.clone());
@@ -319,12 +320,12 @@ async fn round_duration_lands_in_sqlite_and_the_next_boot_reads_it_back() {
         .await;
         assert_eq!(
             read["result"]["perAccount"]["default"],
-            serde_json::json!(300),
+            serde_json::json!(900),
             "the next boot reads the stored anchor back: {read}"
         );
         assert_eq!(
             read["result"]["effectiveSec"],
-            serde_json::json!(900),
+            serde_json::json!(300),
             "per-account override is separate from the process default grid: {read}"
         );
     }

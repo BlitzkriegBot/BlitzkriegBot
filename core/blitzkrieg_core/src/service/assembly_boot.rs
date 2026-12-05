@@ -412,9 +412,9 @@ impl Core {
         }
         // Honor the deprecated `round_duration_sec` field for backward
         // compatibility with existing test constructors. If it differs from
-        // the Default value (900), propagate it to `default_round_duration_sec`
+        // the Default value (300), propagate it to `default_round_duration_sec`
         // so the runtime code path picks it up.
-        if config.round_duration_sec != 900 {
+        if config.round_duration_sec != 300 {
             config.default_round_duration_sec = config.round_duration_sec;
         }
         // Whether the boot below replayed durable cash journals (the server's

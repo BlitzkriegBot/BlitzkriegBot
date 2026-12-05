@@ -657,3 +657,53 @@ ua_node_modules_stale() {
   [ -f "$webui/package-lock.json" ] && [ "$webui/package-lock.json" -nt "$webui/node_modules" ] && return 0
   return 1
 }
+
+# Total physical RAM in MiB (0 if undetectable). Optional $1 overrides detection
+# for offline tests.
+ua_host_mem_mb() {
+  if [ -n "${1:-}" ]; then
+    printf '%s\n' "$1"
+    return 0
+  fi
+  if [ -r /proc/meminfo ]; then
+    awk '/^MemTotal:/ { printf "%d\n", int($2 / 1024); exit }' /proc/meminfo
+    return 0
+  fi
+  if command -v sysctl >/dev/null 2>&1; then
+    bytes=$(sysctl -n hw.memsize 2>/dev/null || true)
+    if [ -n "$bytes" ]; then
+      awk -v b="$bytes" 'BEGIN { printf "%d\n", int(b / 1048576) }'
+      return 0
+    fi
+  fi
+  printf '0\n'
+}
+
+# Total Linux swap in MiB (0 on non-Linux or when undetectable).
+ua_host_swap_mb() {
+  if [ -r /proc/meminfo ]; then
+    awk '/^SwapTotal:/ { printf "%d\n", int($2 / 1024); exit }' /proc/meminfo
+    return 0
+  fi
+  printf '0\n'
+}
+
+# Decide whether low-memory build overrides should be enabled.
+# Args: <mode: auto|1|on|0|off> <mem_mb>
+# Returns 0 = enable low-mem build, 1 = keep default fat-LTO release profile.
+ua_low_mem_decide() {
+  mode="${1:-auto}"
+  mem_mb="${2:-0}"
+  case "$mode" in
+    1|on|true|yes) return 0 ;;
+    0|off|false|no) return 1 ;;
+    auto)
+      case "$mem_mb" in
+        ''|*[!0-9]*) return 1 ;;
+      esac
+      [ "$mem_mb" -gt 0 ] && [ "$mem_mb" -le 4096 ] && return 0
+      return 1
+      ;;
+    *) ua_die "unknown BLITZKRIEG_UPGRADE_LOW_MEM: $mode (expected: auto, 1, 0)" ;;
+  esac
+}

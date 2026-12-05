@@ -61,6 +61,18 @@ blitzkrieg run
 `ui/webapp/webui/dist/` 不进入版本库。跳过 `npm run build` 时，`/panel` 会退化为内置 HTML 面板，过程不报错，但不是完整 Vue 界面。
 :::
 
+::: tip 低配置 VPS（≤ 4 GB 内存）编译防卡死
+1H2G / 2H2G 等小内存 VPS 优先走上方**路线 A 预编译发行包**（零编译，10 秒启动）。若必须源码构建，根 `Cargo.toml` 的 `[profile.release]` 默认开启 `lto = "fat"` + `codegen-units = 1`，链接阶段峰值内存可达 3–6 GB，极易触发 Swap 抖动卡死或 OOM。可通过 Cargo 环境变量关闭 fat-LTO 并限制并发（产物路径仍为 `target/release/`）：
+
+```bash
+CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_BUILD_JOBS=1 \
+  cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension
+(cd ui/webapp/webui && NODE_OPTIONS="--max-old-space-size=1024" npm ci && NODE_OPTIONS="--max-old-space-size=1024" npm run build)
+```
+
+若内存 ≤ 2 GB 且尚未配置 Swap，建议先补挂 4 GB Swap（`sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile`）。后续用 `blitzkrieg upgrade` 升级时，脚本会自动识别 ≤ 4 GB 内存主机并启用低内存构建。
+:::
+
 把 `.env.example` 复制为 `.env` 后再启动。不要在不了解含义的情况下把 `DRY_RUN` 改成 `false`。
 
 ::: tip `.env` 也可以自动生成

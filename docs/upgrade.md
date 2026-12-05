@@ -73,6 +73,7 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 | `--full-gate` | step 3a 跑全量 `blitzkrieg-core --lib` 单元测试（关闭 `--release` fat-LTO 与 debuginfo；默认走 `smoke` 二进制冒烟门禁） |
 | `--skip-gate` | 跳过 step 3a Rust 本地门禁（等价于 `BLITZKRIEG_UPGRADE_GATE_MODE=skip`） |
 | `--full-workspace` | step 2 跑全量 `cargo build --release --workspace --locked`（默认只构建 `blitzkrieg-launcher`、`blitzkrieg-ui-panel`、`polymarket-extension` 三个线上核心 crate） |
+| `--low-mem` / `--no-low-mem` | 强制开启或关闭低内存构建（关闭 fat-LTO、`codegen-units=16`、单并发 `-j1` 并限制 `NODE_OPTIONS` 堆上限；默认 `auto` 在总内存 ≤ 4 GB 主机上自动开启） |
 | `-h` / `--help` | 打印用法 |
 
 脚本也接受裸词 `full` / `clean`，与带横线形式等价。未知参数直接以退出码 2 拒绝。
@@ -133,6 +134,7 @@ shim 只在安装时把 `upgrade` 转发给 `scripts/upgrade.sh`；未安装 shi
 | `BLITZKRIEG_UPGRADE_REBUILD_WEBUI` | `0` | 设为 `1` 等价于 `--rebuild-webui`（强制清空并重建前端 `dist`） |
 | `BLITZKRIEG_UPGRADE_GATE_MODE` | `smoke` | 第 3a 步门禁模式：`smoke`（默认，兼容别名 `fast`，秒级二进制冒烟校验）/ `unit`（等价 `--unit-gate`）/ `full`（等价 `--full-gate`）/ `skip`（等价 `--skip-gate`） |
 | `BLITZKRIEG_UPGRADE_FULL_WORKSPACE` | `0` | 设为 `1` 等价于 `--full-workspace` |
+| `BLITZKRIEG_UPGRADE_LOW_MEM` | `auto` | `auto`（默认，总内存 ≤ 4 GB 自动降级构建防 OOM/卡死）/ `1`（强制开启，等价 `--low-mem`）/ `0`（强制关闭，保持 fat-LTO，等价 `--no-low-mem`） |
 | `BLITZKRIEG_UPGRADE_AUTO_ENV` | `1` | 设为 `1`（默认）时，若 WebUI 构建检测到 Node.js 低于 22.6，自动通过 nvm / NodeSource / Homebrew 升级至 Node 22 LTS；设为 `0` 关闭自动升级环境 |
 
 `.env` 的读取规则（只针对前两个键）：
@@ -233,6 +235,7 @@ sh scripts/upgrade.sh --check
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| step 2 构建卡死无进度或 OOM（exit 137） | 低配 VPS 上 `lto="fat"` + `codegen-units=1` 链接内存峰值达 3–6 GB | 使用 `--low-mem`（≤ 4 GB 主机默认自动启用）并确保 2 GB 以下 VPS 挂载 4 GB Swap；或直接换用 GitHub Releases 预编译包 |
 | step 2 构建失败 | 工具链缺失、依赖下载失败、缓存损坏 | 在 `target/bk-main-build` 里重跑同一条 cargo/npm 命令看完整错误；网络问题先解决 registry；怀疑缓存用 `--clean` |
 | step 3a 内核测试失败 | 代码本身红，或构建环境不一致 | 脚本不会停栈；在 worktree 里跑 `cargo test -p blitzkrieg-core --lib` 复现并修复，修复前不要升级 |
 | step 3b 面板门禁失败 | `check:all` 中某条前端检查红，常见于 Node 版本过低 | 用 Node 22 重跑 `npm run check:all`；通过前不会换装 |

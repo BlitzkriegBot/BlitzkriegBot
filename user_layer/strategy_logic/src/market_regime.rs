@@ -1,5 +1,6 @@
 //! MarketRegime — a bounded online state machine that tracks which regime the
-//! target token's mid price is in (E16 / #98).
+//! target token's mid price is in (E16 / #98, extended with P1-3 uncertainty
+//! gate).
 //!
 //! Two consumers share ONE classification rule, by construction:
 //!
@@ -8,12 +9,11 @@
 //!    evaluation protocol is defined against;
 //!  - the **online state machine** (`MarketRegime`) reproduces the same rule
 //!    incrementally from a bounded ring of recent samples, with a confirmation
-//!    hysteresis so a stray tick cannot flip the state.
-//!
-//! The acceptance metric (accuracy ≥ 80%) is then a real measurement: how well
-//! the online machine tracks the offline rule on the same windows. It is NOT a
-//! tautology — the ring is an approximation of the window and the confirmation
-//! lag is the machine's real cost on transition windows.
+//!    hysteresis so a stray tick cannot flip the state;
+//!  - the **confidence-gated assessment** (`classify_window_with_confidence` /
+//!    `MarketRegime::assessment`) adds an explicit `Regime::Unknown` state and
+//!    a fail-closed `allows_entry` gate when samples are sparse, metrics sit
+//!    near decision boundaries, or the machine is mid-transition.
 //!
 //! Everything is `Decimal` in/out, deterministic given the tick sequence, no
 //! clocks or I/O — same rules as the rest of this crate.
@@ -26,8 +26,9 @@ use std::collections::VecDeque;
 /// `from_parts` (mantissa 1, scale 2) because `Decimal::new` is not const.
 pub const PRICE_TICK: Decimal = Decimal::from_parts(1, 0, 0, false, 2);
 
-/// The four regimes. `Range` is the default so a machine that has seen nothing
-/// sensible yet answers conservatively.
+/// The market regimes. `Unknown` is the first-class uncertainty state (P1-3):
+/// insufficient samples, borderline statistics, or mid-transition hysteresis
+/// resolve to `Unknown` and fail closed (`allows_entry == false`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Regime {
     /// Small net move, modest path jitter.
@@ -39,6 +40,8 @@ pub enum Regime {
     TrendDown,
     /// Per-step movement so large that any direction signal is noise.
     Volatile,
+    /// Insufficient samples, low confidence, or mid-transition ambiguity.
+    Unknown,
 }
 
 impl Regime {
@@ -48,6 +51,7 @@ impl Regime {
             Regime::TrendUp => "trendUp",
             Regime::TrendDown => "trendDown",
             Regime::Volatile => "volatile",
+            Regime::Unknown => "unknown",
         }
     }
 }
@@ -74,6 +78,10 @@ pub struct MarketRegimeConfig {
     /// Hard cap on ring samples (oldest dropped). A bursty feed must not grow
     /// the machine without bound.
     pub max_samples: usize,
+    /// Minimum samples required before emitting a non-`Unknown` gated verdict.
+    pub min_samples: usize,
+    /// Minimum confidence in `[0, 1]` required for the fail-closed entry gate.
+    pub min_confidence: Decimal,
 }
 
 impl Default for MarketRegimeConfig {
@@ -85,6 +93,8 @@ impl Default for MarketRegimeConfig {
             volatile_mad_ticks: Decimal::new(15, 1),
             confirmations: 2,
             max_samples: 4096,
+            min_samples: 3,
+            min_confidence: Decimal::new(50, 2),
         }
     }
 }
@@ -100,6 +110,23 @@ pub struct WindowStats {
     /// Σ|Δp| / steps, in ticks — the jitter measure.
     pub mad_ticks: Decimal,
     pub samples: usize,
+}
+
+/// Confidence-gated regime assessment with an explicit fail-closed entry bit
+/// (P1-3).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegimeAssessment {
+    /// Confidence-gated regime (`Regime::Unknown` when samples or confidence
+    /// are below threshold, or during transition hysteresis).
+    pub regime: Regime,
+    /// Un-gated raw classification from [`regime_from_stats`].
+    pub raw_regime: Regime,
+    /// Deterministic confidence score in `[0, 1]`.
+    pub confidence: Decimal,
+    /// Fail-closed entry permission: `true` only when `regime != Unknown` and
+    /// `confidence >= config.min_confidence`.
+    pub allows_entry: bool,
+    pub stats: WindowStats,
 }
 
 /// The offline labelling rule over a full window of `(at_ms, mid)` samples.
@@ -163,6 +190,90 @@ pub fn regime_from_stats(s: &WindowStats, config: &MarketRegimeConfig) -> Regime
     }
 }
 
+/// Compute a deterministic confidence score in `[0, 1]` from how cleanly `s`
+/// clears (or stays away from) the decision boundaries for `raw`.
+fn confidence_from_stats(raw: Regime, s: &WindowStats, config: &MarketRegimeConfig) -> Decimal {
+    let half = Decimal::new(50, 2);
+    match raw {
+        Regime::Unknown => Decimal::ZERO,
+        Regime::TrendUp | Regime::TrendDown => {
+            let net_ratio = if config.trend_net_ticks > Decimal::ZERO {
+                (s.net_ticks.abs() / config.trend_net_ticks).min(Decimal::TWO)
+            } else {
+                Decimal::TWO
+            };
+            let eff_ratio = if config.trend_min_efficiency > Decimal::ZERO {
+                (s.efficiency.abs() / config.trend_min_efficiency).min(Decimal::TWO)
+            } else {
+                Decimal::TWO
+            };
+            // At threshold (ratio == 1.0) -> 0.50; at >= 2x threshold -> 1.00.
+            let strength = net_ratio.min(eff_ratio);
+            (half * strength).clamp(Decimal::ZERO, Decimal::ONE)
+        }
+        Regime::Volatile => {
+            let ratio = if config.volatile_mad_ticks > Decimal::ZERO {
+                (s.mad_ticks / config.volatile_mad_ticks).min(Decimal::TWO)
+            } else {
+                Decimal::TWO
+            };
+            (half * ratio).clamp(Decimal::ZERO, Decimal::ONE)
+        }
+        Regime::Range => {
+            // Margin away from BOTH the trend boundary and the volatility boundary.
+            let net_margin = if config.trend_net_ticks > Decimal::ZERO {
+                (Decimal::ONE - s.net_ticks.abs() / config.trend_net_ticks).max(Decimal::ZERO)
+            } else {
+                Decimal::ZERO
+            };
+            let mad_margin = if config.volatile_mad_ticks > Decimal::ZERO {
+                (Decimal::ONE - s.mad_ticks / config.volatile_mad_ticks).max(Decimal::ZERO)
+            } else {
+                Decimal::ZERO
+            };
+            net_margin
+                .min(mad_margin)
+                .clamp(Decimal::ZERO, Decimal::ONE)
+        }
+    }
+}
+
+/// Confidence-gated offline classification over a window of `(at_ms, mid)`
+/// samples (P1-3). Fails closed (`Regime::Unknown`, `allows_entry = false`)
+/// when `samples.len() < config.min_samples.max(2)` or `confidence <
+/// config.min_confidence`.
+pub fn classify_window_with_confidence(
+    samples: &[(i64, Decimal)],
+    config: &MarketRegimeConfig,
+) -> RegimeAssessment {
+    let stats = window_stats(samples);
+    let min_req = config.min_samples.max(2);
+    if samples.len() < min_req {
+        return RegimeAssessment {
+            regime: Regime::Unknown,
+            raw_regime: Regime::Unknown,
+            confidence: Decimal::ZERO,
+            allows_entry: false,
+            stats,
+        };
+    }
+    let raw_regime = regime_from_stats(&stats, config);
+    let confidence = confidence_from_stats(raw_regime, &stats, config);
+    let allows_entry = raw_regime != Regime::Unknown && confidence >= config.min_confidence;
+    let regime = if allows_entry {
+        raw_regime
+    } else {
+        Regime::Unknown
+    };
+    RegimeAssessment {
+        regime,
+        raw_regime,
+        confidence,
+        allows_entry,
+        stats,
+    }
+}
+
 /// The online state machine. Feed it every mid price of one token; it keeps a
 /// ring of the last `window_ms` worth of samples and switches its state only
 /// after `confirmations` consecutive agreeing raw classifications.
@@ -188,6 +299,31 @@ impl MarketRegime {
 
     pub fn state(&self) -> Regime {
         self.state
+    }
+
+    /// Confidence-gated assessment of the online ring (P1-3).
+    ///
+    /// Fails closed (`Regime::Unknown`, `allows_entry = false`) when:
+    /// - the ring has fewer than `config.min_samples.max(2)` samples;
+    /// - a regime transition is currently pending confirmation hysteresis;
+    /// - the ring's boundary confidence is below `config.min_confidence`.
+    pub fn assessment(&self) -> RegimeAssessment {
+        let slice: Vec<(i64, Decimal)> = self.samples.iter().copied().collect();
+        let mut out = classify_window_with_confidence(&slice, &self.config);
+        if self.pending.is_some() {
+            out.confidence = out.confidence.min(Decimal::new(25, 2));
+            out.regime = Regime::Unknown;
+            out.allows_entry = false;
+        } else if out.allows_entry {
+            out.regime = self.state;
+        }
+        out
+    }
+
+    /// Convenience fail-closed entry gate: `true` only when the online regime
+    /// is confirmed, has sufficient samples, and clears `min_confidence`.
+    pub fn allows_entry(&self) -> bool {
+        self.assessment().allows_entry
     }
 
     /// Feed one mid sample. Returns the (possibly still previous) state after
@@ -347,5 +483,68 @@ mod tests {
             m.on_price(now + i * 1_000, dec!(0.40) + Decimal::from(i) * PRICE_TICK);
         }
         assert_eq!(m.samples.len(), 8);
+    }
+
+    #[test]
+    fn too_few_samples_yields_unknown_and_fail_closed() {
+        let mut m = MarketRegime::new(cfg());
+        assert_eq!(m.assessment().regime, Regime::Unknown);
+        assert!(!m.allows_entry());
+        m.on_price(1_000, dec!(0.50));
+        m.on_price(2_000, dec!(0.50));
+        let a = m.assessment();
+        assert_eq!(a.regime, Regime::Unknown);
+        assert_eq!(a.confidence, Decimal::ZERO);
+        assert!(!a.allows_entry);
+    }
+
+    #[test]
+    fn borderline_range_near_threshold_fails_closed_as_unknown() {
+        // Net move = +2.5 ticks (threshold 3.0) => margin = 1 - 2.5/3 = 0.1667 < 0.50.
+        let borderline = vec![
+            (1_000, dec!(0.400)),
+            (2_000, dec!(0.410)),
+            (3_000, dec!(0.420)),
+            (4_000, dec!(0.425)),
+        ];
+        let a = classify_window_with_confidence(&borderline, &cfg());
+        assert_eq!(a.raw_regime, Regime::Range);
+        assert!(a.confidence < cfg().min_confidence);
+        assert_eq!(a.regime, Regime::Unknown);
+        assert!(!a.allows_entry, "borderline window must fail closed");
+    }
+
+    #[test]
+    fn clean_trend_and_flat_range_pass_confidence_gate() {
+        let up = classify_window_with_confidence(&series(1, 15), &cfg());
+        assert_eq!(up.regime, Regime::TrendUp);
+        assert_eq!(up.confidence, Decimal::ONE);
+        assert!(up.allows_entry);
+
+        let flat: Vec<(i64, Decimal)> = (0..5).map(|i| (1_000 + i * 1_000, dec!(0.50))).collect();
+        let range = classify_window_with_confidence(&flat, &cfg());
+        assert_eq!(range.regime, Regime::Range);
+        assert_eq!(range.confidence, Decimal::ONE);
+        assert!(range.allows_entry);
+    }
+
+    #[test]
+    fn pending_transition_hysteresis_fails_closed() {
+        let mut m = MarketRegime::new(MarketRegimeConfig {
+            confirmations: 3,
+            min_samples: 3,
+            ..cfg()
+        });
+        for i in 0..5 {
+            m.on_price(1_000 + i * 1_000, dec!(0.40));
+        }
+        assert!(m.allows_entry());
+        assert_eq!(m.assessment().regime, Regime::Range);
+        // Sharp jump triggers raw TrendUp, but with confirmations=3 the first
+        // tick is still pending hysteresis -> must fail closed as Unknown.
+        m.on_price(6_000, dec!(0.45));
+        let mid_transition = m.assessment();
+        assert_eq!(mid_transition.regime, Regime::Unknown);
+        assert!(!mid_transition.allows_entry);
     }
 }

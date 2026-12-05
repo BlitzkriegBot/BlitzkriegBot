@@ -147,6 +147,16 @@ impl Core {
             }
             crate::engine::DataEvent::RoundMarkets { markets, .. } => {
                 self.note_family_feed_markets(markets, now_ms);
+                if !self.replay_sched() {
+                    for m in markets {
+                        if m.expires_at_ms > 0 {
+                            self.spot_panic_guard
+                                .register_token_expiry(&m.up_token_id, m.expires_at_ms);
+                            self.spot_panic_guard
+                                .register_token_expiry(&m.down_token_id, m.expires_at_ms);
+                        }
+                    }
+                }
                 // #498: a same-slot second feed is a STAGGERED-LISTING top-up
                 // (the engine merges it into the scanner without any rollover),
                 // so the rollover bookkeeping below must not run for it: it

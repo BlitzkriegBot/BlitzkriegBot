@@ -46,6 +46,10 @@ pub const DEFAULT_BID_DRAIN_PCT: Decimal = dec!(70.0);
 pub const DEFAULT_BID_DRAIN_MIN_BASELINE: Decimal = dec!(50);
 pub const DEFAULT_DRAIN_TOKENS_TRIGGER: usize = 2;
 pub const DEFAULT_COOLDOWN_SECS: i64 = 300;
+/// Tokens within this many seconds of round expiry are exempt from
+/// `bid_depth_vacuum` detection so normal end-of-round market-maker
+/// withdrawals do not false-trigger a 300s `Panic` lockdown.
+pub const DEFAULT_EXPIRY_EXEMPT_SECS: i64 = 45;
 
 const WINDOW_1M_MS: i64 = 60_000;
 const WINDOW_15M_MS: i64 = 15 * 60_000;
@@ -96,6 +100,7 @@ pub struct SpotPanicConfig {
     pub bid_drain_min_baseline: Decimal,
     pub drain_tokens_trigger: usize,
     pub cooldown_secs: i64,
+    pub expiry_exempt_secs: i64,
     pub exempt_strategies: HashSet<String>,
 }
 
@@ -125,6 +130,7 @@ impl Default for SpotPanicConfig {
             bid_drain_min_baseline: DEFAULT_BID_DRAIN_MIN_BASELINE,
             drain_tokens_trigger: DEFAULT_DRAIN_TOKENS_TRIGGER,
             cooldown_secs: DEFAULT_COOLDOWN_SECS,
+            expiry_exempt_secs: DEFAULT_EXPIRY_EXEMPT_SECS,
             exempt_strategies,
         }
     }
@@ -193,6 +199,12 @@ impl SpotPanicConfig {
         {
             cfg.cooldown_secs = v;
         }
+        if let Some(v) = lookup("BK_SPOT_PANIC_EXPIRY_EXEMPT_SEC")
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+        {
+            cfg.expiry_exempt_secs = v;
+        }
         if let Some(raw) = lookup("BK_SPOT_PANIC_EXEMPT_STRATEGIES") {
             cfg.exempt_strategies = raw
                 .split([',', ';'])
@@ -228,6 +240,8 @@ pub struct SpotPanicGuard {
     slow_samples: VecDeque<(i64, Decimal)>,
     /// Per-token recent bid-depth tracker (bounded to MAX_TRACKED_TOKENS).
     bid_depths: HashMap<String, BidDepthState>,
+    /// Known round expiry timestamps per token (`expires_at_ms`, bounded).
+    token_expiries: HashMap<String, i64>,
     level: SpotPanicLevel,
     auto_route: bool,
     last_reason: String,
@@ -251,6 +265,7 @@ impl SpotPanicGuard {
             fast_samples: VecDeque::with_capacity(MAX_FAST_SAMPLES),
             slow_samples: VecDeque::with_capacity(64),
             bid_depths: HashMap::new(),
+            token_expiries: HashMap::new(),
             level: SpotPanicLevel::Normal,
             auto_route,
             last_reason: String::new(),
@@ -535,10 +550,47 @@ impl SpotPanicGuard {
         self.evaluate_spot_triggers(price, now_ms);
     }
 
+    /// Record a round token's expiry timestamp (`expires_at_ms`) so normal
+    /// end-of-round market-maker withdrawals within `expiry_exempt_secs` do
+    /// not false-trigger `bid_depth_vacuum`.
+    pub fn register_token_expiry(&mut self, token_id: &str, expires_at_ms: i64) {
+        if expires_at_ms <= 0 || token_id.is_empty() {
+            return;
+        }
+        if !self.token_expiries.contains_key(token_id)
+            && self.token_expiries.len() >= MAX_TRACKED_TOKENS * 2
+            && let Some(oldest) = self
+                .token_expiries
+                .iter()
+                .min_by_key(|(_, exp)| **exp)
+                .map(|(k, _)| k.clone())
+        {
+            self.token_expiries.remove(&oldest);
+        }
+        self.token_expiries
+            .insert(token_id.to_string(), expires_at_ms);
+    }
+
+    fn is_token_expiring_soon(&self, token_id: &str, now_ms: i64) -> bool {
+        if self.cfg.expiry_exempt_secs <= 0 {
+            return false;
+        }
+        let exempt_ms = self.cfg.expiry_exempt_secs.saturating_mul(1_000);
+        self.token_expiries
+            .get(token_id)
+            .is_some_and(|&exp| exp > 0 && exp.saturating_sub(now_ms) <= exempt_ms)
+    }
+
     /// Feed a live orderbook snapshot's bid-side levels to detect market-wide
     /// bid-depth vacuum (sudden liquidity withdrawal across multiple tokens).
     pub fn on_book_bids(&mut self, token_id: &str, bids: &[(Decimal, Decimal)], now_ms: i64) {
         if !self.cfg.enabled || now_ms <= 0 {
+            return;
+        }
+        if self.is_token_expiring_soon(token_id, now_ms) {
+            if let Some(st) = self.bid_depths.get_mut(token_id) {
+                st.drained_at_ms = None;
+            }
             return;
         }
         let depth: Decimal = bids.iter().take(3).map(|(_, sz)| *sz).sum();
@@ -585,10 +637,12 @@ impl SpotPanicGuard {
 
         let recent_drained = self
             .bid_depths
-            .values()
-            .filter(|st| {
-                st.drained_at_ms
-                    .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
+            .iter()
+            .filter(|(tok, st)| {
+                !self.is_token_expiring_soon(tok, now_ms)
+                    && st
+                        .drained_at_ms
+                        .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
             })
             .count();
 
@@ -612,10 +666,12 @@ impl SpotPanicGuard {
             SpotPanicLevel::Panic if now_ms >= self.panic_until_ms => {
                 let still_drained = self
                     .bid_depths
-                    .values()
-                    .filter(|st| {
-                        st.drained_at_ms
-                            .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
+                    .iter()
+                    .filter(|(tok, st)| {
+                        !self.is_token_expiring_soon(tok, now_ms)
+                            && st
+                                .drained_at_ms
+                                .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
                     })
                     .count();
                 if still_drained >= self.cfg.drain_tokens_trigger {
@@ -944,6 +1000,7 @@ mod tests {
         let g = SpotPanicGuard::from_env_lookup(|k| match k {
             "BK_SPOT_PANIC_1M_DROP_PCT" => Some("1.5".into()),
             "BK_SPOT_PANIC_COOLDOWN_SECS" => Some("3600".into()),
+            "BK_SPOT_PANIC_EXPIRY_EXEMPT_SEC" => Some("60".into()),
             "BK_SPOT_PANIC_EXEMPT_STRATEGIES" => Some("panic_tail_scalp, pair_discount_arb".into()),
             _ => None,
         });
@@ -951,5 +1008,30 @@ mod tests {
         assert!(g.is_strategy_exempt("panic_tail_scalp"));
         assert!(g.is_strategy_exempt("pair_discount_arb"));
         assert!(!g.is_strategy_exempt("late_favorite"));
+    }
+
+    #[test]
+    fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
+        let mut g = SpotPanicGuard::default();
+        let t0 = 1_700_000_000_000i64;
+
+        // Tokens expiring in 30s (< 45s default exempt window): MM bid pull must not trigger Panic.
+        g.register_token_expiry("tok-exp-1", t0 + 30_000);
+        g.register_token_expiry("tok-exp-2", t0 + 30_000);
+        g.on_book_bids("tok-exp-1", &[(dec!(0.50), dec!(200))], t0);
+        g.on_book_bids("tok-exp-2", &[(dec!(0.50), dec!(200))], t0);
+        g.on_book_bids("tok-exp-1", &[(dec!(0.40), dec!(10))], t0 + 400);
+        g.on_book_bids("tok-exp-2", &[(dec!(0.40), dec!(10))], t0 + 800);
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+
+        // Mid-round tokens expiring in 180s (> 45s exempt window): genuine depth vacuum still triggers Panic.
+        g.register_token_expiry("tok-mid-1", t0 + 180_000);
+        g.register_token_expiry("tok-mid-2", t0 + 180_000);
+        g.on_book_bids("tok-mid-1", &[(dec!(0.50), dec!(200))], t0);
+        g.on_book_bids("tok-mid-2", &[(dec!(0.50), dec!(200))], t0);
+        g.on_book_bids("tok-mid-1", &[(dec!(0.45), dec!(20))], t0 + 1_200);
+        g.on_book_bids("tok-mid-2", &[(dec!(0.45), dec!(20))], t0 + 1_500);
+        assert_eq!(g.level(), SpotPanicLevel::Panic);
+        assert!(g.last_reason().contains("bid_depth_vacuum"));
     }
 }

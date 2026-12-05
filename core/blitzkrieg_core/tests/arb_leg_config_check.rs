@@ -86,8 +86,7 @@ fn accounts_env_path(toml_path: &Path) -> PathBuf {
 }
 
 fn package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/cross_venue_arb")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/strategies_lua/cross_venue_arb")
 }
 
 fn lua_source() -> String {
@@ -763,7 +762,7 @@ fn boot_install_engine_and_mixed_round_families_fill_both_legs_in_dry() {
         assets: vec!["BTC".into()],
         lua_strategy_dir: Some(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../user_layer/strategies_lua")
+                .join("tests/fixtures/strategies_lua")
                 .to_string_lossy()
                 .into_owned(),
         ),

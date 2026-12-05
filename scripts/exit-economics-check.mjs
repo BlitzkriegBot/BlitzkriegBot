@@ -82,7 +82,7 @@
  * and a commit hash, never a widened tolerance.
  *
  * On the fixture change (2026-09-29): the repo no longer ships a Rust strategy.
- * `spread_arb` is the LUA package `user_layer/strategies_lua/spread_arb` — an
+ * `spread_arb` is the LUA package `core/blitzkrieg_core/tests/fixtures/strategies_lua/spread_arb` — an
  * exact port of the retired cdylib (strategy_logic's TrendTracker +
  * evaluate_spread_arb; scaled-integer decimals incl. rust_decimal's
  * MidpointNearestEven round2). The port was proven on THIS gate before the
@@ -121,7 +121,7 @@ const STRATEGY_DIR = join(ROOT, 'user_layer', 'strategies', 'target', 'release')
 
 const STRATEGY = 'spread_arb';
 // The measurement fixture is the OFFICIAL spread_arb — the LUA package at
-// user_layer/strategies_lua/spread_arb. The repo ships no Rust strategy: the
+// core/blitzkrieg_core/tests/fixtures/strategies_lua/spread_arb. The repo ships no Rust strategy: the
 // retired cdylib fixture was proven bit-identical on this gate's four frozen
 // windows before its removal (BASELINE rows verbatim), so the recorded
 // economics carry over untouched.

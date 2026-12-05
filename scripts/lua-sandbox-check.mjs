@@ -60,7 +60,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CORE = process.env.BK_CORE_BIN || join(ROOT, 'target', 'release', 'blitzkrieg-core');
 const EXAMPLES = join(ROOT, 'user_layer', 'examples');
 const DYLIB_EXT = process.platform === 'win32' ? 'dll' : process.platform === 'darwin' ? 'dylib' : 'so';
-const OFFICIAL_DIR = join(ROOT, 'user_layer', 'strategies_lua', 'lua_momentum');
+const OFFICIAL_DIR = join(ROOT, 'core', 'blitzkrieg_core', 'tests', 'fixtures', 'strategies_lua', 'lua_momentum');
 const OFFICIAL_NAME = 'lua_momentum';
 // The live scan receipt names whatever version the package manifest ships.
 // Hostile fixtures below stay at 0.1.0; only the copied official package

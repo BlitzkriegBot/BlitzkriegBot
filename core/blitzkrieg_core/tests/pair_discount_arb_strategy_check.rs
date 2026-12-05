@@ -39,7 +39,7 @@ const COND: &str = "cond-1";
 
 fn package_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/pair_discount_arb")
+        .join("tests/fixtures/strategies_lua/pair_discount_arb")
 }
 
 /// The kernel's ONE fee schedule, as the service stamps it at load

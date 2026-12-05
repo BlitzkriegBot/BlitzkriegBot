@@ -79,41 +79,6 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   </div>
 </section>
 
-<section class="bb-sec" id="late-favorite">
-  <p class="bb-eyebrow">First strategy we will recommend for live</p>
-  <h2 class="bb-h2">late_favorite</h2>
-  <p class="bb-card-lead">Polymarket BTC 5 分钟和 15 分钟，结算前 30–60 秒，用 taker 买入卖价 0.85–0.95 的一边，持有到结算。这是目前建议优先拿到实盘里试的策略。</p>
-  <div class="bb-kpi-strip" aria-label="late_favorite 样本外回放核心指标">
-    <div class="bb-kpi is-accent">
-      <span class="bb-kpi-label">样本外胜率</span>
-      <strong class="bb-kpi-val">97.72%</strong>
-      <span class="bb-kpi-sub">351 笔 · 09/26–09/30</span>
-    </div>
-    <div class="bb-kpi">
-      <span class="bb-kpi-label">盈亏比</span>
-      <strong class="bb-kpi-val">6.74×</strong>
-      <span class="bb-kpi-sub">门槛 ≥ 1.20×</span>
-    </div>
-    <div class="bb-kpi is-accent">
-      <span class="bb-kpi-label">窗口净利</span>
-      <strong class="bb-kpi-val">+$382.40</strong>
-      <span class="bb-kpi-sub">每笔 10 股 · 含滑点</span>
-    </div>
-    <div class="bb-kpi">
-      <span class="bb-kpi-label">最大回撤</span>
-      <strong class="bb-kpi-val">$15.67</strong>
-      <span class="bb-kpi-sub">结算真值回放</span>
-    </div>
-  </div>
-  <ul class="bb-list">
-    <li>决策窗口 2026-09-26 至 09-30：351 笔，胜率 97.72%，盈亏比 6.74，净利 +382.40 美元，最大回撤 15.67 美元</li>
-    <li>同一规则在已经看过的 2026-10-12 至 10-26：1,510 笔，胜率 99.8% 左右，盈亏比远高于 1.2</li>
-    <li>四个资产一起做，在 09-26 至 09-30 也过线（2,740 笔，87.88%，1.208），但在 10-19 至 10-26 是 1.182，没过</li>
-    <li>挂买一的 maker 版本在决策窗口盈亏比 0.83，没有采用</li>
-  </ul>
-  <p class="bb-card-foot">数字来自结算真值回放，不是实盘。每个市场只用最新 200 笔成交，卖价按打印加最多 1 美分，每笔 10 股。实盘结果会不同。进程的 <code>DRY_RUN</code> 默认是 true；启用 <code>late_favorite</code> 不会把它关掉。在面板策略页按账户启用，或在托管进程的 <code>UIKIT_CORE_EXTRA_ARGS</code> 里传 <code>--enable-strategy late_favorite</code>。详见 <a href="./late-favorite">late_favorite</a>。</p>
-</section>
-
 <section class="bb-sec" id="arbitrage">
   <p class="bb-eyebrow">Cross-Venue Arbitrage Workbench</p>
   <h2 class="bb-h2">跨所套利 · 独立双腿工作台</h2>

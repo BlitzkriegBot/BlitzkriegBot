@@ -80,6 +80,130 @@ impl Core {
             .backfill_round_families(|tok| families.get(tok).copied().unwrap_or(0));
     }
 
+    /// Adverse-selection guard for single-leg non-escalating `FillPolicy::Maker`
+    /// opening BUY orders (`maker_timeout_ms < 0`, `escalate_at_ms == None`).
+    ///
+    /// Cancels a resting passive BUY when either:
+    ///   1. it has rested unfilled for at least `maker_entry_stale_ttl_ms`, OR
+    ///   2. the live fresh book's `best_bid` has rallied at least
+    ///      `maker_entry_max_drift` above `order.price` (meaning the market ran
+    ///      away without us, so any later fill would be an adverse reversal).
+    ///
+    /// Pair-arb legs (`atomic_batch` strategies, or orders whose
+    /// `(account_id, condition_id)` has a counterpart live BUY order or open
+    /// position on another token) are exempt so pair strategies keep their
+    /// full-round resting semantics.
+    ///
+    /// Replay scheduling is excluded so historical backtest baselines remain
+    /// byte-identical.
+    pub(crate) fn run_stale_maker_entry_sweep(&mut self, now_ms: i64) {
+        if self.replay_sched() {
+            return;
+        }
+        let ttl_ms = self.config.maker_entry_stale_ttl_ms;
+        let max_drift = self.config.maker_entry_max_drift;
+        if ttl_ms <= 0 && max_drift <= Decimal::ZERO {
+            return;
+        }
+        let max_book_age_ms = self
+            .config
+            .positions
+            .exit
+            .max_book_age_sec
+            .max(1)
+            .saturating_mul(1_000);
+        let live_orders = self.ome.live_orders();
+        let mut to_cancel: Vec<(String, &'static str, i64, Option<Decimal>)> = Vec::new();
+        for o in &live_orders {
+            if o.status != OrderStatus::Live
+                || o.cancel_requested
+                || o.side != Side::Buy
+                || o.mode != FillPolicy::Maker
+                || o.maker_timeout_ms >= 0
+                || o.escalate_at_ms.is_some()
+                || crate::risk::is_close_intent(&o.internal_key)
+            {
+                continue;
+            }
+            if self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_atomic_batch(&o.strategy))
+            {
+                continue;
+            }
+            // Exempt pair-arb legs (e.g. pair_discount_arb) that have a
+            // counterpart resting BUY or open position on the same condition.
+            if !o.condition_id.is_empty() {
+                let has_counterpart_order = live_orders.iter().any(|other| {
+                    other.order_id != o.order_id
+                        && other.side == Side::Buy
+                        && other.account_id == o.account_id
+                        && other.condition_id == o.condition_id
+                        && other.token_id != o.token_id
+                });
+                let has_counterpart_pos = !has_counterpart_order
+                    && self.positions.open_positions().iter().any(|p| {
+                        p.account_id == o.account_id
+                            && p.condition_id == o.condition_id
+                            && p.token_id != o.token_id
+                    });
+                if has_counterpart_order || has_counterpart_pos {
+                    continue;
+                }
+            }
+            let age_ms = now_ms.saturating_sub(o.submitted_at_ms);
+            let live_bid = self.books.get(&o.token_id).and_then(|b| {
+                if b.received_ms > 0 && now_ms.saturating_sub(b.received_ms) > max_book_age_ms {
+                    return None;
+                }
+                b.best_bid().filter(|px| *px > Decimal::ZERO)
+            });
+            let reason = if max_drift > Decimal::ZERO
+                && live_bid.is_some_and(|bid| bid >= o.price + max_drift)
+            {
+                Some("adverse_drift")
+            } else if ttl_ms > 0 && age_ms >= ttl_ms {
+                Some("stale_ttl")
+            } else {
+                None
+            };
+            if let Some(why) = reason {
+                to_cancel.push((o.order_id.clone(), why, age_ms, live_bid));
+            }
+        }
+        for (id, why, age_ms, live_bid) in to_cancel {
+            let meta = self
+                .ome
+                .get(&id)
+                .map(|o| (o.strategy.clone(), o.token_id.clone(), o.price));
+            match self.cancel(&id, now_ms) {
+                Ok(()) => {
+                    if let Some((strategy, token_id, price)) = meta {
+                        tracing::info!(
+                            order = %id,
+                            strategy = %strategy,
+                            token = %token_id,
+                            price = %price,
+                            best_bid = ?live_bid,
+                            age_ms,
+                            reason = why,
+                            "stale/runaway single-leg maker entry cancelled (adverse-selection guard)"
+                        );
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        order = %id,
+                        reason = why,
+                        error = %e.message,
+                        "stale/runaway single-leg maker entry cancel failed"
+                    );
+                }
+            }
+        }
+    }
+
     /// E-VA companion: the single-leg orphan sweep for ATOMIC pair strategies.
     ///
     /// The atomic batch (E-VA) guarantees pair legs leave the book together —

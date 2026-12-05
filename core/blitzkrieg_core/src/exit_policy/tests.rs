@@ -84,10 +84,10 @@ fn official_is_never_cheaper_than_legacy_conservative_default_direction() {
 #[test]
 fn holder_view_flattens_the_stop_at_the_wide_width() {
     let cfg = ExitConfig::default();
-    // Factory default: holder percentage stop is OFF (0), superseded by
+    // Factory default: holder percentage stop is flat 40% alongside
     // absolute floor_stop_price = 0.15; non-holder base remains 12%.
     assert_eq!(cfg.holder_stop_pct, HOLDS_STOP_PCT);
-    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
+    assert_eq!(cfg.holder_stop_pct, dec!(40));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.stop_loss_pct, dec!(12));
 
@@ -1005,8 +1005,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderStopPct"),
-        Some(&serde_json::json!(0.0)),
-        "holderStopPct defaults to 0 (off; superseded by floorStopPrice)"
+        Some(&serde_json::json!(40.0)),
+        "holderStopPct defaults to 40% flat protective stop"
     );
     assert_eq!(
         e.get("floorStopPrice"),
@@ -1041,7 +1041,7 @@ fn factory_default_exit_toggles_are_enabled() {
     let cfg = ExitConfig::default();
     assert!(cfg.trailing_enabled);
     assert!(cfg.strategy_exit_maker_first);
-    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
+    assert_eq!(cfg.holder_stop_pct, dec!(40));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.holder_breakeven_trigger_pct, dec!(18));
     assert!(!cfg.simple_exit_enabled);
@@ -1209,7 +1209,33 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
 
 #[test]
 fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_stop() {
-    let hv = ExitConfig::default().holder_view();
+    // Default holder_stop_pct (40%) cuts high-entry ($0.85) tail risk at $0.51
+    // before waiting all the way to the $0.15 absolute floor.
+    let default_hv = ExitConfig::default().holder_view();
+    assert_eq!(default_hv.stop_loss_pct, dec!(40));
+    let st_hi = ExitState::new(dec!(0.85), 0);
+    let b_51 = book(0.51, 0.52);
+    let d_40 = decide_exit(ExitTickInput {
+        entry_price: dec!(0.85),
+        book: Some(&b_51),
+        fallback_price: None,
+        time_left_sec: 120,
+        hold_sec: 20,
+        state: &st_hi,
+        now_ms: 20_000,
+        cfg: &default_hv,
+    })
+    .expect("default 40% holder_stop_pct must cut $0.85 entry at $0.51");
+    assert_eq!(d_40.reason, ExitReason::StopLoss);
+    assert!(!d_40.use_maker);
+
+    // Explicitly pinning holder_stop_pct = 0 disables the percentage stop,
+    // leaving floor_stop_price = 0.15 as the sole uniform floor.
+    let hv = ExitConfig {
+        holder_stop_pct: Decimal::ZERO,
+        ..ExitConfig::default()
+    }
+    .holder_view();
     assert_eq!(hv.stop_loss_pct, Decimal::ZERO);
     assert_eq!(hv.floor_stop_price, dec!(0.15));
 

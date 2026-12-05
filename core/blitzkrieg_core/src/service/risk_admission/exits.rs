@@ -1084,6 +1084,9 @@ impl Core {
         // BEFORE the escalation sweep, so a dead round is never chased.
         // Live-clock only (see the sweep's own replay note).
         self.run_expiry_sweep(now_ms);
+        // Cancel stale or runaway single-leg resting Maker opening BUY orders
+        // before they get picked off by adverse selection on reversals.
+        self.run_stale_maker_entry_sweep(now_ms);
         // E-VA companion: a pair leg whose partner is gone (filled one way,
         // cancelled the other) past the landing grace window is a naked leg —
         // alert once, flatten it. Governed atomic scopes only; live path

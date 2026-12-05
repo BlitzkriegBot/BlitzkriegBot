@@ -145,6 +145,26 @@ pub async fn run(
             config.startup_entry_warmup_ms
         );
     }
+    if let Ok(raw) = std::env::var("BK_MAKER_ENTRY_STALE_TTL_MS")
+        && let Ok(v) = raw.trim().parse::<i64>()
+        && v >= 0
+    {
+        config.maker_entry_stale_ttl_ms = v;
+    }
+    if let Ok(raw) = std::env::var("BK_MAKER_ENTRY_MAX_DRIFT")
+        && let Ok(v) = raw.trim().parse::<rust_decimal::Decimal>()
+        && v >= rust_decimal::Decimal::ZERO
+    {
+        config.maker_entry_max_drift = v;
+    }
+    if config.maker_entry_stale_ttl_ms > 0
+        || config.maker_entry_max_drift > rust_decimal::Decimal::ZERO
+    {
+        eprintln!(
+            "blitzkrieg-core: single-leg maker adverse-selection guard armed (stale_ttl={}ms max_drift={}; overrides: BK_MAKER_ENTRY_STALE_TTL_MS / BK_MAKER_ENTRY_MAX_DRIFT)",
+            config.maker_entry_stale_ttl_ms, config.maker_entry_max_drift
+        );
+    }
     let mut core = Core::new(config.clone());
     // issue #1199 R2: was this database file ALREADY on disk before the open?
     // A `false` here means this boot CREATED the file (and possibly its

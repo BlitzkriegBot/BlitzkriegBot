@@ -566,6 +566,18 @@ pub struct CoreConfig {
     /// production server boots arm STARTUP_ENTRY_WARMUP_MS_DEFAULT (15s)
     /// unless overridden by BK_STARTUP_WARMUP_MS.
     pub startup_entry_warmup_ms: i64,
+    /// Maximum age (ms) a single-leg non-escalating `FillPolicy::Maker` opening
+    /// BUY order may rest unfilled before being cancelled to prevent adverse
+    /// selection on stale quotes (`0` = disabled; default 15_000 ms).
+    /// Pair-arb legs (atomic_batch or counterpart order/position on the same
+    /// condition) are exempt.
+    pub maker_entry_stale_ttl_ms: i64,
+    /// Maximum favorable upward book drift (`best_bid - order.price`) a
+    /// single-leg non-escalating `FillPolicy::Maker` opening BUY order tolerates
+    /// before being cancelled (`0` = disabled; default 0.06 = 6 cents).
+    /// Once the market runs away above a resting passive bid, any later fill is
+    /// likely an adverse reversal/crash through the stale quote.
+    pub maker_entry_max_drift: Decimal,
     /// Optional asynchronous notification dispatcher mounted by the launcher.
     pub notify_dispatcher: Option<std::sync::Arc<crate::notify::NotifyDispatcher>>,
     /// Entry-only slippage hard guard (absolute price diff; 0 = disabled).
@@ -644,6 +656,13 @@ pub const RECEIVABLE_MAX_AGE_MS_DEFAULT: i64 = 172_800_000;
 
 /// Default production cold-start entry warmup window (15 seconds).
 pub const STARTUP_ENTRY_WARMUP_MS_DEFAULT: i64 = 15_000;
+
+/// Default stale TTL for single-leg resting Maker opening BUY orders (15 seconds).
+pub const MAKER_ENTRY_STALE_TTL_MS_DEFAULT: i64 = 15_000;
+
+/// Default runaway-book drift threshold for single-leg resting Maker opening BUY
+/// orders ($0.06 = 6 cents above our resting bid).
+pub const MAKER_ENTRY_MAX_DRIFT_DEFAULT: Decimal = Decimal::from_parts(6, 0, 0, false, 2);
 
 impl Default for CoreConfig {
     fn default() -> Self {
@@ -786,6 +805,8 @@ impl Default for CoreConfig {
             // Issue #991 boundary 1: the shipped 48h aging bound.
             receivable_max_age_ms: RECEIVABLE_MAX_AGE_MS_DEFAULT,
             startup_entry_warmup_ms: 0,
+            maker_entry_stale_ttl_ms: MAKER_ENTRY_STALE_TTL_MS_DEFAULT,
+            maker_entry_max_drift: MAKER_ENTRY_MAX_DRIFT_DEFAULT,
             notify_dispatcher: None,
             max_slippage_tolerance: Decimal::ZERO,
             reconcile_drift: crate::sre::ReconcileDriftConfig::default(),

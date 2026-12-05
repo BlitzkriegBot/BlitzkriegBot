@@ -117,10 +117,10 @@ pub struct ExitConfig {
     /// low-price ($0.40) entries without percentage-stop distortion.
     pub floor_stop_price: Decimal,
     pub stop_loss_pct: Decimal,
-    /// Percentage stop width for hold-to-settlement strategies (0 disables;
-    /// default `0` — superseded by the absolute `floor_stop_price` default of
-    /// `$0.15` so high-price and low-price entries share a consistent floor).
-    /// Operators can still set a positive percentage if desired.
+    /// Percentage stop width for hold-to-settlement strategies (`0` disables;
+    /// default `40` — cuts high-entry tail risk around the 50/50 thesis
+    /// inversion point before waiting all the way to `floor_stop_price = 0.15`).
+    /// Operators can still override hot via `risk.setExit` (including `0`).
     pub holder_stop_pct: Decimal,
     /// Unrealized profit percentage that arms breakeven protection for
     /// hold-to-settlement / simple-exit positions (0 disables; default `18`).
@@ -217,10 +217,11 @@ const QUOTE_TRUST_SEC: i64 = 30;
 /// while a remembered price has no one standing behind it.
 const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
-/// Default percentage stop width for hold-to-settlement strategies (`0` = off;
-/// tail protection is handled by the absolute [`ExitConfig::floor_stop_price`]
-/// default of `$0.15`). Operators can still pin a positive percentage.
-pub const HOLDS_STOP_PCT: Decimal = Decimal::ZERO;
+/// Default percentage stop width for hold-to-settlement strategies (`40%`,
+/// flat across time-to-expiry). Cuts high-entry tail losses (e.g. $0.85 ->
+/// $0.51) while tolerating normal 5m volatility; `floor_stop_price` ($0.15)
+/// remains active as an absolute floor. Set `holder_stop_pct = 0` to disable.
+pub const HOLDS_STOP_PCT: Decimal = dec!(40);
 
 impl ExitConfig {
     /// The config-in-force for a position whose strategy declared
@@ -291,8 +292,8 @@ impl Default for ExitConfig {
             // 12% caps the loss near $0.55; the canonical exit sweep over 62
             // path-recorded trades puts SL12 as the profit/PF sweet spot.
             stop_loss_pct: dec!(12),
-            // Hold-to-settlement percentage stop disabled by default (`0`);
-            // absolute `floor_stop_price` (`$0.15`) guards tail risk uniformly.
+            // Hold-to-settlement flat percentage stop (`40%` default) alongside
+            // absolute `floor_stop_price` (`$0.15`) and `holder_breakeven_trigger_pct` (`18%`).
             holder_stop_pct: HOLDS_STOP_PCT,
             holder_breakeven_trigger_pct: dec!(18),
             // Full exit ladder by default so tight stop, ratchet floor, and

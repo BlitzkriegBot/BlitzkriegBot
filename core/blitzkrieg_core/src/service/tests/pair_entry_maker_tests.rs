@@ -624,3 +624,202 @@ fn a_same_direction_duplicate_after_the_fill_is_not_a_requote() {
         "the resting stack order was not retired"
     );
 }
+
+// ── Single-leg resting Maker adverse-selection guard ────────────────────────
+
+#[test]
+fn single_leg_resting_maker_entry_cancels_on_stale_ttl_and_releases_reservation() {
+    let mut c = Core::new(CoreConfig {
+        dry_seed_balance: dec!(1_000),
+        auto_exits_enabled: false,
+        order_log_path: None,
+        trade_log_path: None,
+        position_log_path: None,
+        execution_policy_path: None,
+        ..Default::default()
+    });
+    assert_eq!(c.config().maker_entry_stale_ttl_ms, 15_000);
+    assert_eq!(c.config().maker_entry_max_drift, dec!(0.06));
+
+    c.book_snapshot(
+        "tok-single",
+        vec![(dec!(0.45), dec!(100))],
+        vec![(dec!(0.46), dec!(100))],
+        1_000,
+    );
+    let (id, status) = c
+        .place(
+            OrderRequest {
+                token_id: "tok-single".into(),
+                condition_id: "cond-single".into(),
+                side: Side::Buy,
+                mode: FillPolicy::Maker,
+                price: dec!(0.45),
+                size: dec!(10),
+                internal_key: "panic_v_reversal_maker:ETH:up:100".into(),
+                strategy: "panic_v_reversal_maker".into(),
+                asset: "ETH".into(),
+                direction: "up".into(),
+                round_slot: 0,
+                account_id: crate::model::default_account_id(),
+            },
+            -1,
+            1_000,
+        )
+        .expect("single-leg post-only maker rests");
+    assert_eq!(status, OrderStatus::Live);
+
+    // Before TTL (14_999 ms elapsed): order stays live.
+    c.tick(15_999).expect("tick before TTL");
+    assert_eq!(
+        c.ome().get(&id).unwrap().status,
+        OrderStatus::Live,
+        "resting maker must survive before stale TTL"
+    );
+
+    // At TTL (15_000 ms elapsed): stale resting maker is cancelled and cash is released.
+    c.tick(16_000).expect("tick at TTL");
+    assert_eq!(
+        c.ome().get(&id).unwrap().status,
+        OrderStatus::Cancelled,
+        "stale single-leg maker BUY must be cancelled at TTL"
+    );
+    assert_eq!(
+        c.ledger().reserved(),
+        Decimal::ZERO,
+        "cancelled resting maker must release its cash reservation"
+    );
+}
+
+#[test]
+fn single_leg_resting_maker_entry_cancels_immediately_on_runaway_adverse_drift() {
+    // Reproduces the hft-1185 adverse-selection scenario: resting BUY at 0.45,
+    // book rallies away to 0.51+ (>= 0.06 drift), must cancel BEFORE a later
+    // crash through 0.45 can fill the stale quote.
+    let mut c = Core::new(CoreConfig {
+        dry_seed_balance: dec!(1_000),
+        auto_exits_enabled: false,
+        order_log_path: None,
+        trade_log_path: None,
+        position_log_path: None,
+        execution_policy_path: None,
+        ..Default::default()
+    });
+    c.book_snapshot(
+        "tok-eth",
+        vec![(dec!(0.45), dec!(100))],
+        vec![(dec!(0.46), dec!(100))],
+        1_000,
+    );
+    let (id, status) = c
+        .place(
+            OrderRequest {
+                token_id: "tok-eth".into(),
+                condition_id: "cond-eth".into(),
+                side: Side::Buy,
+                mode: FillPolicy::Maker,
+                price: dec!(0.45),
+                size: dec!(10),
+                internal_key: "panic_v_reversal_maker:ETH:up:101".into(),
+                strategy: "panic_v_reversal_maker".into(),
+                asset: "ETH".into(),
+                direction: "up".into(),
+                round_slot: 0,
+                account_id: crate::model::default_account_id(),
+            },
+            -1,
+            1_000,
+        )
+        .expect("single-leg maker rests");
+    assert_eq!(status, OrderStatus::Live);
+
+    // Small upward drift (+0.05 < 0.06) keeps resting.
+    c.book_snapshot(
+        "tok-eth",
+        vec![(dec!(0.50), dec!(100))],
+        vec![(dec!(0.51), dec!(100))],
+        2_000,
+    );
+    c.tick(2_000).expect("tick below drift threshold");
+    assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Live);
+
+    // Runaway drift (+0.06: best_bid = 0.51 >= 0.45 + 0.06) cancels immediately
+    // even though only 2s have elapsed (< 15s TTL).
+    c.book_snapshot(
+        "tok-eth",
+        vec![(dec!(0.51), dec!(100))],
+        vec![(dec!(0.52), dec!(100))],
+        3_000,
+    );
+    c.tick(3_000).expect("tick at drift threshold");
+    assert_eq!(
+        c.ome().get(&id).unwrap().status,
+        OrderStatus::Cancelled,
+        "runaway drift must cancel stale single-leg maker BUY immediately"
+    );
+
+    // Subsequent crash to 0.13/0.20 cannot fill the already-cancelled order.
+    c.book_snapshot(
+        "tok-eth",
+        vec![(dec!(0.13), dec!(100))],
+        vec![(dec!(0.20), dec!(100))],
+        4_000,
+    );
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "cancelled stale maker must never fill on the subsequent crash"
+    );
+}
+
+#[test]
+fn stale_maker_guard_respects_zero_disable_switches() {
+    let mut c = Core::new(CoreConfig {
+        dry_seed_balance: dec!(1_000),
+        auto_exits_enabled: false,
+        maker_entry_stale_ttl_ms: 0,
+        maker_entry_max_drift: Decimal::ZERO,
+        order_log_path: None,
+        trade_log_path: None,
+        position_log_path: None,
+        execution_policy_path: None,
+        ..Default::default()
+    });
+    c.book_snapshot(
+        "tok-off",
+        vec![(dec!(0.45), dec!(100))],
+        vec![(dec!(0.46), dec!(100))],
+        1_000,
+    );
+    let (id, _) = c
+        .place(
+            OrderRequest {
+                token_id: "tok-off".into(),
+                condition_id: "cond-off".into(),
+                side: Side::Buy,
+                mode: FillPolicy::Maker,
+                price: dec!(0.45),
+                size: dec!(10),
+                internal_key: "panic_v_reversal_maker:ETH:up:102".into(),
+                strategy: "panic_v_reversal_maker".into(),
+                asset: "ETH".into(),
+                direction: "up".into(),
+                round_slot: 0,
+                account_id: crate::model::default_account_id(),
+            },
+            -1,
+            1_000,
+        )
+        .expect("maker rests");
+    c.book_snapshot(
+        "tok-off",
+        vec![(dec!(0.70), dec!(100))],
+        vec![(dec!(0.71), dec!(100))],
+        60_000,
+    );
+    c.tick(60_000).expect("tick with guard disabled");
+    assert_eq!(
+        c.ome().get(&id).unwrap().status,
+        OrderStatus::Live,
+        "0 TTL and 0 max_drift must leave resting maker untouched"
+    );
+}

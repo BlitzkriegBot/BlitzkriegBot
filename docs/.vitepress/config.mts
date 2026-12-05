@@ -57,6 +57,7 @@ const chapterGuide = [
   ]},
   { text: '07 更新日志与发布', collapsed: false, items: [
     { text: '更新日志', link: '/changelog' },
+    { text: '0.4.4 发布说明', link: '/release-notes-v0.4.4' },
     { text: '0.4.3 发布说明', link: '/release-notes-v0.4.3' },
     { text: '0.4.2 发布说明', link: '/release-notes-v0.4.2' },
     { text: '版本管理体系', link: '/VERSIONING' },

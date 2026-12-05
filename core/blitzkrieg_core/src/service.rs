@@ -25,6 +25,7 @@ mod accounts;
 mod assembly;
 mod assembly_boot;
 mod assembly_risk_db;
+mod attribution;
 mod cockpit_env;
 mod config;
 mod config_gates;

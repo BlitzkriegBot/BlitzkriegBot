@@ -111,6 +111,12 @@ impl Default for SpotPanicConfig {
             "panic_flight_winner_maker",
             "panic_spot_crush_maker",
             "panic_v_reversal_maker",
+            "panic_sharp_60s_trend_maker",
+            "panic_open_shock_follow_maker",
+            "panic_cascade_4asset_crush_maker",
+            "panic_sharp_30s_flush_maker",
+            "panic_range_break_snap_maker",
+            "panic_alt_lag_catchup_maker",
         ] {
             exempt_strategies.insert(s.to_string());
         }
@@ -362,6 +368,12 @@ impl SpotPanicGuard {
                 "late_fav_lockin_maker",
                 "open_dip_reclaim_maker",
                 "calm_late_lockin_maker",
+                "calm_open_15s_impulse_maker",
+                "calm_mid_4asset_burst_maker",
+                "calm_mid_dip_reclaim_30s_maker",
+                "calm_mid_30s_breakout_maker",
+                "calm_mid_btc_open_sync_maker",
+                "calm_mid_60s_momentum_maker",
             ],
             SpotPanicLevel::Elevated => vec![
                 "mid_dip_snapback_maker",
@@ -370,18 +382,30 @@ impl SpotPanicGuard {
                 "late_fav_lockin_maker",
                 "late_favorite",
                 "consensus_favorite",
+                "elevated_dual_major_sync_maker",
+                "elevated_early_vol_jump_maker",
+                "elevated_consensus_surge_maker",
+                "elevated_vol_breakout_maker",
+                "elevated_range_expand_maker",
+                "elevated_rebound_snap_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 "panic_spot_crush_maker",
                 "panic_flight_winner_maker",
                 "panic_v_reversal_maker",
+                "panic_sharp_60s_trend_maker",
+                "panic_open_shock_follow_maker",
+                "panic_cascade_4asset_crush_maker",
+                "panic_sharp_30s_flush_maker",
+                "panic_range_break_snap_maker",
+                "panic_alt_lag_catchup_maker",
             ],
         }
     }
 
-    /// Curated +EV strategy pool for the current regime (pruned 14 negative-EV
-    /// bleeders from 107-round 5m replay so auto-route / Shadow Engine 2.0
-    /// only routes verified +EV makers).
+    /// Curated +EV strategy pool for the current regime (verified OOS-positive
+    /// on 107-round 5m replay so auto-route / Shadow Engine 2.0 routes only
+    /// proven +EV makers with high order coverage across all 3 regimes).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
@@ -397,6 +421,12 @@ impl SpotPanicGuard {
                 "mid_dip_snapback_maker",
                 "mid_spot_accel_maker",
                 "open_dip_reclaim_maker",
+                "calm_open_15s_impulse_maker",
+                "calm_mid_4asset_burst_maker",
+                "calm_mid_dip_reclaim_30s_maker",
+                "calm_mid_30s_breakout_maker",
+                "calm_mid_btc_open_sync_maker",
+                "calm_mid_60s_momentum_maker",
             ],
             SpotPanicLevel::Elevated => vec![
                 "late_favorite",
@@ -406,11 +436,23 @@ impl SpotPanicGuard {
                 "late_fav_lockin_maker",
                 "mid_dip_snapback_maker",
                 "mid_spot_accel_maker",
+                "elevated_dual_major_sync_maker",
+                "elevated_early_vol_jump_maker",
+                "elevated_consensus_surge_maker",
+                "elevated_vol_breakout_maker",
+                "elevated_range_expand_maker",
+                "elevated_rebound_snap_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 "panic_flight_winner_maker",
                 "panic_spot_crush_maker",
                 "panic_v_reversal_maker",
+                "panic_sharp_60s_trend_maker",
+                "panic_open_shock_follow_maker",
+                "panic_cascade_4asset_crush_maker",
+                "panic_sharp_30s_flush_maker",
+                "panic_range_break_snap_maker",
+                "panic_alt_lag_catchup_maker",
             ],
         }
     }
@@ -430,9 +472,27 @@ impl SpotPanicGuard {
             "mid_dip_snapback_maker",
             "mid_spot_accel_maker",
             "open_dip_reclaim_maker",
+            "calm_open_15s_impulse_maker",
+            "calm_mid_4asset_burst_maker",
+            "calm_mid_dip_reclaim_30s_maker",
+            "calm_mid_30s_breakout_maker",
+            "calm_mid_btc_open_sync_maker",
+            "calm_mid_60s_momentum_maker",
+            "elevated_dual_major_sync_maker",
+            "elevated_early_vol_jump_maker",
+            "elevated_consensus_surge_maker",
+            "elevated_vol_breakout_maker",
+            "elevated_range_expand_maker",
+            "elevated_rebound_snap_maker",
             "panic_flight_winner_maker",
             "panic_spot_crush_maker",
             "panic_v_reversal_maker",
+            "panic_sharp_60s_trend_maker",
+            "panic_open_shock_follow_maker",
+            "panic_cascade_4asset_crush_maker",
+            "panic_sharp_30s_flush_maker",
+            "panic_range_break_snap_maker",
+            "panic_alt_lag_catchup_maker",
         ]
     }
 

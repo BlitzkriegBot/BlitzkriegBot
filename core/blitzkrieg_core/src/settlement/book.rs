@@ -264,8 +264,8 @@ impl SettlementBook {
     pub fn oldest_fallback_claim_age_ms(&self, now_ms: i64) -> Option<i64> {
         self.fallback_claims
             .values()
-            .map(|c| now_ms - c.created_at_ms)
-            .min()
+            .map(|c| (now_ms - c.created_at_ms).max(0))
+            .max()
     }
 
     pub fn claims(&self) -> impl Iterator<Item = &RedemptionClaim> {

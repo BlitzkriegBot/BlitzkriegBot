@@ -590,12 +590,12 @@ impl Core {
         for (id, token, condition, shares, strategy, asset, direction, _current, account_id) in
             targets
         {
-            // Already have a live sell for this token? skip.
+            // Already have a live sell for this account+token? skip.
             if self
                 .ome
                 .live_for(&token, Side::Sell)
                 .into_iter()
-                .any(|o| o.status.is_live())
+                .any(|o| o.status.is_live() && o.account_id == account_id)
             {
                 continue;
             }
@@ -1733,29 +1733,31 @@ impl Core {
             // ladder SELL stays out of this scan until the ladder's own next
             // step (or stop) takes it the rest of the way. No-ladder runs
             // never carry tranches, so their scan is untouched.
-            let ladder_tranche_tokens: HashSet<String> = jobs
+            let ladder_tranche_keys: HashSet<(AccountId, String)> = jobs
                 .iter()
                 .filter(|j| j.close_shares.is_some())
-                .map(|j| j.token.clone())
+                .map(|j| (j.account_id.clone(), j.token.clone()))
                 .collect();
             for pos in self.positions.open_positions().to_vec() {
                 if !has_job.insert(pos.id.clone()) {
                     continue;
                 }
-                if ladder_tranche_tokens.contains(&pos.token_id) {
+                if ladder_tranche_keys.contains(&(pos.account_id.clone(), pos.token_id.clone())) {
                     continue;
                 }
                 let has_live_sell = self
                     .ome
                     .live_for(&pos.token_id, Side::Sell)
                     .into_iter()
-                    .any(|o| o.status.is_live());
+                    .any(|o| o.status.is_live() && o.account_id == pos.account_id);
                 if has_live_sell {
                     continue;
                 }
-                let closed_here = self
-                    .ome
-                    .has_filled_sell_since(&pos.token_id, pos.entered_at_ms);
+                let closed_here = self.ome.has_filled_sell_since_for_account(
+                    &pos.account_id,
+                    &pos.token_id,
+                    pos.entered_at_ms,
+                );
                 if !closed_here {
                     continue;
                 }

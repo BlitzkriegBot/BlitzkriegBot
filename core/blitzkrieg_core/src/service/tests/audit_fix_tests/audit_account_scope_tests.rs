@@ -1172,3 +1172,138 @@ fn torn_down_scopes_stay_visible_on_the_strategies_surface() {
         "visibility must not resurrect the torn-down scopes as running"
     );
 }
+
+#[test]
+fn p0_1_would_cross_close_escalation_keeps_exit_intent_prefix() {
+    let cfg = CoreConfig {
+        mode: Mode::Live,
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: SEED,
+        auto_exits_enabled: false,
+        trade_log_path: None,
+        order_log_path: None,
+        position_log_path: None,
+        ..Default::default()
+    };
+    let mut c = Core::new(cfg);
+    c.set_balance(SEED);
+    let now = 1_700_000_000_000i64;
+    open_maker_position(&mut c, dec!(0.50), dec!(10), now);
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.45), dec!(50))],
+        vec![(dec!(0.48), dec!(50))],
+        now + 5,
+    );
+    let exit_req = req(
+        Side::Sell,
+        FillPolicy::MakerThenTaker,
+        dec!(0.48),
+        dec!(10),
+        "exit-strategy:default:pos1:take_profit",
+    );
+    let (id, _) = c.place_pending(exit_req, now + 10).expect("exit placed");
+    // Halt the core before WouldCross hits: close-intent escalation MUST still
+    // carry `exit-escalated:{id}` and pass through even under kill switch.
+    c.risk.kill("test halt");
+    c.reject_live_result(
+        &id,
+        Some(CoreError::new(
+            CoreErrorCode::WouldCross,
+            "post-only would cross",
+        )),
+        now + 20,
+    )
+    .expect("WouldCross escalation succeeds");
+
+    let expected_key = format!("exit-escalated:{id}");
+    let escalated = c
+        .list_orders()
+        .into_iter()
+        .find(|o| o.internal_key == expected_key)
+        .expect("close WouldCross must spawn an exit-escalated taker leg");
+    assert_eq!(escalated.mode, FillPolicy::Taker);
+    assert_eq!(escalated.side, Side::Sell);
+    assert!(
+        is_close_intent(&escalated.internal_key),
+        "escalated close leg must retain close-intent exemption"
+    );
+}
+
+#[test]
+fn p0_2_multi_account_same_token_sell_does_not_block_sibling_account_exit() {
+    let mut c = two_book_core();
+    let now = 1_700_000_000_000i64;
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.40), dec!(100))],
+        vec![(dec!(0.42), dec!(100))],
+        now,
+    );
+    // Open a position on BOTH `default` and `paper` for the SAME token.
+    for acct in ["default", "paper"] {
+        let mut r = req(
+            Side::Buy,
+            FillPolicy::Maker,
+            dec!(0.50),
+            dec!(10),
+            &format!("entry:{acct}"),
+        );
+        r.account_id = AccountId::from(acct);
+        let (oid, _) = c.place_pending(r, now).unwrap();
+        c.confirm_live(&oid, now).unwrap();
+        let mut f = fill(
+            &oid,
+            &format!("t-{acct}"),
+            Side::Buy,
+            dec!(0.50),
+            dec!(10),
+            FillStatus::Confirmed,
+        );
+        f.account_id = AccountId::from(acct);
+        c.ingest_fill(f, now + 1).unwrap();
+    }
+    // Leave a live resting SELL on `default` for `tok`.
+    let default_sell = req(
+        Side::Sell,
+        FillPolicy::Maker,
+        dec!(0.45),
+        dec!(10),
+        "exit-strategy:default:tok:tp",
+    );
+    let (def_sell_id, _) = c.place_pending(default_sell, now + 10).unwrap();
+    c.confirm_live(&def_sell_id, now + 10).unwrap();
+
+    // `paper` submits its own strategy exit intent for `tok` after grace:
+    // default's live SELL must NOT block `paper`'s exit!
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.40), dec!(100))],
+        vec![(dec!(0.42), dec!(100))],
+        now + 10_000,
+    );
+    c.submit_strategy_exits_now(
+        vec![crate::strategies::StrategyExitIntent {
+            token_id: "tok".into(),
+            reason: "stop_loss".into(),
+            account_id: "paper".into(),
+            use_maker: false,
+            exit_price: None,
+        }],
+        now + 10_000,
+    );
+
+    let paper_sells: Vec<_> = c
+        .list_orders()
+        .into_iter()
+        .filter(|o| o.account_id.as_str() == "paper" && o.side == Side::Sell && o.token_id == "tok")
+        .collect();
+    assert_eq!(
+        paper_sells.len(),
+        1,
+        "default's live SELL on tok must not block paper's StopLoss SELL"
+    );
+}

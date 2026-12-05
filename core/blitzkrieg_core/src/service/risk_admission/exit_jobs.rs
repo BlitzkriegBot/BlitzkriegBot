@@ -112,11 +112,10 @@ impl Core {
             // the mid or to `current_price` (a display mark). The strategy
             // already judged the exit off this same bid; selling a different
             // number would book a profit nobody was offering.
-            let Some(price) = strategy_signal_sell_bid(
-                self.books.get(&pos.token_id),
-                now_ms,
-                self.config.positions.exit.max_book_age_sec,
-            ) else {
+            let max_book_age_sec = self.exit_config_for(&pos.account_id).max_book_age_sec;
+            let Some(price) =
+                strategy_signal_sell_bid(self.books.get(&pos.token_id), now_ms, max_book_age_sec)
+            else {
                 // 2026-11-08 pre-release find: a restored position whose book
                 // never freshens re-emits this intent every engine tick, and
                 // the per-tick INFO ran at hundreds of lines/second for
@@ -160,16 +159,26 @@ impl Core {
             // dumped as a Taker on tick 0–2s by the initial bid-ask spread.
             // `ThesisDeathExit`, `TakeProfit`, `TimeExit`, and real crashes
             // are unaffected.
+            let exit_cfg = self.exit_config_for(&pos.account_id);
             if reason == ExitReason::StopLoss {
-                let exit_cfg = self.exit_config_for(&pos.account_id);
                 let grace = exit_cfg.exit_grace_sec;
                 let hold_sec = (now_ms.saturating_sub(pos.entered_at_ms)) / 1_000;
                 if grace > 0 && hold_sec < grace {
+                    let stop_pct = if self
+                        .engine
+                        .as_ref()
+                        .is_some_and(|e| e.strategy_holds_to_settlement(&pos.strategy))
+                    {
+                        exit_cfg.holder_stop_pct
+                    } else {
+                        exit_cfg.stop_loss_pct
+                    };
                     let mid_crashed = self.books.get(&pos.token_id).is_some_and(|b| {
                         let view = crate::exit_policy::BookView::from_book(b, b.received_ms);
                         view.mid_price > Decimal::ZERO
+                            && stop_pct > Decimal::ZERO
                             && crate::exit_policy::pnl_pct(view.mid_price, pos.entry_price)
-                                <= -exit_cfg.stop_loss_pct
+                                <= -stop_pct
                     });
                     if !mid_crashed {
                         tracing::debug!(
@@ -204,7 +213,7 @@ impl Core {
             let pnl_pct = position_pnl_pct(&pos);
             let use_maker = intent.use_maker
             && reason_is_profit_side(reason)
-            && self.config.positions.exit.strategy_exit_maker_first
+            && exit_cfg.strategy_exit_maker_first
             // #939 labor-core kernel PnL guard: proceeds at-or-above entry only.
             && pnl_pct >= Decimal::ZERO;
             if intent.use_maker && !use_maker {
@@ -257,7 +266,7 @@ impl Core {
                 .ome
                 .live_for(&job.token, Side::Sell)
                 .into_iter()
-                .any(|o| o.status.is_live());
+                .any(|o| o.status.is_live() && o.account_id == job.account_id);
             if already_live {
                 continue;
             }
@@ -395,11 +404,12 @@ impl Core {
             // this tick and emit a rate-limited WARN. When the live mid confirms
             // the crash (or bid/ask move down together), the full-taker close
             // proceeds immediately on the same tick.
+            let exit_cfg = self.exit_config_for(&job.account_id);
             if job.reason == ExitReason::ThesisDeathExit
                 && let Some(book) = self.books.get(&job.token)
             {
                 let view = crate::exit_policy::BookView::from_book(book, book.received_ms);
-                let threshold = self.config.positions.exit.max_bid_wick_pct;
+                let threshold = exit_cfg.max_bid_wick_pct;
                 if view.mid_price > Decimal::ZERO
                     && job.price > Decimal::ZERO
                     && job.price < view.mid_price
@@ -414,7 +424,15 @@ impl Core {
                             .find(|p| p.id == job.position_id)
                             .map(|p| p.entry_price)
                             .unwrap_or(Decimal::ZERO);
-                        let stop_pct = self.config.positions.exit.stop_loss_pct;
+                        let stop_pct = if self
+                            .engine
+                            .as_ref()
+                            .is_some_and(|e| e.strategy_holds_to_settlement(&job.strategy))
+                        {
+                            exit_cfg.holder_stop_pct
+                        } else {
+                            exit_cfg.stop_loss_pct
+                        };
                         let mid_confirmed_crash = entry_price > Decimal::ZERO
                             && stop_pct > Decimal::ZERO
                             && view.mid_price < entry_price
@@ -454,6 +472,7 @@ impl Core {
                     }
                 }
             }
+            let exit_maker_timeout_ms = exit_cfg.exit_maker_timeout_ms;
             let order = OrderRequest {
                 token_id: job.token.clone(),
                 condition_id: job.condition_id,
@@ -477,11 +496,7 @@ impl Core {
             // job ignores it (nothing to escalate), a maker job arms its
             // escalation at `exit_maker_timeout_ms` instead of resting
             // forever.
-            if let Err(e) = self.place(
-                order,
-                self.config.positions.exit.exit_maker_timeout_ms,
-                now_ms,
-            ) {
+            if let Err(e) = self.place(order, exit_maker_timeout_ms, now_ms) {
                 self.emit_error(e);
             }
         }

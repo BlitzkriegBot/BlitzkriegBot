@@ -428,9 +428,9 @@ impl Core {
                         return Err(CoreError::new(CoreErrorCode::RiskRejected, msg));
                     }
                 }
-                None if !self.config.mode.settles_locally() => {
+                None if !self.replay_sched() => {
                     let msg = format!(
-                        "entry slippage guard rejected {} ({:?}): missing or empty opposite book in live mode",
+                        "entry slippage guard rejected {} ({:?}): missing or empty opposite book",
                         req.token_id, req.side
                     );
                     return Err(CoreError::new(CoreErrorCode::RiskRejected, msg));

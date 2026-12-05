@@ -492,28 +492,26 @@ impl Core {
         patch: &crate::schema::SetExitParams,
         changes: &[crate::schema::ExitSetChange],
     ) -> CoreResult<bool> {
-        // Memory first: the working copy must carry the patch whatever the
-        // carrier does (live entry binding and the exit scan both read it).
-        let _ = self.install_account_exit_row(target, current, patch);
-        // Store seam only: production's durable carrier. The pre-seam
-        // `AccountRiskDb::save_exit` straight-write fallback is removed —
-        // writes go through `StoreApi` when a store is open; otherwise the
-        // apply is memory-only with `persisted: false` (no durable write
-        // outside StoreApi, no `db.save_exit` straight-write anymore).
-        if let Some(store) = self.store.as_deref() {
+        // Store-first (file-first ruling): write to the durable store BEFORE
+        // mutating in-memory exit policy so a store write failure never leaves
+        // memory holding a value the database rejected.
+        let persisted = if let Some(store) = self.store.as_deref() {
             let fields: crate::store::FieldChanges = changes
                 .iter()
                 .map(|c| (c.field.to_string(), c.to.clone()))
                 .collect();
-            return store.save_exit(Some(target), &fields).map_err(|e| {
+            store.save_exit(Some(target), &fields).map_err(|e| {
                 CoreError::new(
                     CoreErrorCode::Internal,
                     format!(
                         "exit discipline NOT applied: the account_exit_policy store write failed ({e})"
                     ),
                 )
-            });
-        }
-        Ok(false)
+            })?
+        } else {
+            false
+        };
+        let _ = self.install_account_exit_row(target, current, patch);
+        Ok(persisted)
     }
 }

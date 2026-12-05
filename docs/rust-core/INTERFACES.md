@@ -96,6 +96,7 @@ outline: [2, 3]
 | method | params | result |
 |:---|:---|:---|
 | `strategy.list` | `{}` | `{ "version": "1.1", "strategies": [{ "name", "enabled" }] }` |
+| `strategy.attribution` | `{ accountId?, windowTrades?, limit? }`（只读，默认 `windowTrades=200`） | `{ "version": "1.1", "sourceTable": "trades", "sampledTrades", "strategies": [StrategyEvReport...], "correlationMatrix": CorrelationMatrixReport }` —— v0.4.5 唯一 EV 归因真值源（按策略拆分成交/费用/可追溯滑点/结算/净 EV/P99 单笔亏损/逐笔 `traces`）与滚动 ≥200 笔日收益相关性矩阵（`r > 0.70` 标 `pseudoDiversified` 伪分散） |
 | `strategy.enable` | `{ name, enabled }` | `{ name, enabled, found }` |
 | `strategy.load` | `{ path }` | 成功 `"&lt;name&gt;@&lt;version&gt; registered into the engine dispatch (disabled)"`（注册后默认禁用，需再 `strategy.enable`；E2-b 起若该库导出可选符号 `bk_strategy_gate_exemptions`，回执在启用前显式追加 `; declares gate exemptions: timing[,momentum]`）；失败返回 `"Rejected { path, reason }"`（路径策略）/ `"Failed { path, reason }"`（dlopen/协商/`create` 失败）。走 **C ABI v2**：`bk_strategy_abi_version()` 必须为 2（无 v1 兼容层）；新能力一律以「按名字解析的可选符号」追加、vtable 结构体冻结，故 E2-b 不需要 ABI v3。`strategy-loading` 自 E7 起默认开启 |
 

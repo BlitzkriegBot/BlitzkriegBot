@@ -475,11 +475,11 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   <div class="bb-cards">
     <article class="bb-card"><h3>01 快速开始</h3><p class="bb-card-lead">安装、以 dry 模式启动，并查术语。</p><p class="bb-card-foot"><a href="./getting-started">快速开始</a> · <a href="./glossary">术语表</a> · <a href="./community">社群</a></p></article>
     <article class="bb-card"><h3>02 核心架构与概念</h3><p class="bb-card-lead">内核、策略、场地插件和多账户如何共存。</p><p class="bb-card-foot"><a href="./architecture">架构与运行模型</a> · <a href="./accounts">多账户与隔离</a></p></article>
-    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">影子进化 2.0、策略挖掘引擎、蓝图、late_favorite、智能交易与跨所套利。</p><p class="bb-card-foot"><a href="./shadow-evolution">影子进化 2.0</a> · <a href="./strategy-miner">策略挖掘引擎</a> · <a href="./smart-trading">智能交易</a> · <a href="./arbitrage">跨所套利</a></p></article>
-    <article class="bb-card"><h3>04 风控、账本与资金</h3><p class="bb-card-lead">官方资金口径，以及风控门如何拦住下单。</p><p class="bb-card-foot"><a href="./risk-and-ledger">账本与风控</a> · <a href="./CAPACITY_AND_EQUITY">容量与权益</a></p></article>
-    <article class="bb-card"><h3>05 运维、性能与带宽</h3><p class="bb-card-lead">升级、异步落盘，以及 0.4.3 的延迟与流量优化。</p><p class="bb-card-foot"><a href="./operations">运行与升级</a> · <a href="./latency-and-bandwidth">延迟与带宽</a></p></article>
+    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">西蒙斯策略挖掘引擎、64 策略全兼容智能路由、影子进化 2.0、度量选拔层与跨所套利。</p><p class="bb-card-foot"><a href="./strategy-miner">西蒙斯策略挖掘引擎</a> · <a href="./shadow-evolution">影子进化 2.0</a> · <a href="./regime-detector">智能路由</a> · <a href="./arbitrage">跨所套利</a></p></article>
+    <article class="bb-card"><h3>04 风控、账本与资金</h3><p class="bb-card-lead">官方资金口径、live 严格现金闭合，以及风控门如何拦住下单。</p><p class="bb-card-foot"><a href="./risk-and-ledger">账本与风控</a> · <a href="./CAPACITY_AND_EQUITY">容量与权益</a></p></article>
+    <article class="bb-card"><h3>05 运维、性能与带宽</h3><p class="bb-card-lead">升级、异步落盘，以及延迟与流量优化。</p><p class="bb-card-foot"><a href="./operations">运行与升级</a> · <a href="./latency-and-bandwidth">延迟与带宽</a></p></article>
     <article class="bb-card"><h3>06 面板与 API</h3><p class="bb-card-lead">Vue 面板入口，以及本机网关如何接到内核。</p><p class="bb-card-foot"><a href="./panel-and-api">面板与 API</a></p></article>
-    <article class="bb-card"><h3>07 更新日志与发布</h3><p class="bb-card-lead">当前版本是 0.4.4。</p><p class="bb-card-foot"><a href="./release-notes-v0.4.4">0.4.4 发布说明</a> · <a href="./changelog">更新日志</a></p></article>
+    <article class="bb-card"><h3>07 更新日志与发布</h3><p class="bb-card-lead">当前版本是 0.4.5。</p><p class="bb-card-foot"><a href="./release-notes-v0.4.5">0.4.5 发布说明</a> · <a href="./changelog">更新日志</a></p></article>
   </div>
 </section>
 

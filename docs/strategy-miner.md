@@ -1,14 +1,14 @@
 ---
-title: 策略挖掘引擎与工具类插件
-description: 自主策略挖掘引擎（blitzkrieg-strategy-miner）与统一工具类插件契约（bk_contract::ToolPlugin）的架构、用法与闭环流程。
+title: 西蒙斯策略挖掘引擎与工具类插件
+description: 西蒙斯（Simons）自主策略挖掘引擎（blitzkrieg-strategy-miner）、64 策略全兼容智能路由池、0.4.5 统计晋升退役闭环与统一工具类插件契约（bk_contract::ToolPlugin）。
 outline: [2, 3]
 ---
 
-# 策略挖掘引擎与工具类插件
+# 西蒙斯（Simons）策略挖掘引擎与工具类插件
 
-> **这页解决什么**：说明独立策略挖掘引擎（`extensions/strategy_miner`）如何与 Stone 回测器、影子进化与智能交易构成自我挖掘、自我验证、自我迭代的闭环，以及 BlitzkriegBot 统一的工具类插件契约（`bk_contract::ToolPlugin`）。
-> **适合谁**：希望自动批量挖掘多行情机制 `+EV` 策略的交易员，以及需要基于 `ToolPlugin` 开发或接入独立工具插件的开发者。
-> **证据边界**：策略挖掘引擎的语料清洗、基因组变异、合规 Lua 生成与签名、Stone 回测优胜劣汰与 IPC 闭环均已通过离线单元测试与 Stone 回测验证（PR #498 已合入 `main`；统一 `ToolPlugin` API 与 WebUI 控制台/健康探针在 PR #499 中交付）。离线 `+EV` 回测结果不代表实盘承诺，`DRY_RUN` 出厂默认保持 `true`。
+> **这页解决什么**：说明 **西蒙斯（Simons）策略挖掘引擎**（`extensions/strategy_miner`）如何以文艺复兴式样本外统计纪律挖掘、验真并维护 64 策略全兼容智能路由池，如何与 0.4.5 度量与选拔层（统一 EV 归因、相关性去伪分散、`Probation` 统计自动门）构成闭环，以及 BlitzkriegBot 统一的工具类插件契约（`bk_contract::ToolPlugin`）。
+> **适合谁**：希望自动批量挖掘多行情体制 `+EV` 策略的交易员，以及需要基于 `ToolPlugin` 开发或接入独立工具插件的开发者。
+> **证据边界**：西蒙斯策略挖掘引擎的语料清洗、基因组变异、合规 Lua 生成与签名、Stone 回测优胜劣汰与 IPC 闭环（PR #498 / #499）、64 策略全兼容智能路由池与不兼容策略清理（PR #533 / #534）以及 0.4.5 统计选拔门（PR #535）均已通过离线单元测试与门禁验证。离线 `+EV` 回测结果不代表实盘承诺，`DRY_RUN` 出厂默认保持 `true`。
 
 ## 1. 架构定位：为什么抽象为工具类插件
 
@@ -86,7 +86,18 @@ cargo build --release --bin blitzkrieg-core --bin blitzkrieg-strategy-miner
 
 在 WebUI 中，这两项能力分为清晰的只读与控制入口：
 
-- **控制入口（策略 → 进化页 `EvolutionPage.vue`）**：内置「策略挖掘引擎」控制台（`StrategyMinerCard.vue`），通过本机鉴权网关 `/api/strategy-miner/status`、`POST /api/strategy-miner/run` 与 `POST /api/strategy-miner/stop` 启动/停止挖掘任务，实时查看冠军谱系、最近一轮 Stone 回测结果与日志尾部。
+- **控制入口（策略 → 进化页 `EvolutionPage.vue`）**：内置「西蒙斯策略挖掘引擎」控制台（`StrategyMinerCard.vue`），通过本机鉴权网关 `/api/strategy-miner/status`、`POST /api/strategy-miner/run` 与 `POST /api/strategy-miner/stop` 启动/停止挖掘任务，实时查看冠军谱系、最近一轮 Stone 回测结果与日志尾部。
 - **只读注册表与健康探针（插件页 `Plugins.vue`）**：通过 `GET /api/tool-plugins` 展示全部注册工具插件的版本、分类、健康状态（`健康` / `异常`）、声明能力与动作清单及本地探针详情，严格保持插件页「绑定即启用、零写动词」的只读治理约束。
+
+## 5. 西蒙斯方法论、64 策略智能路由池与 0.4.5 选拔闭环
+
+从 v0.4.5 起，西蒙斯策略挖掘引擎不再只输出静态脚本，而是直接与 **智能路由池** 和 **度量与选拔层** 形成端到端闭环：
+
+1. **严格样本外准入**：所有候选策略均在时序 50/50 切分（Train / Val）的 5m 真实盘口语料上按保守触价 Maker 成交、0% Maker 费率 + `@almach` 持有至结算规则验证，必须同时满足 `Train PnL > 0` 与 `Val PnL > 0`、低重叠度配额才允许进入 `user_layer/strategies_lua/`。
+2. **64 / 64 全兼容智能路由池（PR #533–#534）**：生产策略目录 `user_layer/strategies_lua/` 已全部收敛为 64 个与 `SpotPanicGuard` 智能路由 100% 兼容的 `+EV` 策略（**Normal 28** / **Elevated 22** / **Panic 19 全豁免**），负期望策略与不兼容旧策略已彻底移出生产目录。
+3. **度量与选拔层闭环（PR #535）**：
+   - **Probation 观察期**：新挖掘策略默认以 `probation`（`probation_size_scale = 0.25`）小仓位运行，禁止手工开关绕过统计门。
+   - **相关性去伪分散**：通过只读 IPC `strategy.attribution` 在 ≥200 笔滚动窗口上输出策略间日收益 Pearson 相关性矩阵，相关系数 `r > 0.70` 的策略对标注为 **伪分散**。
+   - **统计晋升与退役**：基于 `attribution::compute_strategy_ev` 唯一 EV 真值源与 95% Bootstrap CI + 回撤惩罚自动判定转正（`Active`）或停用归档（`Retired`）。
 
 关于自定义工具类插件的 Rust Trait 签名与注册表用法，见 [扩展开发指南 §2.7](/rust-core/EXTENSION_GUIDE#tool-plugin)。

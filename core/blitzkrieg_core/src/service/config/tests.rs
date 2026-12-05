@@ -28,9 +28,9 @@ fn unverified_expiry_policy_parses_cash_and_receivable_and_defaults_to_cash() {
     );
     assert_eq!(
         UnverifiedExpiryPolicy::default(),
-        UnverifiedExpiryPolicy::Cash
+        UnverifiedExpiryPolicy::Receivable
     );
-    assert_eq!(UnverifiedExpiryPolicy::default().as_str(), "cash");
+    assert_eq!(UnverifiedExpiryPolicy::default().as_str(), "receivable");
 }
 
 /// Issue #1189 (PR-D): the account row wins; a missing row falls back to

@@ -529,6 +529,9 @@ async fn handle_line(
         method::STRATEGY_LIST => {
             handlers::strategy::handle_strategy(method, core, peer, params).await
         }
+        method::STRATEGY_ATTRIBUTION => {
+            handlers::strategy::handle_strategy(method, core, peer, params).await
+        }
         method::STRATEGY_ENABLE => {
             handlers::strategy::handle_strategy(method, core, peer, params).await
         }

@@ -1,0 +1,633 @@
+//! Statistical Promotion & Retirement Governance Gate (v0.4.5 Step 3).
+//!
+//! Builds directly on:
+//! - [`crate::attribution::compute_strategy_ev`] (single canonical EV source of truth)
+//! - [`crate::strategy_lifecycle::bootstrap_mean_ci`] (existing deterministic 95% Bootstrap CI)
+//!
+//! Enforces three non-negotiable invariants:
+//! 1. **Probation default**: every newly admitted strategy starts in
+//!    [`LifecycleState::Probation`] with a reduced position-size multiplier
+//!    (`probation_size_scale = 0.25`) until statistical promotion passes.
+//! 2. **Automatic promotion & retirement + archival**:
+//!    - Promotion (`Probation -> Active`): `verified_trades >= min_promotion_trades`,
+//!      `unverified_trades == 0`, real-cost 95% Bootstrap CI `lower_95 > 0`,
+//!      `verified_max_drawdown_usd <= max_promotion_drawdown_usd`, and
+//!      drawdown-penalized EV score `> 0`.
+//!    - Retirement (`Probation | Active -> Retired`): `verified_max_drawdown_usd >
+//!      max_retirement_drawdown_usd`, OR rolling window (`>= min_retirement_trades`)
+//!      has 95% Bootstrap CI `upper_95 < 0` or `lower_95 < retirement_ev_floor_usd`,
+//!      OR operator `force_retire = true`. Auto-disables and archives an immutable
+//!      [`ArchivedStrategyRecord`].
+//! 3. **No-bypass monotonic override**: [`OperatorGateOverride`] can ONLY tighten
+//!    thresholds or force retirement (`apply_tighten_only`), never loosen or bypass
+//!    the statistical gate.
+
+use crate::attribution::{StrategyEvReport, compute_strategy_ev};
+use crate::strategy_lifecycle::{BootstrapCi, DEFAULT_BOOTSTRAP_RESAMPLES, bootstrap_mean_ci};
+use crate::trade::TradeRecord;
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// First-class lifecycle state of a strategy. New strategies always start in `Probation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LifecycleState {
+    #[default]
+    Probation,
+    Active,
+    Retired,
+}
+
+impl LifecycleState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Probation => "probation",
+            Self::Active => "active",
+            Self::Retired => "retired",
+        }
+    }
+
+    pub fn is_entry_allowed(self) -> bool {
+        !matches!(self, Self::Retired)
+    }
+}
+
+/// Baseline statistical promotion & retirement gate parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecycleGateConfig {
+    pub min_promotion_trades: usize,
+    pub min_retirement_trades: usize,
+    pub rolling_window_trades: usize,
+    pub bootstrap_resamples: usize,
+    #[serde(with = "crate::decimal")]
+    pub max_promotion_drawdown_usd: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub max_retirement_drawdown_usd: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub retirement_ev_floor_usd: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub drawdown_penalty_lambda: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub probation_size_scale: Decimal,
+}
+
+impl Default for LifecycleGateConfig {
+    fn default() -> Self {
+        Self {
+            min_promotion_trades: 50,
+            min_retirement_trades: 30,
+            rolling_window_trades: 100,
+            bootstrap_resamples: DEFAULT_BOOTSTRAP_RESAMPLES,
+            max_promotion_drawdown_usd: dec!(50),
+            max_retirement_drawdown_usd: dec!(100),
+            retirement_ev_floor_usd: dec!(-0.50),
+            drawdown_penalty_lambda: dec!(0.10),
+            probation_size_scale: dec!(0.25),
+        }
+    }
+}
+
+/// Tighten-only operator override (v0.4.5 Step 3.3).
+/// Structurally cannot bypass or loosen the statistical baseline.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorGateOverride {
+    pub min_promotion_trades: Option<usize>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub max_promotion_drawdown_usd: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub max_retirement_drawdown_usd: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub retirement_ev_floor_usd: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub probation_size_scale: Option<Decimal>,
+    #[serde(default)]
+    pub force_retire: bool,
+    pub reason: Option<String>,
+}
+
+impl OperatorGateOverride {
+    /// Monotonically tightens `base`; any looser value is clamped to `base`.
+    pub fn apply_tighten_only(&self, base: &LifecycleGateConfig) -> LifecycleGateConfig {
+        let mut eff = base.clone();
+        if let Some(n) = self.min_promotion_trades {
+            eff.min_promotion_trades = eff.min_promotion_trades.max(n);
+        }
+        if let Some(dd) = self.max_promotion_drawdown_usd
+            && dd >= Decimal::ZERO
+        {
+            eff.max_promotion_drawdown_usd = eff.max_promotion_drawdown_usd.min(dd);
+        }
+        if let Some(dd) = self.max_retirement_drawdown_usd
+            && dd >= Decimal::ZERO
+        {
+            eff.max_retirement_drawdown_usd = eff.max_retirement_drawdown_usd.min(dd);
+        }
+        if let Some(floor) = self.retirement_ev_floor_usd {
+            eff.retirement_ev_floor_usd = eff.retirement_ev_floor_usd.max(floor);
+        }
+        if let Some(scale) = self.probation_size_scale
+            && scale > Decimal::ZERO
+        {
+            eff.probation_size_scale = eff.probation_size_scale.min(scale);
+        }
+        eff
+    }
+}
+
+/// Immutable archive record created upon automatic or operator-forced retirement.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedStrategyRecord {
+    pub strategy: String,
+    pub retired_at_ms: i64,
+    pub previous_state: LifecycleState,
+    pub reason: String,
+    pub ev_report: StrategyEvReport,
+    pub rolling_bootstrap_ci: Option<BootstrapCi>,
+}
+
+/// Auditable verdict returned by [`evaluate_lifecycle_gate`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecycleDecision {
+    pub strategy: String,
+    pub previous_state: LifecycleState,
+    pub next_state: LifecycleState,
+    pub transitioned: bool,
+    #[serde(with = "crate::decimal")]
+    pub size_scale: Decimal,
+    pub reason: String,
+    pub ev_report: StrategyEvReport,
+    pub full_bootstrap_ci: Option<BootstrapCi>,
+    pub rolling_bootstrap_ci: Option<BootstrapCi>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub penalized_ev_score_usd: Option<Decimal>,
+    pub archived_record: Option<ArchivedStrategyRecord>,
+}
+
+fn empty_ev_report(strategy: &str) -> StrategyEvReport {
+    StrategyEvReport {
+        strategy: strategy.to_string(),
+        source_table: "trades".to_string(),
+        total_trades: 0,
+        verified_trades: 0,
+        unverified_trades: 0,
+        gross_pnl_usd: Decimal::ZERO,
+        fees_usd: Decimal::ZERO,
+        known_slippage_usd: Decimal::ZERO,
+        unknown_slippage_trades: 0,
+        settlement_pnl_usd: Decimal::ZERO,
+        mid_round_exit_pnl_usd: Decimal::ZERO,
+        total_net_pnl_usd: Decimal::ZERO,
+        verified_net_pnl_usd: Decimal::ZERO,
+        unverified_net_pnl_usd: Decimal::ZERO,
+        net_ev_per_trade_usd: None,
+        p99_single_loss_usd: None,
+        verified_max_drawdown_usd: Decimal::ZERO,
+        traces: Vec::new(),
+    }
+}
+
+/// Evaluates a strategy's lifecycle transition using the single canonical EV
+/// report from [`compute_strategy_ev`] and the deterministic 95% Bootstrap CI
+/// from [`bootstrap_mean_ci`].
+pub fn evaluate_lifecycle_gate(
+    strategy: &str,
+    current_state: LifecycleState,
+    trades: &[TradeRecord],
+    base_cfg: &LifecycleGateConfig,
+    operator_override: Option<&OperatorGateOverride>,
+    now_ms: i64,
+) -> LifecycleDecision {
+    let eff_cfg = match operator_override {
+        Some(ov) => ov.apply_tighten_only(base_cfg),
+        None => base_cfg.clone(),
+    };
+    let force_retire = operator_override.is_some_and(|ov| ov.force_retire);
+
+    let strat_trades: Vec<TradeRecord> = trades
+        .iter()
+        .filter(|t| t.strategy == strategy)
+        .cloned()
+        .collect();
+
+    let ev_report = compute_strategy_ev(&strat_trades)
+        .into_iter()
+        .find(|r| r.strategy == strategy)
+        .unwrap_or_else(|| empty_ev_report(strategy));
+
+    let verified_pnls: Vec<Decimal> = ev_report
+        .traces
+        .iter()
+        .filter(|t| t.verified)
+        .map(|t| t.net_pnl_usd)
+        .collect();
+    let max_dd = ev_report.verified_max_drawdown_usd;
+
+    let full_ci = bootstrap_mean_ci(&verified_pnls, eff_cfg.bootstrap_resamples);
+    let rolling_start = verified_pnls
+        .len()
+        .saturating_sub(eff_cfg.rolling_window_trades);
+    let rolling_slice = &verified_pnls[rolling_start..];
+    let rolling_ci = bootstrap_mean_ci(rolling_slice, eff_cfg.bootstrap_resamples);
+
+    let penalized_ev_score_usd = full_ci.as_ref().map(|ci| {
+        let n_dec = Decimal::from(ci.sample_size.max(1) as u64);
+        let penalty = eff_cfg.drawdown_penalty_lambda * (max_dd / n_dec);
+        (ci.lower_95 - penalty).round_dp(4)
+    });
+
+    if current_state == LifecycleState::Retired {
+        return LifecycleDecision {
+            strategy: strategy.to_string(),
+            previous_state: current_state,
+            next_state: LifecycleState::Retired,
+            transitioned: false,
+            size_scale: Decimal::ZERO,
+            reason: "already_retired".to_string(),
+            ev_report,
+            full_bootstrap_ci: full_ci,
+            rolling_bootstrap_ci: rolling_ci,
+            penalized_ev_score_usd,
+            archived_record: None,
+        };
+    }
+
+    // 1) Retirement triggers (fail-closed priority).
+    let retire_reason: Option<String> = if force_retire {
+        Some(
+            operator_override
+                .and_then(|ov| ov.reason.clone())
+                .unwrap_or_else(|| "operator_force_retire".to_string()),
+        )
+    } else if max_dd > eff_cfg.max_retirement_drawdown_usd {
+        Some(format!(
+            "drawdown_breach: max_dd=${max_dd} > limit=${}",
+            eff_cfg.max_retirement_drawdown_usd
+        ))
+    } else if rolling_slice.len() >= eff_cfg.min_retirement_trades {
+        if let Some(ref rci) = rolling_ci {
+            if rci.upper_95 < Decimal::ZERO {
+                Some(format!(
+                    "rolling_ev_negative_ci: rolling_n={} upper_95=${} < 0",
+                    rci.sample_size, rci.upper_95
+                ))
+            } else if rci.lower_95 < eff_cfg.retirement_ev_floor_usd {
+                Some(format!(
+                    "rolling_ev_floor_breach: rolling_n={} lower_95=${} < floor=${}",
+                    rci.sample_size, rci.lower_95, eff_cfg.retirement_ev_floor_usd
+                ))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if let Some(reason) = retire_reason {
+        let archived = ArchivedStrategyRecord {
+            strategy: strategy.to_string(),
+            retired_at_ms: now_ms,
+            previous_state: current_state,
+            reason: reason.clone(),
+            ev_report: ev_report.clone(),
+            rolling_bootstrap_ci: rolling_ci.clone(),
+        };
+        return LifecycleDecision {
+            strategy: strategy.to_string(),
+            previous_state: current_state,
+            next_state: LifecycleState::Retired,
+            transitioned: true,
+            size_scale: Decimal::ZERO,
+            reason,
+            ev_report,
+            full_bootstrap_ci: full_ci,
+            rolling_bootstrap_ci: rolling_ci,
+            penalized_ev_score_usd,
+            archived_record: Some(archived),
+        };
+    }
+
+    // 2) Promotion gate for Probation strategies.
+    if current_state == LifecycleState::Probation {
+        if ev_report.verified_trades < eff_cfg.min_promotion_trades as u64 {
+            return LifecycleDecision {
+                strategy: strategy.to_string(),
+                previous_state: current_state,
+                next_state: LifecycleState::Probation,
+                transitioned: false,
+                size_scale: eff_cfg.probation_size_scale,
+                reason: format!(
+                    "probation_insufficient_samples: verified_n={} < min={}",
+                    ev_report.verified_trades, eff_cfg.min_promotion_trades
+                ),
+                ev_report,
+                full_bootstrap_ci: full_ci,
+                rolling_bootstrap_ci: rolling_ci,
+                penalized_ev_score_usd,
+                archived_record: None,
+            };
+        }
+        if ev_report.unverified_trades > 0 {
+            return LifecycleDecision {
+                strategy: strategy.to_string(),
+                previous_state: current_state,
+                next_state: LifecycleState::Probation,
+                transitioned: false,
+                size_scale: eff_cfg.probation_size_scale,
+                reason: format!(
+                    "probation_unverified_fallback_trades: unverified_n={} must reconcile first",
+                    ev_report.unverified_trades
+                ),
+                ev_report,
+                full_bootstrap_ci: full_ci,
+                rolling_bootstrap_ci: rolling_ci,
+                penalized_ev_score_usd,
+                archived_record: None,
+            };
+        }
+        if max_dd > eff_cfg.max_promotion_drawdown_usd {
+            return LifecycleDecision {
+                strategy: strategy.to_string(),
+                previous_state: current_state,
+                next_state: LifecycleState::Probation,
+                transitioned: false,
+                size_scale: eff_cfg.probation_size_scale,
+                reason: format!(
+                    "probation_drawdown_above_gate: max_dd=${max_dd} > promo_limit=${}",
+                    eff_cfg.max_promotion_drawdown_usd
+                ),
+                ev_report,
+                full_bootstrap_ci: full_ci,
+                rolling_bootstrap_ci: rolling_ci,
+                penalized_ev_score_usd,
+                archived_record: None,
+            };
+        }
+        if let Some(ref ci) = full_ci {
+            let penalized_ok = penalized_ev_score_usd.is_some_and(|s| s > Decimal::ZERO);
+            if ci.lower_95 > Decimal::ZERO && penalized_ok {
+                return LifecycleDecision {
+                    strategy: strategy.to_string(),
+                    previous_state: current_state,
+                    next_state: LifecycleState::Active,
+                    transitioned: true,
+                    size_scale: Decimal::ONE,
+                    reason: format!(
+                        "promoted: verified_n={} lower_95=${} > 0 max_dd=${}",
+                        ci.sample_size, ci.lower_95, max_dd
+                    ),
+                    ev_report,
+                    full_bootstrap_ci: full_ci,
+                    rolling_bootstrap_ci: rolling_ci,
+                    penalized_ev_score_usd,
+                    archived_record: None,
+                };
+            }
+            return LifecycleDecision {
+                strategy: strategy.to_string(),
+                previous_state: current_state,
+                next_state: LifecycleState::Probation,
+                transitioned: false,
+                size_scale: eff_cfg.probation_size_scale,
+                reason: format!(
+                    "probation_ci_not_positive: verified_n={} lower_95=${} penalized={:?}",
+                    ci.sample_size, ci.lower_95, penalized_ev_score_usd
+                ),
+                ev_report,
+                full_bootstrap_ci: full_ci,
+                rolling_bootstrap_ci: rolling_ci,
+                penalized_ev_score_usd,
+                archived_record: None,
+            };
+        }
+    }
+
+    LifecycleDecision {
+        strategy: strategy.to_string(),
+        previous_state: current_state,
+        next_state: LifecycleState::Active,
+        transitioned: false,
+        size_scale: Decimal::ONE,
+        reason: "active_within_statistical_bounds".to_string(),
+        ev_report,
+        full_bootstrap_ci: full_ci,
+        rolling_bootstrap_ci: rolling_ci,
+        penalized_ev_score_usd,
+        archived_record: None,
+    }
+}
+
+/// In-memory lifecycle registry managing probation admission, statistical
+/// promotion/retirement, and immutable archived records.
+#[derive(Debug, Clone, Default)]
+pub struct StrategyLifecycleRegistry {
+    pub config: LifecycleGateConfig,
+    states: BTreeMap<String, LifecycleState>,
+    overrides: BTreeMap<String, OperatorGateOverride>,
+    archived: Vec<ArchivedStrategyRecord>,
+}
+
+impl StrategyLifecycleRegistry {
+    pub fn new(config: LifecycleGateConfig) -> Self {
+        Self {
+            config,
+            states: BTreeMap::new(),
+            overrides: BTreeMap::new(),
+            archived: Vec::new(),
+        }
+    }
+
+    /// Admits a strategy if unseen; new strategies always enter in `Probation`.
+    pub fn admit(&mut self, strategy: &str) -> LifecycleState {
+        *self
+            .states
+            .entry(strategy.to_string())
+            .or_insert(LifecycleState::Probation)
+    }
+
+    pub fn state_of(&self, strategy: &str) -> LifecycleState {
+        self.states
+            .get(strategy)
+            .copied()
+            .unwrap_or(LifecycleState::Probation)
+    }
+
+    pub fn set_operator_override(&mut self, strategy: &str, ov: OperatorGateOverride) {
+        self.overrides.insert(strategy.to_string(), ov);
+    }
+
+    pub fn archived_records(&self) -> &[ArchivedStrategyRecord] {
+        &self.archived
+    }
+
+    pub fn evaluate_and_apply(
+        &mut self,
+        strategy: &str,
+        trades: &[TradeRecord],
+        now_ms: i64,
+    ) -> LifecycleDecision {
+        let cur = self.admit(strategy);
+        let ov = self.overrides.get(strategy);
+        let dec = evaluate_lifecycle_gate(strategy, cur, trades, &self.config, ov, now_ms);
+        self.states.insert(strategy.to_string(), dec.next_state);
+        if let Some(ref rec) = dec.archived_record {
+            self.archived.push(rec.clone());
+        }
+        dec
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_trade(strategy: &str, idx: i64, net_usd: Decimal, fallback: bool) -> TradeRecord {
+        let exit_time = 1_700_000_000_000 + idx * 60_000;
+        TradeRecord {
+            id: format!("t-{strategy}-{idx}"),
+            strategy: strategy.to_string(),
+            asset: "BTC".to_string(),
+            direction: "UP".to_string(),
+            token_id: format!("tok-{idx}"),
+            condition_id: format!("cond-{idx}"),
+            account_id: crate::account::default_account_id(),
+            entry_price: dec!(0.50),
+            exit_price: dec!(0.50) + (net_usd / dec!(10)),
+            shares: dec!(10),
+            cost_usd: dec!(5),
+            gross_pnl_usd: net_usd,
+            entry_fee_pct: Decimal::ZERO,
+            exit_fee_pct: Decimal::ZERO,
+            fees_usd: Decimal::ZERO,
+            net_pnl_usd: net_usd,
+            net_pnl_pct: net_usd * dec!(20),
+            hold_time_sec: 30,
+            entry_time: exit_time - 30_000,
+            exit_time,
+            exit_reason: "settlement".to_string(),
+            was_maker_entry: true,
+            was_maker_exit: true,
+            market_price_at_entry: dec!(0.50),
+            market_price_at_exit: Decimal::ZERO,
+            high_pnl_pct: dec!(20),
+            low_pnl_pct: dec!(-5),
+            venue: "polymarket".to_string(),
+            source: if fallback {
+                "fallback".to_string()
+            } else {
+                "live".to_string()
+            },
+            original_fallback_price: None,
+            price_source: if fallback {
+                "fallback".to_string()
+            } else {
+                "gamma".to_string()
+            },
+        }
+    }
+
+    #[test]
+    fn new_strategy_defaults_to_probation_with_small_size_scale() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        assert_eq!(reg.admit("new_strat"), LifecycleState::Probation);
+        let trades: Vec<_> = (0..10)
+            .map(|i| make_trade("new_strat", i, dec!(1.0), false))
+            .collect();
+        let d = reg.evaluate_and_apply("new_strat", &trades, 1_700_001_000_000);
+        assert_eq!(d.next_state, LifecycleState::Probation);
+        assert_eq!(d.size_scale, dec!(0.25));
+        assert!(d.reason.contains("probation_insufficient_samples"));
+    }
+
+    #[test]
+    fn strategy_promotes_when_samples_ci_and_drawdown_pass() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        let trades: Vec<_> = (0..60)
+            .map(|i| {
+                let pnl = if i % 5 == 0 { dec!(-0.50) } else { dec!(1.20) };
+                make_trade("good_maker", i, pnl, false)
+            })
+            .collect();
+        let d = reg.evaluate_and_apply("good_maker", &trades, 1_700_010_000_000);
+        assert_eq!(d.next_state, LifecycleState::Active);
+        assert!(d.transitioned);
+        assert_eq!(d.size_scale, Decimal::ONE);
+        assert!(d.full_bootstrap_ci.as_ref().unwrap().lower_95 > Decimal::ZERO);
+    }
+
+    #[test]
+    fn fallback_unverified_trades_block_promotion() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        let mut trades: Vec<_> = (0..60)
+            .map(|i| make_trade("fb_maker", i, dec!(1.00), false))
+            .collect();
+        trades[10].source = "fallback".to_string();
+        let d = reg.evaluate_and_apply("fb_maker", &trades, 1_700_010_000_000);
+        assert_eq!(d.next_state, LifecycleState::Probation);
+        assert!(d.reason.contains("probation_unverified_fallback_trades"));
+    }
+
+    #[test]
+    fn losing_strategy_auto_retires_and_archives_record() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        let trades: Vec<_> = (0..40)
+            .map(|i| make_trade("bad_maker", i, dec!(-1.50), false))
+            .collect();
+        let d = reg.evaluate_and_apply("bad_maker", &trades, 1_700_020_000_000);
+        assert_eq!(d.next_state, LifecycleState::Retired);
+        assert!(d.transitioned);
+        assert_eq!(d.size_scale, Decimal::ZERO);
+        assert!(d.archived_record.is_some());
+        assert_eq!(reg.archived_records().len(), 1);
+    }
+
+    #[test]
+    fn operator_override_is_strictly_tighten_only_and_cannot_loosen_gate() {
+        let base = LifecycleGateConfig::default();
+        let loose_attempt = OperatorGateOverride {
+            min_promotion_trades: Some(5),
+            max_promotion_drawdown_usd: Some(dec!(9999)),
+            max_retirement_drawdown_usd: Some(dec!(9999)),
+            retirement_ev_floor_usd: Some(dec!(-999)),
+            probation_size_scale: Some(dec!(1.0)),
+            force_retire: false,
+            reason: None,
+        };
+        let eff = loose_attempt.apply_tighten_only(&base);
+        assert_eq!(eff.min_promotion_trades, base.min_promotion_trades);
+        assert_eq!(
+            eff.max_promotion_drawdown_usd,
+            base.max_promotion_drawdown_usd
+        );
+        assert_eq!(
+            eff.max_retirement_drawdown_usd,
+            base.max_retirement_drawdown_usd
+        );
+        assert_eq!(eff.retirement_ev_floor_usd, base.retirement_ev_floor_usd);
+        assert_eq!(eff.probation_size_scale, base.probation_size_scale);
+
+        let tighter = OperatorGateOverride {
+            min_promotion_trades: Some(100),
+            max_promotion_drawdown_usd: Some(dec!(20)),
+            max_retirement_drawdown_usd: Some(dec!(40)),
+            retirement_ev_floor_usd: Some(dec!(-0.10)),
+            probation_size_scale: Some(dec!(0.10)),
+            force_retire: false,
+            reason: Some("extra strict".into()),
+        };
+        let eff2 = tighter.apply_tighten_only(&base);
+        assert_eq!(eff2.min_promotion_trades, 100);
+        assert_eq!(eff2.max_promotion_drawdown_usd, dec!(20));
+        assert_eq!(eff2.max_retirement_drawdown_usd, dec!(40));
+        assert_eq!(eff2.retirement_ev_floor_usd, dec!(-0.10));
+        assert_eq!(eff2.probation_size_scale, dec!(0.10));
+    }
+}

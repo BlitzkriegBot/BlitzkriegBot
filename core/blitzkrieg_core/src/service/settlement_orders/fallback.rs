@@ -10,7 +10,6 @@ use crate::schema::Event;
 use crate::service::config::UnverifiedExpiryPolicy;
 use crate::settlement::{
     EXPIRY_ESTIMATE_SETTLE_AFTER_MS, PRICE_SOURCE_UNOBSERVED, UNVERIFIED_EXPIRY_EXIT_REASON,
-    fallback_binary_price,
 };
 use rust_decimal::Decimal;
 
@@ -75,24 +74,13 @@ impl Core {
         }
         let closed_count = targets.len();
         for pos in &targets {
-            // Binary market fallback price, derived from the position's TYPED
-            // observation state (issue #176): the settlement value domain is
-            // {0, 1}, never 0.x — the last observed quote direction decides.
-            // An observation above 0.5 settles 1; at-or-below settles 0 (the
-            // exact-0.5 tie falls to 0; venue truth corrects at redeem time).
-            // `Unobserved` yields `None`: there is no quote to threshold, and
-            // entry_price / last mid / any mean are structurally unavailable
-            // here — the booked price is zero at PRICE_SOURCE_UNOBSERVED, the
-            // notional rides the receivable pool, and venue truth redeems it
-            // later. The 0.5 threshold is hard-coded per issue #1238 — not an
-            // env/toml knob.
-            let (price, price_source) = match fallback_binary_price(&pos.price_state) {
-                Some((price, basis)) => (price, basis.as_price_source()),
-                // No observation: book 0 at `unobserved`. This is the row R7.1
-                // L1 requires — an unknown printed as unknown, with the
-                // notional carried as a receivable instead of a verdict.
-                None => (Decimal::ZERO, PRICE_SOURCE_UNOBSERVED),
-            };
+            // v0.4.5 P0: never turn an unverified pre-expiry quote into a $1/$0
+            // settlement verdict (`binary_threshold`). Without a venue verdict,
+            // the outcome is explicitly UNKNOWN: book conservative zero at
+            // `source = "fallback"` + `price_source = "unobserved"`, emit a
+            // Critical alert, and let `reconcile` backfill from real venue cash
+            // flow. No fallback floor parameter is added.
+            let (price, price_source) = (Decimal::ZERO, PRICE_SOURCE_UNOBSERVED);
             let closed = self.positions.close_priced(
                 &pos.id,
                 price,

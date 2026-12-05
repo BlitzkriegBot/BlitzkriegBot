@@ -765,6 +765,7 @@ impl Core {
                 let tag = match tr.to {
                     crate::spot_panic::SpotPanicLevel::Panic => "spot_panic_halt",
                     crate::spot_panic::SpotPanicLevel::Elevated => "spot_panic_elevated",
+                    crate::spot_panic::SpotPanicLevel::Unsure => "spot_panic_unsure",
                     crate::spot_panic::SpotPanicLevel::Normal => "spot_panic_recovered",
                 };
                 let level = if tr.to == crate::spot_panic::SpotPanicLevel::Panic {

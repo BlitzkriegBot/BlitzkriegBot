@@ -189,10 +189,11 @@ impl Core {
                 .insert(venue.to_string(), (ts, b));
         }
         if let Ok(ledger) = self.accounts.get_mut(&target) {
-            // issue 749: this is VENUE truth, not a local funding number —
-            // record it so a live account shows the balance even when it
-            // never declared credential env names.
-            ledger.apply_venue_report(b);
+            // issue 749 + v0.4.5 P0: this is VENUE truth, not a local funding
+            // number — record it with an explicit structured realign reason so
+            // every `JournalKind::Realign` row carries auditable provenance.
+            let reason = format!("venue:balance_sync:{venue}");
+            ledger.apply_venue_report_with_reason(b, &reason);
         }
         tracing::debug!(account = %target.as_str(), venue = %venue, balance = %b, "venue cash routed");
     }

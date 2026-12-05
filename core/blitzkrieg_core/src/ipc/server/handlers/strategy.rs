@@ -16,6 +16,43 @@ pub(crate) async fn handle_strategy(
     params: Value,
 ) -> Result<Value, (i32, String, Option<ErrorData>)> {
     match method {
+        method::STRATEGY_ATTRIBUTION => {
+            let window_trades = params
+                .get("windowTrades")
+                .and_then(|v| v.as_u64())
+                .map(|n| (n as usize).max(crate::attribution::DEFAULT_CORRELATION_WINDOW_TRADES))
+                .unwrap_or(crate::attribution::DEFAULT_CORRELATION_WINDOW_TRADES);
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| (n as usize).clamp(1, 50_000))
+                .unwrap_or(10_000);
+            let account = params
+                .get("accountId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let raw_rows = core
+                .lock()
+                .await
+                .recent_trades_page(limit, 0)
+                .unwrap_or_default();
+            let trades: Vec<crate::trade::TradeRecord> = raw_rows
+                .into_iter()
+                .filter_map(|v| serde_json::from_value::<crate::trade::TradeRecord>(v).ok())
+                .filter(|t| account.is_none_or(|a| t.account_id.as_str() == a))
+                .collect();
+            let strategies = crate::attribution::compute_strategy_ev(&trades);
+            let correlation_matrix =
+                crate::attribution::compute_strategy_correlation_matrix(&trades, window_trades);
+            Ok(serde_json::json!({
+                "version": crate::schema::PROTOCOL_VERSION,
+                "sourceTable": "trades",
+                "sampledTrades": trades.len(),
+                "strategies": strategies,
+                "correlationMatrix": correlation_matrix,
+            }))
+        }
         method::STRATEGY_LIST => {
             let c = core.lock().await;
             let enabled = c.enabled_strategy_names();

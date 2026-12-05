@@ -479,5 +479,24 @@ rc=$?
 set -e
 check "cli: unknown option exits 2" "2" "$rc"
 
+# ── 10. low-mem VPS build decision ───────────────────────────────────────────
+printf '\nlow-mem VPS build decision\n'
+if ua_low_mem_decide auto 2048; then ok "auto enables low-mem on 2GB host"; else no "auto enables low-mem on 2GB host" "0" "1"; fi
+if ua_low_mem_decide auto 4096; then ok "auto enables low-mem on 4GB host"; else no "auto enables low-mem on 4GB host" "0" "1"; fi
+if ua_low_mem_decide auto 8192; then no "auto keeps fat-LTO on 8GB host" "1" "0"; else ok "auto keeps fat-LTO on 8GB host"; fi
+if ua_low_mem_decide auto 0; then no "auto keeps fat-LTO when mem unknown" "1" "0"; else ok "auto keeps fat-LTO when mem unknown"; fi
+if ua_low_mem_decide 1 16384; then ok "explicit 1 forces low-mem on 16GB host"; else no "explicit 1 forces low-mem on 16GB host" "0" "1"; fi
+if ua_low_mem_decide 0 1024; then no "explicit 0 disables low-mem on 1GB host" "1" "0"; else ok "explicit 0 disables low-mem on 1GB host"; fi
+if sh "$here/upgrade.sh" --help 2>&1 | grep -q -- '--low-mem|--no-low-mem'; then
+  ok "cli: --help documents --low-mem and --no-low-mem"
+else
+  no "cli: --help documents --low-mem and --no-low-mem" "usage with --low-mem|--no-low-mem" "missing"
+fi
+if sh "$here/upgrade.sh" --low-mem --no-low-mem --help >/dev/null 2>&1; then
+  ok "cli: --low-mem and --no-low-mem parse cleanly"
+else
+  no "cli: --low-mem and --no-low-mem parse cleanly" "exit 0" "non-zero"
+fi
+
 printf '\n%s\n' "upgrade-propagate: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] || exit 1

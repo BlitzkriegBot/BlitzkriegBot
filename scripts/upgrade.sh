@@ -329,6 +329,7 @@ REBUILD_WEBUI="${BLITZKRIEG_UPGRADE_REBUILD_WEBUI:-0}"
 FULL_WORKSPACE="${BLITZKRIEG_UPGRADE_FULL_WORKSPACE:-0}"
 GATE_MODE="${BLITZKRIEG_UPGRADE_GATE_MODE:-smoke}"
 AUTO_ENV="${BLITZKRIEG_UPGRADE_AUTO_ENV:-1}"
+LOW_MEM="${BLITZKRIEG_UPGRADE_LOW_MEM:-auto}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -340,7 +341,9 @@ while [ $# -gt 0 ]; do
     --full-gate) GATE_MODE="full" ;;
     --skip-gate) GATE_MODE="skip" ;;
     --full-workspace) FULL_WORKSPACE=1 ;;
-    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean] [--rebuild-webui] [--unit-gate|--full-gate|--skip-gate] [--full-workspace]" >&2; exit 0 ;;
+    --low-mem) LOW_MEM="1" ;;
+    --no-low-mem) LOW_MEM="0" ;;
+    -h|--help) echo "usage: blitzkrieg upgrade [--check] [--full] [--clean] [--rebuild-webui] [--unit-gate|--full-gate|--skip-gate] [--full-workspace] [--low-mem|--no-low-mem]" >&2; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -416,6 +419,10 @@ if [ "${BLITZKRIEG_UPGRADE_REEXECED:-0}" != "1" ]; then
       [ "$CLEAN_BUILD" = "1" ] && set -- "$@" --clean
       [ "$REBUILD_WEBUI" = "1" ] && set -- "$@" --rebuild-webui
       [ "$FULL_WORKSPACE" = "1" ] && set -- "$@" --full-workspace
+      case "$LOW_MEM" in
+        1|on|true|yes) set -- "$@" --low-mem ;;
+        0|off|false|no) set -- "$@" --no-low-mem ;;
+      esac
       case "$GATE_MODE" in
         unit) set -- "$@" --unit-gate ;;
         full) set -- "$@" --full-gate ;;
@@ -460,6 +467,32 @@ if [ "$NEED_CORE" = "0" ] && [ "$NEED_WEBUI" = "0" ] && \
 fi
 
 step "2. build (scope=$scope_label, mode=$mode_label)"
+HOST_MEM_MB=$(ua_host_mem_mb)
+if ua_low_mem_decide "$LOW_MEM" "$HOST_MEM_MB"; then
+  # Root Cargo.toml enables lto="fat" + codegen-units=1 for official releases,
+  # which spikes LLVM linker RAM to 3-6 GB and hangs/OOMs <= 4 GB VPSs.
+  # Standard Cargo env overrides keep artifacts in target/release/ while
+  # capping peak RSS under ~800 MB.
+  export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-off}"
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+  case " ${NODE_OPTIONS:-} " in
+    *"--max-old-space-size="*) ;;
+    *)
+      _node_mb=1024
+      [ "$HOST_MEM_MB" -gt 0 ] && [ "$HOST_MEM_MB" -le 2048 ] && _node_mb=768
+      export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$_node_mb"
+      ;;
+  esac
+  echo "low-mem build active (ram=${HOST_MEM_MB}MB, mode=$LOW_MEM): lto=$CARGO_PROFILE_RELEASE_LTO codegen-units=$CARGO_PROFILE_RELEASE_CODEGEN_UNITS jobs=$CARGO_BUILD_JOBS NODE_OPTIONS='$NODE_OPTIONS'"
+  if [ "$(uname -s)" = "Linux" ] && [ "$HOST_MEM_MB" -gt 0 ] && [ "$HOST_MEM_MB" -le 2560 ]; then
+    HOST_SWAP_MB=$(ua_host_swap_mb)
+    if [ "$HOST_SWAP_MB" -lt 1536 ]; then
+      echo "note: Linux host has ${HOST_MEM_MB}MB RAM and ${HOST_SWAP_MB}MB swap; if compilation still OOMs, add 4GB swap:"
+      echo "      sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
+    fi
+  fi
+fi
 if [ "$NEED_CORE" = "1" ]; then
   if [ "$CLEAN_BUILD" = "1" ]; then
     echo "clean mode: cleaning workspace release artifacts"

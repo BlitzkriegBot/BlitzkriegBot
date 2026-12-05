@@ -141,6 +141,14 @@ bash scripts/install-blitzkrieg-shim.sh          # 可选：把 blitzkrieg 装�
 blitzkrieg run
 ```
 
+> **低配置 VPS（≤ 4 GB 内存）防编译卡死**：优先使用上方**路线 A 预编译发行包**（免编译）。如必须源码编译，默认 `[profile.release]` 开启了 `lto = "fat"` + `codegen-units = 1`（链接峰值 3–6 GB 内存），请改用低内存环境变量覆盖（输出仍在 `target/release/`）：
+> ```bash
+> CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_BUILD_JOBS=1 \
+>   cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension
+> (cd ui/webapp/webui && NODE_OPTIONS="--max-old-space-size=1024" npm ci && NODE_OPTIONS="--max-old-space-size=1024" npm run build)
+> ```
+> 2 GB 内存机器建议同时挂载 4 GB Swap；使用 `blitzkrieg upgrade` 时在 ≤ 4 GB 内存主机上会自动启用上述低内存编译参数。
+
 **下一步**：创建或选择策略，确认账户绑定及 dry 模式，再按账户启用。
 
 ### 后台运行与 VPS 7×24 托管

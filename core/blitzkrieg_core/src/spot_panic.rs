@@ -26,8 +26,8 @@
 //! - Transitioning into `Panic` fires a one-shot drain trigger so `Core::tick`
 //!   immediately cancels resting opening BUY orders for non-exempt strategies.
 //! - Strategies explicitly listed in `BK_SPOT_PANIC_EXEMPT_STRATEGIES` (default
-//!   `panic_tail_scalp` + `panic_*_maker`) are routed through Regime Routing
-//!   and may still trade during `Panic` when enabled by the operator.
+//!   the 3 verified +EV `panic_*_maker` strategies) are routed through Regime
+//!   Routing and may still trade during `Panic` when enabled by the operator.
 //! - Recovery requires all triggers to clear AND the cooldown
 //!   (`BK_SPOT_PANIC_COOLDOWN_SECS`, default `1800s`) to elapse.
 
@@ -108,9 +108,7 @@ impl Default for SpotPanicConfig {
     fn default() -> Self {
         let mut exempt_strategies = HashSet::new();
         for s in [
-            "panic_tail_scalp",
             "panic_flight_winner_maker",
-            "panic_late_survivor_maker",
             "panic_spot_crush_maker",
             "panic_v_reversal_maker",
         ] {
@@ -356,32 +354,34 @@ impl SpotPanicGuard {
                 "late_favorite",
                 "consensus_favorite",
                 "whale_follow",
-                "calm_late_lockin_maker",
+                "mid_dip_snapback_maker",
+                "calm_mid_spot_drift_maker",
                 "calm_range_breakout_maker",
-                "btc_anchor_trend_maker",
-                "late_btc_anchor_maker",
+                "mid_spot_accel_maker",
+                "btc_eth_pair_sync_maker",
                 "late_fav_lockin_maker",
+                "open_dip_reclaim_maker",
+                "calm_late_lockin_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                "elevated_late_winner_maker",
-                "elevated_mean_surge_maker",
+                "mid_dip_snapback_maker",
+                "mid_spot_accel_maker",
+                "btc_eth_pair_sync_maker",
+                "late_fav_lockin_maker",
                 "late_favorite",
                 "consensus_favorite",
-                "late_btc_anchor_maker",
-                "late_fav_lockin_maker",
             ],
             SpotPanicLevel::Panic => vec![
-                "panic_late_survivor_maker",
                 "panic_spot_crush_maker",
+                "panic_flight_winner_maker",
                 "panic_v_reversal_maker",
-                "panic_tail_scalp",
             ],
         }
     }
 
-    /// Curated strategy pool for the current regime. In `Normal`/`Elevated`,
-    /// Shadow Engine 2.0 may also dynamically promote any installed compatible
-    /// `+EV` strategy (such as `*_maker` or mined `sm_*` strategies).
+    /// Curated +EV strategy pool for the current regime (pruned 14 negative-EV
+    /// bleeders from 107-round 5m replay so auto-route / Shadow Engine 2.0
+    /// only routes verified +EV makers).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
@@ -389,79 +389,50 @@ impl SpotPanicGuard {
                 "consensus_favorite",
                 "fresh_breakout",
                 "whale_follow",
-                "alt_beta_outperform_maker",
-                "btc_anchor_trend_maker",
                 "btc_eth_pair_sync_maker",
                 "calm_late_lockin_maker",
                 "calm_mid_spot_drift_maker",
                 "calm_range_breakout_maker",
-                "late_btc_anchor_maker",
                 "late_fav_lockin_maker",
-                "mean_reclaim_drift_maker",
                 "mid_dip_snapback_maker",
-                "mid_mean_reclaim_maker",
-                "mid_open_lag_maker",
                 "mid_spot_accel_maker",
-                "open_consensus_lead_maker",
                 "open_dip_reclaim_maker",
-                "open_spot_jump_maker",
-                "strong_open_lag_maker",
-                "tri_asset_sync_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                "elevated_late_winner_maker",
-                "elevated_mean_surge_maker",
                 "late_favorite",
                 "consensus_favorite",
                 "whale_follow",
-                "btc_anchor_trend_maker",
-                "late_btc_anchor_maker",
+                "btc_eth_pair_sync_maker",
                 "late_fav_lockin_maker",
                 "mid_dip_snapback_maker",
-                "mean_reclaim_drift_maker",
+                "mid_spot_accel_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 "panic_flight_winner_maker",
-                "panic_late_survivor_maker",
                 "panic_spot_crush_maker",
                 "panic_v_reversal_maker",
-                "panic_tail_scalp",
             ],
         }
     }
 
-    /// Full universe of built-in strategies managed by automatic regime routing.
+    /// Full universe of built-in +EV strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
             "late_favorite",
             "consensus_favorite",
             "fresh_breakout",
             "whale_follow",
-            "alt_beta_outperform_maker",
-            "btc_anchor_trend_maker",
             "btc_eth_pair_sync_maker",
             "calm_late_lockin_maker",
             "calm_mid_spot_drift_maker",
             "calm_range_breakout_maker",
-            "elevated_late_winner_maker",
-            "elevated_mean_surge_maker",
-            "late_btc_anchor_maker",
             "late_fav_lockin_maker",
-            "mean_reclaim_drift_maker",
             "mid_dip_snapback_maker",
-            "mid_mean_reclaim_maker",
-            "mid_open_lag_maker",
             "mid_spot_accel_maker",
-            "open_consensus_lead_maker",
             "open_dip_reclaim_maker",
-            "open_spot_jump_maker",
-            "strong_open_lag_maker",
-            "tri_asset_sync_maker",
             "panic_flight_winner_maker",
-            "panic_late_survivor_maker",
             "panic_spot_crush_maker",
             "panic_v_reversal_maker",
-            "panic_tail_scalp",
         ]
     }
 
@@ -705,8 +676,8 @@ impl SpotPanicGuard {
     }
 
     /// Returns `Some(reason)` when a strategy's opening BUY must be blocked.
-    /// Exempt strategies (`panic_tail_scalp`, `obi_micro_reversion`) are routed
-    /// past `Panic`.
+    /// Exempt strategies (`panic_spot_crush_maker`, `panic_flight_winner_maker`,
+    /// `panic_v_reversal_maker`) are routed past `Panic`.
     pub fn blocks_new_entry(&self, strategy: &str, now_ms: i64) -> Option<String> {
         if !self.cfg.enabled || !self.auto_route || self.level != SpotPanicLevel::Panic {
             return None;
@@ -925,7 +896,10 @@ mod tests {
         assert_eq!(g.regime_wire_name(), "extreme_panic");
         assert!(g.confidence_index(t0 + 600) < 35);
         assert!(g.blocks_new_entry("late_favorite", t0 + 600).is_some());
-        assert!(g.blocks_new_entry("panic_tail_scalp", t0 + 600).is_none());
+        assert!(
+            g.blocks_new_entry("panic_spot_crush_maker", t0 + 600)
+                .is_none()
+        );
         assert!(
             g.blocks_new_entry("obi_micro_reversion", t0 + 600)
                 .is_some()
@@ -981,7 +955,7 @@ mod tests {
         assert_eq!(g.regime_wire_name(), "low_liquidity");
         assert!(g.blocks_new_entry("late_favorite", t0 + 20_000).is_none());
         assert_eq!(g.size_scale_for("late_favorite"), dec!(0.50));
-        assert_eq!(g.size_scale_for("panic_tail_scalp"), Decimal::ONE);
+        assert_eq!(g.size_scale_for("panic_spot_crush_maker"), Decimal::ONE);
     }
 
     #[test]
@@ -1001,11 +975,13 @@ mod tests {
             "BK_SPOT_PANIC_1M_DROP_PCT" => Some("1.5".into()),
             "BK_SPOT_PANIC_COOLDOWN_SECS" => Some("3600".into()),
             "BK_SPOT_PANIC_EXPIRY_EXEMPT_SEC" => Some("60".into()),
-            "BK_SPOT_PANIC_EXEMPT_STRATEGIES" => Some("panic_tail_scalp, pair_discount_arb".into()),
+            "BK_SPOT_PANIC_EXEMPT_STRATEGIES" => {
+                Some("panic_spot_crush_maker, pair_discount_arb".into())
+            }
             _ => None,
         });
         assert!(g.is_enabled());
-        assert!(g.is_strategy_exempt("panic_tail_scalp"));
+        assert!(g.is_strategy_exempt("panic_spot_crush_maker"));
         assert!(g.is_strategy_exempt("pair_discount_arb"));
         assert!(!g.is_strategy_exempt("late_favorite"));
     }

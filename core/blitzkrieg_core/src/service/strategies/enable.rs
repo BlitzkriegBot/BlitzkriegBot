@@ -842,4 +842,113 @@ mod auto_route_tests {
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
     }
+
+    #[test]
+    fn rebuild_account_scopes_resyncs_holder_stop_overrides_after_drop_and_reload() {
+        use crate::exit_policy::BookView;
+        use crate::model::{AccountId, ExitReason, SignalDirection};
+        use crate::position::OpenParams;
+
+        let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let strategies_root = manifest_dir.join("../../user_layer/strategies_lua");
+        let elevated_dir = strategies_root.join("elevated_mean_surge_maker");
+        let panic_dir = strategies_root.join("panic_spot_crush_maker");
+        assert!(
+            elevated_dir.is_dir() && panic_dir.is_dir(),
+            "expected strategy packages under {}",
+            strategies_root.display()
+        );
+
+        let cfg = CoreConfig {
+            dry_seed_balance: dec!(1000),
+            engine_enabled: true,
+            ..Default::default()
+        };
+        let mut core = Core::new(cfg.clone());
+        cfg.install_engine(&mut core).expect("engine install");
+
+        let r_elev = core.load_lua_package_inner(&elevated_dir, false);
+        let r_panic = core.load_lua_package_inner(&panic_dir, false);
+        assert!(
+            r_elev.contains("registered into the engine dispatch"),
+            "elevated load failed: {r_elev}"
+        );
+        assert!(
+            r_panic.contains("registered into the engine dispatch"),
+            "panic load failed: {r_panic}"
+        );
+
+        let default_id = AccountId::from("default");
+        // 1. Switch to Panic-only: drops `elevated_mean_surge_maker` and rewires overrides.
+        core.rebuild_account_scopes(&default_id, &["panic_spot_crush_maker".to_string()], &[]);
+        // 2. Recover to Elevated: re-instantiates `elevated_mean_surge_maker` from disk;
+        //    `rebuild_account_scopes` MUST rewire `holder_stop_overrides`.
+        core.rebuild_account_scopes(&default_id, &["elevated_mean_surge_maker".to_string()], &[]);
+
+        let t0 = 1_796_467_600_000i64;
+        let pos = core.positions.open(
+            OpenParams {
+                strategy: "elevated_mean_surge_maker".to_string(),
+                asset: "ETH".to_string(),
+                direction: SignalDirection::Up,
+                token_id: "tok-eth-up".to_string(),
+                condition_id: "cond-eth".to_string(),
+                account_id: default_id.clone(),
+                venue: "polymarket".to_string(),
+                partner_token_id: "tok-eth-down".to_string(),
+                entry_price: dec!(0.76),
+                expires_at_ms: t0 + 180_000,
+                was_maker: true,
+                target_exit_price: None,
+                round_duration_sec: 300,
+                round_slot: 5_988_225,
+            },
+            t0,
+        );
+        assert!(!pos.id.is_empty());
+
+        let mk_book = |bid: rust_decimal::Decimal, ask: rust_decimal::Decimal, ts: i64| BookView {
+            bid_depth: dec!(500),
+            ask_depth: dec!(500),
+            best_bid: bid,
+            best_ask: ask,
+            mid_price: (bid + ask) / dec!(2),
+            timestamp: ts,
+            has_bids: true,
+            has_asks: true,
+        };
+
+        // First push price up +4% (0.79) for 4 ticks so ratchet/breakeven would arm on a non-holder.
+        for i in 1..=4 {
+            let ts = t0 + i * 1_000;
+            let b = mk_book(dec!(0.79), dec!(0.80), ts);
+            let exits = core.positions.check_exits(&|_| Some(b), ts);
+            assert!(exits.is_empty(), "holder must not exit at +4%: {exits:?}");
+        }
+
+        // Pull back to +1.3% (0.77): a non-holder fires RatchetFloor/BreakevenLock; holder must HOLD.
+        let ts_pb = t0 + 10_000;
+        let b_pb = mk_book(dec!(0.77), dec!(0.78), ts_pb);
+        let exits_pb = core.positions.check_exits(&|_| Some(b_pb), ts_pb);
+        assert!(
+            exits_pb.is_empty(),
+            "holder must not fire RatchetFloor/BreakevenLock on +4%->+1.3% pullback: {exits_pb:?}"
+        );
+
+        // Drop to -14.47% (0.65): a non-holder fires 12% StopLoss; holder (40% stop) must HOLD.
+        let ts_dip = t0 + 15_000;
+        let b_dip = mk_book(dec!(0.65), dec!(0.66), ts_dip);
+        let exits_dip = core.positions.check_exits(&|_| Some(b_dip), ts_dip);
+        assert!(
+            exits_dip.is_empty(),
+            "holder must not fire 12% StopLoss at -14.47% drawdown: {exits_dip:?}"
+        );
+
+        // Drop to -40.79% (0.45): breaches 40% holder stop -> MUST fire StopLoss.
+        let ts_stop = t0 + 20_000;
+        let b_stop = mk_book(dec!(0.45), dec!(0.46), ts_stop);
+        let exits_stop = core.positions.check_exits(&|_| Some(b_stop), ts_stop);
+        assert_eq!(exits_stop.len(), 1);
+        assert_eq!(exits_stop[0].reason, ExitReason::StopLoss);
+    }
 }

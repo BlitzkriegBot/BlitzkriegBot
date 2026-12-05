@@ -896,17 +896,27 @@ impl Core {
         held: &[String],
     ) -> Vec<String> {
         let account = id.as_str().to_string();
-        let Some(engine) = self.engine.as_mut() else {
-            return Vec::new();
+        let kept = {
+            let Some(engine) = self.engine.as_mut() else {
+                return Vec::new();
+            };
+            // NOTE: `build` borrows `self` mutably while `engine` is borrowed —
+            // impossible directly, so the lua re-loader is a FREE function over
+            // captured state (name + source dir come from the DEFAULT scope's
+            // registration, read before the engine borrow opens).
+            let sources: std::collections::HashMap<String, String> =
+                engine.scope_sources().into_iter().collect();
+            let mut build = |name: &str, account: &str| build_lua_scope(&sources, name, account);
+            engine.rebuild_account_scopes(&account, requested, held, &mut build)
         };
-        // NOTE: `build` borrows `self` mutably while `engine` is borrowed —
-        // impossible directly, so the lua re-loader is a FREE function over
-        // captured state (name + source dir come from the DEFAULT scope's
-        // registration, read before the engine borrow opens).
-        let sources: std::collections::HashMap<String, String> =
-            engine.scope_sources().into_iter().collect();
-        let mut build = |name: &str, account: &str| build_lua_scope(&sources, name, account);
-        engine.rebuild_account_scopes(&account, requested, held, &mut build)
+        // Keep PositionManager's `holder_stop_overrides` and `trailing_overrides`
+        // (and Shadow Evolution's strategy registry) in lockstep with the rebuilt
+        // scopes: without this, any hold-to-settlement strategy dynamically
+        // re-instantiated by auto_route / account.strategies.set would be absent
+        // from `holder_stop_overrides` and fall back to the 12% scalper/ratchet
+        // exit ladder.
+        self.rewire_hot_params(blitzkrieg_market_api::net::now_ms());
+        kept
     }
 
     /// Boot application of the account book's strategy ENABLEMENT sets
@@ -1105,6 +1115,16 @@ impl Core {
     /// keeps getting exit-managed because the position book drives exits, not
     /// the scope set).
     pub(super) fn set_account_scopes_at_boot(&mut self, account: &str, strategies: &[String]) {
+        // Preserve exits-only scopes for any open positions already restored at
+        // boot (session.rs restores positions before install_engine) so their
+        // hold-to-settlement / trailing declarations survive into `rewire_hot_params`.
+        let held: Vec<String> = self
+            .positions
+            .open_positions()
+            .iter()
+            .filter(|p| p.account_id.as_str() == account)
+            .map(|p| p.strategy.clone())
+            .collect();
         // The engine borrow and the Lua re-loader cannot overlap: read the
         // source map first (same shape as `rebuild_account_scopes`).
         let sources: std::collections::HashMap<String, String> = self
@@ -1113,12 +1133,10 @@ impl Core {
             .map(|e| e.scope_sources().into_iter().collect())
             .unwrap_or_default();
         let mut build = |name: &str, acct: &str| build_lua_scope(&sources, name, acct);
-        let Some(engine) = self.engine.as_mut() else {
-            return;
-        };
-        // DEMOTE/DROP phases are irrelevant at boot (no held positions yet);
-        // the rebuild's ADD phase instantiates + enables.
-        engine.rebuild_account_scopes(account, strategies, &[], &mut build);
+        if let Some(engine) = self.engine.as_mut() {
+            engine.rebuild_account_scopes(account, strategies, &held, &mut build);
+        }
+        self.rewire_hot_params(blitzkrieg_market_api::net::now_ms());
     }
 
     /// `account.create`（账户簿运行时增删的建半）：新账户落内存 AND

@@ -110,13 +110,19 @@ core_pid=${core_pids%% *}
 [ "$core_n" -ge 1 ] || problems+=("core not running (pgrep '$CORE_PGREP')")
 [ "$core_n" -le 1 ] || problems+=("$core_n core instances (expected 1)")
 
-# round-sec must stay 900 (300 = 5m regression = alarm)
+# round-sec must match the compiled default. 5m (300) is the design target:
+# the short-family timing gates are scaled proportionally by the scanner
+# (`effective_min_time_left_sec` / `effective_min_round_age_sec`), so a 300s
+# family no longer eats the last 60% of every round. Alarm only when the argv
+# vendor something OTHER than the default, which means an override nobody
+# documented is in force.
 core_sock=""
 round_sec=""
 if [ -n "$core_pid" ]; then
   core_argv=$(ps -o command= -p "$core_pid" 2>/dev/null)
   round_sec=$(printf '%s\n' "$core_argv" | tr ' ' '\n' | grep -A1 '^--round-sec$' | tail -1)
-  [ "$round_sec" = "900" ] || problems+=("round-sec=${round_sec:-?} (expected 900)")
+  expected_round_sec=${BK_EXPECTED_ROUND_SEC:-300}
+  [ "$round_sec" = "$expected_round_sec" ] || problems+=("round-sec=${round_sec:-?} (expected $expected_round_sec)")
   core_sock=${BK_SOCKET:-$(printf '%s\n' "$core_argv" | tr ' ' '\n' | grep -A1 '^--socket$' | tail -1)}
 fi
 

@@ -1068,18 +1068,10 @@ async fn current_rounds_prices_are_warm_on_first_snapshot_after_switch() {
         );
     }
 
-    let view900 = {
-        let c = core.lock().await;
-        c.current_rounds_view(now)
-    };
-    let cur900 = view900
-        .iter()
-        .find(|r| r.account_id == "default")
-        .expect("default currentRound");
-    assert_eq!(cur900.duration_sec, 900);
-    assert_eq!(cur900.prices.len(), 1, "15m already has a priced card");
-    assert_eq!(cur900.prices[0].duration_sec, 900);
-
+    // The compiled default is 5m, so the 15m card the next assertion inspects
+    // is reached by an explicit family switch rather than by inheriting the
+    // default. That keeps the test about "the switch leaves a warm card"
+    // instead of about which family happens to be the factory value.
     async fn set_dur(
         core: &std::sync::Arc<tokio::sync::Mutex<Core>>,
         registry: &crate::market::registry::MarketPluginRegistry,
@@ -1096,6 +1088,19 @@ async fn current_rounds_prices_are_warm_on_first_snapshot_after_switch() {
             "set {sec} must succeed: {reply}"
         );
     }
+
+    set_dur(&core, &registry, &peer, 1, 900).await;
+    let view900 = {
+        let c = core.lock().await;
+        c.current_rounds_view(now)
+    };
+    let cur900 = view900
+        .iter()
+        .find(|r| r.account_id == "default")
+        .expect("default currentRound");
+    assert_eq!(cur900.duration_sec, 900);
+    assert_eq!(cur900.prices.len(), 1, "15m already has a priced card");
+    assert_eq!(cur900.prices[0].duration_sec, 900);
 
     set_dur(&core, &registry, &peer, 2, 3600).await;
     let view1h = {

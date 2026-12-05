@@ -67,7 +67,7 @@ FLAGS (for blitzkrieg / blitzkrieg run / core):
   --tick-ms <N>         Engine tick interval in ms (default: 10)
   --seed-balance <N>    Initial seed balance (default: 1000; beats BK_SEED_BALANCE)
   --max-order-notional <N> Maximum notional per order
-  --round-sec <N>       Round duration in seconds (default 900; beats HFT_ROUND_SEC)
+  --round-sec <N>       Round duration in seconds (default 300; beats HFT_ROUND_SEC)
   --min-round-age <N>   Minimum round age before entering (default 30)
   --min-time-left <N>   Minimum seconds left in a round to enter (default 180)
   --max-positions <N>   Concurrent position cap (default 2)

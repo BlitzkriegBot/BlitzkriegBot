@@ -1180,6 +1180,34 @@ async fn main() -> anyhow::Result<()> {
     for line in data_lock.banner(lock_now) {
         eprintln!("blitzkrieg-core: {line}");
     }
+    // The trading posture is now a DEFAULT, not an opt-in, so it has to be
+    // stated at every boot: an operator reading a log must never have to infer
+    // from the absence of a flag whether this process can place orders. The
+    // kill switch (`BK_AUTO_STRATEGY_ROUTE=0`) is reported with the state it
+    // produced, not as a suggestion.
+    let auto_route_on =
+        blitzkrieg_core::spot_panic::SpotPanicConfig::from_env_lookup(|k| std::env::var(k).ok())
+            .auto_route;
+    let mode_label = match config.mode {
+        blitzkrieg_core::model::Mode::Live => "LIVE",
+        blitzkrieg_core::model::Mode::Dry => "DRY",
+        blitzkrieg_core::model::Mode::ReadOnly => "READ-ONLY",
+    };
+    match (config.engine_enabled, auto_route_on) {
+        (false, _) => eprintln!(
+            "blitzkrieg-core: engine OFF (--no-engine): strategies are loaded but no entry is ever \
+             evaluated — this process will NOT trade."
+        ),
+        (true, true) => eprintln!(
+            "blitzkrieg-core: engine ON, auto strategy routing ON — this {mode_label} process \
+             selects suitable strategies by market regime and trades them WITHOUT a per-strategy \
+             enable. Disable with BK_AUTO_STRATEGY_ROUTE=0 (routing only) or --no-engine (all of it)."
+        ),
+        (true, false) => eprintln!(
+            "blitzkrieg-core: engine ON, auto strategy routing OFF (BK_AUTO_STRATEGY_ROUTE=0) — \
+             only explicitly enabled strategies trade."
+        ),
+    }
 
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     // Keep the sender alive for the process lifetime; shutdown is driven by

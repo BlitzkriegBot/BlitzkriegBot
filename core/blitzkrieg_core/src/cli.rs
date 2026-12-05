@@ -142,7 +142,12 @@ pub const FLAGS: &[FlagSpec] = &[
     flag(
         "--engine",
         "",
-        "Run the self-driving engine loop, not just serve RPC commands.",
+        "Run the self-driving engine loop, not just serve RPC commands. On by default; accepted for compatibility.",
+    ),
+    flag(
+        "--no-engine",
+        "",
+        "Load strategies but never evaluate an entry: this process will not trade.",
     ),
     flag(
         "--feed-ws",

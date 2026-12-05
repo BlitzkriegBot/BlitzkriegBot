@@ -130,6 +130,44 @@ UPGRADE_SCRIPTS="scripts/upgrade.sh scripts/lib/upgrade-artifacts.sh scripts/lib
 
 step() { printf '\n==> %s\n' "$1"; }
 die() { printf 'ERROR: %s\n' "$1" >&2; exit 1; }
+
+# Run a build command with its output both on the terminal and in a log file,
+# returning the COMMAND's status — not tee's. POSIX sh has no pipefail, so the
+# status is smuggled out through a side file written inside the pipeline.
+# `tee` matters because a cold release build on 1-2 vCPU is a multi-hour run
+# whose only visible sign of life is cargo's own "Compiling ..." line.
+build_logged() { # build_logged <workdir> <logfile> <cmd...>
+  _wd=$1; _log=$2; shift 2
+  _rcf="$_log.rc"
+  rm -f "$_rcf"
+  ( cd "$_wd" && "$@" && echo 0 >"$_rcf" || echo $? >"$_rcf" ) 2>&1 | tee -a "$_log"
+  _rc=$(cat "$_rcf" 2>/dev/null || printf '1')
+  rm -f "$_rcf"
+  return "$_rc"
+}
+
+# A silent build is indistinguishable from a hung one: on a 1 GB VPS the link
+# step prints nothing for tens of minutes, and operators kill healthy builds.
+# One line a minute, naming where the log lives, is the whole fix.
+_hb_pid=""
+heartbeat_start() { # heartbeat_start <logfile>
+  [ "${BLITZKRIEG_UPGRADE_BUILD_HEARTBEAT:-1}" != "0" ] || return 0
+  heartbeat_stop
+  _hb_log="${1:-}"
+  ( while :; do
+      sleep 60
+      printf '  .... still building (%s UTC); live log: tail -f %s\n' "$(date -u +%H:%M:%SZ)" "$_hb_log"
+    done ) &
+  _hb_pid=$!
+}
+heartbeat_stop() {
+  if [ -n "${_hb_pid:-}" ]; then
+    kill "$_hb_pid" 2>/dev/null || true
+    _hb_pid=""
+  fi
+}
+trap 'heartbeat_stop' EXIT INT TERM
+
 ua_mark_deployed() {
   mkdir -p "$repo_root/data/update"
   printf '%s\n' "$SRC_SHA" > "$DEPLOYED_SHA_FILE"
@@ -476,6 +514,10 @@ if ua_low_mem_decide "$LOW_MEM" "$HOST_MEM_MB"; then
   export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-off}"
   export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-16}"
   export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-1}"
+  # aws-lc-sys builds its C half through cmake, which does NOT inherit
+  # CARGO_BUILD_JOBS: without this it still fans out to every host core and can
+  # OOM inside a job count of 1. Same for the bundled SQLite and vendored Lua.
+  export CMAKE_BUILD_PARALLEL_LEVEL="${CMAKE_BUILD_PARALLEL_LEVEL:-1}"
   case " ${NODE_OPTIONS:-} " in
     *"--max-old-space-size="*) ;;
     *)
@@ -484,13 +526,33 @@ if ua_low_mem_decide "$LOW_MEM" "$HOST_MEM_MB"; then
       export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$_node_mb"
       ;;
   esac
-  echo "low-mem build active (ram=${HOST_MEM_MB}MB, mode=$LOW_MEM): lto=$CARGO_PROFILE_RELEASE_LTO codegen-units=$CARGO_PROFILE_RELEASE_CODEGEN_UNITS jobs=$CARGO_BUILD_JOBS NODE_OPTIONS='$NODE_OPTIONS'"
-  if [ "$(uname -s)" = "Linux" ] && [ "$HOST_MEM_MB" -gt 0 ] && [ "$HOST_MEM_MB" -le 2560 ]; then
+  echo "low-mem build active (ram=${HOST_MEM_MB}MB, mode=$LOW_MEM): lto=$CARGO_PROFILE_RELEASE_LTO codegen-units=$CARGO_PROFILE_RELEASE_CODEGEN_UNITS jobs=$CARGO_BUILD_JOBS cmake=$CMAKE_BUILD_PARALLEL_LEVEL NODE_OPTIONS='$NODE_OPTIONS'"
+  echo "NOTE: artifacts from this profile are NOT byte-identical to the CI release profile (fat LTO). Runtime behaviour is the same; the build profile is recorded in the stage."
+  BUILD_PROFILE="low-mem"
+  if [ "$(uname -s)" = "Linux" ] && [ "$HOST_MEM_MB" -gt 0 ]; then
     HOST_SWAP_MB=$(ua_host_swap_mb)
-    if [ "$HOST_SWAP_MB" -lt 1536 ]; then
-      echo "note: Linux host has ${HOST_MEM_MB}MB RAM and ${HOST_SWAP_MB}MB swap; if compilation still OOMs, add 4GB swap:"
-      echo "      sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
-    fi
+    verdict_rc=0
+    verdict=$(ua_build_mem_verdict "$HOST_MEM_MB" "$HOST_SWAP_MB") || verdict_rc=$?
+    case "$verdict_rc" in
+      2)
+        # Not a warning: below this line the linker is killed by the OOM killer
+        # after the entire dependency graph has been compiled, which on a 1 GB
+        # VPS is 40-90 minutes of silence followed by exit 137. Refuse now and
+        # print the exact commands, so the failure is one line the operator can
+        # act on instead of a hang they have to diagnose.
+        printf 'ERROR: not enough memory to compile (%s).\n' "$verdict" >&2
+        printf '       The linker needs ~1.5GB of RAM+swap even with low-mem overrides.\n' >&2
+        printf '       Add swap, then re-run:\n' >&2
+        printf '         sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile \\\n' >&2
+        printf '           sudo mkswap /swapfile && sudo swapon /swapfile\n' >&2
+        printf '       Or upgrade from a prebuilt release archive instead of source.\n' >&2
+        die "insufficient memory for a source build"
+        ;;
+      1)
+        echo "note: ${verdict}; the build will run Swap-backed and can take 1-3 hours on 1-2 vCPU."
+        echo "      Add swap for headroom: sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
+        ;;
+    esac
   fi
 fi
 if [ "$NEED_CORE" = "1" ]; then
@@ -503,13 +565,20 @@ if [ "$NEED_CORE" = "1" ]; then
   # rerun-if-env-changed) and stamps a clean target commit + fresh UTC build
   # timestamp into every release binary.
   BUILD_DATE=$(date -u +%Y%m%dT%H%M%SZ)
+  BUILD_LOG="$build_wt/target/bk-build.log"
+  mkdir -p "$build_wt/target"
+  echo "build log: $BUILD_LOG"
+  heartbeat_start "$BUILD_LOG"
   if [ "$FULL_WORKSPACE" = "1" ]; then
-    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked )
+    build_logged "$build_wt" "$BUILD_LOG" env BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --workspace --locked ||
+      die "release build failed — see $BUILD_LOG (nothing was stopped or shipped)"
   else
     # Build core runtime packages plus every binary extension auto-discovered under extensions/*.
     # shellcheck disable=SC2086
-    ( cd "$build_wt" && BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension $EXT_BIN_PKGS )
+    build_logged "$build_wt" "$BUILD_LOG" env BLITZKRIEG_GIT_SHA="$SRC_SHORT" BLITZKRIEG_GIT_DIRTY=0 BLITZKRIEG_BUILD_DATE="$BUILD_DATE" cargo build --release --locked -p blitzkrieg-launcher -p blitzkrieg-ui-panel -p polymarket-extension $EXT_BIN_PKGS ||
+      die "release build failed — see $BUILD_LOG (nothing was stopped or shipped)"
   fi
+  heartbeat_stop
 else
   echo "skipping workspace Rust build (unchanged)"
 fi
@@ -519,13 +588,20 @@ if [ "$NEED_RUST_STRATEGIES" = "1" ]; then
     echo "clean mode: cleaning Rust strategy release artifacts"
     ( cd "$build_wt/user_layer/parity_strategy" && cargo clean --release 2>/dev/null || true )
   fi
-  ( cd "$build_wt/user_layer/parity_strategy" && cargo build --release --locked )
+  STRAT_LOG="$build_wt/user_layer/parity_strategy/target/bk-build.log"
+  mkdir -p "$build_wt/user_layer/parity_strategy/target"
+  heartbeat_start "$STRAT_LOG"
+  build_logged "$build_wt/user_layer/parity_strategy" "$STRAT_LOG" cargo build --release --locked ||
+    die "Rust strategy cdylib build failed — see $STRAT_LOG (nothing was stopped or shipped)"
+  heartbeat_stop
 else
   echo "skipping Rust strategy cdylib build (scope=$scope_label, unchanged)"
 fi
 
 if [ "$NEED_WEBUI" = "1" ]; then
   ensure_node_env
+  WEBUI_LOG="$build_wt/ui/webapp/webui/bk-webui-build.log"
+  heartbeat_start "$WEBUI_LOG"
   (
     cd "$build_wt/ui/webapp/webui"
     if [ "$CLEAN_BUILD" = "1" ] || [ "$REBUILD_WEBUI" = "1" ]; then
@@ -533,10 +609,11 @@ if [ "$NEED_WEBUI" = "1" ]; then
       rm -rf "$build_wt/ui/webapp/webui/dist"
     fi
     if [ "$CLEAN_BUILD" = "1" ] || ua_node_modules_stale "$build_wt/ui/webapp/webui"; then
-      npm ci
+      build_logged "$build_wt/ui/webapp/webui" "$WEBUI_LOG" npm ci || exit 1
     fi
-    npm run build
-  )
+    build_logged "$build_wt/ui/webapp/webui" "$WEBUI_LOG" npm run build
+  ) || die "WebUI build failed — see $WEBUI_LOG (nothing was stopped or shipped)"
+  heartbeat_stop
 else
   echo "skipping WebUI build (unchanged)"
 fi

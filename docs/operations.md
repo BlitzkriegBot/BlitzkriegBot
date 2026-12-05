@@ -26,7 +26,7 @@ blitzkrieg run
 | live | 你明确设置 `DRY_RUN=false` 或 `--mode live` | 实盘。本页不演示打开它 |
 | readonly | `--readonly` | 结构性只读，连下单通道都不构造 |
 
-查看版本用 `blitzkrieg version`（以及面板设置页里的版本信息）。版本号的唯一人工来源是仓库根目录 `Cargo.toml` 的 `[workspace.package].version`，当前发布线是 **0.4.4**。完整设计见附录里的 [版本管理体系](/VERSIONING)。
+查看版本用 `blitzkrieg version`（以及面板设置页里的版本信息）。版本号的唯一人工来源是仓库根目录 `Cargo.toml` 的 `[workspace.package].version`，当前发布线是 **0.4.5**。完整设计见附录里的 [版本管理体系](/VERSIONING)。
 
 ## 数据放在哪里
 

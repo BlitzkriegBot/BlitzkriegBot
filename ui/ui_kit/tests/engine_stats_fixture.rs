@@ -105,12 +105,11 @@ fn the_kernels_real_engine_stats_payload_deserializes_into_the_view() {
     );
     assert_eq!(row.gate_exemptions, Vec::<String>::new());
 
-    // Issue #991: the settlement block is CARRIED (no longer waived — the
-    // amber overdue-receivable banner reads `oldestFallbackClaimAgeMs` /
-    // `fallbackReceivableUsd` / `unverifiedExpiryPolicy` from it). The dry
-    // fixture's policy is the factory default and nothing has fallen back.
+    // Issue #991 + operator decision 2026-12-06 (v0.4.5 P0): the settlement
+    // block is CARRIED and the factory default policy is `"receivable"` (never
+    // minting spendable cash on unverifiable fallback closes).
     let settlement = &v.settlement;
-    assert_eq!(settlement.unverified_expiry_policy, "cash");
+    assert_eq!(settlement.unverified_expiry_policy, "receivable");
     assert_eq!(settlement.pending_fallback_claims, 0);
     assert_eq!(settlement.fallback_receivable_usd, Some(0.0));
     assert_eq!(settlement.oldest_fallback_claim_age_ms, None);

@@ -13,7 +13,7 @@ outline: [2, 3]
 ## 1. P0 账本还账：未知显式化与 live 严格现金闭合（PR #535）
 
 - **12-02 台账红旗复核**：在独立工作树只读取证并产出书面结论（`docs/audit-2026-12-02-red-flags.md`），逐条核验 `hft-536` 凭证断链、`binary_threshold+unobserved`、live 现金闭合与 35 条无口径 `JournalKind::Realign`。
-- **消除 `unverifiable` 伪判决**：彻底移除 `fallback.rs` 与 `settlement.rs`（`force_close`）上的 `fallback_binary_price` 二值化价格伪造路径；默认策略收敛为 `UnverifiedExpiryPolicy::Receivable`（不新增任何 fallback floor 参数）。所有未验证到期统一以 `source = "fallback"`、`price_source = "unobserved"`、保守 `$0` 入账，等待 `reconcile` 按场内真实资金流水回填。
+- **消除 `unverifiable` 伪判决（2026-12-06 运营裁决，正式覆盖 2026-11-27 `Cash` 裁决）**：彻底移除 `fallback.rs` 与 `settlement.rs`（`force_close`）上的 `fallback_binary_price` 二值化价格伪造路径；出厂默认策略正式收敛为 `UnverifiedExpiryPolicy::Receivable`（`Cash` 仅保留显式环境变量 opt-in，不新增任何 fallback floor 参数）。所有未验证到期统一以 `source = "fallback"`、`price_source = "unobserved"`、保守 `$0` 入账并登记待回填应收记录，等待 `reconcile` 按场内真实资金流水回填，禁止未确认估值形成可支用现金。
 - **live 严格现金闭合**：收紧 `reconcile/audit.rs` 与 `service/accounts/mod.rs`，每轮结束权益与真实流水差额非零时一律 fail-closed（阻断新开仓并告警），禁止静默抹平；`Ledger::apply_venue_report_with_reason` 为每条 `JournalKind::Realign` 写入显式来源口径。
 
 ## 2. 策略归因基建与相关性矩阵（PR #535）

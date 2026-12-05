@@ -595,15 +595,16 @@ pub struct CoreConfig {
     pub performance: crate::host_profile::PerformanceConfig,
 }
 
-/// Issue #991/#1002 + operator decision 2026-11-27: the two models an
-/// unverifiable-expiry close can book under. `serde` spells them lowercase on
-/// the wire (`"cash"` / `"receivable"`); the env value parses through
-/// [`UnverifiedExpiryPolicy::parse`].
+/// Issue #991/#1002 + operator decision 2026-12-06 (superseding 2026-11-27):
+/// the two models an unverifiable-expiry close can book under. `serde` spells
+/// them lowercase on the wire (`"cash"` / `"receivable"`); the env value parses
+/// through [`UnverifiedExpiryPolicy::parse`].
 ///
-/// `Cash` is the default: venue expiry resolution is slow, so the observed
-/// pre-expiry binary quote credits spendable cash directly (while live trading
-/// continuously realigns against the venue wallet balance). `PriceState`
-/// (#176) still prevents an unobserved dead feed from ever using `entry_price`.
+/// `Receivable` is the factory default (v0.4.5 P0): unverifiable expiries never
+/// mint spendable cash from pre-expiry quotes; they book a conservative zero
+/// claim in `SettlementBook` (`source = "fallback"`, `price_source = "unobserved"`)
+/// and credit cash only when venue truth / `reconcile` redeems it. `Cash`
+/// remains available strictly via explicit env opt-in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UnverifiedExpiryPolicy {

@@ -5,11 +5,12 @@ use super::CoreConfig;
 use super::{PolicyParseError, UnverifiedExpiryPolicy};
 use rust_decimal::Decimal;
 
-/// Operator decision 2026-11-27: `cash` is the default unverified-expiry
-/// settlement policy, while `receivable` remains available via env opt-in.
-/// Unknown spellings are still refused fail-closed.
+/// Operator decision 2026-12-06 (v0.4.5 P0, superseding 2026-11-27):
+/// `receivable` is the default unverified-expiry settlement policy, while
+/// `cash` remains available via explicit env opt-in. Unknown spellings are
+/// still refused fail-closed.
 #[test]
-fn unverified_expiry_policy_parses_cash_and_receivable_and_defaults_to_cash() {
+fn unverified_expiry_policy_parses_cash_and_receivable_and_defaults_to_receivable() {
     assert_eq!(
         UnverifiedExpiryPolicy::parse("cash").unwrap(),
         UnverifiedExpiryPolicy::Cash

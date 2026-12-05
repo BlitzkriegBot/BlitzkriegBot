@@ -148,6 +148,7 @@ pub mod store;
 pub mod strategies;
 pub mod strategy_attribution;
 pub mod strategy_engine;
+pub mod strategy_lifecycle;
 pub mod strategy_state;
 #[cfg(test)]
 pub(crate) mod test_fixtures;

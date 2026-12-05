@@ -138,6 +138,9 @@ pub mod method {
     pub const ENGINE_STATS: &str = "engine.stats";
     /// List strategies registered in the kernel's strategy engine.
     pub const STRATEGY_LIST: &str = "strategy.list";
+    /// v0.4.5 Step 1: unified per-strategy EV attribution & rolling daily-return
+    /// correlation matrix (flagging pairs with Pearson r > 0.7 as pseudo-diversified).
+    pub const STRATEGY_ATTRIBUTION: &str = "strategy.attribution";
     /// Enable/disable a strategy by name.
     pub const STRATEGY_ENABLE: &str = "strategy.enable";
     /// Load a user-layer strategy shared library (feature `strategy-loading`).

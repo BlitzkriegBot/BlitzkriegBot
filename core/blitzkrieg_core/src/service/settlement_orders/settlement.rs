@@ -1,5 +1,5 @@
 use super::*;
-use crate::settlement::{PRICE_SOURCE_UNOBSERVED, fallback_binary_price};
+use crate::settlement::PRICE_SOURCE_UNOBSERVED;
 
 impl Core {
     // ── Market data (P0 bridge from Node; P3 ingests inside the core) ───────
@@ -853,15 +853,11 @@ impl Core {
                     .to_string(),
             ));
         };
-        // The same fallback price the sweep uses, from the same typed
-        // observation state (issue #176): the 0.5 binary threshold on the last
-        // OBSERVED quote; a position with no observation books 0 at
-        // `unobserved` and is never repriced at entry price (cost recovery).
-        // Bookkeeping value, never an invented payout.
-        let (price, price_source) = match fallback_binary_price(&pos.price_state) {
-            Some((price, basis)) => (price, basis.as_price_source()),
-            None => (Decimal::ZERO, PRICE_SOURCE_UNOBSERVED),
-        };
+        // v0.4.5 P0: never fabricate a $1/$0 settlement verdict via
+        // `binary_threshold` on an unverified expiry. Retain explicit unknown
+        // (`price_source = "unobserved"`, `source = "fallback"`) at conservative
+        // zero and let `reconcile` backfill from real venue cash truth.
+        let (price, price_source) = (Decimal::ZERO, PRICE_SOURCE_UNOBSERVED);
         let closed = self
             .positions
             .close_priced(

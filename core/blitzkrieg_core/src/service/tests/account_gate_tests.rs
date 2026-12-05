@@ -1085,47 +1085,15 @@ fn positive_surplus_reanchor_is_visible_in_engine_stats_and_warns_at_threshold()
     c.ledger_mut().seed(dec!(100));
     assert!(c.run_accounting_audit(t0).ok);
 
-    // Three consecutive small live positive surpluses (+0.05 each):
-    // audits stay green and non-halting, while the 3rd emits an observable warn.
+    // v0.4.5 P0: non-zero live cash drift fails closed and halts entries
+    // rather than silently absorbing/re-anchoring the surplus.
     c.ledger_mut().seed(dec!(100.05));
-    assert!(c.run_accounting_audit(t0 + 1_000).ok);
-    c.ledger_mut().seed(dec!(100.10));
-    assert!(c.run_accounting_audit(t0 + 2_000).ok);
-    c.ledger_mut().seed(dec!(100.15));
-    let warn = capture_kernel_warn(|| {
-        let r3 = c.run_accounting_audit(t0 + 3_000);
-        assert!(r3.ok);
-        assert!(!r3.halt_entries);
-    });
-    assert!(
-        warn.contains("absorbed live positive surplus") && warn.contains("consecutive=3"),
-        "expected consecutive surplus warning, got: {warn}"
-    );
-
-    let stats = c.engine_stats_at(t0 + 3_100);
-    let absorbed = &stats["accountingAudit"]["positiveSurplusAbsorbed"];
-    assert_eq!(absorbed["count"], serde_json::json!(3));
-    assert_eq!(absorbed["consecutive"], serde_json::json!(3));
-    assert_eq!(absorbed["totalUsd"], serde_json::json!(0.15));
-    assert_eq!(absorbed["lastUsd"], serde_json::json!(0.05));
-    assert_eq!(absorbed["lastAtMs"], serde_json::json!(t0 + 3_000));
-    assert_eq!(
-        absorbed["byAccount"]["default"]["totalUsd"],
-        serde_json::json!(0.15)
-    );
-    assert!(!c.audit_blocks_entries());
-
-    // A clean audit with no surplus resets `consecutive` to 0 while keeping cumulative totals.
-    assert!(c.run_accounting_audit(t0 + 4_000).ok);
-    let stats_after = c.engine_stats_at(t0 + 4_100);
-    assert_eq!(
-        stats_after["accountingAudit"]["positiveSurplusAbsorbed"]["consecutive"],
-        serde_json::json!(0)
-    );
-    assert_eq!(
-        stats_after["accountingAudit"]["positiveSurplusAbsorbed"]["count"],
-        serde_json::json!(3)
-    );
+    let r1 = c.run_accounting_audit(t0 + 1_000);
+    assert!(!r1.ok, "non-zero live cash drift must fail closed");
+    assert!(r1.structural_failure);
+    assert!(r1.halt_entries);
+    assert!(!r1.reanchor_needed);
+    assert!(c.audit_blocks_entries());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

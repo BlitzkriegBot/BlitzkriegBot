@@ -193,6 +193,7 @@ pub const METHODS: &[MethodSpec] = &[
     read(method::ENGINE_BOOKS),
     read(method::ENGINE_STATS),
     read(method::STRATEGY_LIST),
+    read(method::STRATEGY_ATTRIBUTION),
     read(method::STRATEGY_PARAMS_GET),
     read(method::STRATEGY_AUTO_ROUTE_STATUS),
     read(method::UNIFIED_LIST),

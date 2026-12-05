@@ -157,6 +157,7 @@ const TWIN_SHARES: Decimal = dec!(10);
 #[derive(Debug, Clone)]
 struct TwinPosition {
     entry_price: Decimal,
+    entry_fee_usd: Decimal,
     shares: Decimal,
     entered_at_ms: i64,
     expires_at_ms: i64,
@@ -185,16 +186,39 @@ struct InflightEntry {
     expires_at_ms: i64,
 }
 
-/// F7 — entry fillability: how much the counterparty (offer) side is actually
-/// willing to trade at prices **not worse than** the entry limit. A resting
-/// buy at `limit` only fills against asks priced at or below it, so an entry
-/// signal whose quote no seller honours must not become a position.
-fn fillable_ask_size(book: &OrderbookSnapshot, limit: Decimal) -> Decimal {
-    book.asks
+/// F7 / P1-4 — entry fillability & realistic ask-ladder VWAP sweep: a crossing
+/// buy up to `limit` fills against the best (lowest-priced) asks priced at or
+/// below `limit`. Returns the volume-weighted fill price when total offer depth
+/// covers `shares`, or `None` when the book cannot cover the full size.
+fn executable_ask_for_size(
+    book: &OrderbookSnapshot,
+    limit: Decimal,
+    shares: Decimal,
+) -> Option<Decimal> {
+    if shares <= Decimal::ZERO {
+        return None;
+    }
+    let mut eligible: Vec<(Decimal, Decimal)> = book
+        .asks
         .iter()
-        .filter(|(p, _)| *p <= limit)
-        .map(|(_, s)| *s)
-        .sum()
+        .copied()
+        .filter(|(p, s)| *p > Decimal::ZERO && *p <= limit && *s > Decimal::ZERO)
+        .collect();
+    eligible.sort_by_key(|(p, _)| *p);
+    let mut remaining = shares;
+    let mut notional = Decimal::ZERO;
+    for (p, s) in eligible {
+        let take = s.min(remaining);
+        notional += p * take;
+        remaining -= take;
+        if remaining <= Decimal::ZERO {
+            break;
+        }
+    }
+    if remaining > Decimal::ZERO {
+        return None;
+    }
+    Some(notional / shares)
 }
 
 /// F7 — exit fillability: the price a long of `shares` can actually SELL at
@@ -301,10 +325,13 @@ impl TwinReplay {
             let (exit_price, pnl) = match self.last_bids.get(&token).copied() {
                 Some(bid) if bid > Decimal::ZERO => {
                     let gross = (bid - pos.entry_price) * pos.shares;
-                    let fee = taker_fee_pct(bid) / Decimal::ONE_HUNDRED * bid * pos.shares;
-                    (bid, gross - fee)
+                    let exit_fee = taker_fee_pct(bid) / Decimal::ONE_HUNDRED * bid * pos.shares;
+                    (bid, gross - pos.entry_fee_usd - exit_fee)
                 }
-                _ => (Decimal::ZERO, -(pos.entry_price * pos.shares)),
+                _ => (
+                    Decimal::ZERO,
+                    -(pos.entry_price * pos.shares + pos.entry_fee_usd),
+                ),
             };
             self.trades.push_back((now_ms, pnl));
             self.closed_details.push_back(ClosedTwinTrade {
@@ -337,17 +364,22 @@ impl TwinReplay {
             && ctx.now_ms >= inflight.execute_at_ms
         {
             let inflight = self.pending_entries.remove(token).unwrap();
-            if fillable_ask_size(ctx.book, inflight.limit_price) >= TWIN_SHARES {
+            if let Some(fill_price) =
+                executable_ask_for_size(ctx.book, inflight.limit_price, TWIN_SHARES)
+            {
+                let entry_fee_usd =
+                    taker_fee_pct(fill_price) / Decimal::ONE_HUNDRED * fill_price * TWIN_SHARES;
                 self.open.insert(
                     token.to_string(),
                     TwinPosition {
-                        entry_price: inflight.limit_price,
+                        entry_price: fill_price,
+                        entry_fee_usd,
                         shares: TWIN_SHARES,
                         entered_at_ms: ctx.now_ms,
                         expires_at_ms: inflight.expires_at_ms,
                         mfe: Decimal::ZERO,
                         mae: Decimal::ZERO,
-                        state: ExitState::new(inflight.limit_price, ctx.now_ms),
+                        state: ExitState::new(fill_price, ctx.now_ms),
                     },
                 );
             }
@@ -402,16 +434,18 @@ impl TwinReplay {
                 .get(token)
                 .is_some_and(|t| ctx.now_ms >= *t);
             if exit_due && let Some(exit_price) = executable_bid_for_size(ctx.book, pos.shares) {
-                let (entry, shares, entered_at, mfe, mae) = (
+                let (entry, entry_fee, shares, entered_at, mfe, mae) = (
                     pos.entry_price,
+                    pos.entry_fee_usd,
                     pos.shares,
                     pos.entered_at_ms,
                     pos.mfe,
                     pos.mae,
                 );
                 let gross = (exit_price - entry) * shares;
-                let fee = taker_fee_pct(exit_price) / Decimal::ONE_HUNDRED * exit_price * shares;
-                let net_pnl = gross - fee;
+                let exit_fee =
+                    taker_fee_pct(exit_price) / Decimal::ONE_HUNDRED * exit_price * shares;
+                let net_pnl = gross - entry_fee - exit_fee;
                 self.trades.push_back((ctx.now_ms, net_pnl));
                 self.closed_details.push_back(ClosedTwinTrade {
                     exit_ms: ctx.now_ms,
@@ -440,17 +474,20 @@ impl TwinReplay {
                         execute_at_ms: ctx.now_ms + self.exec_delay_ms,
                         expires_at_ms,
                     });
-            } else if fillable_ask_size(ctx.book, entry) >= TWIN_SHARES {
+            } else if let Some(fill_price) = executable_ask_for_size(ctx.book, entry, TWIN_SHARES) {
+                let entry_fee_usd =
+                    taker_fee_pct(fill_price) / Decimal::ONE_HUNDRED * fill_price * TWIN_SHARES;
                 self.open.insert(
                     token.to_string(),
                     TwinPosition {
-                        entry_price: entry,
+                        entry_price: fill_price,
+                        entry_fee_usd,
                         shares: TWIN_SHARES,
                         entered_at_ms: ctx.now_ms,
                         expires_at_ms,
                         mfe: Decimal::ZERO,
                         mae: Decimal::ZERO,
-                        state: ExitState::new(entry, ctx.now_ms),
+                        state: ExitState::new(fill_price, ctx.now_ms),
                     },
                 );
             }
@@ -757,12 +794,14 @@ mod tests {
         assert_eq!(rp.open_positions(), 0);
         assert_eq!(rp.closed_trades(), 1);
         let trades = rp.windowed_trades(10_000, 5_000);
-        let expected_fee =
+        let expected_entry_fee =
+            taker_fee_pct(dec!(0.44)) / Decimal::ONE_HUNDRED * dec!(0.44) * TWIN_SHARES;
+        let expected_exit_fee =
             taker_fee_pct(dec!(0.49)) / Decimal::ONE_HUNDRED * dec!(0.49) * TWIN_SHARES;
         assert_eq!(
             trades[0].1,
-            (dec!(0.49) - dec!(0.44)) * TWIN_SHARES - expected_fee,
-            "exit fills at the bid, not at a mid"
+            (dec!(0.49) - dec!(0.44)) * TWIN_SHARES - expected_entry_fee - expected_exit_fee,
+            "exit fills at the bid and deducts both entry and exit taker fees"
         );
     }
 
@@ -805,17 +844,19 @@ mod tests {
         assert_eq!(rp.open_positions(), 0);
         assert_eq!(rp.closed_trades(), 1);
         let trades = rp.windowed_trades(10_000, 6_000);
-        let expected_fee =
+        let expected_entry_fee =
+            taker_fee_pct(dec!(0.44)) / Decimal::ONE_HUNDRED * dec!(0.44) * TWIN_SHARES;
+        let expected_exit_fee =
             taker_fee_pct(dec!(0.40)) / Decimal::ONE_HUNDRED * dec!(0.40) * TWIN_SHARES;
         assert_eq!(
             trades[0].1,
-            (dec!(0.40) - dec!(0.44)) * TWIN_SHARES - expected_fee,
-            "the dropped position books its exit at the last executable bid"
+            (dec!(0.40) - dec!(0.44)) * TWIN_SHARES - expected_entry_fee - expected_exit_fee,
+            "the dropped position books its exit at the last executable bid with two-sided fees"
         );
     }
 
     /// Without ANY known executable bid the settlement must not invent a
-    /// price: the full entry cost is booked as an unrealized-principal loss
+    /// price: the full entry cost plus paid entry fee is booked as a loss
     /// and stays in the statistics.
     #[test]
     fn a_round_dropped_position_without_a_bid_books_a_full_principal_loss() {
@@ -844,6 +885,53 @@ mod tests {
         assert_eq!(rp.open_positions(), 0);
         assert_eq!(rp.closed_trades(), 1, "the loss is recorded, not dropped");
         let trades = rp.windowed_trades(10_000, 6_000);
-        assert_eq!(trades[0].1, dec!(-4.4), "full entry cost booked as a loss");
+        let expected_entry_fee =
+            taker_fee_pct(dec!(0.44)) / Decimal::ONE_HUNDRED * dec!(0.44) * TWIN_SHARES;
+        assert_eq!(
+            trades[0].1,
+            -(dec!(4.4) + expected_entry_fee),
+            "full entry cost plus paid entry fee booked as a loss"
+        );
+    }
+
+    /// P1-4: crossing multiple ask levels fills at VWAP and charges both entry
+    /// and exit taker fees.
+    #[test]
+    fn entry_sweeps_ask_ladder_and_charges_both_entry_and_exit_taker_fees() {
+        let m = market("t", "t-d");
+        let mut rp = TwinReplay::new(
+            Box::new(StubStrategy {
+                token: "t".to_string(),
+                entry: Some(dec!(0.44)),
+                exit: true,
+            }),
+            &ExitConfig::default(),
+        );
+        // 6 shares at 0.42 + 4 shares at 0.44 => VWAP = (2.52 + 1.76) / 10 = 0.428
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.41, 100)], &[(0.44, 4), (0.42, 6)]),
+            1,
+            280,
+            1_000,
+        ));
+        assert_eq!(rp.open_positions(), 1);
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.50, 100)], &[(0.52, 100)]),
+            1,
+            270,
+            2_000,
+        ));
+        let trades = rp.windowed_trades(10_000, 3_000);
+        let vwap = dec!(0.428);
+        let entry_fee = taker_fee_pct(vwap) / Decimal::ONE_HUNDRED * vwap * TWIN_SHARES;
+        let exit_fee = taker_fee_pct(dec!(0.50)) / Decimal::ONE_HUNDRED * dec!(0.50) * TWIN_SHARES;
+        assert_eq!(
+            trades[0].1,
+            (dec!(0.50) - vwap) * TWIN_SHARES - entry_fee - exit_fee
+        );
     }
 }

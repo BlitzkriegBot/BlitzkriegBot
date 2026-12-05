@@ -62,7 +62,7 @@ function dismiss() {
   <div v-if="release && visible" ref="root" class="bb-release" role="region" aria-label="最新版本">
     <p class="bb-release-text">
       <span>BlitzkriegBot v{{ release.version }} 已经发布</span>
-      <span v-if="release.changes != null">，超过{{ release.changes }}+改动！</span>
+      <span v-if="release.changes != null && release.changes > 0">，超过{{ release.changes }}+改动！</span>
     </p>
     <a class="bb-release-link no-icon" :href="release.url" target="_blank" rel="noreferrer">立即获取 &gt;</a>
     <button class="bb-release-close" type="button" aria-label="关闭版本公告" @click="dismiss">×</button>

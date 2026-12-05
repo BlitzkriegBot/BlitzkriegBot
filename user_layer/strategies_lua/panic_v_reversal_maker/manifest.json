@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "833242475f509a27fb17ad2122b33dd01f5382f07a6a974000c208391059fe3c",
+  "sha256": "d00182f3800524a2845adb6263053b6f65f6dcd5b63db12f8b10eaadbca35d65",
   "author": "BlitzkriegBot",
   "description": "[Panic / V-Reversal (drop25 >= 0.05)] After a sharp >= 0.05 book drop over 25s, enters 0.35-0.82 pure Maker once spot snaps back >= 8 bps (15s) and >= 3 bps (5s).",
   "holds_to_settlement": true,
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "260",
+      "default": "220",
       "min": "30",
       "max": "295"
     },

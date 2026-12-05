@@ -33,6 +33,9 @@ pub struct SetExitParams {
     /// 持有到期策略比例止损（%，0 = 关闭，出厂 0；改用地板止损价兜底）。
     #[serde(default, with = "crate::decimal::opt")]
     pub holder_stop_pct: Option<Decimal>,
+    /// 持仓保本触发浮盈（%，0 = 关闭，出厂 18；浮盈达标后回踩入场价立即吃单保本）。
+    #[serde(default, with = "crate::decimal::opt")]
+    pub holder_breakeven_trigger_pct: Option<Decimal>,
     /// 强平秒数（轮剩余时间降到该值即硬性离场）。0 = 关闭强平。
     #[serde(default)]
     pub force_exit_sec: Option<i64>,
@@ -140,6 +143,7 @@ impl SetExitParams {
             && self.ceiling_tp_price.is_none()
             && self.floor_stop_price.is_none()
             && self.holder_stop_pct.is_none()
+            && self.holder_breakeven_trigger_pct.is_none()
             && self.force_exit_sec.is_none()
             && self.min_time_left_sec.is_none()
             && self.simple_exit_enabled.is_none()

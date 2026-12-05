@@ -738,6 +738,7 @@ impl crate::service::Core {
         set_opt!(ceiling_tp_price);
         set_opt!(floor_stop_price);
         set_opt!(holder_stop_pct);
+        set_opt!(holder_breakeven_trigger_pct);
         set_opt!(force_exit_sec);
         set_opt!(min_time_left_sec);
         set_opt!(simple_exit_enabled);

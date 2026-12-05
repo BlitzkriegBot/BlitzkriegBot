@@ -211,6 +211,12 @@ impl Core {
             current.holder_stop_pct,
             patch.holder_stop_pct,
         )?;
+        plan_nonneg_dec(
+            &mut changes,
+            "holderBreakevenTriggerPct",
+            current.holder_breakeven_trigger_pct,
+            patch.holder_breakeven_trigger_pct,
+        )?;
         plan_nonneg_i64(
             &mut changes,
             "forceExitSec",

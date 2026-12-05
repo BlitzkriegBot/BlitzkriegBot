@@ -122,6 +122,12 @@ pub struct ExitConfig {
     /// `$0.15` so high-price and low-price entries share a consistent floor).
     /// Operators can still set a positive percentage if desired.
     pub holder_stop_pct: Decimal,
+    /// Unrealized profit percentage that arms breakeven protection for
+    /// hold-to-settlement / simple-exit positions (0 disables; default `18`).
+    /// Once `high_pnl_pct >= holder_breakeven_trigger_pct`, if the
+    /// wick-guarded stop reference drops back to or below `entry_price`,
+    /// exit immediately as a taker (`ExitReason::BreakevenLock`).
+    pub holder_breakeven_trigger_pct: Decimal,
     pub simple_exit_enabled: bool,
     pub dynamic_stop_enabled: bool,
     pub stop_tighten_start_sec: i64,
@@ -288,6 +294,7 @@ impl Default for ExitConfig {
             // Hold-to-settlement percentage stop disabled by default (`0`);
             // absolute `floor_stop_price` (`$0.15`) guards tail risk uniformly.
             holder_stop_pct: HOLDS_STOP_PCT,
+            holder_breakeven_trigger_pct: dec!(18),
             // Full exit ladder by default so tight stop, ratchet floor, and
             // maker time-exit are active out of the box.
             simple_exit_enabled: false,
@@ -1318,6 +1325,27 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                     }
                 }
                 StopVerdict::Nothing => {}
+            }
+        }
+        if hold_sec >= cfg.exit_grace_sec
+            && cfg.holder_breakeven_trigger_pct > Decimal::ZERO
+            && state.high_pnl_pct >= cfg.holder_breakeven_trigger_pct
+            && let Some(r) = stop_ref
+        {
+            if r.price <= entry_price {
+                return ExitVerdict::exit(ExitReason::BreakevenLock, false, stop_ref);
+            }
+            if let Some(bid) = r.suppressed_bid
+                && bid <= entry_price
+                && suppressed.is_none()
+            {
+                suppressed = Some(SuppressedStop {
+                    bid,
+                    mid: r.price,
+                    pnl_pct_at_bid: pnl_pct(bid, entry_price),
+                    pnl_pct_at_mid: pnl_pct(r.price, entry_price),
+                    stop_pct: Decimal::ZERO,
+                });
             }
         }
         if profit_judge.is_some()

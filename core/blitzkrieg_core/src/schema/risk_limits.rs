@@ -86,6 +86,7 @@ impl RiskLimitsResult {
                 strategy_exit_maker_first: exit.strategy_exit_maker_first,
                 ceiling_tp_price: Some(exit.ceiling_tp_price),
                 floor_stop_price: Some(exit.floor_stop_price),
+                holder_breakeven_trigger_pct: Some(exit.holder_breakeven_trigger_pct),
                 min_time_left_sec: Some(exit.min_time_left_sec),
                 simple_exit_enabled: Some(exit.simple_exit_enabled),
                 dynamic_stop_enabled: Some(exit.dynamic_stop_enabled),
@@ -161,6 +162,8 @@ pub struct RiskExitView {
     pub ceiling_tp_price: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor_stop_price: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_breakeven_trigger_pct: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_time_left_sec: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

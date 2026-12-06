@@ -338,21 +338,6 @@ where
             cfg.trailing_enabled = v;
             touched = true;
         }
-        dec_key!(stop_max_spread, "STOP_MAX_SPREAD");
-        let stop_min_tl_key = format!("BK_EXIT_STOP_MIN_TIME_LEFT_SEC_{suffix}");
-        if let Some(raw) = lookup(&stop_min_tl_key)
-            && let Ok(v) = raw.trim().parse::<i64>()
-        {
-            cfg.stop_min_time_left_sec = v;
-            touched = true;
-        }
-        let spot_flip_key = format!("BK_EXIT_STOP_REQUIRE_SPOT_FLIP_{suffix}");
-        if let Some(raw) = lookup(&spot_flip_key)
-            && let Some(v) = parse_env_bool(&raw)
-        {
-            cfg.stop_require_spot_flip = v;
-            touched = true;
-        }
         let maker_key = format!("BK_EXIT_STRATEGY_EXIT_MAKER_FIRST_{suffix}");
         if let Some(raw) = lookup(&maker_key)
             && let Some(v) = parse_env_bool(&raw)

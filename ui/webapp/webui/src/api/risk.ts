@@ -69,6 +69,9 @@ export interface RiskExitView {
   makerFirstExitEnabled?: boolean
   exitMakerTimeoutMs?: number
   maxBookAgeSec?: number
+  stopMinTimeLeftSec?: number
+  stopMaxSpread?: number | string
+  stopRequireSpotFlip?: boolean
 }
 
 /** The whole `risk.limits` readout. */
@@ -179,6 +182,9 @@ export interface RiskSetExitBody {
   strategyExitMakerFirst?: boolean
   exitMakerTimeoutMs?: number
   maxBookAgeSec?: number
+  stopMinTimeLeftSec?: number
+  stopMaxSpread?: string | number
+  stopRequireSpotFlip?: boolean
   reason?: string
 }
 

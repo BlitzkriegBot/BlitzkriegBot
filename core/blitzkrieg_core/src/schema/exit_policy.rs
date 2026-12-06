@@ -129,6 +129,15 @@ pub struct SetExitParams {
     /// 盘口定价有效期（秒，出厂 60）。
     #[serde(default)]
     pub max_book_age_sec: Option<i64>,
+    /// 尾盘禁停时间（秒，出厂 0=关闭，5m 轮次推荐 60）。
+    #[serde(default)]
+    pub stop_min_time_left_sec: Option<i64>,
+    /// 止损点差上限（USD，出厂 0=关闭，推荐 0.05）。
+    #[serde(default, with = "crate::decimal::opt")]
+    pub stop_max_spread: Option<Decimal>,
+    /// 止损需现货翻转（出厂 false）。
+    #[serde(default)]
+    pub stop_require_spot_flip: Option<bool>,
     /// Free-text note from the caller, echoed into the audit line.
     #[serde(default)]
     pub reason: Option<String>,
@@ -175,6 +184,9 @@ impl SetExitParams {
             && self.strategy_exit_maker_first.is_none()
             && self.exit_maker_timeout_ms.is_none()
             && self.max_book_age_sec.is_none()
+            && self.stop_min_time_left_sec.is_none()
+            && self.stop_max_spread.is_none()
+            && self.stop_require_spot_flip.is_none()
     }
 }
 

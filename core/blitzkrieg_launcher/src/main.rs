@@ -771,22 +771,6 @@ async fn async_main(
                 // in args.rs so a `risk.setExit` hot edit survives a restart.
                 trailing_enabled: args.exit_trailing_enabled,
                 strategy_exit_maker_first: args.exit_strategy_exit_maker_first,
-                stop_min_time_left_sec: std::env::var("BK_EXIT_STOP_MIN_TIME_LEFT_SEC")
-                    .ok()
-                    .and_then(|v| v.trim().parse::<i64>().ok())
-                    .unwrap_or(0),
-                stop_max_spread: std::env::var("BK_EXIT_STOP_MAX_SPREAD")
-                    .ok()
-                    .and_then(|v| v.trim().parse::<rust_decimal::Decimal>().ok())
-                    .unwrap_or(rust_decimal::Decimal::ZERO),
-                stop_require_spot_flip: std::env::var("BK_EXIT_STOP_REQUIRE_SPOT_FLIP")
-                    .ok()
-                    .is_some_and(|v| {
-                        matches!(
-                            v.trim().to_ascii_lowercase().as_str(),
-                            "1" | "true" | "yes" | "on"
-                        )
-                    }),
                 ..Default::default()
             },
             // Issue #464: the operator's `[[risk.ladder]]` also drives the

@@ -131,7 +131,16 @@ impl Core {
         // reading the data plane's boot family set uses.
         let mut families: Vec<(String, i64)> =
             vec![(String::new(), cfg.default_round_duration_sec)];
+        for venue in cfg.venue_supported_round_secs.keys() {
+            families.push((venue.clone(), cfg.preferred_round_duration_for_venue(venue)));
+        }
         for a in self.accounts.account_list() {
+            if !a.venue.is_empty() {
+                families.push((
+                    a.venue.clone(),
+                    cfg.preferred_round_duration_for_venue(&a.venue),
+                ));
+            }
             for &duration_sec in &a.rounds {
                 families.push((a.venue.clone(), duration_sec));
             }
@@ -153,12 +162,12 @@ impl Core {
                     .account_round_durations
                     .get(arb.leg_a_account.as_str())
                     .copied()
-                    .unwrap_or(cfg.default_round_duration_sec);
+                    .unwrap_or_else(|| cfg.preferred_round_duration_for_venue(&arb.leg_a_venue));
                 let dur_b = cfg
                     .account_round_durations
                     .get(arb.leg_b_account.as_str())
                     .copied()
-                    .unwrap_or(cfg.default_round_duration_sec);
+                    .unwrap_or_else(|| cfg.preferred_round_duration_for_venue(&arb.leg_b_venue));
                 arb_durs.push(dur_a);
                 arb_durs.push(dur_b);
             }

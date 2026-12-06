@@ -1014,7 +1014,7 @@ impl Core {
                 .account_round_durations
                 .get(&account_id)
                 .copied()
-                .unwrap_or_else(|| self.config.default_round_duration_for_venue(&venue));
+                .unwrap_or_else(|| self.config.preferred_round_duration_for_venue(&venue));
             if duration_sec <= 0 {
                 continue;
             }

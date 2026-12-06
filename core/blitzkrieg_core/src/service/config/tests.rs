@@ -98,7 +98,7 @@ fn share_band_for_empty_map_matches_global() {
 }
 
 #[test]
-fn default_round_duration_for_venue_resolves_kalshi_900_under_300_global_default() {
+fn preferred_round_duration_for_venue_prefers_300_without_locking_non_5m_venues() {
     let mut config = CoreConfig::default();
     assert_eq!(config.default_round_duration_sec, 300);
     config
@@ -108,11 +108,11 @@ fn default_round_duration_for_venue_resolves_kalshi_900_under_300_global_default
         .venue_supported_round_secs
         .insert("kalshi".into(), vec![900]);
 
-    assert_eq!(config.default_round_duration_for_venue("polymarket"), 300);
-    assert_eq!(config.default_round_duration_for_venue("kalshi"), 900);
-    // Venues without a fixed round table (predictfun, polysimulator) keep the global default.
-    assert_eq!(config.default_round_duration_for_venue("predictfun"), 300);
-    assert_eq!(config.default_round_duration_for_venue(""), 300);
+    assert_eq!(config.preferred_round_duration_for_venue("polymarket"), 300);
+    assert_eq!(config.preferred_round_duration_for_venue("kalshi"), 900);
+    // Venues without a fixed round table (predictfun) use the preferred 300s.
+    assert_eq!(config.preferred_round_duration_for_venue("predictfun"), 300);
+    assert_eq!(config.preferred_round_duration_for_venue(""), 300);
 }
 
 #[test]
@@ -226,4 +226,55 @@ fn current_rounds_view_shows_kalshi_900s_and_predictfun_long_dated_markets_under
         "kalshi@900 must be live in FamilyFeedPlane, got: {:?}",
         plane.live_families
     );
+
+    // Core::account_round_duration must resolve Kalshi to 900s (never locked to 300s).
+    assert_eq!(core.account_round_duration("kalshi_acct"), 900);
+    assert_eq!(core.account_round_duration("predict_acct"), 300);
+
+    // Setting an unsupported 300s on a Kalshi account must be rejected.
+    let mut cfg_set = CoreConfig {
+        allowed_round_secs: vec![300, 900],
+        ..Default::default()
+    };
+    cfg_set
+        .venue_supported_round_secs
+        .insert("kalshi".into(), vec![900]);
+    let mut core_set = Core::with_account_book(
+        cfg_set,
+        AccountLedgers::new(
+            vec![make_acct("kalshi_acct", "kalshi")],
+            AccountId::from("kalshi_acct"),
+        ),
+    );
+    let readout = crate::service::round_duration_readout(&core_set);
+    assert_eq!(readout.per_account.get("kalshi_acct").copied(), Some(900));
+    assert!(!readout.persisted);
+    let err = core_set
+        .apply_round_duration_set(
+            &crate::schema::SetRoundDurationParams {
+                account_id: "kalshi_acct".into(),
+                duration_sec: Some(300),
+                reset: false,
+                reason: None,
+            },
+            "test",
+            now,
+        )
+        .expect_err("kalshi must reject unsupported 300s");
+    assert!(err.message.contains("not supported by venue `kalshi`"));
+
+    // Resetting a Kalshi account returns Kalshi's preferred 900s, never 300s.
+    let reset_res = core_set
+        .apply_round_duration_set(
+            &crate::schema::SetRoundDurationParams {
+                account_id: "kalshi_acct".into(),
+                duration_sec: None,
+                reset: true,
+                reason: None,
+            },
+            "test",
+            now,
+        )
+        .expect("reset succeeds");
+    assert_eq!(reset_res.next_session_sec, 900);
 }

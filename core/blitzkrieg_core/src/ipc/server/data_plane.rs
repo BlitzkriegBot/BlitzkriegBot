@@ -98,10 +98,10 @@ impl DataPlaneRuntime {
         accounts: &[crate::account::Account],
         registry: &crate::market::registry::MarketPluginRegistry,
     ) -> Self {
-        let global = config.default_round_duration_sec;
+        let preferred = config.default_round_duration_sec;
         let mut pairs = std::collections::BTreeSet::new();
         for p in actives {
-            let dur = venue_default_duration(p.as_ref(), global);
+            let dur = venue_preferred_duration(p.as_ref(), preferred);
             pairs.insert((p.name().to_string(), dur));
         }
         for a in accounts {
@@ -155,7 +155,7 @@ impl DataPlaneRuntime {
             feed_ws_enabled: config.feed_ws_enabled,
             discovery_enabled: config.engine_enabled && config.discovery_enabled,
             discovery_assets: config.assets.clone(),
-            discovery_round_duration_sec: global,
+            discovery_round_duration_sec: preferred,
             discovery_mounted: std::sync::Arc::new(std::sync::Mutex::new(pairs)),
             soft_unloaded_polling_instances: std::sync::Arc::new(
                 std::sync::atomic::AtomicUsize::new(0),
@@ -668,17 +668,16 @@ pub(super) fn canonical_family_duration(dur: i64) -> i64 {
     }
 }
 
-/// Resolve the default discovery round duration for `plugin`.
-/// If the plugin declares `supported_round_secs` and the global default is not
-/// in that table (e.g. Kalshi only ships 900s while global default is 300s),
-/// fall back to the plugin's first supported duration so discovery does not
-/// mount an unroutable family.
-pub(super) fn venue_default_duration(
+/// Resolve the preferred discovery round duration for `plugin`.
+/// Prefers `preferred` (default 300s / 5m) when the plugin supports it or
+/// declares no restriction; otherwise selects the plugin's own supported
+/// duration (e.g. 900s for Kalshi) without locking every venue to 300s.
+pub(super) fn venue_preferred_duration(
     plugin: &dyn blitzkrieg_market_api::MarketPlugin,
-    global: i64,
+    preferred: i64,
 ) -> i64 {
-    match plugin.supported_round_secs() {
-        Some(secs) if !secs.is_empty() && !secs.contains(&global) => secs[0],
-        _ => global,
-    }
+    crate::service::select_preferred_round_duration(
+        plugin.supported_round_secs().as_deref(),
+        preferred,
+    )
 }

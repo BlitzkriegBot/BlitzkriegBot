@@ -55,14 +55,14 @@ impl Core {
     /// Time until the soonest unexpired live-family round of `venue` ends.
     fn nearest_live_round_end_in_ms(&self, venue: &str, now_ms: i64) -> Option<i64> {
         let engine = self.engine.as_ref()?;
-        let global = self.config.default_round_duration_sec;
+        let fallback = self.config.preferred_round_duration_for_venue(venue);
         let plane = self.family_feed();
         let mut best: Option<i64> = None;
         for m in engine.scanner().markets() {
             if m.expires_at_ms <= now_ms || !(m.venue.is_empty() || m.venue == venue) {
                 continue;
             }
-            let dur = crate::engine::row_family_duration(m.round_duration_sec, global);
+            let dur = crate::engine::row_family_duration(m.round_duration_sec, fallback);
             if !plane.live_durations_for(venue).any(|d| d == dur) {
                 continue;
             }

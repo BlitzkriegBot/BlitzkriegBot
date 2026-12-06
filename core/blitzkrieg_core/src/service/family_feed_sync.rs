@@ -21,7 +21,7 @@ impl Core {
                     .account_round_durations
                     .get(a.id.as_str())
                     .copied()
-                    .unwrap_or_else(|| self.config.default_round_duration_for_venue(&a.venue));
+                    .unwrap_or_else(|| self.config.preferred_round_duration_for_venue(&a.venue));
                 (format!("account:{}", a.id.as_str()), a.venue.clone(), dur)
             })
             .collect();
@@ -37,7 +37,7 @@ impl Core {
                 .copied()
                 .unwrap_or_else(|| {
                     self.config
-                        .default_round_duration_for_venue(&arb.leg_a_venue)
+                        .preferred_round_duration_for_venue(&arb.leg_a_venue)
                 });
             let dur_b = self
                 .config
@@ -46,7 +46,7 @@ impl Core {
                 .copied()
                 .unwrap_or_else(|| {
                     self.config
-                        .default_round_duration_for_venue(&arb.leg_b_venue)
+                        .preferred_round_duration_for_venue(&arb.leg_b_venue)
                 });
             let mut arb_durs = vec![dur_a];
             if dur_b != dur_a {

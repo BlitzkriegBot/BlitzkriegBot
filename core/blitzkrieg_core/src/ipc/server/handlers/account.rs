@@ -106,11 +106,11 @@ pub(crate) async fn mount_account_create_families(
                 ),
             )
         })?;
-    let venue_default = super::super::data_plane::venue_default_duration(
+    let venue_preferred = super::super::data_plane::venue_preferred_duration(
         plugin,
         data_plane.discovery_round_duration_sec,
     );
-    let mut fams = round_families_for_venue(venue, venue_default, &c.accounts().account_list());
+    let mut fams = round_families_for_venue(venue, venue_preferred, &c.accounts().account_list());
     drop(c);
     fams.retain(|(v, d)| v != venue || !data_plane.discovery_mounted_at(v, *d));
     if fams.is_empty() {
@@ -122,7 +122,7 @@ pub(crate) async fn mount_account_create_families(
         data_plane.feed_ws_enabled,
         data_plane.discovery_enabled,
         &data_plane.discovery_assets,
-        venue_default,
+        venue_preferred,
         &fams,
         registry,
         data_plane,
@@ -337,11 +337,11 @@ pub(crate) async fn handle_account(
                         // family plus each family the (possibly re-bound)
                         // account's `rounds` declares. Pairs already mounted
                         // are filtered out here (the idempotence guard).
-                        let venue_default = super::super::data_plane::venue_default_duration(
+                        let venue_preferred = super::super::data_plane::venue_preferred_duration(
                             plugin.as_ref(),
                             data_plane.discovery_round_duration_sec,
                         );
-                        let mut fams = vec![(venue.to_string(), venue_default)];
+                        let mut fams = vec![(venue.to_string(), venue_preferred)];
                         for a in core.lock().await.accounts().account_list() {
                             if a.venue == venue {
                                 for &dur in &a.rounds {
@@ -360,7 +360,7 @@ pub(crate) async fn handle_account(
                                 data_plane.feed_ws_enabled,
                                 data_plane.discovery_enabled,
                                 &data_plane.discovery_assets,
-                                venue_default,
+                                venue_preferred,
                                 &fams,
                                 registry,
                                 data_plane,

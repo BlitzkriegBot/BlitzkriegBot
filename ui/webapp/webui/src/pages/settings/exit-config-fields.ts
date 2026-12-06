@@ -44,7 +44,7 @@ export const EXIT_FIELD_DEFS: readonly ExitFieldDef[] = [
   // 1. 时间与基础模式
   { key: 'forceExitSec', label: '到期前强平', hint: '0 = 关闭', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },
   { key: 'minTimeLeftSec', label: '最小剩余时间退出', hint: '0 = 仅到期结算', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },
-  { key: 'holderStopPct', label: '持有到期策略止损', hint: '0 = 关闭，holds_to_settlement 比例止损', unit: '%', kind: 'nonneg-decimal', group: 'time-mode' },
+  { key: 'holderStopPct', label: '持有到期策略止损', hint: '默认 60，0 = 关闭，holds_to_settlement 比例止损', unit: '%', kind: 'nonneg-decimal', group: 'time-mode' },
   { key: 'simpleExitEnabled', label: '简单退出模式', hint: '关 = 启用完整退出梯（棘轮/滞涨/深度）', kind: 'bool', group: 'time-mode' },
   { key: 'exitGraceSec', label: '开仓宽限期', hint: '完整模式生效', unit: '秒', kind: 'nonneg-int', group: 'time-mode' },
 

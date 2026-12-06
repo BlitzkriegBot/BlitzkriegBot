@@ -70,7 +70,9 @@ fn the_kill_switch_freezes_entries_but_never_the_exit() {
 #[test]
 fn a_pin_bar_is_withheld_and_reported_then_a_real_decline_fires_the_stop() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut c = dry_core(PositionConfig::default());
+    let mut pcfg = PositionConfig::default();
+    pcfg.exit.stop_max_spread = Decimal::ZERO;
+    let mut c = dry_core(pcfg);
     c.set_event_sink(tx);
     open_long(&mut c, "tok", dec!(0.39), dec!(0.40), dec!(10), NOW);
     let _ = drain_alerts(&mut rx); // the round-start chatter is not the subject
@@ -529,7 +531,9 @@ fn a_swept_book_reaches_the_panel_as_a_held_stop() {
 
 #[test]
 fn a_genuine_pin_bar_is_withheld_and_leaves_a_report() {
-    let mut pm = PositionManager::new(PositionConfig::default());
+    let mut pcfg = PositionConfig::default();
+    pcfg.exit.stop_max_spread = Decimal::ZERO;
+    let mut pm = PositionManager::new(pcfg);
     let id = position(&mut pm, "tok", dec!(0.40), dec!(10), NOW);
     let reqs = pm.check_exits(
         &|_| {

@@ -352,8 +352,11 @@ fn default_stop_is_tight_but_an_explicit_wide_stop_does_not_fire() {
 
 #[test]
 fn wick_below_mid_does_not_trigger_stop() {
-    // bid 0.20 vs mid 0.40 → a 50% wick; protective stop must not fire on it.
-    let cfg = ExitConfig::default();
+    // bid 0.20 vs mid 0.40 → a 50% wick; disable spread guard so the wick guard itself is tested.
+    let cfg = ExitConfig {
+        stop_max_spread: Decimal::ZERO,
+        ..ExitConfig::default()
+    };
     let st = ExitState::new(dec!(0.4), 0);
     let b = book(0.20, 0.60);
     let verdict = decide_exit_verdict(ExitTickInput {
@@ -491,6 +494,8 @@ fn deep_bid_crash_with_mostly_confirmed_mid_bypasses_wick_guard() {
     let cfg = ExitConfig {
         holder_stop_pct: dec!(50),
         floor_stop_price: Decimal::ZERO,
+        stop_min_time_left_sec: 0,
+        stop_max_spread: Decimal::ZERO,
         ..ExitConfig::default()
     }
     .holder_view();
@@ -1329,8 +1334,12 @@ fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_st
         .is_none()
     );
 
-    // Wick guard protects floor stop when mid is well above $0.15.
+    // Wick guard protects floor stop when mid is well above $0.15 (disable spread guard to isolate wick guard).
     let st_mid = ExitState::new(dec!(0.60), 0);
+    let hv_no_spread_guard = ExitConfig {
+        stop_max_spread: Decimal::ZERO,
+        ..hv.clone()
+    };
     let wick = book(0.14, 0.50); // mid 0.32 > 0.15
     let verdict = decide_exit_verdict(ExitTickInput {
         entry_price: dec!(0.60),
@@ -1340,7 +1349,7 @@ fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_st
         hold_sec: 20,
         state: &st_mid,
         now_ms: 20_000,
-        cfg: &hv,
+        cfg: &hv_no_spread_guard,
     });
     assert!(verdict.decision.is_none());
     assert!(verdict.suppressed_stop.is_some());
@@ -1519,6 +1528,11 @@ fn holder_view_uses_pure_maker_timeout_and_backstop_tp_is_pure_maker() {
 
 #[test]
 fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
+    let defaults = ExitConfig::default();
+    assert_eq!(defaults.stop_min_time_left_sec, 60);
+    assert_eq!(defaults.stop_max_spread, dec!(0.05));
+    assert!(defaults.stop_require_spot_flip);
+
     let tight_book = book(0.50, 0.52); // spread = 0.02 <= 0.05
     let wide_book = book(0.50, 0.58); // spread = 0.08 > 0.05
     let st = ExitState::new(dec!(0.70), 0);
@@ -1527,8 +1541,6 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
         let cfg = ExitConfig {
             simple_exit_enabled: simple,
             stop_loss_pct: dec!(20),
-            stop_min_time_left_sec: 60,
-            stop_max_spread: dec!(0.05),
             ..Default::default()
         };
 

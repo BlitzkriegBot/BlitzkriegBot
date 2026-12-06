@@ -204,18 +204,18 @@ pub struct ExitConfig {
     /// ONE answer, and the 30–60 s band where a stop could still act while the
     /// profit side was already blind is stated here rather than implied.
     pub max_book_age_sec: i64,
-    /// Conditional stop-loss time-window guard (`0` disables; recommended `60` on
-    /// 5m rounds): suppress protective `StopLoss` when `time_left_sec` is below
-    /// this threshold so the bot does not dump into hollow last-minute bid books.
+    /// Conditional stop-loss time-window guard (default `60`s; `0` disables):
+    /// suppress protective `StopLoss` when `time_left_sec` is below this
+    /// threshold so the bot does not dump into hollow last-minute bid books.
     pub stop_min_time_left_sec: i64,
-    /// Conditional stop-loss spread guard (`0` disables; recommended `0.05`):
+    /// Conditional stop-loss spread guard (default `$0.05`; `0` disables):
     /// suppress protective `StopLoss` when the live two-sided book spread
     /// (`best_ask - best_bid`) exceeds this dollar width.
     pub stop_max_spread: Decimal,
-    /// Conditional stop-loss thesis-death guard (`false` disables): when `true`,
-    /// `Core::run_exit_checks` only admits `StopLoss` if live spot momentum has
-    /// actually moved against the position's direction (filtering out pure
-    /// orderbook whipsaw).
+    /// Conditional stop-loss thesis-death guard (default `true`; `false`
+    /// disables): when `true`, `Core::run_exit_checks` only admits `StopLoss`
+    /// if live spot momentum has actually moved against the position's
+    /// direction (filtering out pure orderbook whipsaw).
     pub stop_require_spot_flip: bool,
 }
 
@@ -350,9 +350,9 @@ impl Default for ExitConfig {
             // has not filled within one round-trip stops queueing and crosses.
             exit_maker_timeout_ms: 250,
             max_book_age_sec: BOOK_TRUST_SEC,
-            stop_min_time_left_sec: 0,
-            stop_max_spread: Decimal::ZERO,
-            stop_require_spot_flip: false,
+            stop_min_time_left_sec: 60,
+            stop_max_spread: dec!(0.05),
+            stop_require_spot_flip: true,
         }
     }
 }

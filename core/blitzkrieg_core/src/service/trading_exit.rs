@@ -49,6 +49,19 @@ impl Core {
             ));
         }
 
+        let reset_defaults = patch.reset_defaults;
+        let resolved_defaults;
+        let patch = if reset_defaults {
+            resolved_defaults = crate::schema::SetExitParams::from_exit_config(
+                &crate::exit_policy::ExitConfig::default(),
+                patch.account_id.clone(),
+                patch.reason.clone(),
+            );
+            &resolved_defaults
+        } else {
+            patch
+        };
+
         // Plan first, write later —— 被拒的 patch 一个字节都不动.
         // Per-account (issue #1189): the named account's
         // `account_exit_policy` row; absent = the process default account.
@@ -443,7 +456,19 @@ impl Core {
             current.stop_require_spot_flip,
             patch.stop_require_spot_flip,
         );
-        if changes.is_empty() {
+        if reset_defaults {
+            changes.retain(|c| c.from != c.to);
+            if changes.is_empty() {
+                return Ok(ExitSetUpdate {
+                    applied: Vec::new(),
+                    at_ms: now_ms,
+                    actor: actor.to_string(),
+                    reason: patch.reason.clone(),
+                    persisted: true,
+                    note: EXIT_SET_UPDATE_NOTE,
+                });
+            }
+        } else if changes.is_empty() {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
                 "risk.setExit: no field carried a change — nothing to audit",

@@ -11,7 +11,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { ChevronRight, RefreshCw, Save, ShieldCheck } from 'lucide-vue-next'
+import { ChevronRight, RefreshCw, RotateCcw, Save, ShieldCheck } from 'lucide-vue-next'
 import { type RiskBound, type RiskLimitsDoc } from '@/api/client'
 import { finiteNumber } from '@/lib/format'
 import { usePanelStore } from '@/stores/panel'
@@ -41,11 +41,15 @@ const advancedOpen = ref(false)
 const effectiveAccountId = computed<string | undefined>(() => props.accountId || panel.activeAccount || undefined)
 
 /** 本卡片是「生效风控」一张表单：由底部唯一保存按钮一次性提交。 */
-defineEmits<{ (e: 'save-all'): void }>()
+defineEmits<{
+  (e: 'save-all'): void
+  (e: 'reset-defaults'): void
+}>()
 
 defineExpose({
   buildPatch,
   buildExitPatch,
+  buildResetSystemicPatch,
   currentSizePct,
   loadRisk,
   riskSaving,
@@ -172,6 +176,25 @@ function buildPatch(): Record<string, string | number> | string {
     if (r.max !== undefined && n > r.max) return `${r.label}：不能超过 ${r.max}`
     if (r.int && !Number.isInteger(n)) return `${r.label}：必须是整数`
     patch[r.field] = r.field === 'maxPositions' ? n : raw
+  }
+  return patch
+}
+
+/** 收集需要清回出厂默认（0 = 关闭）的已生效账户系统限额。 */
+function buildResetSystemicPatch(): Record<string, string> {
+  const patch: Record<string, string> = {}
+  const systemicFields = new Set([
+    'maxSingleLossUsd',
+    'maxDailyDrawdownUsd',
+    'maxPositionSize',
+    'maxConsecutiveLosses',
+    'cooldownMinutes',
+    'maxOrderNotionalUsd',
+  ])
+  for (const r of ROW_DEFS) {
+    if (!systemicFields.has(r.field)) continue
+    const b = r.bound()
+    if (b && boundArmed(b)) patch[r.field] = '0'
   }
   return patch
 }
@@ -603,6 +626,15 @@ onMounted(() => void loadRisk())
           @click="$emit('save-all')"
         >
           <Save class="size-3.5" />{{ riskSaving ? '保存中…' : '保存' }}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="riskSaving || riskBusy"
+          title="将当前账户的退出风控参数与系统限额一键还原为出厂推荐默认值并持久化"
+          @click="$emit('reset-defaults')"
+        >
+          <RotateCcw class="size-3.5" />还原默认
         </Button>
         <Button
           variant="outline"

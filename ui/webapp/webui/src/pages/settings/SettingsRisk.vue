@@ -319,6 +319,41 @@ async function saveAll(): Promise<void> {
   }
 }
 
+/** 一键还原默认：把当前账户的全部退出风控参数（以内核 ExitConfig::default() 为准）与系统限额还原为出厂推荐值。 */
+async function resetRiskDefaults(): Promise<void> {
+  policySaving.value = true
+  policyErr.value = null
+  if (limitsRef.value) {
+    limitsRef.value.riskSaving = true
+  }
+  try {
+    const targetAccountId = riskTargetAccountId.value
+    const exitRes = await api.riskSetExit({
+      accountId: targetAccountId,
+      resetDefaults: true,
+      reason: 'webui 一键还原出厂默认',
+    })
+    if (exitRes.error) throw new Error(exitRes.error)
+    const sysPatch = limitsRef.value?.buildResetSystemicPatch() ?? {}
+    if (Object.keys(sysPatch).length > 0) {
+      const sysRes = await api.riskSetSystemic({
+        ...sysPatch,
+        accountId: targetAccountId,
+        reason: 'webui 一键还原出厂默认',
+      })
+      if (sysRes.error) throw new Error(sysRes.error)
+    }
+    await Promise.all([loadPolicy(), limitsRef.value?.loadRisk()])
+  } catch (e) {
+    policyErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    policySaving.value = false
+    if (limitsRef.value) {
+      limitsRef.value.riskSaving = false
+    }
+  }
+}
+
 /** 回滚 = 取该账户最近一次 set 的 before 状态整段写回（版本号 = 审计记录数）。
  *  before 是完整段快照，所以回滚本身也是整段提交，不会清扫任何字段。 */
 const policyVersion = computed(() => policyHistory.value.length)
@@ -462,7 +497,7 @@ async function rollbackPolicy(): Promise<void> {
     </Card>
 
     <!-- 生效风控：3 组 8 项主视图 + 高级设置抽屉 + 底部唯一保存按钮。 -->
-    <SettingsRiskLimits ref="limitsRef" :min-budget-usd="editMinBudgetUsd" :account-id="riskTargetAccountId" @save-all="saveAll">
+    <SettingsRiskLimits ref="limitsRef" :min-budget-usd="editMinBudgetUsd" :account-id="riskTargetAccountId" @save-all="saveAll" @reset-defaults="resetRiskDefaults">
       <template #sizing-min>
         <Input
           v-model="editMinBudgetUsd"

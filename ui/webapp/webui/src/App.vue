@@ -41,7 +41,12 @@ const { theme, isDark, cycleTheme, sound, toggleSound } = useTheme()
 // 行源仍是 store.tradeRows 原始读数（未经账户/venue 过滤 —— 与搬出前逐字节
 // 一致），回调时才读。
 const snap = computed(() => store.snapshot)
-useAlertSounds(snap, () => store.tradeRows, () => store.activeAccount)
+useAlertSounds(
+  snap,
+  () => store.tradeRows,
+  () => store.activeAccount,
+  () => store.activeAccountVenue,
+)
 
 /**
  * One button, three states — the accessible name has to say which one is next,

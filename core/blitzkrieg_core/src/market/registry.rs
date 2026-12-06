@@ -150,6 +150,23 @@ impl MarketPluginRegistry {
         out
     }
 
+    /// Declared `feed_source` edges (`consumer → source`, e.g. `polysimulator → polymarket`)
+    /// where `source` is compiled into this registry. Used by `FamilyFeedPlane` so
+    /// consumer accounts keep their upstream source venue configured and subscribed.
+    pub fn feed_sources_by_venue(&self) -> HashMap<String, String> {
+        let g = self.inner.lock().expect("market registry poisoned");
+        let mut out = HashMap::new();
+        for name in &g.order {
+            let Some(p) = g.plugins.get(name) else {
+                continue;
+            };
+            if let Some(src) = p.feed_source().filter(|s| g.plugins.contains_key(*s)) {
+                out.insert(p.name().to_string(), src.to_string());
+            }
+        }
+        out
+    }
+
     /// The DECLARED union of duration labels (issue 648): every registered
     /// plugin's `MarketPlugin::round_labels`, keyed by seconds — `sec →
     /// label`. First declarer wins: two plugins labeling the same duration

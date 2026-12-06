@@ -303,6 +303,15 @@ impl DataPlaneRuntime {
     /// ET-noon window measures 86402; a 1-second 5m skew can measure 299).
     /// A batch that is not a declared family, or whose venue is not
     /// mounted, is still dropped and counted.
+    fn venue_or_consumer_mounted(&self, venue: &str) -> bool {
+        if self.venue_mounted(venue) {
+            return true;
+        }
+        self.feed_reuse
+            .as_ref()
+            .is_some_and(|r| !r.consumers_of(venue).is_empty())
+    }
+
     pub(super) async fn admit_poll_batch(
         &self,
         core: &Arc<AsyncMutex<Core>>,
@@ -315,7 +324,7 @@ impl DataPlaneRuntime {
         let global = self.discovery_round_duration_sec;
         let dur = poll_batch_family_duration(first, global);
         let venue = first.venue.as_str();
-        if self.venue_mounted(venue) && is_declared_data_family(dur) {
+        if self.venue_or_consumer_mounted(venue) && is_declared_data_family(dur) {
             self.forget_dropped_batch(venue, dur);
             return true;
         }
@@ -529,6 +538,17 @@ pub(super) async fn enable_venue_at_runtime(
                     // venue's own mount uses — a consumer binding onto an
                     // already-mounted family must not duplicate the instance.
                     if data_plane.discovery_mounted_at(src, *duration) {
+                        continue;
+                    }
+                    // Self-covering upstream (e.g. polymarket's multi-family
+                    // discovery already running): do not spawn a duplicate
+                    // upstream discovery instance for a family it already polls.
+                    if source_enabled
+                        && sp
+                            .supported_round_secs()
+                            .is_some_and(|t| t.contains(duration))
+                    {
+                        data_plane.mark_discovery_mounted(src, *duration);
                         continue;
                     }
                     let Some(disc) = sp.discovery() else {

@@ -61,6 +61,22 @@ impl Core {
                 }
             }
         }
+        // Propagate `feed_source` consumer accounts/arb legs onto their
+        // upstream source venue (e.g. `polysimulator -> polymarket`) so the
+        // upstream discovery plan and live token subscription stay active even
+        // when no account binds the source venue directly or when the consumer
+        // runs a different round duration.
+        let extra_source_users: Vec<(String, String, i64)> = users
+            .iter()
+            .filter_map(|(owner, venue, dur)| {
+                self.config
+                    .venue_feed_sources
+                    .get(venue)
+                    .map(|src| (format!("feed_source:{owner}"), src.clone(), *dur))
+            })
+            .collect();
+        users.extend(extra_source_users);
+
         let venues: Vec<String> = users
             .iter()
             .map(|(_, v, _)| v.clone())

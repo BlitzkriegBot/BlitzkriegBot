@@ -60,19 +60,20 @@ async fn backfill_feed_source_markets(core: &Arc<AsyncMutex<Core>>, source: &str
                 .collect()
         })
         .unwrap_or_default();
-    if re_tagged.is_empty() {
-        return;
+    if !re_tagged.is_empty() {
+        for m in &mut re_tagged {
+            m.venue = consumer.to_string();
+        }
+        c.engine_on_data(
+            crate::engine::DataEvent::RoundMarkets {
+                markets: re_tagged,
+                now_ms: now,
+            },
+            now,
+        );
     }
-    for m in &mut re_tagged {
-        m.venue = consumer.to_string();
-    }
-    c.engine_on_data(
-        crate::engine::DataEvent::RoundMarkets {
-            markets: re_tagged,
-            now_ms: now,
-        },
-        now,
-    );
+    c.sync_family_feed_from_accounts();
+    c.republish_venue_subscription(source, Vec::new());
 }
 
 /// #777: the runtime-mount half of `account.create` for a newly bound venue.

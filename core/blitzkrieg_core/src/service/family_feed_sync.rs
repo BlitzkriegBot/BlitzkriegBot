@@ -11,7 +11,6 @@ impl Core {
     /// refs are the union of every account's anchored family on its venue
     /// — two accounts on the same (venue, family) share one subscription.
     pub fn sync_family_feed_from_accounts(&self) {
-        let default_dur = self.config.round_duration_sec;
         let mut users: Vec<(String, String, i64)> = self
             .accounts
             .account_list()
@@ -22,7 +21,7 @@ impl Core {
                     .account_round_durations
                     .get(a.id.as_str())
                     .copied()
-                    .unwrap_or(default_dur);
+                    .unwrap_or_else(|| self.config.default_round_duration_for_venue(&a.venue));
                 (format!("account:{}", a.id.as_str()), a.venue.clone(), dur)
             })
             .collect();
@@ -36,13 +35,19 @@ impl Core {
                 .account_round_durations
                 .get(arb.leg_a_account.as_str())
                 .copied()
-                .unwrap_or(default_dur);
+                .unwrap_or_else(|| {
+                    self.config
+                        .default_round_duration_for_venue(&arb.leg_a_venue)
+                });
             let dur_b = self
                 .config
                 .account_round_durations
                 .get(arb.leg_b_account.as_str())
                 .copied()
-                .unwrap_or(default_dur);
+                .unwrap_or_else(|| {
+                    self.config
+                        .default_round_duration_for_venue(&arb.leg_b_venue)
+                });
             let mut arb_durs = vec![dur_a];
             if dur_b != dur_a {
                 arb_durs.push(dur_b);

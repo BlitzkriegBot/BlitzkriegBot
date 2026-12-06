@@ -122,6 +122,24 @@ impl MarketPluginRegistry {
         out
     }
 
+    /// Per-venue declared round lengths: `venue → supported_round_secs`.
+    /// Venues with `None` or empty declarations are omitted (unrestricted).
+    pub fn supported_round_secs_by_venue(&self) -> HashMap<String, Vec<i64>> {
+        let g = self.inner.lock().expect("market registry poisoned");
+        let mut out = HashMap::new();
+        for name in &g.order {
+            let Some(p) = g.plugins.get(name) else {
+                continue;
+            };
+            if let Some(secs) = p.info().supported_round_secs
+                && !secs.is_empty()
+            {
+                out.insert(p.name().to_string(), secs);
+            }
+        }
+        out
+    }
+
     /// The DECLARED union of duration labels (issue 648): every registered
     /// plugin's `MarketPlugin::round_labels`, keyed by seconds — `sec →
     /// label`. First declarer wins: two plugins labeling the same duration

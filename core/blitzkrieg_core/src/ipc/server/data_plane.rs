@@ -101,7 +101,8 @@ impl DataPlaneRuntime {
         let global = config.default_round_duration_sec;
         let mut pairs = std::collections::BTreeSet::new();
         for p in actives {
-            pairs.insert((p.name().to_string(), global));
+            let dur = venue_default_duration(p.as_ref(), global);
+            pairs.insert((p.name().to_string(), dur));
         }
         for a in accounts {
             for &dur in &a.rounds {
@@ -664,5 +665,20 @@ pub(super) fn canonical_family_duration(dur: i64) -> i64 {
         86_400
     } else {
         dur
+    }
+}
+
+/// Resolve the default discovery round duration for `plugin`.
+/// If the plugin declares `supported_round_secs` and the global default is not
+/// in that table (e.g. Kalshi only ships 900s while global default is 300s),
+/// fall back to the plugin's first supported duration so discovery does not
+/// mount an unroutable family.
+pub(super) fn venue_default_duration(
+    plugin: &dyn blitzkrieg_market_api::MarketPlugin,
+    global: i64,
+) -> i64 {
+    match plugin.supported_round_secs() {
+        Some(secs) if !secs.is_empty() && !secs.contains(&global) => secs[0],
+        _ => global,
     }
 }

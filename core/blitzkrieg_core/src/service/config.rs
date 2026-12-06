@@ -91,6 +91,12 @@ pub struct CoreConfig {
     /// value would be the kernel inventing knowledge the declaration face
     /// never made — not "allow everything").
     pub allowed_round_secs: Vec<i64>,
+    /// Per-venue declared round lengths (`venue → supported_round_secs`),
+    /// mirrored from `MarketPluginRegistry::supported_round_secs_by_venue` at
+    /// boot so venues that do not ship the global default (e.g. Kalshi only
+    /// ships 900s when the global default is 300s) resolve to their own
+    /// supported round family instead of starving.
+    pub venue_supported_round_secs: HashMap<String, Vec<i64>>,
     /// The labels the registered market plugins declare for their round
     /// families (`MarketPluginRegistry::round_labels`, issue 648), computed
     /// once at boot — `sec → label` as the plugins named their own Gamma
@@ -692,6 +698,7 @@ impl Default for CoreConfig {
             default_round_duration_sec: 300,
             round_duration_sec: 300,
             allowed_round_secs: Vec::new(),
+            venue_supported_round_secs: HashMap::new(),
             round_labels: BTreeMap::new(),
             runtime_config_path: None,
             env_file_path: None,
@@ -820,5 +827,25 @@ impl Default for CoreConfig {
             low_spec_mode: false,
             performance: crate::host_profile::PerformanceConfig::standard(),
         }
+    }
+}
+
+impl CoreConfig {
+    /// Resolve the effective default round duration for `venue`.
+    /// Returns `default_round_duration_sec` when `venue` declares no
+    /// restriction or supports it; otherwise falls back to the venue's first
+    /// supported duration (e.g. `900s` for Kalshi when global default is `300s`).
+    pub fn default_round_duration_for_venue(&self, venue: &str) -> i64 {
+        let global = self.default_round_duration_sec;
+        if venue.is_empty() {
+            return global;
+        }
+        if let Some(supported) = self.venue_supported_round_secs.get(venue)
+            && !supported.is_empty()
+            && !supported.contains(&global)
+        {
+            return supported[0];
+        }
+        global
     }
 }

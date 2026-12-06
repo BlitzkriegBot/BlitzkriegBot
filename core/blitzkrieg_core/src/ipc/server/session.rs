@@ -978,11 +978,6 @@ pub async fn run(
             watchdog_notify,
             now_ms(),
         );
-        let eval_coalesce_ms: u64 = if config.low_spec_mode {
-            crate::host_profile::LOW_SPEC_EVAL_COALESCE_MS
-        } else {
-            0
-        };
         tokio::spawn(async move {
             // Maintenance is deadline-scheduled: a busy kernel keeps the plain
             // `tick_ms` cadence, a quiet one sleeps to its next clock deadline
@@ -990,23 +985,11 @@ pub async fn run(
             // every 10 ms for nothing.
             let tick = tick_ms.max(10);
             let mut next_housekeeping = tokio::time::Instant::now();
-            let mut last_eval_at: Option<tokio::time::Instant> = None;
             loop {
                 let run_housekeeping = tokio::select! {
                     _ = eval_notify.notified() => tokio::time::Instant::now() >= next_housekeeping,
                     _ = tokio::time::sleep_until(next_housekeeping) => true,
                 };
-                // On low-spec hosts (<= 2 vCPU / <= 4 GB RAM), coalesce rapid WS
-                // book/spot bursts before taking `core.lock()` for `engine_evaluate`
-                // so the single mutex is not starved by 20–100 Hz tick storms.
-                if !run_housekeeping
-                    && eval_coalesce_ms > 0
-                    && let Some(prev) = last_eval_at
-                    && let Some(rem) = std::time::Duration::from_millis(eval_coalesce_ms)
-                        .checked_sub(prev.elapsed())
-                {
-                    tokio::time::sleep(rem).await;
-                }
                 let now = now_ms();
                 watchdog.beat(now);
                 if run_housekeeping {
@@ -1043,7 +1026,6 @@ pub async fn run(
                 // immediately instead of being starved by back-to-back eval passes.
                 tokio::task::yield_now().await;
                 let at = tokio::time::Instant::now();
-                last_eval_at = Some(at);
                 if run_housekeeping {
                     let delay = crate::service::maintenance_delay_ms(tick, now, wake);
                     next_housekeeping = at + std::time::Duration::from_millis(delay);

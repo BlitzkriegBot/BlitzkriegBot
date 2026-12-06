@@ -42,6 +42,39 @@ fn round_families_for_venue(
     fams
 }
 
+/// Immediately backfill already-discovered open markets from `source` into a
+/// newly bound `feed_source` consumer (e.g. `polysimulator` consuming
+/// `polymarket`) so the consumer renders prices/books right away instead of
+/// waiting for the source venue's next round rollover.
+async fn backfill_feed_source_markets(core: &Arc<AsyncMutex<Core>>, source: &str, consumer: &str) {
+    let now = now_ms();
+    let mut c = core.lock().await;
+    let mut re_tagged: Vec<crate::model::CryptoMarket> = c
+        .engine()
+        .map(|e| {
+            e.scanner()
+                .markets()
+                .iter()
+                .filter(|m| m.venue == source && m.expires_at_ms > now)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if re_tagged.is_empty() {
+        return;
+    }
+    for m in &mut re_tagged {
+        m.venue = consumer.to_string();
+    }
+    c.engine_on_data(
+        crate::engine::DataEvent::RoundMarkets {
+            markets: re_tagged,
+            now_ms: now,
+        },
+        now,
+    );
+}
+
 /// #777: the runtime-mount half of `account.create` for a newly bound venue.
 ///
 /// The caller has ALREADY dropped the create guard; this re-acquires the core
@@ -73,11 +106,11 @@ pub(crate) async fn mount_account_create_families(
                 ),
             )
         })?;
-    let mut fams = round_families_for_venue(
-        venue,
+    let venue_preferred = super::super::data_plane::venue_preferred_duration(
+        plugin,
         data_plane.discovery_round_duration_sec,
-        &c.accounts().account_list(),
     );
+    let mut fams = round_families_for_venue(venue, venue_preferred, &c.accounts().account_list());
     drop(c);
     fams.retain(|(v, d)| v != venue || !data_plane.discovery_mounted_at(v, *d));
     if fams.is_empty() {
@@ -89,7 +122,7 @@ pub(crate) async fn mount_account_create_families(
         data_plane.feed_ws_enabled,
         data_plane.discovery_enabled,
         &data_plane.discovery_assets,
-        data_plane.discovery_round_duration_sec,
+        venue_preferred,
         &fams,
         registry,
         data_plane,
@@ -98,7 +131,9 @@ pub(crate) async fn mount_account_create_families(
     // A feed_source consumer owns NO components (same posture as the venue.set
     // arm): the mounts above were keyed by the SOURCE's name inside
     // `enable_venue_at_runtime`, so the consumer's name is never marked.
-    if plugin.feed_source().is_none() {
+    if let Some(src) = plugin.feed_source().filter(|s| registry.get(s).is_some()) {
+        backfill_feed_source_markets(core, src, venue).await;
+    } else {
         for (_, d) in &fams {
             data_plane.mark_discovery_mounted(venue, *d);
         }
@@ -298,12 +333,15 @@ pub(crate) async fn handle_account(
                         && let Some(plugin) = registry.get(venue)
                     {
                         // 轮次多族: the mount walks every (venue, duration)
-                        // family this venue must run — the boot's global
+                        // family this venue must run — the venue's default
                         // family plus each family the (possibly re-bound)
                         // account's `rounds` declares. Pairs already mounted
                         // are filtered out here (the idempotence guard).
-                        let mut fams =
-                            vec![(venue.to_string(), data_plane.discovery_round_duration_sec)];
+                        let venue_preferred = super::super::data_plane::venue_preferred_duration(
+                            plugin.as_ref(),
+                            data_plane.discovery_round_duration_sec,
+                        );
+                        let mut fams = vec![(venue.to_string(), venue_preferred)];
                         for a in core.lock().await.accounts().account_list() {
                             if a.venue == venue {
                                 for &dur in &a.rounds {
@@ -322,7 +360,7 @@ pub(crate) async fn handle_account(
                                 data_plane.feed_ws_enabled,
                                 data_plane.discovery_enabled,
                                 &data_plane.discovery_assets,
-                                data_plane.discovery_round_duration_sec,
+                                venue_preferred,
                                 &fams,
                                 registry,
                                 data_plane,
@@ -334,7 +372,11 @@ pub(crate) async fn handle_account(
                             // the consumer's name here would fabricate a data
                             // plane it does not have — its re-bind idempotence
                             // lives entirely in the source-side guards.
-                            if plugin.feed_source().is_none() {
+                            if let Some(src) =
+                                plugin.feed_source().filter(|s| registry.get(s).is_some())
+                            {
+                                backfill_feed_source_markets(&core, src, venue).await;
+                            } else {
                                 for (_, d) in &fams {
                                     data_plane.mark_discovery_mounted(venue, *d);
                                 }

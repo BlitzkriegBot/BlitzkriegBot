@@ -607,13 +607,7 @@ impl Core {
                                 } else {
                                     arb.leg_a_account.trim()
                                 };
-                                let partner_grid = self
-                                    .config
-                                    .account_round_durations
-                                    .get(partner)
-                                    .copied()
-                                    .filter(|d| *d > 0)
-                                    .unwrap_or(self.config.default_round_duration_sec);
+                                let partner_grid = self.account_round_duration(partner);
                                 partner_grid == market_decl
                             })
                     });

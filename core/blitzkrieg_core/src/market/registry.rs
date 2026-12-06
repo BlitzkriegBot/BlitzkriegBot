@@ -122,6 +122,34 @@ impl MarketPluginRegistry {
         out
     }
 
+    /// Per-venue declared round lengths: `venue → supported_round_secs`.
+    /// When a plugin declares `None` but reuses a `feed_source`, it inherits
+    /// its source's declared round lengths. Venues with no restriction are
+    /// omitted.
+    pub fn supported_round_secs_by_venue(&self) -> HashMap<String, Vec<i64>> {
+        let g = self.inner.lock().expect("market registry poisoned");
+        let mut out = HashMap::new();
+        for name in &g.order {
+            let Some(p) = g.plugins.get(name) else {
+                continue;
+            };
+            let secs = p
+                .info()
+                .supported_round_secs
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    p.feed_source()
+                        .and_then(|src| g.plugins.get(src))
+                        .and_then(|src_p| src_p.info().supported_round_secs)
+                        .filter(|s| !s.is_empty())
+                });
+            if let Some(secs) = secs {
+                out.insert(p.name().to_string(), secs);
+            }
+        }
+        out
+    }
+
     /// The DECLARED union of duration labels (issue 648): every registered
     /// plugin's `MarketPlugin::round_labels`, keyed by seconds — `sec →
     /// label`. First declarer wins: two plugins labeling the same duration

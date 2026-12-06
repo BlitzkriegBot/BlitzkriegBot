@@ -1360,6 +1360,7 @@ async fn async_main(
     // `duration_label_for` table).
     config.round_labels = registry.round_labels();
     config.allowed_round_secs = registry.allowed_round_secs();
+    config.venue_supported_round_secs = registry.supported_round_secs_by_venue();
     eprintln!(
         "blitzkrieg-core: declared round durations {:?} (market plugins' \
          supported_round_secs union)",

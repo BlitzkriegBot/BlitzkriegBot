@@ -190,10 +190,13 @@ impl Core {
                 // bit-identical with the pre-B1c slot-only check. The kill arm
                 // below gains the same family scope: an in-flight leg dies only
                 // when its OWN family rolled over.
-                let global_duration_sec = self.config.default_round_duration_sec;
+                let fallback_duration_sec = markets
+                    .first()
+                    .map(|m| self.config.preferred_round_duration_for_venue(&m.venue))
+                    .unwrap_or(self.config.default_round_duration_sec);
                 let feed_duration = crate::engine::row_family_duration(
                     markets.first().map(|m| m.round_duration_sec).unwrap_or(0),
-                    global_duration_sec,
+                    fallback_duration_sec,
                 );
                 let top_up = slot != 0
                     && self.engine.as_ref().is_some_and(|e| {
@@ -201,7 +204,7 @@ impl Core {
                             m.round_slot == slot
                                 && crate::engine::row_family_duration(
                                     m.round_duration_sec,
-                                    global_duration_sec,
+                                    fallback_duration_sec,
                                 ) == feed_duration
                         })
                     });
@@ -288,7 +291,7 @@ impl Core {
                                         m.venue.clone(),
                                         crate::engine::row_family_duration(
                                             m.round_duration_sec,
-                                            global_duration_sec,
+                                            fallback_duration_sec,
                                         ),
                                     )
                                 })

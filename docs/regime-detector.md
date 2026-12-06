@@ -27,18 +27,23 @@ outline: [2, 3]
 ```mermaid
 stateDiagram-v2
     [*] --> Normal_Confidence
-    Normal_Confidence --> Low_Liquidity : 盘口深度衰减 / 点差骤扩
+    Normal_Confidence --> Low_Liquidity : 盘口深度衰减 / 1h 波动 >= 2%
     Normal_Confidence --> Extreme_Panic : BTC 1m 急跌 >= 2% 或买盘瞬间抽干
+    Normal_Confidence --> Unsure : 现货过期 (>60s) 或置信度 < 60%
     Low_Liquidity --> Extreme_Panic : 现货恐慌叠加流动性枯竭
     Extreme_Panic --> Low_Liquidity : 现货止跌且冷却窗期满
     Low_Liquidity --> Normal_Confidence : 深度与点差回归平稳阈值
+    Unsure --> Normal_Confidence : 现货恢复新鲜且置信度回升
 ```
 
-| 市场状态（Regime） | 核心观测维度 | 策略路由动作 |
+| 市场状态（Regime） | 核心观测维度 | 64 策略池路由动作（`user_layer/strategies_lua/`） |
 | --- | --- | --- |
-| **Normal_Confidence（正常信心）** | 现货 1m 波动可控、买盘深度充足、撤单率平稳 | 放行 `late_favorite`、`whale_follow`、`consensus_favorite` 等动量/共识策略 |
-| **Low_Liquidity（流动性枯竭）** | 盘口深度显著低于基线或点差扩大，但现货未发生闪崩 | 收紧吃单容忍度，优先保留低滑点做市/剥头皮策略 |
-| **Extreme_Panic（极端恐慌）** | 现货 1m 跌幅触发红线（默认 ≥ 2%）或买盘深度瞬间抽干 | **物理级切断所有动量/跟单策略的新开仓权限**，仅允许防守/逆向剥头皮或空仓静默 |
+| **Normal（`normal_confidence`）** | 现货波动可控、买盘深度充足、置信度 ≥ 60% | 推荐 **28 套**（可用池 **29 套**），涵盖 `late_favorite`、`consensus_favorite`、`whale_follow` 及 25 套 0% Maker 稳态策略 |
+| **Elevated（`low_liquidity`）** | 1h 波动 ≥ 2% 或 1m 急跌 ≥ 1%，但未触发恐慌红线 | 推荐 **22 套**（可用池 **23 套**，含 16 套 `elevated_*_maker`）；非豁免策略开仓规模自动按 `0.50×` 缩放 |
+| **Panic（`extreme_panic`）** | BTC 1m/15m/1h/24h 跌幅触线，或 15s 内 ≥2 个非临期 token 买盘抽干 ≥70%（到期前 `< 45s` 自动豁免防误熔断） | **物理级切断非豁免策略新开仓**，仅放行 **19 套**全豁免 `panic_*_maker` 恐慌策略 |
+| **Unsure（`unsure`，v0.4.5 新增）** | 锚定现货缺失/过期超过 `60s`，或置信度低于 `60%` | **Fail-closed**：推荐 **0 套**策略，阻断全部新开仓（`size_scale = 0`），绝不强行选策略 |
+
+完整 64 套开源策略包清单与 Stone 5m 回测复现方式见 [西蒙斯策略挖掘引擎与 64 策略池](/strategy-miner#6-64-套开源策略包路径与正确复现前提)。
 
 ## 三、平滑切换：只禁新开仓，绝不干涉平仓
 

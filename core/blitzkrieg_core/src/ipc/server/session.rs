@@ -175,6 +175,9 @@ pub async fn run(
             config.maker_entry_stale_ttl_ms, config.maker_entry_max_drift
         );
     }
+    if config.venue_supported_round_secs.is_empty() {
+        config.venue_supported_round_secs = registry.supported_round_secs_by_venue();
+    }
     let mut core = Core::new(config.clone());
     // issue #1199 R2: was this database file ALREADY on disk before the open?
     // A `false` here means this boot CREATED the file (and possibly its
@@ -778,14 +781,14 @@ pub async fn run(
             .into_iter()
             .map(|(v, d)| (resolve_source(&v), d))
             .collect();
-        // The global family sorts FIRST within a venue: the instance every
-        // deployment has always run keeps its duration, and the extra families
-        // are additions beside that primary, never a replacement of it.
+        // Each venue's preferred family sorts FIRST within that venue (prefer
+        // 300s/5m when supported, else the venue's own primary duration), and
+        // any extra families are additions beside it.
         pairs.sort_by(|a, b| {
             a.0.cmp(&b.0).then_with(|| {
-                (a.1 != config.default_round_duration_sec)
-                    .cmp(&(b.1 != config.default_round_duration_sec))
-                    .then(a.1.cmp(&b.1))
+                let pref_a = config.preferred_round_duration_for_venue(&a.0);
+                let pref_b = config.preferred_round_duration_for_venue(&b.0);
+                (a.1 != pref_a).cmp(&(b.1 != pref_b)).then(a.1.cmp(&b.1))
             })
         });
         pairs.dedup();
@@ -844,7 +847,7 @@ pub async fn run(
             if let Err(e) = disc.start(host.clone(), cfg).await {
                 eprintln!("blitzkrieg-core: discovery start failed for {venue}@{duration}s: {e}");
             } else {
-                if *duration == config.default_round_duration_sec {
+                if *duration == config.preferred_round_duration_for_venue(venue) {
                     eprintln!("blitzkrieg-core: discovery started for {venue}");
                 } else {
                     eprintln!(

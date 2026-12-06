@@ -367,7 +367,7 @@ pub struct CoreHost {
 
 /// Default maximum queue/lock lag (ms) before `CoreHost` drops a stale market
 /// event. Configured via `BK_MAX_TICK_LAG_MS` (`0` disables).
-pub const DEFAULT_MAX_TICK_LAG_MS: i64 = 500;
+pub const DEFAULT_MAX_TICK_LAG_MS: i64 = 2_000;
 
 const MIN_EPOCH_MS: i64 = 1_000_000_000_000;
 

@@ -1035,10 +1035,18 @@ pub async fn run(
                 // kernel busy, never sleep past one plain cadence step.
                 let wake = c.next_live_maintenance_ms(now);
                 drop(c);
-                // Yield after releasing the core mutex so waiting WS ingest tasks
-                // and IPC handlers on sibling worker threads acquire the lock
-                // immediately instead of being starved by back-to-back eval passes.
-                tokio::task::yield_now().await;
+                // Adaptive lock-relief pacing: on fast hosts (<25ms eval) yield
+                // with zero delay; on 2-core VPS where 28 Lua strategies hold
+                // `core.lock()` for tens of ms per pass, pause briefly after
+                // releasing the lock so queued book/spot ingest tasks always
+                // drain instead of starving past the stale-tick drop budget.
+                let eval_elapsed_ms = eval_start.elapsed().as_millis() as u64;
+                if eval_elapsed_ms >= 25 {
+                    tokio::time::sleep(std::time::Duration::from_millis(eval_elapsed_ms.min(150)))
+                        .await;
+                } else {
+                    tokio::task::yield_now().await;
+                }
                 let at = tokio::time::Instant::now();
                 if run_housekeeping {
                     let delay = crate::service::maintenance_delay_ms(tick, now, wake);

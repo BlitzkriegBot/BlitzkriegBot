@@ -46,6 +46,14 @@ pub const DEFAULT_BID_DRAIN_PCT: Decimal = dec!(70.0);
 pub const DEFAULT_BID_DRAIN_MIN_BASELINE: Decimal = dec!(50);
 pub const DEFAULT_DRAIN_TOKENS_TRIGGER: usize = 2;
 pub const DEFAULT_COOLDOWN_SECS: i64 = 300;
+/// Minimum time (secs) spent in `Elevated` after stepping down from `Panic`
+/// before `Normal` (`calm/*` strategies) may resume — prevents post-crash
+/// dead-cat bounces from immediately re-enabling low-volatility strategies.
+pub const DEFAULT_PANIC_RECOVERY_ELEVATED_SECS: i64 = 300;
+/// Maximum opening BUY entry price permitted in `Elevated` / `Panic` regimes
+/// (`0` or `>= 1` disables). Cuts poor risk/reward 0.86–0.92 entries during
+/// high-volatility whipsaw while preserving the 0.70–0.85 sweet spot.
+pub const DEFAULT_HIGH_VOL_MAX_ENTRY_PX: Decimal = dec!(0.85);
 /// Tokens within this many seconds of round expiry are exempt from
 /// `bid_depth_vacuum` detection so normal end-of-round market-maker
 /// withdrawals do not false-trigger a 300s `Panic` lockdown.
@@ -123,6 +131,9 @@ pub struct SpotPanicConfig {
     pub bid_drain_min_baseline: Decimal,
     pub drain_tokens_trigger: usize,
     pub cooldown_secs: i64,
+    pub panic_recovery_elevated_secs: i64,
+    pub us_session_floor_elevated: bool,
+    pub high_vol_max_entry_px: Decimal,
     pub expiry_exempt_secs: i64,
     pub exempt_strategies: HashSet<String>,
 }
@@ -167,6 +178,9 @@ impl Default for SpotPanicConfig {
             bid_drain_min_baseline: DEFAULT_BID_DRAIN_MIN_BASELINE,
             drain_tokens_trigger: DEFAULT_DRAIN_TOKENS_TRIGGER,
             cooldown_secs: DEFAULT_COOLDOWN_SECS,
+            panic_recovery_elevated_secs: DEFAULT_PANIC_RECOVERY_ELEVATED_SECS,
+            us_session_floor_elevated: true,
+            high_vol_max_entry_px: DEFAULT_HIGH_VOL_MAX_ENTRY_PX,
             expiry_exempt_secs: DEFAULT_EXPIRY_EXEMPT_SECS,
             exempt_strategies,
         }
@@ -235,6 +249,22 @@ impl SpotPanicConfig {
             .filter(|&n| n >= 0)
         {
             cfg.cooldown_secs = v;
+        }
+        if let Some(v) = lookup("BK_SPOT_PANIC_RECOVERY_ELEVATED_SECS")
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+        {
+            cfg.panic_recovery_elevated_secs = v;
+        }
+        if let Some(raw) = lookup("BK_SPOT_PANIC_US_SESSION_FLOOR_ELEVATED") {
+            let v = raw.trim().to_ascii_lowercase();
+            cfg.us_session_floor_elevated = !matches!(v.as_str(), "0" | "false" | "off" | "no");
+        }
+        if let Some(raw) = lookup("BK_SPOT_PANIC_HIGH_VOL_MAX_ENTRY_PX")
+            && let Ok(v) = raw.trim().parse::<Decimal>()
+            && v >= Decimal::ZERO
+        {
+            cfg.high_vol_max_entry_px = v;
         }
         if let Some(v) = lookup("BK_SPOT_PANIC_EXPIRY_EXEMPT_SEC")
             .and_then(|s| s.trim().parse::<i64>().ok())
@@ -888,12 +918,51 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Periodic clock advance: steps down from `Panic` / `Elevated` once
-    /// cooldown has elapsed and no fresh trigger re-armed it.
+    /// True during US active equity/crypto whipsaw hours (Mon–Fri 09:00–17:00
+    /// `America/New_York`, with automatic EST/EDT DST handling).
+    pub fn is_us_session_active(now_ms: i64) -> bool {
+        if now_ms <= 0 {
+            return false;
+        }
+        let offset_min = crate::risk::trading_window::resolve_tz_offset_min(
+            Some("America/New_York"),
+            -300,
+            now_ms,
+        );
+        let local_min = now_ms.div_euclid(60_000) + i64::from(offset_min);
+        let day_idx = local_min.div_euclid(1440);
+        let minute_of_day = local_min.rem_euclid(1440);
+        let iso_day = ((day_idx + 3).rem_euclid(7) + 1) as u8;
+        (1..=5).contains(&iso_day) && (540..1020).contains(&minute_of_day)
+    }
+
+    fn us_session_floor_applies(&self, now_ms: i64) -> bool {
+        self.cfg.us_session_floor_elevated && Self::is_us_session_active(now_ms)
+    }
+
+    fn recent_15m_drawdown_cooled(&self, now_ms: i64) -> bool {
+        let Some((_, cur)) = self
+            .fast_samples
+            .back()
+            .or_else(|| self.slow_samples.back())
+        else {
+            return true;
+        };
+        let Some(peak_15m) = self.max_price_since(&self.slow_samples, now_ms - WINDOW_15M_MS)
+        else {
+            return true;
+        };
+        let cool_threshold = self.cfg.elevated_1h_move_pct / dec!(2);
+        pct_drop(peak_15m, *cur) < cool_threshold
+    }
+
+    /// Periodic clock advance: enforces stepped `Panic -> Elevated -> Normal`
+    /// hysteresis recovery and optional US-session `Elevated` regime floor.
     pub fn tick(&mut self, now_ms: i64) {
         if !self.cfg.enabled || now_ms <= 0 {
             return;
         }
+        let us_floor = self.us_session_floor_applies(now_ms);
         match self.level {
             SpotPanicLevel::Panic if now_ms >= self.panic_until_ms => {
                 let still_drained = self
@@ -910,7 +979,10 @@ impl SpotPanicGuard {
                     self.panic_until_ms = now_ms.saturating_add(60_000);
                     return;
                 }
-                let next = if now_ms < self.elevated_until_ms {
+                let next = if now_ms < self.elevated_until_ms
+                    || us_floor
+                    || !self.recent_15m_drawdown_cooled(now_ms)
+                {
                     SpotPanicLevel::Elevated
                 } else {
                     SpotPanicLevel::Normal
@@ -926,14 +998,54 @@ impl SpotPanicGuard {
                 );
             }
             SpotPanicLevel::Elevated if now_ms >= self.elevated_until_ms => {
+                if us_floor {
+                    return;
+                }
+                if !self.recent_15m_drawdown_cooled(now_ms) {
+                    self.elevated_until_ms = now_ms.saturating_add(60_000);
+                    return;
+                }
                 self.transition_to(
                     SpotPanicLevel::Normal,
                     "spot_volatility_normalized: elevated volatility cooldown elapsed".to_string(),
                     now_ms,
                 );
             }
+            SpotPanicLevel::Normal if us_floor => {
+                self.transition_to(
+                    SpotPanicLevel::Elevated,
+                    "us_session_elevated_floor: US active session (09:00-17:00 America/New_York) shields calm strategies".to_string(),
+                    now_ms,
+                );
+            }
             _ => {}
         }
+    }
+
+    /// Returns `Some(reason)` when an opening BUY price exceeds the high-vol
+    /// entry cap (`high_vol_max_entry_px`, default `0.85`) during `Elevated` or
+    /// `Panic` regimes. Normal regime and exits are never blocked here.
+    pub fn blocks_high_vol_entry_price(&self, price: Decimal, strategy: &str) -> Option<String> {
+        if !self.cfg.enabled || !self.auto_route {
+            return None;
+        }
+        let cap = self.cfg.high_vol_max_entry_px;
+        if cap <= Decimal::ZERO || cap >= Decimal::ONE {
+            return None;
+        }
+        if !matches!(
+            self.level(),
+            SpotPanicLevel::Elevated | SpotPanicLevel::Panic
+        ) {
+            return None;
+        }
+        if price > cap {
+            return Some(format!(
+                "high_vol_entry_price_cap: buy price {price} exceeds {cap} in {} regime (strategy `{strategy}`)",
+                self.level().as_str()
+            ));
+        }
+        None
     }
 
     /// Returns `Some(reason)` when a strategy's opening BUY must be blocked.
@@ -1098,10 +1210,15 @@ impl SpotPanicGuard {
         self.last_reason = reason.clone();
         if self.level != SpotPanicLevel::Panic {
             let cooldown_ms = self.cfg.cooldown_secs.saturating_mul(1_000);
+            let recovery_elev_ms = self
+                .cfg
+                .panic_recovery_elevated_secs
+                .max(0)
+                .saturating_mul(1_000);
             self.panic_until_ms = self.panic_until_ms.max(now_ms.saturating_add(cooldown_ms));
             self.elevated_until_ms = self
                 .elevated_until_ms
-                .max(now_ms.saturating_add(cooldown_ms));
+                .max(self.panic_until_ms.saturating_add(recovery_elev_ms));
             self.drain_pending = true;
             self.transition_to(SpotPanicLevel::Panic, reason, now_ms);
         }
@@ -1123,6 +1240,8 @@ impl SpotPanicGuard {
         self.level = next;
         if next == SpotPanicLevel::Normal {
             self.last_reason.clear();
+        } else {
+            self.last_reason = reason.clone();
         }
         if self.pending_transitions.len() >= 16 {
             self.pending_transitions.pop_front();
@@ -1187,10 +1306,20 @@ mod tests {
         g.on_spot("BTC", dec!(58700), t0 + 100_600);
         assert_eq!(g.cooldown_remaining_secs(t0 + 100_600), 200);
 
-        // Recovers to Normal after full cooldown (300s)
+        // Stepped hysteresis: after panic cooldown (300s), steps down to Elevated first
         g.tick(t0 + 600 + 300_000);
-        assert_eq!(g.level(), SpotPanicLevel::Normal);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
         assert!(g.blocks_new_entry("late_favorite", t0 + 300_600).is_none());
+
+        // At +600s, 15m drawdown (-2.1% from 60000) has NOT cooled yet -> stays Elevated
+        g.on_spot("BTC", dec!(58740), t0 + 600 + 600_000);
+        g.tick(t0 + 600 + 600_000);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
+
+        // Once 15m drawdown window cools past t0 + 15m -> recovers to Normal
+        g.on_spot("BTC", dec!(58740), t0 + 600 + 960_000);
+        g.tick(t0 + 600 + 960_000);
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
     }
 
     #[test]
@@ -1348,5 +1477,90 @@ mod tests {
             );
             assert!(g.is_strategy_exempt(s), "Panic strategy {s} must be exempt");
         }
+    }
+
+    #[test]
+    fn us_session_floor_holds_elevated_during_ny_hours_and_releases_after() {
+        let mut g = SpotPanicGuard::default();
+        // 2026-12-04T15:00:00Z = Friday 10:00 EST (inside 09:00-17:00 America/New_York)
+        let fri_10am_est = 1_796_396_400_000i64;
+        assert!(SpotPanicGuard::is_us_session_active(fri_10am_est));
+        g.tick(fri_10am_est);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
+        assert!(g.last_reason().contains("us_session_elevated_floor"));
+
+        // 2026-12-04T22:30:00Z = Friday 17:30 EST (outside US active session)
+        let fri_1730_est = 1_796_423_400_000i64;
+        assert!(!SpotPanicGuard::is_us_session_active(fri_1730_est));
+        g.tick(fri_1730_est);
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+
+        // 2026-12-05T15:00:00Z = Saturday 10:00 EST (weekend, not active)
+        let sat_10am_est = 1_796_482_800_000i64;
+        assert!(!SpotPanicGuard::is_us_session_active(sat_10am_est));
+        g.tick(sat_10am_est);
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+
+        // Operator can disable US session floor via config/env
+        let mut g_off = SpotPanicGuard::from_env_lookup(|k| match k {
+            "BK_SPOT_PANIC_US_SESSION_FLOOR_ELEVATED" => Some("false".into()),
+            _ => None,
+        });
+        g_off.tick(fri_10am_est);
+        assert_eq!(g_off.level(), SpotPanicLevel::Normal);
+    }
+
+    #[test]
+    fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
+        let mut g = SpotPanicGuard::default();
+        let t0 = 1_700_000_000_000i64;
+
+        // Normal regime: 0.90 is allowed
+        assert!(
+            g.blocks_high_vol_entry_price(dec!(0.90), "calm_late_lockin_maker")
+                .is_none()
+        );
+
+        // Elevated regime: > 0.85 blocked, <= 0.85 allowed
+        g.on_spot("BTC", dec!(60000), t0);
+        g.on_spot("BTC", dec!(59280), t0 + 10_000);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
+        assert!(
+            g.blocks_high_vol_entry_price(dec!(0.85), "elevated_btc_30s_vol_lead_maker")
+                .is_none()
+        );
+        let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_btc_30s_vol_lead_maker");
+        assert!(
+            blocked
+                .as_deref()
+                .is_some_and(|m| m.contains("high_vol_entry_price_cap"))
+        );
+
+        // Panic regime: > 0.85 also blocked even for panic-exempt strategies
+        g.on_spot("BTC", dec!(58000), t0 + 11_000);
+        assert_eq!(g.level(), SpotPanicLevel::Panic);
+        assert!(
+            g.blocks_high_vol_entry_price(dec!(0.85), "panic_spot_crush_maker")
+                .is_none()
+        );
+        assert!(
+            g.blocks_high_vol_entry_price(dec!(0.88), "panic_spot_crush_maker")
+                .is_some()
+        );
+
+        // Env override to 0 disables the cap
+        let mut g_off = SpotPanicGuard::from_env_lookup(|k| match k {
+            "BK_SPOT_PANIC_HIGH_VOL_MAX_ENTRY_PX" => Some("0".into()),
+            "BK_SPOT_PANIC_RECOVERY_ELEVATED_SECS" => Some("120".into()),
+            _ => None,
+        });
+        g_off.on_spot("BTC", dec!(60000), t0);
+        g_off.on_spot("BTC", dec!(58000), t0 + 1_000);
+        assert_eq!(g_off.level(), SpotPanicLevel::Panic);
+        assert!(
+            g_off
+                .blocks_high_vol_entry_price(dec!(0.92), "panic_spot_crush_maker")
+                .is_none()
+        );
     }
 }

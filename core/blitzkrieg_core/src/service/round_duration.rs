@@ -25,13 +25,20 @@ impl Core {
     }
 
     /// Resolve the round duration for a specific account: the account's own
-    /// `ACCOUNT_<ID>_ROUND_DURATION_SEC` if set, else `default_round_duration_sec`.
+    /// `ACCOUNT_<ID>_ROUND_DURATION_SEC` override if set, else the account's
+    /// venue-aware preferred duration (prefer 300s/5m when supported by that
+    /// venue, otherwise the venue's supported duration — never hard-locking
+    /// non-5m venues like Kalshi to 300s).
     pub(super) fn account_round_duration(&self, account_id: &str) -> i64 {
-        self.config
-            .account_round_durations
-            .get(account_id)
-            .copied()
-            .unwrap_or(self.config.default_round_duration_sec)
+        if let Some(&sec) = self.config.account_round_durations.get(account_id) {
+            return sec;
+        }
+        let venue = self
+            .accounts
+            .account(&blitzkrieg_market_api::AccountId::from(account_id))
+            .map(|a| a.venue.as_str())
+            .unwrap_or("");
+        self.config.preferred_round_duration_for_venue(venue)
     }
 
     /// B1b: the round-length family ONE order was admitted under, resolved

@@ -91,6 +91,12 @@ pub struct CoreConfig {
     /// value would be the kernel inventing knowledge the declaration face
     /// never made — not "allow everything").
     pub allowed_round_secs: Vec<i64>,
+    /// Per-venue declared round lengths (`venue → supported_round_secs`),
+    /// mirrored from `MarketPluginRegistry::supported_round_secs_by_venue` at
+    /// boot so venues that do not ship the global default (e.g. Kalshi only
+    /// ships 900s when the global default is 300s) resolve to their own
+    /// supported round family instead of starving.
+    pub venue_supported_round_secs: HashMap<String, Vec<i64>>,
     /// The labels the registered market plugins declare for their round
     /// families (`MarketPluginRegistry::round_labels`, issue 648), computed
     /// once at boot — `sec → label` as the plugins named their own Gamma
@@ -692,6 +698,7 @@ impl Default for CoreConfig {
             default_round_duration_sec: 300,
             round_duration_sec: 300,
             allowed_round_secs: Vec::new(),
+            venue_supported_round_secs: HashMap::new(),
             round_labels: BTreeMap::new(),
             runtime_config_path: None,
             env_file_path: None,
@@ -820,5 +827,50 @@ impl Default for CoreConfig {
             low_spec_mode: false,
             performance: crate::host_profile::PerformanceConfig::standard(),
         }
+    }
+}
+
+/// Preferred round duration when a venue supports 5m rounds (300s).
+/// This is a **preference**, never a global hard lock: venues that do not
+/// support 300s (e.g. Kalshi only ships 900s) resolve to their own supported
+/// round duration via [`select_preferred_round_duration`].
+pub const PREFERRED_ROUND_DURATION_SEC: i64 = 300;
+
+/// Select a venue's effective round duration by preference rather than
+/// locking every venue to one global number:
+/// - if `supported` is `Some(s)` and non-empty: pick `preferred` when
+///   `s.contains(&preferred)`, else pick `s[0]` (the venue's own primary
+///   supported duration, e.g. `900s` for Kalshi).
+/// - if `supported` is `None` or empty (unrestricted / continuous-expiry
+///   venues like PredictFun): return `preferred`.
+pub fn select_preferred_round_duration(supported: Option<&[i64]>, preferred: i64) -> i64 {
+    match supported {
+        Some(s) if !s.is_empty() => {
+            if s.contains(&preferred) {
+                preferred
+            } else {
+                s[0]
+            }
+        }
+        _ => preferred,
+    }
+}
+
+impl CoreConfig {
+    /// Resolve the preferred round duration for `venue` without locking every
+    /// venue to one global value. Prefers `default_round_duration_sec` (default
+    /// `300s` / 5m) when `venue` supports it or declares no restriction;
+    /// otherwise selects the venue's own supported duration (e.g. `900s` for
+    /// Kalshi).
+    pub fn preferred_round_duration_for_venue(&self, venue: &str) -> i64 {
+        if venue.is_empty() {
+            return self.default_round_duration_sec;
+        }
+        select_preferred_round_duration(
+            self.venue_supported_round_secs
+                .get(venue)
+                .map(Vec::as_slice),
+            self.default_round_duration_sec,
+        )
     }
 }

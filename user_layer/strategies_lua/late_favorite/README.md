@@ -1,35 +1,44 @@
 # late_favorite
 
-Buy the favourite side priced 0.94–0.97 while 45–60 seconds remain, then hold
-it to settlement. One attempt per condition per round. Applies to every asset
-the venue lists (BTC, ETH, SOL, XRP, …).
+Near-settlement BTC favorite strategy (`user_layer/strategies_lua/late_favorite/`).
+With 30–60 seconds remaining in a 5-minute round, buys the BTC side priced
+inside `0.85–0.92` once spread, OBI, bid depth, 60s spot volatility, dynamic
+spot buffer, and confirmation duration all pass, then holds to settlement
+(guarded by `bid + mid` confirmed `bk_thesis_death`). One attempt per condition
+per round; a fill or cancel is not re-entered.
 
 The registry id is `late_favorite`. The loader does not require a `lua_`
 prefix; the directory name must equal `manifest.name`.
 
-On 12.5 days of live-recorded 5m L2 orderbook archives (2026-11-11 through
-2026-11-24, 5,527 settled BTC/ETH/SOL/XRP rounds), the prior 0.80–0.90 /
-45–120s defaults lost money (3,546 trades, 83.76% WR, PF 0.886, net −556.50).
-Tightening to 0.94–0.97 / 45–60s maintains ~114 trades/day while turning
-positive both in-sample (995 trades, 96.08% WR, PF 1.097, net +36.20) and
-out-of-sample (428 trades, 96.73% WR, PF 1.291, net +38.80; full window
-1,423 trades, PF 1.148, net +75.00, max DD 50.80; +300ms / +1¢ FOK stress:
-997 trades, PF 1.350, net +124.90). Those are backtest numbers. Live results
-can differ. `DRY_RUN` stays the process default. The package is not in the
-default enabled set. Enable it explicitly:
+`DRY_RUN` stays `true` by default, and the package is not in the default
+enabled set. Enable per account in the WebUI Strategies page, or pass
+`--enable-strategy late_favorite` directly to `blitzkrieg-core`.
 
-```sh
---enable-strategy late_favorite
-```
+## Factory Tunables (`manifest.json` & `strategy.lua`)
 
 | tunable | default | meaning |
 |---|---|---|
-| `maker_entry` | 0 | 0 = taker at the ask. 1 = post-only bid, cancelled once time left falls below `min_time_left` |
-| `min_px` / `max_px` | 0.94 / 0.97 | inclusive band |
-| `min_time_left` / `max_time_left` | 45 / 60 | seconds remaining |
+| `maker_entry` | `0` | `0` = taker at the ask (`late-taker`); `1` = post-only bid cancelled below `min_time_left` |
+| `min_px` / `max_px` | `0.85` / `0.92` | inclusive entry price band |
+| `min_time_left` / `max_time_left` | `30` / `60` | seconds remaining entry window |
+| `max_spread` | `0.03` | maximum allowed top-of-book spread |
+| `min_spot_bps` | `10` | minimum spot lead over round open (dynamically raised to `max(min_spot_bps, 0.5 * spot_range_60s_bps)`) |
+| `max_spot_vol_60s_bps` | `45` | 60s spot range cap (bps); halts new entries at/above threshold |
+| `min_obi` | `0.15` | minimum orderbook imbalance |
+| `min_bid_depth` | `50` | minimum bid-side depth (shares) |
+| `confirm_ms` | `2000` | continuous signal confirmation duration (ms) |
+| `thesis_exit_bid` | `0` | absolute thesis-death bid floor (`0` = disabled) |
+| `thesis_exit_drop_pct` | `25` | relative drop (%) from entry triggering thesis-death exit when both `best_bid` and `mid` breach (`35` Lua fallback if omitted) |
+| `thesis_exit_confirm_ms` | `3000` | continuous breach confirmation duration (ms) |
 
-`bk_thesis_death` returns false. The thesis is the redemption. An
-intra-round bid drop is the variance the entry price already charges.
-Timing and spot-momentum gates are waived down to 45 seconds so the
-scanner's 180-second floor does not reject every order. Risk limits still
-apply.
+## Evaluation & Scope
+
+- Designed for **5-minute (`300s`)** rounds as part of the 64-strategy
+  `SpotPanicGuard` smart-routed pool (`Normal` / `Elevated` regimes; halted in
+  `Panic` and `Unsure`).
+- Always evaluate with the official Stone backtest engine
+  (`blitzkrieg-core --backtest --backtest-mode verify --round-sec 300`) on real
+  5m L2 archives — never on outdated 15m 3-level test fixtures or third-party
+  re-implementations.
+- See `docs/late-favorite.md` and `docs/strategy-ev-refactor-report.md` for
+  historical audit corrections and full documentation.

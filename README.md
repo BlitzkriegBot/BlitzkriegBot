@@ -22,7 +22,7 @@
 
 默认 dry 模拟，策略安装后默认关闭。实盘涉及真实资金风险，需要充分验证与明确授权；本项目不构成投资建议。
 
-目前建议优先考虑的实盘策略是 `late_favorite`（只做 BTC，结算前 30–60 秒 taker 买入 0.85–0.95 的一边并持有到结算）。未看过的 2026-09-26 至 09-30 窗口：351 笔，胜率 97.72%，盈亏比 6.74，净利 +382.40 美元，最大回撤 15.67 美元（这组数字在更早的 0.94–0.97、45–60 秒、四资产参数上测得，换参数后不能直接沿用）。这是回放，不是实盘承诺。`DRY_RUN` 默认 true。说明见 [docs/late-favorite.md](docs/late-favorite.md)。
+仓库 [`user_layer/strategies_lua/`](./user_layer/strategies_lua/) 已完整开源 **64 套与智能路由（`SpotPanicGuard`）100% 兼容的 Lua 策略包**（每个策略目录均公开完整 `strategy.lua`、`manifest.json` 全部可调参数与 `blueprint.json`），面向 **5 分钟（`300s`）轮次**设计，配合 v0.4.5 度量与选拔层（`Probation` 观察期、统一 EV 归因与 95% Bootstrap 统计门）及 **Stone 官方回测引擎（`blitzkrieg-core --backtest`）** 进行样本外验真。离线回测不代表实盘承诺，`DRY_RUN` 出厂默认 `true`。详见 [西蒙斯策略挖掘引擎与 64 策略池](./docs/strategy-miner.md) 与 [智能路由](./docs/regime-detector.md)。
 
 ## TradingOS 的分层
 
@@ -230,7 +230,7 @@ blitzkrieg service uninstall                      # 停止并移除系统服务
 | --- | --- |
 | 01 快速开始 | [快速开始](./docs/getting-started.md) · [术语表](./docs/glossary.md) |
 | 02 核心架构与概念 | [架构与运行模型](./docs/architecture.md) · [多账户与隔离](./docs/accounts.md) · [功能与验证范围](./docs/FEATURES.md) |
-| 03 策略与交易引擎 | [策略挖掘引擎](./docs/strategy-miner.md) · [late_favorite](./docs/late-favorite.md) · [智能交易](./docs/smart-trading.md) · [跨所套利](./docs/arbitrage.md) · [策略编写指南](./docs/rust-core/STRATEGY_GUIDE.md) |
+| 03 策略与交易引擎 | [策略挖掘引擎](./docs/strategy-miner.md) · [智能路由](./docs/regime-detector.md) · [智能交易](./docs/smart-trading.md) · [跨所套利](./docs/arbitrage.md) · [策略编写指南](./docs/rust-core/STRATEGY_GUIDE.md) |
 | 04 风控、账本与资金 | [账本与风控](./docs/risk-and-ledger.md) · [容量与权益](./docs/CAPACITY_AND_EQUITY.md) |
 | 05 运维、性能与带宽 | [运行与升级](./docs/operations.md) · [延迟与带宽](./docs/latency-and-bandwidth.md) |
 | 06 面板与 API | [面板与 API](./docs/panel-and-api.md) · [接口契约](./docs/rust-core/INTERFACES.md) |

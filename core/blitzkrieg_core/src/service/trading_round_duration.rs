@@ -79,6 +79,19 @@ impl Core {
                     ),
                 ));
             }
+            if let Some(supported) = self.config.venue_supported_round_secs.get(&account_venue)
+                && !supported.is_empty()
+                && !supported.contains(&sec)
+            {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "round_duration.set: {sec} is not supported by venue `{account_venue}` \
+                         (supported: {:?}) — nothing was applied",
+                        supported
+                    ),
+                ));
+            }
             let acc = self
                 .accounts
                 .account(&blitzkrieg_market_api::AccountId::from(account_id.as_str()))
@@ -138,7 +151,9 @@ impl Core {
             self.sync_family_feed_from_accounts();
             return Ok(RoundDurationUpdate {
                 account_id: account_id.clone(),
-                next_session_sec: self.config.default_round_duration_sec,
+                next_session_sec: self
+                    .config
+                    .preferred_round_duration_for_venue(&account_venue),
                 reset: true,
                 persisted,
                 flattened_positions: flattened,
@@ -151,6 +166,7 @@ impl Core {
         // Write path: duration_sec is Some (guaranteed by validation above).
         // SQLite persist already done above (persist-first); now update memory and
         // anchor this account's family in the scanner's grid pool.
+        let prev_sec = self.account_round_duration(account_id);
         let sec = sec.unwrap();
         self.config
             .account_round_durations
@@ -166,12 +182,7 @@ impl Core {
             target: "risk",
             actor = %actor,
             account = %account_id,
-            from = self
-                .config
-                .account_round_durations
-                .get(account_id)
-                .copied()
-                .unwrap_or(self.config.default_round_duration_sec),
+            from = prev_sec,
             to = sec,
             reason = patch.reason.as_deref().unwrap_or(""),
             "round duration set for account — live this session, persisted \

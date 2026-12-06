@@ -607,13 +607,7 @@ impl Core {
                                 } else {
                                     arb.leg_a_account.trim()
                                 };
-                                let partner_grid = self
-                                    .config
-                                    .account_round_durations
-                                    .get(partner)
-                                    .copied()
-                                    .filter(|d| *d > 0)
-                                    .unwrap_or(self.config.default_round_duration_sec);
+                                let partner_grid = self.account_round_duration(partner);
                                 partner_grid == market_decl
                             })
                     });
@@ -808,6 +802,80 @@ impl Core {
                     direction = req.direction,
                     "pair-completion entry allowed past the one-per-asset gate (hold-to-settlement)"
                 );
+            }
+            // Same-direction per-round correlation cap: prevents multiple
+            // strategies from stacking 3–4 correlated BTC/ETH/SOL/XRP bets in
+            // the same direction within one 5m/15m round. Pair-completion legs
+            // and atomic cross-venue arb legs are exempt.
+            let is_pair_or_arb = self.engine.as_ref().is_some_and(|e| {
+                e.strategy_atomic_batch(&req.strategy)
+                    || (e.strategy_holds_to_settlement(&req.strategy)
+                        && self.positions.open_positions().iter().any(|p| {
+                            p.asset == req.asset
+                                && p.condition_id == req.condition_id
+                                && p.strategy == req.strategy
+                                && p.direction != direction
+                        }))
+            });
+            let same_dir_cap = self.config.positions.max_same_direction_per_round;
+            if same_dir_cap > 0 && !is_pair_or_arb {
+                let target_slot = if req.round_slot > 0 {
+                    req.round_slot
+                } else {
+                    self.books_round_slot(&req.token_id).unwrap_or(0)
+                };
+                let open_same_dir = self
+                    .positions
+                    .open_positions()
+                    .iter()
+                    .filter(|p| {
+                        p.expires_at_ms > now_ms
+                            && p.account_id == req.account_id
+                            && p.direction == direction
+                            && (target_slot == 0
+                                || p.round_slot == 0
+                                || p.round_slot == target_slot)
+                    })
+                    .count();
+                let resting_same_dir = self
+                    .ome
+                    .live_orders()
+                    .into_iter()
+                    .filter(|o| {
+                        o.side == Side::Buy
+                            && o.status.is_live()
+                            && !crate::risk::is_close_intent(&o.internal_key)
+                            && o.internal_key != req.internal_key
+                            && o.account_id == req.account_id
+                            && parse_direction(&o.direction) == direction
+                            && (target_slot == 0
+                                || o.round_slot == 0
+                                || o.round_slot == target_slot)
+                    })
+                    .count();
+                let total_same_dir = open_same_dir + resting_same_dir;
+                if total_same_dir >= same_dir_cap {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "same_direction_round_cap: account `{}` already has {total_same_dir}/{same_dir_cap} live {} positions/orders in round {target_slot} — refusing correlated stack (strategy {})",
+                            req.account_id,
+                            direction.as_str(),
+                            req.strategy
+                        ),
+                    ));
+                }
+            }
+            // High-volatility regime entry price cap (Elevated / Panic):
+            // refuses poor risk/reward 0.86–0.92 entries during high-vol
+            // whipsaw while keeping Normal regime and exits untouched.
+            if !self.replay_sched()
+                && !is_pair_or_arb
+                && let Some(reason) = self
+                    .spot_panic_guard
+                    .blocks_high_vol_entry_price(req.price, &req.strategy)
+            {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
             }
         }
 

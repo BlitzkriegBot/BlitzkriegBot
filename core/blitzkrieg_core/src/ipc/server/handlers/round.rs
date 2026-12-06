@@ -140,6 +140,10 @@ async fn ensure_round_family_mounted(
             data_plane,
         )
         .await;
+        let sub_venue = plugin
+            .feed_source()
+            .filter(|s| registry.get(s).is_some())
+            .unwrap_or(venue.as_str());
         // Same mark discipline as the venue.set arm: a feed_source consumer
         // owns no data plane of its own (the reuse arm records the source's
         // families internally); a direct mount records its own family — and
@@ -149,7 +153,7 @@ async fn ensure_round_family_mounted(
             data_plane.mark_discovery_mounted(&venue, family);
             data_plane.mark_mounted(&venue);
         }
-        replay_dropped_family(host, data_plane, &venue, family).await;
+        replay_dropped_family(host, data_plane, sub_venue, family).await;
         let c = core.lock().await;
         // #182: sync on purpose. The guard is live in this scope and the
         // publish is a pair of `try_send`s onto the feeds' control channels —
@@ -159,7 +163,7 @@ async fn ensure_round_family_mounted(
         // #183: the ONE write entry. The freshly mounted family may not be
         // the venue's live one yet, so the empty batch is never the published
         // set for a configured venue — the plane's union is.
-        c.republish_venue_subscription(&venue, Vec::new());
+        c.republish_venue_subscription(sub_venue, Vec::new());
     }
 }
 

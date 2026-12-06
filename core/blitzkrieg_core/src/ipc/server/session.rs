@@ -178,6 +178,9 @@ pub async fn run(
     if config.venue_supported_round_secs.is_empty() {
         config.venue_supported_round_secs = registry.supported_round_secs_by_venue();
     }
+    if config.venue_feed_sources.is_empty() {
+        config.venue_feed_sources = registry.feed_sources_by_venue();
+    }
     let mut core = Core::new(config.clone());
     // issue #1199 R2: was this database file ALREADY on disk before the open?
     // A `false` here means this boot CREATED the file (and possibly its

@@ -25,7 +25,7 @@ pub(crate) mod method_spec;
 mod read_cache;
 mod session;
 use data_plane::{DataPlaneRuntime, enable_venue_at_runtime};
-pub(crate) use read_cache::{ReadCache, ReadyMeta};
+pub(crate) use read_cache::{CacheSlot, ReadCache, ReadyMeta};
 pub use session::run;
 
 /// Permission bits the IPC socket file carries: owner read/write only.
@@ -469,7 +469,19 @@ async fn handle_line(
         method::ORDER_CANCEL_ALL => {
             handlers::order::handle_order(method, core, session, params).await
         }
-        method::ORDER_LIST => handlers::order::handle_order(method, core, session, params).await,
+        method::ORDER_LIST => {
+            let unfiltered = params.as_object().is_none_or(|m| m.is_empty());
+            let now = now_ms();
+            if unfiltered && let Some(cached) = session.read_cache.get(CacheSlot::OrderList, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::order::handle_order(method, core, session, params).await;
+                if unfiltered && let Ok(ref v) = r {
+                    session.read_cache.put(CacheSlot::OrderList, now, v.clone());
+                }
+                r
+            }
+        }
         method::ORDER_CANCEL_REMAINING => {
             handlers::order::handle_order(method, core, session, params).await
         }
@@ -480,17 +492,81 @@ async fn handle_line(
             handlers::order::handle_order(method, core, session, params).await
         }
         method::LEDGER_BALANCE => {
-            handlers::misc::handle_misc(method, core, registry, peer, data_plane, session, params)
-                .await
+            let unfiltered = params.as_object().is_none_or(|m| m.is_empty());
+            let now = now_ms();
+            if unfiltered
+                && let Some(cached) = session.read_cache.get(CacheSlot::LedgerBalance, now)
+            {
+                Ok(cached)
+            } else {
+                let r = handlers::misc::handle_misc(
+                    method, core, registry, peer, data_plane, session, params,
+                )
+                .await;
+                if unfiltered && let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::LedgerBalance, now, v.clone());
+                }
+                r
+            }
         }
         method::ORDER_RECONCILE => {
             handlers::order::handle_order(method, core, session, params).await
         }
         method::POSITIONS_LIST => {
-            handlers::position::handle_position(method, core, peer, params).await
+            let unfiltered = params.as_object().is_none_or(|m| m.is_empty());
+            let now = now_ms();
+            if unfiltered
+                && let Some(cached) = session.read_cache.get(CacheSlot::PositionsList, now)
+            {
+                Ok(cached)
+            } else {
+                let r = handlers::position::handle_position(method, core, peer, params).await;
+                if unfiltered && let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::PositionsList, now, v.clone());
+                }
+                r
+            }
         }
-        method::TRADES_HISTORY => handlers::trades::handle_trades(method, core, params).await,
-        method::TRADES_SUMMARY => handlers::trades::handle_trades(method, core, params).await,
+        method::TRADES_HISTORY => {
+            let default_page = params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) == 0
+                && handlers::trades::trades_page_limit(&params)
+                    == handlers::trades::TRADES_DEFAULT_LIMIT;
+            let now = now_ms();
+            if default_page
+                && let Some(cached) = session.read_cache.get(CacheSlot::TradesHistory, now)
+            {
+                Ok(cached)
+            } else {
+                let r = handlers::trades::handle_trades(method, core, params).await;
+                if default_page && let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::TradesHistory, now, v.clone());
+                }
+                r
+            }
+        }
+        method::TRADES_SUMMARY => {
+            let unfiltered = params.get("accountId").and_then(|v| v.as_str()).is_none();
+            let now = now_ms();
+            if unfiltered
+                && let Some(cached) = session.read_cache.get(CacheSlot::TradesSummary, now)
+            {
+                Ok(cached)
+            } else {
+                let r = handlers::trades::handle_trades(method, core, params).await;
+                if unfiltered && let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::TradesSummary, now, v.clone());
+                }
+                r
+            }
+        }
         method::NOTIFY_STATUS => handlers::notify::handle_notify(method, core, params).await,
         method::NOTIFY_SET => handlers::notify::handle_notify(method, core, params).await,
         method::NOTIFY_TEST => handlers::notify::handle_notify(method, core, params).await,
@@ -527,7 +603,18 @@ async fn handle_line(
             handlers::engine::handle_engine(method, core, registry, session, params).await
         }
         method::STRATEGY_LIST => {
-            handlers::strategy::handle_strategy(method, core, peer, params).await
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::StrategyList, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::strategy::handle_strategy(method, core, peer, params).await;
+                if let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::StrategyList, now, v.clone());
+                }
+                r
+            }
         }
         method::STRATEGY_ATTRIBUTION => {
             handlers::strategy::handle_strategy(method, core, peer, params).await
@@ -544,13 +631,13 @@ async fn handle_line(
         method::STRATEGY_RELOAD => {
             handlers::strategy::handle_strategy(method, core, peer, params).await
         }
-        method::STRATEGY_PARAMS_GET => {
-            handlers::strategy::handle_strategy(method, core, peer, params).await
-        }
         method::STRATEGY_PARAMS_SET => {
             handlers::strategy::handle_strategy(method, core, peer, params).await
         }
         method::STRATEGY_PACKAGES_RELOAD => {
+            handlers::strategy::handle_strategy(method, core, peer, params).await
+        }
+        method::STRATEGY_PARAMS_GET => {
             handlers::strategy::handle_strategy(method, core, peer, params).await
         }
         method::UNIFIED_LIST => handlers::unified::handle_unified(method, core, params).await,
@@ -561,9 +648,33 @@ async fn handle_line(
         method::ARB_CONFIG_GET => handlers::arb::handle_arb(method, core, registry, params).await,
         method::ARB_CONFIG_CLEAR => handlers::arb::handle_arb(method, core, registry, params).await,
         method::ARB_STATUS => handlers::arb::handle_arb(method, core, registry, params).await,
-        method::EXTENSION_LIST => handlers::extension::handle_extension(method, core, params).await,
+        method::EXTENSION_LIST => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::ExtensionList, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::extension::handle_extension(method, core, params).await;
+                if let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::ExtensionList, now, v.clone());
+                }
+                r
+            }
+        }
         method::MARKET_LIST => {
-            handlers::market::handle_market(method, core, registry, peer, params).await
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::MarketList, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::market::handle_market(method, core, registry, peer, params).await;
+                if let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::MarketList, now, v.clone());
+                }
+                r
+            }
         }
         method::NET_CHECK => {
             handlers::misc::handle_misc(method, core, registry, peer, data_plane, session, params)
@@ -577,13 +688,41 @@ async fn handle_line(
         }
         method::SE_ENABLE => handlers::se::handle_se(method, core, params).await,
         method::SE_DISABLE => handlers::se::handle_se(method, core, params).await,
-        method::SE_STATUS => handlers::se::handle_se(method, core, params).await,
-        method::SE_HISTORY => handlers::se::handle_se(method, core, params).await,
         method::SE_ROLLBACK => handlers::se::handle_se(method, core, params).await,
         method::SE_APPLY => handlers::se::handle_se(method, core, params).await,
-        method::SE_PROPOSALS => handlers::se::handle_se(method, core, params).await,
         method::SE_DECIDE => handlers::se::handle_se(method, core, params).await,
         method::SE_SET_AUTO => handlers::se::handle_se(method, core, params).await,
+        method::SE_STATUS => {
+            let unfiltered = params.get("strategy").and_then(|v| v.as_str()).is_none();
+            let now = now_ms();
+            if unfiltered && let Some(cached) = session.read_cache.get(CacheSlot::SeStatus, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::se::handle_se(method, core, params).await;
+                if unfiltered && let Ok(ref v) = r {
+                    session.read_cache.put(CacheSlot::SeStatus, now, v.clone());
+                }
+                r
+            }
+        }
+        method::SE_HISTORY => handlers::se::handle_se(method, core, params).await,
+        method::SE_PROPOSALS => {
+            let default_req = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(50) == 50
+                && params.get("status").and_then(|v| v.as_str()).is_none();
+            let now = now_ms();
+            if default_req && let Some(cached) = session.read_cache.get(CacheSlot::SeProposals, now)
+            {
+                Ok(cached)
+            } else {
+                let r = handlers::se::handle_se(method, core, params).await;
+                if default_req && let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::SeProposals, now, v.clone());
+                }
+                r
+            }
+        }
         method::STRATEGY_AUTO_ROUTE_STATUS => handlers::se::handle_se(method, core, params).await,
         method::STRATEGY_AUTO_ROUTE_SET => handlers::se::handle_se(method, core, params).await,
         method::ENGINE_ROUND => {
@@ -747,6 +886,13 @@ async fn handle_line(
             None,
         )),
     };
+
+    if reply.is_ok()
+        && let Some(spec) = method_spec::get(method)
+        && !spec.allowed_in_readonly()
+    {
+        session.read_cache.invalidate_all();
+    }
 
     match reply {
         Ok(v) => match serde_json::to_string(&Success::new(id.clone(), v)) {

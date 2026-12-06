@@ -891,8 +891,15 @@ impl WebServer {
                 )
             }
             ("GET", "/api/snapshot") => {
-                let snap = self.snapshot();
-                let lifecycle = self.lifecycle_view();
+                let cache_ttl =
+                    std::time::Duration::from_millis(super::sse::resolve_sse_tick_ms_for(
+                        std::env::var("BK_SSE_TICK_MS").ok().as_deref(),
+                        super::sse::host_is_low_spec(),
+                    ));
+                let (snap, lifecycle) = match self.sse_hub.cached_snapshot(cache_ttl) {
+                    Some(cached) => cached,
+                    None => (self.snapshot(), self.lifecycle_view()),
+                };
                 (
                     200,
                     "application/json",

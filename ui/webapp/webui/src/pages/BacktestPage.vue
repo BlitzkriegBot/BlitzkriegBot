@@ -9,7 +9,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { EChartsOption } from 'echarts'
-import { Download, HardDriveDownload, Play, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { Download, HardDriveDownload, Play, RefreshCw, Shuffle, Trash2 } from 'lucide-vue-next'
 import { api, ApiError } from '@/api/client'
 import type { BacktestDataset } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'
@@ -146,6 +146,7 @@ const mode = ref('mine')
 const modeHint = computed(() => MODE_HINTS[mode.value] ?? '')
 const slippageTicks = ref('1')
 const verifyLatencyMs = ref('286')
+const autoRoute = ref(true)
 const strategiesRaw = ref('')
 
 const canRun = computed(() => selected.value !== null && btDoc.value?.state !== 'running')
@@ -163,9 +164,10 @@ async function runBacktest(): Promise<void> {
     return
   }
   const verify = mode.value === 'verify' ? Math.floor(Number(verifyLatencyMs.value)) || 286 : undefined
-  const strategies = strategiesRaw.value.trim()
+  const strategies = !autoRoute.value && strategiesRaw.value.trim()
     ? strategiesRaw.value.split(/[\s,，、]+/).filter(Boolean)
     : undefined
+  const isLocalArchive = selectedDataset.value?.manifest?.source === 'local_archive'
   try {
     const { jobId } = await api.backtestRun({
       archive,
@@ -173,6 +175,8 @@ async function runBacktest(): Promise<void> {
       slippageTicks: slip,
       verifyLatencyMs: verify,
       strategies,
+      autoRoute: autoRoute.value,
+      lookbackDays: isLocalArchive ? 7 : undefined,
     })
     lastBtId.value = jobId
     jobs.startBacktest(jobId)
@@ -428,10 +432,18 @@ onMounted(() => {
             @click="selected = d.eventsPath"
           >
             <div class="flex items-center justify-between gap-2 min-w-0">
-              <span class="min-w-0 truncate text-[13px] font-medium text-fg">{{ d.dataset }}</span>
-              <Badge class="figures" variant="default">{{ num(d.manifest?.counts?.events) }} 事件</Badge>
+              <span class="min-w-0 truncate text-[13px] font-medium text-fg">
+                {{ d.manifest?.source === 'local_archive' ? '本地实录归档（近 7 天窗口）' : d.dataset }}
+              </span>
+              <Badge v-if="d.manifest?.source === 'local_archive'" class="figures" variant="default">
+                实录 {{ d.manifest?.coveredHours ?? 0 }}h / 7天
+              </Badge>
+              <Badge v-else class="figures" variant="default">{{ num(d.manifest?.counts?.events) }} 事件</Badge>
             </div>
-            <div class="mt-0.5 text-[11.5px] text-faint-fg figures">
+            <div v-if="d.manifest?.source === 'local_archive'" class="mt-0.5 text-[11.5px] text-faint-fg figures">
+              {{ d.manifest?.fileCount ?? 0 }} 文件 · {{ d.manifest?.totalMb ?? 0 }} MB · 仅回放真实归档，绝不捏造数据
+            </div>
+            <div v-else class="mt-0.5 text-[11.5px] text-faint-fg figures">
               {{ shortAddr(d.manifest?.wallet) }} · {{ num(d.manifest?.counts?.trades) }} 笔成交 · {{ dateTime(d.manifest?.generatedAtMs) }}
             </div>
           </button>
@@ -499,8 +511,26 @@ onMounted(() => {
             <Input v-model="verifyLatencyMs" type="number" size="sm" />
           </label>
           <label :class="mode === 'verify' ? '' : 'md:col-span-2 sm:col-span-2'">
-            <span class="label-micro">只跑这些策略（可选，留空 = 当前启用的）</span>
-            <Input v-model="strategiesRaw" placeholder="策略名，逗号分隔" size="sm" />
+            <div class="flex items-center justify-between gap-2">
+              <span class="label-micro">策略选择</span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors"
+                :class="autoRoute
+                  ? 'bg-primary/15 text-primary border border-primary/40'
+                  : 'bg-panel-2 text-faint-fg border border-line hover:text-fg'"
+                @click="autoRoute = !autoRoute"
+              >
+                <Shuffle class="size-3" />
+                {{ autoRoute ? '智能路由已开（按行情切换 64 策略）' : '手动指定策略' }}
+              </button>
+            </div>
+            <Input
+              v-model="strategiesRaw"
+              :disabled="autoRoute"
+              :placeholder="autoRoute ? '已启用智能路由：回放期间按 Normal / Elevated / Panic 自动切换' : '策略名，逗号分隔（留空 = 当前启用的）'"
+              size="sm"
+            />
           </label>
         </div>
         <p class="text-[12px] text-faint-fg">

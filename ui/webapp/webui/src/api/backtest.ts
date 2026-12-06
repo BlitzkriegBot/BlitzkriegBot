@@ -30,6 +30,10 @@ export interface BacktestRunParams {
   tickMs?: number
   tailMs?: number
   strategies?: string[]
+  /** 启用实盘同口径智能路由（按 Normal / Elevated / Panic 自动切换 64 策略池）。 */
+  autoRoute?: boolean
+  /** 回看窗口天数（如 7 = 过去 7 天真实归档）。 */
+  lookbackDays?: number
 }
 
 /** 一条数据集（`backtest.onchain.list` 的元素）。 */
@@ -37,6 +41,11 @@ export interface BacktestDataset {
   dataset: string
   eventsPath: string
   manifest: {
+    source?: string
+    requestedDays?: number
+    coveredHours?: number
+    fileCount?: number
+    totalMb?: number
     wallet?: string
     window?: { startMs?: number; endMs?: number; startSec?: number; endSec?: number }
     counts?: { trades?: number; events?: number; conditions?: number; skippedRows?: number }

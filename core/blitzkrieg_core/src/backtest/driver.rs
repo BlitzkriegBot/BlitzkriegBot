@@ -122,6 +122,17 @@ impl EventBacktester {
         // opts in here (the live kernel never does: a replay is the one
         // deployment whose maintenance cadence is a per-invocation choice).
         core_cfg.replay_scheduling = true;
+        if cfg.auto_route {
+            let guard = crate::spot_panic::SpotPanicGuard::new(
+                crate::spot_panic::SpotPanicConfig::default(),
+            );
+            core_cfg.enabled_strategies = guard
+                .managed_strategies()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            core_cfg.disabled_strategies = Vec::new();
+        }
 
         let mut core = Core::new(core_cfg.clone());
         // #265: a replay that asked for strategies and resolved none must fail
@@ -132,6 +143,12 @@ impl EventBacktester {
         } else {
             None
         };
+        if install_error.is_none() {
+            let _ = core.set_account_auto_route(None, cfg.auto_route);
+            if cfg.auto_route {
+                let _ = core.apply_auto_strategy_routing("auto_route_boot", 0);
+            }
+        }
         // Issue #390: the exit ladder's deadline schedule backfills its counter
         // ratchets over the grid the replay actually drives — tell the core the
         // step it will be stepped with (the mutator owns the ≥1ms floor).

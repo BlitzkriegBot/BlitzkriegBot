@@ -13,7 +13,7 @@
 # implementations. It is the exact list PR-1/PR-2 retire.
 # The session.rs .env watcher is a READ path — not a violation, and part of
 # the PR-2 retirement face (map §3.2 A2): do not delete it.
-core/blitzkrieg_core/src/backtest_jobs.rs:497 file-direct let _ = std::fs::write(report_path_for(&archive_sidecar), format!("{text}\n"));
+core/blitzkrieg_core/src/backtest_jobs.rs:545 file-direct let _ = std::fs::write(report_path_for(&archive_sidecar), format!("{text}\n"));
 core/blitzkrieg_core/src/data_lock.rs:715 file-direct std::fs::write(&tmp, &bytes)?;
 core/blitzkrieg_core/src/data_source.rs:204 file-direct let file = OpenOptions::new().create(true).append(true).open(path)?;
 core/blitzkrieg_core/src/data_source.rs:323 file-direct match OpenOptions::new()
@@ -56,7 +56,7 @@ core/blitzkrieg_core/src/shadow_evolution/proposal.rs:451 file-direct crate::jso
 core/blitzkrieg_core/src/shadow_evolution/proposal.rs:476 file-direct crate::jsonl::append(
 core/blitzkrieg_core/src/shadow_evolution/proposal.rs:549 file-direct if std::fs::write(&tmp, format!("{line}\n")).is_ok() {
 core/blitzkrieg_core/src/strategy_state.rs:109 file-direct if let Err(e) = std::fs::write(&tmp, doc.to_string()) {
-core/blitzkrieg_launcher/src/bin_support/subcommands.rs:170 file-direct match std::fs::write(p, format!("{json}\n")) {
+core/blitzkrieg_launcher/src/bin_support/subcommands.rs:171 file-direct match std::fs::write(p, format!("{json}\n")) {
 core/blitzkrieg_launcher/src/bin_support/subcommands.rs:40 file-direct match std::fs::write(&out, &lua) {
 core/blitzkrieg_launcher/src/bin_support/subcommands.rs:87 file-direct let _ = std::fs::write(p, json + "\n");
 core/blitzkrieg_launcher/src/bin_support/subcommands.rs:96 file-direct let _ = std::fs::write(&md_path, render_markdown(&report));

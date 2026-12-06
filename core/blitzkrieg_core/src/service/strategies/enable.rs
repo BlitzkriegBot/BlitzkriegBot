@@ -478,7 +478,7 @@ impl Core {
         now_ms: i64,
     ) -> AutoRouteSyncReport {
         let regime = self.spot_panic_guard.regime_wire_name().to_string();
-        if self.replay_sched() {
+        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return AutoRouteSyncReport {
                 regime,
                 applied: false,

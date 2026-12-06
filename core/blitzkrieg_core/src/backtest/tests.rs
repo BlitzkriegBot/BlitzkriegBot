@@ -119,6 +119,7 @@ fn bt_result(
             tail_ms,
             hot_params: Vec::new(),
             progress: None,
+            auto_route: false,
             mode: String::new(),
         },
         src,
@@ -164,6 +165,7 @@ fn mode_reports_open_with_the_coordinate_system_line() {
                 tail_ms: 0,
                 hot_params: Vec::new(),
                 progress: None,
+                auto_route: false,
                 mode: mode.to_string(),
             },
             Box::new(VecSource::new(Vec::new())),
@@ -502,6 +504,7 @@ fn a_shallow_book_reports_a_partial_fill() {
             tail_ms: 0,
             hot_params: Vec::new(),
             progress: None,
+            auto_route: false,
             mode: String::new(),
         },
         Box::new(VecSource::new(vec![
@@ -985,6 +988,7 @@ fn string_tunable_rides_the_params_bag_verbatim() {
                 "pass".to_string(),
             )],
             progress: None,
+            auto_route: false,
             mode: String::new(),
         },
         Box::new(VecSource::new(scenario_events(NOW))),
@@ -1022,6 +1026,7 @@ fn decimal_knob_refuses_a_word_loudly() {
                 "abc".to_string(),
             )],
             progress: None,
+            auto_route: false,
             mode: String::new(),
         },
         Box::new(VecSource::new(scenario_events(NOW))),
@@ -1059,6 +1064,7 @@ fn undeclared_knob_name_refuses() {
                 "1.5".to_string(),
             )],
             progress: None,
+            auto_route: false,
             mode: String::new(),
         },
         Box::new(VecSource::new(scenario_events(NOW))),
@@ -1095,6 +1101,7 @@ fn unknown_strategy_refuses() {
                 "pass".to_string(),
             )],
             progress: None,
+            auto_route: false,
             mode: String::new(),
         },
         Box::new(VecSource::new(Vec::new())),
@@ -1148,6 +1155,7 @@ fn backtester_strips_all_production_persistence_and_intent_audit() {
             tail_ms: 0,
             hot_params: Vec::new(),
             progress: None,
+            auto_route: false,
             mode: String::new(),
         },
         Box::new(VecSource::new(Vec::new())),
@@ -1184,4 +1192,69 @@ fn backtester_strips_all_production_persistence_and_intent_audit() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn window_and_grid_filter_drops_old_events_and_foreign_round_durations() {
+    use crate::backtest::WindowAndGridFilterSource;
+    use crate::model::CryptoMarket;
+
+    let make_mkt = |asset: &str, dur: i64| CryptoMarket {
+        asset: asset.to_string(),
+        condition_id: format!("c-{asset}-{dur}"),
+        question_id: String::new(),
+        up_token_id: format!("up-{asset}-{dur}"),
+        down_token_id: format!("dn-{asset}-{dur}"),
+        up_price: dec!(0.5),
+        down_price: dec!(0.5),
+        question: String::new(),
+        expires_at_ms: 2_000_000,
+        neg_risk: false,
+        round_slot: 1,
+        venue: "polymarket".to_string(),
+        round_duration_sec: dur,
+        archive_verdict: false,
+    };
+
+    let events = vec![
+        TimedEvent {
+            at_ms: 1_000,
+            event: DataEvent::Spot {
+                asset: "BTC".to_string(),
+                price: dec!(90000),
+                now_ms: 1_000,
+                trade_time: Some(1_000),
+            },
+        },
+        TimedEvent {
+            at_ms: 5_000,
+            event: DataEvent::RoundMarkets {
+                markets: vec![make_mkt("BTC", 300), make_mkt("ETH", 900)],
+                now_ms: 5_000,
+            },
+        },
+        TimedEvent {
+            at_ms: 6_000,
+            event: DataEvent::RoundMarkets {
+                markets: vec![make_mkt("SOL", 900)],
+                now_ms: 6_000,
+            },
+        },
+    ];
+    let mut filtered =
+        WindowAndGridFilterSource::new(Box::new(VecSource::new(events)), Some(4_000), Some(300));
+    let first = filtered.next_event().expect("expected 5m round event");
+    assert_eq!(first.at_ms, 5_000);
+    match first.event {
+        DataEvent::RoundMarkets { markets, .. } => {
+            assert_eq!(markets.len(), 1);
+            assert_eq!(markets[0].asset, "BTC");
+            assert_eq!(markets[0].round_duration_sec, 300);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert!(
+        filtered.next_event().is_none(),
+        "pure 900s round must be filtered out"
+    );
 }

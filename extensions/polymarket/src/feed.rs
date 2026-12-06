@@ -241,10 +241,10 @@ pub enum FeedEvent {
 }
 
 /// Default maximum queue-residence lag (ms) before a queued market tick is
-/// dropped at dequeue. Protects low-spec VPS instances from acting on stale
-/// orderbooks accumulated during startup or CPU stalls while remaining
-/// compatible with 3 s REST reconciliation polls.
-pub const DEFAULT_MAX_TICK_LAG_MS: i64 = 500;
+/// dropped at dequeue. Aligned with the core market host budget so low-spec
+/// VPS instances do not drop live orderbook batches during transient CPU or
+/// lock stalls while still guarding against stale snapshots.
+pub const DEFAULT_MAX_TICK_LAG_MS: i64 = 2_000;
 
 const MIN_EPOCH_MS: i64 = 1_000_000_000_000;
 
@@ -1782,7 +1782,7 @@ mod tests {
         assert!(is_tick_lag_stale(now - 501, now, 500));
         assert!(!is_tick_lag_stale(now - 5_000, now, 0));
         assert!(!is_tick_lag_stale(20_000, now, 500));
-        assert_eq!(resolve_max_tick_lag_ms(None), 500);
+        assert_eq!(resolve_max_tick_lag_ms(None), 2_000);
         assert_eq!(resolve_max_tick_lag_ms(Some("200")), 200);
         assert_eq!(resolve_max_tick_lag_ms(Some("0")), 0);
     }

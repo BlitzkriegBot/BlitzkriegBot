@@ -15,6 +15,10 @@
 //! Paths:
 //!   * `venue-rest` — `POLYSIM_API_URL` (default the production REST root):
 //!     the executor's REST surface, and in live mode orders + balance.
+//!   * `polymarket-clob` — `CLOB_API_URL` (default Polymarket CLOB REST):
+//!     upstream orderbook feed consumed via `feed_source = Some("polymarket")`.
+//!   * `polymarket-gamma` — `GAMMA_API_URL` (default Polymarket Gamma API):
+//!     upstream round/market discovery consumed via `feed_source = Some("polymarket")`.
 //!   * `auth-reachability` — deliberately NOT probed: a net check that fails
 //!     whenever the API key is missing would be indistinguishable from one
 //!     failing because the network is down.
@@ -28,13 +32,16 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
+const DEFAULT_POLYMARKET_CLOB_URL: &str = "https://clob.polymarket.com";
+const DEFAULT_POLYMARKET_GAMMA_URL: &str = "https://gamma-api.polymarket.com";
+
 /// Per-stage budgets (same discipline as the sibling probes).
 const DNS_TIMEOUT: Duration = Duration::from_secs(3);
 const TCP_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// The paths this plugin depends on, in report order.
-const LABELS: [&str; 1] = ["venue-rest"];
+const LABELS: [&str; 3] = ["venue-rest", "polymarket-clob", "polymarket-gamma"];
 
 /// One path to probe, or the reason its URL was refused before it could
 /// become a connection attempt. `Probe` is only constructed AFTER
@@ -55,13 +62,18 @@ enum Target {
 /// host. Mirrors the sibling extensions' `validate_host` (reserved names +
 /// IPv4 private/loopback/link-local blocks + IPv6 loopback/ULA/link-local/
 /// NAT64). A rejected URL becomes a report row, never a dial.
+#[cfg(test)]
 pub(crate) fn validate_probe_url(raw: &str) -> Result<String, String> {
+    validate_probe_url_for("POLYSIM_API_URL", raw)
+}
+
+fn validate_probe_url_for(env_var: &str, raw: &str) -> Result<String, String> {
     let (scheme, rest) = raw
         .split_once("://")
-        .ok_or_else(|| format!("POLYSIM_API_URL is not a URL: {raw}"))?;
+        .ok_or_else(|| format!("{env_var} is not a URL: {raw}"))?;
     if !matches!(scheme, "https" | "http" | "wss" | "ws") {
         return Err(format!(
-            "POLYSIM_API_URL must be http(s)/ws(s), got scheme {scheme:?}"
+            "{env_var} must be http(s)/ws(s), got scheme {scheme:?}"
         ));
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
@@ -83,7 +95,7 @@ pub(crate) fn validate_probe_url(raw: &str) -> Result<String, String> {
             .to_ascii_lowercase()
     };
     if host.is_empty() {
-        return Err("POLYSIM_API_URL has no host".to_string());
+        return Err(format!("{env_var} has no host"));
     }
     let reserved_name = host == "localhost"
         || host == "local"
@@ -92,7 +104,7 @@ pub(crate) fn validate_probe_url(raw: &str) -> Result<String, String> {
         || host.ends_with(".internal")
         || host.ends_with(".internal.invalid");
     if reserved_name {
-        return Err(format!("POLYSIM_API_URL points at a reserved host: {host}"));
+        return Err(format!("{env_var} points at a reserved host: {host}"));
     }
     if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
         let o = ip.octets();
@@ -106,7 +118,7 @@ pub(crate) fn validate_probe_url(raw: &str) -> Result<String, String> {
             || o[0] >= 224;
         if blocked {
             return Err(format!(
-                "POLYSIM_API_URL points at a loopback/private/reserved address: {ip}"
+                "{env_var} points at a loopback/private/reserved address: {ip}"
             ));
         }
     }
@@ -119,7 +131,7 @@ pub(crate) fn validate_probe_url(raw: &str) -> Result<String, String> {
             || s[..6] == [0, 0, 0, 0, 0, 0xffff];
         if blocked {
             return Err(format!(
-                "POLYSIM_API_URL points at a loopback/link-local address: {ip}"
+                "{env_var} points at a loopback/link-local address: {ip}"
             ));
         }
     }
@@ -129,23 +141,48 @@ pub(crate) fn validate_probe_url(raw: &str) -> Result<String, String> {
 /// The ONLY constructor of [`Target::Probe`]: the URL is validated here, and a
 /// failure produces [`Target::Rejected`] instead — no caller can bypass it
 /// because `Target`'s fields are private to this module.
-fn env_target(name: &'static str, raw: String) -> Target {
-    match validate_probe_url(&raw) {
+fn env_target_for(name: &'static str, env_var: &str, raw: String) -> Target {
+    match validate_probe_url_for(env_var, &raw) {
         Ok(url) => Target::Probe { name, url },
         Err(reason) => Target::Rejected { name, raw, reason },
     }
 }
 
+#[cfg(test)]
+fn env_target(name: &'static str, raw: String) -> Target {
+    env_target_for(name, "POLYSIM_API_URL", raw)
+}
+
+fn env_or_default(key: &str, fallback: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn targets() -> Vec<Target> {
+    let polysim = env_or_default("POLYSIM_API_URL", PRODUCTION_BASE_URL);
+    let poly_clob = env_or_default("CLOB_API_URL", DEFAULT_POLYMARKET_CLOB_URL);
+    let poly_gamma = env_or_default("GAMMA_API_URL", DEFAULT_POLYMARKET_GAMMA_URL);
+    vec![
+        env_target_for(LABELS[0], "POLYSIM_API_URL", polysim),
+        env_target_for(LABELS[1], "CLOB_API_URL", poly_clob),
+        env_target_for(LABELS[2], "GAMMA_API_URL", poly_gamma),
+    ]
+}
+
 /// Probe every path, concurrently, in report order.
 pub async fn probe() -> NetCheckReport {
-    let raw = std::env::var("POLYSIM_API_URL").unwrap_or_else(|_| PRODUCTION_BASE_URL.to_string());
-    let target = env_target(LABELS[0], raw);
+    let targets = targets();
     let mut set = tokio::task::JoinSet::new();
-    set.spawn(async move { probe_one(&target).await });
+    for (i, target) in targets.into_iter().enumerate() {
+        set.spawn(async move { (i, probe_one(&target).await) });
+    }
     let mut slots: Vec<Option<NetCheckItem>> = (0..LABELS.len()).map(|_| None).collect();
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok(item) => slots[0] = Some(item),
+            Ok((i, item)) => slots[i] = Some(item),
             Err(e) => eprintln!("polysimulator-extension: net probe task failed: {e}"),
         }
     }
@@ -575,8 +612,38 @@ mod tests {
         for raw in [
             "https://api.polysimulator.com",
             "https://api.polysimulator.com/v1",
+            DEFAULT_POLYMARKET_CLOB_URL,
+            DEFAULT_POLYMARKET_GAMMA_URL,
         ] {
             assert!(validate_probe_url(raw).is_ok(), "{raw} must be accepted");
+        }
+    }
+
+    #[test]
+    fn targets_include_polysim_and_polymarket_upstream_endpoints() {
+        let ts = targets();
+        assert_eq!(ts.len(), LABELS.len());
+        let names: Vec<&str> = ts
+            .iter()
+            .map(|t| match t {
+                Target::Probe { name, .. } | Target::Rejected { name, .. } => *name,
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec!["venue-rest", "polymarket-clob", "polymarket-gamma"]
+        );
+
+        // Private upstream override must be rejected with the exact env var name.
+        match env_target_for(
+            "polymarket-clob",
+            "CLOB_API_URL",
+            "http://127.0.0.1:8080".into(),
+        ) {
+            Target::Rejected { reason, .. } => assert!(reason.contains("CLOB_API_URL"), "{reason}"),
+            Target::Probe { url, .. } => {
+                panic!("private CLOB_API_URL must not be dialled: {url}")
+            }
         }
     }
 }

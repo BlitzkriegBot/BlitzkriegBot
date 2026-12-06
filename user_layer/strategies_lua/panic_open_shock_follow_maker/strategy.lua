@@ -1,6 +1,6 @@
--- panic_open_shock_follow_maker — Panic Early-Round Opening Shock Follow Maker
--- Regime: Extreme Panic Early (140-275s Left)
--- Panic-exempt early pure Maker (0.45-0.84) capturing violent opening shocks (open >= 15 bps, 15s >= 12 bps, 5s >= 3 bps).
+-- panic_open_shock_follow_maker — Panic Mid-Round Open-Backed Value Acceleration Maker (v2)
+-- Regime: Panic / High-Vol (25-210s Left)
+-- [Panic / High-Vol (25-210s Left)] During elevated volatility (vol60 >= 8 bps), buys 0.48-0.74 underpriced contracts backed by >= 6 bps open spot lead with aligned 15s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -324,24 +324,28 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.45)
-    local max_px = num_param(params, "max_px", 0.84)
-    local min_tl = int_param(params, "min_time_left", 140)
-    local max_tl = int_param(params, "max_time_left", 275)
+    local min_px = num_param(params, "min_px", 0.48)
+    local max_px = num_param(params, "max_px", 0.74)
+    local min_tl = int_param(params, "min_time_left", 25)
+    local max_tl = int_param(params, "max_time_left", 210)
     local max_spread = num_param(params, "max_spread", 0.06)
     local max_entries = int_param(params, "max_entries_per_round", 1)
 
+    -- Always record spot & mid across the entire round before window filtering
     local markets = bk.markets()
     local spot_now = {}
+    local up_fav_cnt, dn_fav_cnt = 0, 0
     for _, m in ipairs(markets) do
         spot_now[m.asset] = record_spot(m.asset, now_ms)
         local ub = m.up_token and bk.book(m.up_token) or nil
         local db = m.down_token and bk.book(m.down_token) or nil
         if ub and ub.fresh and tonumber(ub.mid) then
             record_mid(m.up_token, tonumber(ub.mid), now_ms)
+            if tonumber(ub.best_bid) and tonumber(ub.best_bid) >= 0.62 then up_fav_cnt = up_fav_cnt + 1 end
         end
         if db and db.fresh and tonumber(db.mid) then
             record_mid(m.down_token, tonumber(db.mid), now_ms)
+            if tonumber(db.best_bid) and tonumber(db.best_bid) >= 0.62 then dn_fav_cnt = dn_fav_cnt + 1 end
         end
     end
 
@@ -370,6 +374,7 @@ function bk_evaluate()
                         local bid = tonumber(book.best_bid)
                         local ask = tonumber(book.best_ask)
                         local mid = tonumber(book.mid)
+                        local obi = tonumber(book.obi) or 0
                         if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= max_px then
                             local spread = ask - bid
                             if spread >= 0 and spread <= max_spread then
@@ -377,33 +382,26 @@ function bk_evaluate()
                                 local sr5 = spot_ret_bps(market.asset, sp, now_ms, 5000) * dir_sign
                                 local sr15 = spot_ret_bps(market.asset, sp, now_ms, 15000) * dir_sign
                                 local sr30 = spot_ret_bps(market.asset, sp, now_ms, 30000) * dir_sign
-                                local sr60 = spot_ret_bps(market.asset, sp, now_ms, 60000) * dir_sign
                                 local s_open = spot_open_ret_bps(market.asset, sp) * dir_sign
                                 local vol60 = spot_vol_bps(market.asset, now_ms, 60000)
-                                local btc_vol60 = spot_vol_bps("BTC", now_ms, 60000)
                                 local btc_sr15 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 15000) * dir_sign
                                 local eth_sr15 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 15000) * dir_sign
                                 local sol_sr15 = spot_ret_bps("SOL", spot_now["SOL"], now_ms, 15000) * dir_sign
-                                local xrp_sr15 = spot_ret_bps("XRP", spot_now["XRP"], now_ms, 15000) * dir_sign
-                                local btc_sr30 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 30000) * dir_sign
                                 local btc_open = spot_open_ret_bps("BTC", spot_now["BTC"]) * dir_sign
-                                local eth_open = spot_open_ret_bps("ETH", spot_now["ETH"]) * dir_sign
-                                local aligned5 = (btc_sr15 >= 5 and 1 or 0) + (eth_sr15 >= 5 and 1 or 0) + (sol_sr15 >= 5 and 1 or 0) + (xrp_sr15 >= 5 and 1 or 0)
-                                local aligned10 = (btc_sr15 >= 10 and 1 or 0) + (eth_sr15 >= 10 and 1 or 0) + (sol_sr15 >= 10 and 1 or 0) + (xrp_sr15 >= 10 and 1 or 0)
-                                local lo25, hi25, _avg25 = mid_stats(tok, now_ms, 25000)
+                                local lo25, hi25, avg25 = mid_stats(tok, now_ms, 25000)
                                 local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
-                                local rebound25 = (lo25 ~= nil) and (mid - lo25) or 0
                                 local range25 = (hi25 ~= nil and lo25 ~= nil) and (hi25 - lo25) or 0
+                                local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if s_open >= 15 and sr15 >= 12 and sr5 >= 3 then signal_ok = true end
+                                if vol60 >= 8 and s_open >= 6 and sr15 >= 4 and sr5 >= 1 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok and bid >= 0.02 and bid < ask then
                                     round_entries[cond] = used + 1
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
                                         price = fmt_px(bid),
-                                        reason = "panic-open-shock-follow",
+                                        reason = "panic-open-shock-follow-v2",
                                     }
                                     break
                                 end

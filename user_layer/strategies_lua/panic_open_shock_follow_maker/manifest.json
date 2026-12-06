@@ -1,40 +1,40 @@
 {
   "name": "panic_open_shock_follow_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "81b037ed1b7371cd3ccca5181673791b904cd784d1f1154f6534482b85c815a8",
+  "sha256": "08bf86d1e8ff46d8b2a242c1f0c1483de98ba075d13bbb97494b882ed9374a90",
   "author": "BlitzkriegBot",
-  "description": "[Extreme Panic Early (140-275s Left)] Panic-exempt early pure Maker (0.45-0.84) capturing violent opening shocks (open >= 15 bps, 15s >= 12 bps, 5s >= 3 bps).",
+  "description": "[Panic / High-Vol (25-210s Left)] During elevated volatility (vol60 >= 8 bps), buys 0.48-0.74 underpriced contracts backed by >= 6 bps open spot lead with aligned 15s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 20
+    "timing_min_time_left_sec": 25
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.45",
+      "default": "0.48",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.84",
+      "default": "0.74",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "140",
+      "default": "25",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "275",
+      "default": "210",
       "min": "30",
       "max": "295"
     },

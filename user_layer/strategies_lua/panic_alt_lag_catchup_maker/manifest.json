@@ -1,40 +1,40 @@
 {
   "name": "panic_alt_lag_catchup_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "029e8d7c185720675142d36efeb4db9a34f562cee0a2226bb17a07625382a040",
+  "sha256": "e44d7ae21e4bc46fbfda3242e04cbd9e2c67d1ec3d96aa654fea54cc6c773fcd",
   "author": "BlitzkriegBot",
-  "description": "[Extreme Panic (30-230s Left)] Panic-exempt pure Maker (0.42-0.84) on SOL/XRP when BTC flushes >= 16 bps (30s) & >= 10 bps (15s) and altcoin begins confirming (>= 2 bps in 5s).",
+  "description": "[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps) with active book range expansion (range25 >= $0.08), buys 0.48-0.76 contracts backed by >= 8 bps open lead and positive 15s/5s spot flow as pure Maker.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 20
+    "timing_min_time_left_sec": 25
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.48",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.84",
+      "default": "0.76",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "25",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "230",
+      "default": "190",
       "min": "30",
       "max": "295"
     },

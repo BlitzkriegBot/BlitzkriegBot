@@ -1,5 +1,8 @@
 # calm_late_lockin_maker
 
-**Regime:** Calm / Late Lock-In (vol60 <= 24 bps)
+[Normal / Calm (40-210s Left)] In tight-spread (<= $0.02) books, buys 0.50-0.74 value contracts backed by >= 5 bps open spot lead and >= 3 bps 15s spot acceleration as pure Maker.
 
-In calm markets (vol60 <= 24 bps) with 15-95s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot drift as pure Maker and holds to settlement.
+- **Version**: `0.2.0`
+- **Regime**: Normal / Calm (40-210s Left)
+- **Entry**: Pure 0%-fee Maker (`entry_maker: true`), holds to settlement (`holds_to_settlement: true`)
+- **Signal**: `if s_open >= 5 and sr15 >= 3 and spread <= 0.02 then signal_ok = true end`

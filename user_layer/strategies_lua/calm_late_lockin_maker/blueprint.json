@@ -2,7 +2,7 @@
   "version": 2,
   "name": "calm_late_lockin_maker",
   "meta": {
-    "description": "[Calm / Late Lock-In (vol60 <= 24 bps)] In calm markets (vol60 <= 24 bps) with 15-95s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot drift as pure Maker and holds to settlement.",
+    "description": "[Normal / Calm (40-210s Left)] In tight-spread (<= $0.02) books, buys 0.50-0.74 value contracts backed by >= 5 bps open spot lead and >= 3 bps 15s spot acceleration as pure Maker.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 15
+        "value": 40
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 95
+        "value": 210
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.65
+        "value": 0.5
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.88
+        "value": 0.74
       }
     },
     {

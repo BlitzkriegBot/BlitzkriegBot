@@ -1,46 +1,46 @@
 {
   "name": "calm_late_lockin_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e454f7360a303ec4fe95aa392884d80dc37706d553215fdd8f68c37eec4dbb98",
+  "sha256": "2023fdef949193a87066deac2a4fd8dd2874a4057782b50643add84f5017d16b",
   "author": "BlitzkriegBot",
-  "description": "[Calm / Late Lock-In (vol60 <= 24 bps)] In calm markets (vol60 <= 24 bps) with 15-95s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot drift as pure Maker and holds to settlement.",
+  "description": "[Normal / Calm (40-210s Left)] In tight-spread (<= $0.02) books, buys 0.50-0.74 value contracts backed by >= 5 bps open spot lead and >= 3 bps 15s spot acceleration as pure Maker.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 15
+    "timing_min_time_left_sec": 40
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.65",
+      "default": "0.50",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.74",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "15",
+      "default": "40",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "95",
+      "default": "210",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.04",
+      "default": "0.02",
       "min": "0.01",
       "max": "0.15"
     },

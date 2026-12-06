@@ -1,6 +1,6 @@
--- panic_btc_60s_dominance_maker — Panic BTC 60s Dominance Follow Maker
--- Regime: Panic (25-230s Left)
--- Panic-exempt Maker (0.48-0.89) when BTC displaces >= 20 bps (60s) & >= 10 bps (15s) and asset 5s >= 2 bps.
+-- panic_btc_60s_dominance_maker — Panic 60s Spot Drive Open-Backed Maker (v2)
+-- Regime: Panic / High-Vol (20-190s Left)
+-- [Panic / High-Vol (20-190s Left)] During elevated volatility (vol60 >= 10 bps), buys 0.50-0.78 contracts backed by strong 60s spot drive (>= 10 bps), >= 8 bps open lead, and >= 3 bps 15s continuation as pure Maker.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -324,24 +324,28 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.48)
-    local max_px = num_param(params, "max_px", 0.89)
-    local min_tl = int_param(params, "min_time_left", 25)
-    local max_tl = int_param(params, "max_time_left", 230)
+    local min_px = num_param(params, "min_px", 0.5)
+    local max_px = num_param(params, "max_px", 0.78)
+    local min_tl = int_param(params, "min_time_left", 20)
+    local max_tl = int_param(params, "max_time_left", 190)
     local max_spread = num_param(params, "max_spread", 0.06)
     local max_entries = int_param(params, "max_entries_per_round", 1)
 
+    -- Always record spot & mid across the entire round before window filtering
     local markets = bk.markets()
     local spot_now = {}
+    local up_fav_cnt, dn_fav_cnt = 0, 0
     for _, m in ipairs(markets) do
         spot_now[m.asset] = record_spot(m.asset, now_ms)
         local ub = m.up_token and bk.book(m.up_token) or nil
         local db = m.down_token and bk.book(m.down_token) or nil
         if ub and ub.fresh and tonumber(ub.mid) then
             record_mid(m.up_token, tonumber(ub.mid), now_ms)
+            if tonumber(ub.best_bid) and tonumber(ub.best_bid) >= 0.62 then up_fav_cnt = up_fav_cnt + 1 end
         end
         if db and db.fresh and tonumber(db.mid) then
             record_mid(m.down_token, tonumber(db.mid), now_ms)
+            if tonumber(db.best_bid) and tonumber(db.best_bid) >= 0.62 then dn_fav_cnt = dn_fav_cnt + 1 end
         end
     end
 
@@ -370,6 +374,7 @@ function bk_evaluate()
                         local bid = tonumber(book.best_bid)
                         local ask = tonumber(book.best_ask)
                         local mid = tonumber(book.mid)
+                        local obi = tonumber(book.obi) or 0
                         if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= max_px then
                             local spread = ask - bid
                             if spread >= 0 and spread <= max_spread then
@@ -380,38 +385,24 @@ function bk_evaluate()
                                 local sr60 = spot_ret_bps(market.asset, sp, now_ms, 60000) * dir_sign
                                 local s_open = spot_open_ret_bps(market.asset, sp) * dir_sign
                                 local vol60 = spot_vol_bps(market.asset, now_ms, 60000)
-                                local btc_vol60 = spot_vol_bps("BTC", now_ms, 60000)
-                                local btc_sr5 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 5000) * dir_sign
                                 local btc_sr15 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 15000) * dir_sign
                                 local eth_sr15 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 15000) * dir_sign
                                 local sol_sr15 = spot_ret_bps("SOL", spot_now["SOL"], now_ms, 15000) * dir_sign
-                                local xrp_sr15 = spot_ret_bps("XRP", spot_now["XRP"], now_ms, 15000) * dir_sign
-                                local btc_sr30 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 30000) * dir_sign
-                                local eth_sr30 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 30000) * dir_sign
-                                local sol_sr30 = spot_ret_bps("SOL", spot_now["SOL"], now_ms, 30000) * dir_sign
-                                local btc_sr60 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 60000) * dir_sign
-                                local eth_sr60 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 60000) * dir_sign
                                 local btc_open = spot_open_ret_bps("BTC", spot_now["BTC"]) * dir_sign
-                                local eth_open = spot_open_ret_bps("ETH", spot_now["ETH"]) * dir_sign
-                                local sol_open = spot_open_ret_bps("SOL", spot_now["SOL"]) * dir_sign
-                                local aligned5 = (btc_sr15 >= 5 and 1 or 0) + (eth_sr15 >= 5 and 1 or 0) + (sol_sr15 >= 5 and 1 or 0) + (xrp_sr15 >= 5 and 1 or 0)
-                                local aligned8 = (btc_sr15 >= 8 and 1 or 0) + (eth_sr15 >= 8 and 1 or 0) + (sol_sr15 >= 8 and 1 or 0) + (xrp_sr15 >= 8 and 1 or 0)
-                                local aligned10 = (btc_sr15 >= 10 and 1 or 0) + (eth_sr15 >= 10 and 1 or 0) + (sol_sr15 >= 10 and 1 or 0) + (xrp_sr15 >= 10 and 1 or 0)
-                                local aligned30_10 = (btc_sr30 >= 10 and 1 or 0) + (eth_sr30 >= 10 and 1 or 0) + (sol_sr30 >= 10 and 1 or 0)
                                 local lo25, hi25, avg25 = mid_stats(tok, now_ms, 25000)
                                 local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
-                                local rebound25 = (lo25 ~= nil) and (mid - lo25) or 0
                                 local range25 = (hi25 ~= nil and lo25 ~= nil) and (hi25 - lo25) or 0
+                                local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if btc_sr60 >= 20 and btc_sr15 >= 10 and sr5 >= 2 then signal_ok = true end
+                                if vol60 >= 10 and s_open >= 8 and sr60 >= 10 and sr15 >= 3 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok and bid >= 0.02 and bid < ask then
                                     round_entries[cond] = used + 1
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
                                         price = fmt_px(bid),
-                                        reason = "panic-btc-60s-dominance",
+                                        reason = "panic-btc-60s-dominance-v2",
                                     }
                                     break
                                 end

@@ -1,7 +1,8 @@
 # panic_alt_lag_catchup_maker
 
-**Panic Altcoin BTC-Lead Catchup Maker** — `Extreme Panic (30-230s Left)`
+[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps) with active book range expansion (range25 >= $0.08), buys 0.48-0.76 contracts backed by >= 8 bps open lead and positive 15s/5s spot flow as pure Maker.
 
-- **Execution**: Pure 0%-fee Maker entry (`entry_maker = true`) + `@almach` hold-to-settlement (`holds_to_settlement = true`, `bk_thesis_death = false`).
-- **Signal**: Panic-exempt pure Maker (0.42-0.84) on SOL/XRP when BTC flushes >= 16 bps (30s) & >= 10 bps (15s) and altcoin begins confirming (>= 2 bps in 5s).
-- **107-Round 5m OOS Backtest (50/50 Train/Val, 10 shares, conservative touch-fill)**: N=14 (12/2), 100.0% WR, +$36.80 (Tr +$28.60 / Va +$8.20), PF inf.
+- **Version**: `0.2.0`
+- **Regime**: Panic / High-Vol (25-190s Left)
+- **Entry**: Pure 0%-fee Maker (`entry_maker: true`), holds to settlement (`holds_to_settlement: true`)
+- **Signal**: `if vol60 >= 10 and range25 >= 0.08 and s_open >= 8 and sr15 >= 3 and sr5 >= 1 then signal_ok = true end`

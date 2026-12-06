@@ -1,6 +1,6 @@
--- calm_mid_spot_drift_maker — Calm Mid-Band Spot Drift Maker
--- Regime: Calm / Low-Vol Trend (vol60 <= 20 bps)
--- In low-volatility calm windows (vol60 <= 20 bps), enters 0.45-0.78 pure Maker when 15s spot drifts >= 6 bps with 5s >= 2 bps confirmation.
+-- calm_mid_spot_drift_maker — Calm Mid-Round Value Dip Reclaim Maker (v2)
+-- Regime: Normal / Calm (35-200s Left)
+-- [Normal / Calm (35-200s Left)] Buys 0.46-0.72 contracts after a >= $0.04 25s quote pullback while spot still leads round open (>= 6 bps) and 5s momentum turns positive (>= 1 bps) as pure Maker.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -324,10 +324,10 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.45)
-    local max_px = num_param(params, "max_px", 0.78)
-    local min_tl = int_param(params, "min_time_left", 40)
-    local max_tl = int_param(params, "max_time_left", 250)
+    local min_px = num_param(params, "min_px", 0.46)
+    local max_px = num_param(params, "max_px", 0.72)
+    local min_tl = int_param(params, "min_time_left", 35)
+    local max_tl = int_param(params, "max_time_left", 200)
     local max_spread = num_param(params, "max_spread", 0.04)
     local max_entries = int_param(params, "max_entries_per_round", 1)
 
@@ -394,14 +394,14 @@ function bk_evaluate()
                                 local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if vol60 <= 20 and sr15 >= 6 and sr5 >= 2 then signal_ok = true end
+                                if s_open >= 6 and drop25 >= 0.04 and sr5 >= 1 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok and bid >= 0.02 and bid < ask then
                                     round_entries[cond] = used + 1
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
                                         price = fmt_px(bid),
-                                        reason = "calm-mid-drift",
+                                        reason = "calm-mid-spot-drift-v2",
                                     }
                                     break
                                 end

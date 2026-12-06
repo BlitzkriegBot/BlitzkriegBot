@@ -1,7 +1,8 @@
 # panic_btc_60s_dominance_maker
 
-**Panic BTC 60s Dominance Follow Maker** — `Panic (25-230s Left)`
+[Panic / High-Vol (20-190s Left)] During elevated volatility (vol60 >= 10 bps), buys 0.50-0.78 contracts backed by strong 60s spot drive (>= 10 bps), >= 8 bps open lead, and >= 3 bps 15s continuation as pure Maker.
 
-- **Execution**: Pure 0%-fee Maker entry (`entry_maker = true`) + `@almach` hold-to-settlement (`holds_to_settlement = true`, `bk_thesis_death = false`).
-- **Signal**: Panic-exempt Maker (0.48-0.89) when BTC displaces >= 20 bps (60s) & >= 10 bps (15s) and asset 5s >= 2 bps.
-- **107-Round 5m OOS Backtest (50/50 Train/Val, 10 shares, conservative touch-fill)**: N=58 (52/6), 94.8% WR, +90.00 (Tr +81.00 / Va +9.00), PF 5.52.
+- **Version**: `0.2.0`
+- **Regime**: Panic / High-Vol (20-190s Left)
+- **Entry**: Pure 0%-fee Maker (`entry_maker: true`), holds to settlement (`holds_to_settlement: true`)
+- **Signal**: `if vol60 >= 10 and s_open >= 8 and sr60 >= 10 and sr15 >= 3 then signal_ok = true end`

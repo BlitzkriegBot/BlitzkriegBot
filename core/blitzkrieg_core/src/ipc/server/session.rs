@@ -175,6 +175,9 @@ pub async fn run(
             config.maker_entry_stale_ttl_ms, config.maker_entry_max_drift
         );
     }
+    if config.venue_supported_round_secs.is_empty() {
+        config.venue_supported_round_secs = registry.supported_round_secs_by_venue();
+    }
     let mut core = Core::new(config.clone());
     // issue #1199 R2: was this database file ALREADY on disk before the open?
     // A `false` here means this boot CREATED the file (and possibly its
@@ -778,14 +781,14 @@ pub async fn run(
             .into_iter()
             .map(|(v, d)| (resolve_source(&v), d))
             .collect();
-        // The global family sorts FIRST within a venue: the instance every
-        // deployment has always run keeps its duration, and the extra families
-        // are additions beside that primary, never a replacement of it.
+        // Each venue's preferred family sorts FIRST within that venue (prefer
+        // 300s/5m when supported, else the venue's own primary duration), and
+        // any extra families are additions beside it.
         pairs.sort_by(|a, b| {
             a.0.cmp(&b.0).then_with(|| {
-                (a.1 != config.default_round_duration_sec)
-                    .cmp(&(b.1 != config.default_round_duration_sec))
-                    .then(a.1.cmp(&b.1))
+                let pref_a = config.preferred_round_duration_for_venue(&a.0);
+                let pref_b = config.preferred_round_duration_for_venue(&b.0);
+                (a.1 != pref_a).cmp(&(b.1 != pref_b)).then(a.1.cmp(&b.1))
             })
         });
         pairs.dedup();
@@ -844,7 +847,7 @@ pub async fn run(
             if let Err(e) = disc.start(host.clone(), cfg).await {
                 eprintln!("blitzkrieg-core: discovery start failed for {venue}@{duration}s: {e}");
             } else {
-                if *duration == config.default_round_duration_sec {
+                if *duration == config.preferred_round_duration_for_venue(venue) {
                     eprintln!("blitzkrieg-core: discovery started for {venue}");
                 } else {
                     eprintln!(
@@ -978,6 +981,11 @@ pub async fn run(
             watchdog_notify,
             now_ms(),
         );
+        let eval_coalesce_ms: u64 = if config.low_spec_mode {
+            crate::host_profile::LOW_SPEC_EVAL_COALESCE_MS
+        } else {
+            0
+        };
         tokio::spawn(async move {
             // Maintenance is deadline-scheduled: a busy kernel keeps the plain
             // `tick_ms` cadence, a quiet one sleeps to its next clock deadline
@@ -985,11 +993,23 @@ pub async fn run(
             // every 10 ms for nothing.
             let tick = tick_ms.max(10);
             let mut next_housekeeping = tokio::time::Instant::now();
+            let mut last_eval_at: Option<tokio::time::Instant> = None;
             loop {
                 let run_housekeeping = tokio::select! {
                     _ = eval_notify.notified() => tokio::time::Instant::now() >= next_housekeeping,
                     _ = tokio::time::sleep_until(next_housekeeping) => true,
                 };
+                // On low-spec hosts (<= 2 vCPU / <= 4 GB RAM), coalesce rapid WS
+                // book/spot bursts before taking `core.lock()` for `engine_evaluate`
+                // so the single mutex is not starved by 20–100 Hz tick storms.
+                if !run_housekeeping
+                    && eval_coalesce_ms > 0
+                    && let Some(prev) = last_eval_at
+                    && let Some(rem) = std::time::Duration::from_millis(eval_coalesce_ms)
+                        .checked_sub(prev.elapsed())
+                {
+                    tokio::time::sleep(rem).await;
+                }
                 let now = now_ms();
                 watchdog.beat(now);
                 if run_housekeeping {
@@ -1021,7 +1041,12 @@ pub async fn run(
                 // kernel busy, never sleep past one plain cadence step.
                 let wake = c.next_live_maintenance_ms(now);
                 drop(c);
+                // Yield after releasing the core mutex so waiting WS ingest tasks
+                // and IPC handlers on sibling worker threads acquire the lock
+                // immediately instead of being starved by back-to-back eval passes.
+                tokio::task::yield_now().await;
                 let at = tokio::time::Instant::now();
+                last_eval_at = Some(at);
                 if run_housekeeping {
                     let delay = crate::service::maintenance_delay_ms(tick, now, wake);
                     next_housekeeping = at + std::time::Duration::from_millis(delay);

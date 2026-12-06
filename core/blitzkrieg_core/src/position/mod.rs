@@ -114,6 +114,12 @@ pub struct PositionConfig {
     /// The default `1` is the historical behaviour byte for byte: the same
     /// entries, the same "Already in {asset}" refusal text.
     pub max_positions_per_asset: u32,
+    /// Maximum concurrent same-direction (UP or DOWN) positions + live opening
+    /// BUY orders allowed per account within the same 5m/15m round (`0` =
+    /// disabled; default `2`). Prevents correlated BTC/ETH/SOL/XRP beta
+    /// stacking by multiple strategies in a single round.
+    #[serde(default = "default_max_same_direction_per_round")]
+    pub max_same_direction_per_round: usize,
     /// Absolute daily-loss cap in USD. `0` = no absolute cap: the relative cap
     /// below is then the whole budget. Kept because an operator may want a hard
     /// dollar number regardless of account size.
@@ -169,6 +175,17 @@ fn default_true() -> bool {
     true
 }
 
+/// Production default cap on same-direction live positions/orders per round
+/// (`BK_RISK_MAX_SAME_DIR_PER_ROUND`, `0` disables). Kept at `0` in
+/// `PositionConfig::default()` so synthetic in-process unit tests that place
+/// 3+ orders in one dummy round slot remain neutral, and armed to `2` by
+/// `blitzkrieg-core` launcher boot.
+pub const DEFAULT_MAX_SAME_DIRECTION_PER_ROUND: usize = 2;
+
+fn default_max_same_direction_per_round() -> usize {
+    0
+}
+
 impl PositionConfig {
     /// Apply the CLI `--exit-*` override layer onto an account/global config.
     /// `Some` fields win; `None` leaves the incoming value untouched, so an
@@ -206,6 +223,7 @@ impl Default for PositionConfig {
             account_max_positions: std::collections::HashMap::new(),
             // #363: the historical one-per-asset gate, now a number.
             max_positions_per_asset: 1,
+            max_same_direction_per_round: default_max_same_direction_per_round(),
             // Off by default; the relative budget below carries the protection.
             max_daily_loss_usd: Decimal::ZERO,
             // 20% of the day's opening cash equity. Meaningful on any account

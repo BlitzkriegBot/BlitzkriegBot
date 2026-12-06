@@ -264,6 +264,10 @@ impl ExitConfig {
             // (e.g. 180s scaled to 60s on 5m) must not immediately trigger a
             // `TimeExit` milliseconds after entry.
             min_time_left_sec: 0,
+            // Pure Post-Only Maker exit (-1 disables maker->taker escalation)
+            // so backstop take-profit on low-entry positions never pays taker
+            // fees.
+            exit_maker_timeout_ms: -1,
             ..self.clone()
         }
     }

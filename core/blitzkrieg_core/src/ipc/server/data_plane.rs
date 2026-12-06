@@ -98,10 +98,11 @@ impl DataPlaneRuntime {
         accounts: &[crate::account::Account],
         registry: &crate::market::registry::MarketPluginRegistry,
     ) -> Self {
-        let global = config.default_round_duration_sec;
+        let preferred = config.default_round_duration_sec;
         let mut pairs = std::collections::BTreeSet::new();
         for p in actives {
-            pairs.insert((p.name().to_string(), global));
+            let dur = venue_preferred_duration(p.as_ref(), preferred);
+            pairs.insert((p.name().to_string(), dur));
         }
         for a in accounts {
             for &dur in &a.rounds {
@@ -154,7 +155,7 @@ impl DataPlaneRuntime {
             feed_ws_enabled: config.feed_ws_enabled,
             discovery_enabled: config.engine_enabled && config.discovery_enabled,
             discovery_assets: config.assets.clone(),
-            discovery_round_duration_sec: global,
+            discovery_round_duration_sec: preferred,
             discovery_mounted: std::sync::Arc::new(std::sync::Mutex::new(pairs)),
             soft_unloaded_polling_instances: std::sync::Arc::new(
                 std::sync::atomic::AtomicUsize::new(0),
@@ -665,4 +666,18 @@ pub(super) fn canonical_family_duration(dur: i64) -> i64 {
     } else {
         dur
     }
+}
+
+/// Resolve the preferred discovery round duration for `plugin`.
+/// Prefers `preferred` (default 300s / 5m) when the plugin supports it or
+/// declares no restriction; otherwise selects the plugin's own supported
+/// duration (e.g. 900s for Kalshi) without locking every venue to 300s.
+pub(super) fn venue_preferred_duration(
+    plugin: &dyn blitzkrieg_market_api::MarketPlugin,
+    preferred: i64,
+) -> i64 {
+    crate::service::select_preferred_round_duration(
+        plugin.supported_round_secs().as_deref(),
+        preferred,
+    )
 }

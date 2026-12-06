@@ -96,3 +96,185 @@ fn share_band_for_empty_map_matches_global() {
     assert!(config.account_max_shares.is_empty());
     assert!(config.account_market_plugins.is_empty());
 }
+
+#[test]
+fn preferred_round_duration_for_venue_prefers_300_without_locking_non_5m_venues() {
+    let mut config = CoreConfig::default();
+    assert_eq!(config.default_round_duration_sec, 300);
+    config
+        .venue_supported_round_secs
+        .insert("polymarket".into(), vec![300, 900, 3600, 86400]);
+    config
+        .venue_supported_round_secs
+        .insert("kalshi".into(), vec![900]);
+
+    assert_eq!(config.preferred_round_duration_for_venue("polymarket"), 300);
+    assert_eq!(config.preferred_round_duration_for_venue("kalshi"), 900);
+    // Venues without a fixed round table (predictfun) use the preferred 300s.
+    assert_eq!(config.preferred_round_duration_for_venue("predictfun"), 300);
+    assert_eq!(config.preferred_round_duration_for_venue(""), 300);
+}
+
+#[test]
+fn current_rounds_view_shows_kalshi_900s_and_predictfun_long_dated_markets_under_5m_default() {
+    use crate::account::{Account, AccountLedgers, AccountStatus};
+    use crate::engine::{DataEvent, Engine};
+    use crate::model::{AccountId, CryptoMarket};
+    use crate::service::Core;
+    use rust_decimal_macros::dec;
+
+    let mut cfg = CoreConfig::default();
+    assert_eq!(cfg.default_round_duration_sec, 300);
+    cfg.venue_supported_round_secs
+        .insert("kalshi".into(), vec![900]);
+
+    let now = 1_796_400_000_000i64;
+    let make_acct = |id: &str, venue: &str| Account {
+        id: AccountId::from(id),
+        name: id.into(),
+        market_type: blitzkrieg_market_api::MarketType::Prediction,
+        status: AccountStatus::Active,
+        credential_keys: Default::default(),
+        venue: venue.into(),
+        trading_enabled: true,
+        strategies: Vec::new(),
+        rounds: Vec::new(),
+        opening_equity: None,
+        updated_at_ms: now,
+    };
+    let book = AccountLedgers::new(
+        vec![
+            make_acct("kalshi_acct", "kalshi"),
+            make_acct("predict_acct", "predictfun"),
+        ],
+        AccountId::from("kalshi_acct"),
+    );
+    let mut core = Core::with_account_book(cfg.clone(), book);
+    core.enable_engine(Engine::new(cfg.engine_config()));
+
+    // Kalshi 15m market (expires in 600s) + PredictFun long-dated market (expires in 6h)
+    core.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![
+                CryptoMarket {
+                    asset: "BTC".into(),
+                    condition_id: "KXBTC15M-1".into(),
+                    question_id: "KXBTC15M-1".into(),
+                    up_token_id: "KXBTC15M-1".into(),
+                    down_token_id: "KXBTC15M-1:no".into(),
+                    up_price: dec!(0.55),
+                    down_price: dec!(0.45),
+                    expires_at_ms: now + 600_000,
+                    round_slot: (now + 600_000) / 1000 / 900,
+                    round_duration_sec: 900,
+                    archive_verdict: false,
+                    venue: "kalshi".into(),
+                    neg_risk: false,
+                    question: "BTC up in 15m?".into(),
+                },
+                CryptoMarket {
+                    asset: "BTC".into(),
+                    condition_id: "PF-BTC-1".into(),
+                    question_id: "PF-BTC-1".into(),
+                    up_token_id: "pf-up".into(),
+                    down_token_id: "pf-dn".into(),
+                    up_price: dec!(0.62),
+                    down_price: dec!(0.38),
+                    expires_at_ms: now + 6 * 3_600_000,
+                    round_slot: (now + 6 * 3_600_000) / 1000 / 300,
+                    round_duration_sec: 300,
+                    archive_verdict: false,
+                    venue: "predictfun".into(),
+                    neg_risk: false,
+                    question: "Will Bitcoin close above $100k?".into(),
+                },
+            ],
+            now_ms: now,
+        },
+        now,
+    );
+
+    let rounds = core.current_rounds_view(now);
+    let kalshi = rounds
+        .iter()
+        .find(|r| r.account_id == "kalshi_acct")
+        .expect("kalshi currentRound present");
+    assert_eq!(kalshi.duration_sec, 900);
+    assert_eq!(kalshi.prices.len(), 1, "kalshi BTC market must render");
+    assert_eq!(kalshi.prices[0].asset, "BTC");
+    assert_eq!(kalshi.prices[0].venue, "kalshi");
+
+    let predict = rounds
+        .iter()
+        .find(|r| r.account_id == "predict_acct")
+        .expect("predictfun currentRound present");
+    assert_eq!(
+        predict.prices.len(),
+        1,
+        "predictfun long-dated binary market must not be dropped by 2x5m cap"
+    );
+    assert_eq!(predict.prices[0].asset, "BTC");
+    assert_eq!(predict.prices[0].venue, "predictfun");
+
+    // FamilyFeedPlane must also mark kalshi@900 live so Kalshi orderbook feed subscribes.
+    let plane = core.family_feed_inspect();
+    assert!(
+        plane
+            .live_families
+            .iter()
+            .any(|f| f.venue == "kalshi" && f.duration_sec == 900),
+        "kalshi@900 must be live in FamilyFeedPlane, got: {:?}",
+        plane.live_families
+    );
+
+    // Core::account_round_duration must resolve Kalshi to 900s (never locked to 300s).
+    assert_eq!(core.account_round_duration("kalshi_acct"), 900);
+    assert_eq!(core.account_round_duration("predict_acct"), 300);
+
+    // Setting an unsupported 300s on a Kalshi account must be rejected.
+    let mut cfg_set = CoreConfig {
+        allowed_round_secs: vec![300, 900],
+        ..Default::default()
+    };
+    cfg_set
+        .venue_supported_round_secs
+        .insert("kalshi".into(), vec![900]);
+    let mut core_set = Core::with_account_book(
+        cfg_set,
+        AccountLedgers::new(
+            vec![make_acct("kalshi_acct", "kalshi")],
+            AccountId::from("kalshi_acct"),
+        ),
+    );
+    let readout = crate::service::round_duration_readout(&core_set);
+    assert_eq!(readout.per_account.get("kalshi_acct").copied(), Some(900));
+    assert!(!readout.persisted);
+    let err = core_set
+        .apply_round_duration_set(
+            &crate::schema::SetRoundDurationParams {
+                account_id: "kalshi_acct".into(),
+                duration_sec: Some(300),
+                reset: false,
+                reason: None,
+            },
+            "test",
+            now,
+        )
+        .expect_err("kalshi must reject unsupported 300s");
+    assert!(err.message.contains("not supported by venue `kalshi`"));
+
+    // Resetting a Kalshi account returns Kalshi's preferred 900s, never 300s.
+    let reset_res = core_set
+        .apply_round_duration_set(
+            &crate::schema::SetRoundDurationParams {
+                account_id: "kalshi_acct".into(),
+                duration_sec: None,
+                reset: true,
+                reason: None,
+            },
+            "test",
+            now,
+        )
+        .expect("reset succeeds");
+    assert_eq!(reset_res.next_session_sec, 900);
+}

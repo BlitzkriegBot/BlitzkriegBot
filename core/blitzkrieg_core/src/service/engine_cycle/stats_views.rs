@@ -1004,7 +1004,6 @@ impl Core {
             return Vec::new();
         };
         let scanner = engine.scanner();
-        let process_default = self.config.round_duration_sec;
 
         let mut out = Vec::new();
         for acct in self.accounts.account_list() {
@@ -1015,7 +1014,7 @@ impl Core {
                 .account_round_durations
                 .get(&account_id)
                 .copied()
-                .unwrap_or(process_default);
+                .unwrap_or_else(|| self.config.preferred_round_duration_for_venue(&venue));
             if duration_sec <= 0 {
                 continue;
             }
@@ -1054,7 +1053,7 @@ impl Core {
             // Next-tier rows expire later, so "soonest future end per asset"
             // keeps the window being traded. The 2× family-length cap matches
             // discovery's "this is a round, not a strike ladder" guard.
-            let mut candidates: Vec<&crate::model::CryptoMarket> = scanner
+            let venue_rows: Vec<&crate::model::CryptoMarket> = scanner
                 .markets()
                 .iter()
                 .filter(|m| {
@@ -1069,10 +1068,17 @@ impl Core {
                     if !venue.is_empty() && m.venue != venue {
                         return false;
                     }
-                    let left = m.expires_at_ms - now;
-                    left > 0 && left <= 2 * duration_sec * 1000
+                    m.expires_at_ms > now
                 })
                 .collect();
+            let mut candidates: Vec<&crate::model::CryptoMarket> = venue_rows
+                .iter()
+                .copied()
+                .filter(|m| m.expires_at_ms - now <= 2 * duration_sec * 1000)
+                .collect();
+            if candidates.is_empty() {
+                candidates = venue_rows;
+            }
             candidates.sort_by_key(|m| m.expires_at_ms);
             let mut seen_assets = std::collections::HashSet::new();
             let family: Vec<crate::model::CryptoMarket> = candidates

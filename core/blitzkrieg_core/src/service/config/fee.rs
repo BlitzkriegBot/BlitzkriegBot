@@ -130,12 +130,25 @@ pub(crate) fn fee_quote_at(
 pub fn round_duration_readout(core: &Core) -> crate::schema::RoundDurationResult {
     use crate::schema::{RoundDurationOption, RoundDurationResult};
     let effective = core.config().default_round_duration_sec;
-    let per_account: std::collections::BTreeMap<String, i64> = core
+    let persisted = !core.config().account_round_durations.is_empty();
+    let mut per_account: std::collections::BTreeMap<String, i64> = core
         .config()
         .account_round_durations
         .iter()
         .map(|(k, v)| (k.clone(), *v))
         .collect();
+    // Surface venue-resolved durations (e.g. Kalshi → 900s when preferred is 300s)
+    // in `per_account` so the UI displays each account's real active round length
+    // rather than falsely falling back to `effective` (300s).
+    for a in core.accounts().account_list() {
+        let id = a.id.as_str();
+        if !per_account.contains_key(id) {
+            let resolved = core.config().preferred_round_duration_for_venue(&a.venue);
+            if resolved != effective {
+                per_account.insert(id.to_string(), resolved);
+            }
+        }
+    }
     // The declared union the plugins own — the kernel hardcodes nothing
     // (whichever durations appear are exactly what the plugins claimed) and
     // the labels travel the same road (issue 648): the readout renders the
@@ -160,19 +173,9 @@ pub fn round_duration_readout(core: &Core) -> crate::schema::RoundDurationResult
             label: None,
         });
     }
-    // `persisted` is `true` when there's a per-account override that was
-    // durably persisted to SQLite (issue #1199: `.env` is read-only, SQLite
-    // is the durable home). When `per_account` is empty, no override was
-    // persisted (either never set, or reset cleared it).
-    let persisted = !per_account.is_empty();
-    // DEFAULT 账户解析后的族：它自己的 per-account 覆盖，没有覆盖就是进程
-    // 默认网格。与 effective_sec 分离是 #1151 的「无 split-brain」契约；
-    // 重启后它从库里读回同一个值（#1272）。
-    //
-    // `next_session_sec` 的合同（schema）是「下一会话 DEFAULT 账户会跑的
-    // 网格」。切换已是秒切秒换，该值与 `engine_active_sec` 相同；切不可再
-    // 填 `effective`（出厂/进程默认，常为 900），否则 get 会在
-    // perAccount.default=300 且倒计时已在 300 时仍报告 nextSessionSec=900。
+    // DEFAULT 账户解析后的族：它自己的 per-account 覆盖，没有覆盖就是按其
+    // 交易所偏好解析后的轮长（支持 5m 则 300s，否则回落该交易所自身支持的
+    // 轮长，不锁死 300s）。
     let engine_active_sec = per_account
         .get(blitzkrieg_market_api::DEFAULT_ACCOUNT_ID)
         .copied()

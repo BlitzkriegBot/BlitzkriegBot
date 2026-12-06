@@ -92,9 +92,9 @@ async fn venue_set_mounts_a_never_booted_venues_data_plane_at_runtime() {
         let registry = crate::market::registry::MarketPluginRegistry::new();
         registry.register(Box::new(VenueLivePlugin {
             discovery: VenueLiveDiscovery {
-                tag: "venuelive".to_string(),
+                tag: "venuelive_runtime_mount".to_string(),
             },
-            name: "venuelive".to_string(),
+            name: "venuelive_runtime_mount".to_string(),
         }));
         (
             Arc::new(AsyncMutex::new(c)),
@@ -129,7 +129,7 @@ async fn venue_set_mounts_a_never_booted_venues_data_plane_at_runtime() {
         &peer,
         &host,
         &data_plane,
-        r#"{"jsonrpc":"2.0","id":1,"method":"account.venue.set","params":{"accountId":"paper","venue":"venuelive","reason":"runtime mount"}}"#
+        r#"{"jsonrpc":"2.0","id":1,"method":"account.venue.set","params":{"accountId":"paper","venue":"venuelive_runtime_mount","reason":"runtime mount"}}"#
             .to_string(),
     )
     .await;
@@ -146,9 +146,9 @@ async fn venue_set_mounts_a_never_booted_venues_data_plane_at_runtime() {
     // without a panic proves the runtime feed's control is installed.
     core.lock()
         .await
-        .subscribe_feed_tokens("venuelive", vec!["tok-a".to_string()]);
+        .subscribe_feed_tokens("venuelive_runtime_mount", vec!["tok-a".to_string()]);
     assert!(
-        data_plane.venue_mounted("venuelive"),
+        data_plane.venue_mounted("venuelive_runtime_mount"),
         "the mount is recorded — a re-bind must not restart the live feed"
     );
 
@@ -167,7 +167,7 @@ async fn venue_set_mounts_a_never_booted_venues_data_plane_at_runtime() {
         })
         .unwrap_or_default();
     assert!(
-        venues.iter().any(|v| v == "venuelive"),
+        venues.iter().any(|v| v == "venuelive_runtime_mount"),
         "the runtime-mounted venue's market must appear in the scanner: {venues:?}"
     );
 
@@ -180,7 +180,7 @@ async fn venue_set_mounts_a_never_booted_venues_data_plane_at_runtime() {
         .lock()
         .expect("venue live discovery cfg poisoned")
         .iter()
-        .filter(|(tag, _)| tag == "venuelive")
+        .filter(|(tag, _)| tag == "venuelive_runtime_mount")
         .map(|(_, cfg)| cfg)
         .next_back()
         .cloned()
@@ -205,7 +205,7 @@ async fn venue_set_mounts_a_never_booted_venues_data_plane_at_runtime() {
         &peer,
         &host,
         &data_plane,
-        r#"{"jsonrpc":"2.0","id":2,"method":"account.venue.set","params":{"accountId":"default","venue":"venuelive","reason":"idempotence"}}"#
+        r#"{"jsonrpc":"2.0","id":2,"method":"account.venue.set","params":{"accountId":"default","venue":"venuelive_runtime_mount","reason":"idempotence"}}"#
             .to_string(),
     )
     .await;

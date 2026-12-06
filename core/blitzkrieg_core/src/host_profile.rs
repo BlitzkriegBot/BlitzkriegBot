@@ -28,14 +28,8 @@ pub const LOW_SPEC_MAX_CORES: usize = 2;
 pub const LOW_SPEC_MAX_RAM_MB: u64 = 4096;
 
 /// Housekeeping tick floor (ms) under `LowSpec` (`eval_notify` still wakes
-/// `engine_evaluate` on book/spot arrival, coalesced over `LOW_SPEC_EVAL_COALESCE_MS`).
+/// `engine_evaluate` immediately on every book/spot arrival with zero delay).
 pub const LOW_SPEC_MIN_TICK_MS: u64 = 50;
-
-/// Minimum interval (ms) between consecutive data-driven `engine_evaluate`
-/// passes under `LowSpec`. Coalesces bursts of high-frequency WS book/spot
-/// ticks so `core.lock()` stays responsive for IPC/WebUI reads and writes on
-/// 1–2 vCPU hosts.
-pub const LOW_SPEC_EVAL_COALESCE_MS: u64 = 50;
 
 /// Periodic 3-way accounting audit cadence (sec) under `LowSpec` (vs 30s default).
 pub const LOW_SPEC_AUDIT_INTERVAL_SEC: i64 = 60;

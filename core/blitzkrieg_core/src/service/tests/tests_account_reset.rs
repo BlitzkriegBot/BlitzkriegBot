@@ -936,6 +936,52 @@ fn account_scoped_reset_rewrites_only_the_target_journal() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Regression: in LIVE mode, a newly mounted account (e.g. `polysimulator`) wakes
+/// at $0.00 and may be audited once before the executor's first balance report
+/// ($16.70) arrives. Adopting that first venue balance must re-anchor the
+/// accounting audit so subsequent audit ticks do NOT treat it as a spent #921
+/// residual and permanently freeze the account.
+#[test]
+fn live_initial_venue_balance_adoption_reanchors_audit_without_freezing() {
+    let book = crate::account::AccountLedgers::new(
+        vec![crate::account::Account {
+            id: crate::account::AccountId::from("polysimulator"),
+            name: "polysimulator".into(),
+            market_type: blitzkrieg_market_api::MarketType::Prediction,
+            status: crate::account::AccountStatus::Active,
+            credential_keys: crate::account::CredentialKeys::default(),
+            venue: "polysimulator".into(),
+            trading_enabled: true,
+            strategies: Vec::new(),
+            rounds: Vec::new(),
+            opening_equity: None,
+            updated_at_ms: 0,
+        }],
+        crate::account::AccountId::from("polysimulator"),
+    );
+    let mut c = Core::with_account_book(
+        CoreConfig {
+            mode: Mode::Live,
+            ..Default::default()
+        },
+        book,
+    );
+
+    // 1. Audit runs while the live book is still at $0.00 (before first venue report).
+    let r0 = c.run_accounting_audit(1_700_000_000_000);
+    assert!(r0.ok, "initial zero audit ok: {r0:?}");
+
+    // 2. First authoritative venue balance arrives ($16.70).
+    c.fold_venue_free("polysimulator", dec!(16.70));
+    assert_eq!(c.ledger().balance(), dec!(16.70));
+
+    // 3. Two consecutive audit ticks must pass cleanly with zero structural freeze.
+    let r1 = c.run_accounting_audit(1_700_000_005_000);
+    assert!(r1.ok, "first post-seed audit must pass: {r1:?}");
+    let r2 = c.run_accounting_audit(1_700_000_010_000);
+    assert!(r2.ok, "second post-seed audit must not trip #921: {r2:?}");
+}
+
 /// issue #941 contract 3 — boot 分家: a DRY boot replays ONLY the dry side's
 /// file and seeds a fresh account; a LIVE boot replays ONLY the live side's
 /// file (and skips the seed even when the dry side has a journal — the two

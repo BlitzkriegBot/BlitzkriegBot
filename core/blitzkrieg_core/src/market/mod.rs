@@ -647,6 +647,9 @@ pub async fn apply_credentials_set(
             ),
         )
     })?;
+    // Mirror the updated credentials into the live process environment so a
+    // runtime hot-mounted executor can read them immediately without a restart.
+    crate::db::credentials::sync_process_env(&vars, &reset_keys);
     tracing::info!(
         target: "risk",
         actor = %actor,

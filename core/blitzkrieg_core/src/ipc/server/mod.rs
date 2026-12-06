@@ -288,12 +288,69 @@ impl AcceptErrState {
 /// account; §12.2's K-line subscription set shares the same scope and dies
 /// with the same connection — the Arc lets the event-forwarding task read
 /// the set concurrently while `handle_line` mutates it).
+#[derive(Clone, Default)]
+pub(super) struct LiveExecutorRuntime {
+    pub(super) may_trade: bool,
+    pub(super) markets: Vec<String>,
+    pub(super) concrete_host: Option<crate::market::host::CoreHost>,
+    pub(super) mounted: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+}
+
+impl LiveExecutorRuntime {
+    pub(super) fn mark_mounted(&self, venue: &str) {
+        self.mounted
+            .lock()
+            .expect("live executor set poisoned")
+            .insert(venue.to_string());
+    }
+
+    /// Hot-mount a venue's live order executor at runtime when the session
+    /// already carries `may_trade` (Live mode). Dry / ReadOnly sessions have
+    /// `may_trade = false` and return immediately, preserving E12-e.
+    pub(super) async fn ensure_mounted(
+        &self,
+        plugin: &dyn blitzkrieg_market_api::MarketPlugin,
+    ) -> bool {
+        if !self.may_trade {
+            return false;
+        }
+        let venue = plugin.name();
+        if self
+            .mounted
+            .lock()
+            .expect("live executor set poisoned")
+            .contains(venue)
+        {
+            return false;
+        }
+        let (Some(exec), Some(ch)) = (plugin.executor(), self.concrete_host.as_ref()) else {
+            return false;
+        };
+        let cfg = blitzkrieg_market_api::ExecutorConfig {
+            markets: self.markets.clone(),
+        };
+        match exec.start(Arc::new(ch.for_plugin(venue)), cfg).await {
+            Ok(()) => {
+                self.mark_mounted(venue);
+                tracing::info!(venue = %venue, "live order executor hot-mounted at runtime");
+                eprintln!("blitzkrieg-core: live order executor hot-mounted for {venue}");
+                true
+            }
+            Err(e) => {
+                tracing::warn!(venue = %venue, error = %e, "live order executor hot-mount skipped/failed");
+                false
+            }
+        }
+    }
+}
+
 struct SessionState {
     session_active: Option<AccountId>,
     kline_subs: std::sync::Arc<
         std::sync::Mutex<std::collections::HashSet<(String, crate::kline::KlineInterval)>>,
     >,
     read_cache: Arc<ReadCache>,
+    live_executors: LiveExecutorRuntime,
 }
 
 impl Default for SessionState {
@@ -302,6 +359,7 @@ impl Default for SessionState {
             session_active: None,
             kline_subs: Default::default(),
             read_cache: Arc::new(ReadCache::disabled()),
+            live_executors: LiveExecutorRuntime::default(),
         }
     }
 }
@@ -450,16 +508,16 @@ async fn handle_line(
                 .await
         }
         method::MARKET_PLUGIN_GET => {
-            handlers::market::handle_market(method, core, registry, peer, params).await
+            handlers::market::handle_market(method, core, registry, peer, session, params).await
         }
         method::MARKET_PLUGIN_SET => {
-            handlers::market::handle_market(method, core, registry, peer, params).await
+            handlers::market::handle_market(method, core, registry, peer, session, params).await
         }
         method::MARKET_CREDENTIALS_STATUS => {
-            handlers::market::handle_market(method, core, registry, peer, params).await
+            handlers::market::handle_market(method, core, registry, peer, session, params).await
         }
         method::MARKET_CREDENTIALS_SET => {
-            handlers::market::handle_market(method, core, registry, peer, params).await
+            handlers::market::handle_market(method, core, registry, peer, session, params).await
         }
         method::SYSTEM_RESET_TRADING => {
             handlers::system::handle_system(method, core, peer, update_state, session, params).await
@@ -667,7 +725,9 @@ async fn handle_line(
             if let Some(cached) = session.read_cache.get(CacheSlot::MarketList, now) {
                 Ok(cached)
             } else {
-                let r = handlers::market::handle_market(method, core, registry, peer, params).await;
+                let r =
+                    handlers::market::handle_market(method, core, registry, peer, session, params)
+                        .await;
                 if let Ok(ref v) = r {
                     session
                         .read_cache

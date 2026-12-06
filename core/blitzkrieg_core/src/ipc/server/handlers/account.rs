@@ -272,6 +272,7 @@ pub(crate) async fn handle_account(
         method::ACCOUNT_VENUE_SET => {
             typed(params, |p: AccountVenueSetParams| {
                 let core = core.clone();
+                let live_executors = session.live_executors.clone();
                 async move {
                     let actor = match peer {
                         PeerAuth::SameUid { uid } => format!("uid:{uid}"),
@@ -387,6 +388,12 @@ pub(crate) async fn handle_account(
                             }
                             runtime_enabled = true;
                         }
+                    }
+                    if !venue.is_empty()
+                        && let Some(plugin) = registry.get(venue)
+                        && live_executors.ensure_mounted(plugin.as_ref()).await
+                    {
+                        runtime_enabled = true;
                     }
                     Ok(serde_json::to_value(AccountVenueSetResult {
                         account_id: id.as_str().to_string(),
@@ -783,6 +790,7 @@ pub(crate) async fn handle_account(
         method::ACCOUNT_CREATE => {
             typed(params, |p: AccountCreateParams| {
                 let core = core.clone();
+                let live_executors = session.live_executors.clone();
                 async move {
                     let actor = p.actor.clone().unwrap_or_else(|| match peer {
                         PeerAuth::SameUid { uid } => format!("uid:{uid}"),
@@ -886,6 +894,13 @@ pub(crate) async fn handle_account(
                             ACCOUNT_CREATE_CORE_LOCK_TIMEOUT,
                         )
                         .await?;
+                    }
+                    if let Some(v) = venue
+                        && !v.is_empty()
+                        && let Some(plugin) = registry.get(v)
+                        && live_executors.ensure_mounted(plugin.as_ref()).await
+                    {
+                        runtime_enabled = true;
                     }
                     Ok(serde_json::to_value(AccountCreateResult {
                         id: id.as_str().to_string(),

@@ -69,6 +69,7 @@ async fn spawn_on(
         host,
         data_plane,
         Arc::new(ReadCache::disabled()),
+        LiveExecutorRuntime::default(),
     );
     client
 }

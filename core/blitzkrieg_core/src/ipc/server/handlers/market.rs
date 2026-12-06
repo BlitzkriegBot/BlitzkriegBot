@@ -1,4 +1,4 @@
-use super::super::{PeerAuth, typed};
+use super::super::{PeerAuth, SessionState, typed};
 use super::prelude::*;
 use crate::schema::*;
 
@@ -14,6 +14,7 @@ pub(crate) async fn handle_market(
     core: &Arc<AsyncMutex<Core>>,
     registry: &crate::market::registry::MarketPluginRegistry,
     peer: &PeerAuth,
+    session: &mut SessionState,
     params: Value,
 ) -> Result<Value, (i32, String, Option<ErrorData>)> {
     match method {
@@ -47,6 +48,7 @@ pub(crate) async fn handle_market(
         method::MARKET_CREDENTIALS_SET => {
             typed(params, |p: SetCredentialsParams| {
                 let core = core.clone();
+                let live_executors = session.live_executors.clone();
                 async move {
                     let actor = match peer {
                         PeerAuth::SameUid { uid } => format!("uid:{uid}"),
@@ -55,6 +57,11 @@ pub(crate) async fn handle_market(
                     let update =
                         crate::market::apply_credentials_set(registry, &core, &p, &actor, now_ms())
                             .await?;
+                    if !p.reset
+                        && let Some(plugin) = registry.get(&update.plugin)
+                    {
+                        let _ = live_executors.ensure_mounted(plugin.as_ref()).await;
+                    }
                     Ok(serde_json::to_value(update).unwrap_or(Value::Null))
                 }
             })

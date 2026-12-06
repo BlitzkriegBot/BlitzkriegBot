@@ -185,6 +185,7 @@ export interface RiskSetExitBody {
   stopMinTimeLeftSec?: number
   stopMaxSpread?: string | number
   stopRequireSpotFlip?: boolean
+  resetDefaults?: boolean
   reason?: string
 }
 

@@ -138,6 +138,9 @@ pub struct SetExitParams {
     /// 止损需现货翻转（出厂 false）。
     #[serde(default)]
     pub stop_require_spot_flip: Option<bool>,
+    /// 一键还原出厂默认：为 true 时以 `ExitConfig::default()` 覆盖全部退出参数。
+    #[serde(default)]
+    pub reset_defaults: bool,
     /// Free-text note from the caller, echoed into the audit line.
     #[serde(default)]
     pub reason: Option<String>,
@@ -187,6 +190,61 @@ impl SetExitParams {
             && self.stop_min_time_left_sec.is_none()
             && self.stop_max_spread.is_none()
             && self.stop_require_spot_flip.is_none()
+            && !self.reset_defaults
+    }
+
+    /// Build a full patch populated from `cfg` (used by `resetDefaults: true` so
+    /// the frontend never duplicates Rust's `ExitConfig::default()` values).
+    pub fn from_exit_config(
+        cfg: &crate::exit_policy::ExitConfig,
+        account_id: Option<String>,
+        reason: Option<String>,
+    ) -> Self {
+        Self {
+            account_id,
+            stop_loss_pct: Some(cfg.stop_loss_pct),
+            take_profit_pct: Some(cfg.take_profit_pct),
+            ceiling_tp_price: Some(cfg.ceiling_tp_price),
+            floor_stop_price: Some(cfg.floor_stop_price),
+            holder_stop_pct: Some(cfg.holder_stop_pct),
+            holder_breakeven_trigger_pct: Some(cfg.holder_breakeven_trigger_pct),
+            force_exit_sec: Some(cfg.force_exit_sec),
+            min_time_left_sec: Some(cfg.min_time_left_sec),
+            simple_exit_enabled: Some(cfg.simple_exit_enabled),
+            dynamic_stop_enabled: Some(cfg.dynamic_stop_enabled),
+            stop_tighten_start_sec: Some(cfg.stop_tighten_start_sec),
+            stop_min_pct: Some(cfg.stop_min_pct),
+            trailing_enabled: Some(cfg.trailing_enabled),
+            trailing_min_high_pct: Some(cfg.trailing_min_high_pct),
+            min_trail_pct: Some(cfg.min_trail_pct),
+            proportional_trail_enabled: Some(cfg.proportional_trail_enabled),
+            proportional_trail_pct: Some(cfg.proportional_trail_pct),
+            proportional_trail_min_pct: Some(cfg.proportional_trail_min_pct),
+            proportional_trail_min_giveback_pct: Some(cfg.proportional_trail_min_giveback_pct),
+            tight_stop_enabled: Some(cfg.tight_stop_enabled),
+            tight_stop_pct: Some(cfg.tight_stop_pct),
+            ratchet_enabled: Some(cfg.ratchet_enabled),
+            ratchet_confirm_ticks: Some(cfg.ratchet_confirm_ticks),
+            ratchet_confirm_tolerance_pct: Some(cfg.ratchet_confirm_tolerance_pct),
+            max_bid_wick_pct: Some(cfg.max_bid_wick_pct),
+            max_last_price_age_sec: Some(cfg.max_last_price_age_sec),
+            stale_profit_pct: Some(cfg.stale_profit_pct),
+            stale_profit_bid_unchanged_sec: Some(cfg.stale_profit_bid_unchanged_sec),
+            stagnant_profit_pct: Some(cfg.stagnant_profit_pct),
+            stagnant_duration_sec: Some(cfg.stagnant_duration_sec),
+            depth_collapse_threshold_pct: Some(cfg.depth_collapse_threshold_pct),
+            exit_grace_sec: Some(cfg.exit_grace_sec),
+            maker_exits_for_tp_only: Some(cfg.maker_exits_for_tp_only),
+            maker_first_exit_enabled: Some(cfg.maker_first_exit_enabled),
+            strategy_exit_maker_first: Some(cfg.strategy_exit_maker_first),
+            exit_maker_timeout_ms: Some(cfg.exit_maker_timeout_ms),
+            max_book_age_sec: Some(cfg.max_book_age_sec),
+            stop_min_time_left_sec: Some(cfg.stop_min_time_left_sec),
+            stop_max_spread: Some(cfg.stop_max_spread),
+            stop_require_spot_flip: Some(cfg.stop_require_spot_flip),
+            reset_defaults: true,
+            reason,
+        }
     }
 }
 

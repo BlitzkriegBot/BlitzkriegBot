@@ -175,4 +175,50 @@ async fn risk_set_exit_writes_the_triple_and_names_each_change() {
             .contains("at least one"),
         "an empty patch is refused: {empty}"
     );
+
+    // resetDefaults restores all fields to ExitConfig::default() and is idempotent.
+    let reset = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":7,"method":"risk.setExit","params":{"accountId":"default","resetDefaults":true,"reason":"panel reset"}}"#.to_string(),
+    )
+    .await;
+    assert!(
+        reset.get("error").is_none(),
+        "resetDefaults succeeds: {reset}"
+    );
+    let read_reset = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":8,"method":"risk.limits","params":{}}"#.to_string(),
+    )
+    .await;
+    assert_eq!(
+        read_reset["result"]["exit"]["stopLossPct"],
+        serde_json::json!(12.0),
+        "resetDefaults restores stopLossPct: {read_reset}"
+    );
+    assert_eq!(
+        read_reset["result"]["exit"]["holderStopPct"],
+        serde_json::json!(60.0),
+        "resetDefaults restores holderStopPct: {read_reset}"
+    );
+    assert_eq!(
+        read_reset["result"]["exit"]["holderBreakevenTriggerPct"],
+        serde_json::json!("0"),
+        "resetDefaults restores holderBreakevenTriggerPct: {read_reset}"
+    );
+    let reset_again = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":9,"method":"risk.setExit","params":{"accountId":"default","resetDefaults":true}}"#.to_string(),
+    )
+    .await;
+    assert!(
+        reset_again.get("error").is_none(),
+        "idempotent resetDefaults succeeds without error: {reset_again}"
+    );
 }

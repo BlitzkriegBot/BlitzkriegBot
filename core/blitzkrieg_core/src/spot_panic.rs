@@ -42,9 +42,9 @@ pub const DEFAULT_PANIC_1H_DROP_PCT: Decimal = dec!(3.5);
 pub const DEFAULT_PANIC_24H_DROP_PCT: Decimal = dec!(7.0);
 pub const DEFAULT_ELEVATED_1H_MOVE_PCT: Decimal = dec!(2.0);
 pub const DEFAULT_ELEVATED_SIZE_SCALE: Decimal = dec!(0.50);
-pub const DEFAULT_BID_DRAIN_PCT: Decimal = dec!(70.0);
-pub const DEFAULT_BID_DRAIN_MIN_BASELINE: Decimal = dec!(50);
-pub const DEFAULT_DRAIN_TOKENS_TRIGGER: usize = 2;
+pub const DEFAULT_BID_DRAIN_PCT: Decimal = dec!(85.0);
+pub const DEFAULT_BID_DRAIN_MIN_BASELINE: Decimal = dec!(200);
+pub const DEFAULT_DRAIN_TOKENS_TRIGGER: usize = 4;
 pub const DEFAULT_COOLDOWN_SECS: i64 = 300;
 /// Minimum time (secs) spent in `Elevated` after stepping down from `Panic`
 /// before `Normal` (`calm/*` strategies) may resume — prevents post-crash
@@ -64,6 +64,8 @@ const WINDOW_15M_MS: i64 = 15 * 60_000;
 const WINDOW_1H_MS: i64 = 60 * 60_000;
 const WINDOW_24H_MS: i64 = 24 * 60 * 60_000;
 const BID_DRAIN_WINDOW_MS: i64 = 15_000;
+const BID_DRAIN_OPEN_WARMUP_MS: i64 = 20_000;
+const BID_DRAIN_MIN_SPOT_MOVE_PCT: Decimal = dec!(0.30);
 const MAX_FAST_SAMPLES: usize = 120;
 const MAX_SLOW_SAMPLES: usize = 1_500;
 const MAX_TRACKED_TOKENS: usize = 128;
@@ -290,6 +292,7 @@ fn parse_pos_dec(raw: Option<String>) -> Option<Decimal> {
 
 #[derive(Debug, Clone)]
 struct BidDepthState {
+    first_seen_at_ms: i64,
     peak_depth: Decimal,
     peak_at_ms: i64,
     last_depth: Decimal,
@@ -843,6 +846,31 @@ impl SpotPanicGuard {
             .is_some_and(|&exp| exp > 0 && exp.saturating_sub(now_ms) <= exempt_ms)
     }
 
+    /// When live anchor spot samples are present, require at least `0.30%` 1m
+    /// spot range before a bid-depth withdrawal may escalate to `Panic`.
+    /// Prevents calm/weekend market-maker quote refreshes from locking the
+    /// system in a 300s `Panic` loop when spot itself is flat.
+    fn has_spot_stress_for_vacuum(&self, now_ms: i64) -> bool {
+        let cutoff = now_ms.saturating_sub(WINDOW_1M_MS);
+        let mut min_p: Option<Decimal> = None;
+        let mut max_p: Option<Decimal> = None;
+        let mut count = 0usize;
+        for (t, p) in &self.fast_samples {
+            if *t >= cutoff && *p > Decimal::ZERO {
+                count += 1;
+                min_p = Some(min_p.map_or(*p, |m| m.min(*p)));
+                max_p = Some(max_p.map_or(*p, |m| m.max(*p)));
+            }
+        }
+        if count < 2 {
+            return true;
+        }
+        let (Some(lo), Some(hi)) = (min_p, max_p) else {
+            return true;
+        };
+        hi > Decimal::ZERO && ((hi - lo) / hi) * dec!(100) >= BID_DRAIN_MIN_SPOT_MOVE_PCT
+    }
+
     /// Feed a live orderbook snapshot's bid-side levels to detect market-wide
     /// bid-depth vacuum (sudden liquidity withdrawal across multiple tokens).
     pub fn on_book_bids(&mut self, token_id: &str, bids: &[(Decimal, Decimal)], now_ms: i64) {
@@ -875,6 +903,7 @@ impl SpotPanicGuard {
             .bid_depths
             .entry(token_id.to_string())
             .or_insert(BidDepthState {
+                first_seen_at_ms: now_ms,
                 peak_depth: depth,
                 peak_at_ms: now_ms,
                 last_depth: depth,
@@ -891,6 +920,12 @@ impl SpotPanicGuard {
         entry.last_depth = depth;
         entry.last_at_ms = now_ms;
 
+        // Exempt newly-opened round tokens during initial MM quote seeding.
+        if now_ms.saturating_sub(entry.first_seen_at_ms) < BID_DRAIN_OPEN_WARMUP_MS {
+            entry.drained_at_ms = None;
+            return;
+        }
+
         if entry.peak_depth >= min_baseline && depth <= entry.peak_depth * drain_ratio_floor {
             entry.drained_at_ms = Some(now_ms);
         } else if entry.peak_depth > Decimal::ZERO && depth >= entry.peak_depth * dec!(0.60) {
@@ -902,13 +937,16 @@ impl SpotPanicGuard {
             .iter()
             .filter(|(tok, st)| {
                 !self.is_token_expiring_soon(tok, now_ms)
+                    && now_ms.saturating_sub(st.first_seen_at_ms) >= BID_DRAIN_OPEN_WARMUP_MS
                     && st
                         .drained_at_ms
                         .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
             })
             .count();
 
-        if recent_drained >= self.cfg.drain_tokens_trigger {
+        if recent_drained >= self.cfg.drain_tokens_trigger
+            && self.has_spot_stress_for_vacuum(now_ms)
+        {
             let reason = format!(
                 "bid_depth_vacuum: {recent_drained} active token(s) lost >={}% top-3 bid depth within {}s",
                 self.cfg.bid_drain_pct,
@@ -975,7 +1013,9 @@ impl SpotPanicGuard {
                                 .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
                     })
                     .count();
-                if still_drained >= self.cfg.drain_tokens_trigger {
+                if still_drained >= self.cfg.drain_tokens_trigger
+                    && self.has_spot_stress_for_vacuum(now_ms)
+                {
                     self.panic_until_ms = now_ms.saturating_add(60_000);
                     return;
                 }
@@ -1326,24 +1366,64 @@ mod tests {
     fn market_wide_bid_depth_vacuum_triggers_panic() {
         let mut g = SpotPanicGuard::default();
         let t0 = 1_700_000_000_000i64;
+        let toks = ["tok-btc-up", "tok-eth-up", "tok-sol-up", "tok-xrp-up"];
 
-        g.on_book_bids("tok-btc-up", &[(dec!(0.50), dec!(200))], t0);
-        g.on_book_bids("tok-eth-up", &[(dec!(0.50), dec!(200))], t0);
+        for tok in toks {
+            g.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t0);
+        }
         assert_eq!(g.level(), SpotPanicLevel::Normal);
 
-        // First token drains 80% -> still Normal (requires 2 tokens by default)
-        g.on_book_bids("tok-btc-up", &[(dec!(0.48), dec!(30))], t0 + 400);
+        // Warm-up guard: draining 6s after round open must NOT trigger Panic
+        for tok in toks {
+            g.on_book_bids(tok, &[(dec!(0.48), dec!(10))], t0 + 6_000);
+        }
         assert_eq!(g.level(), SpotPanicLevel::Normal);
 
-        // Second token drains 85% within 800ms -> Panic Mode immediately
-        g.on_book_bids("tok-eth-up", &[(dec!(0.47), dec!(25))], t0 + 800);
+        // Re-seed depth after warm-up (t1 = t0 + 21s), then drain 3 -> still Normal, 4th -> Panic
+        let t1 = t0 + 21_000;
+        for tok in toks {
+            g.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t1);
+        }
+        for tok in &toks[..3] {
+            g.on_book_bids(tok, &[(dec!(0.48), dec!(20))], t1 + 400);
+        }
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+
+        g.on_book_bids(toks[3], &[(dec!(0.47), dec!(20))], t1 + 800);
         assert_eq!(g.level(), SpotPanicLevel::Panic);
         assert!(g.last_reason().contains("bid_depth_vacuum"));
-        assert_eq!(g.cooldown_remaining_secs(t0 + 800), 300);
+        assert_eq!(g.cooldown_remaining_secs(t1 + 800), 300);
 
         // Subsequent drained ticks count down instead of pinning at 300s
-        g.on_book_bids("tok-eth-up", &[(dec!(0.47), dec!(20))], t0 + 5_800);
-        assert_eq!(g.cooldown_remaining_secs(t0 + 5_800), 295);
+        g.on_book_bids(toks[3], &[(dec!(0.47), dec!(15))], t1 + 5_800);
+        assert_eq!(g.cooldown_remaining_secs(t1 + 5_800), 295);
+    }
+
+    #[test]
+    fn calm_spot_suppresses_bid_depth_vacuum_false_panic() {
+        let mut g = SpotPanicGuard::default();
+        let t0 = 1_700_000_000_000i64;
+        let toks = ["tok-btc-up", "tok-eth-up", "tok-sol-up", "tok-xrp-up"];
+        for tok in toks {
+            g.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t0);
+        }
+        let t1 = t0 + 25_000;
+        // Flat BTC spot (0.05% move): MM quote refresh must NOT trigger Panic
+        g.on_spot("BTC", dec!(60000), t1 - 5_000);
+        g.on_spot("BTC", dec!(59970), t1);
+        for tok in toks {
+            g.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t1);
+        }
+        for tok in toks {
+            g.on_book_bids(tok, &[(dec!(0.48), dec!(10))], t1 + 500);
+        }
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+
+        // Once BTC moves >= 0.30% in 1m, genuine market-wide vacuum DOES trigger Panic
+        g.on_spot("BTC", dec!(59790), t1 + 1_000);
+        g.on_book_bids(toks[0], &[(dec!(0.47), dec!(10))], t1 + 1_200);
+        assert_eq!(g.level(), SpotPanicLevel::Panic);
+        assert!(g.last_reason().contains("bid_depth_vacuum"));
     }
 
     #[test]
@@ -1391,23 +1471,31 @@ mod tests {
     fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
         let mut g = SpotPanicGuard::default();
         let t0 = 1_700_000_000_000i64;
+        let exp_toks = ["tok-exp-1", "tok-exp-2", "tok-exp-3", "tok-exp-4"];
+        let mid_toks = ["tok-mid-1", "tok-mid-2", "tok-mid-3", "tok-mid-4"];
 
         // Tokens expiring in 30s (< 45s default exempt window): MM bid pull must not trigger Panic.
-        g.register_token_expiry("tok-exp-1", t0 + 30_000);
-        g.register_token_expiry("tok-exp-2", t0 + 30_000);
-        g.on_book_bids("tok-exp-1", &[(dec!(0.50), dec!(200))], t0);
-        g.on_book_bids("tok-exp-2", &[(dec!(0.50), dec!(200))], t0);
-        g.on_book_bids("tok-exp-1", &[(dec!(0.40), dec!(10))], t0 + 400);
-        g.on_book_bids("tok-exp-2", &[(dec!(0.40), dec!(10))], t0 + 800);
+        for tok in exp_toks {
+            g.register_token_expiry(tok, t0 + 50_000);
+            g.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t0);
+        }
+        let t1 = t0 + 21_000;
+        for tok in exp_toks {
+            g.on_book_bids(tok, &[(dec!(0.40), dec!(10))], t1);
+        }
         assert_eq!(g.level(), SpotPanicLevel::Normal);
 
-        // Mid-round tokens expiring in 180s (> 45s exempt window): genuine depth vacuum still triggers Panic.
-        g.register_token_expiry("tok-mid-1", t0 + 180_000);
-        g.register_token_expiry("tok-mid-2", t0 + 180_000);
-        g.on_book_bids("tok-mid-1", &[(dec!(0.50), dec!(200))], t0);
-        g.on_book_bids("tok-mid-2", &[(dec!(0.50), dec!(200))], t0);
-        g.on_book_bids("tok-mid-1", &[(dec!(0.45), dec!(20))], t0 + 1_200);
-        g.on_book_bids("tok-mid-2", &[(dec!(0.45), dec!(20))], t0 + 1_500);
+        // Mid-round tokens expiring in 180s (> 45s exempt window) after warm-up: genuine depth vacuum triggers Panic.
+        for tok in mid_toks {
+            g.register_token_expiry(tok, t0 + 200_000);
+            g.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t0);
+        }
+        for tok in mid_toks {
+            g.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t1);
+        }
+        for tok in mid_toks {
+            g.on_book_bids(tok, &[(dec!(0.45), dec!(20))], t1 + 1_200);
+        }
         assert_eq!(g.level(), SpotPanicLevel::Panic);
         assert!(g.last_reason().contains("bid_depth_vacuum"));
     }

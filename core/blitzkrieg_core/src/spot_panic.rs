@@ -994,6 +994,32 @@ impl SpotPanicGuard {
         pct_drop(peak_15m, *cur) < cool_threshold
     }
 
+    fn elevated_trigger_active(&self, now_ms: i64) -> bool {
+        let Some((_, cur)) = self
+            .fast_samples
+            .back()
+            .or_else(|| self.slow_samples.back())
+        else {
+            return false;
+        };
+        if let Some(peak_1m) = self.max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS)
+            && pct_drop(peak_1m, *cur) >= self.cfg.panic_1m_drop_pct / dec!(2)
+        {
+            return true;
+        }
+        if let Some(peak_1h) = self.max_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS)
+            && pct_drop(peak_1h, *cur) >= self.cfg.elevated_1h_move_pct
+        {
+            return true;
+        }
+        if let Some(low_1h) = self.min_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS)
+            && pct_rise(low_1h, *cur) >= self.cfg.elevated_1h_move_pct
+        {
+            return true;
+        }
+        false
+    }
+
     /// Periodic clock advance: enforces stepped `Panic -> Elevated -> Normal`
     /// hysteresis recovery and optional US-session `Elevated` regime floor.
     pub fn tick(&mut self, now_ms: i64) {
@@ -1022,6 +1048,7 @@ impl SpotPanicGuard {
                 let next = if now_ms < self.elevated_until_ms
                     || us_floor
                     || !self.recent_15m_drawdown_cooled(now_ms)
+                    || self.elevated_trigger_active(now_ms)
                 {
                     SpotPanicLevel::Elevated
                 } else {
@@ -1041,7 +1068,8 @@ impl SpotPanicGuard {
                 if us_floor {
                     return;
                 }
-                if !self.recent_15m_drawdown_cooled(now_ms) {
+                if !self.recent_15m_drawdown_cooled(now_ms) || self.elevated_trigger_active(now_ms)
+                {
                     self.elevated_until_ms = now_ms.saturating_add(60_000);
                     return;
                 }
@@ -1356,10 +1384,47 @@ mod tests {
         g.tick(t0 + 600 + 600_000);
         assert_eq!(g.level(), SpotPanicLevel::Elevated);
 
-        // Once 15m drawdown window cools past t0 + 15m -> recovers to Normal
+        // At +16m, 15m drawdown cooled, but 1h drawdown (-2.1% from 60000) is still active -> stays Elevated without flapping
         g.on_spot("BTC", dec!(58740), t0 + 600 + 960_000);
         g.tick(t0 + 600 + 960_000);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
+
+        // Once 1h drawdown window cools past t0 + 1h -> recovers cleanly to Normal
+        g.on_spot("BTC", dec!(58740), t0 + 600 + 3_660_000);
+        g.tick(t0 + 600 + 3_660_000);
         assert_eq!(g.level(), SpotPanicLevel::Normal);
+    }
+
+    #[test]
+    fn elevated_does_not_flap_to_normal_while_1h_surge_is_active() {
+        let mut g = SpotPanicGuard::default();
+        let t0 = 1_700_000_000_000i64;
+        g.on_spot("BTC", dec!(60000), t0);
+        // +4.63% 1h surge triggers Elevated (150s default elevated cooldown)
+        g.on_spot("BTC", dec!(62778), t0 + 120_000);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
+        let _ = g.take_transitions();
+
+        // After 150s elevated cooldown, 1h surge is still active: tick() must extend
+        // cooldown and stay Elevated (zero Normal->Elevated flapping on next spot tick).
+        let t_cd = t0 + 120_000 + 150_000;
+        g.tick(t_cd);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
+        assert!(g.take_transitions().is_empty());
+
+        g.on_spot("BTC", dec!(62778), t_cd + 165);
+        assert_eq!(g.level(), SpotPanicLevel::Elevated);
+        assert!(g.take_transitions().is_empty());
+
+        // Once the initial 60000 sample ages past the 1h window, recovers cleanly to Normal
+        let t_cool = t0 + 3_720_000;
+        g.on_spot("BTC", dec!(62778), t_cool);
+        g.tick(t_cool);
+        assert_eq!(g.level(), SpotPanicLevel::Normal);
+        let transitions = g.take_transitions();
+        assert_eq!(transitions.len(), 1);
+        assert_eq!(transitions[0].from, SpotPanicLevel::Elevated);
+        assert_eq!(transitions[0].to, SpotPanicLevel::Normal);
     }
 
     #[test]

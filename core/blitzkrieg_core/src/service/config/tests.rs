@@ -278,3 +278,87 @@ fn current_rounds_view_shows_kalshi_900s_and_predictfun_long_dated_markets_under
         .expect("reset succeeds");
     assert_eq!(reset_res.next_session_sec, 900);
 }
+
+#[test]
+fn polysimulator_only_deployment_keeps_polymarket_upstream_configured_and_live() {
+    use crate::account::{Account, AccountLedgers, AccountStatus};
+    use crate::model::AccountId;
+    use crate::service::Core;
+
+    let now = 1_796_400_000_000i64;
+    let make_acct = |id: &str, venue: &str| Account {
+        id: AccountId::from(id),
+        name: id.into(),
+        market_type: blitzkrieg_market_api::MarketType::Prediction,
+        status: AccountStatus::Active,
+        credential_keys: Default::default(),
+        venue: venue.into(),
+        trading_enabled: true,
+        strategies: Vec::new(),
+        rounds: Vec::new(),
+        opening_equity: None,
+        updated_at_ms: now,
+    };
+
+    // Case 1: PolySimulator-only account (no account bound to polymarket).
+    let mut cfg = CoreConfig::default();
+    cfg.venue_feed_sources
+        .insert("polysimulator".into(), "polymarket".into());
+    cfg.venue_supported_round_secs
+        .insert("polymarket".into(), vec![300, 900, 3600, 86400]);
+    cfg.venue_supported_round_secs
+        .insert("polysimulator".into(), vec![300, 900, 3600, 86400]);
+    let core = Core::with_account_book(
+        cfg.clone(),
+        AccountLedgers::new(
+            vec![make_acct("polysim_acct", "polysimulator")],
+            AccountId::from("polysim_acct"),
+        ),
+    );
+    let plane = core.family_feed_inspect();
+    assert!(
+        plane.venues_with_accounts.iter().any(|v| v == "polymarket"),
+        "upstream polymarket must be configured when only polysimulator has an account, got {:?}",
+        plane.venues_with_accounts
+    );
+    assert!(
+        plane
+            .live_families
+            .iter()
+            .any(|f| f.venue == "polymarket" && f.duration_sec == 300),
+        "polymarket@300 must be live for polysimulator-only deployment, got {:?}",
+        plane.live_families
+    );
+
+    // Case 2: Mixed deployment where polymarket runs 300s and polysimulator runs 900s.
+    let mut cfg_mixed = cfg;
+    cfg_mixed
+        .account_round_durations
+        .insert("polysim_acct".into(), 900);
+    let core_mixed = Core::with_account_book(
+        cfg_mixed,
+        AccountLedgers::new(
+            vec![
+                make_acct("poly_acct", "polymarket"),
+                make_acct("polysim_acct", "polysimulator"),
+            ],
+            AccountId::from("polysim_acct"),
+        ),
+    );
+    let plane_mixed = core_mixed.family_feed_inspect();
+    assert!(
+        plane_mixed
+            .live_families
+            .iter()
+            .any(|f| f.venue == "polymarket" && f.duration_sec == 300),
+        "polymarket@300 must stay live"
+    );
+    assert!(
+        plane_mixed
+            .live_families
+            .iter()
+            .any(|f| f.venue == "polymarket" && f.duration_sec == 900),
+        "polymarket@900 must also be live to feed polysimulator@900, got {:?}",
+        plane_mixed.live_families
+    );
+}

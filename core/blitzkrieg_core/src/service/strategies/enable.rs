@@ -818,8 +818,16 @@ mod auto_route_tests {
         assert!(en2.contains(&"panic_spot_crush_maker".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
-        // After full cooldown (1800s), tick recovers back to Normal -> re-enables normal makers!
+        // At +1800s (30m), Panic steps down to Elevated while the -2.5% 1h drawdown is still inside the 1h window.
         core.tick(t0 + 1_802_000).expect("tick");
+        assert_eq!(
+            core.spot_panic_guard.regime_wire_name(),
+            "low_liquidity",
+            "should hold Elevated while 1h drawdown remains >= 2%"
+        );
+
+        // Once the 1h window cools (>3600s), tick recovers back to Normal -> re-enables normal makers!
+        core.tick(t0 + 3_662_000).expect("tick");
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"late_favorite".to_string()));
         assert!(en3.contains(&"calm_late_lockin_maker".to_string()));

@@ -51,6 +51,10 @@ pub struct BacktestConfig {
     /// `sweep`), reported in the text render's coordinate-system line (#879).
     /// Empty = the historic single-run path, which prints no such line.
     pub mode: String,
+    /// Enable live-parity Smart Routing during replay: loads the managed
+    /// strategy pool and lets `spot_panic_guard` dynamically switch active
+    /// strategies across Normal / Elevated / Panic / Unsure regimes.
+    pub auto_route: bool,
     /// Progress callback: `(delivered_events, virtual_clock_ms)`, invoked at
     /// most once per wall second. The single producer — the replay loop — has
     /// two consumers: the CLI prints it to stderr, the #353 IPC job registry
@@ -68,6 +72,7 @@ impl std::fmt::Debug for BacktestConfig {
             .field("tail_ms", &self.tail_ms)
             .field("hot_params", &self.hot_params)
             .field("mode", &self.mode)
+            .field("auto_route", &self.auto_route)
             .field("progress", &self.progress.as_ref().map(|_| "<fn>"))
             .finish()
     }
@@ -700,3 +705,59 @@ pub fn json_decimal(v: Option<&Value>) -> Option<Decimal> {
 pub const MAX_TRADE_LINES: usize = 2_000;
 /// Risk alerts / errors kept in the report.
 pub const MAX_MESSAGES: usize = 200;
+
+/// Streaming wrapper around any [`DataSource`] that restricts replay to a
+/// trailing time window (`since_ms`) and optionally filters mixed-family
+/// `RoundMarkets` batches to a single `round_duration_sec` grid.
+pub struct WindowAndGridFilterSource {
+    inner: Box<dyn DataSource>,
+    since_ms: Option<i64>,
+    round_duration_sec: Option<i64>,
+}
+
+impl WindowAndGridFilterSource {
+    pub fn new(
+        inner: Box<dyn DataSource>,
+        since_ms: Option<i64>,
+        round_duration_sec: Option<i64>,
+    ) -> Self {
+        Self {
+            inner,
+            since_ms,
+            round_duration_sec,
+        }
+    }
+}
+
+impl DataSource for WindowAndGridFilterSource {
+    fn next_event(&mut self) -> Option<TimedEvent> {
+        loop {
+            let mut te = self.inner.next_event()?;
+            if let Some(since) = self.since_ms
+                && te.at_ms > 0
+                && te.at_ms < since
+            {
+                continue;
+            }
+            if let Some(grid) = self.round_duration_sec
+                && let DataEvent::RoundMarkets {
+                    ref mut markets, ..
+                } = te.event
+            {
+                markets.retain(|m| m.round_duration_sec == 0 || m.round_duration_sec == grid);
+                if markets.is_empty() {
+                    continue;
+                }
+            }
+            return Some(te);
+        }
+    }
+
+    fn describe(&self) -> String {
+        self.inner.describe()
+    }
+
+    fn stats(&self) -> SourceStats {
+        self.inner.stats()
+    }
+}

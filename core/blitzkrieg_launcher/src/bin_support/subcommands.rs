@@ -146,6 +146,7 @@ fn backtest_once(
             tail_ms,
             hot_params: knobs.to_vec(),
             progress: None,
+            auto_route: false,
             mode: mode.to_string(),
         },
         Box::new(src),

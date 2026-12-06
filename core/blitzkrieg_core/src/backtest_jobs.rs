@@ -24,8 +24,8 @@
 //! prints to stderr — one producer, two consumers.
 
 use crate::backtest::{
-    BacktestConfig, Backtester, EventBacktester, latency_verdict, mode_rung_model, mode_rungs,
-    verdict_basis_nets,
+    BacktestConfig, Backtester, EventBacktester, WindowAndGridFilterSource, latency_verdict,
+    mode_rung_model, mode_rungs, verdict_basis_nets,
 };
 use crate::data_source::open_replay_all;
 use crate::service::CoreConfig;
@@ -45,6 +45,8 @@ const JOB_CAP: usize = 50;
 /// confined to (the CLI keeps its own default; the IPC surface is the
 /// WebUI-reachable one, so it pins the root).
 pub const DEFAULT_DATASET_DIR: &str = "data/onchain";
+pub const DEFAULT_ARCHIVE_DIR: &str = "data/archive";
+pub const LOCAL_ARCHIVE_DATASET_ID: &str = "local_archive_7d";
 
 // ── wire types (the six methods' params) ────────────────────────────────────
 
@@ -84,6 +86,12 @@ pub struct BacktestRunParams {
     /// Enable exactly these strategies (names); default = the live config's
     /// enabled set.
     pub strategies: Option<Vec<String>>,
+    /// Run live-parity Smart Routing (dynamic regime-driven strategy switching).
+    #[serde(default)]
+    pub auto_route: Option<bool>,
+    /// Optional trailing lookback window in days (e.g. 7 for past 7 days).
+    #[serde(default)]
+    pub lookback_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -136,6 +144,8 @@ pub struct BacktestJobs {
     /// tests = a temp dir) and NOT a caller parameter — the WebUI-reachable
     /// surface has no arbitrary-path read or write.
     root: PathBuf,
+    /// Optional real local live-recorded archive directory (`data/archive`).
+    archive_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -180,14 +190,23 @@ impl BacktestJobs {
     /// (`data/onchain`), the same tree the #352 CLI pulls into — so a dataset
     /// pulled from either surface shows up in the other's list.
     pub fn new() -> Self {
-        Self::with_root(PathBuf::from(DEFAULT_DATASET_DIR))
+        Self::with_roots(
+            PathBuf::from(DEFAULT_DATASET_DIR),
+            Some(PathBuf::from(DEFAULT_ARCHIVE_DIR)),
+        )
     }
 
     /// Tests only: pin the dataset root to a scratch dir.
     pub fn with_root(root: PathBuf) -> Self {
+        Self::with_roots(root, None)
+    }
+
+    /// Constructor with explicit dataset root and optional local archive root.
+    pub fn with_roots(root: PathBuf, archive_dir: Option<PathBuf>) -> Self {
         Self {
             inner: Mutex::new(JobsInner::default()),
             root,
+            archive_dir,
         }
     }
 
@@ -386,12 +405,28 @@ impl BacktestJobs {
         // outside the root is refused before a task exists.
         let root = self.root.to_string_lossy().into_owned();
         let archive = norm(&p.archive);
-        if !archive.starts_with(norm(&root)) {
+        let is_local_archive = self
+            .archive_dir
+            .as_ref()
+            .is_some_and(|dir| archive == norm(&dir.join("events.jsonl").to_string_lossy()));
+        if !is_local_archive && !archive.starts_with(norm(&root)) {
             return Err(format!(
                 "`{}` is not a dataset under {root} — pick one from the dataset list",
                 p.archive
             ));
         }
+        let auto_route = p.auto_route.unwrap_or(false);
+        if auto_route && p.strategies.as_ref().is_some_and(|s| !s.is_empty()) {
+            return Err(
+                "autoRoute 与手动 strategies 不能同时指定 — 请关闭智能路由或清空策略栏".to_string(),
+            );
+        }
+        let lookback_days = p
+            .lookback_days
+            .filter(|&d| d > 0)
+            .or_else(|| is_local_archive.then_some(7));
+        let since_ms = lookback_days
+            .map(|days| (now_ms() as i64).saturating_sub(i64::from(days) * 86_400_000));
         if !archive.is_file() {
             return Err(format!(
                 "dataset {} not found — pull it first (拉数据 → 配置 → 回测)",
@@ -440,7 +475,19 @@ impl BacktestJobs {
                     // A leg submitted at the last event still needs the clock to
                     // reach its report_at: tail at least the full round trip.
                     let tail = base_tail.max(rung.saturating_mul(2) + 100);
-                    let src = open_replay_all(&archive)?;
+                    let raw_src: Box<dyn crate::data_source::DataSource> =
+                        Box::new(open_replay_all(&archive)?);
+                    let grid_filter = is_local_archive.then_some(rcfg.default_round_duration_sec);
+                    let src: Box<dyn crate::data_source::DataSource> =
+                        if since_ms.is_some() || grid_filter.is_some() {
+                            Box::new(WindowAndGridFilterSource::new(
+                                raw_src,
+                                since_ms,
+                                grid_filter,
+                            ))
+                        } else {
+                            raw_src
+                        };
                     let j2 = Arc::clone(&jobs_run);
                     let i2 = id_run.clone();
                     let progress: Arc<dyn Fn(u64, i64) + Send + Sync> =
@@ -453,8 +500,9 @@ impl BacktestJobs {
                             hot_params: Vec::new(),
                             progress: Some(progress),
                             mode: mode.clone(),
+                            auto_route,
                         },
-                        Box::new(src),
+                        src,
                     );
                     let report = bt.run()?;
                     rows.push(json!({
@@ -545,11 +593,18 @@ impl BacktestJobs {
     /// first. The root is NOT a caller parameter: the WebUI-reachable surface
     /// has no arbitrary-path read.
     pub fn list_datasets(&self) -> Result<Value, String> {
-        Self::list_datasets_in(self.root.to_string_lossy().as_ref())
+        Self::list_datasets_in(
+            self.root.to_string_lossy().as_ref(),
+            self.archive_dir.as_deref(),
+        )
     }
 
     /// The actual scan, against an explicit root (tests use a temp dir).
-    fn list_datasets_in(out_dir: &str) -> Result<Value, String> {
+    fn list_datasets_in(out_dir: &str, archive_dir: Option<&Path>) -> Result<Value, String> {
+        let mut out = Vec::new();
+        if let Some(local_entry) = archive_dir.and_then(inspect_local_archive_dataset) {
+            out.push(local_entry);
+        }
         let dir = Path::new(out_dir);
         let mut manifests: Vec<PathBuf> = match std::fs::read_dir(dir) {
             Ok(rd) => rd
@@ -562,6 +617,9 @@ impl BacktestJobs {
                 })
                 .collect(),
             Err(e) => {
+                if !out.is_empty() {
+                    return Ok(json!({ "outDir": out_dir, "datasets": out }));
+                }
                 return Err(format!(
                     "read {}: {e} — pull a dataset first (先拉一次数据)",
                     dir.display()
@@ -569,7 +627,6 @@ impl BacktestJobs {
             }
         };
         manifests.sort();
-        let mut out = Vec::new();
         for mp in manifests {
             let name = mp.file_name().and_then(|s| s.to_str()).unwrap_or("");
             let dataset = name.strip_suffix(".manifest.json").unwrap_or(name);
@@ -596,6 +653,98 @@ impl Default for BacktestJobs {
     }
 }
 
+fn parse_line_at_ms(line: &str) -> Option<i64> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    v.get("at").and_then(|x| x.as_i64())
+}
+
+fn first_timestamp_in_file(path: &Path) -> Option<i64> {
+    use std::io::{BufRead, BufReader};
+    let f = std::fs::File::open(path).ok()?;
+    let reader = BufReader::new(f);
+    for line in reader.lines().take(64).flatten() {
+        if let Some(ts) = parse_line_at_ms(&line) {
+            return Some(ts);
+        }
+    }
+    None
+}
+
+fn last_timestamp_in_file(path: &Path) -> Option<i64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let tail_len = len.min(65_536);
+    f.seek(SeekFrom::Start(len.saturating_sub(tail_len))).ok()?;
+    let mut buf = Vec::with_capacity(tail_len as usize);
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    for line in text.lines().rev() {
+        if let Some(ts) = parse_line_at_ms(line) {
+            return Some(ts);
+        }
+    }
+    None
+}
+
+/// Inspect real local live-recorded archive files (`events.jsonl` + rotated
+/// `events.*.jsonl`) without fabricating any missing data.
+fn inspect_local_archive_dataset(dir: &Path) -> Option<Value> {
+    let primary = dir.join("events.jsonl");
+    if !primary.is_file() {
+        return None;
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.is_file()
+                && p.file_name().and_then(|s| s.to_str()).is_some_and(|n| {
+                    n == "events.jsonl" || (n.starts_with("events.") && n.ends_with(".jsonl"))
+                })
+        })
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    files.sort_by(|a, b| {
+        let a_is_cur = a.file_name().and_then(|s| s.to_str()) == Some("events.jsonl");
+        let b_is_cur = b.file_name().and_then(|s| s.to_str()) == Some("events.jsonl");
+        match (a_is_cur, b_is_cur) {
+            (true, false) => std::cmp::Ordering::Greater,
+            (false, true) => std::cmp::Ordering::Less,
+            _ => a.cmp(b),
+        }
+    });
+    let total_bytes: u64 = files
+        .iter()
+        .filter_map(|p| p.metadata().ok().map(|m| m.len()))
+        .sum();
+    let start_ms = files.first().and_then(|p| first_timestamp_in_file(p));
+    let end_ms = files.last().and_then(|p| last_timestamp_in_file(p));
+    let covered_hours = match (start_ms, end_ms) {
+        (Some(s), Some(e)) if e > s => ((e - s) as f64 / 3_600_000.0 * 10.0).round() / 10.0,
+        _ => 0.0,
+    };
+    let total_mb = ((total_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
+    Some(json!({
+        "dataset": LOCAL_ARCHIVE_DATASET_ID,
+        "eventsPath": norm(&primary.to_string_lossy()).display().to_string(),
+        "manifest": {
+            "source": "local_archive",
+            "requestedDays": 7,
+            "coveredHours": covered_hours,
+            "fileCount": files.len(),
+            "totalMb": total_mb,
+            "window": {
+                "startMs": start_ms,
+                "endMs": end_ms,
+            },
+            "generatedAtMs": end_ms,
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,6 +766,8 @@ mod tests {
             tick_ms: None,
             tail_ms: None,
             strategies: None,
+            auto_route: None,
+            lookback_days: None,
         }
     }
 
@@ -773,5 +924,74 @@ mod tests {
         let err = jobs.start_pull(blank).expect_err("blank asset filter");
         assert!(err.contains("asset"), "names the filter: {err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_datasets_includes_real_local_archive_with_honest_coverage() {
+        let base = std::env::temp_dir().join(format!("bk-jobs-arch-{}", std::process::id()));
+        let onchain = base.join("onchain");
+        let archive = base.join("archive");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&archive).unwrap();
+        let t0: i64 = 1_796_500_000_000;
+        let t1: i64 = t0 + 3_600_000 * 6;
+        std::fs::write(
+            archive.join("events.jsonl"),
+            format!(r#"{{"at":{t0},"k":"spot","s":"BTC","p":"90000"}}"#)
+                + "\n"
+                + &format!(r#"{{"at":{t1},"k":"spot","s":"BTC","p":"90100"}}"#)
+                + "\n",
+        )
+        .unwrap();
+
+        let jobs = BacktestJobs::with_roots(onchain, Some(archive));
+        let doc = jobs
+            .list_datasets()
+            .expect("local archive should succeed even without onchain dir");
+        let arr = doc["datasets"].as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["dataset"], LOCAL_ARCHIVE_DATASET_ID);
+        assert_eq!(arr[0]["manifest"]["source"], "local_archive");
+        assert_eq!(arr[0]["manifest"]["requestedDays"], 7);
+        assert_eq!(arr[0]["manifest"]["coveredHours"], 6.0);
+        assert_eq!(arr[0]["manifest"]["fileCount"], 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn start_backtest_rejects_auto_route_combined_with_manual_strategies() {
+        let base = std::env::temp_dir().join(format!("bk-jobs-ar-{}", std::process::id()));
+        let archive = base.join("archive");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&archive).unwrap();
+        let ev = archive.join("events.jsonl");
+        std::fs::write(
+            &ev,
+            r#"{"at":1796500000000,"k":"spot","s":"BTC","p":"90000"}"#.to_string() + "\n",
+        )
+        .unwrap();
+
+        let jobs = Arc::new(BacktestJobs::with_roots(
+            base.join("onchain"),
+            Some(archive),
+        ));
+        let err = jobs
+            .start_backtest(
+                &CoreConfig::default(),
+                BacktestRunParams {
+                    archive: ev.to_string_lossy().into_owned(),
+                    mode: Some("mine".to_string()),
+                    verify_latency_ms: None,
+                    slippage_ticks: Some(1),
+                    tick_ms: None,
+                    tail_ms: None,
+                    strategies: Some(vec!["late_fav_lockin_maker".to_string()]),
+                    auto_route: Some(true),
+                    lookback_days: Some(7),
+                },
+            )
+            .expect_err("autoRoute + explicit strategies must fail closed");
+        assert!(err.contains("autoRoute"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

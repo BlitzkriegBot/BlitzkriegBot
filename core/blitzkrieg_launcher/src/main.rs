@@ -748,6 +748,8 @@ async fn async_main(
             // the compiled 1) flows through in service.rs; `Some` = the flag
             // wins over the file. 1 is the historical one-per-asset gate.
             max_positions_per_asset: args.max_positions_per_asset.unwrap_or(1),
+            max_same_direction_per_round:
+                blitzkrieg_core::position::DEFAULT_MAX_SAME_DIRECTION_PER_ROUND,
             // #173: the budget comes from the CLI/env, and its durable side file
             // is derived from the position log (the same convention as the
             // `.recon` watermark beside it) so a restart resumes the SAME day's

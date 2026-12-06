@@ -1219,6 +1219,27 @@ impl Engine {
         self.scanner.round_duration_sec()
     }
 
+    /// Check whether live underlying spot momentum has moved against `dir`
+    /// (used by `ExitConfig::stop_require_spot_flip` to filter out pure
+    /// orderbook whipsaw when deciding protective stop-losses). Returns `None`
+    /// when no spot buffer exists for `asset`.
+    pub fn spot_moved_against(
+        &self,
+        asset: &str,
+        dir: crate::signal::SignalDirection,
+        now_ms: i64,
+    ) -> Option<bool> {
+        let buf = self.spot.get(asset)?;
+        let window_sec = self.cfg.momentum_window_sec.max(30);
+        let move_pct = buf.move_pct(window_sec, now_ms);
+        let tol = self.cfg.momentum_tol_pct;
+        let against = match dir {
+            crate::signal::SignalDirection::Up => move_pct < -tol,
+            crate::signal::SignalDirection::Down => move_pct > tol,
+        };
+        Some(against)
+    }
+
     /// The global sizing band: what a strategy without an override gets, and
     /// the CEILING every override is clamped to (E2-a). Also the band a report
     /// reads before any strategy is named (#202's worst-case-order view).

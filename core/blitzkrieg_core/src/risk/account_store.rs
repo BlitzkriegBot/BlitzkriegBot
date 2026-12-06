@@ -770,6 +770,9 @@ impl crate::service::Core {
         set_opt!(strategy_exit_maker_first);
         set_opt!(exit_maker_timeout_ms);
         set_opt!(max_book_age_sec);
+        set_opt!(stop_min_time_left_sec);
+        set_opt!(stop_max_spread);
+        set_opt!(stop_require_spot_flip);
         self.config
             .positions
             .account_exit

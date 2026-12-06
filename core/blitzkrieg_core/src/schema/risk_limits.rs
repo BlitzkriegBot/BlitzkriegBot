@@ -115,6 +115,9 @@ impl RiskLimitsResult {
                 maker_first_exit_enabled: Some(exit.maker_first_exit_enabled),
                 exit_maker_timeout_ms: Some(exit.exit_maker_timeout_ms),
                 max_book_age_sec: Some(exit.max_book_age_sec),
+                stop_min_time_left_sec: Some(exit.stop_min_time_left_sec),
+                stop_max_spread: Some(exit.stop_max_spread),
+                stop_require_spot_flip: Some(exit.stop_require_spot_flip),
             },
             size_pct: None,
             max_positions: None,
@@ -220,6 +223,12 @@ pub struct RiskExitView {
     pub exit_maker_timeout_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_book_age_sec: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_min_time_left_sec: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_max_spread: Option<Decimal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_require_spot_flip: Option<bool>,
 }
 
 /// Params of `risk.setLimits` — the ONLY knobs an operator may change without a

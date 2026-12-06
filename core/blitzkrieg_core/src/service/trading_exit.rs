@@ -413,6 +413,36 @@ impl Core {
             current.max_book_age_sec,
             patch.max_book_age_sec,
         )?;
+        plan_nonneg_i64(
+            &mut changes,
+            "stopMinTimeLeftSec",
+            current.stop_min_time_left_sec,
+            patch.stop_min_time_left_sec,
+        )?;
+        if let Some(v) = patch.stop_max_spread {
+            if v < Decimal::ZERO || v > Decimal::ONE {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "stopMaxSpread must be in [0, 1] (0 = off), got {v}; nothing was applied"
+                    ),
+                ));
+            }
+            if v != current.stop_max_spread {
+                changes.push(ExitSetChange {
+                    field: "stopMaxSpread",
+                    from: current.stop_max_spread.to_string(),
+                    to: v.to_string(),
+                    effect: "live",
+                });
+            }
+        }
+        plan_bool(
+            &mut changes,
+            "stopRequireSpotFlip",
+            current.stop_require_spot_flip,
+            patch.stop_require_spot_flip,
+        );
         if changes.is_empty() {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,

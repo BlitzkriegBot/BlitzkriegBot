@@ -54,6 +54,9 @@ export const EXIT_FIELD_DEFS: readonly ExitFieldDef[] = [
   { key: 'stopMinPct', label: '动态止损下限', hint: '收紧后的最窄止损', unit: '%', kind: 'pos-decimal', group: 'dynamic-stop' },
   { key: 'tightStopEnabled', label: '紧止损开关', hint: '完整模式生效', kind: 'bool', group: 'dynamic-stop' },
   { key: 'tightStopPct', label: '紧止损阈值', hint: '完整模式基础止损', unit: '%', kind: 'pos-decimal', group: 'dynamic-stop' },
+  { key: 'stopMinTimeLeftSec', label: '尾盘禁停时间', hint: '0 = 关闭，5m 轮次推荐 60，最后 N 秒不触发止损', unit: '秒', kind: 'nonneg-int', group: 'dynamic-stop' },
+  { key: 'stopMaxSpread', label: '止损点差上限', hint: '0 = 关闭，推荐 0.05，盘口点差超限不砸空盘', unit: 'USD', kind: 'price', group: 'dynamic-stop' },
+  { key: 'stopRequireSpotFlip', label: '止损需现货翻转', hint: '仅在现货动量反向击穿时才放行止损（防盘口假跌破）', kind: 'bool', group: 'dynamic-stop' },
 
   // 3. 移动止盈与比例回撤
   { key: 'trailingEnabled', label: '移动止盈', hint: '浮盈回吐即锁利离场', kind: 'bool', group: 'trailing' },

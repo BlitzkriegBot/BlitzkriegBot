@@ -204,6 +204,19 @@ pub struct ExitConfig {
     /// ONE answer, and the 30–60 s band where a stop could still act while the
     /// profit side was already blind is stated here rather than implied.
     pub max_book_age_sec: i64,
+    /// Conditional stop-loss time-window guard (`0` disables; recommended `60` on
+    /// 5m rounds): suppress protective `StopLoss` when `time_left_sec` is below
+    /// this threshold so the bot does not dump into hollow last-minute bid books.
+    pub stop_min_time_left_sec: i64,
+    /// Conditional stop-loss spread guard (`0` disables; recommended `0.05`):
+    /// suppress protective `StopLoss` when the live two-sided book spread
+    /// (`best_ask - best_bid`) exceeds this dollar width.
+    pub stop_max_spread: Decimal,
+    /// Conditional stop-loss thesis-death guard (`false` disables): when `true`,
+    /// `Core::run_exit_checks` only admits `StopLoss` if live spot momentum has
+    /// actually moved against the position's direction (filtering out pure
+    /// orderbook whipsaw).
+    pub stop_require_spot_flip: bool,
 }
 
 /// The one "how long may a quote still speak for the market" budget the two
@@ -337,8 +350,33 @@ impl Default for ExitConfig {
             // has not filled within one round-trip stops queueing and crosses.
             exit_maker_timeout_ms: 250,
             max_book_age_sec: BOOK_TRUST_SEC,
+            stop_min_time_left_sec: 0,
+            stop_max_spread: Decimal::ZERO,
+            stop_require_spot_flip: false,
         }
     }
+}
+
+/// Conditional stop-loss guard (time-window + spread filter): returns `true`
+/// when a protective `StopLoss` should be withheld to avoid dumping into
+/// last-minute or wide-spread hollow bid books.
+fn conditional_stop_blocked(
+    cfg: &ExitConfig,
+    time_left_sec: i64,
+    book: Option<&dyn BookScalarView>,
+) -> bool {
+    if cfg.stop_min_time_left_sec > 0 && time_left_sec < cfg.stop_min_time_left_sec {
+        return true;
+    }
+    if cfg.stop_max_spread > Decimal::ZERO
+        && let Some(b) = book
+        && b.has_bids()
+        && b.has_asks()
+        && (b.best_ask() - b.best_bid()) > cfg.stop_max_spread
+    {
+        return true;
+    }
+    false
 }
 
 // ── Tables ──────────────────────────────────────────────────────────────────
@@ -1298,7 +1336,8 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                     && b.mid_price() > Decimal::ZERO
                     && pnl_pct(b.mid_price(), entry_price) > -stop_pct
             });
-        if stop_pct > Decimal::ZERO && !spread_only_during_grace {
+        let cond_stop_blocked = conditional_stop_blocked(cfg, time_left_sec, book);
+        if stop_pct > Decimal::ZERO && !spread_only_during_grace && !cond_stop_blocked {
             match stop_verdict(entry_price, stop_pct, stop_ref) {
                 StopVerdict::Fire => {
                     return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref);
@@ -1314,7 +1353,10 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                     && b.mid_price() > Decimal::ZERO
                     && b.mid_price() > cfg.floor_stop_price
             });
-        if cfg.floor_stop_price > Decimal::ZERO && !floor_spread_only_during_grace {
+        if cfg.floor_stop_price > Decimal::ZERO
+            && !floor_spread_only_during_grace
+            && !cond_stop_blocked
+        {
             match floor_stop_verdict(entry_price, cfg.floor_stop_price, stop_ref) {
                 StopVerdict::Fire => {
                     return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref);
@@ -1396,7 +1438,8 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                 && b.mid_price() > Decimal::ZERO
                 && pnl_pct(b.mid_price(), entry_price) > -stop_pct
         });
-    if stop_pct > Decimal::ZERO && !spread_only_during_grace {
+    let cond_stop_blocked = conditional_stop_blocked(cfg, time_left_sec, book);
+    if stop_pct > Decimal::ZERO && !spread_only_during_grace && !cond_stop_blocked {
         match stop_verdict(entry_price, stop_pct, stop_ref) {
             StopVerdict::Fire => return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref),
             StopVerdict::Suppressed(s) => suppressed = Some(s),
@@ -1410,7 +1453,8 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                 && b.mid_price() > Decimal::ZERO
                 && b.mid_price() > cfg.floor_stop_price
         });
-    if cfg.floor_stop_price > Decimal::ZERO && !floor_spread_only_during_grace {
+    if cfg.floor_stop_price > Decimal::ZERO && !floor_spread_only_during_grace && !cond_stop_blocked
+    {
         match floor_stop_verdict(entry_price, cfg.floor_stop_price, stop_ref) {
             StopVerdict::Fire => return ExitVerdict::exit(ExitReason::StopLoss, false, stop_ref),
             StopVerdict::Suppressed(s) => {

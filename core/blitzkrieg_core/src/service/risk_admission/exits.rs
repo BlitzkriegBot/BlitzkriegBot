@@ -1678,6 +1678,29 @@ impl Core {
                         continue;
                     }
                 }
+                if req.reason == ExitReason::StopLoss {
+                    let acct_exit = self
+                        .config
+                        .positions
+                        .account_exit
+                        .get(pos.account_id.as_str())
+                        .unwrap_or(&self.config.positions.exit);
+                    if acct_exit.stop_require_spot_flip
+                        && self
+                            .engine
+                            .as_ref()
+                            .and_then(|e| e.spot_moved_against(&pos.asset, pos.direction, now_ms))
+                            == Some(false)
+                    {
+                        tracing::debug!(
+                            position_id = %pos.id,
+                            asset = %pos.asset,
+                            direction = pos.direction.as_str(),
+                            "conditional stop-loss withheld: spot has not flipped against position"
+                        );
+                        continue;
+                    }
+                }
                 has_job.insert(pos.id.clone());
                 jobs.push(ExitJob {
                     position_id: pos.id.clone(),

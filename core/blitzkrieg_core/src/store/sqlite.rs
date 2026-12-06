@@ -517,6 +517,21 @@ impl SqliteStore {
                         exit.max_book_age_sec = v;
                     }
                 }
+                "stopMinTimeLeftSec" => {
+                    if let Ok(v) = raw.parse::<i64>() {
+                        exit.stop_min_time_left_sec = v;
+                    }
+                }
+                "stopMaxSpread" => {
+                    if let Ok(v) = raw.parse::<rust_decimal::Decimal>() {
+                        exit.stop_max_spread = v;
+                    }
+                }
+                "stopRequireSpotFlip" => {
+                    if let Ok(v) = raw.parse::<bool>() {
+                        exit.stop_require_spot_flip = v;
+                    }
+                }
                 other => {
                     tracing::warn!(
                         account = %account_id,

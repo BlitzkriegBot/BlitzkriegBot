@@ -237,7 +237,7 @@ impl Default for PositionConfig {
             stop_loss_cooldown_sec: 180,
             exit_cooldown_sec: 60,
             asset_cooldown_sec: 90,
-            loss_cooldown_sec: 180,
+            loss_cooldown_sec: 60, // 5m smart routing: avoid locking out next round
             exit_ladder: Vec::new(),
         }
     }

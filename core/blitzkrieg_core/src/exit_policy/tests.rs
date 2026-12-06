@@ -84,10 +84,10 @@ fn official_is_never_cheaper_than_legacy_conservative_default_direction() {
 #[test]
 fn holder_view_flattens_the_stop_at_the_wide_width() {
     let cfg = ExitConfig::default();
-    // Factory default: holder percentage stop is 0% (pure @almach settlement);
+    // Factory default: holder percentage stop is 60% (guarded by 3 conditional filters);
     // non-holder base remains 12% alongside floor_stop_price = 0.15.
     assert_eq!(cfg.holder_stop_pct, HOLDS_STOP_PCT);
-    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
+    assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.stop_loss_pct, dec!(12));
 
@@ -1010,8 +1010,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderStopPct"),
-        Some(&serde_json::json!(0.0)),
-        "holderStopPct defaults to 0% pure settlement"
+        Some(&serde_json::json!(60.0)),
+        "holderStopPct defaults to 60% guarded stop"
     );
     assert_eq!(
         e.get("floorStopPrice"),
@@ -1046,7 +1046,7 @@ fn factory_default_exit_toggles_are_enabled() {
     let cfg = ExitConfig::default();
     assert!(cfg.trailing_enabled);
     assert!(cfg.strategy_exit_maker_first);
-    assert_eq!(cfg.holder_stop_pct, Decimal::ZERO);
+    assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.holder_breakeven_trigger_pct, Decimal::ZERO);
     assert!(!cfg.simple_exit_enabled);
@@ -1229,9 +1229,9 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
 
 #[test]
 fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_stop() {
-    // Default holder_view is pure @almach settlement (stop=0, floor=0, ceiling=0).
+    // Default holder_view uses 60% guarded stop (floor=0, ceiling=0) and still holds through -40% dip.
     let default_hv = ExitConfig::default().holder_view();
-    assert_eq!(default_hv.stop_loss_pct, Decimal::ZERO);
+    assert_eq!(default_hv.stop_loss_pct, dec!(60));
     assert_eq!(default_hv.floor_stop_price, Decimal::ZERO);
     let st_hi = ExitState::new(dec!(0.85), 0);
     let b_51 = book(0.51, 0.52);

@@ -230,14 +230,15 @@ const QUOTE_TRUST_SEC: i64 = 30;
 /// while a remembered price has no one standing behind it.
 const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
-/// Default percentage stop width for hold-to-settlement strategies (`0%` —
-/// pure `@almach` settlement-first discipline). 107-round 500ms orderbook
-/// replay proved that mid-round percentage stops (`40%`), breakeven taker
-/// locks (`18%`), and floor stops (`$0.15`) chop winning 5m binary positions
-/// during normal gamma swings while paying peak taker fees (swinging 311
-/// +EV trades from `+$153.50` / 76.2% WR down to `-$96.95` / 38.9% WR).
-/// Operators can still opt into a non-zero stop hot via `risk.setExit`.
-pub const HOLDS_STOP_PCT: Decimal = Decimal::ZERO;
+/// Default percentage stop width for hold-to-settlement strategies (`60%` —
+/// guarded by the 3 conditional stop-loss filters: `stop_min_time_left_sec = 60`,
+/// `stop_max_spread = $0.05`, and `stop_require_spot_flip = true`).
+/// 472-round live archive replay showed that `60%` with conditional guards
+/// matches pure `0%` hold-to-settlement net PnL while cutting catastrophic
+/// mid-round thesis-death drawdowns with near-zero false stops.
+/// Operators can still set `0%` (pure hold-to-settlement) or another width hot
+/// via `risk.setExit`.
+pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
 impl ExitConfig {
     /// The config-in-force for a position whose strategy declared

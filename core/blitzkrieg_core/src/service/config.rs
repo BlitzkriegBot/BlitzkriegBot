@@ -97,6 +97,12 @@ pub struct CoreConfig {
     /// ships 900s when the global default is 300s) resolve to their own
     /// supported round family instead of starving.
     pub venue_supported_round_secs: HashMap<String, Vec<i64>>,
+    /// Declared `feed_source` reuse edges (`consumer → source`, e.g.
+    /// `polysimulator → polymarket`), mirrored from
+    /// `MarketPluginRegistry::feed_sources_by_venue` at boot so `FamilyFeedPlane`
+    /// keeps the upstream source venue configured and subscribed for all
+    /// consumer accounts' anchored round durations.
+    pub venue_feed_sources: HashMap<String, String>,
     /// The labels the registered market plugins declare for their round
     /// families (`MarketPluginRegistry::round_labels`, issue 648), computed
     /// once at boot — `sec → label` as the plugins named their own Gamma
@@ -699,6 +705,7 @@ impl Default for CoreConfig {
             round_duration_sec: 300,
             allowed_round_secs: Vec::new(),
             venue_supported_round_secs: HashMap::new(),
+            venue_feed_sources: HashMap::new(),
             round_labels: BTreeMap::new(),
             runtime_config_path: None,
             env_file_path: None,

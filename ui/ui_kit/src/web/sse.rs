@@ -12,16 +12,34 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Condvar;
 use std::time::{Duration, Instant};
 
-/// Default shared SSE poll interval (ms) tuned for low-spec VPS deployments.
+/// Default shared SSE poll interval (ms) on standard hosts.
 pub const DEFAULT_SSE_TICK_MS: u64 = 1_000;
+/// Default shared SSE poll interval (ms) on low-spec hosts (<= 2 vCPU).
+pub const LOW_SPEC_SSE_TICK_MS: u64 = 2_500;
 const MIN_SSE_TICK_MS: u64 = 250;
 
+#[cfg(test)]
 pub(super) fn resolve_sse_tick_ms(raw: Option<&str>) -> u64 {
+    resolve_sse_tick_ms_for(raw, false)
+}
+
+pub(super) fn resolve_sse_tick_ms_for(raw: Option<&str>, low_spec: bool) -> u64 {
+    let default_ms = if low_spec {
+        LOW_SPEC_SSE_TICK_MS
+    } else {
+        DEFAULT_SSE_TICK_MS
+    };
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .and_then(|s| s.parse::<u64>().ok())
         .map(|ms| ms.max(MIN_SSE_TICK_MS))
-        .unwrap_or(DEFAULT_SSE_TICK_MS)
+        .unwrap_or(default_ms)
+}
+
+pub(super) fn host_is_low_spec() -> bool {
+    std::thread::available_parallelism()
+        .map(|n| n.get() <= 2)
+        .unwrap_or(false)
 }
 
 #[derive(Default)]
@@ -31,6 +49,9 @@ struct HubState {
     seq: u64,
     hash: u64,
     doc: Arc<String>,
+    last_snap: Option<UiSnapshot>,
+    last_lifecycle: Option<LifecycleView>,
+    updated_at: Option<Instant>,
 }
 
 /// Shared SSE snapshot broadcaster owned by `WebServer`.
@@ -59,8 +80,9 @@ impl SseHub {
         if !st.poller_running {
             st.poller_running = true;
             let hub = Arc::clone(self);
-            let tick = Duration::from_millis(resolve_sse_tick_ms(
+            let tick = Duration::from_millis(resolve_sse_tick_ms_for(
                 std::env::var("BK_SSE_TICK_MS").ok().as_deref(),
+                host_is_low_spec(),
             ));
             std::thread::spawn(move || {
                 hub.run_poller(snapshot_src, dispatcher, trade_limit, tick);
@@ -89,7 +111,7 @@ impl SseHub {
                     return;
                 }
             }
-            let doc = {
+            let (snap, lifecycle, doc) = {
                 let snap = match snapshot_src.lock() {
                     Ok(mut c) => c.snapshot(trade_limit),
                     Err(_) => UiSnapshot::default(),
@@ -109,11 +131,15 @@ impl SseHub {
                         give_up: health.alert.as_ref().map(LifecycleGiveUp::from),
                     })
                 });
-                render_json(&snap, lifecycle.as_ref())
+                let doc = render_json(&snap, lifecycle.as_ref());
+                (snap, lifecycle, doc)
             };
             let hash = fnv1a(&doc);
             {
                 let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                st.last_snap = Some(snap);
+                st.last_lifecycle = lifecycle;
+                st.updated_at = Some(Instant::now());
                 if st.seq == 0 || st.hash != hash {
                     st.hash = hash;
                     st.doc = Arc::new(doc);
@@ -126,6 +152,22 @@ impl SseHub {
                 }
             }
             std::thread::sleep(tick);
+        }
+    }
+
+    /// Return the most recent SSE-polled snapshot if it is fresher than `max_age`,
+    /// letting `GET /api/snapshot` answer without contending on `snapshot_src`.
+    pub(super) fn cached_snapshot(
+        &self,
+        max_age: Duration,
+    ) -> Option<(UiSnapshot, Option<LifecycleView>)> {
+        let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let updated = st.updated_at?;
+        if updated.elapsed() <= max_age {
+            let snap = st.last_snap.clone()?;
+            Some((snap, st.last_lifecycle.clone()))
+        } else {
+            None
         }
     }
 
@@ -248,5 +290,20 @@ mod tests {
         assert_eq!(resolve_sse_tick_ms(Some("")), 1_000);
         assert_eq!(resolve_sse_tick_ms(Some("50")), 250);
         assert_eq!(resolve_sse_tick_ms(Some("2000")), 2_000);
+        assert_eq!(resolve_sse_tick_ms_for(None, true), LOW_SPEC_SSE_TICK_MS);
+        assert_eq!(resolve_sse_tick_ms_for(Some("1500"), true), 1_500);
+    }
+
+    #[test]
+    fn cached_snapshot_returns_fresh_and_drops_expired() {
+        let hub = SseHub::new();
+        assert!(hub.cached_snapshot(Duration::from_secs(5)).is_none());
+        {
+            let mut st = hub.state.lock().unwrap();
+            st.last_snap = Some(UiSnapshot::default());
+            st.updated_at = Some(Instant::now());
+        }
+        assert!(hub.cached_snapshot(Duration::from_secs(5)).is_some());
+        assert!(hub.cached_snapshot(Duration::ZERO).is_none());
     }
 }

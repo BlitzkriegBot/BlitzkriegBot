@@ -198,8 +198,10 @@ fn main() -> anyhow::Result<()> {
         blitzkrieg_core::host_profile::PerformanceConfig::resolve(host_profile, toml_perf, |k| {
             std::env::var(k).ok()
         });
+    let worker_threads = host_profile.resources.cpu_cores.max(2);
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .worker_threads(worker_threads)
         .max_blocking_threads(perf.max_blocking_threads)
         .build()?;
     rt.block_on(async_main(host_profile, perf))

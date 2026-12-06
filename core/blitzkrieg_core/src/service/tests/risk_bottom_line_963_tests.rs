@@ -797,3 +797,99 @@ fn withheld_exit_log_fires_once_per_state_change_not_per_tick() {
         "a fresh withhold after resolution is news again"
     );
 }
+
+#[test]
+fn same_direction_round_cap_blocks_third_stack_but_allows_opposite_and_next_round() {
+    let cfg = CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        positions: PositionConfig {
+            max_positions: 10,
+            max_same_direction_per_round: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut c = Core::new(cfg);
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+    let slot = 1_700_000_000i64;
+
+    for (tok, asset, dir, s, key) in [
+        ("tok-btc-up", "BTC", "up", slot, "k1"),
+        ("tok-eth-up", "ETH", "up", slot, "k2"),
+    ] {
+        c.book_snapshot(tok, vec![], vec![(dec!(0.60), dec!(500))], t);
+        let mut req = fault_order_on(tok, asset, dir, dec!(0.60), dec!(5), key);
+        req.round_slot = s;
+        c.place(req, 0, t)
+            .expect("first two same-dir entries allowed");
+    }
+
+    // 3rd same-direction entry in the same round must be rejected
+    c.book_snapshot("tok-sol-up", vec![], vec![(dec!(0.60), dec!(500))], t);
+    let mut req3 = fault_order_on("tok-sol-up", "SOL", "up", dec!(0.60), dec!(5), "k3");
+    req3.round_slot = slot;
+    let err = c.place(req3, 0, t).unwrap_err();
+    assert!(
+        err.message.contains("same_direction_round_cap"),
+        "expected same_direction_round_cap rejection, got: {err}"
+    );
+
+    // Opposite direction in the same round is allowed
+    c.book_snapshot("tok-sol-dn", vec![], vec![(dec!(0.60), dec!(500))], t);
+    let mut req_opp = fault_order_on("tok-sol-dn", "SOL", "down", dec!(0.60), dec!(5), "k4");
+    req_opp.round_slot = slot;
+    c.place(req_opp, 0, t)
+        .expect("opposite direction in same round should be allowed");
+
+    // Same direction in the next round slot is allowed
+    c.book_snapshot("tok-xrp-up", vec![], vec![(dec!(0.60), dec!(500))], t);
+    let mut req_next = fault_order_on("tok-xrp-up", "XRP", "up", dec!(0.60), dec!(5), "k5");
+    req_next.round_slot = slot + 300;
+    c.place(req_next, 0, t)
+        .expect("next round slot should have its own cap");
+}
+
+#[test]
+fn high_vol_entry_price_cap_blocks_over_085_buy_in_elevated_regime() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        ..Default::default()
+    });
+    c.set_balance(dec!(1000));
+    let t0 = 1_700_000_000_000i64;
+
+    // Trigger Elevated regime (> 1% 1m move)
+    c.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
+    c.spot_panic_guard.on_spot("BTC", dec!(59280), t0 + 5_000);
+    assert_eq!(
+        c.spot_panic_guard.level(),
+        crate::spot_panic::SpotPanicLevel::Elevated
+    );
+
+    // 0.88 BUY rejected by high_vol_entry_price_cap
+    c.book_snapshot("tok-hi", vec![], vec![(dec!(0.88), dec!(500))], t0 + 5_000);
+    let mut req_hi = fault_order_on("tok-hi", "BTC", "up", dec!(0.88), dec!(5), "hi");
+    req_hi.strategy = "elevated_btc_30s_vol_lead_maker".into();
+    let err = c.place(req_hi, 0, t0 + 5_000).unwrap_err();
+    assert!(
+        err.message.contains("high_vol_entry_price_cap"),
+        "expected high_vol_entry_price_cap rejection, got: {err}"
+    );
+
+    // 0.82 BUY allowed
+    c.book_snapshot("tok-ok", vec![], vec![(dec!(0.82), dec!(500))], t0 + 5_000);
+    let mut req_ok = fault_order_on("tok-ok", "BTC", "up", dec!(0.82), dec!(5), "ok");
+    req_ok.strategy = "elevated_btc_30s_vol_lead_maker".into();
+    c.place(req_ok, 0, t0 + 5_000)
+        .expect("0.82 BUY should pass high_vol_entry_price_cap");
+}

@@ -344,6 +344,11 @@ impl Core {
             );
         }
         let spot_panic_guard = crate::spot_panic::SpotPanicGuard::from_env_lookup(&env_lookup);
+        if let Some(raw) = env_lookup("BK_RISK_MAX_SAME_DIR_PER_ROUND")
+            && let Ok(v) = raw.trim().parse::<usize>()
+        {
+            config.positions.max_same_direction_per_round = v;
+        }
         let shadow_epoch = env_lookup("BK_SHADOW_EPOCH")
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());

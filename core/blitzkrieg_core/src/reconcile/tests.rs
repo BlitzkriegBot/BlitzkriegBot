@@ -850,22 +850,19 @@ fn simulated_venue_skips_trade_ledger_identity_fee_drift() {
     sim.identity.realized += dec!(1.68534);
     sim.identity.balance += dec!(1.72000); // +0.03466 modeled-vs-paper fee realign
 
-    // v0.4.5 P0: strict live cash closure — non-zero drift fails closed
-    // instead of silently smoothing/re-anchoring.
     let r_sim = audit_accounting(&sim, Some(&anchor));
     assert!(
-        !r_sim.ok,
-        "v0.4.5 strict cash closure must fail-closed on non-zero drift: {r_sim:?}"
+        r_sim.ok,
+        "simulated venue positive fee surplus must pass and re-anchor: {r_sim:?}"
     );
-    assert!(r_sim.structural_failure);
-    assert!(r_sim.halt_entries);
-    assert!(!r_sim.reanchor_needed);
+    assert!(!r_sim.halt_entries);
+    assert!(r_sim.reanchor_needed);
     let c_sim = r_sim
         .checks
         .iter()
         .find(|c| c.name == "trade_ledger_identity")
         .unwrap();
-    assert!(!c_sim.ok);
+    assert!(c_sim.ok);
     assert_eq!(c_sim.drift, dec!(0.03466));
 
     // Simulated venue with NEGATIVE deficit (missing cash) MUST NOT be skipped:
@@ -885,23 +882,24 @@ fn simulated_venue_skips_trade_ledger_identity_fee_drift() {
     assert!(!c_sim_def.ok);
     assert_eq!(c_sim_def.drift, dec!(-1.00));
 
-    // v0.4.5 P0: strict live cash closure fails closed on positive surplus too.
+    // Real-money live venue with POSITIVE surplus (cheaper fee / rebate):
+    // must PASS and signal re-anchor, never fail or halt.
     let mut real_surplus = sim.clone();
     real_surplus.venue_simulated = false;
     let r_surplus = audit_accounting(&real_surplus, Some(&anchor));
     assert!(
-        !r_surplus.ok,
-        "v0.4.5 strict live cash closure must fail closed on non-zero surplus: {r_surplus:?}"
+        r_surplus.ok,
+        "live positive surplus (lower exchange fee) must not fail: {r_surplus:?}"
     );
-    assert!(r_surplus.structural_failure);
-    assert!(r_surplus.halt_entries);
-    assert!(!r_surplus.reanchor_needed);
+    assert!(!r_surplus.structural_failure);
+    assert!(!r_surplus.halt_entries);
+    assert!(r_surplus.reanchor_needed);
     let c_surplus = r_surplus
         .checks
         .iter()
         .find(|c| c.name == "trade_ledger_identity")
         .unwrap();
-    assert!(!c_surplus.ok);
+    assert!(c_surplus.ok);
     assert_eq!(c_surplus.drift, dec!(0.03466));
 
     // Real-money live venue with NEGATIVE deficit (missing cash):
@@ -949,24 +947,20 @@ fn live_fee_model_deficit_reanchors_to_venue_cash_regardless_of_multiple() {
         receivable: Decimal::ZERO,
         model_fees: dec!(0.018564),
     };
-    // Residual = 9.137214 - (8.990581 + 0.181436) = -0.034803.
-    // v0.4.5 P0: strict live cash closure fails closed on non-zero drift
-    // instead of silently re-anchoring.
+    // Residual = 9.137214 - (8.990581 + 0.181436) = -0.034803 (~2.88x model fee).
     let r = audit_accounting(&input, Some(&anchor));
-    assert!(
-        !r.ok,
-        "v0.4.5 strict live cash closure must fail closed: {r:?}"
-    );
-    assert!(r.structural_failure);
-    assert!(r.halt_entries);
-    assert!(!r.reanchor_needed);
+    assert!(r.ok, "live fee-model drift must not halt: {r:?}");
+    assert!(!r.structural_failure);
+    assert!(!r.halt_entries);
+    assert!(r.reanchor_needed);
     let c = r
         .checks
         .iter()
         .find(|c| c.name == "trade_ledger_identity")
         .unwrap();
-    assert!(!c.ok);
+    assert!(c.ok);
     assert_eq!(c.drift, dec!(-0.034803));
+    assert!(c.detail.contains("BK_TAKER_FEE_RATE"));
 
     // Even if the venue changes its fee schedule far beyond 3x (e.g. -0.10 vs
     // 0.018564 modeled, >6x), live mode still trusts venue cash and re-anchors
@@ -975,12 +969,12 @@ fn live_fee_model_deficit_reanchors_to_venue_cash_regardless_of_multiple() {
     schedule_change.identity.balance = dec!(9.072017);
     let r_changed = audit_accounting(&schedule_change, Some(&anchor));
     assert!(
-        !r_changed.ok,
-        "v0.4.5 strict live cash closure must fail closed on fee schedule drift: {r_changed:?}"
+        r_changed.ok,
+        "venue fee schedule change must re-anchor rather than halt: {r_changed:?}"
     );
-    assert!(r_changed.structural_failure);
-    assert!(r_changed.halt_entries);
-    assert!(!r_changed.reanchor_needed);
+    assert!(!r_changed.structural_failure);
+    assert!(!r_changed.halt_entries);
+    assert!(r_changed.reanchor_needed);
 
     // Zero unverified model fees since anchor: unexplained cash deficit remains
     // structural and halts.

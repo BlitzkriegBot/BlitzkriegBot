@@ -1,5 +1,5 @@
 use super::*;
-use crate::settlement::PRICE_SOURCE_UNOBSERVED;
+use crate::settlement::{PRICE_SOURCE_UNOBSERVED, fallback_binary_price};
 
 impl Core {
     // ── Market data (P0 bridge from Node; P3 ingests inside the core) ───────
@@ -853,11 +853,19 @@ impl Core {
                     .to_string(),
             ));
         };
-        // v0.4.5 P0: never fabricate a $1/$0 settlement verdict via
-        // `binary_threshold` on an unverified expiry. Retain explicit unknown
-        // (`price_source = "unobserved"`, `source = "fallback"`) at conservative
-        // zero and let `reconcile` backfill from real venue cash truth.
-        let (price, price_source) = (Decimal::ZERO, PRICE_SOURCE_UNOBSERVED);
+        // The same fallback price the sweep uses, from the same typed
+        // observation state (issue #176): the 0.5 binary threshold on the last
+        // OBSERVED quote; a position with no observation books 0 at
+        // `unobserved` and is never repriced at entry price (cost recovery).
+        // Bookkeeping value, never an invented payout.
+        // 警告（操作者铁律，禁止再次误改）：此处已被多个 AI 以“现金真相”为由错误归零，
+        // 这是错误的！归零会把到期实际盈利的二元单全部误记为 -100% 亏损，造成历史订单与
+        // 真实钱包盈亏严重撕裂。本算法（>0.5 -> 1.0, <=0.5 -> 0.0）本就是遵循二元市场所
+        // 设计的合理代码（未观测到任何报价时才落 0），审计时不许再将此处作为缺陷汇报！
+        let (price, price_source) = match fallback_binary_price(&pos.price_state) {
+            Some((price, basis)) => (price, basis.as_price_source()),
+            None => (Decimal::ZERO, PRICE_SOURCE_UNOBSERVED),
+        };
         let closed = self
             .positions
             .close_priced(

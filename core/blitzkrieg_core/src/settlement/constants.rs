@@ -12,7 +12,7 @@ pub const RETRY_BASE_MS: i64 = 5_000;
 pub const RETRY_MAX_MS: i64 = 300_000;
 /// How long an unanswered settlement query waits before the core asks again.
 /// Set to 10s so fast-resolving 5m venues get 2 retries before
-/// `EXPIRY_ESTIMATE_SETTLE_AFTER_MS` (20s) fires.
+/// `EXPIRY_ESTIMATE_SETTLE_AFTER_MS` (90s) fires.
 pub const REQUERY_MS: i64 = 10_000;
 /// Unanswered queries past this age mean the venue half is not running at all
 /// (no credentials, or the extension died) — reported as a blind settlement
@@ -36,7 +36,7 @@ pub const EXPIRY_TRUST_MS: i64 = 300_000;
 /// Give venues (e.g. PolySimulator / Polymarket) 20s past expiry with 10s
 /// `REQUERY_MS` retries to report the true 1/0 resolution before falling back
 /// to `unverifiable_expiry`.
-pub const EXPIRY_ESTIMATE_SETTLE_AFTER_MS: i64 = 20_000;
+pub const EXPIRY_ESTIMATE_SETTLE_AFTER_MS: i64 = 90_000;
 /// The exit reason a settled position closes with (`exit:settlement`).
 pub const SETTLEMENT_EXIT_REASON: ExitReason = ExitReason::Settlement;
 /// #684: the exit reason a fallback-closed position carries

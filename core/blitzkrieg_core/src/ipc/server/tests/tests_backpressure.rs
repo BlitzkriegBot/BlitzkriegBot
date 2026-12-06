@@ -59,6 +59,7 @@ async fn session_fixture() -> (UnixStream, broadcast::Sender<BroadcastFrame>) {
         host,
         data_plane,
         Arc::new(ReadCache::disabled()),
+        LiveExecutorRuntime::default(),
     );
     (client, bus_tx)
 }

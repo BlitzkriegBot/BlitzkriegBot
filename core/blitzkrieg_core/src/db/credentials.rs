@@ -336,6 +336,25 @@ pub fn inject_credentials_into_process_env(db: &crate::risk::account_store::Acco
     }
 }
 
+/// Mirror operator-updated credentials into the live process environment so a
+/// runtime hot-mounted executor can read them immediately without a restart.
+pub(crate) fn sync_process_env(
+    vars: &std::collections::BTreeMap<String, String>,
+    reset_keys: &[&str],
+) {
+    if !reset_keys.is_empty() {
+        for key in reset_keys {
+            // SAFETY: serialized behind the core mutex on operator-initiated updates.
+            unsafe { std::env::remove_var(key) };
+        }
+    } else {
+        for (k, v) in vars {
+            // SAFETY: serialized behind the core mutex on operator-initiated updates.
+            unsafe { std::env::set_var(k, v) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

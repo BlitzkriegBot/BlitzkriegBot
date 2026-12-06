@@ -873,6 +873,16 @@ pub async fn run(
     // a second guard bolted on top: it refuses entry to this same block, which is
     // why `may_trade()` is the single predicate rather than a chain of conditions
     // each future edit could widen back open.
+    let live_executors = if config.mode.may_trade() {
+        LiveExecutorRuntime {
+            may_trade: true,
+            markets: config.markets.clone(),
+            concrete_host: Some(concrete_host.clone()),
+            mounted: Default::default(),
+        }
+    } else {
+        LiveExecutorRuntime::default()
+    };
     if config.mode.may_trade() {
         // Multi-plugin: EVERY selected plugin with an executor starts its own
         // instance. Orders/cancels drain venue-routed by their `plugin`
@@ -898,6 +908,7 @@ pub async fn run(
                     .await
                 {
                     Ok(()) => {
+                        live_executors.mark_mounted(p.name());
                         eprintln!(
                             "blitzkrieg-core: live order executor started for {}",
                             p.name()
@@ -1137,6 +1148,7 @@ pub async fn run(
                         host.clone(),
                         data_plane.clone(),
                         read_cache.clone(),
+                        live_executors.clone(),
                     )
                 }
                 Err(e) => {
@@ -1264,6 +1276,7 @@ pub(super) fn spawn_session(
     host: std::sync::Arc<dyn blitzkrieg_market_api::MarketHost>,
     data_plane: DataPlaneRuntime,
     read_cache: Arc<ReadCache>,
+    live_executors: LiveExecutorRuntime,
 ) {
     tokio::spawn(async move {
         let (mut read_half, write_half) = stream.into_split();
@@ -1281,6 +1294,7 @@ pub(super) fn spawn_session(
 
         let mut session = SessionState {
             read_cache,
+            live_executors,
             ..SessionState::default()
         };
 

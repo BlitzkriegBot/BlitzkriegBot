@@ -166,22 +166,22 @@ fn an_expired_never_answered_position_falls_back_closed() {
         serde_json::json!("binary_threshold"),
         "trade record names the threshold source"
     );
-    // Operator decision 2026-11-27: default Cash policy credits 1.00 × 5 = 5.00 directly to cash.
+    // Under Receivable policy, 1.00 × 5 = 5.00 is booked as a receivable claim until venue truth arrives.
     let stats = c.engine_stats_at(bound + 2_000)["settlement"].clone();
     assert_eq!(
         stats["fallbackReceivableUsd"],
-        serde_json::json!(0.0),
-        "cash policy books no receivable claim"
+        serde_json::json!(5.0),
+        "receivable policy books 1.00 × 5 = 5.00 claim"
     );
     assert_eq!(
         stats["pendingFallbackClaims"],
-        serde_json::json!(0),
-        "no pending fallback claims under cash policy"
+        serde_json::json!(1),
+        "one pending fallback claim under receivable policy"
     );
     assert_eq!(
         c.accounts().active_ledger().balance(),
-        cash_before + dec!(5.0),
-        "the fallback close credits 1.00 × 5 directly to spendable cash"
+        cash_before,
+        "receivable policy does not credit spendable cash before venue truth"
     );
     assert_eq!(stats["pendingRedemptions"], serde_json::json!(0));
     assert!(c.take_pending_redemptions(i64::MAX / 2).is_empty());
@@ -1018,28 +1018,16 @@ fn binary_above_half_settles_one_and_books_the_receivable() {
             c.recent_trades(10)[0]["priceSource"],
             serde_json::json!("binary_threshold"),
         );
-        // Under default Cash policy, `1 × dust_shares` credits directly to spendable cash.
+        // Under Receivable policy, `1 × dust_shares` is booked as receivable until venue truth arrives.
         assert_eq!(
             c.engine_stats_at(bound + 2_000)["settlement"]["fallbackReceivableUsd"],
-            serde_json::json!(0.0),
-            "cash policy books no receivable claim: price={price}",
+            serde_json::json!(5.0),
+            "receivable policy books 1.00 × 5 = 5.00 claim: price={price}",
         );
         assert_eq!(
             c.accounts().active_ledger().balance(),
-            cash_before + dec!(5.0),
-            "1 USDC × 5 unsold shares credits directly to spendable cash: price={price}"
-        );
-        let credited: Decimal = c
-            .ledger()
-            .journal_snapshot()
-            .iter()
-            .filter(|e| matches!(e.kind, crate::ledger::JournalKind::ExpiryFallback))
-            .map(|e| e.amount)
-            .sum();
-        assert_eq!(
-            credited,
-            dec!(5.0),
-            "ExpiryFallback journal row records the direct cash credit: price={price}",
+            cash_before,
+            "receivable policy does not credit spendable cash before venue truth: price={price}"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

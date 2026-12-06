@@ -2,7 +2,7 @@
   "version": 2,
   "name": "panic_open_shock_follow_maker",
   "meta": {
-    "description": "[Extreme Panic Early (140-275s Left)] Panic-exempt early pure Maker (0.45-0.84) capturing violent opening shocks (open >= 15 bps, 15s >= 12 bps, 5s >= 3 bps).",
+    "description": "[Panic / High-Vol (25-210s Left)] During elevated volatility (vol60 >= 8 bps), buys 0.48-0.74 underpriced contracts backed by >= 6 bps open spot lead with aligned 15s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 140
+        "value": 25
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 275
+        "value": 210
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.45
+        "value": 0.48
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.84
+        "value": 0.74
       }
     },
     {

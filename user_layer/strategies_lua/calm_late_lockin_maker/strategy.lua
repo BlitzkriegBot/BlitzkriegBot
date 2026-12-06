@@ -1,6 +1,6 @@
--- calm_late_lockin_maker — Calm Late-Window Settlement Lock-In Maker
--- Regime: Calm / Late Lock-In (vol60 <= 24 bps)
--- In calm markets (vol60 <= 24 bps) with 15-95s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot drift as pure Maker and holds to settlement.
+-- calm_late_lockin_maker — Calm Tight-Spread Open-Lead Value Maker (v2)
+-- Regime: Normal / Calm (40-210s Left)
+-- [Normal / Calm (40-210s Left)] In tight-spread (<= $0.02) books, buys 0.50-0.74 value contracts backed by >= 5 bps open spot lead and >= 3 bps 15s spot acceleration as pure Maker.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -324,11 +324,11 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.65)
-    local max_px = num_param(params, "max_px", 0.88)
-    local min_tl = int_param(params, "min_time_left", 15)
-    local max_tl = int_param(params, "max_time_left", 95)
-    local max_spread = num_param(params, "max_spread", 0.04)
+    local min_px = num_param(params, "min_px", 0.5)
+    local max_px = num_param(params, "max_px", 0.74)
+    local min_tl = int_param(params, "min_time_left", 40)
+    local max_tl = int_param(params, "max_time_left", 210)
+    local max_spread = num_param(params, "max_spread", 0.02)
     local max_entries = int_param(params, "max_entries_per_round", 1)
 
     -- Always record spot & mid across the entire round before window filtering
@@ -394,14 +394,14 @@ function bk_evaluate()
                                 local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if vol60 <= 24 and s_open >= 5 then signal_ok = true end
+                                if s_open >= 5 and sr15 >= 3 and spread <= 0.02 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok and bid >= 0.02 and bid < ask then
                                     round_entries[cond] = used + 1
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
                                         price = fmt_px(bid),
-                                        reason = "calm-late-lockin",
+                                        reason = "calm-late-lockin-v2",
                                     }
                                     break
                                 end

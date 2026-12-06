@@ -2,7 +2,7 @@
   "version": 2,
   "name": "panic_alt_lag_catchup_maker",
   "meta": {
-    "description": "[Extreme Panic (30-230s Left)] Panic-exempt pure Maker (0.42-0.84) on SOL/XRP when BTC flushes >= 16 bps (30s) & >= 10 bps (15s) and altcoin begins confirming (>= 2 bps in 5s).",
+    "description": "[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps) with active book range expansion (range25 >= $0.08), buys 0.48-0.76 contracts backed by >= 8 bps open lead and positive 15s/5s spot flow as pure Maker.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 30
+        "value": 25
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 230
+        "value": 190
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.42
+        "value": 0.48
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.84
+        "value": 0.76
       }
     },
     {

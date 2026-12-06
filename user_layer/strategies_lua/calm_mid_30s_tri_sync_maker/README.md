@@ -1,7 +1,8 @@
 # calm_mid_30s_tri_sync_maker
 
-**Mid-Round 30s Tri-Asset Sync Maker** — `Normal (60-215s Left)`
+[Normal / Calm (40-200s Left)] In calm mid-round windows, buys 0.50-0.74 value contracts when spot leads round open (>= 5 bps) with aligned 30s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker.
 
-- **Execution**: Pure 0%-fee Maker entry (`entry_maker = true`) + `@almach` hold-to-settlement (`holds_to_settlement = true`, `bk_thesis_death = false`).
-- **Signal**: Mid-round Maker (0.48-0.86) when BTC+ETH+SOL all clear >= 10 bps (30s) and self 5s >= 2 bps.
-- **107-Round 5m OOS Backtest (50/50 Train/Val, 10 shares, conservative touch-fill)**: N=64 (53/11), 84.4% WR, +82.30 (Tr +52.20 / Va +30.10), PF 2.25.
+- **Version**: `0.2.0`
+- **Regime**: Normal / Calm (40-200s Left)
+- **Entry**: Pure 0%-fee Maker (`entry_maker: true`), holds to settlement (`holds_to_settlement: true`)
+- **Signal**: `if s_open >= 5 and sr30 >= 4 and sr5 >= 1 then signal_ok = true end`

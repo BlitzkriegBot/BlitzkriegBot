@@ -2,7 +2,7 @@
   "version": 2,
   "name": "calm_mid_30s_tri_sync_maker",
   "meta": {
-    "description": "[Normal (60-215s Left)] Mid-round Maker (0.48-0.86) when BTC+ETH+SOL all clear >= 10 bps (30s) and self 5s >= 2 bps.",
+    "description": "[Normal / Calm (40-200s Left)] In calm mid-round windows, buys 0.50-0.74 value contracts when spot leads round open (>= 5 bps) with aligned 30s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 60
+        "value": 40
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 215
+        "value": 200
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.48
+        "value": 0.5
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.86
+        "value": 0.74
       }
     },
     {

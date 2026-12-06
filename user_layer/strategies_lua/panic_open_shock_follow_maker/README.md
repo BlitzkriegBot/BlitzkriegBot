@@ -1,7 +1,8 @@
 # panic_open_shock_follow_maker
 
-**Panic Early-Round Opening Shock Follow Maker** — `Extreme Panic Early (140-275s Left)`
+[Panic / High-Vol (25-210s Left)] During elevated volatility (vol60 >= 8 bps), buys 0.48-0.74 underpriced contracts backed by >= 6 bps open spot lead with aligned 15s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker.
 
-- **Execution**: Pure 0%-fee Maker entry (`entry_maker = true`) + `@almach` hold-to-settlement (`holds_to_settlement = true`, `bk_thesis_death = false`).
-- **Signal**: Panic-exempt early pure Maker (0.45-0.84) capturing violent opening shocks (open >= 15 bps, 15s >= 12 bps, 5s >= 3 bps).
-- **107-Round 5m OOS Backtest (50/50 Train/Val, 10 shares, conservative touch-fill)**: N=41 (33/8), 87.8% WR, +$51.90 (Tr +$48.00 / Va +$3.90), PF 2.43.
+- **Version**: `0.2.0`
+- **Regime**: Panic / High-Vol (25-210s Left)
+- **Entry**: Pure 0%-fee Maker (`entry_maker: true`), holds to settlement (`holds_to_settlement: true`)
+- **Signal**: `if vol60 >= 8 and s_open >= 6 and sr15 >= 4 and sr5 >= 1 then signal_ok = true end`

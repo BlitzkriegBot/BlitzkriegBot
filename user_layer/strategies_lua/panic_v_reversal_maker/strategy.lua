@@ -1,6 +1,6 @@
--- panic_v_reversal_maker — Panic Deep-Drop Spot V-Reversal Maker
--- Regime: Panic / V-Reversal (drop25 >= 0.05)
--- After a sharp >= 0.05 book drop over 25s, enters 0.35-0.82 pure Maker once spot snaps back >= 8 bps (15s) and >= 3 bps (5s).
+-- panic_v_reversal_maker — Panic BTC+ETH Open-Backed Dual-Major Crush Maker (v2)
+-- Regime: Panic / High-Vol (25-190s Left)
+-- [Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps), buys 0.50-0.78 contracts when both BTC open lead (>= 8 bps) and own open lead (>= 8 bps) align with BTC+ETH 15s momentum (>= 3 bps) as pure Maker.
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -324,10 +324,10 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.35)
-    local max_px = num_param(params, "max_px", 0.82)
-    local min_tl = int_param(params, "min_time_left", 30)
-    local max_tl = int_param(params, "max_time_left", 220)
+    local min_px = num_param(params, "min_px", 0.5)
+    local max_px = num_param(params, "max_px", 0.78)
+    local min_tl = int_param(params, "min_time_left", 25)
+    local max_tl = int_param(params, "max_time_left", 190)
     local max_spread = num_param(params, "max_spread", 0.06)
     local max_entries = int_param(params, "max_entries_per_round", 1)
 
@@ -394,14 +394,14 @@ function bk_evaluate()
                                 local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if drop25 >= 0.05 and sr15 >= 8 and sr5 >= 3 then signal_ok = true end
+                                if vol60 >= 10 and btc_open >= 8 and s_open >= 8 and btc_sr15 >= 3 and eth_sr15 >= 3 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok and bid >= 0.02 and bid < ask then
                                     round_entries[cond] = used + 1
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
                                         price = fmt_px(bid),
-                                        reason = "panic-v-reversal",
+                                        reason = "panic-v-reversal-v2",
                                     }
                                     break
                                 end

@@ -441,7 +441,7 @@ onMounted(() => {
               <Badge v-else class="figures" variant="default">{{ num(d.manifest?.counts?.events) }} 事件</Badge>
             </div>
             <div v-if="d.manifest?.source === 'local_archive'" class="mt-0.5 text-[11.5px] text-faint-fg figures">
-              {{ d.manifest?.fileCount ?? 0 }} 文件 · {{ d.manifest?.totalMb ?? 0 }} MB · 仅回放真实归档，绝不捏造数据
+              {{ d.manifest?.fileCount ?? 0 }} 文件 · {{ d.manifest?.totalMb ?? 0 }} MB · 仅回测真实归档，绝不捏造数据
             </div>
             <div v-else class="mt-0.5 text-[11.5px] text-faint-fg figures">
               {{ shortAddr(d.manifest?.wallet) }} · {{ num(d.manifest?.counts?.trades) }} 笔成交 · {{ dateTime(d.manifest?.generatedAtMs) }}
@@ -528,7 +528,7 @@ onMounted(() => {
             <Input
               v-model="strategiesRaw"
               :disabled="autoRoute"
-              :placeholder="autoRoute ? '已启用智能路由：回放期间按 Normal / Elevated / Panic 自动切换' : '策略名，逗号分隔（留空 = 当前启用的）'"
+              :placeholder="autoRoute ? '已启用智能路由：回测期间按 Normal / Elevated / Panic 自动切换' : '策略名，逗号分隔（留空 = 当前启用的）'"
               size="sm"
             />
           </label>

@@ -18,6 +18,7 @@
  */
 import { watch, type ComputedRef } from 'vue'
 import type { Snapshot, TradeRow } from '@/api/client'
+import { filterByAccount, filterByVenue } from '@/lib/account-filter'
 import { isKnownPnl } from '@/lib/trades'
 import { playDang, playDing, playOrder, playProfit, playWuwu } from './alertSounds'
 
@@ -29,6 +30,17 @@ const RESURFACE_WINDOW_MS = 60_000
 
 function tradeKey(t: TradeRow): string {
   return `${t.accountId ?? ''}::${t.id ?? ''}::${t.exitTime ?? ''}`
+}
+
+function orderIdentityKey(x: {
+  accountId?: string
+  id?: string
+  asset?: string
+  direction?: string
+  entryPrice?: number
+}): string {
+  const px = Number.isFinite(Number(x.entryPrice)) ? Number(x.entryPrice).toFixed(4) : ''
+  return `${x.accountId ?? ''}::${x.id ?? ''}::${x.asset ?? ''}::${x.direction ?? ''}::${px}`
 }
 
 function pruneSet(set: Set<string>, limit: number): void {
@@ -43,31 +55,36 @@ function pruneSet(set: Set<string>, limit: number): void {
 }
 
 /**
- * @param snap          the live snapshot (the shell's store mirror)
- * @param tradeRows     the deduped closed-trade rows, read at callback time
- * @param activeScope   optional reactive scope key (e.g. active accountId) so
- *                      switching accounts re-primes baselines silently
+ * @param snap             the live snapshot (the shell's store mirror)
+ * @param tradeRows        the deduped closed-trade rows, read at callback time
+ * @param activeScope      optional reactive active accountId; filters trade/position
+ *                         cues to the viewed account and re-primes silently on switch
+ * @param activeVenueScope optional reactive active account venue
  */
 export function useAlertSounds(
   snap: ComputedRef<Snapshot | null>,
   tradeRows: () => TradeRow[],
   activeScope?: () => string | null | undefined,
+  activeVenueScope?: () => string | null | undefined,
 ): void {
   let primed = false
   let lastScopeKey = ''
   let seenTradeKeys = new Set<string>()
+  let seenClosedKeys = new Set<string>()
   let maxSeenExitTime = 0
-  let seenPositionIds = new Set<string>()
+  let seenPositionKeys = new Set<string>()
   let wasHalted = false
   let trippedAccounts = new Set<string>()
   let blockedAccounts = new Set<string>()
 
   watch(snap, (s) => {
-    if (!s) return
+    if (!s || s.connected === false) return
 
-    const rows = tradeRows()
-    const positions = s.positions ?? []
-    const scopeKey = `${s.mode ?? ''}::${activeScope ? (activeScope() ?? '') : ''}`
+    const activeAcct = activeScope ? (activeScope() ?? null) : null
+    const activeVenue = activeVenueScope ? (activeVenueScope() ?? '') : ''
+    const rows = filterByVenue(filterByAccount(tradeRows(), activeAcct).rows, activeVenue).rows
+    const positions = filterByVenue(filterByAccount(s.positions ?? [], activeAcct).rows, activeVenue).rows
+    const scopeKey = `${s.mode ?? ''}::${activeAcct ?? ''}::${activeVenue}`
 
     const dailyTrippedNow = new Set<string>()
     for (const row of s.stats?.dailyLoss?.accounts ?? []) {
@@ -85,13 +102,18 @@ export function useAlertSounds(
       primed = true
       lastScopeKey = scopeKey
       seenTradeKeys = new Set<string>()
+      seenClosedKeys = new Set<string>()
       maxSeenExitTime = 0
       for (const t of rows) {
         seenTradeKeys.add(tradeKey(t))
+        if (t.id) seenClosedKeys.add(orderIdentityKey(t))
         const et = Number(t.exitTime ?? 0)
         if (Number.isFinite(et) && et > maxSeenExitTime) maxSeenExitTime = et
       }
-      seenPositionIds = new Set<string>(positions.map((p) => p.id).filter(Boolean))
+      seenPositionKeys = new Set<string>()
+      for (const p of positions) {
+        if (p.id) seenPositionKeys.add(orderIdentityKey(p))
+      }
       wasHalted = halted
       trippedAccounts = dailyTrippedNow
       blockedAccounts = gatesBlockedNow
@@ -99,10 +121,13 @@ export function useAlertSounds(
     }
 
     // 1. Closed trades: diff by unique trade key rather than sliding-window length.
+    //    Record closed order identities first so a stale snapshot resurfacing a
+    //    just-sold position can never fire a redundant buy cue after the sell cue.
     let newWins = 0
     let newLosses = 0
     let frameMaxExit = maxSeenExitTime
     for (const t of rows) {
+      if (t.id) seenClosedKeys.add(orderIdentityKey(t))
       const k = tradeKey(t)
       if (seenTradeKeys.has(k)) continue
       seenTradeKeys.add(k)
@@ -118,17 +143,19 @@ export function useAlertSounds(
     }
     maxSeenExitTime = frameMaxExit
     pruneSet(seenTradeKeys, MAX_SEEN_TRADES)
+    pruneSet(seenClosedKeys, MAX_SEEN_TRADES)
 
-    // 2. Open positions: diff by unique position id (catches same-frame close+open
-    //    and accurately counts multi-leg opens).
-    const currentPositionIds = new Set<string>()
+    // 2. Open positions: monotonic seen-set keyed by order identity so SSE/poll
+    //    interleaving or post-sell position flickers never replay a buy sound.
     let newOrders = 0
     for (const p of positions) {
       if (!p.id) continue
-      currentPositionIds.add(p.id)
-      if (!seenPositionIds.has(p.id)) newOrders++
+      const pk = orderIdentityKey(p)
+      if (seenPositionKeys.has(pk) || seenClosedKeys.has(pk)) continue
+      seenPositionKeys.add(pk)
+      newOrders++
     }
-    seenPositionIds = currentPositionIds
+    pruneSet(seenPositionKeys, MAX_SEEN_TRADES)
 
     // Stagger cues so multiple events in the same frame play cleanly in sequence
     // instead of stacking onto the exact same millisecond.

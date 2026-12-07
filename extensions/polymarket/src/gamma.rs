@@ -460,9 +460,15 @@ impl GammaMarketRecord {
 }
 
 /// Build a shared reqwest client configured with the extension's proxy settings.
+/// Bounded connect/request timeouts plus a short idle-pool TTL prevent a
+/// half-open proxy/NAT HTTP/2 socket from hanging Gamma discovery for minutes.
 pub fn build_gamma_http() -> anyhow::Result<reqwest::Client> {
     crate::proxy::apply_reqwest(
-        reqwest::Client::builder().timeout(std::time::Duration::from_secs(10)),
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(4))
+            .timeout(std::time::Duration::from_secs(6))
+            .pool_idle_timeout(std::time::Duration::from_secs(20))
+            .tcp_keepalive(std::time::Duration::from_secs(15)),
     )
     .map_err(|e| anyhow::anyhow!("gamma http client: {e}"))?
     .build()

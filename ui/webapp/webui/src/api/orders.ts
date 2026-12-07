@@ -88,4 +88,10 @@ export const ordersApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  /** Cancel all resting live orders (`orders.cancel_all`). */
+  cancelAllOrders: (tokenId?: string) =>
+    request<{ cancelled: number }>('/orders/cancel-all', {
+      method: 'POST',
+      body: JSON.stringify(tokenId ? { tokenId } : {}),
+    }),
 }

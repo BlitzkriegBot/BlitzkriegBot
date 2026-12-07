@@ -150,6 +150,49 @@ pub(super) fn render_overview(f: &mut Frame, area: Rect, s: &UiSnapshot) {
             ),
             Style::default().fg(DIM),
         )));
+        if let Some(f) = st.trading_frozen.as_ref().filter(|f| f.active) {
+            let reason = f.reason.as_deref().unwrap_or("manual");
+            lines.push(Line::from(Span::styled(
+                format!("HALTED: global kill switch active ({reason}) — type `:resume` to lift"),
+                Style::default().fg(RED).add_modifier(Modifier::BOLD),
+            )));
+        }
+        let blocked_gates: Vec<String> = st
+            .account_gates
+            .iter()
+            .filter(|g| g.blocked)
+            .map(|g| {
+                format!(
+                    "{}({})",
+                    g.account,
+                    g.reason.as_deref().unwrap_or("blocked")
+                )
+            })
+            .collect();
+        if !blocked_gates.is_empty() {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "gates blocked: {} — press U to unfreeze",
+                    blocked_gates.join(", ")
+                ),
+                Style::default().fg(WARN),
+            )));
+        }
+        if st.daily_loss.any_tripped || st.daily_loss.tripped {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "daily loss breaker TRIPPED (realized ${:.2} / limit ${:.2})",
+                    st.daily_loss.realized_pnl_usd, st.daily_loss.limit_usd
+                ),
+                Style::default().fg(RED),
+            )));
+        }
+        if let Some(err) = st.last_error.as_ref().filter(|e| !e.message.is_empty()) {
+            lines.push(Line::from(Span::styled(
+                format!("last error [{}]: {}", err.code, err.message),
+                Style::default().fg(WARN),
+            )));
+        }
         if !st.confirmed.is_empty() {
             // `confirmed` holds raw token IDs (77-digit decimal strings) — useless
             // to print in full. Show the count and a short prefix per token.
@@ -292,7 +335,7 @@ pub(super) fn render_orders(f: &mut Frame, area: Rect, app: &App) {
         .collect();
     let table = Table::new(rows, widths).header(header).block(
         Block::default().borders(Borders::ALL).title(format!(
-            "Orders ({}) — ↑/↓ select · [F] force-close ghost",
+            "Orders ({}) — ↑/↓ select · [F] force-close ghost · [C] cancel all",
             app.snap.orders.len()
         )),
     );
@@ -520,7 +563,7 @@ pub(super) fn render_plugins(f: &mut Frame, area: Rect, app: &App) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Enter toggle · ↑/↓ move · disabled →",
+        "Enter toggle · ↑/↓ move · [R] reload Lua pkgs",
         Style::default().fg(DIM),
     )));
     f.render_widget(

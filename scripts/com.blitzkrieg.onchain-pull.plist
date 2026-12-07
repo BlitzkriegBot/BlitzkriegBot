@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.blitzkrieg.onchain-pull</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>/Volumes/Hard Disk/BlitzkriegBot/scripts/onchain-30d-incremental.py</string>
+    <string>--days</string>
+    <string>30</string>
+    <string>--workers</string>
+    <string>8</string>
+    <string>--max-new</string>
+    <string>400</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>3600</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>/Volumes/Hard Disk/BlitzkriegBot/data/logs/onchain-pull.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Volumes/Hard Disk/BlitzkriegBot/data/logs/onchain-pull.err.log</string>
+</dict>
+</plist>

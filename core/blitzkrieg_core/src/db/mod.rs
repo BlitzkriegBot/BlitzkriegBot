@@ -268,6 +268,13 @@ impl Database {
     }
 }
 
+/// WAL auto-checkpoint threshold in pages (~4 MiB at 4 KiB page size).
+pub const WAL_AUTOCHECKPOINT_PAGES: i64 = 1_000;
+
+/// Cap retained WAL/journal size after checkpoints (64 MiB) so 7x24 VPS runs
+/// cannot grow unbounded `-wal` files on small root disks.
+pub const JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+
 /// Apply the per-connection pragmas (issue #1189 §5).
 ///
 /// `foreign_keys` must be set on EVERY connection (SQLite defaults it off per
@@ -280,6 +287,8 @@ fn configure(conn: &Connection) -> anyhow::Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "wal_autocheckpoint", WAL_AUTOCHECKPOINT_PAGES)?;
+    conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
     Ok(())
 }
 
@@ -505,6 +514,20 @@ mod tests {
             .unwrap();
         // SQLite spells NORMAL as 1 in the synchronous pragma.
         assert_eq!(sync, 1, "synchronous must be NORMAL");
+        let wal_ckpt: i64 = conn
+            .pragma_query_value(None, "wal_autocheckpoint", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            wal_ckpt, WAL_AUTOCHECKPOINT_PAGES,
+            "wal_autocheckpoint must be bounded"
+        );
+        let jsl: i64 = conn
+            .pragma_query_value(None, "journal_size_limit", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            jsl, JOURNAL_SIZE_LIMIT_BYTES,
+            "journal_size_limit must cap retained WAL size"
+        );
     }
 
     #[test]

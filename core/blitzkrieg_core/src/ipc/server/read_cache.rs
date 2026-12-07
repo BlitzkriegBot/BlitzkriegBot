@@ -11,7 +11,8 @@
 use crate::model::Mode;
 use arc_swap::ArcSwapOption;
 use serde_json::Value;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 /// Immutable boot identity served by `core.ready` without locking `Core`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,9 @@ struct TimedJson {
     value: Value,
 }
 
+/// Cap on per-account cached `engine.stats` entries so 7x24 runs stay bounded.
+const ACCOUNT_STATS_CACHE_CAP: usize = 32;
+
 /// Lock-free read cache shared across all IPC sessions of a server instance.
 pub(crate) struct ReadCache {
     ttl_ms: i64,
@@ -33,6 +37,7 @@ pub(crate) struct ReadCache {
     engine_books: ArcSwapOption<TimedJson>,
     engine_round: ArcSwapOption<TimedJson>,
     engine_stats: ArcSwapOption<TimedJson>,
+    engine_stats_by_account: Mutex<HashMap<String, TimedJson>>,
     ledger_balance: ArcSwapOption<TimedJson>,
     positions_list: ArcSwapOption<TimedJson>,
     order_list: ArcSwapOption<TimedJson>,
@@ -74,6 +79,7 @@ impl ReadCache {
             engine_books: ArcSwapOption::empty(),
             engine_round: ArcSwapOption::empty(),
             engine_stats: ArcSwapOption::empty(),
+            engine_stats_by_account: Mutex::new(HashMap::new()),
             ledger_balance: ArcSwapOption::empty(),
             positions_list: ArcSwapOption::empty(),
             order_list: ArcSwapOption::empty(),
@@ -125,6 +131,42 @@ impl ReadCache {
         self.put_slot(&self.engine_stats, now_ms, value);
     }
 
+    pub(crate) fn get_stats_for_account(&self, account: &str, now_ms: i64) -> Option<Value> {
+        if self.ttl_ms <= 0 {
+            return None;
+        }
+        let guard = self
+            .engine_stats_by_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = guard.get(account)?;
+        if now_ms.saturating_sub(entry.updated_at_ms) < self.ttl_ms {
+            Some(entry.value.clone())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn put_stats_for_account(&self, account: &str, now_ms: i64, value: Value) {
+        if self.ttl_ms <= 0 {
+            return;
+        }
+        let mut guard = self
+            .engine_stats_by_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= ACCOUNT_STATS_CACHE_CAP && !guard.contains_key(account) {
+            guard.clear();
+        }
+        guard.insert(
+            account.to_string(),
+            TimedJson {
+                updated_at_ms: now_ms,
+                value,
+            },
+        );
+    }
+
     pub(crate) fn get(&self, slot: CacheSlot, now_ms: i64) -> Option<Value> {
         let ttl = match slot {
             CacheSlot::LedgerBalance | CacheSlot::PositionsList | CacheSlot::OrderList => {
@@ -145,6 +187,10 @@ impl ReadCache {
         self.engine_books.store(None);
         self.engine_round.store(None);
         self.engine_stats.store(None);
+        self.engine_stats_by_account
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.ledger_balance.store(None);
         self.positions_list.store(None);
         self.order_list.store(None);
@@ -233,7 +279,19 @@ mod tests {
 
         cache.put(CacheSlot::StrategyList, 1000, serde_json::json!({"ok": 1}));
         assert!(cache.get(CacheSlot::StrategyList, 1050).is_some());
+        cache.put_stats_for_account("acct-a", 1000, serde_json::json!({"a": 1}));
+        cache.put_stats_for_account("acct-b", 1000, serde_json::json!({"b": 2}));
+        assert_eq!(
+            cache.get_stats_for_account("acct-a", 1050),
+            Some(serde_json::json!({"a": 1}))
+        );
+        assert_eq!(
+            cache.get_stats_for_account("acct-b", 1050),
+            Some(serde_json::json!({"b": 2}))
+        );
+        assert!(cache.get_stats_for_account("acct-a", 1100).is_none());
         cache.invalidate_all();
         assert!(cache.get(CacheSlot::StrategyList, 1050).is_none());
+        assert!(cache.get_stats_for_account("acct-a", 1050).is_none());
     }
 }

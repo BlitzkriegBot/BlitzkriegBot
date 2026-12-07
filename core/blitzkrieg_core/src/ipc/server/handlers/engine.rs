@@ -48,15 +48,22 @@ pub(crate) async fn handle_engine(
         }
         method::ENGINE_STATS => {
             let account = params.get("accountId").and_then(|v| v.as_str());
+            let now = now_ms();
             match account {
                 Some(a) => {
+                    if let Some(cached) = session.read_cache.get_stats_for_account(a, now) {
+                        return Ok(cached);
+                    }
                     let c = core.lock().await;
                     let mut stats = c.engine_stats();
                     stats["strategies"] = serde_json::json!(c.strategy_stats_for_account(a));
+                    drop(c);
+                    session
+                        .read_cache
+                        .put_stats_for_account(a, now, stats.clone());
                     Ok(stats)
                 }
                 None => {
-                    let now = now_ms();
                     if let Some(cached) = session.read_cache.get_stats(now) {
                         return Ok(cached);
                     }

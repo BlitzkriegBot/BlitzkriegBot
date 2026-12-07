@@ -40,6 +40,19 @@ const groupPolicies = ref<TradingWindowGroup[]>([])
 const strategyPolicies = ref<Array<{ name: string; policy: TradingWindowPolicy }>>([])
 const newGroupName = ref('')
 const newStrategyName = ref('')
+const savedSnapshot = ref('')
+
+function serializeDraft(): string {
+  return JSON.stringify({
+    account: acctPolicy.value,
+    groups: groupPolicies.value,
+    strategies: strategyPolicies.value,
+  })
+}
+
+const hasUnsavedChanges = computed(
+  () => !loading.value && savedSnapshot.value !== '' && serializeDraft() !== savedSnapshot.value,
+)
 
 const TZ_OPTIONS = [
   { tz: 'Asia/Shanghai', offset: 480, label: '北京时间 (Asia/Shanghai · UTC+8)' },
@@ -289,6 +302,7 @@ function hydrate(doc: TradingWindowStatusDoc): void {
     name,
     policy: clonePolicy(pol),
   }))
+  savedSnapshot.value = serializeDraft()
 }
 
 async function loadWindows(): Promise<void> {
@@ -362,6 +376,7 @@ onMounted(() => {
           >
             {{ statusDoc.activeNow.accountAllowed ? '账户当前允许开仓' : '账户禁开仓时段 · 平仓照放' }}
           </Badge>
+          <Badge v-if="hasUnsavedChanges" variant="gold" dot>未保存</Badge>
           <Button variant="gold" size="sm" :disabled="saving || loading" @click="saveWindows">
             <Save class="size-3.5" />{{ saving ? '保存中…' : '保存时段规则' }}
           </Button>
@@ -373,6 +388,9 @@ onMounted(() => {
       按金融盘面时区（北京/东京/伦敦/纽约自动夏令时）与时间策略组控制开仓窗口。账户级、所属策略组与单策略规则同时开启时取交集；<strong class="font-semibold text-fg">绝不拦截平仓、止损与到期结算</strong>。
     </p>
 
+    <AlertBanner v-if="hasUnsavedChanges" tone="warn" title="有未保存的时段风控修改" class="mb-3">
+      当前改动仅停留在页面草稿，尚未写入内核（账户 {{ currentAccount }}）。请点击右上角「保存时段规则」使其立即生效。
+    </AlertBanner>
     <AlertBanner v-if="error" tone="error" title="时段风控操作失败" class="mb-3">
       {{ error }}
     </AlertBanner>

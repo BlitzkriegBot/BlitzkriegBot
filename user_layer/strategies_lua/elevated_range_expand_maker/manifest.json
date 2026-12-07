@@ -1,46 +1,46 @@
 {
   "name": "elevated_range_expand_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7210941fa8a616b0b157d7584dbbf9c221c622807b91914f412df367086c13c8",
+  "sha256": "99ee36a64c740d63e121683f03ed6f4d51b99036862a76a61e15efa47ffe76a7",
   "author": "BlitzkriegBot",
-  "description": "[Elevated Volatility (50-210s Left)] Elevated-volatility pure Maker (0.50-0.85) capturing >= 0.06 25s book range expansions backed by >= 10 bps (15s) and >= 10 bps open drift.",
+  "description": "[Elevated Volatility (50-210s Left)] Elevated-volatility pure Maker (0.50-0.85) capturing >= 0.06 25s book range expansions backed by >= 10 bps (15s) and >= 10 bps open drift. [Refactored: 0.42-0.70, 35-230s, spread<=0.03, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 25
+    "timing_min_time_left_sec": 35
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.50",
+      "default": "0.42",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.85",
+      "default": "0.70",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "50",
+      "default": "35",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "210",
+      "default": "230",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.05",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

@@ -1,40 +1,40 @@
 {
   "name": "calm_tight_spread_burst_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "8049b8adda011788f77493f07fe36fa9b787f92d3727aa790a04d3d5b1836aaa",
+  "sha256": "2dd0d97d1dabb09b6572c1c82cb86edac0a6585c7738f9cbee234ed2ab31de2a",
   "author": "BlitzkriegBot",
-  "description": "[Normal (45-235s Left)] Tight-spread Maker (spread <= 0.02, 0.46-0.86) capturing >= 9 bps (15s) and >= 3 bps (5s) bursts.",
+  "description": "[Normal (45-235s Left)] Tight-spread Maker (spread <= 0.02, 0.46-0.86) capturing >= 9 bps (15s) and >= 3 bps (5s) bursts. [Refactored: 0.40-0.68, 50-210s, spread<=0.02, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 25
+    "timing_min_time_left_sec": 50
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.46",
+      "default": "0.40",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.68",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "45",
+      "default": "50",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "235",
+      "default": "210",
       "min": "30",
       "max": "295"
     },

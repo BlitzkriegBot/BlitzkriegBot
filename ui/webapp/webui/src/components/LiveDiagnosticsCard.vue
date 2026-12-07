@@ -32,6 +32,12 @@ interface ProbeFd {
   critical?: boolean
 }
 
+interface AccountGateEntry {
+  account?: string
+  blocked?: boolean
+  reason?: string
+}
+
 interface EngineDiagDoc {
   books?: number
   spots?: number
@@ -44,10 +50,11 @@ interface EngineDiagDoc {
   jsonlWriteFailures?: number
   tradingFrozen?: { active?: boolean; reason?: string }
   accountingAudit?: { halted?: boolean; summary?: string }
-  accountGates?: Record<string, { blocked?: boolean; reason?: string }>
+  accountGates?: AccountGateEntry[] | Record<string, AccountGateEntry>
   blocked?: { timing?: number; momentum?: number }
   lastError?: { tsMs?: number; code?: string; message?: string } | null
   probe?: {
+    tickHealth?: ProbeTicks
     ticks?: ProbeTicks
     spot?: ProbeSpot
     fd?: ProbeFd
@@ -76,6 +83,19 @@ async function refresh(): Promise<void> {
   }
 }
 
+const tickHealth = computed<ProbeTicks | undefined>(
+  () => diag.value?.probe?.tickHealth ?? diag.value?.probe?.ticks,
+)
+
+const currentAccountGate = computed<AccountGateEntry | undefined>(() => {
+  const gates = diag.value?.accountGates
+  if (!gates) return undefined
+  if (Array.isArray(gates)) {
+    return gates.find((g) => g.account === currentAccount.value)
+  }
+  return gates[currentAccount.value]
+})
+
 const activeBlocker = computed<string | null>(() => {
   const d = diag.value
   if (!d) return null
@@ -85,16 +105,19 @@ const activeBlocker = computed<string | null>(() => {
   if (d.accountingAudit?.halted) {
     return `账本审计已暂停开仓：${d.accountingAudit.summary || '请核查对账日志'}`
   }
-  const acctGate = d.accountGates?.[currentAccount.value]
+  const acctGate = currentAccountGate.value
   if (acctGate?.blocked) {
     return `账户门禁拦截（${currentAccount.value}）：${acctGate.reason || '已阻止新开仓'}`
   }
   if ((d.jsonlWriteFailures ?? 0) > 0) {
     return `持久化落盘故障（${d.jsonlWriteFailures} 次），已 fail-closed 暂停开仓`
   }
-  const zeroCount = d.probe?.ticks?.zeroTickTokens?.length ?? 0
-  if (zeroCount > 0) {
-    return `当前轮次存在 ${zeroCount} 个零 tick token，行情可能尚未就绪或断流`
+  // 仅当整个统计窗口零盘口 tick 时才报阻断；多周期/多所并存时，未订阅族的
+  // 零 tick token 不代表当前交易流中断，避免误报停机。
+  const windowTicks = tickHealth.value?.windowTicks ?? 0
+  const zeroCount = tickHealth.value?.zeroTickTokens?.length ?? 0
+  if (windowTicks === 0 && zeroCount > 0) {
+    return `当前窗口无盘口行情（0 ticks，${zeroCount} 个零 tick token），行情可能尚未就绪或断流`
   }
   return null
 })
@@ -111,7 +134,7 @@ const totalRejected = computed(() => {
 })
 
 const maxSilenceLabel = computed(() => {
-  const ms = diag.value?.probe?.ticks?.maxSilenceMs
+  const ms = tickHealth.value?.maxSilenceMs
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return '—'
   return `${Math.round(ms)} ms`
 })
@@ -164,11 +187,11 @@ onMounted(() => {
         <div class="space-y-1 text-[12px] text-muted-fg">
           <div class="flex justify-between">
             <span>窗口 Tick 数</span>
-            <span class="figures font-medium text-fg">{{ diag.probe?.ticks?.windowTicks ?? 0 }}</span>
+            <span class="figures font-medium text-fg">{{ tickHealth?.windowTicks ?? 0 }}</span>
           </div>
           <div class="flex justify-between">
             <span>零 Tick Token</span>
-            <span class="figures font-medium text-fg">{{ diag.probe?.ticks?.zeroTickTokens?.length ?? 0 }}</span>
+            <span class="figures font-medium text-fg">{{ tickHealth?.zeroTickTokens?.length ?? 0 }}</span>
           </div>
           <div class="flex justify-between">
             <span>最大盘口静默</span>
@@ -177,7 +200,7 @@ onMounted(() => {
           <div class="flex justify-between">
             <span>现货静默 / 断流告警</span>
             <span class="figures font-medium text-fg">
-              {{ spotStaleLabel }} / {{ diag.probe?.ticks?.streamBreakWarnings ?? 0 }}
+              {{ spotStaleLabel }} / {{ tickHealth?.streamBreakWarnings ?? 0 }}
             </span>
           </div>
         </div>

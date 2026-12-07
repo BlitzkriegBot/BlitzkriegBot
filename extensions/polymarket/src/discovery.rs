@@ -73,6 +73,38 @@ fn tokens_by_venue(all_markets: &[MarketDescriptor], now_ms: i64) -> HashMap<Str
     by_venue
 }
 
+/// Rebuild the Gamma HTTP client once consecutive query failures reach this
+/// threshold so a blackholed HTTP/2 or proxy socket is evicted immediately
+/// instead of trapping round discovery until process restart.
+const GAMMA_REBUILD_FAILURE_THRESHOLD: u32 = 3;
+
+fn should_rebuild_gamma_client(consecutive_failures: u32) -> bool {
+    consecutive_failures >= GAMMA_REBUILD_FAILURE_THRESHOLD
+}
+
+/// Order families so live-subscribed families (e.g. 5m) are always queried
+/// before placeholder families (15m/1h/daily), preventing placeholder timeouts
+/// from starving the active trading round.
+fn order_families_live_first(families: &[i64], plan: &DataFamilyPlan) -> Vec<i64> {
+    match plan {
+        DataFamilyPlan::Active { live, .. } => {
+            let mut ordered = Vec::with_capacity(families.len());
+            for &f in families {
+                if live.contains(&f) {
+                    ordered.push(f);
+                }
+            }
+            for &f in families {
+                if !live.contains(&f) {
+                    ordered.push(f);
+                }
+            }
+            ordered
+        }
+        _ => families.to_vec(),
+    }
+}
+
 /// Spawn the discovery loop. `assets` are e.g. ["BTC","ETH"]; `families` is
 /// the declared round-family table in seconds (the plugin's
 /// `supported_round_secs` — e.g. [300, 900, 3600, 86400]). Returns
@@ -84,13 +116,14 @@ pub fn spawn(
     poll_sec: u64,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let client = match build_gamma_http() {
+        let mut client = match build_gamma_http() {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("polymarket-extension: gamma http client init failed: {e}");
                 return;
             }
         };
+        let mut consecutive_gamma_failures: u32 = 0;
         if families.is_empty() {
             eprintln!("polymarket-extension: no declared round families; discovery disabled");
             return;
@@ -157,16 +190,24 @@ pub fn spawn(
             // in turn (5 families × poll_sec = a family's book only refreshed
             // once per ~25s, which strategies read as a stalled price).
             let mut all_markets: Vec<MarketDescriptor> = Vec::new();
+            let ordered_families = order_families_live_first(&families, &plan);
+            let mut skip_placeholders_this_tick = false;
 
-            for fam in &families {
+            for fam in &ordered_families {
                 let label = duration_label(*fam).expect("families pre-filtered to declared labels");
                 let slot = now_sec / fam;
+                let is_live_family = match &plan {
+                    DataFamilyPlan::Active { live, .. } => live.contains(fam),
+                    _ => true,
+                };
                 let query_this_family = match &plan {
                     DataFamilyPlan::Unspecified => true,
                     DataFamilyPlan::Silent => false,
                     DataFamilyPlan::Active { live, .. } => {
                         if live.contains(fam) {
                             true
+                        } else if skip_placeholders_this_tick {
+                            false
                         } else {
                             let last = last_placeholder_fetch_ms.get(fam).copied().unwrap_or(0);
                             let due = last == 0 || now.saturating_sub(last) >= 300_000;
@@ -193,15 +234,38 @@ pub fn spawn(
                 // note below decides whether the family keeps re-polling
                 // inside the slot.
                 let mut found_assets: Vec<String> = Vec::new();
-                for asset in &assets {
+                let gamma_url = crate::nex::resolve_endpoints().gamma_url;
+                let mut join_set = tokio::task::JoinSet::new();
+                for (idx, asset) in assets.iter().enumerate() {
                     let Some(slug) = slug_for(asset, *fam, now_sec) else {
                         continue;
                     };
-                    let gamma_url = crate::nex::resolve_endpoints().gamma_url;
-                    let found = match fetch_gamma_markets_by_slug(&client, &gamma_url, &slug).await
-                    {
-                        Ok(m) => m,
+                    let http = client.clone();
+                    let url = gamma_url.clone();
+                    let asset_owned = asset.clone();
+                    join_set.spawn(async move {
+                        let res = fetch_gamma_markets_by_slug(&http, &url, &slug).await;
+                        (idx, asset_owned, slug, res)
+                    });
+                }
+                let mut results = Vec::new();
+                while let Some(joined) = join_set.join_next().await {
+                    if let Ok(item) = joined {
+                        results.push(item);
+                    }
+                }
+                results.sort_by_key(|(idx, _, _, _)| *idx);
+
+                let mut family_errors = 0u32;
+                let mut family_ok = 0u32;
+                for (_idx, asset, slug, res) in results {
+                    let found = match res {
+                        Ok(m) => {
+                            family_ok += 1;
+                            m
+                        }
                         Err(e) => {
+                            family_errors += 1;
                             eprintln!("polymarket-extension: gamma query failed for {slug}: {e}");
                             continue;
                         }
@@ -280,6 +344,31 @@ pub fn spawn(
                         neg_risk: m.neg_risk.unwrap_or(true),
                         question: m.question.clone().unwrap_or_default(),
                     });
+                }
+                if family_ok > 0 {
+                    consecutive_gamma_failures = 0;
+                } else if family_errors > 0 {
+                    consecutive_gamma_failures =
+                        consecutive_gamma_failures.saturating_add(family_errors);
+                    if is_live_family {
+                        skip_placeholders_this_tick = true;
+                    }
+                    if should_rebuild_gamma_client(consecutive_gamma_failures) {
+                        match build_gamma_http() {
+                            Ok(fresh) => {
+                                eprintln!(
+                                    "polymarket-extension: rebuilding gamma http client after {consecutive_gamma_failures} consecutive query failures (evicting stale connection pool)"
+                                );
+                                client = fresh;
+                                consecutive_gamma_failures = 0;
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "polymarket-extension: failed to rebuild gamma http client: {e}"
+                                );
+                            }
+                        }
+                    }
                 }
                 mix.push((*fam, found_assets.len()));
                 if markets.is_empty() {
@@ -512,5 +601,23 @@ mod tests {
         let tokens = tokens_by_venue(&kept, now);
         let poly = tokens.get("polymarket").expect("polymarket venue");
         assert_eq!(poly, &vec!["new5-down".to_string(), "new5-up".to_string()]);
+    }
+
+    #[test]
+    fn gamma_client_rebuilds_at_failure_threshold() {
+        assert!(!should_rebuild_gamma_client(0));
+        assert!(!should_rebuild_gamma_client(2));
+        assert!(should_rebuild_gamma_client(3));
+        assert!(should_rebuild_gamma_client(10));
+    }
+
+    #[test]
+    fn live_families_are_queried_before_placeholders() {
+        let plan = DataFamilyPlan::Active {
+            live: vec![300],
+            placeholder: vec![900, 3600, 86400],
+        };
+        let ordered = order_families_live_first(&[900, 3600, 300, 86400], &plan);
+        assert_eq!(ordered, vec![300, 900, 3600, 86400]);
     }
 }

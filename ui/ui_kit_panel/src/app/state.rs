@@ -140,13 +140,13 @@ pub enum PolicyAction {
 
 /// One bottom-bar hint a newcomer needs; once consumed, it stops rotating.
 pub const HINTS: [&str; 7] = [
-    "press : to type a command — try `status`",
-    "1-6 switch pages (Overview/Positions/Trades/Plugins/Evolution/Settings)",
+    "press : to type a command — try `status` or `auto-route`",
+    "1-8 switch pages (Overview/Positions/Orders/Trades/Plugins/Evolution/Decisions/Settings)",
     "? for the full key & command help",
     "r refresh now · q quit",
-    "start with --manage to enable start/stop commands",
-    "Plugins: ↑/↓ move · Enter toggle (dangerous toggles ask y/n)",
-    "n network check — is it us or the venue?",
+    "start with --manage to enable start/stop/kill/cancel-all commands",
+    "Plugins: ↑/↓ move · Enter toggle · R reload Lua pkgs",
+    "n network check · A accounts · U unfreeze",
 ];
 
 /// Sentinel prefix for the one Settings confirmation that is not a gateway

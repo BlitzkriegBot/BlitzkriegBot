@@ -315,6 +315,49 @@ impl WebServer {
             ("POST", "/api/risk-trading-windows") => {
                 self.proxy_backtest_body("risk.tradingWindows.set", &req.body)
             }
+            ("POST", "/api/risk/kill") => self.proxy_backtest_body("risk.kill", &req.body),
+            ("POST", "/api/risk/resume") => self.proxy_read("risk.resume", serde_json::json!({})),
+            ("POST", "/api/orders/cancel-all") => {
+                self.proxy_backtest_body("orders.cancel_all", &req.body)
+            }
+            ("POST", "/api/strategy/packages-reload") => {
+                self.proxy_read("strategy.packages.reload", serde_json::json!({}))
+            }
+            ("GET", "/api/strategy-attribution") => {
+                let mut params = serde_json::Map::new();
+                if let Some(a) = req.query_param("accountId") {
+                    params.insert("accountId".into(), serde_json::Value::String(a));
+                }
+                if let Some(n) = req
+                    .query_param("limit")
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    params.insert("limit".into(), serde_json::json!(n));
+                }
+                if let Some(n) = req
+                    .query_param("windowTrades")
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    params.insert("windowTrades".into(), serde_json::json!(n));
+                }
+                self.proxy_read("strategy.attribution", serde_json::Value::Object(params))
+            }
+            ("GET", "/api/evolution/history") => {
+                let mut params = serde_json::Map::new();
+                if let Some(s) = req.query_param("strategy") {
+                    params.insert("strategy".into(), serde_json::Value::String(s));
+                }
+                if let Some(n) = req
+                    .query_param("limit")
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    params.insert("limit".into(), serde_json::json!(n));
+                }
+                self.proxy_read(
+                    "shadow_evolution.history",
+                    serde_json::Value::Object(params),
+                )
+            }
             ("GET", "/api/unified") => {
                 // Issue #481 (G4): the confirmed cross-venue mappings — the
                 // 配对视图 card's data source. Read-only proxy of

@@ -1090,6 +1090,30 @@ const journalOpen = ref(false)
 const exportingAnalysis = ref(false)
 const exportAnalysisErr = ref<string | null>(null)
 
+// ── 全部撤单（orders.cancel_all）────────────────────────────────────────────
+const cancelAllOpen = ref(false)
+const cancelAllBusy = ref(false)
+const cancelAllErr = ref<string | null>(null)
+const cancelAllMsg = ref<string | null>(null)
+
+async function runCancelAllOrders(): Promise<void> {
+  if (cancelAllBusy.value) return
+  cancelAllBusy.value = true
+  cancelAllErr.value = null
+  cancelAllMsg.value = null
+  try {
+    const res = await api.cancelAllOrders()
+    cancelAllOpen.value = false
+    cancelAllMsg.value = `已撤销 ${res.cancelled ?? 0} 笔在途挂单`
+    await store.refresh()
+    setTimeout(() => { cancelAllMsg.value = null }, 5000)
+  } catch (e) {
+    cancelAllErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    cancelAllBusy.value = false
+  }
+}
+
 async function downloadTradeAnalysis(): Promise<void> {
   if (exportingAnalysis.value) return
   exportingAnalysis.value = true
@@ -1453,12 +1477,23 @@ async function downloadTradeAnalysis(): Promise<void> {
         >
           <Info class="mr-1 inline size-3 align-[-1px]" />已按账户绑定的交易所过滤：<span class="text-fg">{{ activeVenue }}</span>
         </span>
+        <Button
+          v-if="tab === 'orders' && openOrderRows.length > 0"
+          :class="expiredOrderRows.length > 0 ? '' : 'ml-auto'"
+          variant="outline"
+          size="sm"
+          :disabled="cancelAllBusy || orderBusy"
+          title="撤销全部在途活单（orders.cancel_all，需输入确认词）"
+          @click="cancelAllOpen = true"
+        >
+          全部撤单（{{ openOrderRows.length }}）
+        </Button>
         <!-- issue 456: 批量清理过期挂单 —— 逐单调 orders.force_close，内核
              逐单拒绝仍活着的轮次，逐单写审计。只清理「轮次已过期」的行，
              活跃挂单原样保留（强平只兜幽灵，不做无差别撤单）。 -->
         <Button
           v-if="tab === 'orders' && expiredOrderRows.length > 0"
-          class="ml-auto"
+          :class="openOrderRows.length > 0 ? '' : 'ml-auto'"
           variant="danger"
           size="sm"
           :disabled="orderBusy"
@@ -1502,6 +1537,9 @@ async function downloadTradeAnalysis(): Promise<void> {
           {{ exportingAnalysis ? '导出中…' : '导出分析' }}
         </Button>
       </div>
+      <AlertBanner v-if="cancelAllMsg" class="mb-3" tone="info" dismissible @dismiss="cancelAllMsg = null">
+        {{ cancelAllMsg }}
+      </AlertBanner>
       <AlertBanner v-if="exportAnalysisErr" class="mb-3" tone="error">
         导出交易分析失败：{{ exportAnalysisErr }}
       </AlertBanner>
@@ -1623,6 +1661,21 @@ async function downloadTradeAnalysis(): Promise<void> {
     :busy="orderBusy"
     :error="orderErr"
     @confirm="doForceClose"
+  />
+
+  <!-- 全部撤单确认词门（orders.cancel_all） -->
+  <ConfirmWordDialog
+    v-model:open="cancelAllOpen"
+    word="CANCEL"
+    title="撤销全部在途挂单"
+    :lines="[
+      `将调用内核 orders.cancel_all，撤销当前全部 ${openOrderRows.length} 笔在途挂单。`,
+      '已成交仓位不受影响；撤销结果以场地回报为准。',
+    ]"
+    action-label="确认全部撤单"
+    :busy="cancelAllBusy"
+    :error="cancelAllErr"
+    @confirm="runCancelAllOrders"
   />
 
   <!-- issue 456: 批量清理过期挂单确认词门 —— 同一门，逐单审计。 -->

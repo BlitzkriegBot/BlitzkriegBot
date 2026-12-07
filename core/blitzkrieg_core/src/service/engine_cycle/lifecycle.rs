@@ -367,16 +367,58 @@ impl Core {
         }
     }
 
+    /// 本轮探针应监控的 token 名单：仅包含当前至少一个账户会实际订阅的
+    /// `(venue, round_duration_sec)` 市场，避免未订阅交易所（如 Kalshi 15m）或
+    /// 非当前交易周期（如 15m/1h/daily）的市场在主交易流正常时刷出大量零 tick
+    /// 与假断流告警。无引擎时返回空；账户未绑定任何 venue 时保留全部 venue。
+    fn probe_monitored_round_tokens(&self) -> Vec<String> {
+        let Some(engine) = self.engine.as_ref() else {
+            return Vec::new();
+        };
+        let accounts = self.accounts.account_list();
+        let any_unbound = accounts.is_empty() || accounts.iter().any(|a| a.venue.is_empty());
+        let bound_venues: std::collections::HashSet<&str> = accounts
+            .iter()
+            .filter(|a| !a.venue.is_empty())
+            .map(|a| a.venue.as_str())
+            .collect();
+        let mut active_durations: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        for a in accounts {
+            if !a.rounds.is_empty() {
+                active_durations.extend(a.rounds.iter().copied());
+            } else if let Some(&dur) = self.config.account_round_durations.get(a.id.as_str()) {
+                if dur > 0 {
+                    active_durations.insert(dur);
+                }
+            } else if self.config.default_round_duration_sec > 0 {
+                active_durations.insert(self.config.default_round_duration_sec);
+            }
+        }
+        if active_durations.is_empty() && self.config.default_round_duration_sec > 0 {
+            active_durations.insert(self.config.default_round_duration_sec);
+        }
+
+        let mut tokens = Vec::new();
+        for m in engine.scanner().markets() {
+            let venue_ok =
+                any_unbound || m.venue.is_empty() || bound_venues.contains(m.venue.as_str());
+            let dur_ok = m.round_duration_sec <= 0
+                || active_durations.is_empty()
+                || active_durations.contains(&m.round_duration_sec);
+            if venue_ok && dur_ok {
+                tokens.push(m.up_token_id.clone());
+                tokens.push(m.down_token_id.clone());
+            }
+        }
+        tokens
+    }
+
     /// 执行一次探针 10s 汇总：窗口 tick 数、零 tick token、最长静默、
     /// 新断流 token（warn + 计数）与 spot 停更（warn + 计数）。
     /// 只观测——这里发出的每一个字都是日志，不改变任何交易语义。
     pub(crate) fn probe_run_summary(&mut self, now_ms: i64) {
-        // 本轮已声明的 token（零 tick 点名对象）；无引擎 = 无名单。
-        let round_tokens: Vec<String> = self
-            .engine
-            .as_ref()
-            .map(|e| e.round_token_ids())
-            .unwrap_or_default();
+        // 本轮应监控的活跃族 token（零 tick 与断流点名对象）；无引擎 = 无名单。
+        let round_tokens = self.probe_monitored_round_tokens();
         let (ticks, zero, max_silence, newly_broken) = self.probe_health.probe_ticks.summarize(
             now_ms,
             &round_tokens,
@@ -413,7 +455,20 @@ impl Core {
         }
         // Auto-recovery nudge: republish active family feed subscriptions for
         // any venue that experienced a live stream break on active round tokens.
+        // Resolve `feed_source` consumers (e.g. `polysimulator -> polymarket`)
+        // to their upstream feed owner so the nudge reaches the live stream.
+        let mut recovery_venues: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
         for venue in broken_venues {
+            let target = self
+                .config
+                .venue_feed_sources
+                .get(&venue)
+                .cloned()
+                .unwrap_or(venue);
+            recovery_venues.insert(target);
+        }
+        for venue in recovery_venues {
             self.publish_family_feed_subscriptions(&venue);
         }
         if !zero.is_empty() {
@@ -548,5 +603,64 @@ mod replay_seam_tests {
         assert_eq!(c.config().tick_schedule_ms, 1);
         c.set_tick_schedule_ms(250);
         assert_eq!(c.config().tick_schedule_ms, 250);
+    }
+
+    #[test]
+    fn stream_break_auto_recovery_resolves_feed_source_consumer_to_upstream() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CountingSub(std::sync::Arc<AtomicUsize>);
+        impl blitzkrieg_market_api::SubscriptionControl for CountingSub {
+            fn set_tokens(&self, _tokens: Vec<String>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let mut cfg = CoreConfig::default();
+        cfg.venue_feed_sources
+            .insert("polysimulator".to_string(), "polymarket".to_string());
+        let mut c = Core::new(cfg);
+        c.enable_engine(crate::engine::Engine::new(
+            crate::engine::EngineConfig::default(),
+        ));
+        let upstream_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        c.set_subscription(
+            "polymarket",
+            std::sync::Arc::new(CountingSub(upstream_hits.clone())),
+        );
+
+        // Register a polysimulator round market + one initial tick, then jump past
+        // the stream-break silence budget and run probe_run_summary.
+        let t0 = 1_700_000_000_000i64;
+        c.engine_on_data(
+            crate::engine::DataEvent::RoundMarkets {
+                markets: vec![crate::model::CryptoMarket {
+                    asset: "BTC".into(),
+                    condition_id: "cond-1".into(),
+                    question_id: String::new(),
+                    up_token_id: "tok-up".into(),
+                    down_token_id: "tok-dn".into(),
+                    up_price: rust_decimal::Decimal::new(5, 1),
+                    down_price: rust_decimal::Decimal::new(5, 1),
+                    expires_at_ms: t0 + 300_000,
+                    round_slot: 1,
+                    round_duration_sec: 300,
+                    archive_verdict: false,
+                    venue: "polysimulator".into(),
+                    neg_risk: false,
+                    question: String::new(),
+                }],
+                now_ms: t0,
+            },
+            t0,
+        );
+        c.probe_health
+            .probe_ticks
+            .note_tick("tok-up", "polysimulator", t0);
+
+        c.probe_run_summary(t0 + crate::probe::TICK_STALE_WARN_MS + 1_000);
+        assert!(
+            upstream_hits.load(Ordering::SeqCst) >= 1,
+            "polysimulator stream break must republish upstream polymarket feed subscription"
+        );
     }
 }

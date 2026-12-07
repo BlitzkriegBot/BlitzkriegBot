@@ -339,6 +339,9 @@ impl App {
                     Action::None
                 }
             }
+            KeyCode::Char('R') if self.tab == Tab::Plugins => {
+                Action::RunCommand("reload-packages".to_string())
+            }
             KeyCode::Char('r') | KeyCode::Char('R') => Action::Refresh,
             KeyCode::Char('1') => {
                 self.tab = Tab::Overview;
@@ -391,6 +394,9 @@ impl App {
                         Action::None
                     }
                 }
+            }
+            KeyCode::Char('c') | KeyCode::Char('C') if self.tab == Tab::Orders => {
+                Action::ConfirmToggle("cancel-all".to_string())
             }
             // #364: `p` on the Settings tab enters the policy editor's
             // sub-mode (its keys and the [q] return are handled above).

@@ -1,11 +1,11 @@
 {
   "name": "calm_mid_btc_open_sync_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "9fcc7b7c00d489d6e64e96fa0d68c878495573ff9b77320a401076e840c023ab",
+  "sha256": "d2520d46d3edfb30a80b8798cf2e16ca270a4e3ed171660672803200efc0bbdb",
   "author": "BlitzkriegBot",
-  "description": "[Normal Mid (60-180s Left)] Mid-round pure Maker (0.54-0.74, spread <= $0.03) when BTC & ETH hold >= 12 bps from round open, target holds >= 10 bps open with >= 6 bps (15s) & >= 2 bps (5s) momentum, BTC 15s >= 4 bps, and vol60 <= 38 bps.",
+  "description": "[Normal Mid (45-200s Left)] Mid-round pure Maker (0.46-0.72, spread <= $0.03) when BTC, ETH & target hold >= 4 bps from round open with >= 2 bps (15s) & >= 1 bps (5s) momentum and vol60 <= 35 bps.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,25 +16,25 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.54",
+      "default": "0.46",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.74",
+      "default": "0.72",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "45",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "180",
+      "default": "200",
       "min": "30",
       "max": "295"
     },

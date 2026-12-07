@@ -408,15 +408,15 @@ function toggleAttribution(): void {
             <tbody>
               <tr v-for="a in attrDoc.strategies" :key="a.strategy" class="border-t border-line">
                 <td class="py-1.5 font-medium">{{ a.strategy }}</td>
-                <td class="py-1.5 text-right num">{{ a.trades }}</td>
-                <td class="py-1.5 text-right num">{{ pct(Number(a.winRate) * 100) }}</td>
+                <td class="py-1.5 text-right num"><RollingNumber :value="a.trades" /></td>
+                <td class="py-1.5 text-right num"><RollingNumber :value="pct(Number(a.winRate) * 100)" /></td>
                 <td class="py-1.5 text-right num">
-                  {{ a.evPerTradeUsd !== undefined ? signedMoney(a.evPerTradeUsd) : '—' }}
+                  <RollingNumber :value="a.evPerTradeUsd !== undefined ? signedMoney(a.evPerTradeUsd) : '—'" />
                 </td>
                 <td
                   class="py-1.5 text-right num font-semibold"
                   :class="Number(a.netPnlUsd) >= 0 ? 'text-up' : 'text-down'"
-                >{{ signedMoney(a.netPnlUsd) }}</td>
+                ><RollingNumber :value="signedMoney(a.netPnlUsd)" /></td>
               </tr>
             </tbody>
           </table>

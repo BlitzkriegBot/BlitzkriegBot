@@ -1,46 +1,46 @@
 {
   "name": "calm_mid_60s_momentum_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "49c49953af68ba23d27ef0d8a4cb619d9a745df7a3a585326a00a928854c81a1",
+  "sha256": "b08db5f27dbe872a7f1fb0f2ecbb0769c89376184e15c6ca3a48cdb0d3797f1a",
   "author": "BlitzkriegBot",
-  "description": "[Normal Mid (60-195s Left)] Mid-round pure Maker (0.50-0.86) riding 60s persistent spot trends (>= 12 bps) reinforced by 15s (>= 6 bps) and 5s (>= 2 bps) flow.",
+  "description": "[Normal Mid (60-195s Left)] Mid-round pure Maker (0.50-0.86) riding 60s persistent spot trends (>= 12 bps) reinforced by 15s (>= 6 bps) and 5s (>= 2 bps) flow. [Refactored: 0.45-0.72, 50-205s, spread<=0.03, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 50
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.50",
+      "default": "0.45",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.72",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "50",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "195",
+      "default": "205",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.04",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

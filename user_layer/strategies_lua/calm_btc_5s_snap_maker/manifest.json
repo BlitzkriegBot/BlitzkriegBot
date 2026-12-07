@@ -1,11 +1,11 @@
 {
   "name": "calm_btc_5s_snap_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "bf130daec0640190c5cb0fe196f618bddb40ad39559f84140aab66c579c35598",
+  "sha256": "4b59ca45ac31a0fb1a4744ea15a971e8cf6387d18f193dce4a374c3ba3072a70",
   "author": "BlitzkriegBot",
-  "description": "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC flashes >= 4 bps (5s) & >= 8 bps (15s) and target confirms >= 4 bps (15s).",
+  "description": "[Normal (45-220s Left)] Mid-round pure Maker (0.40-0.68, spread <= $0.03) when BTC snaps >= 1.5 bps (5s) & >= 2 bps (15s), target confirms >= 2 bps (15s), and both target & BTC hold >= 2 bps from round open.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,31 +16,31 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.48",
+      "default": "0.40",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.68",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "55",
+      "default": "45",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "230",
+      "default": "220",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.04",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

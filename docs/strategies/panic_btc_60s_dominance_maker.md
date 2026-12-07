@@ -5,7 +5,7 @@ description: "[Panic / High-Vol (20-190s Left)] During elevated volatility (vol6
 
 # `panic_btc_60s_dominance_maker`
 
-> **家族**：尾盘高胜率锁定（Favorite-Longshot Bias） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：尾盘高胜率锁定（Favorite-Longshot Bias） · **版本**：`v0.4.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
 [Panic / High-Vol (20-190s Left)] During elevated volatility (vol60 >= 10 bps), buys 0.50-0.78 contracts backed by strong 60s spot drive (>= 10 bps), >= 8 bps open lead, and >= 3 bps 15s continuation as pure Maker. [25d On-Chain Late-Favorite Lock-in: 0.80-0.95, 15-100s, spread<=0.03, 18d Train + 8d Blind verified]
 
@@ -15,14 +15,14 @@ description: "[Panic / High-Vol (20-190s Left)] During elevated volatility (vol6
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 2,229 笔（2,015 / 214） | **1,039 笔（945 / 94）** | **3,268 笔（2,960 / 308）** |
+| **总成交笔数（胜 / 负）** | 2,268 笔（2,050 / 218） | **1,059 笔（964 / 95）** | **3,327 笔（3,014 / 313）** |
 | **实测胜率 WR** | 90.4% | **91.0%** | **90.6%** |
 | **盈亏平衡胜率（平均入场价）** | 88.8% | 88.9% | 88.8% |
 | **胜率超额优势（WR − BE）** | +1.6% | **+2.1%** | **+1.8%** |
-| **统计显著性（z-score）** | `+2.40σ` | **`+2.07σ`** | **`+3.15σ`** |
-| **盈亏比（Profit Factor）** | 1.20 | **1.26** | **1.22** |
-| **净利（Net PnL）** | +$4,240.7 | **+$2,417.4** | **+$6,658.1** |
-| **单笔期望（EV / Trade）** | +$1.90 | **+$2.33** | **+$2.04** |
+| **统计显著性（z-score）** | `+2.38σ` | **`+2.20σ`** | **`+3.21σ`** |
+| **盈亏比（Profit Factor）** | 1.19 | **1.27** | **1.22** |
+| **净利（Net PnL）** | +$4,225.7 | **+$2,587.6** | **+$6,813.3** |
+| **单笔期望（EV / Trade）** | +$1.86 | **+$2.44** | **+$2.05** |
 
 ## 2. 策略逻辑与执行架构
 

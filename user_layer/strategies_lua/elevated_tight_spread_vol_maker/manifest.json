@@ -1,17 +1,17 @@
 {
   "name": "elevated_tight_spread_vol_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "743d51ed127f19c6bd2c1b0fd5eae870285bb02370b319e022d8e1e3887abc5a",
+  "sha256": "70b5b89a3a58a92cca7536575fe83c55f0bae43780337e1936da97f5c92fab57",
   "author": "BlitzkriegBot",
-  "description": "[Elevated (40-235s Left)] Elevated-vol tight-spread Maker (spread <= 0.02, 0.46-0.88) when vol60 >= 13 bps, 15s >= 9 bps, 5s >= 2 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.02, 18d Train + 8d Blind verified]",
+  "description": "[Elevated (40-235s Left)] Elevated-vol tight-spread Maker (spread <= 0.02, 0.46-0.88) when vol60 >= 13 bps, 15s >= 9 bps, 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.02, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 80
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "80",
+      "default": "30",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "230",
+      "default": "150",
       "min": "30",
       "max": "295"
     },

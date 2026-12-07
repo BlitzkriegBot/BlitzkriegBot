@@ -1,17 +1,17 @@
 {
   "name": "calm_mid_dip_reclaim_30s_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "1ee01dc4981b1a94639b9c8ae8240718a9c4d36d21fcb4e9dd60842e1688d09b",
+  "sha256": "038c9d2f87351604cf98afe469e37d90731ff66a40fc57ae41aea2c929d98b62",
   "author": "BlitzkriegBot",
-  "description": "[Normal Mid (65-210s Left)] Mid-round pure Maker (0.44-0.82) buying >= 0.03 book dips during >= 10 bps (30s) spot trends with >= 2 bps (5s) confirmation. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 70-240s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal Mid (65-210s Left)] Mid-round pure Maker (0.44-0.82) buying >= 0.03 book dips during >= 10 bps (30s) spot trends with >= 2 bps (5s) confirmation. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 70
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "70",
+      "default": "30",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "150",
       "min": "30",
       "max": "295"
     },

@@ -1,22 +1,22 @@
 {
   "name": "panic_above_avg_disloc_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "657c41795a50b5d2e98359e4355a7c83618dd5a93794c30469205e1d5b051212",
+  "sha256": "e9d74b891686511480a2635995d63bfb8e08c46136f3ce4178c3578b81b3bc62",
   "author": "BlitzkriegBot",
-  "description": "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when mid exceeds 25s avg by >= 0.04 backed by >= 12 bps (15s) & >= 3 bps (5s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when mid exceeds 25s avg by >= 0.04 backed by >= 12 bps (15s) & >= 3 bps (5s). [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 80
+    "timing_min_time_left_sec": 60
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.25",
       "min": "0.02",
       "max": "0.95"
     },
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "80",
+      "default": "60",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "150",
       "min": "30",
       "max": "295"
     },

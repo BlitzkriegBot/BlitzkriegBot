@@ -1,6 +1,6 @@
 {
   "name": "calm_late_lockin_maker",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
   "sha256": "13a32c9a2c3f57826935565464c3fce1c2fd0ad088d36a4f5d4356b1eb8934d4",

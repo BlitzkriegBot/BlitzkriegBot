@@ -1,17 +1,17 @@
 {
   "name": "calm_mid_spot_drift_maker",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "92da25b227dd98acc209f44e788e633445560e67501a42da282ca81808289e13",
+  "sha256": "0e1a889eb8c260763c8711a7712a6f6474087f98edf73c9e9163f63b4ea7339b",
   "author": "BlitzkriegBot",
-  "description": "[Normal / Calm (45-180s Left)] Buys 0.52-0.70 contracts (spread <= $0.03) after a >= $0.04 25s pullback while spot leads round open (>= 12 bps) with BTC open alignment (>= 6 bps), 15s & 5s reclaim momentum (>= 3 bps), and vol60 <= 38 bps as pure Maker. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 70-240s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal / Calm (45-180s Left)] Buys 0.52-0.70 contracts (spread <= $0.03) after a >= $0.04 25s pullback while spot leads round open (>= 12 bps) with BTC open alignment (>= 6 bps), 15s & 5s reclaim momentum (>= 3 bps), and vol60 <= 38 bps as pure Maker. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 45-140s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 70
+    "timing_min_time_left_sec": 45
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "70",
+      "default": "45",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "140",
       "min": "30",
       "max": "295"
     },

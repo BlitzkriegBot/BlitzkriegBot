@@ -1,13 +1,13 @@
 ---
 title: "calm_mid_dip_reclaim_30s_maker"
-description: "[Normal Mid (65-210s Left)] Mid-round pure Maker (0.44-0.82) buying >= 0.03 book dips during >= 10 bps (30s) spot trends with >= 2 bps (5s) confirmation. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 70-240s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Normal Mid (65-210s Left)] Mid-round pure Maker (0.44-0.82) buying >= 0.03 book dips during >= 10 bps (30s) spot trends with >= 2 bps (5s) confirmation. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `calm_mid_dip_reclaim_30s_maker`
 
-> **家族**：低价超跌反弹 · 平稳波动（Calm） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：低价超跌反弹 · 平稳波动（Calm） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Normal Mid (65-210s Left)] Mid-round pure Maker (0.44-0.82) buying >= 0.03 book dips during >= 10 bps (30s) spot trends with >= 2 bps (5s) confirmation. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 70-240s, spread<=0.03, 18d Train + 8d Blind verified]
+[Normal Mid (65-210s Left)] Mid-round pure Maker (0.44-0.82) buying >= 0.03 book dips during >= 10 bps (30s) spot trends with >= 2 bps (5s) confirmation. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
@@ -15,14 +15,14 @@ description: "[Normal Mid (65-210s Left)] Mid-round pure Maker (0.44-0.82) buyin
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,508 笔（557 / 951） | **481 笔（192 / 289）** | **1,989 笔（749 / 1,240）** |
-| **实测胜率 WR** | 36.9% | **39.9%** | **37.7%** |
-| **盈亏平衡胜率（平均入场价）** | 33.8% | 33.7% | 33.8% |
-| **胜率超额优势（WR − BE）** | +3.1% | **+6.2%** | **+3.9%** |
-| **统计显著性（z-score）** | `+2.55σ` | **`+2.87σ`** | **`+3.63σ`** |
-| **盈亏比（Profit Factor）** | 1.14 | **1.33** | **1.19** |
-| **净利（Net PnL）** | +$13,788.2 | **+$9,480.6** | **+$23,268.9** |
-| **单笔期望（EV / Trade）** | +$9.14 | **+$19.71** | **+$11.70** |
+| **总成交笔数（胜 / 负）** | 1,549 笔（584 / 965） | **521 笔（205 / 316）** | **2,070 笔（789 / 1,281）** |
+| **实测胜率 WR** | 37.7% | **39.3%** | **38.1%** |
+| **盈亏平衡胜率（平均入场价）** | 34.0% | 34.0% | 34.0% |
+| **胜率超额优势（WR − BE）** | +3.7% | **+5.3%** | **+4.1%** |
+| **统计显著性（z-score）** | `+3.07σ` | **`+2.59σ`** | **`+3.95σ`** |
+| **盈亏比（Profit Factor）** | 1.18 | **1.25** | **1.20** |
+| **净利（Net PnL）** | +$17,151.3 | **+$8,014.9** | **+$25,166.2** |
+| **单笔期望（EV / Trade）** | +$11.07 | **+$15.38** | **+$12.16** |
 
 ## 2. 策略逻辑与执行架构
 
@@ -31,14 +31,14 @@ description: "[Normal Mid (65-210s Left)] Mid-round pure Maker (0.44-0.82) buyin
 **所属家族**：低价超跌反弹 · 平稳波动（Calm）（`Contrarian Dip Rebound (Calm)`）——在低波动环境（`vol60 <= 35`）下，于 `0.24 ~ 0.45` 低价区承接 25s 恐慌砸盘后出现企稳反弹（`drop25` + `rebound25`）的过度反应买点。25.6 天 23,929 市场实证 z-score 达 +3.4~3.7σ。
 
 - **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`70s ~ 240s`**
+- **剩余时间窗口**：**`30s ~ 150s`**
 - **点差硬门槛**：`spread <= 0.03`
 - **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/calm_mid_dip_reclaim_30s_maker/strategy.lua`）：
 
 ```lua
-if vol60 <= 35 and drop25 >= 0.08 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
+if vol60 <= 35 and drop25 >= 0.03 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -48,8 +48,8 @@ if vol60 <= 35 and drop25 >= 0.08 and rebound25 >= 0.01 and sr5 >= -1 then signa
 | --- | --- | --- | --- |
 | `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`70`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`240`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`30`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`150`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 

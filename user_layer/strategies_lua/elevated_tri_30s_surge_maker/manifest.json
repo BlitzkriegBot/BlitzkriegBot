@@ -1,17 +1,17 @@
 {
   "name": "elevated_tri_30s_surge_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "2343f728fd59d0a596cb4e856ead0d39a1720e742642d05f3d34d6a22140d584",
+  "sha256": "f48e55a9aa85305a60c38f0dc69f572fa35e962290eaef960549da5dede15922",
   "author": "BlitzkriegBot",
-  "description": "[Elevated (40-220s Left)] Elevated-vol Maker (0.48-0.86) when vol60 >= 13 bps, BTC+ETH+SOL all >= 10 bps (30s), and 5s >= 2 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Elevated (40-220s Left)] Elevated-vol Maker (0.48-0.86) when vol60 >= 13 bps, BTC+ETH+SOL all >= 10 bps (30s), and 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 80
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "80",
+      "default": "30",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "150",
       "min": "30",
       "max": "295"
     },

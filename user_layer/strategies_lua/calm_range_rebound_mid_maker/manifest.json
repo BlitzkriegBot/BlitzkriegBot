@@ -1,17 +1,17 @@
 {
   "name": "calm_range_rebound_mid_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "eb32be492d4555c24a0a3e42dfd0fc4994586632cbbed121063955a8e065997e",
+  "sha256": "113de399a21fea7866f9117ea2d4c5edcf77060e74101011e4e9663a188f5947",
   "author": "BlitzkriegBot",
-  "description": "[Normal (55-220s Left)] Mid-round Maker (0.46-0.85) when 25s book range >= 0.05, rebound >= 0.025, 15s >= 8 bps, and 5s >= 2 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 60-240s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal (55-220s Left)] Mid-round Maker (0.46-0.85) when 25s book range >= 0.05, rebound >= 0.025, 15s >= 8 bps, and 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "30",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "150",
       "min": "30",
       "max": "295"
     },

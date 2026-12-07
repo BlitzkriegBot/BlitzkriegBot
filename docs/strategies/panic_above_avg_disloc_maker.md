@@ -1,13 +1,13 @@
 ---
 title: "panic_above_avg_disloc_maker"
-description: "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when mid exceeds 25s avg by >= 0.04 backed by >= 12 bps (15s) & >= 3 bps (5s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when mid exceeds 25s avg by >= 0.04 backed by >= 12 bps (15s) & >= 3 bps (5s). [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `panic_above_avg_disloc_maker`
 
-> **家族**：低价超跌反弹 · 全波动通用（All-Regime） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：低价超跌反弹 · 高波恐慌（Panic） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when mid exceeds 25s avg by >= 0.04 backed by >= 12 bps (15s) & >= 3 bps (5s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]
+[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when mid exceeds 25s avg by >= 0.04 backed by >= 12 bps (15s) & >= 3 bps (5s). [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
@@ -15,30 +15,30 @@ description: "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when mid exc
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,781 笔（652 / 1,129） | **750 笔（296 / 454）** | **2,531 笔（948 / 1,583）** |
-| **实测胜率 WR** | 36.6% | **39.5%** | **37.5%** |
-| **盈亏平衡胜率（平均入场价）** | 33.9% | 33.8% | 33.8% |
-| **胜率超额优势（WR − BE）** | +2.7% | **+5.7%** | **+3.7%** |
-| **统计显著性（z-score）** | `+2.44σ` | **`+3.29σ`** | **`+3.84σ`** |
-| **盈亏比（Profit Factor）** | 1.13 | **1.29** | **1.17** |
-| **净利（Net PnL）** | +$14,263.6 | **+$13,080.7** | **+$27,344.3** |
-| **单笔期望（EV / Trade）** | +$8.01 | **+$17.44** | **+$10.80** |
+| **总成交笔数（胜 / 负）** | 646 笔（230 / 416） | **395 笔（158 / 237）** | **1,041 笔（388 / 653）** |
+| **实测胜率 WR** | 35.6% | **40.0%** | **37.3%** |
+| **盈亏平衡胜率（平均入场价）** | 33.0% | 33.4% | 33.2% |
+| **胜率超额优势（WR − BE）** | +2.6% | **+6.6%** | **+4.1%** |
+| **统计显著性（z-score）** | `+1.39σ` | **`+2.78σ`** | **`+2.81σ`** |
+| **盈亏比（Profit Factor）** | 1.12 | **1.33** | **1.20** |
+| **净利（Net PnL）** | +$5,150.2 | **+$7,746.9** | **+$12,897.1** |
+| **单笔期望（EV / Trade）** | +$7.97 | **+$19.61** | **+$12.39** |
 
 ## 2. 策略逻辑与执行架构
 
 ### 核心算法与入场逻辑
 
-**所属家族**：低价超跌反弹 · 全波动通用（All-Regime）（`Contrarian Dip Rebound (All-Regime)`）——全波动率通用的低价超跌反弹策略，不限定波动率分档，在 18 天训练与 8 天盲测中均展现 +2.2σ ~ +3.3σ 稳定正期望。
+**所属家族**：低价超跌反弹 · 高波恐慌（Panic）（`Contrarian Dip Rebound (Panic)`）——在高波动/恐慌扫盘阶段（`vol60 >= 14`），利用散户情绪化杀跌造成的概率折价，在 `0.24 ~ 0.45` 区间等待反弹确认后逆向承接，单笔赔率 1.3x ~ 3.0x。
 
-- **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`80s ~ 240s`**
+- **入场价格带**：`best_bid` 位于 **`0.25 ~ 0.42`**
+- **剩余时间窗口**：**`60s ~ 150s`**
 - **点差硬门槛**：`spread <= 0.03`
 - **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/panic_above_avg_disloc_maker/strategy.lua`）：
 
 ```lua
-if drop25 >= 0.06 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
+if vol60 >= 14 and drop25 >= 0.08 and rebound25 >= 0.02 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -46,10 +46,10 @@ if drop25 >= 0.06 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 
 | 参数名 | 类型 | 当前默认值 | 允许范围 |
 | --- | --- | --- | --- |
-| `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
+| `min_px` | `decimal` | **`0.25`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`80`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`240`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`60`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`150`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 

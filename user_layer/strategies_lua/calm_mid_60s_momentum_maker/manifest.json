@@ -1,6 +1,6 @@
 {
   "name": "calm_mid_60s_momentum_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
   "sha256": "a112226ecdc24387221de976106ba5a3e4097831f76196ea060c7d7dd6e52813",

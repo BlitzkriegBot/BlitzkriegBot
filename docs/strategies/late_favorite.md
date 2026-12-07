@@ -5,7 +5,7 @@ description: "Near-settlement favorite (BTC only). With 45-60 seconds left, buy 
 
 # `late_favorite`
 
-> **家族**：自定义状态机与聪明钱家族 · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：自定义状态机与聪明钱家族 · **版本**：`v0.4.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
 Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite. [25d On-Chain Late-Favorite: Maker 0.80-0.95, 15-100s, 18d Train + 8d Blind verified]
 
@@ -15,14 +15,14 @@ Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side w
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,967 笔（1,796 / 171） | **1,046 笔（962 / 84）** | **3,013 笔（2,758 / 255）** |
-| **实测胜率 WR** | 91.3% | **92.0%** | **91.5%** |
-| **盈亏平衡胜率（平均入场价）** | 89.6% | 89.7% | 89.7% |
-| **胜率超额优势（WR − BE）** | +1.7% | **+2.3%** | **+1.8%** |
-| **统计显著性（z-score）** | `+2.44σ` | **`+2.41σ`** | **`+3.39σ`** |
-| **盈亏比（Profit Factor）** | 1.23 | **1.32** | **1.26** |
-| **净利（Net PnL）** | +$3,885.6 | **+$2,706.1** | **+$6,591.8** |
-| **单笔期望（EV / Trade）** | +$1.98 | **+$2.59** | **+$2.19** |
+| **总成交笔数（胜 / 负）** | 1,995 笔（1,823 / 172） | **1,063 笔（978 / 85）** | **3,058 笔（2,801 / 257）** |
+| **实测胜率 WR** | 91.4% | **92.0%** | **91.6%** |
+| **盈亏平衡胜率（平均入场价）** | 89.7% | 89.7% | 89.7% |
+| **胜率超额优势（WR − BE）** | +1.7% | **+2.3%** | **+1.9%** |
+| **统计显著性（z-score）** | `+2.51σ` | **`+2.48σ`** | **`+3.49σ`** |
+| **盈亏比（Profit Factor）** | 1.23 | **1.33** | **1.27** |
+| **净利（Net PnL）** | +$4,001.3 | **+$2,811.3** | **+$6,812.6** |
+| **单笔期望（EV / Trade）** | +$2.01 | **+$2.64** | **+$2.23** |
 
 ## 2. 策略逻辑与执行架构
 

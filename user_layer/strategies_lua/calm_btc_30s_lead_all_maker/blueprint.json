@@ -2,7 +2,7 @@
   "version": 2,
   "name": "calm_btc_30s_lead_all_maker",
   "meta": {
-    "description": "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC leads >= 12 bps (30s) & >= 7 bps (15s) and target 5s >= 2 bps.",
+    "description": "[Normal (55-190s Left)] Mid-round Maker (0.54-0.74, spread <= $0.03) when BTC & target both lead round open (>= 8 bps), BTC leads >= 14 bps (30s) & >= 8 bps (15s), target 5s >= 3 bps, and vol60 <= 40 bps.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 230
+        "value": 190
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.48
+        "value": 0.54
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.86
+        "value": 0.74
       }
     },
     {

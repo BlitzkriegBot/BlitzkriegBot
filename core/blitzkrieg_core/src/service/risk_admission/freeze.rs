@@ -734,9 +734,6 @@ impl Core {
         let previous = self.clear_account_gate(account);
         let previous_reason = previous.as_ref().map(|g| g.reason.clone());
 
-        // 如果账户此前处于对账停机冻结，解冻只清闸门与当前停机标志，
-        // 严禁删除审计锚点：下一轮对账必须继续以旧锚点核查，确保真实负差额
-        // 不会被一次人工解冻从账面上静默抹掉。反复解冻同一未解决缺口时告警。
         if previous
             .as_ref()
             .is_some_and(|g| g.reason_kind == GateReason::AuditHalt)
@@ -744,30 +741,6 @@ impl Core {
         {
             self.audit.halted_accounts.remove(account);
             self.sync_audit_halt_summary();
-            let streak = self
-                .audit
-                .audit_unfreeze_streak_by_account
-                .entry(account.to_string())
-                .or_insert(0);
-            *streak += 1;
-            let unfreeze_count = *streak;
-            if unfreeze_count >= 2 {
-                let message = format!(
-                    "repeated unfreeze ({unfreeze_count}x) on unresolved accounting audit gap [{account}]: {}",
-                    previous_reason.as_deref().unwrap_or("audit halt")
-                );
-                tracing::warn!(
-                    actor = %actor,
-                    account = %account,
-                    unfreeze_count,
-                    previous_reason = ?previous_reason,
-                    "{message}"
-                );
-                self.emit(Event::RiskAlert {
-                    code: blitzkrieg_market_api::CoreErrorCode::Internal,
-                    message,
-                });
-            }
         }
         // 同步清除账户级连亏熔断与策略冷却，防止解冻后被旧冷却重新挡单。
         let account_breaker = crate::risk::limits::account_breaker_key(account);

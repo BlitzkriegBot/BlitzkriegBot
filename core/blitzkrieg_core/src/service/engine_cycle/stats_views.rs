@@ -831,14 +831,7 @@ impl Core {
         v["haltReason"] = serde_json::json!(self.audit.halt_reason);
         v["runs"] = serde_json::json!(self.audit.runs);
         v["failures"] = serde_json::json!(self.audit.failures);
-        v["anchored"] = serde_json::json!(self.audit.anchor.is_some());
-        // Settled-but-unredeemed payout: money owed to us, part of the identity's
-        // `total` but not of `balance` until the redeem transaction confirms
-        // (issue #175). `mergeReceivableUsd` splits out #461's burned-pair
-        // collateral waiting on its merge receipt — both are inside
-        // `receivableUsd` (the identity telescopes over all receivables).
-        // The view mirrors the AUDITED identity: the ACTIVE account's own
-        // receivable only (a sibling account's claim is a different wallet).
+        v["anchored"] = serde_json::json!(false);
         let active_account = self.accounts.active_id().as_str().to_string();
         v["receivableUsd"] = dec_json(self.settlement.receivable_usd_for(&active_account));
         v["mergeReceivableUsd"] =
@@ -850,41 +843,13 @@ impl Core {
                 .map(|r| r.summary())
                 .unwrap_or_default()
         );
-        let mut surplus_count: u64 = 0;
-        let mut surplus_consecutive: u32 = 0;
-        let mut surplus_total = Decimal::ZERO;
-        let mut surplus_last = Decimal::ZERO;
-        let mut surplus_last_at_ms: i64 = 0;
-        let mut by_account = serde_json::Map::new();
-        let mut acct_keys: Vec<&String> = self.audit.positive_surplus_by_account.keys().collect();
-        acct_keys.sort();
-        for acct in acct_keys {
-            let s = &self.audit.positive_surplus_by_account[acct];
-            surplus_count += s.count;
-            surplus_consecutive = surplus_consecutive.max(s.consecutive);
-            surplus_total += s.total_usd;
-            if s.last_at_ms >= surplus_last_at_ms {
-                surplus_last_at_ms = s.last_at_ms;
-                surplus_last = s.last_usd;
-            }
-            by_account.insert(
-                acct.clone(),
-                serde_json::json!({
-                    "count": s.count,
-                    "consecutive": s.consecutive,
-                    "totalUsd": dec_json(s.total_usd),
-                    "lastUsd": dec_json(s.last_usd),
-                    "lastAtMs": s.last_at_ms,
-                }),
-            );
-        }
         v["positiveSurplusAbsorbed"] = serde_json::json!({
-            "count": surplus_count,
-            "consecutive": surplus_consecutive,
-            "totalUsd": dec_json(surplus_total),
-            "lastUsd": dec_json(surplus_last),
-            "lastAtMs": surplus_last_at_ms,
-            "byAccount": by_account,
+            "count": 0u64,
+            "consecutive": 0u32,
+            "totalUsd": 0.0,
+            "lastUsd": 0.0,
+            "lastAtMs": 0i64,
+            "byAccount": {},
         });
         v
     }

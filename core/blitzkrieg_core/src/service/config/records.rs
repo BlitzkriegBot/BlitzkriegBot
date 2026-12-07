@@ -3,8 +3,7 @@
 //! (pure code motion, no logic edits).
 
 use crate::ome::AppliedFillRecord;
-use crate::reconcile::{AuditReport, CashIdentity};
-use rust_decimal::Decimal;
+use crate::reconcile::AuditReport;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -120,31 +119,15 @@ impl AppliedFillLog {
     }
 }
 
-/// In-kernel accounting audit state (issue #189). Session-scoped: the anchor and
-/// the strike counter describe THIS run's observations, and the durable record is
-/// the audit JSONL.
+/// In-kernel local ledger & reservation audit state.
 #[derive(Debug, Clone, Default)]
 pub struct AuditRuntime {
     /// Last audit instant (0 = never).
     pub last_at_ms: i64,
     /// Last audit that was written to the log even though it passed (heartbeat).
     pub last_heartbeat_ms: i64,
-    /// The baseline the anchored cash identity is measured from (active account).
-    /// Taken at the first audit whose structural checks pass and NEVER moved
-    /// while the books are wrong — re-anchoring would hide the drift it exists
-    /// to expose.
-    pub anchor: Option<CashIdentity>,
-    /// Per-account baselines so `run_accounting_audit` audits EVERY active
-    /// account (not only `active_id` — e.g. `polysimulator` when `active_id`
-    /// is an empty `default` book).
-    pub anchors_by_account: HashMap<String, CashIdentity>,
     pub report: Option<AuditReport>,
-    /// Consecutive cross-source-only failures (active account); two in a row
-    /// halt (a single one can be a stale venue read).
-    pub cross_source_failures: u32,
-    /// Per-account consecutive cross-source-only failure counts.
-    pub cross_source_failures_by_account: HashMap<String, u32>,
-    /// New entries are currently blocked by a failing audit (any account).
+    /// New entries are currently blocked by a failing local audit (any account).
     pub halted: bool,
     pub halt_reason: String,
     /// Per-account audit halts (`account_id -> halt_reason`).
@@ -153,33 +136,4 @@ pub struct AuditRuntime {
     pub failures: u64,
     /// Where each audit appends its verdict (None = no persistence).
     pub audit_log_path: Option<String>,
-    /// The last time each venue's cash was SET from that venue rather than
-    /// moved by a fill: venue → `(at_ms, delta)`. The plugin host does this
-    /// deliberately when nothing rests, so the trade-leg check can tell the
-    /// venue's own correction from a local inconsistency instead of halting
-    /// entries over it. Keyed by venue: a realign explains a residual only on
-    /// the book that venue's cash belongs to.
-    pub last_realign: HashMap<String, (i64, Decimal)>,
-    /// Issue #921: the audit-instant at which a venue's standing correction was
-    /// last CLAIMED as the explanation for a trade-leg residual (venue →
-    /// at_ms). Present = the correction is spent: it cannot excuse a second
-    /// residual until the venue overwrites the slot with a fresher correction
-    /// (which clears this entry below in `realign_venue_cash`). Mirrors
-    /// `AuditInput.realign_explained_at` into the per-venue runtime state.
-    pub realign_explained: HashMap<String, i64>,
-    /// Per-account count of consecutive `account.unfreeze` calls while an
-    /// accounting audit gap remained unresolved. Cleared once an audit passes.
-    pub audit_unfreeze_streak_by_account: HashMap<String, u32>,
-    /// Per-account telemetry of live positive surpluses absorbed via re-anchor.
-    pub positive_surplus_by_account: HashMap<String, PositiveSurplusStats>,
-}
-
-/// Cumulative positive-surplus re-anchor telemetry for one account.
-#[derive(Debug, Clone, Default)]
-pub struct PositiveSurplusStats {
-    pub count: u64,
-    pub consecutive: u32,
-    pub total_usd: Decimal,
-    pub last_usd: Decimal,
-    pub last_at_ms: i64,
 }

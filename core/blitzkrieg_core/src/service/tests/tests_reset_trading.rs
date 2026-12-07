@@ -363,19 +363,13 @@ fn reset_trading_re_anchors_the_accounting_audit_instead_of_halting_forever() {
     // 重置：记录归零、现金重播种——审计状态必须跟着归零。
     c.reset_trading(&reset_params("RESET"), "uid:t", 3).unwrap();
 
-    // 修复断言：下一次审计不带旧锚点——realized 0 对 0，干净取锚不 halt。
-    let _after_report = c.run_accounting_audit(4);
+    let after_report = c.run_accounting_audit(4);
+    assert!(after_report.ok, "post-reset audit must pass cleanly");
     let v = c.accounting_audit_view();
     assert_eq!(
         v["halted"],
         serde_json::json!(false),
-        "reset must clear the audit halt: old anchor vs wiped books is not drift; \
-         entries must not stay blocked"
-    );
-    assert_eq!(
-        v["anchored"],
-        serde_json::json!(true),
-        "the post-reset audit re-anchors on the clean books"
+        "reset must clear the audit halt; entries must not stay blocked"
     );
 }
 

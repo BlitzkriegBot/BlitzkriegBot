@@ -112,18 +112,13 @@ impl Core {
             self.refuse_unbound_venue_cash(venue, b, "realign");
             return;
         };
-        let mut boot_adoption_ts: Option<i64> = None;
         if self.config.mode == Mode::Live {
             let ts = now_ms();
-            let (previous, was_venue_reported) = self
+            let previous = self
                 .accounts
                 .ledger_of(&target)
-                .map(|l| (l.balance(), l.venue_reported()))
-                .unwrap_or((Decimal::ZERO, false));
-            let is_boot_adoption = !was_venue_reported && previous == Decimal::ZERO;
-            if is_boot_adoption {
-                boot_adoption_ts = Some(ts);
-            }
+                .map(|l| l.balance())
+                .unwrap_or(Decimal::ZERO);
             // 幽灵成交探测器（issue 692/#702）：把「场地在我不知情时动了
             // 钱」变成操作者第一时间可见的事实 —— 判据是残差对账（本次
             // 报数差减去窗口内台账已记账的现金事实），详论与告警见
@@ -167,20 +162,7 @@ impl Core {
                     a.opening_equity = Some(opening_eq);
                 }
             }
-            if previous != b && !is_boot_adoption {
-                // The move is recorded PER VENUE so the audit's trade-leg check
-                // can name the venue's own correction on ITS book only — a
-                // sibling venue's realign must never explain this book's
-                // residual.
-                self.audit
-                    .last_realign
-                    .insert(venue.to_string(), (ts, b - previous));
-                // Issue #921: a NEWER correction overwrites the slot, so any
-                // spend mark from the audit goes with it — fresh evidence is
-                // spendable once again. Clearing here (not on read) keeps the
-                // one-shot semantics on the WITER side: an unchanged repeat
-                // report (`previous == b`) does NOT re-arm the slot.
-                self.audit.realign_explained.remove(venue);
+            if previous != b {
                 tracing::info!(
                     account = %target.as_str(),
                     venue = %venue,
@@ -199,28 +181,6 @@ impl Core {
             // every `JournalKind::Realign` row carries auditable provenance.
             let reason = format!("venue:balance_sync:{venue}");
             ledger.apply_venue_report_with_reason(b, &reason);
-        }
-        // LIVE boot adoption: a live book wakes at $0.00 and may be audited
-        // before the venue's first balance report arrives. Re-anchor the
-        // accounting audit to this first authoritative balance so the next
-        // audit tick does not treat the opening seed as a spent #921 residual
-        // and permanently freeze the account.
-        if let Some(ts) = boot_adoption_ts {
-            let identity = self.build_audit_input_for(&target, ts).identity;
-            self.audit
-                .anchors_by_account
-                .insert(target.as_str().to_string(), identity);
-            if &target == self.accounts.active_id() {
-                self.audit.anchor = Some(identity);
-            }
-            self.audit.last_realign.remove(venue);
-            self.audit.realign_explained.remove(venue);
-            tracing::info!(
-                account = %target.as_str(),
-                venue = %venue,
-                balance = %b,
-                "live boot balance adopted and accounting audit re-anchored"
-            );
         }
         tracing::debug!(account = %target.as_str(), venue = %venue, balance = %b, "venue cash routed");
     }
@@ -450,13 +410,7 @@ impl Core {
             self.ghost_cash_alerted.remove(venue);
             return;
         }
-        if self.plugin_modes.iter().any(|p| {
-            p.name == venue
-                && p.modes.iter().any(|m| {
-                    m.capabilities
-                        .satisfies(blitzkrieg_market_api::MarketCapabilities::SIMULATED)
-                })
-        }) {
+        if self.is_simulated_venue(venue) {
             // A SIMULATED-declared (paper) venue: its reported free cash is
             // the simulation's own bookkeeping (freezes on resting BUYs, never
             // nets reservations back — the #669 arithmetic), not a money fact
@@ -565,6 +519,18 @@ impl Core {
         });
     }
 
+    /// Whether `venue` declared `MarketCapabilities::SIMULATED` (a paper venue
+    /// such as `polysimulator`).
+    pub(super) fn is_simulated_venue(&self, venue: &str) -> bool {
+        self.plugin_modes.iter().any(|p| {
+            p.name == venue
+                && p.modes.iter().any(|m| {
+                    m.capabilities
+                        .satisfies(blitzkrieg_market_api::MarketCapabilities::SIMULATED)
+                })
+        })
+    }
+
     /// The periodic venue-cash fold (`venue_free_balance`): with no resting
     /// commitments the venue's free cash IS the book's total (a fill the bot
     /// missed shows up as cash that left with no fill event — the drift
@@ -572,6 +538,13 @@ impl Core {
     /// the reported balance, so a wide gap is SURFACED, never auto-corrected
     /// (double-counting risk). Comparison runs against the venue's own bound
     /// account, not the active one.
+    ///
+    /// For `SIMULATED` (paper) venues, once initial boot adoption / opening
+    /// equity anchoring has completed (`!needs_reanchor`), periodic free-cash
+    /// deltas are NOT folded back over the local ledger: paper simulators
+    /// freeze/lag free cash on their own bookkeeping and overwriting local
+    /// cash mid-session injects an unattributed delta that trips issue #921 on
+    /// the next audit and permanently freezes the paper account.
     pub fn fold_venue_free(&mut self, venue: &str, free: Decimal) {
         let Some(target) = self.venue_cash_account(venue) else {
             self.refuse_unbound_venue_cash(venue, free, "fold");
@@ -590,9 +563,27 @@ impl Core {
                     .and_then(|a| a.opening_equity)
                     .is_none());
         if reserved == Decimal::ZERO {
-            if balance != free || needs_reanchor {
+            if needs_reanchor {
                 self.realign_venue_cash(venue, free);
                 if balance != free {
+                    tracing::warn!(
+                        venue = %venue,
+                        ledger = %balance,
+                        venue_free = %free,
+                        "venue cash reconciled to the venue's report"
+                    );
+                    eprintln!("core: venue cash reconcile — see the warn log line above");
+                }
+            } else if balance != free {
+                if self.is_simulated_venue(venue) {
+                    tracing::debug!(
+                        venue = %venue,
+                        ledger = %balance,
+                        venue_free = %free,
+                        "simulated venue free-cash delta ignored (local ledger is authoritative after boot)"
+                    );
+                } else {
+                    self.realign_venue_cash(venue, free);
                     tracing::warn!(
                         venue = %venue,
                         ledger = %balance,

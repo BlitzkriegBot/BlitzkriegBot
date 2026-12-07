@@ -407,11 +407,11 @@ function bk_evaluate()
     end
     observe_spot("BTC")
     local params = bk.params()
-    local maker = int_param(params, "maker_entry", 0) == 1
-    local lo = num_param(params, "min_px", 0.85)
-    local hi = num_param(params, "max_px", 0.92)
-    local t_min = int_param(params, "min_time_left", 30)
-    local t_max = int_param(params, "max_time_left", 60)
+    local maker = int_param(params, "maker_entry", 1) == 1
+    local lo = num_param(params, "min_px", 0.80)
+    local hi = num_param(params, "max_px", 0.95)
+    local t_min = int_param(params, "min_time_left", 15)
+    local t_max = int_param(params, "max_time_left", 100)
     local min_spot_bps = num_param(params, "min_spot_bps", 10)
     local max_vol_60s = num_param(params, "max_spot_vol_60s_bps", 45)
     local min_obi = num_param(params, "min_obi", 0.15)

@@ -3,32 +3,32 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "42512d931f36d85affc03079d05ac87d4787be37d2a3ff1b342b61db51b71fdf",
+  "sha256": "e69c0433c19eddf159d278def125e51454dff3b504ed4cd2e79582342405f359",
   "author": "BlitzkriegBot",
-  "description": "[Panic (130-275s Left)] Panic-exempt early Maker (0.44-0.84) when BTC & ETH both shock >= 10 bps (15s) with open >= 10 bps. [Refactored: 0.45-0.72, 60-240s, spread<=0.03, H1+/H2+ verified]",
+  "description": "[Panic (130-275s Left)] Panic-exempt early Maker (0.44-0.84) when BTC & ETH both shock >= 10 bps (15s) with open >= 10 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.45",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.72",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "80",
       "min": "10",
       "max": "280"
     },

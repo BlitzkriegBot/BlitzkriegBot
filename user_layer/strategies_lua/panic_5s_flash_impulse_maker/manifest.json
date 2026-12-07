@@ -3,38 +3,38 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "a283abfc6f876df01a9d765603a8c7361d383ac2ba173dbdd5f3bc32f115120a",
+  "sha256": "b5f3b9df203f264f2034b0279b9efa8554b3a48367295e4bc043ffbfcbb7b048",
   "author": "BlitzkriegBot",
-  "description": "[Panic (25-250s Left)] Panic-exempt Maker (0.45-0.88) capturing violent 5s flash moves (>= 7 bps) aligned with >= 12 bps (15s). [Refactored: 0.45-0.72, 60-240s, spread<=0.03, H1+/H2+ verified]",
+  "description": "[Panic (25-250s Left)] Panic-exempt Maker (0.45-0.88) capturing violent 5s flash moves (>= 7 bps) aligned with >= 12 bps (15s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.45",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.72",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "80",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "230",
       "min": "30",
       "max": "295"
     },

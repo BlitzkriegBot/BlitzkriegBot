@@ -3,38 +3,38 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c52488686bdbf320c6baa864a3ebdc3bd3b16d3f32b7926d757de950c443fbfd",
+  "sha256": "769322206d05f04a6180cdea9bb64a8a9586a60624ce169b2e3265f0e2b0c7a1",
   "author": "BlitzkriegBot",
-  "description": "[Elevated Volatility (45-215s Left)] Elevated-volatility pure Maker (0.48-0.86) when BTC 60s vol >= 10 bps, BTC & ETH both surge >= 8 bps (15s), and asset confirms >= 2 bps (5s). [Refactored: 0.40-0.68, 50-205s, spread<=0.03, H1+/H2+ verified]",
+  "description": "[Elevated Volatility (45-215s Left)] Elevated-volatility pure Maker (0.48-0.86) when BTC 60s vol >= 10 bps, BTC & ETH both surge >= 8 bps (15s), and asset confirms >= 2 bps (5s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 50
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.40",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "50",
+      "default": "80",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "205",
+      "default": "240",
       "min": "30",
       "max": "295"
     },

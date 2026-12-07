@@ -3,38 +3,38 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "5f76012d48e10a3eaf8c07b5052330706c3deb3c60bbfaae84b8f172814490b1",
+  "sha256": "4334a1121c91aa276cdcde82a9387b260b073ddb33e8159d2eae6544c64576e0",
   "author": "BlitzkriegBot",
-  "description": "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps. [Refactored: 0.40-0.68, 50-205s, spread<=0.03, H1+/H2+ verified]",
+  "description": "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 50
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.40",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "50",
+      "default": "80",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "205",
+      "default": "240",
       "min": "30",
       "max": "295"
     },

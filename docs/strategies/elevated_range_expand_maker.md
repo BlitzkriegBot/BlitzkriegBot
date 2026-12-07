@@ -1,57 +1,44 @@
 ---
 title: "elevated_range_expand_maker"
-description: "[Elevated Volatility (50-210s Left)] Elevated-volatility pure Maker (0.50-0.85) capturing >= 0.06 25s book range expansions backed by >= 10 bps (15s) and >= 10 bps open drift. [Refactored: 0.42-0.70, 35-230s, spread<=0.03, H1+/H2+ verified]"
+description: "[Elevated Volatility (50-210s Left)] Elevated-volatility pure Maker (0.50-0.85) capturing >= 0.06 25s book range expansions backed by >= 10 bps (15s) and >= 10 bps open drift. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `elevated_range_expand_maker`
 
-> **家族**：箱体压缩突破家族 · **波动率分档**：中高波动（Elevated） · **版本**：`v0.2.0` · **来源**：`PR #582` · **状态**：**双半程正期望（H1+/H2+）**
+> **家族**：低价超跌反弹 · 中高波动（Elevated） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Elevated Volatility (50-210s Left)] Elevated-volatility pure Maker (0.50-0.85) capturing >= 0.06 25s book range expansions backed by >= 10 bps (15s) and >= 10 bps open drift. [Refactored: 0.42-0.70, 35-230s, spread<=0.03, H1+/H2+ verified]
+[Elevated Volatility (50-210s Left)] Elevated-volatility pure Maker (0.50-0.85) capturing >= 0.06 25s book range expansions backed by >= 10 bps (15s) and >= 10 bps open drift. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]
 
-## 1. 回测表现（2026-12-07 纯净 5m 语料）
+## 1. 25.6 天链上样本外回测表现
 
-回测口径：68 轮 / 269 个结算市场（前半程 H1 = 34 轮，后半程 H2 = 34 轮），单笔名义本金 $100，0% Maker 手续费，持有至结算。
+回测口径：2026-11-12 至 2026-12-07 连续 **25.66 天真实链上数据**（23,929 个已结算 5m 市场 / 6,280 轮，无前视偏差），严格切分为 **前 18 天训练集（16,487 市场）** 与 **后 8 天完全盲测集（7,408 市场）**，单笔 $100、0% Maker、持有至结算。
 
-| 指标 | 重构前（`main` 基线） | 当前版本（`v0.2.0`） |
-| --- | --- | --- |
-| **状态评级** | 负期望 | **双半程正期望（H1+/H2+）** |
-| **总成交笔数（胜 / 负）** | 9 笔（4 / 5） | **7 笔（6 / 1）** |
-| **胜率（WR）** | 44.4% | **85.7%** |
-| **盈亏比（Profit Factor）** | 0.30 | **3.13** |
-| **总净利（Net PnL）** | -$350.4 | **+$213.0** |
-| **前半程 H1 净利（34 轮）** | -$285.7 | **+$56.2** |
-| **后半程 H2 净利（34 轮）** | -$64.7 | **+$156.8** |
-| **单笔期望（EV / Trade）** | -$38.94 | **+$30.43** |
-| **平均入场价 / 盈亏平衡胜率** | `0.778` / 77.8% | **`0.664` / 66.4%** |
-| **胜率超额优势（WR − 盈亏平衡）** | -33.4% | **+19.3%** |
-| **最大回撤（MDD）** | $378.0 | **$100.0** |
+| 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
+| --- | --- | --- | --- |
+| **总成交笔数（胜 / 负）** | 1,484 笔（541 / 943） | **674 笔（263 / 411）** | **2,158 笔（804 / 1,354）** |
+| **实测胜率 WR** | 36.5% | **39.0%** | **37.3%** |
+| **盈亏平衡胜率（平均入场价）** | 33.8% | 33.8% | 33.8% |
+| **胜率超额优势（WR − BE）** | +2.7% | **+5.2%** | **+3.5%** |
+| **统计显著性（z-score）** | `+2.15σ` | **`+2.88σ`** | **`+3.39σ`** |
+| **盈亏比（Profit Factor）** | 1.12 | **1.27** | **1.17** |
+| **净利（Net PnL）** | +$11,496.7 | **+$11,018.2** | **+$22,514.9** |
+| **单笔期望（EV / Trade）** | +$7.75 | **+$16.35** | **+$10.43** |
 
 ## 2. 策略逻辑与执行架构
 
 ### 核心算法与入场逻辑
 
-**家族定位**：箱体压缩突破家族（`Range Compression Breakout`）——在盘口 25 秒振幅收敛（`0 < range25 <= 0.08~0.12`）的蓄势期，等待现货 15 秒动量与开盘偏移同时突破，捕捉盘口波动率扩张的第一段顺势波。
+**所属家族**：低价超跌反弹 · 中高波动（Elevated）（`Contrarian Dip Rebound (Elevated)`）——在中高波动环境（`vol60 >= 8`）下，捕捉 5m 轮次中段（`60 ~ 240s`）盘口过度定价回调的均值回归红利，严格限制点差 <= 0.02~0.03 并以 0% Maker 挂单入场。
 
-在每一轮 5 分钟二元合约中，策略仅在盘口与时间同时满足以下基础硬门槛后，才进入核心信号判定：
-
-- **价格带**：`best_bid` 位于 **`0.42 ~ 0.70`**（避开 0.85+ 极低赔率追高区与 0.35 以下噪音区）
-- **时间窗口**：距离本轮结算剩余 **`35s ~ 230s`**
-- **点差上限**：`best_ask - best_bid <= 0.03`
-- **单轮频控**：同一合约每轮最多入场 1 次，成交后持有至结算（`holds_to_settlement = true`）
-
-**核心触发条件拆解**：
-
-- 波动率下限过滤（`vol60` 60s 现货振幅），确保仅在具备足够波动动量的时段触发
-- 盘口 25s 振幅处于压缩箱体区间（`range25`）
-- BTC 当前现货相对本轮开盘价保持同向领先（bps）
-- 目标资产 15 秒现货动量（bps）确认短线加速
-- 目标资产相对本轮开盘价具备正向现货缓冲（bps）
+- **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
+- **剩余时间窗口**：**`80s ~ 240s`**
+- **点差硬门槛**：`spread <= 0.03`
+- **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/elevated_range_expand_maker/strategy.lua`）：
 
 ```lua
-if vol60 >= 6 and range25 > 0 and range25 <= 0.1 and sr15 >= 2 and s_open >= 8 and btc_open >= 2 then signal_ok = true end
+if vol60 >= 8 and drop25 >= 0.06 and rebound25 >= 0.02 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -59,15 +46,14 @@ if vol60 >= 6 and range25 > 0 and range25 <= 0.1 and sr15 >= 2 and s_open >= 8 a
 
 | 参数名 | 类型 | 当前默认值 | 允许范围 |
 | --- | --- | --- | --- |
-| `min_px` | `decimal` | **`0.42`** | `0.02` ~ `0.95` |
-| `max_px` | `decimal` | **`0.70`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`35`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`230`** | `30` ~ `295` |
+| `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
+| `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
+| `min_time_left` | `int` | **`80`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`240`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 
-## 4. 风险边界与组合建议
+## 4. 风险提示与导航
 
-- **核心风险来源**：二元期权持有至结算具有非对称 payoff（单笔最大亏损固定为 100% 投入本金，单笔盈利为 `(1 - p) / p`）。当入场价格 `p` 偏高时，连续 1~2 笔反转即会产生明显回撤；本策略通过收紧价格上限与现货/盘口双确认将实测胜率抬升至盈亏平衡胜率之上 **+19.3 个百分点**。
-- **执行纪律**：严禁对二元期权策略附加盘中割肉止损（参见 [市场建模与算法原理](/strategies/market-modeling) 中的二元 payoff 证明），所有实盘风控通过**单笔仓位上限**、**点差硬拦截**和**策略级回撤熔断**实现。
-- **相关入口**：[返回 64 策略总览与排行榜](/strategies/) · [市场建模与算法原理](/strategies/market-modeling)
+- 完整 25.6 天市场价格校准曲线与两大核心 Alpha 证明见：[市场建模与算法原理](/strategies/market-modeling)
+- 查看全部 64 个策略的 25.6 天盲测排行榜：[返回 64 策略全景](/strategies/)

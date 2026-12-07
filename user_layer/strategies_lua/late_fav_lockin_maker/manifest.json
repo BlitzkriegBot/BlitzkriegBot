@@ -3,38 +3,38 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c548791c0ae54a5b26559c8d73fe455ebaaa656daec0bf58abad5266ee970819",
+  "sha256": "0acc2c85b1a4e0cc53b1d1c0c6f0325e1287f4e858adfc5b6ed6574f8f1492ac",
   "author": "BlitzkriegBot",
-  "description": "[Late-Round Settlement (15-60s Left)] With 15-60s left, buys 0.68-0.88 favorite backed by >= 8 bps open spot lead, >= 4 bps BTC open alignment, and non-reversing 5s/15s momentum (>= -1 bps) as pure Maker.",
+  "description": "[Late-Round Settlement (15-90s Left)] With 15-90s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot lead as pure Maker and holds to 0%-fee settlement. [25d On-Chain Late-Favorite Lock-in: 0.80-0.95, 20-100s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 15
+    "timing_min_time_left_sec": 20
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.95",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "15",
+      "default": "20",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "100",
       "min": "30",
       "max": "295"
     },

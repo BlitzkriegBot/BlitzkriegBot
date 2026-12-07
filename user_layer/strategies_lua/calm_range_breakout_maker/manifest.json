@@ -3,38 +3,38 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "0346e7ce6a2b813dadcfdf8a023302cc769c914d1e05dd64e630233e4e0a0eb3",
+  "sha256": "8a2778d1c714562b45c9e64e31f7f43005f9de22a0195bba86924c04782be4ba",
   "author": "BlitzkriegBot",
-  "description": "[Calm / Range Breakout (vol60 <= 32 bps)] Detects 25s range compression (<= 0.10) in calm markets breaking out on >= 2 bps (15s) spot push with >= 8 bps open lead and >= 3 bps BTC open alignment in 0.42-0.70.",
+  "description": "[Calm / Range Breakout (vol60 <= 24 bps)] Detects tight 25s range compression (<= 0.07) in calm markets breaking out on >= 7 bps 15s spot surge in 0.48-0.84. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.70",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "35",
+      "default": "80",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "230",
       "min": "30",
       "max": "295"
     },

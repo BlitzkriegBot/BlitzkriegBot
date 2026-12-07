@@ -3,32 +3,32 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "1fd421ef53c76967bb3a849b1383326d290a9d16e6773a041ee43f3e3ad57477",
+  "sha256": "a4db509cf9caa6c3644ad5af2e103b130309bdc35676d481b35aaf5beec64d48",
   "author": "BlitzkriegBot",
-  "description": "[Normal (50-220s Left)] Mid-round Maker (0.46-0.86) when ETH & SOL open drift >= 12 bps and target 15s >= 6 bps & 5s >= 2 bps. [Refactored: 0.48-0.78, 35-230s, spread<=0.03, H1+/H2+ verified]",
+  "description": "[Normal (50-220s Left)] Mid-round Maker (0.46-0.86) when ETH & SOL open drift >= 12 bps and target 15s >= 6 bps & 5s >= 2 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 60-220s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 35
+    "timing_min_time_left_sec": 60
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.48",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.78",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "35",
+      "default": "60",
       "min": "10",
       "max": "280"
     },

@@ -3,38 +3,38 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "cc95ecc943baef8609d39e57624c779926b505e4583ee3f1bb5ebd3675958dea",
+  "sha256": "cd5f2cda6836bc35e86dd1cb8617dc7d47f1357a13724411f7d7bac14c2fdd28",
   "author": "BlitzkriegBot",
-  "description": "[Opening Reversal (150-285s Left)] In the opening half, buys >= 0.02 book dips in 0.42-0.80 as pure Maker once spot snaps >= 7 bps (15s) and >= 2 bps (5s). [Refactored: 0.42-0.72, 60-240s, spread<=0.03, H1+/H2+ verified]",
+  "description": "[Opening Reversal (150-285s Left)] In the opening half, buys >= 0.02 book dips in 0.42-0.80 as pure Maker once spot snaps >= 7 bps (15s) and >= 2 bps (5s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.72",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "80",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "230",
       "min": "30",
       "max": "295"
     },

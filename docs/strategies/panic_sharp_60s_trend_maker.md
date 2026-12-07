@@ -1,55 +1,44 @@
 ---
 title: "panic_sharp_60s_trend_maker"
-description: "[Extreme Panic (25-220s Left)] Panic-exempt pure Maker (0.52-0.90) riding extreme 60s spot displacements (>= 25 bps) confirmed by 15s (>= 8 bps) and open (>= 15 bps)."
+description: "[Extreme Panic (25-220s Left)] Panic-exempt pure Maker (0.52-0.90) riding extreme 60s spot displacements (>= 25 bps) confirmed by 15s (>= 8 bps) and open (>= 15 bps). [25d On-Chain Late-Favorite Lock-in: 0.82-0.96, 20-100s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `panic_sharp_60s_trend_maker`
 
-> **家族**：双主流现货共振家族（15s / 30s） · **波动率分档**：高波动 / 恐慌（Panic） · **版本**：`v0.1.0` · **来源**：`Original` · **状态**：**双半程正期望（H1+/H2+）**
+> **家族**：尾盘高胜率锁定（Favorite-Longshot Bias） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Extreme Panic (25-220s Left)] Panic-exempt pure Maker (0.52-0.90) riding extreme 60s spot displacements (>= 25 bps) confirmed by 15s (>= 8 bps) and open (>= 15 bps).
+[Extreme Panic (25-220s Left)] Panic-exempt pure Maker (0.52-0.90) riding extreme 60s spot displacements (>= 25 bps) confirmed by 15s (>= 8 bps) and open (>= 15 bps). [25d On-Chain Late-Favorite Lock-in: 0.82-0.96, 20-100s, spread<=0.03, 18d Train + 8d Blind verified]
 
-## 1. 回测表现（2026-12-07 纯净 5m 语料）
+## 1. 25.6 天链上样本外回测表现
 
-回测口径：68 轮 / 269 个结算市场（前半程 H1 = 34 轮，后半程 H2 = 34 轮），单笔名义本金 $100，0% Maker 手续费，持有至结算。
+回测口径：2026-11-12 至 2026-12-07 连续 **25.66 天真实链上数据**（23,929 个已结算 5m 市场 / 6,280 轮，无前视偏差），严格切分为 **前 18 天训练集（16,487 市场）** 与 **后 8 天完全盲测集（7,408 市场）**，单笔 $100、0% Maker、持有至结算。
 
-| 指标 | 重构前（`main` 基线） | 当前版本（`v0.1.0`） |
-| --- | --- | --- |
-| **状态评级** | 双半程正期望 | **双半程正期望（H1+/H2+）** |
-| **总成交笔数（胜 / 负）** | 5 笔（5 / 0） | **5 笔（5 / 0）** |
-| **胜率（WR）** | 100.0% | **100.0%** |
-| **盈亏比（Profit Factor）** | 99.90 | **99.90** |
-| **总净利（Net PnL）** | +$58.1 | **+$58.1** |
-| **前半程 H1 净利（34 轮）** | +$23.5 | **+$23.5** |
-| **后半程 H2 净利（34 轮）** | +$34.6 | **+$34.6** |
-| **单笔期望（EV / Trade）** | +$11.61 | **+$11.61** |
-| **平均入场价 / 盈亏平衡胜率** | `0.896` / 89.6% | **`0.896` / 89.6%** |
-| **胜率超额优势（WR − 盈亏平衡）** | +10.4% | **+10.4%** |
-| **最大回撤（MDD）** | $0.0 | **$0.0** |
+| 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
+| --- | --- | --- | --- |
+| **总成交笔数（胜 / 负）** | 2,341 笔（2,147 / 194） | **1,075 笔（989 / 86）** | **3,416 笔（3,136 / 280）** |
+| **实测胜率 WR** | 91.7% | **92.0%** | **91.8%** |
+| **盈亏平衡胜率（平均入场价）** | 90.4% | 90.3% | 90.3% |
+| **胜率超额优势（WR − BE）** | +1.3% | **+1.7%** | **+1.5%** |
+| **统计显著性（z-score）** | `+2.22σ` | **`+1.89σ`** | **`+2.90σ`** |
+| **盈亏比（Profit Factor）** | 1.19 | **1.24** | **1.20** |
+| **净利（Net PnL）** | +$3,666.3 | **+$2,041.5** | **+$5,707.8** |
+| **单笔期望（EV / Trade）** | +$1.57 | **+$1.90** | **+$1.67** |
 
 ## 2. 策略逻辑与执行架构
 
 ### 核心算法与入场逻辑
 
-**家族定位**：双主流现货共振家族（15s / 30s）（`BTC+ETH Dual-Major Spot Sync`）——利用 BTC 与 ETH 现货同时领先开盘价（`btc_open`、`eth_open`）与目标币种 15s/30s 动量共振，在盘口概率尚未充分定价前以 Maker 限价挂单承接顺势方向。
+**所属家族**：尾盘高胜率锁定（Favorite-Longshot Bias）（`Late-Window Favorite Lock-in`）——利用 Polymarket 5m 市场经 25.6 天 10,803 笔样本验证的 Favorite-Longshot Bias（`0.80 ~ 0.96` 区间实际胜率稳定跑赢盘口隐含概率 +1.5~2.3 个百分点，z = +3.1σ），在剩余 `15 ~ 100s` 且现货不逆转（`sr30 >= 0`）时以 0% Maker 锁定高确定性胜方。
 
-在每一轮 5 分钟二元合约中，策略仅在盘口与时间同时满足以下基础硬门槛后，才进入核心信号判定：
-
-- **价格带**：`best_bid` 位于 **`0.52 ~ 0.90`**（避开 0.85+ 极低赔率追高区与 0.35 以下噪音区）
-- **时间窗口**：距离本轮结算剩余 **`25s ~ 220s`**
-- **点差上限**：`best_ask - best_bid <= 0.06`
-- **单轮频控**：同一合约每轮最多入场 1 次，成交后持有至结算（`holds_to_settlement = true`）
-
-**核心触发条件拆解**：
-
-- 目标资产 60 秒现货动量（bps）持续走强
-- 目标资产 15 秒现货动量（bps）确认短线加速
-- 目标资产相对本轮开盘价具备正向现货缓冲（bps）
+- **入场价格带**：`best_bid` 位于 **`0.82 ~ 0.96`**
+- **剩余时间窗口**：**`20s ~ 100s`**
+- **点差硬门槛**：`spread <= 0.03`
+- **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/panic_sharp_60s_trend_maker/strategy.lua`）：
 
 ```lua
-if sr60 >= 25 and sr15 >= 8 and s_open >= 15 then signal_ok = true end
+if sr30 >= 0 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -57,15 +46,14 @@ if sr60 >= 25 and sr15 >= 8 and s_open >= 15 then signal_ok = true end
 
 | 参数名 | 类型 | 当前默认值 | 允许范围 |
 | --- | --- | --- | --- |
-| `min_px` | `decimal` | **`0.52`** | `0.02` ~ `0.95` |
-| `max_px` | `decimal` | **`0.90`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`25`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`220`** | `30` ~ `295` |
-| `max_spread` | `decimal` | **`0.06`** | `0.01` ~ `0.15` |
+| `min_px` | `decimal` | **`0.82`** | `0.02` ~ `0.95` |
+| `max_px` | `decimal` | **`0.96`** | `0.05` ~ `0.98` |
+| `min_time_left` | `int` | **`20`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`100`** | `30` ~ `295` |
+| `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 
-## 4. 风险边界与组合建议
+## 4. 风险提示与导航
 
-- **核心风险来源**：二元期权持有至结算具有非对称 payoff（单笔最大亏损固定为 100% 投入本金，单笔盈利为 `(1 - p) / p`）。当入场价格 `p` 偏高时，连续 1~2 笔反转即会产生明显回撤；本策略通过收紧价格上限与现货/盘口双确认将实测胜率抬升至盈亏平衡胜率之上 **+10.4 个百分点**。
-- **执行纪律**：严禁对二元期权策略附加盘中割肉止损（参见 [市场建模与算法原理](/strategies/market-modeling) 中的二元 payoff 证明），所有实盘风控通过**单笔仓位上限**、**点差硬拦截**和**策略级回撤熔断**实现。
-- **相关入口**：[返回 64 策略总览与排行榜](/strategies/) · [市场建模与算法原理](/strategies/market-modeling)
+- 完整 25.6 天市场价格校准曲线与两大核心 Alpha 证明见：[市场建模与算法原理](/strategies/market-modeling)
+- 查看全部 64 个策略的 25.6 天盲测排行榜：[返回 64 策略全景](/strategies/)

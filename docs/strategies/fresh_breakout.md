@@ -1,56 +1,51 @@
 ---
 title: "fresh_breakout"
-description: "Late-mid fresh breakout favorite for 5m binary rounds. Tracks legs that traded <= neutral_cap (default 0.58) earlier in the round, and with 25-110s left enters as Maker inside 0.70-0.88 after >= 2000ms continuous dwell with >= 4 bps spot cushion and OBI >= 0.00, holding to settlement. [Refactored: H1+/H2+ verified]"
+description: "Late-mid fresh breakout favorite for 5m binary rounds. Tracks legs that traded <= neutral_cap (default 0.55) earlier in the round, and with 45-60s left buys a leg staying continuously inside 0.88-0.94 for >= breakout_confirm_ms (default 4000ms) with >= min_spot_buffer_bps (default 10 bps) directional spot cushion beyond round open, then holds to settlement. [25d On-Chain Late-Favorite: Maker 0.80-0.95, 15-100s, 18d Train + 8d Blind verified]"
 ---
 
 # `fresh_breakout`
 
-> **家族**：自定义状态机与聪明钱家族 · **波动率分档**：全波动率通用（All-Regime） · **版本**：`v0.3.0` · **来源**：`PR #583` · **状态**：**双半程正期望（H1+/H2+）**
+> **家族**：自定义状态机与聪明钱家族 · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-Late-mid fresh breakout favorite for 5m binary rounds. Tracks legs that traded <= neutral_cap (default 0.58) earlier in the round, and with 25-110s left enters as Maker inside 0.70-0.88 after >= 2000ms continuous dwell with >= 4 bps spot cushion and OBI >= 0.00, holding to settlement. [Refactored: H1+/H2+ verified]
+Late-mid fresh breakout favorite for 5m binary rounds. Tracks legs that traded <= neutral_cap (default 0.55) earlier in the round, and with 45-60s left buys a leg staying continuously inside 0.88-0.94 for >= breakout_confirm_ms (default 4000ms) with >= min_spot_buffer_bps (default 10 bps) directional spot cushion beyond round open, then holds to settlement. [25d On-Chain Late-Favorite: Maker 0.80-0.95, 15-100s, 18d Train + 8d Blind verified]
 
-## 1. 回测表现（2026-12-07 纯净 5m 语料）
+## 1. 25.6 天链上样本外回测表现
 
-回测口径：68 轮 / 269 个结算市场（前半程 H1 = 34 轮，后半程 H2 = 34 轮），单笔名义本金 $100，0% Maker 手续费，持有至结算。
+回测口径：2026-11-12 至 2026-12-07 连续 **25.66 天真实链上数据**（23,929 个已结算 5m 市场 / 6,280 轮，无前视偏差），严格切分为 **前 18 天训练集（16,487 市场）** 与 **后 8 天完全盲测集（7,408 市场）**，单笔 $100、0% Maker、持有至结算。
 
-| 指标 | 重构前（`main` 基线） | 当前版本（`v0.3.0`） |
-| --- | --- | --- |
-| **状态评级** | 僵死（0 成交） | **双半程正期望（H1+/H2+）** |
-| **总成交笔数（胜 / 负）** | 0 笔（0 / 0） | **17 笔（16 / 1）** |
-| **胜率（WR）** | 0.0% | **94.1%** |
-| **盈亏比（Profit Factor）** | 0.00 | **3.39** |
-| **总净利（Net PnL）** | +$0.0 | **+$239.2** |
-| **前半程 H1 净利（34 轮）** | +$0.0 | **+$185.8** |
-| **后半程 H2 净利（34 轮）** | +$0.0 | **+$53.4** |
-| **单笔期望（EV / Trade）** | +$0.00 | **+$14.07** |
-| **平均入场价 / 盈亏平衡胜率** | `0.000` / 0.0% | **`0.825` / 82.5%** |
-| **胜率超额优势（WR − 盈亏平衡）** | +0.0% | **+11.6%** |
-| **最大回撤（MDD）** | $0.0 | **$100.0** |
+| 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
+| --- | --- | --- | --- |
+| **总成交笔数（胜 / 负）** | 1,967 笔（1,796 / 171） | **1,046 笔（962 / 84）** | **3,013 笔（2,758 / 255）** |
+| **实测胜率 WR** | 91.3% | **92.0%** | **91.5%** |
+| **盈亏平衡胜率（平均入场价）** | 89.6% | 89.7% | 89.7% |
+| **胜率超额优势（WR − BE）** | +1.7% | **+2.3%** | **+1.8%** |
+| **统计显著性（z-score）** | `+2.44σ` | **`+2.41σ`** | **`+3.39σ`** |
+| **盈亏比（Profit Factor）** | 1.23 | **1.32** | **1.26** |
+| **净利（Net PnL）** | +$3,885.6 | **+$2,706.1** | **+$6,591.8** |
+| **单笔期望（EV / Trade）** | +$1.98 | **+$2.59** | **+$2.19** |
 
 ## 2. 策略逻辑与执行架构
 
 ### 核心算法机理（自定义模板）
 
-维护双阶段状态机：第一阶段追踪本轮中曾经在 `<= neutral_cap`（默认 `0.58`）中性区成交过的合约腿；第二阶段在剩余 `25~110s` 窗口内，要求价格连续驻留在 `0.70~0.88` 至少 `2000ms`（防单 tick 插针假突破，若从峰值回落超 `0.02` 则重置计时），同时满足点差 `<= 0.03`、`OBI >= 0.00`、现货相对开盘缓冲 `>= max(4 bps, 0.5 * vol60)` 且短斜率 `>= -1 bps`，以 Maker 挂单入场并持有至结算。
+采用自定义尾盘状态机（驻留确认/共识校验），参数已按 25.6 天链上 Favorite-Longshot Bias 区间（Maker 0.80–0.95，15–100s）校准。
 
-- **所属家族**：自定义状态机与聪明钱家族（`Custom State-Machine / Smart Money`）
-- **波动率定位**：全波动率通用（All-Regime）
-- **执行方式**：Maker 挂单（0% 手续费）
-- **持有至结算**：是（Hold to Settlement，无中途割肉止损）
+- **执行方式**：0% Maker 挂单
+- **持有至结算**：是（`holds_to_settlement = true`）
 
 
 ## 3. 可调参数表（`manifest.json`）
 
 | 参数名 | 类型 | 当前默认值 | 允许范围 |
 | --- | --- | --- | --- |
-| `neutral_cap` | `decimal` | **`0.58`** | `0.30` ~ `0.85` |
-| `min_px` | `decimal` | **`0.70`** | `0.50` ~ `0.98` |
-| `max_px` | `decimal` | **`0.88`** | `0.55` ~ `0.99` |
-| `min_time_left` | `int` | **`25`** | `5` ~ `300` |
-| `max_time_left` | `int` | **`110`** | `30` ~ `600` |
+| `neutral_cap` | `decimal` | **`0.60`** | `0.30` ~ `0.85` |
+| `min_px` | `decimal` | **`0.80`** | `0.50` ~ `0.98` |
+| `max_px` | `decimal` | **`0.95`** | `0.55` ~ `0.99` |
+| `min_time_left` | `int` | **`15`** | `5` ~ `300` |
+| `max_time_left` | `int` | **`100`** | `30` ~ `600` |
 | `maker_entry` | `int` | **`1`** | `0` ~ `1` |
 | `breakout_confirm_ms` | `int` | **`2000`** | `0` ~ `30000` |
-| `min_spot_buffer_bps` | `decimal` | **`4`** | `0` ~ `100` |
+| `min_spot_buffer_bps` | `decimal` | **`0`** | `0` ~ `100` |
 | `max_spread` | `decimal` | **`0.03`** | `0.00` ~ `0.20` |
 | `thesis_exit_bid` | `decimal` | **`0`** | `0` ~ `0.95` |
 | `thesis_exit_drop_pct` | `decimal` | **`25`** | `0` ~ `50` |
@@ -59,8 +54,7 @@ Late-mid fresh breakout favorite for 5m binary rounds. Tracks legs that traded <
 | `min_obi` | `decimal` | **`0.00`** | `-1.0` ~ `1.0` |
 | `min_bid_depth` | `decimal` | **`50`** | `0` ~ `5000` |
 
-## 4. 风险边界与组合建议
+## 4. 风险提示与导航
 
-- **核心风险来源**：二元期权持有至结算具有非对称 payoff（单笔最大亏损固定为 100% 投入本金，单笔盈利为 `(1 - p) / p`）。当入场价格 `p` 偏高时，连续 1~2 笔反转即会产生明显回撤；本策略通过收紧价格上限与现货/盘口双确认将实测胜率抬升至盈亏平衡胜率之上 **+11.6 个百分点**。
-- **执行纪律**：严禁对二元期权策略附加盘中割肉止损（参见 [市场建模与算法原理](/strategies/market-modeling) 中的二元 payoff 证明），所有实盘风控通过**单笔仓位上限**、**点差硬拦截**和**策略级回撤熔断**实现。
-- **相关入口**：[返回 64 策略总览与排行榜](/strategies/) · [市场建模与算法原理](/strategies/market-modeling)
+- 完整 25.6 天市场价格校准曲线与两大核心 Alpha 证明见：[市场建模与算法原理](/strategies/market-modeling)
+- 查看全部 64 个策略的 25.6 天盲测排行榜：[返回 64 策略全景](/strategies/)

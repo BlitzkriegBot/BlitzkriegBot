@@ -24,9 +24,7 @@
 //!    drift is alerted, persisted and blocks NEW entries within one interval
 //!    (30s default), while exits stay possible; healing resumes entries.
 
-use blitzkrieg_core::model::{
-    CoreErrorCode, Fill, FillPolicy, FillStatus, Mode, OrderRequest, OrderStatus, Side,
-};
+use blitzkrieg_core::model::{Fill, FillPolicy, FillStatus, Mode, OrderRequest, OrderStatus, Side};
 use blitzkrieg_core::ome::APPLIED_CAP;
 use blitzkrieg_core::risk::RiskConfig;
 use blitzkrieg_core::schema::Event;
@@ -105,10 +103,6 @@ fn core() -> Core {
 
 fn buy(size: Decimal, price: Decimal, key: &str) -> OrderRequest {
     req(Side::Buy, size, price, key)
-}
-
-fn sell_req(size: Decimal, price: Decimal, key: &str) -> OrderRequest {
-    req(Side::Sell, size, price, key)
 }
 
 fn req(side: Side, size: Decimal, price: Decimal, key: &str) -> OrderRequest {

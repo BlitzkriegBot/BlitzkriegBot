@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "230",
+      "default": "220",
       "min": "30",
       "max": "295"
     },

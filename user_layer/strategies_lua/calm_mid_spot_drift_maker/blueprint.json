@@ -2,7 +2,7 @@
   "version": 2,
   "name": "calm_mid_spot_drift_maker",
   "meta": {
-    "description": "[Normal / Calm (35-200s Left)] Buys 0.46-0.72 contracts after a >= $0.04 25s quote pullback while spot still leads round open (>= 6 bps) and 5s momentum turns positive (>= 1 bps) as pure Maker.",
+    "description": "[Normal / Calm (45-180s Left)] Buys 0.52-0.70 contracts (spread <= $0.03) after a >= $0.04 25s pullback while spot leads round open (>= 12 bps) with BTC open alignment (>= 6 bps), 15s & 5s reclaim momentum (>= 3 bps), and vol60 <= 38 bps as pure Maker.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 35
+        "value": 45
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 200
+        "value": 180
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.46
+        "value": 0.52
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.72
+        "value": 0.7
       }
     },
     {

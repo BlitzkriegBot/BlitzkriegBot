@@ -531,20 +531,13 @@ impl Core {
         })
     }
 
-    /// The periodic venue-cash fold (`venue_free_balance`): with no resting
-    /// commitments the venue's free cash IS the book's total (a fill the bot
-    /// missed shows up as cash that left with no fill event — the drift
-    /// killer); with resting orders the venue may or may not net them out of
-    /// the reported balance, so a wide gap is SURFACED, never auto-corrected
-    /// (double-counting risk). Comparison runs against the venue's own bound
-    /// account, not the active one.
-    ///
-    /// For `SIMULATED` (paper) venues, once initial boot adoption / opening
-    /// equity anchoring has completed (`!needs_reanchor`), periodic free-cash
-    /// deltas are NOT folded back over the local ledger: paper simulators
-    /// freeze/lag free cash on their own bookkeeping and overwriting local
-    /// cash mid-session injects an unattributed delta that trips issue #921 on
-    /// the next audit and permanently freezes the paper account.
+    /// The periodic and post-fill venue-cash fold (`venue_free_balance`): with
+    /// no resting commitments the venue's free cash IS the book's total (any fill,
+    /// fee, rebate, or settlement delta on the exchange is reconciled directly
+    /// to exchange truth — for both real and simulated venues alike). With
+    /// resting orders the venue may or may not net them out of the reported
+    /// balance, so a wide gap is surfaced as a warning without double-counting.
+    /// Comparison runs against the venue's own bound account, not the active one.
     pub fn fold_venue_free(&mut self, venue: &str, free: Decimal) {
         let Some(target) = self.venue_cash_account(venue) else {
             self.refuse_unbound_venue_cash(venue, free, "fold");
@@ -563,34 +556,15 @@ impl Core {
                     .and_then(|a| a.opening_equity)
                     .is_none());
         if reserved == Decimal::ZERO {
-            if needs_reanchor {
+            if needs_reanchor || balance != free {
                 self.realign_venue_cash(venue, free);
                 if balance != free {
-                    tracing::warn!(
+                    tracing::info!(
                         venue = %venue,
                         ledger = %balance,
                         venue_free = %free,
                         "venue cash reconciled to the venue's report"
                     );
-                    eprintln!("core: venue cash reconcile — see the warn log line above");
-                }
-            } else if balance != free {
-                if self.is_simulated_venue(venue) {
-                    tracing::debug!(
-                        venue = %venue,
-                        ledger = %balance,
-                        venue_free = %free,
-                        "simulated venue free-cash delta ignored (local ledger is authoritative after boot)"
-                    );
-                } else {
-                    self.realign_venue_cash(venue, free);
-                    tracing::warn!(
-                        venue = %venue,
-                        ledger = %balance,
-                        venue_free = %free,
-                        "venue cash reconciled to the venue's report"
-                    );
-                    eprintln!("core: venue cash reconcile — see the warn log line above");
                 }
             }
         } else {

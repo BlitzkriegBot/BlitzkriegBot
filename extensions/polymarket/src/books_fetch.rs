@@ -62,11 +62,12 @@ pub(crate) struct Fetched {
     pub decoded_bytes: u64,
 }
 
-/// A `POST /books` client. Cheap to rebuild: a fresh one is a fresh
-/// connection pool, which is how the poll loop drops a wedged keep-alive.
+/// A `POST /books` (+ `GET /time`) client. Cheap to rebuild: a fresh one is a
+/// fresh connection pool, which is how the poll loop drops a wedged keep-alive.
 pub(crate) struct BooksClient {
     http: reqwest::Client,
     url: String,
+    time_url: String,
 }
 
 impl BooksClient {
@@ -83,14 +84,58 @@ impl BooksClient {
             .no_gzip()
             .build()
             .map_err(|e| e.to_string())?;
-        let url = reqwest::Url::parse(host)
-            .map_err(|e| format!("bad CLOB url {host}: {e}"))?
+        let base = reqwest::Url::parse(host).map_err(|e| format!("bad CLOB url {host}: {e}"))?;
+        let url = base
             .join("books")
+            .map_err(|e| format!("bad CLOB url {host}: {e}"))?;
+        let time_url = base
+            .join("time")
             .map_err(|e| format!("bad CLOB url {host}: {e}"))?;
         Ok(Self {
             http,
             url: url.to_string(),
+            time_url: time_url.to_string(),
         })
+    }
+
+    /// Probe `GET /time` for the venue's integer Unix epoch seconds.
+    pub(crate) async fn server_time(&self) -> Result<i64, FetchError> {
+        let response = self
+            .http
+            .get(&self.time_url)
+            .send()
+            .await
+            .map_err(|e| FetchError::Transport(e.to_string()))?;
+        let status = response.status();
+        let gzipped = response
+            .headers()
+            .get(CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("gzip"));
+        let raw = response
+            .bytes()
+            .await
+            .map_err(|e| FetchError::Transport(e.to_string()))?;
+        if !status.is_success() {
+            let text = if gzipped {
+                inflate(&raw).unwrap_or_else(|_| raw.to_vec())
+            } else {
+                raw.to_vec()
+            };
+            return Err(FetchError::Status {
+                code: status.as_u16(),
+                body: String::from_utf8_lossy(&text).into_owned(),
+            });
+        }
+        let body = if gzipped {
+            inflate(&raw)?
+        } else {
+            raw.to_vec()
+        };
+        let text = String::from_utf8_lossy(&body);
+        text.trim()
+            .parse::<i64>()
+            .map_err(|e| FetchError::Decode(format!("GET /time parse {text:?}: {e}")))
     }
 
     pub(crate) async fn order_books(

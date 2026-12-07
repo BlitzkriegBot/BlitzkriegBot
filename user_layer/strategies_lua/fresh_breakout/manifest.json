@@ -1,6 +1,6 @@
 {
   "name": "fresh_breakout",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
   "sha256": "12ecb2fe6df957e9365b284835c412e2964dbf38a2073451288ed757fc7734a0",

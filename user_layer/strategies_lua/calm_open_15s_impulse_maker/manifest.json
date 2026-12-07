@@ -1,11 +1,11 @@
 {
   "name": "calm_open_15s_impulse_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "80d9e99269c3682edb6bf3ca594db4af1e08080608cf755d81f13d83bde3ed20",
+  "sha256": "d0aa3427120fc32ddc06810283b201d262edb137d6255a402788647c7fff8e62",
   "author": "BlitzkriegBot",
-  "description": "[Normal Early (160-275s Left)] Early-round pure Maker (0.46-0.82) entering when 15s spot impulse >= 10 bps, 5s >= 3 bps, and open drift >= 6 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 60-220s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal Early (160-275s Left)] Early-round pure Maker (0.46-0.82) entering when 15s spot impulse >= 10 bps, 5s >= 3 bps, and open drift >= 6 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "220",
+      "default": "150",
       "min": "30",
       "max": "295"
     },

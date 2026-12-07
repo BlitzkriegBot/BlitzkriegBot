@@ -1,13 +1,13 @@
 ---
 title: "btc_eth_pair_sync_maker"
-description: "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `btc_eth_pair_sync_maker`
 
-> **家族**：低价超跌反弹 · 全波动通用（All-Regime） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：低价超跌反弹 · 全波动通用（All-Regime） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]
+[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
@@ -15,14 +15,14 @@ description: "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,904 笔（697 / 1,207） | **804 笔（315 / 489）** | **2,708 笔（1,012 / 1,696）** |
-| **实测胜率 WR** | 36.6% | **39.2%** | **37.4%** |
+| **总成交笔数（胜 / 负）** | 1,574 笔（589 / 985） | **692 笔（271 / 421）** | **2,266 笔（860 / 1,406）** |
+| **实测胜率 WR** | 37.4% | **39.2%** | **38.0%** |
 | **盈亏平衡胜率（平均入场价）** | 33.9% | 33.9% | 33.9% |
-| **胜率超额优势（WR − BE）** | +2.7% | **+5.3%** | **+3.5%** |
-| **统计显著性（z-score）** | `+2.46σ` | **`+3.15σ`** | **`+3.78σ`** |
-| **盈亏比（Profit Factor）** | 1.12 | **1.26** | **1.16** |
-| **净利（Net PnL）** | +$14,811.2 | **+$12,761.9** | **+$27,573.1** |
-| **单笔期望（EV / Trade）** | +$7.78 | **+$15.87** | **+$10.18** |
+| **胜率超额优势（WR − BE）** | +3.5% | **+5.3%** | **+4.1%** |
+| **统计显著性（z-score）** | `+2.92σ` | **`+2.93σ`** | **`+4.05σ`** |
+| **盈亏比（Profit Factor）** | 1.17 | **1.25** | **1.19** |
+| **净利（Net PnL）** | +$16,553.8 | **+$10,636.8** | **+$27,190.5** |
+| **单笔期望（EV / Trade）** | +$10.52 | **+$15.37** | **+$12.00** |
 
 ## 2. 策略逻辑与执行架构
 
@@ -31,14 +31,14 @@ description: "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88
 **所属家族**：低价超跌反弹 · 全波动通用（All-Regime）（`Contrarian Dip Rebound (All-Regime)`）——全波动率通用的低价超跌反弹策略，不限定波动率分档，在 18 天训练与 8 天盲测中均展现 +2.2σ ~ +3.3σ 稳定正期望。
 
 - **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`80s ~ 240s`**
+- **剩余时间窗口**：**`30s ~ 150s`**
 - **点差硬门槛**：`spread <= 0.03`
 - **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/btc_eth_pair_sync_maker/strategy.lua`）：
 
 ```lua
-if drop25 >= 0.04 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
+if drop25 >= 0.05 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -48,8 +48,8 @@ if drop25 >= 0.04 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 | --- | --- | --- | --- |
 | `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`80`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`240`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`30`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`150`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 

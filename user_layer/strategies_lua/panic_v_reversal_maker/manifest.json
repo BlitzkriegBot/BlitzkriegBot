@@ -1,22 +1,22 @@
 {
   "name": "panic_v_reversal_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "64be61ae126b92655cffd49ee986a8ff5c255daeea29739e4df6342262b1dbb8",
+  "sha256": "95d0765672f12b616f128b2957de4e7e3f785d92f196a64305b17c5598ad8faf",
   "author": "BlitzkriegBot",
-  "description": "[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps), buys 0.50-0.78 contracts when both BTC open lead (>= 8 bps) and own open lead (>= 8 bps) align with BTC+ETH 15s momentum (>= 3 bps) as pure Maker. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps), buys 0.50-0.78 contracts when both BTC open lead (>= 8 bps) and own open lead (>= 8 bps) align with BTC+ETH 15s momentum (>= 3 bps) as pure Maker. [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 80
+    "timing_min_time_left_sec": 60
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.25",
       "min": "0.02",
       "max": "0.95"
     },
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "80",
+      "default": "60",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "150",
       "min": "30",
       "max": "295"
     },

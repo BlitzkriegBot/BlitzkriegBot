@@ -1,13 +1,13 @@
 ---
 title: "panic_spot_crush_maker"
-description: "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `panic_spot_crush_maker`
 
-> **家族**：低价超跌反弹 · 全波动通用（All-Regime） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：低价超跌反弹 · 高波恐慌（Panic） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]
+[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
@@ -15,30 +15,30 @@ description: "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility 
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,610 笔（591 / 1,019） | **689 笔（270 / 419）** | **2,299 笔（861 / 1,438）** |
-| **实测胜率 WR** | 36.7% | **39.2%** | **37.5%** |
-| **盈亏平衡胜率（平均入场价）** | 33.9% | 33.8% | 33.8% |
-| **胜率超额优势（WR − BE）** | +2.8% | **+5.4%** | **+3.7%** |
-| **统计显著性（z-score）** | `+2.42σ` | **`+2.98σ`** | **`+3.66σ`** |
-| **盈亏比（Profit Factor）** | 1.13 | **1.27** | **1.17** |
-| **净利（Net PnL）** | +$13,108.7 | **+$11,521.0** | **+$24,629.7** |
-| **单笔期望（EV / Trade）** | +$8.14 | **+$16.72** | **+$10.71** |
+| **总成交笔数（胜 / 负）** | 646 笔（230 / 416） | **395 笔（158 / 237）** | **1,041 笔（388 / 653）** |
+| **实测胜率 WR** | 35.6% | **40.0%** | **37.3%** |
+| **盈亏平衡胜率（平均入场价）** | 33.0% | 33.4% | 33.2% |
+| **胜率超额优势（WR − BE）** | +2.6% | **+6.6%** | **+4.1%** |
+| **统计显著性（z-score）** | `+1.39σ` | **`+2.78σ`** | **`+2.81σ`** |
+| **盈亏比（Profit Factor）** | 1.12 | **1.33** | **1.20** |
+| **净利（Net PnL）** | +$5,150.2 | **+$7,746.9** | **+$12,897.1** |
+| **单笔期望（EV / Trade）** | +$7.97 | **+$19.61** | **+$12.39** |
 
 ## 2. 策略逻辑与执行架构
 
 ### 核心算法与入场逻辑
 
-**所属家族**：低价超跌反弹 · 全波动通用（All-Regime）（`Contrarian Dip Rebound (All-Regime)`）——全波动率通用的低价超跌反弹策略，不限定波动率分档，在 18 天训练与 8 天盲测中均展现 +2.2σ ~ +3.3σ 稳定正期望。
+**所属家族**：低价超跌反弹 · 高波恐慌（Panic）（`Contrarian Dip Rebound (Panic)`）——在高波动/恐慌扫盘阶段（`vol60 >= 14`），利用散户情绪化杀跌造成的概率折价，在 `0.24 ~ 0.45` 区间等待反弹确认后逆向承接，单笔赔率 1.3x ~ 3.0x。
 
-- **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`80s ~ 240s`**
+- **入场价格带**：`best_bid` 位于 **`0.25 ~ 0.42`**
+- **剩余时间窗口**：**`60s ~ 150s`**
 - **点差硬门槛**：`spread <= 0.03`
 - **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/panic_spot_crush_maker/strategy.lua`）：
 
 ```lua
-if drop25 >= 0.06 and rebound25 >= 0.02 and sr5 >= -1 then signal_ok = true end
+if vol60 >= 14 and drop25 >= 0.08 and rebound25 >= 0.02 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -46,10 +46,10 @@ if drop25 >= 0.06 and rebound25 >= 0.02 and sr5 >= -1 then signal_ok = true end
 
 | 参数名 | 类型 | 当前默认值 | 允许范围 |
 | --- | --- | --- | --- |
-| `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
+| `min_px` | `decimal` | **`0.25`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`80`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`240`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`60`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`150`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 

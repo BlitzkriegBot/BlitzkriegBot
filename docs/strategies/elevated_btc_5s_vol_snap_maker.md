@@ -1,13 +1,13 @@
 ---
 title: "elevated_btc_5s_vol_snap_maker"
-description: "[Elevated (45-230s Left)] Elevated-vol Maker (0.48-0.87) when BTC vol60 >= 10 bps, BTC 5s >= 4 bps, BTC 15s >= 8 bps, self 15s >= 4 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Elevated (45-230s Left)] Elevated-vol Maker (0.48-0.87) when BTC vol60 >= 10 bps, BTC 5s >= 4 bps, BTC 15s >= 8 bps, self 15s >= 4 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-140s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `elevated_btc_5s_vol_snap_maker`
 
-> **家族**：低价超跌反弹 · 中高波动（Elevated） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：低价超跌反弹 · 中高波动（Elevated） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Elevated (45-230s Left)] Elevated-vol Maker (0.48-0.87) when BTC vol60 >= 10 bps, BTC 5s >= 4 bps, BTC 15s >= 8 bps, self 15s >= 4 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]
+[Elevated (45-230s Left)] Elevated-vol Maker (0.48-0.87) when BTC vol60 >= 10 bps, BTC 5s >= 4 bps, BTC 15s >= 8 bps, self 15s >= 4 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-140s, spread<=0.03, 18d Train + 8d Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
@@ -15,30 +15,30 @@ description: "[Elevated (45-230s Left)] Elevated-vol Maker (0.48-0.87) when BTC 
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,495 笔（544 / 951） | **643 笔（256 / 387）** | **2,138 笔（800 / 1,338）** |
-| **实测胜率 WR** | 36.4% | **39.8%** | **37.4%** |
-| **盈亏平衡胜率（平均入场价）** | 33.7% | 33.7% | 33.7% |
-| **胜率超额优势（WR − BE）** | +2.7% | **+6.1%** | **+3.7%** |
-| **统计显著性（z-score）** | `+2.16σ` | **`+3.28σ`** | **`+3.61σ`** |
-| **盈亏比（Profit Factor）** | 1.13 | **1.32** | **1.18** |
-| **净利（Net PnL）** | +$12,068.6 | **+$12,210.5** | **+$24,279.0** |
-| **单笔期望（EV / Trade）** | +$8.07 | **+$18.99** | **+$11.36** |
+| **总成交笔数（胜 / 负）** | 1,376 笔（518 / 858） | **616 笔（243 / 373）** | **1,992 笔（761 / 1,231）** |
+| **实测胜率 WR** | 37.6% | **39.4%** | **38.2%** |
+| **盈亏平衡胜率（平均入场价）** | 33.9% | 33.9% | 33.9% |
+| **胜率超额优势（WR − BE）** | +3.7% | **+5.5%** | **+4.3%** |
+| **统计显著性（z-score）** | `+2.92σ` | **`+2.92σ`** | **`+4.05σ`** |
+| **盈亏比（Profit Factor）** | 1.18 | **1.27** | **1.21** |
+| **净利（Net PnL）** | +$15,563.4 | **+$9,974.6** | **+$25,538.0** |
+| **单笔期望（EV / Trade）** | +$11.31 | **+$16.19** | **+$12.82** |
 
 ## 2. 策略逻辑与执行架构
 
 ### 核心算法与入场逻辑
 
-**所属家族**：低价超跌反弹 · 中高波动（Elevated）（`Contrarian Dip Rebound (Elevated)`）——在中高波动环境（`vol60 >= 8`）下，捕捉 5m 轮次中段（`60 ~ 240s`）盘口过度定价回调的均值回归红利，严格限制点差 <= 0.02~0.03 并以 0% Maker 挂单入场。
+**所属家族**：低价超跌反弹 · 中高波动（Elevated）（`Contrarian Dip Rebound (Elevated)`）——在中高波动环境（`vol60 >= 8`）下，捕捉 5m 轮次中段（`30 ~ 150s（仅尾部 50% 时间）`）盘口过度定价回调的均值回归红利，严格限制点差 <= 0.02~0.03 并以 0% Maker 挂单入场。
 
 - **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`80s ~ 230s`**
+- **剩余时间窗口**：**`30s ~ 140s`**
 - **点差硬门槛**：`spread <= 0.03`
 - **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/elevated_btc_5s_vol_snap_maker/strategy.lua`）：
 
 ```lua
-if vol60 >= 8 and drop25 >= 0.08 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
+if vol60 >= 8 and drop25 >= 0.05 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -48,8 +48,8 @@ if vol60 >= 8 and drop25 >= 0.08 and rebound25 >= 0.01 and sr5 >= -1 then signal
 | --- | --- | --- | --- |
 | `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`80`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`230`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`30`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`140`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 

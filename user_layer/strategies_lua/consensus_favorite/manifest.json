@@ -1,6 +1,6 @@
 {
   "name": "consensus_favorite",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
   "sha256": "61fe6bdb9627ea0d02691fb19fa118f340eb1949ffea9b9f1db356fbd569cc48",

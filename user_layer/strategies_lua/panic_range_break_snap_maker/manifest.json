@@ -1,22 +1,22 @@
 {
   "name": "panic_range_break_snap_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "1ad3d8011424612f7360e3a2feeb28e0c614d506d1e152eb9e3c97869116dae6",
+  "sha256": "5b2cc5b62966f49fb98208b74f1f139a7e4e685a6b41f121c19a9bb09a8101a4",
   "author": "BlitzkriegBot",
-  "description": "[Extreme Panic (30-220s Left)] Panic-exempt pure Maker (0.46-0.86) capturing >= 0.08 25s book dislocations backed by >= 12 bps (15s) and >= 3 bps (5s) spot follow-through. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Extreme Panic (30-220s Left)] Panic-exempt pure Maker (0.46-0.86) capturing >= 0.08 25s book dislocations backed by >= 12 bps (15s) and >= 3 bps (5s) spot follow-through. [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 80
+    "timing_min_time_left_sec": 60
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.25",
       "min": "0.02",
       "max": "0.95"
     },
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "80",
+      "default": "60",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "230",
+      "default": "150",
       "min": "30",
       "max": "295"
     },

@@ -1,13 +1,13 @@
 ---
 title: "calm_btc_5s_snap_maker"
-description: "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC flashes >= 4 bps (5s) & >= 8 bps (15s) and target confirms >= 4 bps (15s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC flashes >= 4 bps (5s) & >= 8 bps (15s) and target confirms >= 4 bps (15s). [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `calm_btc_5s_snap_maker`
 
-> **家族**：低价超跌反弹 · 平稳波动（Calm） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：低价超跌反弹 · 平稳波动（Calm） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC flashes >= 4 bps (5s) & >= 8 bps (15s) and target confirms >= 4 bps (15s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]
+[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC flashes >= 4 bps (5s) & >= 8 bps (15s) and target confirms >= 4 bps (15s). [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
@@ -15,14 +15,14 @@ description: "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC flash
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,758 笔（650 / 1,108） | **573 笔（225 / 348）** | **2,331 笔（875 / 1,456）** |
-| **实测胜率 WR** | 37.0% | **39.3%** | **37.5%** |
-| **盈亏平衡胜率（平均入场价）** | 34.0% | 33.9% | 34.0% |
-| **胜率超额优势（WR − BE）** | +3.0% | **+5.4%** | **+3.5%** |
-| **统计显著性（z-score）** | `+2.64σ` | **`+2.73σ`** | **`+3.64σ`** |
-| **盈亏比（Profit Factor）** | 1.14 | **1.27** | **1.17** |
-| **净利（Net PnL）** | +$15,353.3 | **+$9,511.0** | **+$24,864.2** |
-| **单笔期望（EV / Trade）** | +$8.73 | **+$16.60** | **+$10.67** |
+| **总成交笔数（胜 / 负）** | 1,459 笔（549 / 910） | **495 笔（199 / 296）** | **1,954 笔（748 / 1,206）** |
+| **实测胜率 WR** | 37.6% | **40.2%** | **38.3%** |
+| **盈亏平衡胜率（平均入场价）** | 34.0% | 33.9% | 33.9% |
+| **胜率超额优势（WR − BE）** | +3.6% | **+6.3%** | **+4.4%** |
+| **统计显著性（z-score）** | `+2.95σ` | **`+2.97σ`** | **`+4.05σ`** |
+| **盈亏比（Profit Factor）** | 1.18 | **1.30** | **1.21** |
+| **净利（Net PnL）** | +$16,010.4 | **+$8,968.5** | **+$24,979.0** |
+| **单笔期望（EV / Trade）** | +$10.97 | **+$18.12** | **+$12.78** |
 
 ## 2. 策略逻辑与执行架构
 
@@ -31,14 +31,14 @@ description: "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC flash
 **所属家族**：低价超跌反弹 · 平稳波动（Calm）（`Contrarian Dip Rebound (Calm)`）——在低波动环境（`vol60 <= 35`）下，于 `0.24 ~ 0.45` 低价区承接 25s 恐慌砸盘后出现企稳反弹（`drop25` + `rebound25`）的过度反应买点。25.6 天 23,929 市场实证 z-score 达 +3.4~3.7σ。
 
 - **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`80s ~ 230s`**
+- **剩余时间窗口**：**`30s ~ 150s`**
 - **点差硬门槛**：`spread <= 0.03`
 - **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/calm_btc_5s_snap_maker/strategy.lua`）：
 
 ```lua
-if vol60 <= 35 and drop25 >= 0.04 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
+if vol60 <= 35 and drop25 >= 0.05 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -48,8 +48,8 @@ if vol60 <= 35 and drop25 >= 0.04 and rebound25 >= 0.01 and sr5 >= -1 then signa
 | --- | --- | --- | --- |
 | `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`80`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`230`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`30`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`150`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 

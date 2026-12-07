@@ -1,6 +1,6 @@
 {
   "name": "late_favorite",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
   "sha256": "d00d04bac4f38f8d4bfaa61b50b83ceb5dba6c950618add034e4cf3b83bacd0b",

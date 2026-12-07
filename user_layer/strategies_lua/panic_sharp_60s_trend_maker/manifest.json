@@ -1,17 +1,17 @@
 {
   "name": "panic_sharp_60s_trend_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c1ff7131d6f22b99f10f9656a435a26cd403b3ff39a7aaeb7423a9a7a7900309",
+  "sha256": "e9f5e42d5f8528d520da69f7545ff08dc510a061992f34b701e7d52cd92dae01",
   "author": "BlitzkriegBot",
-  "description": "[Extreme Panic (25-220s Left)] Panic-exempt pure Maker (0.52-0.90) riding extreme 60s spot displacements (>= 25 bps) confirmed by 15s (>= 8 bps) and open (>= 15 bps). [25d On-Chain Late-Favorite Lock-in: 0.82-0.96, 20-100s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Extreme Panic (25-220s Left)] Panic-exempt pure Maker (0.52-0.90) riding extreme 60s spot displacements (>= 25 bps) confirmed by 15s (>= 8 bps) and open (>= 15 bps). [25d On-Chain Late-Favorite Lock-in: 0.82-0.96, 15-100s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 20
+    "timing_min_time_left_sec": 15
   },
   "tunables": {
     "min_px": {
@@ -28,7 +28,7 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "20",
+      "default": "15",
       "min": "10",
       "max": "280"
     },

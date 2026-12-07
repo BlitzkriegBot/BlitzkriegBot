@@ -1,13 +1,13 @@
 ---
 title: "calm_eth_30s_lead_all_maker"
-description: "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when ETH leads >= 14 bps (30s) & >= 7 bps (15s) and target 5s >= 2 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when ETH leads >= 14 bps (30s) & >= 7 bps (15s) and target 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 45-150s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `calm_eth_30s_lead_all_maker`
 
-> **家族**：低价超跌反弹 · 平稳波动（Calm） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：低价超跌反弹 · 平稳波动（Calm） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when ETH leads >= 14 bps (30s) & >= 7 bps (15s) and target 5s >= 2 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]
+[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when ETH leads >= 14 bps (30s) & >= 7 bps (15s) and target 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 45-150s, spread<=0.03, 18d Train + 8d Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
@@ -15,14 +15,14 @@ description: "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when ETH leads
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,497 笔（555 / 942） | **476 笔（191 / 285）** | **1,973 笔（746 / 1,227）** |
-| **实测胜率 WR** | 37.1% | **40.1%** | **37.8%** |
-| **盈亏平衡胜率（平均入场价）** | 33.8% | 33.7% | 33.8% |
-| **胜率超额优势（WR − BE）** | +3.3% | **+6.4%** | **+4.0%** |
-| **统计显著性（z-score）** | `+2.66σ` | **`+2.95σ`** | **`+3.77σ`** |
-| **盈亏比（Profit Factor）** | 1.15 | **1.34** | **1.20** |
-| **净利（Net PnL）** | +$14,384.6 | **+$9,694.9** | **+$24,079.5** |
-| **单笔期望（EV / Trade）** | +$9.61 | **+$20.37** | **+$12.20** |
+| **总成交笔数（胜 / 负）** | 1,379 笔（520 / 859） | **472 笔（190 / 282）** | **1,851 笔（710 / 1,141）** |
+| **实测胜率 WR** | 37.7% | **40.3%** | **38.4%** |
+| **盈亏平衡胜率（平均入场价）** | 34.0% | 33.9% | 34.0% |
+| **胜率超额优势（WR − BE）** | +3.7% | **+6.4%** | **+4.4%** |
+| **统计显著性（z-score）** | `+2.89σ` | **`+2.93σ`** | **`+3.98σ`** |
+| **盈亏比（Profit Factor）** | 1.18 | **1.30** | **1.21** |
+| **净利（Net PnL）** | +$15,186.9 | **+$8,595.6** | **+$23,782.4** |
+| **单笔期望（EV / Trade）** | +$11.01 | **+$18.21** | **+$12.85** |
 
 ## 2. 策略逻辑与执行架构
 
@@ -31,14 +31,14 @@ description: "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when ETH leads
 **所属家族**：低价超跌反弹 · 平稳波动（Calm）（`Contrarian Dip Rebound (Calm)`）——在低波动环境（`vol60 <= 35`）下，于 `0.24 ~ 0.45` 低价区承接 25s 恐慌砸盘后出现企稳反弹（`drop25` + `rebound25`）的过度反应买点。25.6 天 23,929 市场实证 z-score 达 +3.4~3.7σ。
 
 - **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`80s ~ 230s`**
+- **剩余时间窗口**：**`45s ~ 150s`**
 - **点差硬门槛**：`spread <= 0.03`
 - **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/calm_eth_30s_lead_all_maker/strategy.lua`）：
 
 ```lua
-if vol60 <= 35 and drop25 >= 0.08 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
+if vol60 <= 35 and drop25 >= 0.04 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -48,8 +48,8 @@ if vol60 <= 35 and drop25 >= 0.08 and rebound25 >= 0.01 and sr5 >= -1 then signa
 | --- | --- | --- | --- |
 | `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`80`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`230`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`45`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`150`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 

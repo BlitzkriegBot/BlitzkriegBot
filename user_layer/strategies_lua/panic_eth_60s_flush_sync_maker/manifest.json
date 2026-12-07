@@ -1,22 +1,22 @@
 {
   "name": "panic_eth_60s_flush_sync_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "ccf79acb85fc07c97ef2fc49c56e9382ebc4dadd38b96a7d154d63ac81b4c522",
+  "sha256": "c53354fa5ca1deaf175a5b377b8ef2d9d87e392d6d1f98279e2baa0826422a60",
   "author": "BlitzkriegBot",
-  "description": "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when ETH displaces >= 22 bps (60s) & >= 10 bps (15s) and asset 5s >= 2 bps. [25d On-Chain Late-Favorite Lock-in: 0.80-0.96, 15-100s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when ETH displaces >= 22 bps (60s) & >= 10 bps (15s) and asset 5s >= 2 bps. [25d On-Chain Late-Favorite Lock-in: 0.82-0.96, 20-100s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 15
+    "timing_min_time_left_sec": 20
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.82",
       "min": "0.02",
       "max": "0.95"
     },
@@ -28,7 +28,7 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "15",
+      "default": "20",
       "min": "10",
       "max": "280"
     },

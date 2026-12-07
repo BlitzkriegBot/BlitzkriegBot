@@ -1,13 +1,13 @@
 ---
 title: "elevated_consensus_surge_maker"
-description: "[Elevated Volatility (55-225s Left)] Elevated-volatility pure Maker (0.48-0.85) when vol60 >= 15 bps, >= 3 assets align >= 5 bps (15s), and target surges >= 9 bps (15s) & >= 10 bps (30s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Elevated Volatility (55-225s Left)] Elevated-volatility pure Maker (0.48-0.85) when vol60 >= 15 bps, >= 3 assets align >= 5 bps (15s), and target surges >= 9 bps (15s) & >= 10 bps (30s). [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `elevated_consensus_surge_maker`
 
-> **家族**：低价超跌反弹 · 中高波动（Elevated） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：低价超跌反弹 · 中高波动（Elevated） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Elevated Volatility (55-225s Left)] Elevated-volatility pure Maker (0.48-0.85) when vol60 >= 15 bps, >= 3 assets align >= 5 bps (15s), and target surges >= 9 bps (15s) & >= 10 bps (30s). [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]
+[Elevated Volatility (55-225s Left)] Elevated-volatility pure Maker (0.48-0.85) when vol60 >= 15 bps, >= 3 assets align >= 5 bps (15s), and target surges >= 9 bps (15s) & >= 10 bps (30s). [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
@@ -15,30 +15,30 @@ description: "[Elevated Volatility (55-225s Left)] Elevated-volatility pure Make
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,637 笔（595 / 1,042） | **732 笔（287 / 445）** | **2,369 笔（882 / 1,487）** |
-| **实测胜率 WR** | 36.3% | **39.2%** | **37.2%** |
+| **总成交笔数（胜 / 负）** | 1,056 笔（401 / 655） | **518 笔（206 / 312）** | **1,574 笔（607 / 967）** |
+| **实测胜率 WR** | 38.0% | **39.8%** | **38.6%** |
 | **盈亏平衡胜率（平均入场价）** | 33.8% | 33.8% | 33.8% |
-| **胜率超额优势（WR − BE）** | +2.5% | **+5.4%** | **+3.4%** |
-| **统计显著性（z-score）** | `+2.14σ` | **`+3.11σ`** | **`+3.51σ`** |
-| **盈亏比（Profit Factor）** | 1.12 | **1.28** | **1.17** |
-| **净利（Net PnL）** | +$12,410.4 | **+$12,307.3** | **+$24,717.8** |
-| **单笔期望（EV / Trade）** | +$7.58 | **+$16.81** | **+$10.43** |
+| **胜率超额优势（WR − BE）** | +4.2% | **+6.0%** | **+4.8%** |
+| **统计显著性（z-score）** | `+2.87σ` | **`+2.87σ`** | **`+4.00σ`** |
+| **盈亏比（Profit Factor）** | 1.20 | **1.29** | **1.23** |
+| **净利（Net PnL）** | +$13,395.5 | **+$8,970.3** | **+$22,365.8** |
+| **单笔期望（EV / Trade）** | +$12.69 | **+$17.32** | **+$14.21** |
 
 ## 2. 策略逻辑与执行架构
 
 ### 核心算法与入场逻辑
 
-**所属家族**：低价超跌反弹 · 中高波动（Elevated）（`Contrarian Dip Rebound (Elevated)`）——在中高波动环境（`vol60 >= 8`）下，捕捉 5m 轮次中段（`60 ~ 240s`）盘口过度定价回调的均值回归红利，严格限制点差 <= 0.02~0.03 并以 0% Maker 挂单入场。
+**所属家族**：低价超跌反弹 · 中高波动（Elevated）（`Contrarian Dip Rebound (Elevated)`）——在中高波动环境（`vol60 >= 8`）下，捕捉 5m 轮次中段（`30 ~ 150s（仅尾部 50% 时间）`）盘口过度定价回调的均值回归红利，严格限制点差 <= 0.02~0.03 并以 0% Maker 挂单入场。
 
 - **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`80s ~ 230s`**
+- **剩余时间窗口**：**`60s ~ 150s`**
 - **点差硬门槛**：`spread <= 0.03`
 - **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/elevated_consensus_surge_maker/strategy.lua`）：
 
 ```lua
-if vol60 >= 8 and drop25 >= 0.06 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
+if vol60 >= 8 and drop25 >= 0.05 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -48,8 +48,8 @@ if vol60 >= 8 and drop25 >= 0.06 and rebound25 >= 0.01 and sr5 >= -1 then signal
 | --- | --- | --- | --- |
 | `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`80`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`230`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`60`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`150`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 

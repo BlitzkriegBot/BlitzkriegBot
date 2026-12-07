@@ -1,13 +1,13 @@
 ---
 title: "elevated_open_18bps_vol_maker"
-description: "[Elevated (35-225s Left)] Elevated-vol Maker (0.50-0.88) when vol60 >= 14 bps, open drift >= 18 bps, 15s >= 6 bps, 5s >= 2 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Elevated (35-225s Left)] Elevated-vol Maker (0.50-0.88) when vol60 >= 14 bps, open drift >= 18 bps, 15s >= 6 bps, 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 45-150s, spread<=0.03, 18d Train + 8d Blind verified]"
 ---
 
 # `elevated_open_18bps_vol_maker`
 
-> **家族**：低价超跌反弹 · 中高波动（Elevated） · **版本**：`v0.2.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **家族**：低价超跌反弹 · 中高波动（Elevated） · **版本**：`v0.3.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
 
-[Elevated (35-225s Left)] Elevated-vol Maker (0.50-0.88) when vol60 >= 14 bps, open drift >= 18 bps, 15s >= 6 bps, 5s >= 2 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]
+[Elevated (35-225s Left)] Elevated-vol Maker (0.50-0.88) when vol60 >= 14 bps, open drift >= 18 bps, 15s >= 6 bps, 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 45-150s, spread<=0.03, 18d Train + 8d Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
@@ -15,30 +15,30 @@ description: "[Elevated (35-225s Left)] Elevated-vol Maker (0.50-0.88) when vol6
 
 | 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,516 笔（553 / 963） | **693 笔（269 / 424）** | **2,209 笔（822 / 1,387）** |
-| **实测胜率 WR** | 36.5% | **38.8%** | **37.2%** |
-| **盈亏平衡胜率（平均入场价）** | 33.8% | 33.8% | 33.8% |
-| **胜率超额优势（WR − BE）** | +2.7% | **+5.0%** | **+3.4%** |
-| **统计显著性（z-score）** | `+2.17σ` | **`+2.79σ`** | **`+3.36σ`** |
-| **盈亏比（Profit Factor）** | 1.12 | **1.25** | **1.16** |
-| **净利（Net PnL）** | +$11,478.3 | **+$10,766.4** | **+$22,244.7** |
-| **单笔期望（EV / Trade）** | +$7.57 | **+$15.54** | **+$10.07** |
+| **总成交笔数（胜 / 负）** | 1,333 笔（499 / 834） | **637 笔（253 / 384）** | **1,970 笔（752 / 1,218）** |
+| **实测胜率 WR** | 37.4% | **39.7%** | **38.2%** |
+| **盈亏平衡胜率（平均入场价）** | 33.9% | 33.9% | 33.9% |
+| **胜率超额优势（WR − BE）** | +3.5% | **+5.8%** | **+4.3%** |
+| **统计显著性（z-score）** | `+2.69σ` | **`+3.09σ`** | **`+3.97σ`** |
+| **盈亏比（Profit Factor）** | 1.17 | **1.28** | **1.21** |
+| **净利（Net PnL）** | +$14,486.0 | **+$10,714.3** | **+$25,200.3** |
+| **单笔期望（EV / Trade）** | +$10.87 | **+$16.82** | **+$12.79** |
 
 ## 2. 策略逻辑与执行架构
 
 ### 核心算法与入场逻辑
 
-**所属家族**：低价超跌反弹 · 中高波动（Elevated）（`Contrarian Dip Rebound (Elevated)`）——在中高波动环境（`vol60 >= 8`）下，捕捉 5m 轮次中段（`60 ~ 240s`）盘口过度定价回调的均值回归红利，严格限制点差 <= 0.02~0.03 并以 0% Maker 挂单入场。
+**所属家族**：低价超跌反弹 · 中高波动（Elevated）（`Contrarian Dip Rebound (Elevated)`）——在中高波动环境（`vol60 >= 8`）下，捕捉 5m 轮次中段（`30 ~ 150s（仅尾部 50% 时间）`）盘口过度定价回调的均值回归红利，严格限制点差 <= 0.02~0.03 并以 0% Maker 挂单入场。
 
 - **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`80s ~ 230s`**
+- **剩余时间窗口**：**`45s ~ 150s`**
 - **点差硬门槛**：`spread <= 0.03`
 - **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
 
 **源码核心信号表达式**（`user_layer/strategies_lua/elevated_open_18bps_vol_maker/strategy.lua`）：
 
 ```lua
-if vol60 >= 8 and drop25 >= 0.05 and rebound25 >= 0.02 and sr5 >= -1 then signal_ok = true end
+if vol60 >= 8 and drop25 >= 0.04 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -48,8 +48,8 @@ if vol60 >= 8 and drop25 >= 0.05 and rebound25 >= 0.02 and sr5 >= -1 then signal
 | --- | --- | --- | --- |
 | `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`80`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`230`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`45`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`150`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 

@@ -1,6 +1,6 @@
 {
   "name": "late_fav_lockin_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
   "sha256": "0acc2c85b1a4e0cc53b1d1c0c6f0325e1287f4e858adfc5b6ed6574f8f1492ac",

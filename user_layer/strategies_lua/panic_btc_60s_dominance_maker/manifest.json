@@ -1,6 +1,6 @@
 {
   "name": "panic_btc_60s_dominance_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
   "sha256": "6da55e72e9a7be6768266b9c963e6b132bf42ab68a3f4319dd7da137ace85c21",

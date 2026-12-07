@@ -253,13 +253,24 @@ impl TickHealth {
         round_tokens: &[String],
         warn_budget_ms: i64,
     ) -> (u64, Vec<String>, i64, Vec<String>) {
-        // 零 tick：本轮已声明的 token 里，窗口内没有任何行情的。
+        // Prune expired round tokens so `per_token` and `broken` stay bounded
+        // over 7x24 runs and expired rounds never trigger false stream-break
+        // warnings 60s after rollover.
+        if !round_tokens.is_empty() {
+            let active: std::collections::HashSet<&str> =
+                round_tokens.iter().map(String::as_str).collect();
+            self.per_token.retain(|t, _| active.contains(t.as_str()));
+            self.broken.retain(|t| active.contains(t.as_str()));
+        }
+
+        // 零 tick：本轮已声明的 token 里，窗口内没有任何行情的（去重）。
         let mut zero: Vec<String> = round_tokens
             .iter()
             .filter(|t| !self.per_token.contains_key(t.as_str()))
             .cloned()
             .collect();
         zero.sort();
+        zero.dedup();
 
         let mut max_silence = 0i64;
         let mut newly_broken = Vec::new();
@@ -462,5 +473,37 @@ mod fd_tests {
         };
         assert_eq!(infinity.usage_pct(), None);
         assert!(!infinity.critical());
+    }
+
+    #[test]
+    fn tick_health_prunes_expired_round_tokens_and_dedups_zero_ticks() {
+        let mut th = TickHealth::default();
+        th.note_tick("old-up", "polymarket", 1_000);
+        th.note_tick("old-down", "polymarket", 1_000);
+        th.note_tick("new-up", "polymarket", 10_000);
+
+        let (_ticks, zero, _max_silence, newly_broken) = th.summarize(
+            80_000,
+            &[
+                "new-up".to_string(),
+                "new-down".to_string(),
+                "new-down".to_string(),
+            ],
+            60_000,
+        );
+        assert_eq!(zero, vec!["new-down".to_string()]);
+        assert_eq!(
+            newly_broken,
+            vec!["new-up".to_string()],
+            "only active silent tokens should trigger stream break, never expired ones"
+        );
+        assert!(
+            !th.per_token.contains_key("old-up") && !th.per_token.contains_key("old-down"),
+            "expired round tokens must be evicted from per_token"
+        );
+        assert!(
+            !th.broken.contains("old-up") && !th.broken.contains("old-down"),
+            "expired round tokens must be evicted from broken"
+        );
     }
 }

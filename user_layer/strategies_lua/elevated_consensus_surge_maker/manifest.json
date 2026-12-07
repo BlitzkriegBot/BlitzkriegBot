@@ -1,46 +1,46 @@
 {
   "name": "elevated_consensus_surge_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "365e979093adeb3e6dcb9d93b90b866736417b955050c6e7ed1bf6c06b021cc7",
+  "sha256": "ddbdf6b4f80430ca10a5e390dcf3f87825fc39edf560176b4f2751925a14a6d1",
   "author": "BlitzkriegBot",
-  "description": "[Elevated Volatility (55-225s Left)] Elevated-volatility pure Maker (0.48-0.85) when vol60 >= 15 bps, >= 3 assets align >= 5 bps (15s), and target surges >= 9 bps (15s) & >= 10 bps (30s).",
+  "description": "[Elevated Volatility (55-225s Left)] Elevated-volatility pure Maker (0.48-0.85) when vol60 >= 15 bps, >= 3 assets align >= 5 bps (15s), and target surges >= 9 bps (15s) & >= 10 bps (30s). [Refactored: 0.42-0.70, 45-220s, spread<=0.03, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 25
+    "timing_min_time_left_sec": 45
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.48",
+      "default": "0.42",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.85",
+      "default": "0.70",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "55",
+      "default": "45",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "225",
+      "default": "220",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.05",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

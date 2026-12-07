@@ -726,15 +726,13 @@ fn live_initial_venue_balance_adoption_reanchors_audit_without_freezing() {
     assert!(r2.ok, "second post-seed audit must not trip #921: {r2:?}");
 }
 
-/// Regression: a SIMULATED (paper) venue such as `polysimulator` reports its
-/// own lagged/frozen free cash on periodic sweeps. Once initial boot adoption
-/// has completed, `fold_venue_free` must NOT overwrite the local ledger with a
-/// -$20.00 simulator delta — doing so injects an unattributed realign that
-/// claims the one-shot #921 excuse on audit #1 and permanently freezes the
-/// account as STRUCTURAL on audit #2.
+/// Regression: in LIVE mode, `fold_venue_free` always reconciles the local
+/// ledger to the venue's authoritative free cash (including `SIMULATED` venues
+/// such as `polysimulator`) when no resting BUY reservations are open, and
+/// never freezes the account on subsequent audits.
 #[test]
-fn simulated_venue_fold_free_does_not_overwrite_ledger_or_trip_921_freeze() {
-    let dir = reset_audit_dir("sim-fold-no-921-freeze");
+fn simulated_venue_fold_free_reconciles_to_venue_truth_without_freezing() {
+    let dir = reset_audit_dir("sim-fold-reconciles-no-freeze");
     let book = crate::account::AccountLedgers::new(
         vec![crate::account::Account {
             id: crate::account::AccountId::from("polysimulator"),
@@ -768,8 +766,7 @@ fn simulated_venue_fold_free_does_not_overwrite_ledger_or_trip_921_freeze() {
         }],
     }]);
 
-    // Boot adoption: even if a replayed balance existed before first venue
-    // report, adopting the simulator's startup balance cleanly re-anchors.
+    // Boot adoption.
     c.set_balance(dec!(1053.64));
     let r0 = c.run_accounting_audit(1_700_000_000_000);
     assert!(r0.ok, "pre-adoption audit ok: {r0:?}");
@@ -778,20 +775,23 @@ fn simulated_venue_fold_free_does_not_overwrite_ledger_or_trip_921_freeze() {
     let r1 = c.run_accounting_audit(1_700_000_030_000);
     assert!(r1.ok, "post-adoption audit must pass: {r1:?}");
 
-    // Mid-session periodic sweep reports -$20.00 lower free cash on the
-    // SIMULATED venue while local reserved == 0.
+    // Post-fill / periodic sweep reports authoritative exchange free cash
+    // while local reserved == 0: local ledger must align to venue truth.
     c.fold_venue_free("polysimulator", dec!(1013.64));
     assert_eq!(
         c.ledger().balance(),
-        dec!(1033.64),
-        "simulated venue periodic fold must not overwrite local ledger cash"
+        dec!(1013.64),
+        "live fold_venue_free must reconcile local ledger to exchange truth"
     );
 
-    // Two consecutive audits must stay green without tripping #921 or freezing.
+    // Consecutive audits must stay green without freezing.
     let r2 = c.run_accounting_audit(1_700_000_060_000);
     assert!(r2.ok, "first post-fold audit must pass: {r2:?}");
     let r3 = c.run_accounting_audit(1_700_000_090_000);
-    assert!(r3.ok, "second post-fold audit must not trip #921: {r3:?}");
+    assert!(
+        r3.ok,
+        "second post-fold audit must pass without freezing: {r3:?}"
+    );
     assert!(!c.audit_blocks_entries());
     assert!(c.account_gate("polysimulator").is_none());
 

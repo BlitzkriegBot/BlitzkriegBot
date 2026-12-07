@@ -160,7 +160,7 @@ pub trait ToolPlugin: Send + Sync {
 **边界与展示**：
 - `ToolContext` 仅提供 `workspace_root`、`state_dir`、可选 `kernel_socket` 与 `dry_run` 标志，**绝不暴露**私钥、签名器、OME 或账本写通道。
 - 仓库 `tools/` 下的工具已统一迁移至该契约：`extensions/strategy_miner`（`StrategyMinerToolPlugin`）与 `extensions/onchain_pull`（`OnchainPullToolPlugin`）。
-- 网关提供只读路由 `GET /api/tool-plugins`，在 WebUI 插件页展示工具插件注册表与实时健康探针，保持插件页零写动词。详细闭环说明见 [策略挖掘引擎与工具类插件](/strategy-miner)。
+- 网关提供只读路由 `GET /api/tool-plugins`，在 WebUI 插件页展示工具插件注册表与实时健康探针，保持插件页零写动词。详细闭环说明见 [西蒙斯 · 策略挖掘引擎与工具类插件](/strategy-miner)。
 
 ## 3. 生命周期
 

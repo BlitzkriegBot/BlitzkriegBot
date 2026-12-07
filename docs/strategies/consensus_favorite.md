@@ -1,0 +1,67 @@
+---
+title: "consensus_favorite"
+description: "Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement."
+---
+
+# `consensus_favorite`
+
+> **家族**：自定义状态机与聪明钱家族 · **波动率分档**：全波动率通用（All-Regime） · **版本**：`v0.2.0` · **来源**：`Original` · **状态**：**正净利（单半程偏弱）**
+
+Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement.
+
+## 1. 回测表现（2026-12-07 纯净 5m 语料）
+
+回测口径：68 轮 / 269 个结算市场（前半程 H1 = 34 轮，后半程 H2 = 34 轮），单笔名义本金 $100，0% Maker 手续费，持有至结算。
+
+| 指标 | 重构前（`main` 基线） | 当前版本（`v0.2.0`） |
+| --- | --- | --- |
+| **状态评级** | 单半程偏弱 | **正净利（单半程偏弱）** |
+| **总成交笔数（胜 / 负）** | 8 笔（7 / 1） | **8 笔（7 / 1）** |
+| **胜率（WR）** | 87.5% | **87.5%** |
+| **盈亏比（Profit Factor）** | 1.07 | **1.07** |
+| **总净利（Net PnL）** | +$6.5 | **+$6.5** |
+| **前半程 H1 净利（34 轮）** | +$75.0 | **+$75.0** |
+| **后半程 H2 净利（34 轮）** | -$68.4 | **-$68.4** |
+| **单笔期望（EV / Trade）** | +$0.81 | **+$0.81** |
+| **平均入场价 / 盈亏平衡胜率** | `0.868` / 86.8% | **`0.868` / 86.8%** |
+| **胜率超额优势（WR − 盈亏平衡）** | +0.7% | **+0.7%** |
+| **最大回撤（MDD）** | $100.0 | **$100.0** |
+
+## 2. 策略逻辑与执行架构
+
+### 核心算法机理（自定义模板）
+
+尾盘跨资产共识领跑者策略：在 `late_favorite` 基础上叠加跨资产方向一致性校验，避免单个合约盘口流动性畸变导致的尾盘假领跑。
+
+- **所属家族**：自定义状态机与聪明钱家族（`Custom State-Machine / Smart Money`）
+- **波动率定位**：全波动率通用（All-Regime）
+- **执行方式**：Taker / 限价
+- **持有至结算**：是（Hold to Settlement，无中途割肉止损）
+
+
+## 3. 可调参数表（`manifest.json`）
+
+| 参数名 | 类型 | 当前默认值 | 允许范围 |
+| --- | --- | --- | --- |
+| `min_consensus` | `int` | **`3`** | `1` ~ `8` |
+| `peer_min_px` | `decimal` | **`0.85`** | `0.55` ~ `0.98` |
+| `min_px` | `decimal` | **`0.85`** | `0.50` ~ `0.98` |
+| `max_px` | `decimal` | **`0.92`** | `0.55` ~ `0.99` |
+| `min_time_left` | `int` | **`30`** | `5` ~ `300` |
+| `max_time_left` | `int` | **`60`** | `15` ~ `600` |
+| `maker_entry` | `int` | **`0`** | `0` ~ `1` |
+| `min_spot_buffer_bps` | `decimal` | **`10`** | `0` ~ `100` |
+| `max_spread` | `decimal` | **`0.03`** | `0.00` ~ `0.20` |
+| `confirm_ms` | `int` | **`2000`** | `0` ~ `15000` |
+| `thesis_exit_bid` | `decimal` | **`0`** | `0` ~ `0.95` |
+| `thesis_exit_drop_pct` | `decimal` | **`25`** | `0` ~ `50` |
+| `thesis_exit_confirm_ms` | `int` | **`3000`** | `0` ~ `30000` |
+| `max_spot_vol_60s_bps` | `decimal` | **`45`** | `0` ~ `500` |
+| `min_obi` | `decimal` | **`0.15`** | `-1.0` ~ `1.0` |
+| `min_bid_depth` | `decimal` | **`50`** | `0` ~ `5000` |
+
+## 4. 风险边界与组合建议
+
+- **核心风险来源**：二元期权持有至结算具有非对称 payoff（单笔最大亏损固定为 100% 投入本金，单笔盈利为 `(1 - p) / p`）。当入场价格 `p` 偏高时，连续 1~2 笔反转即会产生明显回撤；本策略通过收紧价格上限与现货/盘口双确认将实测胜率抬升至盈亏平衡胜率之上 **+0.7 个百分点**。
+- **执行纪律**：严禁对二元期权策略附加盘中割肉止损（参见 [市场建模与算法原理](/strategies/market-modeling) 中的二元 payoff 证明），所有实盘风控通过**单笔仓位上限**、**点差硬拦截**和**策略级回撤熔断**实现。
+- **相关入口**：[返回 64 策略总览与排行榜](/strategies/) · [市场建模与算法原理](/strategies/market-modeling)

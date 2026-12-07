@@ -587,15 +587,16 @@ mod tests {
     }
 
     /// A hold-to-settlement strategy's PHYSICS projection binds the WIDE
-    /// containment stop — flat at `holder_stop_pct` (50% shipped) at every
-    /// time-left, no tightening ramp — while a non-holder's stays the
+    /// containment stop — flat at `holder_stop_pct` (factory default 60%) at
+    /// every time-left, no tightening ramp — while a non-holder's stays the
     /// ordinary 12% projection byte-identically. The audit binding quotes
     /// the same discipline the position walker enforces.
     #[test]
     fn holder_projection_binds_the_wide_containment_stop() {
         let (mut ledger, risk, breaker, mut exit_cfg, tokens) = setup();
-        // Pin an explicit holder_stop_pct (factory default is 0 = off,
-        // superseded by absolute floor_stop_price = 0.15).
+        // Test fixture only: pin an explicit 50% width so the arithmetic
+        // assertion below (`0.40 * (1 - 0.50) = 0.20`) is decoupled from the
+        // production factory default (`HOLDS_STOP_PCT = 60%`).
         exit_cfg.holder_stop_pct = dec!(50);
         let mut c = ctx(&mut ledger, &risk, &breaker, &exit_cfg, &tokens);
         c.strategy_holds_to_settlement = true;

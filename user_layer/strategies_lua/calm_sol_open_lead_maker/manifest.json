@@ -1,46 +1,46 @@
 {
   "name": "calm_sol_open_lead_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "965f73f8a2e92d58e2375c1d8ffabf5e6e9d227b4cbaff2d22f67d0745a232e1",
+  "sha256": "1fd421ef53c76967bb3a849b1383326d290a9d16e6773a041ee43f3e3ad57477",
   "author": "BlitzkriegBot",
-  "description": "[Normal (50-220s Left)] Mid-round Maker (0.46-0.86) when ETH & SOL open drift >= 12 bps and target 15s >= 6 bps & 5s >= 2 bps.",
+  "description": "[Normal (50-220s Left)] Mid-round Maker (0.46-0.86) when ETH & SOL open drift >= 12 bps and target 15s >= 6 bps & 5s >= 2 bps. [Refactored: 0.48-0.78, 35-230s, spread<=0.03, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 25
+    "timing_min_time_left_sec": 35
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.46",
+      "default": "0.48",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.78",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "50",
+      "default": "35",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "220",
+      "default": "230",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.04",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

@@ -1,28 +1,28 @@
 {
   "name": "mid_spot_accel_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "ddf74d018ddc21f2fd6e64defdf2da7012c7b6f6afa16c61f8afdb84a8aafce6",
+  "sha256": "afab0432cfcbd1ae3209b1273fefeea8922a2d8662818a1df975e9973e683e9e",
   "author": "BlitzkriegBot",
-  "description": "[Mid-Round Trend (60-170s Left)] In mid-round (60-170s left), enters 0.56-0.74 pure Maker (spread <= $0.03) when open spot >= 14 bps with multi-horizon 30s/15s/5s acceleration (>= 8/7/3 bps), BTC 15s confirmation (>= 4 bps), and vol60 <= 40 bps.",
+  "description": "[Mid-Round Trend (60-170s Left)] In mid-round (60-170s left), enters 0.56-0.74 pure Maker (spread <= $0.03) when open spot >= 14 bps with multi-horizon 30s/15s/5s acceleration (>= 8/7/3 bps), BTC 15s confirmation (>= 4 bps), and vol60 <= 40 bps. [Refactored: 0.45-0.72, 60-240s, spread<=0.03, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 60
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.56",
+      "default": "0.45",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.74",
+      "default": "0.72",
       "min": "0.05",
       "max": "0.98"
     },
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "170",
+      "default": "240",
       "min": "30",
       "max": "295"
     },

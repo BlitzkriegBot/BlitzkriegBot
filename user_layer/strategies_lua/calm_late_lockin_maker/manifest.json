@@ -1,46 +1,46 @@
 {
   "name": "calm_late_lockin_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "fee2f23685fb0e2e94f4f43b85b28fcadab06897e9a9922e5b1142faf41b5ebe",
+  "sha256": "ad46d12fc08fc22e989354f87fa6eb66ff2a4f104354e576f845a762c410ebb4",
   "author": "BlitzkriegBot",
-  "description": "[Normal / Calm (35-110s Left)] In tight-spread (<= $0.02) calm books (vol60 <= 35 bps), buys 0.58-0.72 value contracts backed by >= 10 bps open spot lead, >= 5 bps 15s & >= 2 bps 5s acceleration, and >= 4 bps BTC open alignment as pure Maker.",
+  "description": "[Normal / Calm (35-110s Left)] In tight-spread (<= $0.02) calm books (vol60 <= 35 bps), buys 0.58-0.72 value contracts backed by >= 10 bps open spot lead, >= 5 bps 15s & >= 2 bps 5s acceleration, and >= 4 bps BTC open alignment as pure Maker. [Refactored: 0.68-0.88, 15-65s, spread<=0.03, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 35
+    "timing_min_time_left_sec": 15
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.58",
+      "default": "0.68",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.72",
+      "default": "0.88",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "35",
+      "default": "15",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "110",
+      "default": "65",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.02",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

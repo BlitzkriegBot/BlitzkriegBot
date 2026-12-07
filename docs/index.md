@@ -225,7 +225,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
 
 <section class="bb-sec" id="strategy-miner">
   <p class="bb-eyebrow">Autonomous Strategy Discovery · ToolPlugin API</p>
-  <h2 class="bb-h2">策略挖掘引擎与工具类插件</h2>
+  <h2 class="bb-h2">西蒙斯 · 策略挖掘引擎与工具类插件</h2>
   <p class="bb-lede">把策略研究抽象为可自我迭代的工具插件。基于统一 <code>bk_contract::ToolPlugin</code> 契约，在 8 大行情机制下自动完成语料清洗、基因组变异、合规 Lua 签名生成与 Stone 权威 <code>+EV</code> 回测淘汰，并与影子进化及智能交易打通 IPC 闭环。</p>
   <div class="bb-bento">
     <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">

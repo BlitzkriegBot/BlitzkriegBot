@@ -1,17 +1,17 @@
 {
   "name": "panic_rebound_rocket_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "cf97a047ccfc5e58e546318be861134e42155a0564df80a102cb0f736252d54b",
+  "sha256": "ef52b71a38aacd3f08659282d86d5aa189fe0a68ba45f468f31037b6bf10f94d",
   "author": "BlitzkriegBot",
-  "description": "[Panic (30-235s Left)] Panic-exempt Maker (0.42-0.86) catching >= 0.05 off-low book snaps backed by >= 12 bps (15s) & >= 3 bps (5s).",
+  "description": "[Panic (30-235s Left)] Panic-exempt Maker (0.42-0.86) catching >= 0.05 off-low book snaps backed by >= 12 bps (15s) & >= 3 bps (5s). [Refactored: 0.42-0.72, 50-210s, spread<=0.03, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 20
+    "timing_min_time_left_sec": 50
   },
   "tunables": {
     "min_px": {
@@ -22,25 +22,25 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.72",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "50",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "235",
+      "default": "210",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.06",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

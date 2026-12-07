@@ -1,46 +1,46 @@
 {
   "name": "panic_btc_eth_crash_sync_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "5539017e3d42e9ed75d4d89b92a588805ba2d5a26cf5d1a629caf9c3c64c17d0",
+  "sha256": "eb48c9f9a069f06b58f6f562f63f8de6b8424e10155146213038882975ca5782",
   "author": "BlitzkriegBot",
-  "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.48-0.88) when BTC & ETH both displace >= 12 bps (15s) and self 5s >= 2 bps.",
+  "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.48-0.88) when BTC & ETH both displace >= 12 bps (15s) and self 5s >= 2 bps. [Refactored: 0.40-0.68, 50-205s, spread<=0.03, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 20
+    "timing_min_time_left_sec": 50
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.48",
+      "default": "0.40",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.68",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "25",
+      "default": "50",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "205",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.06",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

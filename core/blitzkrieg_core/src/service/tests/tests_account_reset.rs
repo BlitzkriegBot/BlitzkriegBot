@@ -982,6 +982,79 @@ fn live_initial_venue_balance_adoption_reanchors_audit_without_freezing() {
     assert!(r2.ok, "second post-seed audit must not trip #921: {r2:?}");
 }
 
+/// Regression: a SIMULATED (paper) venue such as `polysimulator` reports its
+/// own lagged/frozen free cash on periodic sweeps. Once initial boot adoption
+/// has completed, `fold_venue_free` must NOT overwrite the local ledger with a
+/// -$20.00 simulator delta — doing so injects an unattributed realign that
+/// claims the one-shot #921 excuse on audit #1 and permanently freezes the
+/// account as STRUCTURAL on audit #2.
+#[test]
+fn simulated_venue_fold_free_does_not_overwrite_ledger_or_trip_921_freeze() {
+    let dir = reset_audit_dir("sim-fold-no-921-freeze");
+    let book = crate::account::AccountLedgers::new(
+        vec![crate::account::Account {
+            id: crate::account::AccountId::from("polysimulator"),
+            name: "polysimulator".into(),
+            market_type: blitzkrieg_market_api::MarketType::Prediction,
+            status: crate::account::AccountStatus::Active,
+            credential_keys: crate::account::CredentialKeys::default(),
+            venue: "polysimulator".into(),
+            trading_enabled: true,
+            strategies: Vec::new(),
+            rounds: Vec::new(),
+            opening_equity: None,
+            updated_at_ms: 0,
+        }],
+        crate::account::AccountId::from("polysimulator"),
+    );
+    let mut c = Core::with_account_book(
+        CoreConfig {
+            mode: Mode::Live,
+            db_path: Some(dir.join("store.sqlite")),
+            ..Default::default()
+        },
+        book,
+    );
+    c.set_plugin_modes(vec![crate::compat::PluginModes {
+        name: "polysimulator".into(),
+        modes: vec![blitzkrieg_market_api::MarketMode {
+            market_type: blitzkrieg_market_api::MarketType::Prediction,
+            structure: None,
+            capabilities: blitzkrieg_market_api::MarketCapabilities::SIMULATED,
+        }],
+    }]);
+
+    // Boot adoption: even if a replayed balance existed before first venue
+    // report, adopting the simulator's startup balance cleanly re-anchors.
+    c.set_balance(dec!(1053.64));
+    let r0 = c.run_accounting_audit(1_700_000_000_000);
+    assert!(r0.ok, "pre-adoption audit ok: {r0:?}");
+    c.realign_venue_cash("polysimulator", dec!(1033.64));
+    assert_eq!(c.ledger().balance(), dec!(1033.64));
+    let r1 = c.run_accounting_audit(1_700_000_030_000);
+    assert!(r1.ok, "post-adoption audit must pass: {r1:?}");
+
+    // Mid-session periodic sweep reports -$20.00 lower free cash on the
+    // SIMULATED venue while local reserved == 0.
+    c.fold_venue_free("polysimulator", dec!(1013.64));
+    assert_eq!(
+        c.ledger().balance(),
+        dec!(1033.64),
+        "simulated venue periodic fold must not overwrite local ledger cash"
+    );
+
+    // Two consecutive audits must stay green without tripping #921 or freezing.
+    let r2 = c.run_accounting_audit(1_700_000_060_000);
+    assert!(r2.ok, "first post-fold audit must pass: {r2:?}");
+    let r3 = c.run_accounting_audit(1_700_000_090_000);
+    assert!(r3.ok, "second post-fold audit must not trip #921: {r3:?}");
+    assert!(!c.audit_blocks_entries());
+    assert!(c.account_gate("polysimulator").is_none());
+
+    drop(c);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// issue #941 contract 3 — boot 分家: a DRY boot replays ONLY the dry side's
 /// file and seeds a fresh account; a LIVE boot replays ONLY the live side's
 /// file (and skips the seed even when the dry side has a journal — the two

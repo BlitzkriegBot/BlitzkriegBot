@@ -120,7 +120,8 @@ impl Core {
                 .ledger_of(&target)
                 .map(|l| (l.balance(), l.venue_reported()))
                 .unwrap_or((Decimal::ZERO, false));
-            let is_boot_adoption = !was_venue_reported && previous == Decimal::ZERO;
+            let is_boot_adoption = !was_venue_reported
+                && (previous == Decimal::ZERO || self.is_simulated_venue(venue));
             if is_boot_adoption {
                 boot_adoption_ts = Some(ts);
             }
@@ -450,13 +451,7 @@ impl Core {
             self.ghost_cash_alerted.remove(venue);
             return;
         }
-        if self.plugin_modes.iter().any(|p| {
-            p.name == venue
-                && p.modes.iter().any(|m| {
-                    m.capabilities
-                        .satisfies(blitzkrieg_market_api::MarketCapabilities::SIMULATED)
-                })
-        }) {
+        if self.is_simulated_venue(venue) {
             // A SIMULATED-declared (paper) venue: its reported free cash is
             // the simulation's own bookkeeping (freezes on resting BUYs, never
             // nets reservations back — the #669 arithmetic), not a money fact
@@ -565,6 +560,18 @@ impl Core {
         });
     }
 
+    /// Whether `venue` declared `MarketCapabilities::SIMULATED` (a paper venue
+    /// such as `polysimulator`).
+    pub(super) fn is_simulated_venue(&self, venue: &str) -> bool {
+        self.plugin_modes.iter().any(|p| {
+            p.name == venue
+                && p.modes.iter().any(|m| {
+                    m.capabilities
+                        .satisfies(blitzkrieg_market_api::MarketCapabilities::SIMULATED)
+                })
+        })
+    }
+
     /// The periodic venue-cash fold (`venue_free_balance`): with no resting
     /// commitments the venue's free cash IS the book's total (a fill the bot
     /// missed shows up as cash that left with no fill event — the drift
@@ -572,6 +579,13 @@ impl Core {
     /// the reported balance, so a wide gap is SURFACED, never auto-corrected
     /// (double-counting risk). Comparison runs against the venue's own bound
     /// account, not the active one.
+    ///
+    /// For `SIMULATED` (paper) venues, once initial boot adoption / opening
+    /// equity anchoring has completed (`!needs_reanchor`), periodic free-cash
+    /// deltas are NOT folded back over the local ledger: paper simulators
+    /// freeze/lag free cash on their own bookkeeping and overwriting local
+    /// cash mid-session injects an unattributed delta that trips issue #921 on
+    /// the next audit and permanently freezes the paper account.
     pub fn fold_venue_free(&mut self, venue: &str, free: Decimal) {
         let Some(target) = self.venue_cash_account(venue) else {
             self.refuse_unbound_venue_cash(venue, free, "fold");
@@ -590,9 +604,27 @@ impl Core {
                     .and_then(|a| a.opening_equity)
                     .is_none());
         if reserved == Decimal::ZERO {
-            if balance != free || needs_reanchor {
+            if needs_reanchor {
                 self.realign_venue_cash(venue, free);
                 if balance != free {
+                    tracing::warn!(
+                        venue = %venue,
+                        ledger = %balance,
+                        venue_free = %free,
+                        "venue cash reconciled to the venue's report"
+                    );
+                    eprintln!("core: venue cash reconcile — see the warn log line above");
+                }
+            } else if balance != free {
+                if self.is_simulated_venue(venue) {
+                    tracing::debug!(
+                        venue = %venue,
+                        ledger = %balance,
+                        venue_free = %free,
+                        "simulated venue free-cash delta ignored (local ledger is authoritative after boot)"
+                    );
+                } else {
+                    self.realign_venue_cash(venue, free);
                     tracing::warn!(
                         venue = %venue,
                         ledger = %balance,

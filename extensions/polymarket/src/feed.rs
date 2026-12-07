@@ -432,6 +432,13 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
         });
     }
 
+    {
+        let rest_url = rest_url.clone();
+        tokio::spawn(async move {
+            clock_probe_loop(rest_url).await;
+        });
+    }
+
     let (ph_tx, ph_rx) = mpsc::channel::<Vec<String>>(16);
     {
         let ev_tx = ev_tx.clone();
@@ -622,6 +629,45 @@ fn try_send_if_changed(
     }
 }
 
+/// Periodically probe `GET /time` on the CLOB host to keep [`crate::clock_guard::CLOCK_GUARD`]
+/// calibrated against true venue wall-clock time, independent of quiet orderbook
+/// mutation timestamps (`book.timestamp`).
+async fn clock_probe_loop(host: String) {
+    let client = match crate::books_fetch::BooksClient::new(&host) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "clock probe client init failed");
+            return;
+        }
+    };
+    let interval = Duration::from_millis(crate::clock_guard::CLOCK_PROBE_INTERVAL_MS as u64);
+    loop {
+        let sent_ms = now_ms();
+        match tokio::time::timeout(
+            Duration::from_millis(REQUEST_TIMEOUT_MS),
+            client.server_time(),
+        )
+        .await
+        {
+            Ok(Ok(server_s)) => {
+                let offset =
+                    crate::clock_guard::offset_from_server_time(sent_ms, now_ms(), server_s);
+                crate::clock_guard::CLOCK_GUARD.record_offset_ms(offset);
+            }
+            Ok(Err(e)) => {
+                tracing::debug!(error = %e, "periodic /time clock probe failed");
+            }
+            Err(_) => {
+                tracing::debug!(
+                    timeout_ms = REQUEST_TIMEOUT_MS,
+                    "periodic /time clock probe timed out"
+                );
+            }
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
 /// Poll `POST /books` for the current token set.
 ///
 /// Replaces the venue's WebSocket market channel; see [`DEFAULT_POLL_MS`] for
@@ -695,8 +741,6 @@ async fn poly_rest_loop_with_ws(
     };
 
     const MAX_VENUE_BOOK_LAG_MS: i64 = 5_000;
-    let mut clock_offsets: std::collections::VecDeque<i64> =
-        std::collections::VecDeque::with_capacity(20);
     let tier_ms = |rx: &Option<tokio::sync::watch::Receiver<PollUrgency>>,
                    ws_rx: &Option<tokio::sync::watch::Receiver<bool>>| {
         if ws_rx.as_ref().is_some_and(|w| *w.borrow()) {
@@ -766,26 +810,10 @@ async fn poly_rest_loop_with_ws(
                 let now = now_ms();
                 let mut batch: Vec<BatchBook> = Vec::with_capacity(books.len());
                 let mut venue_ms: Vec<i64> = Vec::with_capacity(books.len());
-                let mut poll_lags: Vec<i64> = books
-                    .iter()
-                    .map(|b| now - b.timestamp.timestamp_millis())
-                    .filter(|lag| lag.abs() < 600_000)
-                    .collect();
-                let calibrated_offset_ms = if !poll_lags.is_empty() {
-                    poll_lags.sort_unstable();
-                    let med = poll_lags[poll_lags.len() / 2];
-                    if clock_offsets.len() == 20 {
-                        clock_offsets.pop_front();
-                    }
-                    clock_offsets.push_back(med);
-                    let mut sorted: Vec<i64> = clock_offsets.iter().copied().collect();
-                    sorted.sort_unstable();
-                    let offset = sorted[sorted.len() / 2];
-                    crate::clock_guard::CLOCK_GUARD.record_offset_ms(offset);
-                    Some(offset)
-                } else {
-                    None
-                };
+                // Use the true /time-calibrated clock offset (never derive clock
+                // skew from `book.timestamp`, which lags by seconds in quiet
+                // markets and falsely trips the live signing guard).
+                let calibrated_offset_ms = crate::clock_guard::CLOCK_GUARD.last_offset_ms();
                 for book in books {
                     let b_ts = book.timestamp.timestamp_millis();
                     venue_ms.push(b_ts);
@@ -1848,5 +1876,32 @@ mod tests {
         );
         let ub = by_tok.get(&b).expect("token b");
         assert_eq!(ub.min_order_size, Some(dec("10")));
+    }
+
+    #[tokio::test]
+    async fn quiet_orderbook_timestamps_do_not_trip_clock_guard() {
+        let before = crate::clock_guard::CLOCK_GUARD.last_offset_ms();
+        let before_server_time = crate::clock_guard::CLOCK_GUARD.use_server_time();
+
+        let srv = FakeClob::start(200).await;
+        let a = token(1);
+        let (ev_tx, mut ev_rx) = mpsc::channel::<FeedEvent>(16);
+        let (_ctl_tx, ctl_rx) = mpsc::channel::<Vec<String>>(4);
+        let handle = tokio::spawn(poly_rest_loop(vec![a], ev_tx, ctl_rx, srv.url.clone(), 250));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let _ = srv.wait_for_requests(1).await;
+        let _ = tokio::time::timeout(Duration::from_millis(300), ev_rx.recv()).await;
+        handle.abort();
+
+        assert_eq!(
+            crate::clock_guard::CLOCK_GUARD.last_offset_ms(),
+            before,
+            "orderbook polling must not mutate CLOCK_GUARD offset"
+        );
+        assert_eq!(
+            crate::clock_guard::CLOCK_GUARD.use_server_time(),
+            before_server_time,
+            "quiet book timestamps must never flip CLOCK_GUARD"
+        );
     }
 }

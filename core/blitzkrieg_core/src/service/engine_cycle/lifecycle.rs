@@ -383,11 +383,16 @@ impl Core {
             crate::probe::TICK_STALE_WARN_MS,
         );
         // 把 venue 标签留在断流行里——排查时"哪个所的流断了"是第一问。
+        let mut broken_venues: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
         for token in &newly_broken {
             let (venue, silence_ms) = match self.probe_health.probe_ticks.per_token.get(token) {
                 Some((v, at)) => (v.clone(), now_ms - *at),
                 None => (String::new(), 0),
             };
+            if !venue.is_empty() {
+                broken_venues.insert(venue.clone());
+            }
             self.stats_probe_stream_break();
             tracing::warn!(
                 token = %token,
@@ -405,6 +410,11 @@ impl Core {
                     timestamp_ms: now_ms,
                 });
             }
+        }
+        // Auto-recovery nudge: republish active family feed subscriptions for
+        // any venue that experienced a live stream break on active round tokens.
+        for venue in broken_venues {
+            self.publish_family_feed_subscriptions(&venue);
         }
         if !zero.is_empty() {
             tracing::warn!(

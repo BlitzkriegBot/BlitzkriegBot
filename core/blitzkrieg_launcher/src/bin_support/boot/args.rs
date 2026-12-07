@@ -133,6 +133,8 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
     let mut maker_rebate = false;
     // Replay maintenance-gating fast path (see `Args::backtest_fast`).
     let mut backtest_fast = false;
+    // Replay-only Smart Routing (see `Args::auto_route`).
+    let mut auto_route = false;
     let mut regime_eval: Option<String> = None;
     let mut regime_report: Option<String> = None;
     let mut regime_token: Option<String> = None;
@@ -726,6 +728,8 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
             // Replay maintenance-gating fast path: a flag, no value. Not a live
             // knob — see `Args::backtest_fast` (refusal below, with --fee-model).
             "--backtest-fast" => backtest_fast = true,
+            // Replay-only Smart Routing: a flag, no value (refused without --backtest).
+            "--auto-route" => auto_route = true,
             // Maker-rebate model: a flag, no value. Replay-only like
             // --backtest-fast (refused below, same shape).
             "--maker-rebate" => maker_rebate = true,
@@ -1433,6 +1437,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         fee_model,
         maker_rebate,
         backtest_fast,
+        auto_route,
         regime_eval,
         regime_report,
         regime_token,

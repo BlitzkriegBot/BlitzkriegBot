@@ -1015,6 +1015,7 @@ async fn async_main(
                 args.backtest_tick_ms,
                 args.backtest_tail_ms,
                 args.backtest_knobs,
+                args.auto_route,
             );
         } else {
             run_mode_backtest(
@@ -1026,6 +1027,7 @@ async fn async_main(
                 args.backtest_knobs,
                 &args.backtest_mode,
                 args.verify_latency_ms,
+                args.auto_route,
             );
         }
         return Ok(());
@@ -1055,6 +1057,13 @@ async fn async_main(
         eprintln!(
             "blitzkrieg-core: --backtest-fast only applies to a replay; pass --backtest <archive.jsonl> \
              (a live kernel's tick cadence is not a per-invocation choice)"
+        );
+        std::process::exit(2);
+    }
+    if args.auto_route {
+        eprintln!(
+            "blitzkrieg-core: --auto-route only applies to a replay; pass --backtest <archive.jsonl> \
+             (live smart routing is controlled via BK_AUTO_STRATEGY_ROUTE / account settings)"
         );
         std::process::exit(2);
     }

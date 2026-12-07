@@ -107,6 +107,7 @@ pub(crate) fn run_regime_eval(
 /// write the report. The single-rung primitive every mode composes. Returns
 /// the report so a mode runner can build its ladder table without a second
 /// replay.
+#[allow(clippy::too_many_arguments)]
 fn backtest_once(
     archive: &str,
     cfg: CoreConfig,
@@ -117,6 +118,7 @@ fn backtest_once(
     knobs: &[(String, String, String)],
     report_path: Option<&str>,
     mode: &str,
+    auto_route: bool,
 ) -> blitzkrieg_core::backtest::BacktestReport {
     use blitzkrieg_core::backtest::{BacktestConfig, Backtester, EventBacktester};
     use blitzkrieg_core::data_source::open_replay_all;
@@ -138,6 +140,9 @@ fn backtest_once(
     for (strategy, knob, value) in knobs {
         eprintln!("blitzkrieg-core: counterfactual {strategy}.{knob} = {value}");
     }
+    if auto_route {
+        eprintln!("blitzkrieg-core: smart routing (--auto-route) ON for this replay");
+    }
     let core_cfg = cfg.clone();
     let mut bt = EventBacktester::new(
         BacktestConfig {
@@ -146,7 +151,7 @@ fn backtest_once(
             tail_ms,
             hot_params: knobs.to_vec(),
             progress: None,
-            auto_route: false,
+            auto_route,
             mode: mode.to_string(),
         },
         Box::new(src),
@@ -202,8 +207,18 @@ pub(crate) fn run_backtest(
     tick_ms: i64,
     tail_ms: i64,
     knobs: Vec<(String, String, String)>,
+    auto_route: bool,
 ) {
-    let _ = backtest_once(archive, cfg, tick_ms, tail_ms, &knobs, report_path, "");
+    let _ = backtest_once(
+        archive,
+        cfg,
+        tick_ms,
+        tail_ms,
+        &knobs,
+        report_path,
+        "",
+        auto_route,
+    );
 }
 
 /// #351: the mode runner — `mine` (zero latency; #879: slippage pinned to 0,
@@ -222,6 +237,7 @@ pub(crate) fn run_mode_backtest(
     knobs: Vec<(String, String, String)>,
     mode: &str,
     verify_latency_ms: i64,
+    auto_route: bool,
 ) {
     use rust_decimal::Decimal;
     let base_model = cfg.fill_model;
@@ -262,6 +278,7 @@ pub(crate) fn run_mode_backtest(
             &knobs,
             rp.as_deref(),
             mode,
+            auto_route,
         );
         rows.push((rung, report));
     }

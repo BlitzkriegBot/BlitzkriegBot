@@ -1307,3 +1307,77 @@ fn p0_2_multi_account_same_token_sell_does_not_block_sibling_account_exit() {
         "default's live SELL on tok must not block paper's StopLoss SELL"
     );
 }
+
+/// RFC-661 M1 (`feed_source` shared tokens): when `polymarket` and
+/// `polysimulator` both hold rows for the same byte-identical token,
+/// token-only `market_for_token(tok)` returns `None` (ambiguous). Duration
+/// admission and `round_family_of_token` MUST resolve via the account's
+/// bound venue (`market_for_token_on_venue` / `market_for_account_token`),
+/// never collapsing the token to `0s` and refusing declared `rounds = [300]`.
+#[test]
+fn shared_token_feed_source_consumer_admits_declared_round_duration() {
+    let mut c = venue_bound_core();
+    let default_id = AccountId::from("default");
+    c.accounts_mut()
+        .set_venue(&default_id, "polysimulator", 1)
+        .unwrap();
+    c.accounts_mut()
+        .set_rounds(
+            &default_id,
+            vec![300],
+            crate::account::config::TEST_ALLOWED_ROUNDS,
+        )
+        .unwrap();
+
+    let now = 1_000_000;
+    let mk = |venue: &str, up: &str, down: &str, dur: i64| crate::model::CryptoMarket {
+        asset: "BTC".into(),
+        condition_id: format!("cond-{venue}-{dur}"),
+        question_id: "q".into(),
+        up_token_id: up.into(),
+        down_token_id: down.into(),
+        up_price: dec!(0.6),
+        down_price: dec!(0.4),
+        expires_at_ms: now + dur * 1000,
+        round_slot: (now / 1000 / dur) + 1,
+        round_duration_sec: dur,
+        archive_verdict: false,
+        venue: venue.into(),
+        neg_risk: false,
+        question: "?".into(),
+    };
+    c.engine_on_data(
+        crate::engine::DataEvent::RoundMarkets {
+            markets: vec![
+                mk("polymarket", "shared-5m-up", "shared-5m-down", 300),
+                mk("polysimulator", "shared-5m-up", "shared-5m-down", 300),
+                mk("polymarket", "shared-1h-up", "shared-1h-down", 3600),
+                mk("polysimulator", "shared-1h-up", "shared-1h-down", 3600),
+            ],
+            now_ms: now,
+        },
+        now,
+    );
+    c.engine_evaluate(now + 1);
+
+    assert_eq!(
+        c.round_family_of_token("default", "shared-5m-up"),
+        300,
+        "shared token must resolve to 300s via account venue, not 0s"
+    );
+
+    // Declared 300s family on shared token MUST be admitted.
+    c.place(bound_order("shared-5m-up", "k-5m"), 0, now + 2)
+        .expect("polysimulator account with rounds=[300] must admit shared 5m token");
+    assert_eq!(c.list_orders().len(), 1);
+
+    // Undeclared 3600s family on shared token MUST be refused as 3600s (not 0s).
+    let err = c
+        .place(bound_order("shared-1h-up", "k-1h"), 0, now + 3)
+        .unwrap_err();
+    assert_eq!(err.code, CoreErrorCode::AccountLimit, "{err:?}");
+    assert!(
+        err.message.contains("(`polysimulator`, 3600s)"),
+        "refusal must name (`polysimulator`, 3600s), not 0s: {err}"
+    );
+}

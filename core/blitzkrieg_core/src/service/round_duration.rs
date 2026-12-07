@@ -16,7 +16,7 @@ impl Core {
         match self
             .engine
             .as_ref()
-            .and_then(|e| e.market_for_token(token_id))
+            .and_then(|e| e.market_for_account_token(account_id, token_id))
             .map(|m| m.round_duration_sec)
         {
             Some(d) if d > 0 => d,
@@ -60,7 +60,7 @@ impl Core {
         let market_decl = self
             .engine
             .as_ref()
-            .and_then(|e| e.market_for_token(&o.token_id))
+            .and_then(|e| e.market_for_account_token(account_id, &o.token_id))
             .map(|m| m.round_duration_sec);
         o.effective_round_duration_sec(market_decl, self.account_round_duration(account_id))
     }
@@ -78,7 +78,7 @@ impl Core {
         let market_decl = self
             .engine
             .as_ref()
-            .and_then(|e| e.market_for_token(&p.token_id))
+            .and_then(|e| e.market_for_account_token(account_id, &p.token_id))
             .map(|m| m.round_duration_sec);
         p.effective_round_duration_sec(market_decl, self.account_round_duration(account_id))
     }

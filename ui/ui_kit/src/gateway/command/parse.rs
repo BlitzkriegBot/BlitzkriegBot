@@ -70,6 +70,30 @@ pub enum Command {
     AccountSwitch {
         account_id: String,
     },
+    /// Emergency global kill switch (`risk.kill`).
+    Kill {
+        reason: Option<String>,
+    },
+    /// Lift global kill switch (`risk.resume`).
+    Resume,
+    /// Cancel all live resting orders (`orders.cancel_all`).
+    CancelAll,
+    /// Inspect or toggle regime-driven Smart Routing (`strategy.auto_route.*`).
+    AutoRoute {
+        enabled: Option<bool>,
+    },
+    /// Hot-reload Lua strategy packages (`strategy.packages.reload`).
+    ReloadPackages,
+    /// Reload `.env` safe subset (`system.env.reload`).
+    EnvReload,
+    /// Inspect current trading windows (`risk.tradingWindows.get`).
+    TradingWindows,
+    /// Per-strategy EV attribution (`strategy.attribution`).
+    Attribution,
+    /// Shadow evolution audit history (`shadow_evolution.history`).
+    EvolutionHistory {
+        limit: usize,
+    },
 }
 
 /// Parse one command line. Unknown verbs yield `Err(message)` (never a panic).
@@ -226,6 +250,57 @@ pub fn parse_command(input: &str) -> Result<Command, String> {
             }
             Ok(Command::AccountSwitch { account_id: id })
         }
+        "kill" => {
+            let reason = if parts.len() > 1 {
+                Some(parts[1..].join(" "))
+            } else {
+                None
+            };
+            Ok(Command::Kill { reason })
+        }
+        "resume" => {
+            if parts.len() != 1 {
+                return Err("usage: resume".into());
+            }
+            Ok(Command::Resume)
+        }
+        "cancel-all" | "cancel_all" => {
+            if parts.len() != 1 {
+                return Err("usage: cancel-all".into());
+            }
+            Ok(Command::CancelAll)
+        }
+        "auto-route" | "autoroute" => match parts.get(1).copied() {
+            None => Ok(Command::AutoRoute { enabled: None }),
+            Some("on") if parts.len() == 2 => Ok(Command::AutoRoute {
+                enabled: Some(true),
+            }),
+            Some("off") if parts.len() == 2 => Ok(Command::AutoRoute {
+                enabled: Some(false),
+            }),
+            _ => Err("usage: auto-route [on|off]".into()),
+        },
+        "reload-packages" | "reload_packages" => {
+            if parts.len() != 1 {
+                return Err("usage: reload-packages".into());
+            }
+            Ok(Command::ReloadPackages)
+        }
+        "env-reload" | "env_reload" => {
+            if parts.len() != 1 {
+                return Err("usage: env-reload".into());
+            }
+            Ok(Command::EnvReload)
+        }
+        "trading-windows" | "trading_windows" => Ok(Command::TradingWindows),
+        "attribution" => Ok(Command::Attribution),
+        "evo-history" | "evo_history" => {
+            let limit = parts
+                .get(1)
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(20);
+            Ok(Command::EvolutionHistory { limit })
+        }
         "help" | "?" => Ok(Command::Help),
         other => Err(format!("unknown command: {other}")),
     }
@@ -260,6 +335,21 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "force-order <order_id>",
         "force-close one ghost order (kernel refuses live rounds; issue 456)",
     ),
+    ("cancel-all", "cancel all resting live orders"),
+    ("kill [reason]", "engage global emergency kill switch"),
+    ("resume", "lift global emergency kill switch"),
+    (
+        "auto-route [on|off]",
+        "inspect or toggle regime-driven Smart Routing",
+    ),
+    (
+        "reload-packages",
+        "hot-reload Lua strategy packages without restarting",
+    ),
+    ("env-reload", "reload safe .env subset on the running core"),
+    ("trading-windows", "inspect active trading window gates"),
+    ("attribution", "per-strategy EV & win-rate attribution"),
+    ("evo-history [N]", "shadow evolution audit history"),
     ("markets", "list market plugins"),
     ("netcheck", "probe the network paths the venue uses"),
     ("proposals [N]", "evolution proposals (pending first)"),
@@ -442,6 +532,15 @@ fn every_command_row_dispatches() {
             Command::EvolutionRollback { .. } => "rollback",
             Command::Accounts => "accounts",
             Command::AccountSwitch { .. } => "account",
+            Command::Kill { .. } => "kill",
+            Command::Resume => "resume",
+            Command::CancelAll => "cancel-all",
+            Command::AutoRoute { .. } => "auto-route",
+            Command::ReloadPackages => "reload-packages",
+            Command::EnvReload => "env-reload",
+            Command::TradingWindows => "trading-windows",
+            Command::Attribution => "attribution",
+            Command::EvolutionHistory { .. } => "evo-history",
         }
     }
     // Rows whose usage carries placeholders need a filled-in line to parse.

@@ -140,6 +140,47 @@ export const strategyApi = {
       method: 'POST',
       body: JSON.stringify(accountId ? { enabled, accountId } : { enabled }),
     }),
+  /** Hot-reload Lua strategy packages without restarting (`strategy.packages.reload`). */
+  reloadStrategyPackages: () =>
+    request<{ loaded: string[]; note?: string }>('/strategy/packages-reload', {
+      method: 'POST',
+    }),
+  /** Per-strategy EV & win-rate attribution (`strategy.attribution`). */
+  strategyAttribution: (accountId?: string | null) =>
+    request<StrategyAttributionDoc>(
+      '/strategy-attribution',
+      undefined,
+      accountId ? { accountId } : undefined,
+    ),
+  /** Shadow evolution parameter audit history (`shadow_evolution.history`). */
+  evolutionHistory: (limit = 30, strategy?: string) =>
+    request<EvolutionHistoryDoc>('/evolution/history', undefined, {
+      limit: String(limit),
+      ...(strategy ? { strategy } : {}),
+    }),
+}
+
+export interface StrategyAttributionRow {
+  strategy: string
+  trades: number
+  wins: number
+  losses: number
+  winRate: number | string
+  netPnlUsd: number | string
+  evPerTradeUsd?: number | string
+  profitFactor?: number | string | null
+}
+
+export interface StrategyAttributionDoc {
+  version?: string
+  sampledTrades: number
+  strategies: StrategyAttributionRow[]
+}
+
+export interface EvolutionHistoryDoc {
+  version?: string
+  strategy?: string | null
+  history: Record<string, unknown>[]
 }
 
 export interface ShadowTopVariantDoc {

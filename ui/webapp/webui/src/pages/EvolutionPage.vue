@@ -12,12 +12,13 @@
  *      注意快照只暴露采纳记录、不暴露运行中的参数值，所以这张卡是凭据而非
  *      实时读数 —— 卡内脚注必须写明这一点，别把「记录」说成「现在生效」。
  */
-import { computed, ref } from 'vue'
-import { FlaskConical, RotateCcw, Clock } from 'lucide-vue-next'
+import { computed, onMounted, ref } from 'vue'
+import { FlaskConical, RotateCcw, Clock, History, RefreshCw } from 'lucide-vue-next'
 import {
   api,
   type EvolutionProposalRow,
   type EvolutionMetricsRow,
+  type EvolutionHistoryDoc,
 } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'
 import { num, signedMoney, winRatePct, dateTime } from '@/lib/format'
@@ -389,6 +390,26 @@ function metricsRows(b: EvolutionMetricsRow, v: EvolutionMetricsRow): MetricRow[
   if (h < 48) return `${h} 小时前`
   return `${Math.round(h / 24)} 天前`
 }
+
+// ── 参数进化审计历史（shadow_evolution.history）──────────────────────────────
+const historyDoc = ref<EvolutionHistoryDoc | null>(null)
+const historyBusy = ref(false)
+const historyErr = ref<string | null>(null)
+
+async function loadHistory(): Promise<void> {
+  if (historyBusy.value) return
+  historyBusy.value = true
+  historyErr.value = null
+  try {
+    historyDoc.value = await api.evolutionHistory(30)
+  } catch (e) {
+    historyErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    historyBusy.value = false
+  }
+}
+
+onMounted(() => { void loadHistory() })
 </script>
 
 <template>
@@ -720,6 +741,46 @@ function metricsRows(b: EvolutionMetricsRow, v: EvolutionMetricsRow): MetricRow[
         若「距下轮深度进化」长期显示同一时间而这里没有新增记录，说明深度轮没有真的触发（常见原因是样本不足）——
         可在内核日志里搜 <span class="num">evolution</span> 确认。
       </p>
+    </Card>
+
+    <!-- 参数进化审计历史（shadow_evolution.history） -->
+    <Card class="mt-3.5" dense>
+      <CardHeader label="参数进化审计历史（shadow_evolution.history）">
+        <template #title>
+          <History class="size-4 shrink-0 text-primary" />
+        </template>
+        <template #action>
+          <Button variant="outline" size="sm" :disabled="historyBusy" @click="loadHistory">
+            <RefreshCw class="size-3.5" :class="historyBusy && 'animate-spin'" />刷新
+          </Button>
+        </template>
+      </CardHeader>
+      <AlertBanner v-if="historyErr" class="mb-2" tone="warn">{{ historyErr }}</AlertBanner>
+      <EmptyState v-else-if="!historyDoc?.history?.length" text="暂无参数进化审计记录" />
+      <div v-else class="-mx-2 overflow-x-auto">
+        <table class="w-full min-w-[640px] text-[12px]">
+          <thead>
+            <tr class="text-left text-faint-fg">
+              <th class="label-micro px-2 pb-1.5">策略</th>
+              <th class="label-micro px-2 pb-1.5">状态 / 动作</th>
+              <th class="label-micro px-2 pb-1.5">时间</th>
+              <th class="label-micro px-2 pb-1.5">详情</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(rec, idx) in historyDoc.history" :key="idx" class="border-t border-line">
+              <td class="px-2 py-1.5 font-medium">{{ String(rec.strategy ?? '—') }}</td>
+              <td class="px-2 py-1.5 text-muted-fg">{{ String(rec.action ?? rec.status ?? rec.reason ?? '—') }}</td>
+              <td class="px-2 py-1.5 num text-faint-fg">
+                {{ typeof rec.tsMs === 'number' ? dateTime(rec.tsMs) : typeof rec.timestampMs === 'number' ? dateTime(rec.timestampMs) : '—' }}
+              </td>
+              <td class="px-2 py-1.5 text-[11px] text-muted-fg truncate max-w-[360px]" :title="JSON.stringify(rec)">
+                {{ String(rec.detail ?? rec.reason ?? rec.note ?? '—') }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </Card>
 
     <ConfirmDialog

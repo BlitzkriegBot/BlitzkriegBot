@@ -2,7 +2,7 @@
   "version": 2,
   "name": "calm_late_lockin_maker",
   "meta": {
-    "description": "[Normal / Calm (40-210s Left)] In tight-spread (<= $0.02) books, buys 0.50-0.74 value contracts backed by >= 5 bps open spot lead and >= 3 bps 15s spot acceleration as pure Maker.",
+    "description": "[Normal / Calm (35-110s Left)] In tight-spread (<= $0.02) calm books (vol60 <= 35 bps), buys 0.58-0.72 value contracts backed by >= 10 bps open spot lead, >= 5 bps 15s & >= 2 bps 5s acceleration, and >= 4 bps BTC open alignment as pure Maker.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 40
+        "value": 35
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 210
+        "value": 110
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.5
+        "value": 0.58
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.74
+        "value": 0.72
       }
     },
     {

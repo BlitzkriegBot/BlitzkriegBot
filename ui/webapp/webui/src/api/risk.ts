@@ -250,4 +250,15 @@ export const riskApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  /** Engage global emergency kill switch (`risk.kill`). */
+  riskKill: (reason?: string) =>
+    request<{ killed: boolean }>('/risk/kill', {
+      method: 'POST',
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  /** Lift global emergency kill switch (`risk.resume`). */
+  riskResume: () =>
+    request<{ killed: boolean }>('/risk/resume', {
+      method: 'POST',
+    }),
 }

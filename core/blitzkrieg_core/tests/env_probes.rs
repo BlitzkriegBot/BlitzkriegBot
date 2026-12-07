@@ -644,3 +644,139 @@ fn the_ntp_flags_parse_with_their_defaults() {
     assert_eq!(probe::NTP_WARN_OFFSET_MS, 50);
     assert_eq!(probe::NTP_RED_OFFSET_MS, 100);
 }
+
+/// 换轮淘汰：上一轮收到过 tick 的 token 在切到新一轮 RoundMarkets 后必须从
+/// per_token 中移除，绝不能在 60s 后刷出假 stream break 告警。
+#[test]
+fn expired_round_tokens_are_pruned_on_rollover_without_stream_break() {
+    let (c, logs) = with_logs(|| {
+        let mut c = dry_core();
+        c.enable_engine(Engine::new(EngineConfig::default()));
+        // Round 1: old-up / old-down receive ticks.
+        c.engine_on_data(
+            DataEvent::RoundMarkets {
+                markets: vec![market("old-up", "old-down")],
+                now_ms: T0,
+            },
+            T0,
+        );
+        c.engine_on_books(vec![batch_book("old-up"), batch_book("old-down")], T0 + 500);
+        c.tick(T0 + 10_000).expect("summary 1");
+
+        // Round 2: rollover replaces markets with new-up / new-down.
+        let mut next = market("new-up", "new-down");
+        next.condition_id = "cond-2".into();
+        next.round_slot = 2;
+        next.expires_at_ms = T0 + 600_000;
+        c.engine_on_data(
+            DataEvent::RoundMarkets {
+                markets: vec![next],
+                now_ms: T0 + 15_000,
+            },
+            T0 + 15_000,
+        );
+        // Keep new-up / new-down fresh across the 60s budget window.
+        c.engine_on_books(
+            vec![batch_book("new-up"), batch_book("new-down")],
+            T0 + 70_000,
+        );
+        c.tick(T0 + 75_000).expect("summary 2");
+        c
+    });
+
+    let s = c.engine_stats();
+    assert_eq!(
+        s["probe"]["tickHealth"]["streamBreakWarnings"],
+        serde_json::json!(0),
+        "expired round tokens must not trigger stream break warnings after rollover; logs:\n{logs}"
+    );
+    assert!(
+        !logs.contains("stream break"),
+        "no stream break log for pruned expired tokens; logs:\n{logs}"
+    );
+    assert_eq!(
+        s["probe"]["tickHealth"]["maxSilenceMs"],
+        serde_json::json!(5_000),
+        "maxSilenceMs must reflect only active round tokens (75s - 70s = 5s)"
+    );
+}
+
+/// 多所/多周期并存时，探针只监控当前账户实际绑定的交易所与周期族，
+/// 未订阅的 Kalshi 15m 或 Polymarket 1h 市场不得制造零 tick 或假断流告警。
+#[test]
+fn probe_ignores_unsubscribed_venue_and_duration_families() {
+    let book = blitzkrieg_core::account::AccountLedgers::new(
+        vec![blitzkrieg_core::account::Account {
+            id: blitzkrieg_core::account::AccountId::from("default"),
+            name: "default".into(),
+            market_type: blitzkrieg_market_api::MarketType::Prediction,
+            status: blitzkrieg_core::account::AccountStatus::Active,
+            credential_keys: Default::default(),
+            venue: "polymarket".into(),
+            trading_enabled: true,
+            strategies: Vec::new(),
+            rounds: Vec::new(),
+            opening_equity: None,
+            updated_at_ms: 0,
+        }],
+        blitzkrieg_core::account::AccountId::from("default"),
+    );
+    let mut c = Core::with_account_book(
+        CoreConfig {
+            dry_seed_balance: dec!(1000),
+            auto_exits_enabled: false,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        },
+        book,
+    );
+    c.set_balance(dec!(1000));
+    c.enable_engine(Engine::new(EngineConfig::default()));
+
+    let m_poly_5m = market("p5-up", "p5-down");
+    let mut m_poly_1h = market("p1h-up", "p1h-down");
+    m_poly_1h.condition_id = "cond-1h".into();
+    m_poly_1h.round_duration_sec = 3600;
+    let mut m_kalshi_15m = market("k15-up", "k15-down");
+    m_kalshi_15m.condition_id = "cond-k15".into();
+    m_kalshi_15m.venue = "kalshi".into();
+    m_kalshi_15m.round_duration_sec = 900;
+
+    c.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![m_poly_5m, m_poly_1h, m_kalshi_15m],
+            now_ms: T0,
+        },
+        T0,
+    );
+    // Initial discovery snapshot touches 1h tokens once, then only 5m tokens stream.
+    c.engine_on_books(
+        vec![
+            batch_book("p5-up"),
+            batch_book("p5-down"),
+            batch_book("p1h-up"),
+            batch_book("p1h-down"),
+        ],
+        T0 + 500,
+    );
+    c.tick(T0 + 10_000).expect("summary 1");
+    c.engine_on_books(
+        vec![batch_book("p5-up"), batch_book("p5-down")],
+        T0 + 70_000,
+    );
+    c.tick(T0 + 75_000).expect("summary 2");
+
+    let s = c.engine_stats();
+    assert_eq!(
+        s["probe"]["tickHealth"]["zeroTickTokens"],
+        serde_json::json!([]),
+        "unsubscribed kalshi 15m and polymarket 1h must not appear in zeroTickTokens"
+    );
+    assert_eq!(
+        s["probe"]["tickHealth"]["streamBreakWarnings"],
+        serde_json::json!(0),
+        "unsubscribed polymarket 1h must not trigger streamBreakWarnings after 60s"
+    );
+}

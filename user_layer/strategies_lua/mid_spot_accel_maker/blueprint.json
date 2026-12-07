@@ -2,7 +2,7 @@
   "version": 2,
   "name": "mid_spot_accel_maker",
   "meta": {
-    "description": "[Mid-Round Trend (80-200s Left)] In mid-round (80-200s left), enters 0.55-0.86 pure Maker when open spot >= 10 bps and 15s spot accelerates >= 6 bps.",
+    "description": "[Mid-Round Trend (60-170s Left)] In mid-round (60-170s left), enters 0.56-0.74 pure Maker (spread <= $0.03) when open spot >= 14 bps with multi-horizon 30s/15s/5s acceleration (>= 8/7/3 bps), BTC 15s confirmation (>= 4 bps), and vol60 <= 40 bps.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 80
+        "value": 60
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 200
+        "value": 170
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.55
+        "value": 0.56
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.86
+        "value": 0.74
       }
     },
     {

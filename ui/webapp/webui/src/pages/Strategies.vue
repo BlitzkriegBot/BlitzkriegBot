@@ -22,8 +22,8 @@
  */
 import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
-import { AlertTriangle, ChevronDown, Pencil, Plus, Search, ShieldCheck, ShieldOff, SlidersHorizontal } from 'lucide-vue-next'
-import { api, type StrategyStatsRow } from '@/api/client'
+import { AlertTriangle, ChevronDown, Pencil, Plus, RefreshCw, Search, ShieldCheck, ShieldOff, SlidersHorizontal } from 'lucide-vue-next'
+import { api, type StrategyStatsRow, type StrategyAttributionDoc } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'
 import { useStrategyParamsStore } from '@/stores/strategy-params'
 import { num, signedMoney, pct } from '@/lib/format'
@@ -254,6 +254,56 @@ function onExpand(name: string): void {
     void loadParams(name)
   }
 }
+
+// ── 热重载 Lua 策略包（strategy.packages.reload）+ 策略 EV 归因（strategy.attribution）──
+const reloadPkgBusy = ref(false)
+const reloadPkgMsg = ref<string | null>(null)
+const reloadPkgErr = ref<string | null>(null)
+
+async function reloadLuaPackages(): Promise<void> {
+  if (reloadPkgBusy.value) return
+  reloadPkgBusy.value = true
+  reloadPkgMsg.value = null
+  reloadPkgErr.value = null
+  try {
+    const res = await api.reloadStrategyPackages()
+    const count = res.loaded?.length ?? 0
+    reloadPkgMsg.value = count > 0
+      ? `已热重载 ${count} 个新策略包：${res.loaded.join('、')}`
+      : '已重新扫描 Lua 策略目录，没有新增未注册的策略包。'
+    await store.refresh()
+    setTimeout(() => { reloadPkgMsg.value = null }, 6000)
+  } catch (e) {
+    reloadPkgErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    reloadPkgBusy.value = false
+  }
+}
+
+const attrOpen = ref(false)
+const attrBusy = ref(false)
+const attrErr = ref<string | null>(null)
+const attrDoc = ref<StrategyAttributionDoc | null>(null)
+
+async function loadAttribution(): Promise<void> {
+  if (attrBusy.value) return
+  attrBusy.value = true
+  attrErr.value = null
+  try {
+    attrDoc.value = await api.strategyAttribution(store.activeAccount)
+  } catch (e) {
+    attrErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    attrBusy.value = false
+  }
+}
+
+function toggleAttribution(): void {
+  attrOpen.value = !attrOpen.value
+  if (attrOpen.value && !attrDoc.value) {
+    void loadAttribution()
+  }
+}
 </script>
 
 <template>
@@ -299,6 +349,26 @@ function onExpand(name: string): void {
               <Badge variant="gold" dot class="shrink-0">
                 <RollingNumber :value="currentRows.length" /> 行
               </Badge>
+              <Button
+                variant="outline"
+                size="sm"
+                class="shrink-0"
+                :disabled="reloadPkgBusy"
+                title="重新扫描 user_layer/strategies_lua 并注册新增策略包，无需重启内核"
+                @click="reloadLuaPackages"
+              >
+                <RefreshCw class="size-3.5" :class="reloadPkgBusy && 'animate-spin'" />热重载策略包
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                class="shrink-0"
+                :disabled="attrBusy"
+                title="按成交表查看分策略 EV 与胜率归因（strategy.attribution）"
+                @click="toggleAttribution"
+              >
+                {{ attrOpen ? '收起归因' : '策略归因' }}
+              </Button>
               <!-- 新建策略入口：弹出三卡片弹窗（蓝图策略 / 策略挖掘 / 智能交易） -->
               <Button variant="gold" size="sm" title="新建策略（蓝图策略 / 策略挖掘 / 智能交易）" @click="createStrategy" class="shrink-0">
                 <Plus class="size-3.5" />新建策略
@@ -306,6 +376,53 @@ function onExpand(name: string): void {
             </div>
           </template>
         </CardHeader>
+
+      <AlertBanner v-if="reloadPkgMsg" tone="info" class="mb-3" dismissible @dismiss="reloadPkgMsg = null">
+        {{ reloadPkgMsg }}
+      </AlertBanner>
+      <AlertBanner v-if="reloadPkgErr" tone="error" class="mb-3" dismissible @dismiss="reloadPkgErr = null">
+        热重载失败：{{ reloadPkgErr }}
+      </AlertBanner>
+
+      <div v-if="attrOpen" class="mb-3 rounded-lg border border-line bg-panel-2/50 p-3">
+        <div class="mb-2 flex items-center justify-between gap-2">
+          <span class="label-micro">
+            策略 EV 归因（strategy.attribution · 样本 {{ attrDoc?.sampledTrades ?? 0 }} 笔）
+          </span>
+          <Button variant="ghost" size="sm" :disabled="attrBusy" @click="loadAttribution">
+            <RefreshCw class="size-3" :class="attrBusy && 'animate-spin'" />刷新
+          </Button>
+        </div>
+        <AlertBanner v-if="attrErr" tone="error" class="mb-2">{{ attrErr }}</AlertBanner>
+        <div v-else-if="attrDoc?.strategies?.length" class="overflow-x-auto">
+          <div class="min-w-[520px] text-[12px]">
+            <div class="grid grid-cols-[minmax(0,2fr)_4.5rem_5rem_6rem_6.5rem] items-center gap-2 pb-1.5 text-faint-fg">
+              <span class="label-micro">策略</span>
+              <span class="label-micro text-right">笔数</span>
+              <span class="label-micro text-right">胜率</span>
+              <span class="label-micro text-right">单笔 EV</span>
+              <span class="label-micro text-right">累计净 PnL</span>
+            </div>
+            <div
+              v-for="a in attrDoc.strategies"
+              :key="a.strategy"
+              class="grid grid-cols-[minmax(0,2fr)_4.5rem_5rem_6rem_6.5rem] items-center gap-2 border-t border-line py-1.5"
+            >
+              <span class="truncate font-medium" :title="a.strategy">{{ a.strategy }}</span>
+              <span class="text-right num"><RollingNumber :value="a.trades" /></span>
+              <span class="text-right num"><RollingNumber :value="pct(Number(a.winRate) * 100)" /></span>
+              <span class="text-right num">
+                <RollingNumber :value="a.evPerTradeUsd !== undefined ? signedMoney(a.evPerTradeUsd) : '—'" />
+              </span>
+              <span
+                class="text-right num font-semibold"
+                :class="Number(a.netPnlUsd) >= 0 ? 'text-up' : 'text-down'"
+              ><RollingNumber :value="signedMoney(a.netPnlUsd)" /></span>
+            </div>
+          </div>
+        </div>
+        <p v-else class="text-[12px] text-faint-fg">暂无归因样本数据。</p>
+      </div>
 
       <AlertBanner
         v-if="unarmedStrategies.length > 0"

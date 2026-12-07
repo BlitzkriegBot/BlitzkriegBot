@@ -235,3 +235,38 @@ fn an_account_anchor_does_not_fall_back_to_the_whole_table_when_its_family_is_em
         "an empty 5m view must not fall back to the 15m table"
     );
 }
+
+#[test]
+fn heterogeneous_table_prefers_global_default_clock_after_rollover_reorders_rows() {
+    // Regression for VPS polysimulator no-orders bug: when 1h/15m/daily rows
+    // sit ahead of 5m rows in `scanner.markets()` (which happens after every
+    // 5m rollover appends refreshed 5m rows to the tail), an unbound account
+    // whose default grid is 300s must still receive the 300s clock rather than
+    // inheriting the first row's 3600s `time_left_sec`.
+    let now = 1_500_000i64;
+    let ctxs = Arc::new(Mutex::new(Vec::new()));
+    let mut c = cfg();
+    c.scanner.round_duration_sec = 300;
+    let mut e = Engine::new(c);
+    host_on_default(
+        &mut e,
+        AnchorProbe {
+            rounds: Arc::new(Mutex::new(Vec::new())),
+            ctxs: ctxs.clone(),
+        },
+    );
+    // Feed 3600s first, then 300s so index 0 is 3600s (same shape as post-rollover).
+    feed_families_and_evaluate(&mut e, &[3600, 300], now);
+    assert_eq!(e.scanner.markets()[0].round_duration_sec, 3600);
+    let (slot, tleft, n) = ctxs.lock().unwrap()[0];
+    let own300 = e.scanner.round_timing_legacy_at(300, now);
+    assert_eq!(n, 2, "unbound table still carries both families");
+    assert_eq!(
+        slot, own300.slot,
+        "heterogeneous table must use the 300s global clock, not index 0's 3600s clock"
+    );
+    assert_eq!(
+        tleft, own300.time_left_sec,
+        "time_left_sec must stay on the 300s clock (<=300s), not 3600s"
+    );
+}

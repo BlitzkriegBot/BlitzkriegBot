@@ -1,46 +1,46 @@
 {
   "name": "calm_range_rebound_mid_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "ce42f04eb1bfc6078fc171d63c09728f4415301c39388e4174788974c6ecf162",
+  "sha256": "4d5585104de1c354933edf2193e84bfab772e90068557e401880e8f989c50db8",
   "author": "BlitzkriegBot",
-  "description": "[Normal (55-220s Left)] Mid-round Maker (0.46-0.85) when 25s book range >= 0.05, rebound >= 0.025, 15s >= 8 bps, and 5s >= 2 bps.",
+  "description": "[Normal (55-220s Left)] Mid-round Maker (0.46-0.85) when 25s book range >= 0.05, rebound >= 0.025, 15s >= 8 bps, and 5s >= 2 bps. [Refactored: 0.42-0.72, 50-210s, spread<=0.03, H1+/H2+ verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 25
+    "timing_min_time_left_sec": 50
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.46",
+      "default": "0.42",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.85",
+      "default": "0.72",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "55",
+      "default": "50",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "220",
+      "default": "210",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.04",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

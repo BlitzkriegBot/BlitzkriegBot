@@ -39,9 +39,9 @@ core/blitzkrieg_core/src/position/mod.rs:612 json-direct if !crate::jsonl::rewri
 core/blitzkrieg_core/src/position/mod.rs:683 json-direct if !crate::jsonl::rewrite_atomic(std::path::Path::new(path), text.as_bytes()) {
 core/blitzkrieg_core/src/round_id_migrate.rs:286 file-direct let mut f = fs::File::create(tmp)?;
 core/blitzkrieg_core/src/runtime_config.rs:70 file-direct let mut f = std::fs::OpenOptions::new()
-core/blitzkrieg_core/src/service/accounts/audit.rs:506 file-direct crate::jsonl::append(std::path::Path::new(path), &value);
-core/blitzkrieg_core/src/service/config/records.rs:115 json-direct if !crate::jsonl::rewrite_atomic(&self.path, buf.as_bytes()) {
-core/blitzkrieg_core/src/service/config/records.rs:67 file-direct if let Ok(mut f) = std::fs::OpenOptions::new()
+core/blitzkrieg_core/src/service/accounts/audit.rs:275 file-direct crate::jsonl::append(std::path::Path::new(path), &value);
+core/blitzkrieg_core/src/service/config/records.rs:114 json-direct if !crate::jsonl::rewrite_atomic(&self.path, buf.as_bytes()) {
+core/blitzkrieg_core/src/service/config/records.rs:66 file-direct if let Ok(mut f) = std::fs::OpenOptions::new()
 core/blitzkrieg_core/src/service/risk_admission/persist.rs:129 json-direct if !crate::jsonl::rewrite_atomic(&self.path, text.as_bytes()) {
 core/blitzkrieg_core/src/service/settlement_orders/closing.rs:362 file-direct && !crate::jsonl::append(path, &CloseCredentialLine::Consumed { trade_id: evicted })
 core/blitzkrieg_core/src/service/settlement_orders/closing.rs:371 file-direct && !crate::jsonl::append(

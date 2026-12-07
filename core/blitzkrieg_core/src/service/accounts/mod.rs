@@ -112,19 +112,13 @@ impl Core {
             self.refuse_unbound_venue_cash(venue, b, "realign");
             return;
         };
-        let mut boot_adoption_ts: Option<i64> = None;
         if self.config.mode == Mode::Live {
             let ts = now_ms();
-            let (previous, was_venue_reported) = self
+            let previous = self
                 .accounts
                 .ledger_of(&target)
-                .map(|l| (l.balance(), l.venue_reported()))
-                .unwrap_or((Decimal::ZERO, false));
-            let is_boot_adoption = !was_venue_reported
-                && (previous == Decimal::ZERO || self.is_simulated_venue(venue));
-            if is_boot_adoption {
-                boot_adoption_ts = Some(ts);
-            }
+                .map(|l| l.balance())
+                .unwrap_or(Decimal::ZERO);
             // 幽灵成交探测器（issue 692/#702）：把「场地在我不知情时动了
             // 钱」变成操作者第一时间可见的事实 —— 判据是残差对账（本次
             // 报数差减去窗口内台账已记账的现金事实），详论与告警见
@@ -168,20 +162,7 @@ impl Core {
                     a.opening_equity = Some(opening_eq);
                 }
             }
-            if previous != b && !is_boot_adoption {
-                // The move is recorded PER VENUE so the audit's trade-leg check
-                // can name the venue's own correction on ITS book only — a
-                // sibling venue's realign must never explain this book's
-                // residual.
-                self.audit
-                    .last_realign
-                    .insert(venue.to_string(), (ts, b - previous));
-                // Issue #921: a NEWER correction overwrites the slot, so any
-                // spend mark from the audit goes with it — fresh evidence is
-                // spendable once again. Clearing here (not on read) keeps the
-                // one-shot semantics on the WITER side: an unchanged repeat
-                // report (`previous == b`) does NOT re-arm the slot.
-                self.audit.realign_explained.remove(venue);
+            if previous != b {
                 tracing::info!(
                     account = %target.as_str(),
                     venue = %venue,
@@ -200,28 +181,6 @@ impl Core {
             // every `JournalKind::Realign` row carries auditable provenance.
             let reason = format!("venue:balance_sync:{venue}");
             ledger.apply_venue_report_with_reason(b, &reason);
-        }
-        // LIVE boot adoption: a live book wakes at $0.00 and may be audited
-        // before the venue's first balance report arrives. Re-anchor the
-        // accounting audit to this first authoritative balance so the next
-        // audit tick does not treat the opening seed as a spent #921 residual
-        // and permanently freeze the account.
-        if let Some(ts) = boot_adoption_ts {
-            let identity = self.build_audit_input_for(&target, ts).identity;
-            self.audit
-                .anchors_by_account
-                .insert(target.as_str().to_string(), identity);
-            if &target == self.accounts.active_id() {
-                self.audit.anchor = Some(identity);
-            }
-            self.audit.last_realign.remove(venue);
-            self.audit.realign_explained.remove(venue);
-            tracing::info!(
-                account = %target.as_str(),
-                venue = %venue,
-                balance = %b,
-                "live boot balance adopted and accounting audit re-anchored"
-            );
         }
         tracing::debug!(account = %target.as_str(), venue = %venue, balance = %b, "venue cash routed");
     }

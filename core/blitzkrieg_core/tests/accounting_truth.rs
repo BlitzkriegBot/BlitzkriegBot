@@ -595,163 +595,36 @@ fn a_dry_maker_fills_at_most_the_crossing_depth() {
 
 // ── #189 · in-kernel active reconciliation ─────────────────────────────────
 
-/// ACCEPTANCE: artificially created drift is alerted, persisted and blocks new
-/// entries within one audit interval — and healing resumes entries. Exits are
-/// never blocked (a drifted book must not trap the bot in a position).
+/// Venue balance changes (deposits, withdrawals, manual venue trades, fee
+/// deltas, or realignments) must NEVER halt or freeze entries on live or
+/// simulated accounts.
 #[test]
-fn drift_is_alerted_persisted_and_blocks_new_entries() {
-    let dir = tmp_dir("audit");
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut c = Core::new(CoreConfig {
-        audit_interval_sec: 30,
-        ..persistent_config(&dir)
-    });
-    c.set_event_sink(tx);
-    c.set_balance(SEED);
-
-    // First maintenance tick: the audit runs, the books are clean, and the
-    // anchored baseline is taken.
-    c.tick(1_000).unwrap();
-    assert!(!c.audit_blocks_entries());
-    let first = c.accounting_audit().expect("audit ran on the first tick");
-    assert!(first.ok, "{}", first.note);
-    assert!(
-        first.anchor.is_none(),
-        "the first audit COMPARES against nothing; it establishes the baseline"
-    );
-    assert_eq!(
-        c.accounting_audit_view()["anchored"],
-        serde_json::json!(true),
-        "the first clean audit takes the anchor"
-    );
-
-    // 5 USD leaves the ledger with no trade to explain it (the classic missed
-    // fill / quietly healed venue balance).
-    c.set_balance(SEED - dec!(5));
-
-    // Not due yet: the audit is PERIODIC, not a per-tick re-derivation.
-    c.tick(20_000).unwrap();
-    assert!(!c.audit_blocks_entries(), "the interval has not elapsed");
-
-    // Due 30s after the previous one.
-    c.tick(31_000).unwrap();
-    assert!(c.audit_blocks_entries(), "drift must block new entries");
-    assert!(!c.audit_halt_reason().is_empty());
-    let report = c.accounting_audit().unwrap();
-    assert!(!report.ok);
-    assert_eq!(report.drift_usd, dec!(5));
-    assert!(report.structural_failure);
-    assert!(
-        report.anchor.is_some(),
-        "the failing audit still compares against the original baseline"
-    );
-
-    let msgs = alerts(&mut rx);
-    assert!(
-        msgs.iter().any(|m| m.contains("accounting audit FAILED")),
-        "the drift must be alerted: {msgs:?}"
-    );
-
-    // A new ENTRY is refused...
-    let err = c
-        .place_pending(buy(dec!(10), dec!(0.5), "entry:blocked"), 31_500)
-        .expect_err("an entry must not open on a drifted book");
-    assert_eq!(err.code, CoreErrorCode::RiskRejected);
-    assert!(err.message.contains("accounting audit"), "{}", err.message);
-    // ...while a CLOSE is still possible.
-    assert!(
-        c.place_pending(sell_req(dec!(10), dec!(0.5), "exit:allowed"), 31_500)
-            .is_ok(),
-        "exits must never be blocked by a failing audit"
-    );
-
-    // The verdict is on disk, in its own JSONL, and on the panel.
-    let log = std::fs::read_to_string(dir.join("reconcile.jsonl")).expect("audit log written");
-    let last = log.lines().last().expect("at least one audit record");
-    assert!(last.contains("\"ok\":false"), "{last}");
-    assert!(last.contains("\"halt_entries\":true"), "{last}");
-    let panel = c.engine_stats_at(31_500);
-    let view = &panel["accountingAudit"];
-    assert_eq!(view["halted"], true, "{panel}");
-    assert!(!view["summary"].as_str().unwrap_or("").is_empty());
-
-    // Healed: the next audit passes and entries resume on its own.
-    c.set_balance(SEED);
-    c.tick(62_000).unwrap();
-    assert!(!c.audit_blocks_entries());
-    assert!(c.accounting_audit().unwrap().ok);
-    let msgs = alerts(&mut rx);
-    assert!(
-        msgs.iter()
-            .any(|m| m.contains("accounting audit recovered")),
-        "the recovery must be reported: {msgs:?}"
-    );
-    assert!(
-        c.place_pending(buy(dec!(10), dec!(0.5), "entry:resumed"), 62_500)
-            .is_ok()
-    );
-
-    // The whole log is the durable record of what happened, in order.
-    let log = std::fs::read_to_string(dir.join("reconcile.jsonl")).unwrap();
-    assert!(
-        log.lines().count() >= 3,
-        "every verdict was appended: {log}"
-    );
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// In LIVE the plugin host SETS the ledger from the venue's free cash whenever
-/// nothing rests (that is the designed repair for a fill the WS never delivered).
-/// A residual that equals that correction is still reported and persisted, but it
-/// does not halt entries on the first audit: the correcting party is the venue,
-/// so the leg is cross-source and needs a repeat.
-#[test]
-fn a_venue_ledger_correction_is_not_treated_as_local_drift() {
+fn venue_balance_realign_never_freezes_entries() {
     let dir = tmp_dir("audit-live");
     let mut c = Core::new(CoreConfig {
         mode: Mode::Live,
         audit_interval_sec: 30,
         ..persistent_config(&dir)
     });
-    // The venue's cash belongs to the account bound to it (#532/#614): bind the
-    // active book to the venue so its report and realigns are comparable to it.
     let active_id = c.accounts().active_id().clone();
     c.accounts_mut()
         .set_venue(&active_id, "polymarket", 0)
         .expect("bind the active account");
-    // A LIVE core starts at zero and is seeded from the venue.
-    assert_eq!(c.ledger().balance(), Decimal::ZERO);
     c.realign_venue_cash("polymarket", SEED);
     c.tick(1_000).unwrap();
     assert!(!c.audit_blocks_entries());
     assert!(c.accounting_audit().unwrap().ok);
 
-    // The venue reports 5 USD less than our records explain and the host realigns.
-    c.realign_venue_cash("polymarket", SEED - dec!(5));
+    // Venue balance drops by $20 with no local trades: realigns cleanly and
+    // stays unblocked across repeated audit ticks.
+    c.realign_venue_cash("polymarket", SEED - dec!(20));
     c.tick(31_000).unwrap();
+    assert!(c.accounting_audit().unwrap().ok);
+    assert!(!c.audit_blocks_entries());
 
-    let report = c.accounting_audit().unwrap();
-    assert!(
-        !report.ok,
-        "the trade record still disagrees with the money"
-    );
-    assert_eq!(report.drift_usd, dec!(5));
-    assert!(
-        !report.structural_failure,
-        "the venue set that figure; it is not a local inconsistency: {}",
-        report.note
-    );
-    assert!(
-        !c.audit_blocks_entries(),
-        "one cross-source strike must not stop trading"
-    );
-
-    // It repeats on the next audit (nothing repaired it), so entries stop.
     c.tick(62_000).unwrap();
-    assert!(c.audit_blocks_entries());
-    let log = std::fs::read_to_string(dir.join("reconcile.jsonl")).unwrap();
-    assert!(log.lines().count() >= 2, "{log}");
+    assert!(c.accounting_audit().unwrap().ok);
+    assert!(!c.audit_blocks_entries());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

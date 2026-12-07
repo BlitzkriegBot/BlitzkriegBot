@@ -539,6 +539,8 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
                                 venue_fee_usd: None,
                             })
                             .await;
+                            // Immediately align local ledger cash to exchange truth after every buy/sell fill.
+                            sync_polysim_balance(&host, &client).await;
                         } else if let Ok(mut guard) = shared.lock() {
                             guard.placements.insert(
                                 venue_id,
@@ -636,6 +638,7 @@ async fn reconcile_loop(
                 Vec::new()
             }
         };
+        let mut resolved_any = false;
         for query in &queries {
             match resolution_for(query, &rows) {
                 Some(resolution) => {
@@ -644,6 +647,7 @@ async fn reconcile_loop(
                         resolution.condition_id, resolution.payouts
                     );
                     host.on_market_resolution(resolution).await;
+                    resolved_any = true;
                 }
                 None => {
                     match resolution_by_single_market(query, client.as_ref(), &outcome_polarity)
@@ -655,6 +659,7 @@ async fn reconcile_loop(
                                 resolution.condition_id, resolution.payouts
                             );
                             host.on_market_resolution(resolution).await;
+                            resolved_any = true;
                         }
                         Ok(None) => {}
                         Err(e) => eprintln!(
@@ -665,6 +670,23 @@ async fn reconcile_loop(
                 }
             }
         }
+        if resolved_any {
+            sync_polysim_balance(&host, &client).await;
+        }
+    }
+}
+
+async fn sync_polysim_balance(host: &Arc<dyn MarketHost>, client: &PolySimRest) {
+    match client.balance().await {
+        Ok(b) => {
+            let equity = ledger_equity(&b);
+            if let Some(reason) = equity.degraded() {
+                eprintln!("polysimulator-extension: balance sync degraded to cash only: {reason}");
+            }
+            host.venue_free_balance("polysimulator", equity.figure())
+                .await;
+        }
+        Err(e) => host.report_error(into_core_error(&e)).await,
     }
 }
 
@@ -1153,28 +1175,24 @@ async fn sweep(
         host.on_fill(to_fill(&trade.venue_order_id, trade)).await;
     }
 
-    // (#918, #909 follow-up) The ledger takes the CASH figure collected below —
-    // NOT the equity view, and not the venue's `total_value`. The comment block
-    // that preceded it said "re-align the ledger's equity view … the venue's
-    // own total_value", which is the retired contract: folding open positions
-    // back into the cash book pumped phantom cash into the account on every
-    // no-order sweep. `ledger_equity` still reports the degradation to a cash
-    // floor when the venue does not state a cash figure. The kernel folds this
-    // through its reserved-aware venue-cash semantics (`fold_venue_free`):
-    // resting commitments still surface as drift warnings, never auto-corrected.
-    match balance_res {
-        Ok(b) => {
-            let equity = ledger_equity(&b);
-            if let Some(reason) = equity.degraded() {
-                eprintln!("polysimulator-extension: balance sync degraded to cash only: {reason}");
+    // Re-fetch balance after any newly booked fills so the ledger immediately
+    // aligns with post-fill exchange cash; otherwise fold the sweep's balance.
+    if !matched.is_empty() {
+        sync_polysim_balance(host, client).await;
+    } else {
+        match balance_res {
+            Ok(b) => {
+                let equity = ledger_equity(&b);
+                if let Some(reason) = equity.degraded() {
+                    eprintln!(
+                        "polysimulator-extension: balance sync degraded to cash only: {reason}"
+                    );
+                }
+                host.venue_free_balance("polysimulator", equity.figure())
+                    .await;
             }
-            // The ledger takes the CASH figure (#909 follow-up): the equity
-            // view over-approved the reserve gate and folded the open
-            // position back in as phantom cash on every no-order sweep.
-            host.venue_free_balance("polysimulator", equity.figure())
-                .await;
+            Err(e) => host.report_error(into_core_error(&e)).await,
         }
-        Err(e) => host.report_error(into_core_error(&e)).await,
     }
     Ok(())
 }

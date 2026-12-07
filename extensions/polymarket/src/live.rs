@@ -161,9 +161,10 @@ pub async fn spawn_if_configured(
     // order's acceptance is held by the OME's unknown-order buffer.
     tokio::spawn({
         let host = Arc::clone(&host);
+        let venue = Arc::clone(&venue);
         async move {
             while let Some(ev) = evt_rx.recv().await {
-                dispatch_venue_event(&host, ev).await;
+                dispatch_venue_event(&host, &venue, ev).await;
             }
         }
     });
@@ -276,9 +277,24 @@ pub async fn spawn_if_configured(
     Ok(Some(handle))
 }
 
-async fn dispatch_venue_event(host: &Arc<dyn MarketHost>, ev: VenueEvent) {
+async fn sync_venue_balance(host: &Arc<dyn MarketHost>, venue: &Arc<crate::venue::LiveVenue>) {
+    match venue.balance().await {
+        Ok(free) => host.venue_free_balance("polymarket", free).await,
+        Err(e) => host.report_error(e).await,
+    }
+}
+
+async fn dispatch_venue_event(
+    host: &Arc<dyn MarketHost>,
+    venue: &Arc<crate::venue::LiveVenue>,
+    ev: VenueEvent,
+) {
     match ev {
-        VenueEvent::Fill(fill) => host.on_fill(fill).await,
+        VenueEvent::Fill(fill) => {
+            host.on_fill(fill).await;
+            // Immediately align local ledger cash to exchange truth after every buy/sell fill.
+            sync_venue_balance(host, venue).await;
+        }
         VenueEvent::OrderLive { venue_order_id } => host.on_order_live(&venue_order_id).await,
         VenueEvent::OrderCancelled { venue_order_id } => {
             host.on_order_cancelled(&venue_order_id).await
@@ -311,10 +327,14 @@ async fn polymarket_reconcile_loop(
     loop {
         tick.tick().await;
 
+        let mut sync_balance_now = false;
         let queries = host.take_settlement_queries().await;
         if !queries.is_empty() {
             match venue.resolutions(queries).await {
                 Ok(resolutions) => {
+                    if !resolutions.is_empty() {
+                        sync_balance_now = true;
+                    }
                     for resolution in resolutions {
                         host.on_market_resolution(resolution).await;
                     }
@@ -351,7 +371,9 @@ async fn polymarket_reconcile_loop(
                 host.on_redemption_result(result).await;
             });
         }
-        while redeems.try_join_next().is_some() {}
+        while redeems.try_join_next().is_some() {
+            sync_balance_now = true;
+        }
 
         while redeems.len() < REDEEM_MAX_IN_FLIGHT && merge_queue.is_empty() {
             let due = host.take_pending_merges().await;
@@ -392,7 +414,13 @@ async fn polymarket_reconcile_loop(
                 host.on_merge_result(result).await;
             });
         }
-        while redeems.try_join_next().is_some() {}
+        while redeems.try_join_next().is_some() {
+            sync_balance_now = true;
+        }
+
+        if sync_balance_now {
+            sync_venue_balance(&host, &venue).await;
+        }
 
         since_reconcile += 1;
         if since_reconcile >= 10 {

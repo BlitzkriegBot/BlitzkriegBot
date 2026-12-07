@@ -3,18 +3,23 @@
 //! With `use_server_time(true)` the SDK fetches `GET /time` before EVERY
 //! authenticated request, so each place / cancel paid two serial round
 //! trips. The trade lane now signs with the local clock, guarded: the
-//! local-vs-venue offset is measured once at boot (`/time`) and then
-//! continuously, for free, from the venue timestamps the book poller already
-//! receives. Past [`MAX_LOCAL_SKEW_MS`] the lane falls back to server time
-//! (the old behaviour) and says so; it returns to the local clock when the
-//! offset comes back. Until the first measurement it signs with server time.
+//! local-vs-venue offset is measured via `GET /time` probes (at boot and
+//! periodically on [`CLOCK_PROBE_INTERVAL_MS`]), never from orderbook
+//! mutation timestamps (`book.timestamp` reflects the last book change, which
+//! naturally lags by seconds in quiet markets). Past [`MAX_LOCAL_SKEW_MS`]
+//! the lane falls back to server time (the old behaviour) and says so; it
+//! returns to the local clock when the offset comes back. Until the first
+//! measurement it signs with server time.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 /// The largest local-vs-venue offset the local clock may sign with. The L2
-/// header carries whole seconds; the boot probe resolves the offset only to
+/// header carries whole seconds; the `/time` probe resolves the offset only to
 /// that second, so the bound leaves headroom on both sides.
 pub const MAX_LOCAL_SKEW_MS: i64 = 2_000;
+
+/// Interval between periodic `GET /time` probes in the REST book poller.
+pub const CLOCK_PROBE_INTERVAL_MS: i64 = 300_000;
 
 #[derive(Debug)]
 pub struct ClockGuard {

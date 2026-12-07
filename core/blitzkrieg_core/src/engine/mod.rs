@@ -1419,15 +1419,26 @@ impl Engine {
     /// [`Self::family_round_timing`]), never a verdict.
     fn table_round_timing(&self, now_ms: i64) -> RoundTiming {
         let global = self.cfg.scanner.round_duration_sec;
-        match self.scanner.markets().first() {
-            Some(m) => {
-                let dur = row_family_duration(m.round_duration_sec, global);
-                self.scanner.round_timing_legacy_at(dur, now_ms)
-            }
+        let markets = self.scanner.markets();
+        let Some(first) = markets.first() else {
             // No market, no family fact: the legacy global clock (the
             // scanner's `NoMarkets` posture — unchanged).
-            None => self.scanner.round_timing(now_ms),
-        }
+            return self.scanner.round_timing(now_ms);
+        };
+        // In a heterogeneous multi-family table (e.g. 5m + 15m + 1h + daily),
+        // rollovers append refreshed 5m rows to the tail, leaving 15m/1h/daily
+        // at index 0. Prefer the configured global grid whenever it is present
+        // in the table so unbound accounts stay aligned with the default family
+        // instead of inheriting a sibling 1h/daily `time_left_sec`.
+        let dur = if markets
+            .iter()
+            .any(|m| row_family_duration(m.round_duration_sec, global) == global)
+        {
+            global
+        } else {
+            row_family_duration(first.round_duration_sec, global)
+        };
+        self.scanner.round_timing_legacy_at(dur, now_ms)
     }
 }
 

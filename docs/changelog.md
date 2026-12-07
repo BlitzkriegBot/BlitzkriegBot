@@ -39,7 +39,7 @@ outline: [2, 3]
   - 通过 `EngineConfig.default_trading_windows` 下发账户级 00:00–04:00（UTC+8）默认交易黑名单，覆盖所有未显式覆盖的已有与新建账户。
   - 出厂启用完整退出梯并在 `exit_grace_sec` 内过滤盘口初始价差导致的瞬时误止损。
 - **独立策略挖掘引擎与统一工具类插件 API（PR #497–#500、#503、#504）**：
-  - 新增 `extensions/strategy_miner`（`blitzkrieg-strategy-miner`），提供 8 大行情机制种子库、确定性变异、合规 Lua 策略包生成与签名、Stone 权威 `+EV` 回测淘汰及内核 IPC 热重载闭环；详见 [策略挖掘引擎与工具类插件](/strategy-miner)。
+  - 新增 `extensions/strategy_miner`（`blitzkrieg-strategy-miner`），提供 8 大行情机制种子库、确定性变异、合规 Lua 策略包生成与签名、Stone 权威 `+EV` 回测淘汰及内核 IPC 热重载闭环；详见 [西蒙斯 · 策略挖掘引擎与工具类插件](/strategy-miner)。
   - 在 `core/bk_contract/src/tool.rs` 新增 `ToolPlugin` / `ToolPluginRegistry` 契约，将 `extensions/strategy_miner` 与 `extensions/onchain_pull` 统一迁入 `extensions/` 并退役 `tools/`；WebUI 进化页新增策略挖掘控制台，插件页新增只读工具插件清单与实时健康探测。
 - **影子引擎与影子进化引擎 2.0 + 行情体制自动路由（PR #480、#481、#486、#487、#489–#491、#504–#506）**：
   - 出厂默认开启影子进化 2.0（本机真实延迟飞行撮合、反事实轨迹、Bootstrap `+EV` 统计晋升铁门与金丝雀自动回滚）。

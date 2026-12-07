@@ -1,5 +1,5 @@
 ---
-title: 西蒙斯策略挖掘引擎与工具类插件
+title: 西蒙斯 · 策略挖掘引擎与工具类插件
 description: 西蒙斯（Simons）自主策略挖掘引擎（blitzkrieg-strategy-miner）、64 策略全兼容智能路由池、0.4.5 统计晋升退役闭环与统一工具类插件契约（bk_contract::ToolPlugin）。
 outline: [2, 3]
 ---

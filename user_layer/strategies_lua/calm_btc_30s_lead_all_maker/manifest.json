@@ -1,40 +1,40 @@
 {
   "name": "calm_btc_30s_lead_all_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "bba9cdb8d7d784bcef972caa2adc57b1299cbc18c2cc0cf7522fdfbcd944a784",
+  "sha256": "57dac2d2276eca359e8d35ab8bf462a15462b70dd3f19377ca2cdbfd4c171636",
   "author": "BlitzkriegBot",
-  "description": "[Normal (55-190s Left)] Mid-round Maker (0.54-0.74, spread <= $0.03) when BTC & target both lead round open (>= 8 bps), BTC leads >= 14 bps (30s) & >= 8 bps (15s), target 5s >= 3 bps, and vol60 <= 40 bps.",
+  "description": "[Normal (55-190s Left)] Mid-round Maker (0.54-0.74, spread <= $0.03) when BTC & target both lead round open (>= 8 bps), BTC leads >= 14 bps (30s) & >= 8 bps (15s), target 5s >= 3 bps, and vol60 <= 40 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 25
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.54",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.74",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "55",
+      "default": "80",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "190",
+      "default": "240",
       "min": "30",
       "max": "295"
     },

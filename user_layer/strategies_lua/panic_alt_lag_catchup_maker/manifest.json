@@ -1,46 +1,46 @@
 {
   "name": "panic_alt_lag_catchup_maker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e44d7ae21e4bc46fbfda3242e04cbd9e2c67d1ec3d96aa654fea54cc6c773fcd",
+  "sha256": "2ea5d5e9c0d73f52e558438950aef9059cf46d85c2f992d079c1ed526349f7f3",
   "author": "BlitzkriegBot",
-  "description": "[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps) with active book range expansion (range25 >= $0.08), buys 0.48-0.76 contracts backed by >= 8 bps open lead and positive 15s/5s spot flow as pure Maker.",
+  "description": "[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps) with active book range expansion (range25 >= $0.08), buys 0.48-0.76 contracts backed by >= 8 bps open lead and positive 15s/5s spot flow as pure Maker. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 25
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.48",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.76",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "25",
+      "default": "80",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "190",
+      "default": "230",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.06",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

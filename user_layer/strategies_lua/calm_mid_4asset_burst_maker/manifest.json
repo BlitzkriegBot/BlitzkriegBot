@@ -1,46 +1,46 @@
 {
   "name": "calm_mid_4asset_burst_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "da5dd78407534677b2227b3d9d2ad18298c0b9add391fcefcee20850f76edeb7",
+  "sha256": "ce3d95cdda09018e5bbb5c18ba25eb3d7e7337326a719e1cc0e4b6d91a07a363",
   "author": "BlitzkriegBot",
-  "description": "[Normal Mid (60-220s Left)] Mid-round pure Maker (0.46-0.85) firing when all 4 crypto spot feeds align >= 5 bps (15s) and target asset >= 7 bps.",
+  "description": "[Normal Mid (60-220s Left)] Mid-round pure Maker (0.46-0.85) firing when all 4 crypto spot feeds align >= 5 bps (15s) and target asset >= 7 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-240s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.46",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.85",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "80",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "220",
+      "default": "240",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.04",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

@@ -1,34 +1,34 @@
 {
   "name": "elevated_btc_5s_vol_snap_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "78f6584436ddde129ab39fe9b74dca667af662d1188194fbcf76454ffa62803b",
+  "sha256": "de80c647dd2e2ca83da30fc96788edb78c12185bf20c224266a0135b53e34ded",
   "author": "BlitzkriegBot",
-  "description": "[Elevated (45-230s Left)] Elevated-vol Maker (0.48-0.87) when BTC vol60 >= 10 bps, BTC 5s >= 4 bps, BTC 15s >= 8 bps, self 15s >= 4 bps.",
+  "description": "[Elevated (45-230s Left)] Elevated-vol Maker (0.48-0.87) when BTC vol60 >= 10 bps, BTC 5s >= 4 bps, BTC 15s >= 8 bps, self 15s >= 4 bps. [25d On-Chain Contrarian Dip Rebound: 0.26-0.42, 80-230s, spread<=0.03, 18d Train + 8d Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 25
+    "timing_min_time_left_sec": 80
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.48",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.87",
+      "default": "0.42",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "45",
+      "default": "80",
       "min": "10",
       "max": "280"
     },
@@ -40,7 +40,7 @@
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.05",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

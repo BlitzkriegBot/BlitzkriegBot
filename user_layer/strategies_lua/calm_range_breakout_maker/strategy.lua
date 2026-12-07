@@ -324,11 +324,11 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.48)
-    local max_px = num_param(params, "max_px", 0.84)
-    local min_tl = int_param(params, "min_time_left", 35)
-    local max_tl = int_param(params, "max_time_left", 260)
-    local max_spread = num_param(params, "max_spread", 0.04)
+    local min_px = num_param(params, "min_px", 0.26)
+    local max_px = num_param(params, "max_px", 0.42)
+    local min_tl = int_param(params, "min_time_left", 80)
+    local max_tl = int_param(params, "max_time_left", 230)
+    local max_spread = num_param(params, "max_spread", 0.03)
     local max_entries = int_param(params, "max_entries_per_round", 1)
 
     -- Always record spot & mid across the entire round before window filtering
@@ -394,7 +394,7 @@ function bk_evaluate()
                                 local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if vol60 <= 24 and range25 > 0 and range25 <= 0.07 and sr15 >= 7 then signal_ok = true end
+                                if vol60 <= 35 and drop25 >= 0.05 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok and bid >= 0.02 and bid < ask then
                                     round_entries[cond] = used + 1

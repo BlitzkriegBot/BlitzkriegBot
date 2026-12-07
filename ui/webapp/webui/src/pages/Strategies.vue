@@ -395,31 +395,31 @@ function toggleAttribution(): void {
         </div>
         <AlertBanner v-if="attrErr" tone="error" class="mb-2">{{ attrErr }}</AlertBanner>
         <div v-else-if="attrDoc?.strategies?.length" class="overflow-x-auto">
-          <table class="w-full min-w-[520px] text-[12px]">
-            <thead>
-              <tr class="text-left text-faint-fg">
-                <th class="label-micro pb-1.5">策略</th>
-                <th class="label-micro pb-1.5 text-right">笔数</th>
-                <th class="label-micro pb-1.5 text-right">胜率</th>
-                <th class="label-micro pb-1.5 text-right">单笔 EV</th>
-                <th class="label-micro pb-1.5 text-right">累计净 PnL</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="a in attrDoc.strategies" :key="a.strategy" class="border-t border-line">
-                <td class="py-1.5 font-medium">{{ a.strategy }}</td>
-                <td class="py-1.5 text-right num"><RollingNumber :value="a.trades" /></td>
-                <td class="py-1.5 text-right num"><RollingNumber :value="pct(Number(a.winRate) * 100)" /></td>
-                <td class="py-1.5 text-right num">
-                  <RollingNumber :value="a.evPerTradeUsd !== undefined ? signedMoney(a.evPerTradeUsd) : '—'" />
-                </td>
-                <td
-                  class="py-1.5 text-right num font-semibold"
-                  :class="Number(a.netPnlUsd) >= 0 ? 'text-up' : 'text-down'"
-                ><RollingNumber :value="signedMoney(a.netPnlUsd)" /></td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="min-w-[520px] text-[12px]">
+            <div class="grid grid-cols-[minmax(0,2fr)_4.5rem_5rem_6rem_6.5rem] items-center gap-2 pb-1.5 text-faint-fg">
+              <span class="label-micro">策略</span>
+              <span class="label-micro text-right">笔数</span>
+              <span class="label-micro text-right">胜率</span>
+              <span class="label-micro text-right">单笔 EV</span>
+              <span class="label-micro text-right">累计净 PnL</span>
+            </div>
+            <div
+              v-for="a in attrDoc.strategies"
+              :key="a.strategy"
+              class="grid grid-cols-[minmax(0,2fr)_4.5rem_5rem_6rem_6.5rem] items-center gap-2 border-t border-line py-1.5"
+            >
+              <span class="truncate font-medium" :title="a.strategy">{{ a.strategy }}</span>
+              <span class="text-right num"><RollingNumber :value="a.trades" /></span>
+              <span class="text-right num"><RollingNumber :value="pct(Number(a.winRate) * 100)" /></span>
+              <span class="text-right num">
+                <RollingNumber :value="a.evPerTradeUsd !== undefined ? signedMoney(a.evPerTradeUsd) : '—'" />
+              </span>
+              <span
+                class="text-right num font-semibold"
+                :class="Number(a.netPnlUsd) >= 0 ? 'text-up' : 'text-down'"
+              ><RollingNumber :value="signedMoney(a.netPnlUsd)" /></span>
+            </div>
+          </div>
         </div>
         <p v-else class="text-[12px] text-faint-fg">暂无归因样本数据。</p>
       </div>

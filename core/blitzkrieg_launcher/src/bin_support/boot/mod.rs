@@ -323,6 +323,9 @@ pub(crate) struct Args {
     /// not a per-invocation choice, so asking for this without `--backtest`
     /// is refused rather than ignored.
     pub(crate) backtest_fast: bool,
+    /// Replay-only Smart Routing (`--auto-route`): mirror live regime-driven
+    /// strategy switching during `--backtest`. Refused without `--backtest`.
+    pub(crate) auto_route: bool,
     /// MarketRegime evaluation over an archive (E16 / #98): label windows and
     /// score the online state machine against the offline labels.
     pub(crate) regime_eval: Option<String>,

@@ -215,6 +215,7 @@ fn snapshot(a: &Args) -> String {
         }
     );
     line!("backtest_fast", a.backtest_fast.to_string());
+    line!("auto_route", a.auto_route.to_string());
     line!("regime_eval", format!("{:?}", a.regime_eval));
     line!("regime_report", format!("{:?}", a.regime_report));
     line!("regime_token", format!("{:?}", a.regime_token));
@@ -367,6 +368,7 @@ backtest_mode=\"\"\n\
 verify_latency_ms=286\n\
 fee_model=None\n\
 backtest_fast=false\n\
+auto_route=false\n\
 regime_eval=None\n\
 regime_report=None\n\
 regime_token=None\n\
@@ -670,4 +672,13 @@ fn snapshot_bk_seed_balance_env_and_cli_precedence() {
             .iter()
             .any(|l| l == "ledger.dry_seed_balance=500 (cli)")
     );
+}
+
+#[test]
+fn snapshot_auto_route_flag_moves_only_auto_route() {
+    let base = snapshot(&args_from(&[]));
+    let a = args_from(&["--auto-route"]);
+    let d = diff_keys(&base, &snapshot(&a));
+    assert_eq!(changed_keys(&d), ["auto_route"]);
+    assert_eq!(moved(&d, "auto_route"), ("false", "true"));
 }

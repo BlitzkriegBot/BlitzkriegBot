@@ -719,6 +719,13 @@ pub const FLAGS: &[FlagSpec] = &[
          asking for it without --backtest is refused.",
     ),
     flag(
+        "--auto-route",
+        "",
+        "Replay-only: enable live-parity Smart Routing (dynamic regime-driven \
+         strategy switching) during --backtest; asking for it without --backtest \
+         is refused.",
+    ),
+    flag(
         "--onchain-fills",
         "<activity.jsonl>",
         "#355: seed the onchain pull universe from an /activity ledger file instead \

@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-bk-contract"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-build-info"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-build-support",
 ]
@@ -1224,7 +1224,7 @@ version = "0.1.0"
 
 [[package]]
 name = "blitzkrieg-chainlink"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "base64 0.22.1",
  "blitzkrieg-bk-contract",
@@ -1238,7 +1238,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-core"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-data-model"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-market-api",
  "rust_decimal",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-kalshi"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "base64 0.22.1",
  "blitzkrieg-bk-contract",
@@ -1309,7 +1309,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-launcher"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "anyhow",
  "blitzkrieg-chainlink",
@@ -1334,7 +1334,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-lua-runtime"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-strategy-api",
  "mlua",
@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-market-api"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-bk-contract",
  "rust_decimal",
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-notify-clawbot"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "base64 0.23.1",
  "blitzkrieg-bk-contract",
@@ -1366,7 +1366,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-notify-telegram"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-bk-contract",
  "teloxide-core",
@@ -1375,7 +1375,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-onchain-pull"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-bk-contract",
  "blitzkrieg-data-model",
@@ -1391,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-polysimulator"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-bk-contract",
  "mime",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-predictfun"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "alloy",
  "blitzkrieg-bk-contract",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-strategy-api"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-market-api",
  "rust_decimal",
@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-strategy-miner"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "anyhow",
  "blitzkrieg-bk-contract",
@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-ui-kit"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-bk-contract",
  "serde",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "blitzkrieg-ui-panel"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-build-info",
  "blitzkrieg-ui-kit",
@@ -4049,7 +4049,7 @@ dependencies = [
 
 [[package]]
 name = "parity-logic"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "serde_json",
 ]
@@ -4393,7 +4393,7 @@ dependencies = [
 
 [[package]]
 name = "polymarket-extension"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5821,7 +5821,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "strategy-logic"
-version = "0.4.5"
+version = "0.4.6"
 dependencies = [
  "blitzkrieg-market-api",
  "rust_decimal",

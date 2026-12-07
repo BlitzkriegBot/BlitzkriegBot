@@ -455,7 +455,20 @@ impl Core {
         }
         // Auto-recovery nudge: republish active family feed subscriptions for
         // any venue that experienced a live stream break on active round tokens.
+        // Resolve `feed_source` consumers (e.g. `polysimulator -> polymarket`)
+        // to their upstream feed owner so the nudge reaches the live stream.
+        let mut recovery_venues: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
         for venue in broken_venues {
+            let target = self
+                .config
+                .venue_feed_sources
+                .get(&venue)
+                .cloned()
+                .unwrap_or(venue);
+            recovery_venues.insert(target);
+        }
+        for venue in recovery_venues {
             self.publish_family_feed_subscriptions(&venue);
         }
         if !zero.is_empty() {
@@ -590,5 +603,64 @@ mod replay_seam_tests {
         assert_eq!(c.config().tick_schedule_ms, 1);
         c.set_tick_schedule_ms(250);
         assert_eq!(c.config().tick_schedule_ms, 250);
+    }
+
+    #[test]
+    fn stream_break_auto_recovery_resolves_feed_source_consumer_to_upstream() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct CountingSub(std::sync::Arc<AtomicUsize>);
+        impl blitzkrieg_market_api::SubscriptionControl for CountingSub {
+            fn set_tokens(&self, _tokens: Vec<String>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let mut cfg = CoreConfig::default();
+        cfg.venue_feed_sources
+            .insert("polysimulator".to_string(), "polymarket".to_string());
+        let mut c = Core::new(cfg);
+        c.enable_engine(crate::engine::Engine::new(
+            crate::engine::EngineConfig::default(),
+        ));
+        let upstream_hits = std::sync::Arc::new(AtomicUsize::new(0));
+        c.set_subscription(
+            "polymarket",
+            std::sync::Arc::new(CountingSub(upstream_hits.clone())),
+        );
+
+        // Register a polysimulator round market + one initial tick, then jump past
+        // the stream-break silence budget and run probe_run_summary.
+        let t0 = 1_700_000_000_000i64;
+        c.engine_on_data(
+            crate::engine::DataEvent::RoundMarkets {
+                markets: vec![crate::model::CryptoMarket {
+                    asset: "BTC".into(),
+                    condition_id: "cond-1".into(),
+                    question_id: String::new(),
+                    up_token_id: "tok-up".into(),
+                    down_token_id: "tok-dn".into(),
+                    up_price: rust_decimal::Decimal::new(5, 1),
+                    down_price: rust_decimal::Decimal::new(5, 1),
+                    expires_at_ms: t0 + 300_000,
+                    round_slot: 1,
+                    round_duration_sec: 300,
+                    archive_verdict: false,
+                    venue: "polysimulator".into(),
+                    neg_risk: false,
+                    question: String::new(),
+                }],
+                now_ms: t0,
+            },
+            t0,
+        );
+        c.probe_health
+            .probe_ticks
+            .note_tick("tok-up", "polysimulator", t0);
+
+        c.probe_run_summary(t0 + crate::probe::TICK_STALE_WARN_MS + 1_000);
+        assert!(
+            upstream_hits.load(Ordering::SeqCst) >= 1,
+            "polysimulator stream break must republish upstream polymarket feed subscription"
+        );
     }
 }

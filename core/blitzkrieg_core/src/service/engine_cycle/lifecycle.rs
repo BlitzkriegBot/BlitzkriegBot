@@ -367,16 +367,58 @@ impl Core {
         }
     }
 
+    /// 本轮探针应监控的 token 名单：仅包含当前至少一个账户会实际订阅的
+    /// `(venue, round_duration_sec)` 市场，避免未订阅交易所（如 Kalshi 15m）或
+    /// 非当前交易周期（如 15m/1h/daily）的市场在主交易流正常时刷出大量零 tick
+    /// 与假断流告警。无引擎时返回空；账户未绑定任何 venue 时保留全部 venue。
+    fn probe_monitored_round_tokens(&self) -> Vec<String> {
+        let Some(engine) = self.engine.as_ref() else {
+            return Vec::new();
+        };
+        let accounts = self.accounts.account_list();
+        let any_unbound = accounts.is_empty() || accounts.iter().any(|a| a.venue.is_empty());
+        let bound_venues: std::collections::HashSet<&str> = accounts
+            .iter()
+            .filter(|a| !a.venue.is_empty())
+            .map(|a| a.venue.as_str())
+            .collect();
+        let mut active_durations: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        for a in accounts {
+            if !a.rounds.is_empty() {
+                active_durations.extend(a.rounds.iter().copied());
+            } else if let Some(&dur) = self.config.account_round_durations.get(a.id.as_str()) {
+                if dur > 0 {
+                    active_durations.insert(dur);
+                }
+            } else if self.config.default_round_duration_sec > 0 {
+                active_durations.insert(self.config.default_round_duration_sec);
+            }
+        }
+        if active_durations.is_empty() && self.config.default_round_duration_sec > 0 {
+            active_durations.insert(self.config.default_round_duration_sec);
+        }
+
+        let mut tokens = Vec::new();
+        for m in engine.scanner().markets() {
+            let venue_ok =
+                any_unbound || m.venue.is_empty() || bound_venues.contains(m.venue.as_str());
+            let dur_ok = m.round_duration_sec <= 0
+                || active_durations.is_empty()
+                || active_durations.contains(&m.round_duration_sec);
+            if venue_ok && dur_ok {
+                tokens.push(m.up_token_id.clone());
+                tokens.push(m.down_token_id.clone());
+            }
+        }
+        tokens
+    }
+
     /// 执行一次探针 10s 汇总：窗口 tick 数、零 tick token、最长静默、
     /// 新断流 token（warn + 计数）与 spot 停更（warn + 计数）。
     /// 只观测——这里发出的每一个字都是日志，不改变任何交易语义。
     pub(crate) fn probe_run_summary(&mut self, now_ms: i64) {
-        // 本轮已声明的 token（零 tick 点名对象）；无引擎 = 无名单。
-        let round_tokens: Vec<String> = self
-            .engine
-            .as_ref()
-            .map(|e| e.round_token_ids())
-            .unwrap_or_default();
+        // 本轮应监控的活跃族 token（零 tick 与断流点名对象）；无引擎 = 无名单。
+        let round_tokens = self.probe_monitored_round_tokens();
         let (ticks, zero, max_silence, newly_broken) = self.probe_health.probe_ticks.summarize(
             now_ms,
             &round_tokens,

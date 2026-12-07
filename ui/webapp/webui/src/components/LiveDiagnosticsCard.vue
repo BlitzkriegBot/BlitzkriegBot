@@ -112,9 +112,12 @@ const activeBlocker = computed<string | null>(() => {
   if ((d.jsonlWriteFailures ?? 0) > 0) {
     return `持久化落盘故障（${d.jsonlWriteFailures} 次），已 fail-closed 暂停开仓`
   }
+  // 仅当整个统计窗口零盘口 tick 时才报阻断；多周期/多所并存时，未订阅族的
+  // 零 tick token 不代表当前交易流中断，避免误报停机。
+  const windowTicks = tickHealth.value?.windowTicks ?? 0
   const zeroCount = tickHealth.value?.zeroTickTokens?.length ?? 0
-  if (zeroCount > 0) {
-    return `当前轮次存在 ${zeroCount} 个零 tick token，行情可能尚未就绪或断流`
+  if (windowTicks === 0 && zeroCount > 0) {
+    return `当前窗口无盘口行情（0 ticks，${zeroCount} 个零 tick token），行情可能尚未就绪或断流`
   }
   return null
 })

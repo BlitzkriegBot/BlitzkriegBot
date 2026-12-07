@@ -245,7 +245,7 @@ impl Core {
             // venue guard's untagged-token pass.
             return Ok(());
         }
-        let duration = self.duration_of_token_for_admission(&req.token_id);
+        let duration = self.duration_of_token_for_admission_on_venue(&token_venue, &req.token_id);
         if subs.contains(&(token_venue.clone(), duration)) {
             return Ok(());
         }
@@ -260,18 +260,24 @@ impl Core {
         ))
     }
 
-    /// The round-length family a token's market declares, in seconds, as the
-    /// admission gate reads it. `0` = undeclared: the market carries no
-    /// family fact (legacy corpus / the engine down). The gate refuses on the
-    /// exact declared value — a `0` can never match a subscribed (venue,
-    /// duration) pair, but the unlabelled-market exemption above already
-    /// admitted the empty-venue case; a venue-tagged market without a
-    /// duration declaration is a B1d concern (the subscription writer must
-    /// stamp durations on every row it lists).
-    pub(crate) fn duration_of_token_for_admission(&self, token_id: &str) -> i64 {
+    /// The round-length family a token's market declares on `venue`, in seconds,
+    /// as the admission gate reads it. Resolves the venue-qualified dual-key row
+    /// first so shared-token `feed_source` consumers (e.g. `polysimulator`
+    /// sharing token ids with `polymarket` under RFC-661 M1) read their own
+    /// row's duration instead of hitting token-only ambiguity (`0s`).
+    pub(crate) fn duration_of_token_for_admission_on_venue(
+        &self,
+        venue: &str,
+        token_id: &str,
+    ) -> i64 {
         self.engine
             .as_ref()
-            .and_then(|e| e.market_for_token(token_id))
+            .and_then(|e| {
+                (!venue.is_empty())
+                    .then(|| e.market_for_token_on_venue(venue, token_id))
+                    .flatten()
+                    .or_else(|| e.market_for_token(token_id))
+            })
             .map(|m| m.round_duration_sec)
             .unwrap_or(0)
     }

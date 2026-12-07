@@ -266,8 +266,210 @@ impl Dispatcher {
             Command::EvolutionRollback { strategy } => self.cmd_evolution_rollback(raw, &strategy),
             Command::Accounts => self.cmd_accounts(raw),
             Command::AccountSwitch { account_id } => self.cmd_account_switch(raw, &account_id),
+            Command::Kill { reason } => self.cmd_kill(raw, reason),
+            Command::Resume => self.cmd_resume(raw),
+            Command::CancelAll => self.cmd_cancel_all(raw),
+            Command::AutoRoute { enabled } => self.cmd_auto_route(raw, enabled),
+            Command::ReloadPackages => self.cmd_reload_packages(raw),
+            Command::EnvReload => self.cmd_env_reload(raw),
+            Command::TradingWindows => self.cmd_trading_windows(raw),
+            Command::Attribution => self.cmd_attribution(raw),
+            Command::EvolutionHistory { limit } => self.cmd_evolution_history(raw, limit),
             Command::Help => CommandOutcome::ok(raw, "help", help_text())
                 .with_data(serde_json::json!({ "usage": help_text() })),
+        }
+    }
+
+    fn cmd_kill(&mut self, raw: &str, reason: Option<String>) -> CommandOutcome {
+        if !self.lifecycle_enabled {
+            return CommandOutcome::err(
+                raw,
+                "emergency kill switch disabled; start the gateway with --manage",
+            );
+        }
+        let reason_str = reason.unwrap_or_else(|| "manual".into());
+        match self
+            .client
+            .call("risk.kill", serde_json::json!({ "reason": reason_str }))
+        {
+            Ok(v) => CommandOutcome::ok(
+                raw,
+                "killed",
+                format!("GLOBAL KILL SWITCH ENGAGED ({reason_str}) — all new entries halted"),
+            )
+            .with_data(v),
+            Err(e) => CommandOutcome::err(raw, e.to_string()),
+        }
+    }
+
+    fn cmd_resume(&mut self, raw: &str) -> CommandOutcome {
+        if !self.lifecycle_enabled {
+            return CommandOutcome::err(raw, "resume disabled; start the gateway with --manage");
+        }
+        match self.client.call("risk.resume", serde_json::json!({})) {
+            Ok(v) => CommandOutcome::ok(raw, "resumed", "global kill switch lifted").with_data(v),
+            Err(e) => CommandOutcome::err(raw, e.to_string()),
+        }
+    }
+
+    fn cmd_cancel_all(&mut self, raw: &str) -> CommandOutcome {
+        if !self.lifecycle_enabled {
+            return CommandOutcome::err(
+                raw,
+                "cancel-all disabled; start the gateway with --manage",
+            );
+        }
+        match self.client.call("orders.cancel_all", serde_json::json!({})) {
+            Ok(v) => {
+                let n = v.get("cancelled").and_then(|c| c.as_u64()).unwrap_or(0);
+                CommandOutcome::ok(
+                    raw,
+                    "cancelled_all",
+                    format!("cancelled {n} resting order(s)"),
+                )
+                .with_data(v)
+            }
+            Err(e) => CommandOutcome::err(raw, e.to_string()),
+        }
+    }
+
+    fn cmd_auto_route(&mut self, raw: &str, enabled: Option<bool>) -> CommandOutcome {
+        let res = match enabled {
+            None => self
+                .client
+                .call("strategy.auto_route.status", serde_json::json!({})),
+            Some(on) => self.client.call(
+                "strategy.auto_route.set",
+                serde_json::json!({ "enabled": on }),
+            ),
+        };
+        match res {
+            Ok(v) => {
+                let on = v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(false);
+                let regime = v
+                    .get("regime")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("unknown");
+                let reason = v.get("reason").and_then(|s| s.as_str()).unwrap_or("");
+                let msg = if reason.is_empty() {
+                    format!(
+                        "auto-route {} · regime={regime}",
+                        if on { "ON" } else { "OFF" }
+                    )
+                } else {
+                    format!(
+                        "auto-route {} · regime={regime} ({reason})",
+                        if on { "ON" } else { "OFF" }
+                    )
+                };
+                CommandOutcome::ok(raw, "auto_route", msg).with_data(v)
+            }
+            Err(e) => CommandOutcome::err(raw, e.to_string()),
+        }
+    }
+
+    fn cmd_reload_packages(&mut self, raw: &str) -> CommandOutcome {
+        match self
+            .client
+            .call("strategy.packages.reload", serde_json::json!({}))
+        {
+            Ok(v) => {
+                let loaded = v
+                    .get("loaded")
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                CommandOutcome::ok(
+                    raw,
+                    "reload_packages",
+                    format!("re-scanned Lua strategy packages (loaded {loaded} new)"),
+                )
+                .with_data(v)
+            }
+            Err(e) => CommandOutcome::err(raw, e.to_string()),
+        }
+    }
+
+    fn cmd_env_reload(&mut self, raw: &str) -> CommandOutcome {
+        match self.client.call("system.env.reload", serde_json::json!({})) {
+            Ok(v) => {
+                CommandOutcome::ok(raw, "env_reload", "reloaded safe .env subset").with_data(v)
+            }
+            Err(e) => CommandOutcome::err(raw, e.to_string()),
+        }
+    }
+
+    fn cmd_trading_windows(&mut self, raw: &str) -> CommandOutcome {
+        match self
+            .client
+            .call("risk.tradingWindows.get", serde_json::json!({}))
+        {
+            Ok(v) => {
+                let allowed = v
+                    .get("activeNow")
+                    .and_then(|a| a.get("accountAllowed"))
+                    .and_then(|b| b.as_bool())
+                    .unwrap_or(true);
+                let reason = v
+                    .get("activeNow")
+                    .and_then(|a| a.get("accountReason"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("");
+                let msg = if allowed {
+                    "trading windows: account ALLOWED now".to_string()
+                } else {
+                    format!("trading windows: BLOCKED ({reason})")
+                };
+                CommandOutcome::ok(raw, "trading_windows", msg).with_data(v)
+            }
+            Err(e) => CommandOutcome::err(raw, e.to_string()),
+        }
+    }
+
+    fn cmd_attribution(&mut self, raw: &str) -> CommandOutcome {
+        match self
+            .client
+            .call("strategy.attribution", serde_json::json!({}))
+        {
+            Ok(v) => {
+                let n = v.get("sampledTrades").and_then(|u| u.as_u64()).unwrap_or(0);
+                let mut lines = vec![format!("Strategy attribution ({n} sampled trades):")];
+                if let Some(arr) = v.get("strategies").and_then(|a| a.as_array()) {
+                    for row in arr {
+                        let name = row.get("strategy").and_then(|s| s.as_str()).unwrap_or("?");
+                        let trades = row.get("trades").and_then(|u| u.as_u64()).unwrap_or(0);
+                        let wr = row.get("winRate").and_then(|f| f.as_f64()).unwrap_or(0.0) * 100.0;
+                        let pnl = row.get("netPnlUsd").and_then(|f| f.as_f64()).unwrap_or(0.0);
+                        lines.push(format!(
+                            "  {name:<18} trades={trades:<4} WR={wr:>5.1}% net=${pnl:+.2}"
+                        ));
+                    }
+                }
+                CommandOutcome::ok(raw, "attribution", lines.join("\n")).with_data(v)
+            }
+            Err(e) => CommandOutcome::err(raw, e.to_string()),
+        }
+    }
+
+    fn cmd_evolution_history(&mut self, raw: &str, limit: usize) -> CommandOutcome {
+        match self.client.call(
+            "shadow_evolution.history",
+            serde_json::json!({ "limit": limit }),
+        ) {
+            Ok(v) => {
+                let n = v
+                    .get("history")
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.len())
+                    .unwrap_or(0);
+                CommandOutcome::ok(
+                    raw,
+                    "evo_history",
+                    format!("evolution history: {n} record(s)"),
+                )
+                .with_data(v)
+            }
+            Err(e) => CommandOutcome::err(raw, e.to_string()),
         }
     }
 

@@ -50,7 +50,7 @@ import {  snapshotApi,
 } from './snapshot.ts'
 import { auditApi, type CommandDoc, type GateTraceView, type DecisionView, type IntentAuditRecordView, type IntentAuditTailDoc } from './audit.ts'
 import { riskApi, type LimitSource, type RiskBound, type AccountRiskLimitsView, type RiskExitView, type RiskLimitsDoc, type RiskSetSystemicBody, type SystemicLimitChange, type SystemicLimitUpdateDoc, type RiskSetExitBody, type ExitSetChange, type ExitSetUpdateDoc } from './risk.ts'
-import { strategyApi, type TunableViewDoc, type StrategyParamsReadoutDoc, type StrategyParamsSetBody, type StrategyParamChangeDoc, type StrategyParamsSetUpdateDoc } from './strategy.ts'
+import { strategyApi, type TunableViewDoc, type StrategyParamsReadoutDoc, type StrategyParamsSetBody, type StrategyParamChangeDoc, type StrategyParamsSetUpdateDoc, type StrategyAttributionRow, type StrategyAttributionDoc, type EvolutionHistoryDoc } from './strategy.ts'
 import { unifiedApi, type UnifiedVenueRow, type UnifiedEventRow, type UnifiedListDoc, type UnifiedCandidateListing, type UnifiedCandidateRow, type UnifiedCandidatesDoc, type UnifiedConfirmDoc, type UnifiedRevokeDoc } from './unified.ts'
 import { ordersApi, type OrderRow, type ForceCloseOrderBody, type ForceClosePositionBody, type ForceClosePositionResultDoc } from './orders.ts'
 import { roundsApi, type RoundDurationOption, type RoundDurationDoc, type RoundDurationSetBody, type RoundDurationUpdateDoc } from './rounds.ts'
@@ -81,6 +81,7 @@ export type {
   SystemicLimitUpdateDoc, RiskSetExitBody, ExitSetChange, ExitSetUpdateDoc,
   TunableViewDoc, StrategyParamsReadoutDoc, StrategyParamsSetBody,
   StrategyParamChangeDoc, StrategyParamsSetUpdateDoc,
+  StrategyAttributionRow, StrategyAttributionDoc, EvolutionHistoryDoc,
   UnifiedVenueRow, UnifiedEventRow, UnifiedListDoc, UnifiedCandidateListing,
   UnifiedCandidateRow, UnifiedCandidatesDoc, UnifiedConfirmDoc, UnifiedRevokeDoc,
   OrderRow, ForceCloseOrderBody, ForceClosePositionBody, ForceClosePositionResultDoc,

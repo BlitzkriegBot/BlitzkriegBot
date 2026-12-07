@@ -19,7 +19,7 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { RefreshCw, LockOpen, Minus, Plug } from 'lucide-vue-next'
+import { RefreshCw, LockOpen, Minus, ShieldAlert, Play } from 'lucide-vue-next'
 import {
   api,
   type ExecutionPolicySectionDoc,
@@ -34,6 +34,7 @@ import Input from '@/components/ui/input/Input.vue'
 import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
+import ConfirmWordDialog from '@/components/ui/confirm/ConfirmWordDialog.vue'
 import SettingsRiskLimits from './SettingsRiskLimits.vue'
 import TradingWindowCard from '@/components/TradingWindowCard.vue'
 import LiveDiagnosticsCard from '@/components/LiveDiagnosticsCard.vue'
@@ -387,6 +388,41 @@ async function rollbackPolicy(): Promise<void> {
     policySaving.value = false
   }
 }
+
+// ── 全局急停开关（risk.kill / risk.resume）──────────────────────────────────
+const killSwitchActive = computed(() => store.snapshot?.stats?.tradingFrozen?.active === true)
+const killSwitchReason = computed(() => store.snapshot?.stats?.tradingFrozen?.reason ?? '')
+const killBusy = ref(false)
+const killConfirmOpen = ref(false)
+
+async function engageKillSwitch(): Promise<void> {
+  if (killBusy.value) return
+  killBusy.value = true
+  policyErr.value = null
+  try {
+    await api.riskKill('webui manual kill switch')
+    killConfirmOpen.value = false
+    await store.refresh()
+  } catch (e) {
+    policyErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    killBusy.value = false
+  }
+}
+
+async function liftKillSwitch(): Promise<void> {
+  if (killBusy.value) return
+  killBusy.value = true
+  policyErr.value = null
+  try {
+    await api.riskResume()
+    await store.refresh()
+  } catch (e) {
+    policyErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    killBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -568,6 +604,57 @@ async function rollbackPolicy(): Promise<void> {
         </div>
       </template>
     </SettingsRiskLimits>
+    <!-- 全局急停开关（risk.kill / risk.resume）：与 TUI `:kill` / `:resume` 同源。 -->
+    <Card class="mt-3.5" dense>
+      <CardHeader label="全局急停开关（Kill Switch）">
+        <template #title>
+          <ShieldAlert class="size-4 shrink-0" :class="killSwitchActive ? 'text-down' : 'text-primary'" />
+        </template>
+        <template #action>
+          <Button
+            v-if="killSwitchActive"
+            variant="up"
+            size="sm"
+            :disabled="killBusy"
+            @click="liftKillSwitch"
+          >
+            <Play class="size-3.5" />{{ killBusy ? '恢复中…' : '解除急停' }}
+          </Button>
+          <Button
+            v-else
+            variant="danger"
+            size="sm"
+            :disabled="killBusy"
+            @click="killConfirmOpen = true"
+          >
+            <ShieldAlert class="size-3.5" />立即急停
+          </Button>
+        </template>
+      </CardHeader>
+      <p class="mt-2 text-[11.5px] leading-snug text-muted-fg">
+        <template v-if="killSwitchActive">
+          <span class="font-semibold text-down">全局急停生效中</span>
+          <span v-if="killSwitchReason">（原因：{{ killSwitchReason }}）</span>
+          —— 内核已拒绝全部账户的新单入场，平仓退出仍照常执行。
+        </template>
+        <template v-else>
+          当前正常放行。触发急停后内核立即拦截全盘新单（平仓不受影响），需人工点击「解除急停」或在 TUI 执行 <span class="num">:resume</span> 恢复。
+        </template>
+      </p>
+    </Card>
+    <ConfirmWordDialog
+      v-model:open="killConfirmOpen"
+      word="KILL"
+      title="触发全局急停"
+      :lines="[
+        '将立即调用内核 risk.kill，拦截全部账户的新单入场（含策略与手动下单）。',
+        '已有持仓的止盈/止损与平仓通道保持放行，不会被阻断。',
+        '恢复交易需回到本页点击「解除急停」或在 TUI 执行 :resume。',
+      ]"
+      action-label="确认急停"
+      :busy="killBusy"
+      @confirm="engageKillSwitch"
+    />
     <LiveDiagnosticsCard />
     <TradingWindowCard />
   </div>

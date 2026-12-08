@@ -1,5 +1,6 @@
 //! Exit policy configuration, defaults, and static stop-loss / trail tables.
 
+use super::BookScalarView;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
@@ -136,12 +137,12 @@ pub struct ExitConfig {
 /// windows below are derived from (#268, item 3). It is the JUDGEMENT window:
 /// how old a remembered price may be before neither a stop nor a profit rule may
 /// judge on it.
-const QUOTE_TRUST_SEC: i64 = 30;
+pub(super) const QUOTE_TRUST_SEC: i64 = 30;
 
 /// The PRICING window: how old a book may be before its levels stop being
 /// quotable. Twice the judgement budget, because a book carries real levels
 /// while a remembered price has no one standing behind it.
-const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
+pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
 /// Default percentage stop width for hold-to-settlement strategies (`60%` —
 /// guarded by the 3 conditional stop-loss filters: `stop_min_time_left_sec = 60`,
@@ -274,7 +275,7 @@ impl Default for ExitConfig {
 /// Conditional stop-loss guard (time-window + spread filter): returns `true`
 /// when a protective `StopLoss` should be withheld to avoid dumping into
 /// last-minute or wide-spread hollow bid books.
-fn conditional_stop_blocked(
+pub(super) fn conditional_stop_blocked(
     cfg: &ExitConfig,
     time_left_sec: i64,
     book: Option<&dyn BookScalarView>,

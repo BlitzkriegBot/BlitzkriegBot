@@ -92,7 +92,10 @@ impl BookScalarView for BookView {
 }
 
 mod config;
+use config::conditional_stop_blocked;
 pub use config::*;
+#[cfg(test)]
+use config::{BOOK_TRUST_SEC, QUOTE_TRUST_SEC};
 
 // ── The taker-fee schedule lives in [`crate::exit_fees`] (issue #963: the
 // #780 file-size ratchet). Every external path is unchanged — the module is

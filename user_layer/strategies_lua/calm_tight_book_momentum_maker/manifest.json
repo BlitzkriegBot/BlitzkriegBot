@@ -1,0 +1,54 @@
+{
+  "name": "calm_tight_book_momentum_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "4153bb1b96660334272a2f5af2eee25a00209431b5aa244ad9fd754c2affa00b",
+  "author": "BlitzkriegBot",
+  "description": "Single-best-asset tight-spread (<= 0.02) confirmed momentum maker.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 20
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.68",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.82",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "20",
+      "min": "10",
+      "max": "110"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "100",
+      "min": "30",
+      "max": "120"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

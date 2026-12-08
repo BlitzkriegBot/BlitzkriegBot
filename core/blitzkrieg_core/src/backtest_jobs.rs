@@ -985,7 +985,7 @@ mod tests {
                     slippage_ticks: Some(1),
                     tick_ms: None,
                     tail_ms: None,
-                    strategies: Some(vec!["late_fav_lockin_maker".to_string()]),
+                    strategies: Some(vec!["calm_btc_anchor_drift_maker".to_string()]),
                     auto_route: Some(true),
                     lookback_days: Some(7),
                 },

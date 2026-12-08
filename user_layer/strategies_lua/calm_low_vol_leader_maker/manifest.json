@@ -1,0 +1,54 @@
+{
+  "name": "calm_low_vol_leader_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "37b35c1199c09ea114892ff38d624123545a05a998ac5b1c64a076c59f0ca17e",
+  "author": "BlitzkriegBot",
+  "description": "Single-best-asset low-volatility market leader maker with multi-asset consensus.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 20
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.66",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.82",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "20",
+      "min": "10",
+      "max": "110"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "100",
+      "min": "30",
+      "max": "120"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "name": "calm_trend_pullback_entry_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "007bcdd46b0054abd3ae1b655a2ba556445f53f2a65dcd458e1f4679ed349d0a",
+  "author": "BlitzkriegBot",
+  "description": "Single-best-asset strong-trend value entry in 0.58-0.74 band.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 30
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.58",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.74",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "30",
+      "min": "10",
+      "max": "110"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "120",
+      "min": "30",
+      "max": "120"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

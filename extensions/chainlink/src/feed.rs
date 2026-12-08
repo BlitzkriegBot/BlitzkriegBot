@@ -64,7 +64,7 @@ pub struct ChainlinkTick {
 }
 
 /// Polymarket L2 CLOB credentials for PolyBolt authentication.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct ClobCreds {
     api_key: String,
     secret: String,
@@ -485,8 +485,13 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
     let mut attempt: u32 = 0;
     let mut public_source_idx: usize = 0;
     let mut polybolt_backoff_until: Option<Instant> = None;
+    let mut last_rejected_creds: Option<ClobCreds> = None;
     loop {
         let creds = ClobCreds::from_env();
+        if creds.is_some() && last_rejected_creds.as_ref() != creds.as_ref() {
+            polybolt_backoff_until = None;
+            last_rejected_creds = None;
+        }
         let polybolt_ready =
             creds.is_some() && polybolt_backoff_until.is_none_or(|until| Instant::now() >= until);
         let outcome = if polybolt_ready {
@@ -515,7 +520,8 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                 target: "chainlink",
                 "using credential-free public spot 60s TWAP fallback (source={source:?}); set POLYMARKET_API_KEY/POLYMARKET_SECRET/POLYMARKET_PASSPHRASE for official PolyBolt price.crypto.twap"
             );
-            let res = run_public_spot_session(&host, source, &assets).await;
+            let res =
+                run_public_spot_session(&host, source, &assets, last_rejected_creds.as_ref()).await;
             if matches!(res, SessionEnd::Error) {
                 public_source_idx = public_source_idx.wrapping_add(1);
             }
@@ -523,11 +529,17 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
         };
 
         match outcome {
+            SessionEnd::CredentialsHotReloaded => {
+                polybolt_backoff_until = None;
+                last_rejected_creds = None;
+                attempt = 0;
+            }
             SessionEnd::AuthRejected(reason) => {
                 tracing::warn!(
                     target: "chainlink",
                     "PolyBolt rejected credentials/policy ({reason}); falling back to public spot 60s TWAP for 5m before retrying PolyBolt"
                 );
+                last_rejected_creds = creds;
                 polybolt_backoff_until = Some(Instant::now() + Duration::from_secs(300));
                 attempt = 0;
             }
@@ -572,6 +584,7 @@ async fn run_public_spot_session(
     host: &std::sync::Arc<dyn MarketHost>,
     source: PublicSpotSource,
     assets: &[String],
+    rejected_creds: Option<&ClobCreds>,
 ) -> SessionEnd {
     let started = Instant::now();
     let url = match source {
@@ -611,6 +624,10 @@ async fn run_public_spot_session(
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
 
+    let mut cred_poll = tokio::time::interval(Duration::from_secs(2));
+    cred_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cred_poll.tick().await;
+
     let mut last_data_rx = Instant::now();
     let mut saw_tick = false;
     let allowed_assets = rtds_allowed_assets(assets);
@@ -622,6 +639,17 @@ async fn run_public_spot_session(
             .checked_sub(last_data_rx.elapsed())
             .unwrap_or(Duration::ZERO);
         tokio::select! {
+            _ = cred_poll.tick() => {
+                if let Some(fresh) = ClobCreds::from_env()
+                    && rejected_creds != Some(&fresh)
+                {
+                    tracing::info!(
+                        target: "chainlink",
+                        "PolyBolt L2 credentials hot-loaded into process env — upgrading from public spot ({source:?}) fallback to official PolyBolt price.crypto.twap"
+                    );
+                    return SessionEnd::CredentialsHotReloaded;
+                }
+            }
             _ = ping.tick() => {
                 if let Err(e) = write.send(Message::Ping(Vec::new().into())).await {
                     tracing::warn!(target: "chainlink", "public spot ({source:?}) ping failed: {e}");
@@ -693,6 +721,7 @@ async fn run_public_spot_session(
 }
 
 enum SessionEnd {
+    CredentialsHotReloaded,
     AuthRejected(String),
     ServerDrain,
     HealthyThenDisconnected,

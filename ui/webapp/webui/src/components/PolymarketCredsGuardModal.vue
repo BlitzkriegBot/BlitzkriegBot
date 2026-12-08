@@ -128,13 +128,14 @@ async function submit(): Promise<void> {
     })
     if (res.error) throw new Error(res.error)
     const count = res.written?.length ?? Object.keys(vars).length
-    okMsg.value = `已加密保存 ${count} 项 Polymarket L2 凭证至内核。请重启 blitzkrieg-core 核心进程使新凭证生效。`
+    okMsg.value = `已加密保存 ${count} 项 Polymarket L2 凭证并热加载至内核，无需重启核心进程（Chainlink 将自动切换至官方 PolyBolt 60s TWAP）。`
     savedThisSession.value = true
     draft.value = {
       POLYMARKET_API_KEY: '',
       POLYMARKET_SECRET: '',
       POLYMARKET_PASSPHRASE: '',
     }
+    await checkCredentials()
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -260,8 +261,7 @@ onMounted(() => {
                 <code class="font-mono text-fg">createOrDeriveApiKey()</code>，从钱包私钥自动派生上述三项 L2 凭证。
               </li>
               <li>
-                将三项分别填入上方输入框点击「保存凭证」（或手动写入项目根目录
-                <code class="font-mono text-fg">.env</code> 文件），然后<strong>重启核心进程</strong>即可生效。
+                将三项分别填入上方输入框点击「保存凭证」，内核会加密持久化并<strong>热加载立即生效（无需重启核心进程）</strong>；Chainlink 喂价将在 2 秒内自动切换至官方 PolyBolt 60s TWAP。
               </li>
             </ol>
           </div>

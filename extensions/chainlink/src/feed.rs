@@ -61,6 +61,59 @@ const RTDS_DATA_IDLE_TIMEOUT_SEC: u64 = 20;
 fn is_spot_tick_stale(trade_time_ms: i64, local_now_ms: i64) -> bool {
     trade_time_ms > 0 && local_now_ms.saturating_sub(trade_time_ms) > MAX_SPOT_TRADE_TIME_LAG_MS
 }
+
+/// Shared fresh-tick liveness watchdog for all spot WebSocket sessions
+/// (PolyBolt, RTDS, and Public Spot). Transport PING/PONG frames and lagged
+/// ticks never refresh `last_data_rx`, preventing zombie fake-healthy streams.
+struct SpotDataWatchdog {
+    timeout: Duration,
+    last_data_rx: Instant,
+    saw_tick: bool,
+    label: &'static str,
+}
+
+impl SpotDataWatchdog {
+    fn new(timeout_secs: u64, label: &'static str) -> Self {
+        Self {
+            timeout: Duration::from_secs(timeout_secs),
+            last_data_rx: Instant::now(),
+            saw_tick: false,
+            label,
+        }
+    }
+
+    fn remaining_idle(&self) -> Duration {
+        self.timeout
+            .checked_sub(self.last_data_rx.elapsed())
+            .unwrap_or(Duration::ZERO)
+    }
+
+    fn accept_tick(&mut self, trade_time_ms: i64, local_now_ms: i64, asset: &str) -> bool {
+        if is_spot_tick_stale(trade_time_ms, local_now_ms) {
+            tracing::warn!(
+                target: "chainlink",
+                source = self.label,
+                asset,
+                trade_time_ms,
+                local_now_ms,
+                max_lag_ms = MAX_SPOT_TRADE_TIME_LAG_MS,
+                "dropping stale spot tick"
+            );
+            return false;
+        }
+        let silence_ms = self.last_data_rx.elapsed().as_millis();
+        if self.saw_tick && silence_ms >= WS_SILENCE_LOG_MS {
+            tracing::warn!(
+                target: "chainlink",
+                source = self.label,
+                "ws gap silence_ms={silence_ms} asset={asset}"
+            );
+        }
+        self.saw_tick = true;
+        self.last_data_rx = Instant::now();
+        true
+    }
+}
 const WS_SILENCE_LOG_MS: u128 = 5_000;
 /// Prefer native RTDS `crypto_prices_twap_sixty` when it ticked within this window.
 const NATIVE_TWAP_PRECEDENCE_MS: i64 = 10_000;
@@ -748,16 +801,13 @@ async fn run_public_spot_session(
     cred_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     cred_poll.tick().await;
 
-    let mut last_data_rx = Instant::now();
-    let mut saw_tick = false;
+    let mut watchdog = SpotDataWatchdog::new(RTDS_DATA_IDLE_TIMEOUT_SEC, "public_spot");
     let allowed_assets = rtds_allowed_assets(assets);
     let mut twap_windows: HashMap<String, TwapWindow> = HashMap::new();
     let mut last_emit_ms: HashMap<String, i64> = HashMap::new();
 
     loop {
-        let idle = Duration::from_secs(RTDS_DATA_IDLE_TIMEOUT_SEC)
-            .checked_sub(last_data_rx.elapsed())
-            .unwrap_or(Duration::ZERO);
+        let idle = watchdog.remaining_idle();
         tokio::select! {
             _ = cred_poll.tick() => {
                 let fresh_pk = private_key_from_env();
@@ -798,8 +848,9 @@ async fn run_public_spot_session(
                             PublicSpotSource::Coinbase => parse_coinbase_public_frame(&txt, now),
                         };
                         if let Some(tick) = parsed {
-                            let silence_ms = last_data_rx.elapsed().as_millis();
-                            last_data_rx = Instant::now();
+                            if !watchdog.accept_tick(tick.trade_time, now, &tick.asset) {
+                                continue;
+                            }
                             if !allowed_assets.is_empty() && !allowed_assets.contains(&tick.asset) {
                                 continue;
                             }
@@ -810,14 +861,6 @@ async fn run_public_spot_session(
                                 .is_none_or(|&prev| now.saturating_sub(prev) >= PUBLIC_SPOT_EMIT_MIN_MS);
                             if should_emit && let Some(avg) = win.twap_60s(tick.trade_time) {
                                 last_emit_ms.insert(tick.asset.clone(), now);
-                                if saw_tick && silence_ms >= WS_SILENCE_LOG_MS {
-                                    tracing::warn!(
-                                        target: "chainlink",
-                                        "public spot ({source:?}) gap silence_ms={silence_ms} asset={}",
-                                        tick.asset
-                                    );
-                                }
-                                saw_tick = true;
                                 host.on_spot(SpotUpdate {
                                     asset: tick.asset,
                                     price: avg,
@@ -946,13 +989,10 @@ async fn run_polybolt_session(
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
 
-    let mut last_data_rx = Instant::now();
-    let mut saw_tick = false;
+    let mut watchdog = SpotDataWatchdog::new(POLYBOLT_DATA_IDLE_TIMEOUT_SEC, "polybolt");
 
     loop {
-        let idle = Duration::from_secs(POLYBOLT_DATA_IDLE_TIMEOUT_SEC)
-            .checked_sub(last_data_rx.elapsed())
-            .unwrap_or(Duration::ZERO);
+        let idle = watchdog.remaining_idle();
         tokio::select! {
             _ = ping.tick() => {
                 if let Err(e) = write.send(Message::text(r#"{"op":"ping"}"#)).await {
@@ -1002,27 +1042,9 @@ async fn run_polybolt_session(
                         }
                         if let Some(tick) = parsed.as_ref().and_then(parse_polybolt_value) {
                             let local_now = blitzkrieg_bk_contract::net::now_ms();
-                            if is_spot_tick_stale(tick.trade_time, local_now) {
-                                tracing::warn!(
-                                    target: "chainlink",
-                                    asset = %tick.asset,
-                                    trade_time_ms = tick.trade_time,
-                                    local_now_ms = local_now,
-                                    max_lag_ms = MAX_SPOT_TRADE_TIME_LAG_MS,
-                                    "dropping stale polybolt spot tick"
-                                );
+                            if !watchdog.accept_tick(tick.trade_time, local_now, &tick.asset) {
                                 continue;
                             }
-                            let silence_ms = last_data_rx.elapsed().as_millis();
-                            if saw_tick && silence_ms >= WS_SILENCE_LOG_MS {
-                                tracing::warn!(
-                                    target: "chainlink",
-                                    "ws gap silence_ms={silence_ms} asset={}",
-                                    tick.asset
-                                );
-                            }
-                            saw_tick = true;
-                            last_data_rx = Instant::now();
                             host.on_spot(SpotUpdate {
                                 asset: tick.asset,
                                 price: tick.price,
@@ -1098,16 +1120,13 @@ async fn run_rtds_session(
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
 
-    let mut last_data_rx = Instant::now();
-    let mut saw_tick = false;
+    let mut watchdog = SpotDataWatchdog::new(RTDS_DATA_IDLE_TIMEOUT_SEC, "rtds");
     let allowed_assets = rtds_allowed_assets(assets);
     let mut twap_windows: HashMap<String, TwapWindow> = HashMap::new();
     let mut last_native_twap_ms: HashMap<String, i64> = HashMap::new();
 
     loop {
-        let idle = Duration::from_secs(RTDS_DATA_IDLE_TIMEOUT_SEC)
-            .checked_sub(last_data_rx.elapsed())
-            .unwrap_or(Duration::ZERO);
+        let idle = watchdog.remaining_idle();
         tokio::select! {
             _ = ping.tick() => {
                 if let Err(e) = write.send(Message::text("PING")).await {
@@ -1147,15 +1166,16 @@ async fn run_rtds_session(
                             break;
                         }
                         if let Some(parsed) = parse_rtds_frame(&txt) {
-                            let silence_ms = last_data_rx.elapsed().as_millis();
-                            last_data_rx = Instant::now();
-                            let tick_asset = match &parsed {
-                                RtdsTick::Twap60(t) | RtdsTick::RawChainlink(t) => &t.asset,
+                            let now = blitzkrieg_bk_contract::net::now_ms();
+                            let (tick_asset, tick_time) = match &parsed {
+                                RtdsTick::Twap60(t) | RtdsTick::RawChainlink(t) => (&t.asset, t.trade_time),
                             };
+                            if !watchdog.accept_tick(tick_time, now, tick_asset) {
+                                continue;
+                            }
                             if !allowed_assets.is_empty() && !allowed_assets.contains(tick_asset) {
                                 continue;
                             }
-                            let now = blitzkrieg_bk_contract::net::now_ms();
                             let emit = match parsed {
                                 RtdsTick::Twap60(tick) => {
                                     last_native_twap_ms.insert(tick.asset.clone(), now);

@@ -325,8 +325,8 @@ function bk_evaluate()
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.80)
-    local max_px = num_param(params, "max_px", 0.95)
-    local min_tl = int_param(params, "min_time_left", 15)
+    local max_px = num_param(params, "max_px", 0.96)
+    local min_tl = int_param(params, "min_time_left", 20)
     local max_tl = int_param(params, "max_time_left", 100)
     local max_spread = num_param(params, "max_spread", 0.03)
     local max_entries = int_param(params, "max_entries_per_round", 1)

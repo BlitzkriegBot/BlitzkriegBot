@@ -1,17 +1,17 @@
 {
   "name": "panic_cascade_4asset_crush_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c97c0bdd54692443006d122b0e95c0c360bb02931c6383ea72c63616374419da",
+  "sha256": "6b48caa19a7b1548017f3737aa7c4f709d5d84cceda22dd5e3885a7e8769eaa8",
   "author": "BlitzkriegBot",
-  "description": "[Extreme Panic (25-250s Left)] Panic-exempt pure Maker (0.45-0.88) firing during synchronized multi-asset cascades (>= 3 assets >= 10 bps in 15s, target >= 12 bps & 5s >= 3 bps). [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Extreme Panic (25-250s Left)] Panic-exempt pure Maker (0.45-0.88) firing during synchronized multi-asset cascades (>= 3 assets >= 10 bps in 15s, target >= 12 bps & 5s >= 3 bps). [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 75
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "75",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "195",
       "min": "30",
       "max": "295"
     },

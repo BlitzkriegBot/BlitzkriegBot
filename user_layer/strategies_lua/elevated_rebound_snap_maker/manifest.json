@@ -1,11 +1,11 @@
 {
   "name": "elevated_rebound_snap_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "b6405bdd5a11180b021ef7f8a24a1960149debdaa98787c2c0d7f346fdd90020",
+  "sha256": "f3310492b5d2e645790d4f6a05bc87c19b95e35f5a807da92e1109a8a395d41b",
   "author": "BlitzkriegBot",
-  "description": "[Elevated Volatility (40-210s Left)] Elevated-volatility pure Maker (0.44-0.84) catching >= 0.04 off-low book rebounds once spot confirms >= 8 bps (15s) and >= 2 bps (5s) in vol60 >= 14 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Elevated Volatility (40-210s Left)] Elevated-volatility pure Maker (0.44-0.84) catching >= 0.04 off-low book rebounds once spot confirms >= 8 bps (15s) and >= 2 bps (5s) in vol60 >= 14 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {

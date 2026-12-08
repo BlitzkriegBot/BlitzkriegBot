@@ -1,40 +1,40 @@
 {
   "name": "calm_open_18bps_trend_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e80a3fcbdfae1771c9cef04b4802597d956ece621c33b7eca9463e39b5095a8e",
+  "sha256": "1b1eb9932d228fd58f3a2cc2214c9ae26ffdcd89f68c0da10dc35b6144b21583",
   "author": "BlitzkriegBot",
-  "description": "[Normal (45-225s Left)] Mid-round Maker (0.50-0.88) when round open drift >= 18 bps with >= 6 bps (15s) and >= 2 bps (5s). [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal (45-225s Left)] Mid-round Maker (0.50-0.88) when round open drift >= 18 bps with >= 6 bps (15s) and >= 2 bps (5s). [Early-Round Shock Favorite: 0.80-0.96, 150-270s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 150
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.25",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.96",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "150",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "270",
       "min": "30",
       "max": "295"
     },

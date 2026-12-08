@@ -1,17 +1,17 @@
 {
   "name": "calm_eth_30s_lead_all_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "21608843ee0d59a05b14b3e269c4402e37782767f40eb6c21574b6b18322304f",
+  "sha256": "8000e5942f347702afc1a5ddea67f53a611a9b2b77b0b153c649308877b6b7aa",
   "author": "BlitzkriegBot",
-  "description": "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when ETH leads >= 14 bps (30s) & >= 7 bps (15s) and target 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 45-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when ETH leads >= 14 bps (30s) & >= 7 bps (15s) and target 5s >= 2 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 45
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
@@ -28,7 +28,7 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "45",
+      "default": "30",
       "min": "10",
       "max": "280"
     },

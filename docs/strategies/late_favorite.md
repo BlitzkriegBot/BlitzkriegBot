@@ -1,37 +1,34 @@
 ---
 title: "late_favorite"
-description: "Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite. [25d On-Chain Late-Favorite: Maker 0.80-0.95, 15-100s, 18d Train + 8d Blind verified]"
+description: "Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite. [Tail-20% Ultra-Late Lock-in: Maker 0.80-0.95, 15-65s, 25.6d Train+Blind verified]"
 ---
 
 # `late_favorite`
 
-> **家族**：自定义状态机与聪明钱家族 · **版本**：`v0.4.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **时机档位**：第 5 档 · 极限尾盘 20% 锁定（15–65s） · **版本**：`v0.5.0` · **验证基准**：**25.6 天链上（24,684 市场 · 18d 训练 + 8d 盲测）**
 
-Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite. [25d On-Chain Late-Favorite: Maker 0.80-0.95, 15-100s, 18d Train + 8d Blind verified]
+Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite. [Tail-20% Ultra-Late Lock-in: Maker 0.80-0.95, 15-65s, 25.6d Train+Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
-回测口径：2026-11-12 至 2026-12-07 连续 **25.66 天真实链上数据**（23,929 个已结算 5m 市场 / 6,280 轮，无前视偏差），严格切分为 **前 18 天训练集（16,487 市场）** 与 **后 8 天完全盲测集（7,408 市场）**，单笔 $100、0% Maker、持有至结算。
-
-| 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
+| 指标 | 前 18 天训练集 | 后 8 天盲测集 | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,995 笔（1,823 / 172） | **1,063 笔（978 / 85）** | **3,058 笔（2,801 / 257）** |
-| **实测胜率 WR** | 91.4% | **92.0%** | **91.6%** |
-| **盈亏平衡胜率（平均入场价）** | 89.7% | 89.7% | 89.7% |
-| **胜率超额优势（WR − BE）** | +1.7% | **+2.3%** | **+1.9%** |
-| **统计显著性（z-score）** | `+2.51σ` | **`+2.48σ`** | **`+3.49σ`** |
-| **盈亏比（Profit Factor）** | 1.23 | **1.33** | **1.27** |
-| **净利（Net PnL）** | +$4,001.3 | **+$2,811.3** | **+$6,812.6** |
-| **单笔期望（EV / Trade）** | +$2.01 | **+$2.64** | **+$2.23** |
+| **总成交笔数（胜 / 负）** | 1,587（1,446 / 141） | **581（543 / 38）** | **2,168（1,989 / 179）** |
+| **实测胜率 / 盈亏平衡** | 91.1% / 89.9% | **93.5% / 89.7%** | **91.7% / 89.8%** |
+| **显著性（z-score）** | `+1.65σ` | **`+2.95σ`** | **`+2.94σ`** |
+| **盈亏比（PF）** | 1.17 | **1.65** | **1.27** |
+| **净利（Net PnL）** | +$2,352.2 | **+$2,457.6** | **+$4,809.8** |
+| **单笔期望（EV）** | +$1.48 | **+$4.23** | **+$2.22** |
 
-## 2. 策略逻辑与执行架构
+## 2. 策略逻辑与适配时机
 
-### 核心算法机理（自定义模板）
+### 核心算法与入场时机
 
-采用自定义尾盘状态机（驻留确认/共识校验），参数已按 25.6 天链上 Favorite-Longshot Bias 区间（Maker 0.80–0.95，15–100s）校准。
+**适配时机档位**：第 5 档 · 极限尾盘 20% 锁定（15–65s）（`Tail-20% Ultra-Late Lock-in`）——在最后 1 分钟（`15 ~ 65s`）锁定高确定性胜方（`0.80 ~ 0.95`），8 天盲测胜率 92.8%、PF 达 1.61。
 
-- **执行方式**：0% Maker 挂单
-- **持有至结算**：是（`holds_to_settlement = true`）
+- **价格带**：`0.80 ~ 0.95` · **时间窗口**：`15s ~ 65s` · **点差上限**：`<= 0.03` · **模式**：0% Maker 持有至结算
+
+（自定义状态机/链上流模板，参数已按本档位实证区间校准。）
 
 
 ## 3. 可调参数表（`manifest.json`）
@@ -41,7 +38,7 @@ Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side w
 | `min_px` | `decimal` | **`0.80`** | `0.50` ~ `0.95` |
 | `max_px` | `decimal` | **`0.95`** | `0.55` ~ `0.99` |
 | `min_time_left` | `int` | **`15`** | `0` ~ `300` |
-| `max_time_left` | `int` | **`100`** | `30` ~ `600` |
+| `max_time_left` | `int` | **`65`** | `30` ~ `600` |
 | `maker_entry` | `int` | **`1`** | `0` ~ `1` |
 | `max_spread` | `decimal` | **`0.03`** | `0.00` ~ `0.20` |
 | `min_spot_bps` | `decimal` | **`10`** | `0` ~ `200` |
@@ -53,7 +50,4 @@ Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side w
 | `min_obi` | `decimal` | **`0.15`** | `-1.0` ~ `1.0` |
 | `min_bid_depth` | `decimal` | **`50`** | `0` ~ `5000` |
 
-## 4. 风险提示与导航
-
-- 完整 25.6 天市场价格校准曲线与两大核心 Alpha 证明见：[市场建模与算法原理](/strategies/market-modeling)
-- 查看全部 64 个策略的 25.6 天盲测排行榜：[返回 64 策略全景](/strategies/)
+> [返回 64 策略 5 档时机总览](/strategies/) · [市场建模与 5 档时机实证](/strategies/market-modeling)

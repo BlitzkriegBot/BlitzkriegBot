@@ -1,11 +1,11 @@
 {
   "name": "panic_btc_eth_crash_sync_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "eef6c26227c906ab0d0f9a47d9a41e7a9ba377a33592772fb5035ae733a64d7a",
+  "sha256": "d615c3d069dde1388138fb6f19a18ebd6c6c4b4ad2b4fa16bea01548610ba515",
   "author": "BlitzkriegBot",
-  "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.48-0.88) when BTC & ETH both displace >= 12 bps (15s) and self 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.48-0.88) when BTC & ETH both displace >= 12 bps (15s) and self 5s >= 2 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 60-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.25",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },

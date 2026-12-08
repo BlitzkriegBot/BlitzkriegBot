@@ -1,11 +1,11 @@
 {
   "name": "panic_tri_30s_cascade_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "93405a0ffd6679ac9ba192c77d78551a264898814d3d0b5d351c9f20cd2e6dd1",
+  "sha256": "18dc2868202a1716daa9dbe83af54118ad3051539db130496799a58cebe3684a",
   "author": "BlitzkriegBot",
-  "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.46-0.89) when BTC+ETH+SOL all surge >= 10 bps (30s), self 30s >= 16 bps, 5s >= 3 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.46-0.89) when BTC+ETH+SOL all surge >= 10 bps (30s), self 30s >= 16 bps, 5s >= 3 bps. [Mid-Round Contrarian Rebound: 0.26-0.42, 60-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "200",
       "min": "30",
       "max": "295"
     },

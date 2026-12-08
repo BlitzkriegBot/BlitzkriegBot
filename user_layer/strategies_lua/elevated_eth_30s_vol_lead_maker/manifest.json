@@ -1,17 +1,17 @@
 {
   "name": "elevated_eth_30s_vol_lead_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "2357cff5974f17e454fa59c9a33087078dcb633bc5dde755472e1cf82557def1",
+  "sha256": "11642107bca40eb46b310e434c01c0f5bdf7f4cc2c2c5331b3cf8cd0b0ad4011",
   "author": "BlitzkriegBot",
-  "description": "[Elevated (40-225s Left)] Elevated-vol Maker (0.48-0.87) when vol60 >= 12 bps, ETH 30s >= 14 bps, ETH 15s >= 7 bps, and self 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Elevated (40-225s Left)] Elevated-vol Maker (0.48-0.87) when vol60 >= 12 bps, ETH 30s >= 14 bps, ETH 15s >= 7 bps, and self 5s >= 2 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
@@ -28,7 +28,7 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "30",
       "min": "10",
       "max": "280"
     },

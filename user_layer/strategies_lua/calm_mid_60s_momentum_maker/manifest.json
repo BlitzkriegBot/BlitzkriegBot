@@ -1,11 +1,11 @@
 {
   "name": "calm_mid_60s_momentum_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "a112226ecdc24387221de976106ba5a3e4097831f76196ea060c7d7dd6e52813",
+  "sha256": "f4815e54b14c288239316b412eadcd690d02efa835b7a8dd301840863ff2215b",
   "author": "BlitzkriegBot",
-  "description": "[Normal Mid (60-195s Left)] Mid-round pure Maker (0.50-0.86) riding 60s persistent spot trends (>= 12 bps) reinforced by 15s (>= 6 bps) and 5s (>= 2 bps) flow. [25d On-Chain Late-Favorite Lock-in: 0.80-0.95, 15-100s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal Mid (60-195s Left)] Mid-round pure Maker (0.50-0.86) riding 60s persistent spot trends (>= 12 bps) reinforced by 15s (>= 6 bps) and 5s (>= 2 bps) flow. [Tail-33% Favorite Lock-in: 0.80-0.96, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.96",
       "min": "0.05",
       "max": "0.98"
     },

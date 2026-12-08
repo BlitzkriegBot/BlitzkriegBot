@@ -1,17 +1,17 @@
 {
   "name": "panic_flight_winner_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "a84d277fb3d95af61e624ec03221307dce2463151991b787128a6300f0327d5c",
+  "sha256": "937d94ba6751b1e1059c0f881c0dc62d3741f27fb9829a57d628038f080e03b5",
   "author": "BlitzkriegBot",
-  "description": "[Panic / Extreme Volatility (vol60 >= 25 bps)] During extreme volatility (vol60 >= 25 bps), enters 0.60-0.92 surviving favorite backed by >= 10 bps open spot lead as pure Maker. [25d On-Chain Late-Favorite Lock-in: 0.80-0.96, 15-100s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Panic / Extreme Volatility (vol60 >= 25 bps)] During extreme volatility (vol60 >= 25 bps), enters 0.60-0.92 surviving favorite backed by >= 10 bps open spot lead as pure Maker. [Tail-33% Favorite Lock-in: 0.80-0.95, 20-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 15
+    "timing_min_time_left_sec": 20
   },
   "tunables": {
     "min_px": {
@@ -22,13 +22,13 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.96",
+      "default": "0.95",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "15",
+      "default": "20",
       "min": "10",
       "max": "280"
     },

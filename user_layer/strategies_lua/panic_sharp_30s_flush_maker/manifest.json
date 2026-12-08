@@ -1,17 +1,17 @@
 {
   "name": "panic_sharp_30s_flush_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "73c0286956ad1dc8b24de726eb8ec93ec1e1db57190decd275236eaa7601181a",
+  "sha256": "d27ec2cf80bcf6c589fb0e527511739a99fec4cb75cfa195c6634b1b7a58fc9e",
   "author": "BlitzkriegBot",
-  "description": "[Extreme Panic (25-240s Left)] Panic-exempt pure Maker (0.48-0.88) following violent 30s spot flushes (>= 18 bps) confirmed by 15s (>= 10 bps) and 5s (>= 2 bps). [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Extreme Panic (25-240s Left)] Panic-exempt pure Maker (0.48-0.88) following violent 30s spot flushes (>= 18 bps) confirmed by 15s (>= 10 bps) and 5s (>= 2 bps). [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 75
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "75",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "195",
       "min": "30",
       "max": "295"
     },

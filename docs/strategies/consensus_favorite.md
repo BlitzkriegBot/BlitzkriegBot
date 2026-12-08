@@ -1,37 +1,34 @@
 ---
 title: "consensus_favorite"
-description: "Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement. [25d On-Chain Late-Favorite: Maker 0.80-0.95, 15-100s, 18d Train + 8d Blind verified]"
+description: "Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement. [Tail-33% Favorite Lock-in: Maker 0.80-0.95, 15-100s, 25.6d Train+Blind verified]"
 ---
 
 # `consensus_favorite`
 
-> **家族**：自定义状态机与聪明钱家族 · **版本**：`v0.4.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **时机档位**：第 4 档 · 尾盘 33% 胜率锁定（15–100s） · **版本**：`v0.5.0` · **验证基准**：**25.6 天链上（24,684 市场 · 18d 训练 + 8d 盲测）**
 
-Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement. [25d On-Chain Late-Favorite: Maker 0.80-0.95, 15-100s, 18d Train + 8d Blind verified]
+Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement. [Tail-33% Favorite Lock-in: Maker 0.80-0.95, 15-100s, 25.6d Train+Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
-回测口径：2026-11-12 至 2026-12-07 连续 **25.66 天真实链上数据**（23,929 个已结算 5m 市场 / 6,280 轮，无前视偏差），严格切分为 **前 18 天训练集（16,487 市场）** 与 **后 8 天完全盲测集（7,408 市场）**，单笔 $100、0% Maker、持有至结算。
-
-| 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
+| 指标 | 前 18 天训练集 | 后 8 天盲测集 | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,995 笔（1,823 / 172） | **1,063 笔（978 / 85）** | **3,058 笔（2,801 / 257）** |
-| **实测胜率 WR** | 91.4% | **92.0%** | **91.6%** |
-| **盈亏平衡胜率（平均入场价）** | 89.7% | 89.7% | 89.7% |
-| **胜率超额优势（WR − BE）** | +1.7% | **+2.3%** | **+1.9%** |
-| **统计显著性（z-score）** | `+2.51σ` | **`+2.48σ`** | **`+3.49σ`** |
-| **盈亏比（Profit Factor）** | 1.23 | **1.33** | **1.27** |
+| **总成交笔数（胜 / 负）** | 1,995（1,823 / 172） | **1,063（978 / 85）** | **3,058（2,801 / 257）** |
+| **实测胜率 / 盈亏平衡** | 91.4% / 89.7% | **92.0% / 89.7%** | **91.6% / 89.7%** |
+| **显著性（z-score）** | `+2.51σ` | **`+2.48σ`** | **`+3.49σ`** |
+| **盈亏比（PF）** | 1.23 | **1.33** | **1.27** |
 | **净利（Net PnL）** | +$4,001.3 | **+$2,811.3** | **+$6,812.6** |
-| **单笔期望（EV / Trade）** | +$2.01 | **+$2.64** | **+$2.23** |
+| **单笔期望（EV）** | +$2.01 | **+$2.64** | **+$2.23** |
 
-## 2. 策略逻辑与执行架构
+## 2. 策略逻辑与适配时机
 
-### 核心算法机理（自定义模板）
+### 核心算法与入场时机
 
-采用自定义尾盘状态机（驻留确认/共识校验），参数已按 25.6 天链上 Favorite-Longshot Bias 区间（Maker 0.80–0.95，15–100s）校准。
+**适配时机档位**：第 4 档 · 尾盘 33% 胜率锁定（15–100s）（`Tail-33% Favorite Lock-in`）——在最后 100 秒内吃二元期权 Favorite-Longshot Bias（`0.80 ~ 0.96`, `sr30 >= 0`），双阶段均超 +2.2σ。
 
-- **执行方式**：0% Maker 挂单
-- **持有至结算**：是（`holds_to_settlement = true`）
+- **价格带**：`0.80 ~ 0.95` · **时间窗口**：`15s ~ 100s` · **点差上限**：`<= 0.03` · **模式**：0% Maker 持有至结算
+
+（自定义状态机/链上流模板，参数已按本档位实证区间校准。）
 
 
 ## 3. 可调参数表（`manifest.json`）
@@ -55,7 +52,4 @@ Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, b
 | `min_obi` | `decimal` | **`0.15`** | `-1.0` ~ `1.0` |
 | `min_bid_depth` | `decimal` | **`50`** | `0` ~ `5000` |
 
-## 4. 风险提示与导航
-
-- 完整 25.6 天市场价格校准曲线与两大核心 Alpha 证明见：[市场建模与算法原理](/strategies/market-modeling)
-- 查看全部 64 个策略的 25.6 天盲测排行榜：[返回 64 策略全景](/strategies/)
+> [返回 64 策略 5 档时机总览](/strategies/) · [市场建模与 5 档时机实证](/strategies/market-modeling)

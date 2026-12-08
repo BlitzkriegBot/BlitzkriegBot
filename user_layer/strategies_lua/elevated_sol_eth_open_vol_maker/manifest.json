@@ -1,40 +1,40 @@
 {
   "name": "elevated_sol_eth_open_vol_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "fc1045529407b0d5bbdd151d7efa9aa7eae97703ed467fb6e5fe098a04e6df9a",
+  "sha256": "3201170656418604f45faba7e70f1fe179ef5e9112ee6cd9d04ae4e4c4099c95",
   "author": "BlitzkriegBot",
-  "description": "[Elevated (40-225s Left)] Elevated-vol Maker (0.46-0.86) when vol60 >= 12 bps, ETH & SOL open >= 12 bps, and self 15s >= 6 bps & 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 45-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Elevated (40-225s Left)] Elevated-vol Maker (0.46-0.86) when vol60 >= 12 bps, ETH & SOL open >= 12 bps, and self 15s >= 6 bps & 5s >= 2 bps. [Early-Round Shock Favorite: 0.80-0.95, 160-270s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 45
+    "timing_min_time_left_sec": 160
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.95",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "45",
+      "default": "160",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "270",
       "min": "30",
       "max": "295"
     },

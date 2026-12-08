@@ -1,17 +1,17 @@
 {
   "name": "calm_mid_30s_breakout_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "43c453177f1ebe7ec8771679f6e97b4906a4672ead96300cbac249ace22edd1d",
+  "sha256": "3ea08efc8322a7ddc624da4729e8e098b067ec0e3b6c339c780c7af64d7d300f",
   "author": "BlitzkriegBot",
-  "description": "[Normal Mid (70-210s Left)] Mid-round pure Maker (0.48-0.84) capturing sustained multi-horizon spot breakouts (30s >= 12 bps, 15s >= 7 bps, 5s >= 2 bps). [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal Mid (70-210s Left)] Mid-round pure Maker (0.48-0.84) capturing sustained multi-horizon spot breakouts (30s >= 12 bps, 15s >= 7 bps, 5s >= 2 bps). [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 70
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "70",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "200",
       "min": "30",
       "max": "295"
     },

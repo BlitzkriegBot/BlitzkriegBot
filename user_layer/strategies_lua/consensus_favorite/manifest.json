@@ -1,11 +1,11 @@
 {
   "name": "consensus_favorite",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
   "sha256": "61fe6bdb9627ea0d02691fb19fa118f340eb1949ffea9b9f1db356fbd569cc48",
   "author": "BlitzkriegBot",
-  "description": "Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement. [25d On-Chain Late-Favorite: Maker 0.80-0.95, 15-100s, 18d Train + 8d Blind verified]",
+  "description": "Multi-asset aligned-direction favorite for 5m binary rounds. With 30-90s left, buys the favorite priced inside 0.90-0.94 when >= 3 assets agree at >= 0.88 and directional spot cushion >= min_spot_buffer_bps (default 8 bps), then holds to settlement. [Tail-33% Favorite Lock-in: Maker 0.80-0.95, 15-100s, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {

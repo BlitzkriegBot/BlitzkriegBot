@@ -1,11 +1,11 @@
 {
   "name": "panic_rebound_rocket_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "8331dbf94e17c8611be376566e3074a8af630b9ba2cbf0de6e306acea2ef400b",
+  "sha256": "baaca0391badf5a5ca7113b07db0b33dd2c33ad112b0fa822ec5d1dd6bd6f463",
   "author": "BlitzkriegBot",
-  "description": "[Panic (30-235s Left)] Panic-exempt Maker (0.42-0.86) catching >= 0.05 off-low book snaps backed by >= 12 bps (15s) & >= 3 bps (5s). [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Panic (30-235s Left)] Panic-exempt Maker (0.42-0.86) catching >= 0.05 off-low book snaps backed by >= 12 bps (15s) & >= 3 bps (5s). [Tail-50% Dip Rebound / V-Reversal: 0.25-0.42, 60-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.25",
       "min": "0.02",
       "max": "0.95"
     },

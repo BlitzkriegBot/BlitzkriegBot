@@ -1,40 +1,40 @@
 {
   "name": "calm_btc_open_14bps_sync_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "066b9b7a8ce23926ebaf3bc4618ee801a0b05fb5ee762900886a0720cacfcd96",
+  "sha256": "af0b10447fac255926d84e6f24a86317eff9db20d1a0006a4ce1ac108cfb9d2a",
   "author": "BlitzkriegBot",
-  "description": "[Normal (45-225s Left)] Mid-round Maker (0.48-0.87) when BTC open drift >= 14 bps, BTC 15s >= 6 bps, and target 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal (45-225s Left)] Mid-round Maker (0.48-0.87) when BTC open drift >= 14 bps, BTC 15s >= 6 bps, and target 5s >= 2 bps. [Early-Round Shock Favorite: 0.80-0.95, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 155
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.95",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "155",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "265",
       "min": "30",
       "max": "295"
     },

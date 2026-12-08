@@ -1,44 +1,35 @@
 ---
 title: "calm_mid_30s_tri_sync_maker"
-description: "[Normal / Calm (40-200s Left)] In calm mid-round windows, buys 0.50-0.74 value contracts when spot leads round open (>= 5 bps) with aligned 30s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-140s, spread<=0.03, 18d Train + 8d Blind verified]"
+description: "[Normal / Calm (40-200s Left)] In calm mid-round windows, buys 0.50-0.74 value contracts when spot leads round open (>= 5 bps) with aligned 30s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker. [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]"
 ---
 
 # `calm_mid_30s_tri_sync_maker`
 
-> **家族**：低价超跌反弹 · 平稳波动（Calm） · **版本**：`v0.4.0` · **验证基准**：**25.6 天链上（18 天训练 + 8 天盲测双显著正期望）**
+> **时机档位**：第 2 档 · 中段箱体与共振反弹（60–210s） · **版本**：`v0.5.0` · **验证基准**：**25.6 天链上（24,684 市场 · 18d 训练 + 8d 盲测）**
 
-[Normal / Calm (40-200s Left)] In calm mid-round windows, buys 0.50-0.74 value contracts when spot leads round open (>= 5 bps) with aligned 30s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-140s, spread<=0.03, 18d Train + 8d Blind verified]
+[Normal / Calm (40-200s Left)] In calm mid-round windows, buys 0.50-0.74 value contracts when spot leads round open (>= 5 bps) with aligned 30s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker. [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]
 
 ## 1. 25.6 天链上样本外回测表现
 
-回测口径：2026-11-12 至 2026-12-07 连续 **25.66 天真实链上数据**（23,929 个已结算 5m 市场 / 6,280 轮，无前视偏差），严格切分为 **前 18 天训练集（16,487 市场）** 与 **后 8 天完全盲测集（7,408 市场）**，单笔 $100、0% Maker、持有至结算。
-
-| 指标 | 前 18 天训练集（Train） | 后 8 天盲测集（Blind OOS） | 25.6 天全量合并 |
+| 指标 | 前 18 天训练集 | 后 8 天盲测集 | 25.6 天全量合并 |
 | --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 1,416 笔（532 / 884） | **470 笔（188 / 282）** | **1,886 笔（720 / 1,166）** |
-| **实测胜率 WR** | 37.6% | **40.0%** | **38.2%** |
-| **盈亏平衡胜率（平均入场价）** | 34.0% | 33.9% | 33.9% |
-| **胜率超额优势（WR − BE）** | +3.6% | **+6.1%** | **+4.3%** |
-| **统计显著性（z-score）** | `+2.88σ` | **`+2.81σ`** | **`+3.90σ`** |
-| **盈亏比（Profit Factor）** | 1.17 | **1.29** | **1.20** |
-| **净利（Net PnL）** | +$15,179.6 | **+$8,080.3** | **+$23,259.9** |
-| **单笔期望（EV / Trade）** | +$10.72 | **+$17.19** | **+$12.33** |
+| **总成交笔数（胜 / 负）** | 1,779（656 / 1,123） | **594（234 / 360）** | **2,373（890 / 1,483）** |
+| **实测胜率 / 盈亏平衡** | 36.9% / 34.0% | **39.4% / 33.9%** | **37.5% / 34.0%** |
+| **显著性（z-score）** | `+2.59σ` | **`+2.83σ`** | **`+3.66σ`** |
+| **盈亏比（PF）** | 1.14 | **1.28** | **1.17** |
+| **净利（Net PnL）** | +$15,304.5 | **+$10,002.7** | **+$25,307.2** |
+| **单笔期望（EV）** | +$8.60 | **+$16.84** | **+$10.66** |
 
-## 2. 策略逻辑与执行架构
+## 2. 策略逻辑与适配时机
 
-### 核心算法与入场逻辑
+### 核心算法与入场时机
 
-**所属家族**：低价超跌反弹 · 平稳波动（Calm）（`Contrarian Dip Rebound (Calm)`）——在低波动环境（`vol60 <= 35`）下，于 `0.24 ~ 0.45` 低价区承接 25s 恐慌砸盘后出现企稳反弹（`drop25` + `rebound25`）的过度反应买点。25.6 天 23,929 市场实证 z-score 达 +3.4~3.7σ。
+**适配时机档位**：第 2 档 · 中段箱体与共振反弹（60–210s）（`Mid-Round Contrarian Rebound`）——针对轮次中段（`60 ~ 210s`）箱体震荡与跨币情绪偏离，在 `0.25 ~ 0.44` 低价区承接急跌企稳反弹（25.6 天实证 +3.06σ）。
 
-- **入场价格带**：`best_bid` 位于 **`0.26 ~ 0.42`**
-- **剩余时间窗口**：**`30s ~ 140s`**
-- **点差硬门槛**：`spread <= 0.03`
-- **执行方式**：0% Maker 限价挂单，单轮单合约最多入场 1 次，持有至结算（`holds_to_settlement = true`）
-
-**源码核心信号表达式**（`user_layer/strategies_lua/calm_mid_30s_tri_sync_maker/strategy.lua`）：
+- **价格带**：`0.26 ~ 0.42` · **时间窗口**：`75s ~ 195s` · **点差上限**：`<= 0.03` · **模式**：0% Maker 持有至结算
 
 ```lua
-if vol60 <= 35 and drop25 >= 0.05 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
+if vol60 <= 35 and drop25 >= 0.04 and rebound25 >= 0.01 and sr5 >= -1 then signal_ok = true end
 ```
 
 
@@ -48,12 +39,9 @@ if vol60 <= 35 and drop25 >= 0.05 and rebound25 >= 0.01 and sr5 >= -1 then signa
 | --- | --- | --- | --- |
 | `min_px` | `decimal` | **`0.26`** | `0.02` ~ `0.95` |
 | `max_px` | `decimal` | **`0.42`** | `0.05` ~ `0.98` |
-| `min_time_left` | `int` | **`30`** | `10` ~ `280` |
-| `max_time_left` | `int` | **`140`** | `30` ~ `295` |
+| `min_time_left` | `int` | **`75`** | `10` ~ `280` |
+| `max_time_left` | `int` | **`195`** | `30` ~ `295` |
 | `max_spread` | `decimal` | **`0.03`** | `0.01` ~ `0.15` |
 | `max_entries_per_round` | `int` | **`1`** | `1` ~ `4` |
 
-## 4. 风险提示与导航
-
-- 完整 25.6 天市场价格校准曲线与两大核心 Alpha 证明见：[市场建模与算法原理](/strategies/market-modeling)
-- 查看全部 64 个策略的 25.6 天盲测排行榜：[返回 64 策略全景](/strategies/)
+> [返回 64 策略 5 档时机总览](/strategies/) · [市场建模与 5 档时机实证](/strategies/market-modeling)

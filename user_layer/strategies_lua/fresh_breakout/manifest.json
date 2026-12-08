@@ -1,11 +1,11 @@
 {
   "name": "fresh_breakout",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
   "sha256": "12ecb2fe6df957e9365b284835c412e2964dbf38a2073451288ed757fc7734a0",
   "author": "BlitzkriegBot",
-  "description": "Late-mid fresh breakout favorite for 5m binary rounds. Tracks legs that traded <= neutral_cap (default 0.55) earlier in the round, and with 45-60s left buys a leg staying continuously inside 0.88-0.94 for >= breakout_confirm_ms (default 4000ms) with >= min_spot_buffer_bps (default 10 bps) directional spot cushion beyond round open, then holds to settlement. [25d On-Chain Late-Favorite: Maker 0.80-0.95, 15-100s, 18d Train + 8d Blind verified]",
+  "description": "Late-mid fresh breakout favorite for 5m binary rounds. Tracks legs that traded <= neutral_cap (default 0.55) earlier in the round, and with 45-60s left buys a leg staying continuously inside 0.88-0.94 for >= breakout_confirm_ms (default 4000ms) with >= min_spot_buffer_bps (default 10 bps) directional spot cushion beyond round open, then holds to settlement. [Tail-33% Favorite Lock-in: Maker 0.80-0.95, 15-100s, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {

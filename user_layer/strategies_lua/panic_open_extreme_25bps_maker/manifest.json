@@ -1,40 +1,40 @@
 {
   "name": "panic_open_extreme_25bps_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e1f61727970fa29b1dfd7c818bb9d9f8ea1dc9e496b5a10820b884877560d3f7",
+  "sha256": "d14462fb1605371354550ffc94157b1adfbcd18a943092236789b216e9be791b",
   "author": "BlitzkriegBot",
-  "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.50-0.90) when round open displacement exceeds >= 25 bps with >= 8 bps (15s) & >= 2 bps (5s). [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.50-0.90) when round open displacement exceeds >= 25 bps with >= 8 bps (15s) & >= 2 bps (5s). [Early-Round Shock Favorite: 0.80-0.95, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 155
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.25",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.95",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "155",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "265",
       "min": "30",
       "max": "295"
     },

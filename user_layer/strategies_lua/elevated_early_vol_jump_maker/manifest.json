@@ -1,40 +1,40 @@
 {
   "name": "elevated_early_vol_jump_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "2aeb76bae308df1de8c34b75b7fc2eb17dca0d3353dd3811b1b1ba97da32cf6a",
+  "sha256": "fb56167c078d3dbdd6da50fb8a77c9614124b42263a9bc404386f2d3f9c10505",
   "author": "BlitzkriegBot",
-  "description": "[Elevated Early (150-275s Left)] Early-round elevated-vol pure Maker (0.45-0.82) when 60s spot vol >= 14 bps and opening impulse hits >= 10 bps (15s) / >= 3 bps (5s). [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-140s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Elevated Early (150-275s Left)] Early-round elevated-vol pure Maker (0.45-0.82) when 60s spot vol >= 14 bps and opening impulse hits >= 10 bps (15s) / >= 3 bps (5s). [Early-Round Shock Favorite: 0.80-0.96, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 155
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.96",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "155",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "140",
+      "default": "265",
       "min": "30",
       "max": "295"
     },

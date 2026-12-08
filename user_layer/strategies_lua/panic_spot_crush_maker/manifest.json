@@ -1,22 +1,22 @@
 {
   "name": "panic_spot_crush_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "03f354ed1fc4f4906c293dd7e9ed6de5bc3d868f1a377ae53c9fb7e2397baf56",
+  "sha256": "f238a4b8e946b24715349ca2d233c309f913ff442d72da9feff161466a78f5b8",
   "author": "BlitzkriegBot",
-  "description": "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [25d Tail-50% Contrarian Dip Rebound: 0.25-0.42, 60-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 70
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.25",
+      "default": "0.26",
       "min": "0.02",
       "max": "0.95"
     },
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "70",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "200",
       "min": "30",
       "max": "295"
     },

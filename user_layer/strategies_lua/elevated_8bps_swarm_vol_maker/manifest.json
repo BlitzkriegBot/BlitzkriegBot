@@ -1,17 +1,17 @@
 {
   "name": "elevated_8bps_swarm_vol_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "a95948ab64ce3c925433e10ea74fce2608dd52de40f7b09386b0e47a4b63de48",
+  "sha256": "7bc40bb0ba87cd96aea78b7f2448e1c6a44c1e2a50125861d56c91925d1502d8",
   "author": "BlitzkriegBot",
-  "description": "[Elevated (40-230s Left)] Elevated-vol Maker (0.46-0.87) when vol60 >= 12 bps, >= 3 assets clear >= 8 bps (15s), and self 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-150s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Elevated (40-230s Left)] Elevated-vol Maker (0.46-0.87) when vol60 >= 12 bps, >= 3 assets clear >= 8 bps (15s), and self 5s >= 2 bps. [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 75
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "75",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "195",
       "min": "30",
       "max": "295"
     },

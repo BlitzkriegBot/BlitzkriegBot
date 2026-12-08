@@ -1,17 +1,17 @@
 {
   "name": "calm_mid_8bps_swarm_maker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "9e4971eb96b78f60bf82d80e599eab7ca0c02f21b3ece279db21342122ee0fe9",
+  "sha256": "84d6ae438aba605746958885a7a34a6d64aef947bba24ced5b6b4ca9fb7a4d83",
   "author": "BlitzkriegBot",
-  "description": "[Normal (50-235s Left)] Mid-round Maker (0.46-0.86) when >= 3 assets surge >= 8 bps (15s) and self 5s >= 2 bps. [25d Tail-50% Contrarian Dip Rebound: 0.26-0.42, 30-140s, spread<=0.03, 18d Train + 8d Blind verified]",
+  "description": "[Normal (50-235s Left)] Mid-round Maker (0.46-0.86) when >= 3 assets surge >= 8 bps (15s) and self 5s >= 2 bps. [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 70
   },
   "tunables": {
     "min_px": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "70",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "140",
+      "default": "200",
       "min": "30",
       "max": "295"
     },

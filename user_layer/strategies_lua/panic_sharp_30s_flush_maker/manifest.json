@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "6d90f6d4fb9a7975fc309e035d612448618d922024d52ba24b9d0a23533717a1",
+  "sha256": "dc4aa21f8f6cc4c3a195bc2f4885be9d554bc7b41be169fc2ecf7be269038d04",
   "author": "BlitzkriegBot",
   "description": "[Extreme Panic (25-240s Left)] Panic-exempt pure Maker (0.48-0.88) following violent 30s spot flushes (>= 18 bps) confirmed by 15s (>= 10 bps) and 5s (>= 2 bps). [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.65",
+      "default": "0.72",
       "min": "0.02",
       "max": "0.95"
     },

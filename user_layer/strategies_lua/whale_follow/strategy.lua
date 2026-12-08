@@ -472,7 +472,7 @@ function bk_evaluate()
       -- asset filter: the evidence corpus is BTC; others stay silent.
     elseif tracker.latched[m.condition_id] == slot then
       -- One attempt per condition per round; the attempt already happened.
-    elseif can_enter and (tracker.opened[slot] or 0) < 1 then
+    elseif can_enter and (tracker.opened[slot] or 0) < 1 and ((m.expires_at_ms == nil or m.expires_at_ms <= 0) or ((m.expires_at_ms - round.now_ms) / 1000) <= 120) then
       -- The opening cap is re-read HERE, per market: the first intent of this
       -- loop increments tracker.opened and every later market sees the cap
       -- closed (one opening per round SLOT, not one per condition).

@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "5eca7713499fa41bc8c36bcb7a7042c4c351e90c4fb7b581cc2b8e372b4b2764",
+  "sha256": "57e39ab2b4a5f09cbf8401e3baf24e77a282383365f62139ba7f0b9ff795d2d9",
   "author": "BlitzkriegBot",
   "description": "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps. [Golden R:R Trend Maker: 0.68-0.86, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.72",
       "min": "0.02",
       "max": "0.95"
     },

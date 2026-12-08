@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e6078f80f4fa5544b85ecce4ffcd96ea791a16f0cc29479a6f2a558cc70ceb6c",
+  "sha256": "a36c9e8c54394dea7dcf28b0e56a0b1e7631cea1c01e6857f73f12b048b3439d",
   "author": "BlitzkriegBot",
   "description": "[Normal (55-220s Left)] Mid-round Maker (0.46-0.85) when 25s book range >= 0.05, rebound >= 0.025, 15s >= 8 bps, and 5s >= 2 bps. [Golden R:R Trend Maker: 0.68-0.86, 45-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.72",
       "min": "0.02",
       "max": "0.95"
     },

@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "4dc77fe4d4e8596a73c500e44982a088a49d3f762159245a4de09bfd96adcbac",
+  "sha256": "b8831dac860b7486983b7251f521c38f7d8703a7a2f1e4923709a2e90e617646",
   "author": "BlitzkriegBot",
   "description": "[Mid-Round Reversal (75-205s Left)] In mid-round, buys >= 0.03 book drops in 0.42-0.82 as pure Maker once spot snaps >= 8 bps (15s) and >= 2 bps (5s). [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

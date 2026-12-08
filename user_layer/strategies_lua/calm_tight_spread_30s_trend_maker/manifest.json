@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "34641011f8642bbb490e0c79b83a2222e1d626a4410acfc3ece729be32bfeaa9",
+  "sha256": "d806bc5fd3837f2cc0406a4a944e934e8819071a947758a5f380bc5b45f1f60d",
   "author": "BlitzkriegBot",
   "description": "[Normal (40-225s Left)] Tight-spread Maker (spread <= 0.02, 0.48-0.88) riding >= 12 bps (30s) and >= 6 bps (15s) trends. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 60-150s, spread<=0.02, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

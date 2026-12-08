@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "d27ec2cf80bcf6c589fb0e527511739a99fec4cb75cfa195c6634b1b7a58fc9e",
+  "sha256": "75e6243e2c07adda9a21229207ad1415956943d43c73298209445b473fb53c89",
   "author": "BlitzkriegBot",
   "description": "[Extreme Panic (25-240s Left)] Panic-exempt pure Maker (0.48-0.88) following violent 30s spot flushes (>= 18 bps) confirmed by 15s (>= 10 bps) and 5s (>= 2 bps). [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

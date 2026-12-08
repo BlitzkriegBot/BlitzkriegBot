@@ -3,7 +3,7 @@
   "version": "0.6.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "fad461e521789874c599bd937c90c86908bb85887e6b272dec148107e05ecb32",
+  "sha256": "b005c598b0c4350cc1eabceeba87d33f482f41909a74a08c59982c7bc2b7b804",
   "author": "BlitzkriegBot",
   "description": "[Normal / Calm (45-180s Left)] Buys 0.52-0.70 contracts (spread <= $0.03) after a >= $0.04 25s pullback while spot leads round open (>= 12 bps) with BTC open alignment (>= 6 bps), 15s & 5s reclaim momentum (>= 3 bps), and vol60 <= 38 bps as pure Maker. [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

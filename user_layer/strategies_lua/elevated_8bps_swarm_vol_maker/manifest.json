@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7bc40bb0ba87cd96aea78b7f2448e1c6a44c1e2a50125861d56c91925d1502d8",
+  "sha256": "a64a3a8b1c9b8b82b21d02df5232d3146cdfeb501626c2b8c4a7d460dff36aad",
   "author": "BlitzkriegBot",
   "description": "[Elevated (40-230s Left)] Elevated-vol Maker (0.46-0.87) when vol60 >= 12 bps, >= 3 assets clear >= 8 bps (15s), and self 5s >= 2 bps. [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

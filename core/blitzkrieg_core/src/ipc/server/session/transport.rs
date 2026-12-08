@@ -4,7 +4,7 @@ use super::super::*;
 use super::*;
 
 impl BroadcastFrame {
-    pub(super) fn from_event(ev: Event) -> Option<Self> {
+    pub(in crate::ipc::server) fn from_event(ev: Event) -> Option<Self> {
         let kline_key = match &ev {
             Event::KlineUpdate { kline } => {
                 Some((Arc::from(kline.symbol.as_str()), kline.interval))
@@ -38,7 +38,7 @@ impl OutboundFrame {
 /// 只有对真实 socketpair 打满整个会话任务才观察得到，handle_line 级
 /// 的 rpc 助手够不着这些任务。
 #[allow(clippy::too_many_arguments)] // session wiring — each param has one job
-pub(super) fn spawn_session(
+pub(in crate::ipc::server) fn spawn_session(
     stream: UnixStream,
     peer: PeerAuth,
     core: Arc<AsyncMutex<Core>>,

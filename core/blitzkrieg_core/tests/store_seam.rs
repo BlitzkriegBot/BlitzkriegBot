@@ -425,7 +425,7 @@ fn raw_sql_statements_outside_store_do_not_grow() {
         ("db/intents.rs", 12),
         ("db/migrations.rs", 8),
         ("db/mod.rs", 12),
-        ("db/trades.rs", 13),
+        ("db/trades/mod.rs", 13),
         ("db_import.rs", 8),
         ("risk/account_store.rs", 23),
     ]

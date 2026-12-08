@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7228adba229bbecb638018871db37ab2180896c94dac23248915b1d6ff325ba1",
+  "sha256": "1db27148136aa1a91fb8be0afa932a05236ace41c7e340911cf252af50f68f2a",
   "author": "BlitzkriegBot",
   "description": "[Elevated Volatility (50-210s Left)] Elevated-volatility pure Maker (0.50-0.85) capturing >= 0.06 25s book range expansions backed by >= 10 bps (15s) and >= 10 bps open drift. [Golden R:R Trend Maker: 0.65-0.82, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 70
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {

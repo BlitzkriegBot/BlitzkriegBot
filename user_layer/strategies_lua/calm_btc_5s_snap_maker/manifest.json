@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "b8b2ad3c1de6cbe40133618e284eceb65afcd2440bb1440890cc5ee08b7afe6e",
+  "sha256": "5ae3e5f5ce8dcb9839131ab42dcfdf05b50e403791472137db1c2e832bf9ba67",
   "author": "BlitzkriegBot",
   "description": "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC flashes >= 4 bps (5s) & >= 8 bps (15s) and target confirms >= 4 bps (15s). [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 155
+    "timing_min_time_left_sec": 45
   },
   "tunables": {
     "min_px": {

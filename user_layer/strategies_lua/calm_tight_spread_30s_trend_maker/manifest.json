@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "6065ac15d66f06b7c771e7c5ccf22f4da5c8c00a9f5128420d35eb3ce4a57401",
+  "sha256": "945a513208a0e8cbc1ffb02543dad41b7c5c5345a61ae7cdda1bfaf7bb7297f9",
   "author": "BlitzkriegBot",
   "description": "[Normal (40-225s Left)] Tight-spread Maker (spread <= 0.02, 0.48-0.88) riding >= 12 bps (30s) and >= 6 bps (15s) trends. [Golden R:R Trend Maker: 0.68-0.86, 60-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 60
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.84",
       "min": "0.05",
       "max": "0.98"
     },

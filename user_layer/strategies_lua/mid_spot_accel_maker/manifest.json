@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "f3f8b70a392c70714d37400f8f95c092fbf09fcc2f3a013fc6c4793ae0f6163b",
+  "sha256": "4e689174d97fcee504055bdbb3d70b1af0869f42f2e83b6eb3d0a8639789425c",
   "author": "BlitzkriegBot",
   "description": "[Mid-Round Trend (60-170s Left)] In mid-round (60-170s left), enters 0.56-0.74 pure Maker (spread <= $0.03) when open spot >= 14 bps with multi-horizon 30s/15s/5s acceleration (>= 8/7/3 bps), BTC 15s confirmation (>= 4 bps), and vol60 <= 40 bps. [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 155
+    "timing_min_time_left_sec": 45
   },
   "tunables": {
     "min_px": {

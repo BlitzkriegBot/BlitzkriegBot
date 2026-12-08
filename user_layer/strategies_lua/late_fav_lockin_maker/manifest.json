@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "480eecac24e4f0877f4da54cb0cf854469de863f5edb8cbc11063c552ba3d3d9",
+  "sha256": "8c947822fcf3f9852f5930d858e9c03b4a31da06abf7ccc6ace6d4573fd4dd95",
   "author": "BlitzkriegBot",
   "description": "[Late-Round Settlement (15-90s Left)] With 15-90s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot lead as pure Maker and holds to 0%-fee settlement. [Golden R:R Trend Maker: 0.78-0.90, 15-60s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.90",
+      "default": "0.86",
       "min": "0.05",
       "max": "0.98"
     },

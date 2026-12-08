@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "680cebcdce1f26b14270ddb2ac794ca37bcb8779efaa48fe3609f5e579ffe015",
+  "sha256": "199168a61f20b37c28edb7a8619ff79fb1045d0001738e65c17bc1d250b1504f",
   "author": "BlitzkriegBot",
   "description": "[Elevated Volatility (60-230s Left)] Elevated-volatility pure Maker (0.48-0.84) targeting high-vol breakouts (vol60 >= 18 bps, sr15 >= 10 bps, sr5 >= 3 bps, open >= 8 bps). [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 75
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {

@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "19a999b5684cfe3c4233b5931cccdefaceb311e2463b8461e6a7fd0c6cd2331c",
+  "sha256": "970b152392fb11449f138ac0e05c3598d9ec4ea372d6d8588ea80816a91ac1d7",
   "author": "BlitzkriegBot",
   "description": "[Normal (50-235s Left)] Mid-round Maker (0.46-0.86) when >= 3 assets surge >= 8 bps (15s) and self 5s >= 2 bps. [Golden R:R Trend Maker: 0.65-0.82, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 70
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {

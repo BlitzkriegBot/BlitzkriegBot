@@ -63,10 +63,12 @@ impl WsMode {
 
 pub fn parse_book_ws_mode(raw: Option<&str>) -> WsMode {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None | Some("") | Some("auto") | Some("critical") | Some("ondemand") => WsMode::Auto,
-        Some("always") | Some("1") | Some("true") | Some("on") | Some("yes") => WsMode::Always,
+        None | Some("") | Some("always") | Some("1") | Some("true") | Some("on") | Some("yes") => {
+            WsMode::Always
+        }
+        Some("auto") | Some("critical") | Some("ondemand") => WsMode::Auto,
         Some("0") | Some("false") | Some("off") | Some("no") => WsMode::Off,
-        _ => WsMode::Auto,
+        _ => WsMode::Always,
     }
 }
 
@@ -550,10 +552,10 @@ mod tests {
     }
 
     #[test]
-    fn book_ws_mode_defaults_to_auto_and_gates_on_critical_urgency() {
+    fn book_ws_mode_defaults_to_always_and_auto_gates_on_critical_urgency() {
         use blitzkrieg_bk_contract::PollUrgency;
-        assert_eq!(parse_book_ws_mode(None), WsMode::Auto);
-        assert_eq!(parse_book_ws_mode(Some("")), WsMode::Auto);
+        assert_eq!(parse_book_ws_mode(None), WsMode::Always);
+        assert_eq!(parse_book_ws_mode(Some("")), WsMode::Always);
         assert_eq!(parse_book_ws_mode(Some("auto")), WsMode::Auto);
         assert_eq!(parse_book_ws_mode(Some("critical")), WsMode::Auto);
         assert_eq!(parse_book_ws_mode(Some("ondemand")), WsMode::Auto);

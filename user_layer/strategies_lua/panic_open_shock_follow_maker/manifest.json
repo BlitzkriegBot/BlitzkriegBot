@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c83e74e5ffda2fb9d0cd236916203bb6607c7546f0793ea68d2f3cce38ac9778",
+  "sha256": "ee67b63458d171a252c31f25713313f4531544a3947b412c2c294bb349ba249f",
   "author": "BlitzkriegBot",
   "description": "[Panic / High-Vol (25-210s Left)] During elevated volatility (vol60 >= 8 bps), buys 0.48-0.74 underpriced contracts backed by >= 6 bps open spot lead with aligned 15s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker. [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "da3fedd8ec74a0322ce0e8e65c0478b0ab5f6d5f5e0baf5ef1dfbd5d6c81a35a",
+  "sha256": "f45988b9a313eb9bf5a64446d39dbb27b0de58008865523615373386769d2934",
   "author": "BlitzkriegBot",
   "description": "[Elevated (45-220s Left)] Elevated-vol Maker (0.48-0.86) when vol60 >= 12 bps, BTC & ETH open >= 10 bps, and self 15s >= 7 bps. [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e13634545904a9dbb149164f96b1d165dea71913a0893894371cc7f4a7e1384c",
+  "sha256": "bbf63d5e717d81fd6ef4021557ad104940fadac58a813c7d260e102e2f81f897",
   "author": "BlitzkriegBot",
   "description": "[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps) with active book range expansion (range25 >= $0.08), buys 0.48-0.76 contracts backed by >= 8 bps open lead and positive 15s/5s spot flow as pure Maker. [Golden R:R Trend Maker: 0.65-0.82, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

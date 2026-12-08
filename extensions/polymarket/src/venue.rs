@@ -1311,8 +1311,22 @@ fn start_user_ws(
                 }
             };
 
+            const USER_WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
             let mut stream = Box::pin(stream);
-            while let Some(item) = stream.next().await {
+            loop {
+                let item = match tokio::time::timeout(USER_WS_IDLE_TIMEOUT, stream.next()).await {
+                    Ok(Some(item)) => item,
+                    Ok(None) => break,
+                    Err(_) => {
+                        let _ = events
+                            .send(VenueEvent::ReconcileReport(format!(
+                                "user ws idle timeout after {}s; reconnecting to guard against half-open TCP",
+                                USER_WS_IDLE_TIMEOUT.as_secs()
+                            )))
+                            .await;
+                        break;
+                    }
+                };
                 match item {
                     Ok(WsMessage::Trade(t)) => {
                         backoff = USER_WS_BACKOFF_INIT;

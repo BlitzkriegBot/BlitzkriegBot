@@ -2,7 +2,6 @@
 
 use super::super::exit_jobs::ExitJob;
 use super::super::*;
-use super::{exit_reason_from_strategy_tag, strategy_signal_sell_bid};
 
 impl Core {
     // ── Maintenance: pending-fill retry + maker→taker escalation + exits ────

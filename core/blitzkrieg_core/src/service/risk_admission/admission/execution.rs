@@ -17,7 +17,7 @@ impl Core {
     /// a same-direction request is stacking, never completion — the OME's
     /// internal-key dedup keeps refusing those byte-identically, so the
     /// replace path cannot be ridden into doubling a filled pair.
-    fn is_naked_leg_requote(&self, req: &OrderRequest) -> bool {
+    pub(super) fn is_naked_leg_requote(&self, req: &OrderRequest) -> bool {
         let direction = parse_direction(&req.direction);
         let held = |dir: SignalDirection| {
             self.positions.open_positions().iter().any(|p| {

@@ -1,4 +1,3 @@
-use super::exit_jobs::ExitJob;
 use super::*;
 
 /// The limit a strategy-signal SELL may be priced from: the book's best bid,

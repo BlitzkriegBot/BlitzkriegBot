@@ -225,7 +225,7 @@ impl ShadowEvolution {
     /// without `env_path` (backtester, most in-process tests) and a write
     /// failure are logged and otherwise silent — the in-memory switch has
     /// already moved, and the operator's next flip retries the persist.
-    fn persist_switch(&self, meta_key: &'static str, value: bool) {
+    pub(super) fn persist_switch(&self, meta_key: &'static str, value: bool) {
         let Some(db) = self.settings_db.as_ref() else {
             tracing::debug!(
                 switch = meta_key,
@@ -253,7 +253,7 @@ impl ShadowEvolution {
     /// `kernel_meta` cells (see [`Self::persist_switch`]; issue 751's store
     /// seam, `.env` read-only since 操作者裁决 2026-11-14), and a state.json
     /// that carries them at all is legacy read-past.
-    fn persist_state(&self) {
+    pub(super) fn persist_state(&self) {
         self.proposal_store.save_state(proposal::PersistedState {
             // The legacy switch keys stay `None`: the SQLite `kernel_meta`
             // cells are their home (see `persist_switch`), and writing them

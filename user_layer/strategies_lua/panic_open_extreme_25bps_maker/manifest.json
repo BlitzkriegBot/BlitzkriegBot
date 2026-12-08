@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "bf11cab287eee3188b039ed6dad8ab379c764c7783429065f70e78c5c674a943",
+  "sha256": "f6b74fbe0fb77f8a4632cc14fb89934ba9eaa56a1e2064a567d108882e28109e",
   "author": "BlitzkriegBot",
   "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.50-0.90) when round open displacement exceeds >= 25 bps with >= 8 bps (15s) & >= 2 bps (5s). [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

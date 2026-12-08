@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "3045183c03e7884e9bbce01f5d0ba1b42e9961b6373778879d6ef09c5e42b8b9",
+  "sha256": "718231e86c0ca5d741ba7b9cd8a51c708474c61059d90dec45d2a96d1d82144e",
   "author": "BlitzkriegBot",
   "description": "[Normal Mid (60-195s Left)] Mid-round pure Maker (0.50-0.86) riding 60s persistent spot trends (>= 12 bps) reinforced by 15s (>= 6 bps) and 5s (>= 2 bps) flow. [Golden R:R Trend Maker: 0.75-0.88, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

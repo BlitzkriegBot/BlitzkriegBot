@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e03014253cc099828f6eeab251fcf043e04999dabd83b4845616067b0f9fdc06",
+  "sha256": "ebb335426cd7b15865015c8cb0a8e6dfb1dfd3e5e1638e5fc2cadbc348304b42",
   "author": "BlitzkriegBot",
   "description": "[Panic (25-245s Left)] Panic-exempt Maker (0.45-0.88) when >= 3 assets clear >= 8 bps (15s) and self 30s >= 14 bps & 5s >= 3 bps. [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

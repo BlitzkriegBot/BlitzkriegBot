@@ -395,7 +395,7 @@ function bk_evaluate()
                                 local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if sr30 >= 3 and sr5 >= 0 and s_open >= 8 then signal_ok = true end
+                                if sr30 >= 1 and sr5 >= 0 and s_open >= 4 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 local major_btc_30 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 30000) * dir_sign
                                 local major_eth_30 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 30000) * dir_sign

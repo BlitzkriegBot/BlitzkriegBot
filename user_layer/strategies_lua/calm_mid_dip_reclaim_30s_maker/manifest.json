@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "b24a873199616cede5384104eb0690b3a2aae0eb832520425a83041eef0d4ce9",
+  "sha256": "a1ae133d56f3fb24bcd2e562688b581ef04407763c2624074914a3d99dbb8018",
   "author": "BlitzkriegBot",
   "description": "[Normal Mid (65-210s Left)] Mid-round pure Maker (0.44-0.82) buying >= 0.03 book dips during >= 10 bps (30s) spot trends with >= 2 bps (5s) confirmation. [Golden R:R Trend Maker: 0.68-0.86, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

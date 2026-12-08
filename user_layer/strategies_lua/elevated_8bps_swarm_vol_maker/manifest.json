@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "d651b2c5a0e6581af7075468e23be55fb080d4c5b82e75ea6417ebe6e527f4b2",
+  "sha256": "60308abfa603dfff153c08b8ce1cdb275b561c3f9217e3b691cff4d8483e5109",
   "author": "BlitzkriegBot",
   "description": "[Elevated (40-230s Left)] Elevated-vol Maker (0.46-0.87) when vol60 >= 12 bps, >= 3 assets clear >= 8 bps (15s), and self 5s >= 2 bps. [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

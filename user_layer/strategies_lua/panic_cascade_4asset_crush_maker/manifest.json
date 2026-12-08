@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "377c0d3ef3b39a4784ff590c206b9103a63fbc3f116e9333f30d608578e26a74",
+  "sha256": "f7f0d276ff2176d38103b4ce3cf8075c1d512f780b51a345d21e239b99407b6f",
   "author": "BlitzkriegBot",
   "description": "[Extreme Panic (25-250s Left)] Panic-exempt pure Maker (0.45-0.88) firing during synchronized multi-asset cascades (>= 3 assets >= 10 bps in 15s, target >= 12 bps & 5s >= 3 bps). [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

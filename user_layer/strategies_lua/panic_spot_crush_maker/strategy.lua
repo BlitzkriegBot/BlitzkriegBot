@@ -324,7 +324,7 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.72)
+    local min_px = num_param(params, "min_px", 0.65)
     local max_px = num_param(params, "max_px", 0.82)
     local min_tl = int_param(params, "min_time_left", 30)
     local max_tl = int_param(params, "max_time_left", 120)
@@ -395,14 +395,9 @@ function bk_evaluate()
                                 local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if sr30 >= 2 and sr15 >= 3 and s_open >= 5 and sr5 >= 0 then signal_ok = true end
+                                if sr30 >= 6 and sr15 >= 3 and s_open >= 4 and sr5 >= 0 then signal_ok = true end
                                 -- === END SIGNAL ===
-                                local major_btc_30 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 30000) * dir_sign
-                                local major_eth_30 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 30000) * dir_sign
-                                local leaders_ok = (market.asset == "BTC" and major_eth_30 >= -2)
-                                    or (market.asset == "ETH" and major_btc_30 >= -2)
-                                    or (market.asset ~= "BTC" and market.asset ~= "ETH" and major_btc_30 >= 0 and major_eth_30 >= -2)
-                                if signal_ok and leaders_ok and bid >= 0.02 and bid < ask then
+                                if signal_ok and bid >= 0.02 and bid < ask then
                                     round_entries[cond] = used + 1
                                     out.entries[#out.entries + 1] = {
                                         token = tok,

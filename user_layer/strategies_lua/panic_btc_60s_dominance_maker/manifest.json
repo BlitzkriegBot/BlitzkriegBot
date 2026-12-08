@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c73eea812e145d09a312ae3f7d5163924e5160884dc46a895683b2266b739e3c",
+  "sha256": "183a1f02bff88b769c1e38a2057dabe894635007cca91b321c41f88a0b470621",
   "author": "BlitzkriegBot",
   "description": "[Panic / High-Vol (20-190s Left)] During elevated volatility (vol60 >= 10 bps), buys 0.50-0.78 contracts backed by strong 60s spot drive (>= 10 bps), >= 8 bps open lead, and >= 3 bps 15s continuation as pure Maker. [Golden R:R Trend Maker: 0.75-0.88, 20-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.84",
+      "default": "0.88",
       "min": "0.05",
       "max": "0.98"
     },

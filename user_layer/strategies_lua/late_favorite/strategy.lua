@@ -409,7 +409,7 @@ function bk_evaluate()
     local params = bk.params()
     local maker = int_param(params, "maker_entry", 1) == 1
     local lo = num_param(params, "min_px", 0.78)
-    local hi = num_param(params, "max_px", 0.86)
+    local hi = num_param(params, "max_px", 0.90)
     local t_min = int_param(params, "min_time_left", 15)
     local t_max = int_param(params, "max_time_left", 65)
     local min_spot_bps = num_param(params, "min_spot_bps", 10)

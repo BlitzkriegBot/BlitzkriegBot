@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "356738cb77f2f1034f8f27eca4e36b45302c05955c14ebc04edc1def656cd996",
+  "sha256": "e60851cd0c0bdfaf5f3c21a8eacc451a0ca4d5098c5ca1654d42231a34814711",
   "author": "BlitzkriegBot",
   "description": "[Normal Mid (70-210s Left)] Mid-round pure Maker (0.48-0.84) capturing sustained multi-horizon spot breakouts (30s >= 12 bps, 15s >= 7 bps, 5s >= 2 bps). [Golden R:R Trend Maker: 0.65-0.82, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.72",
+      "default": "0.65",
       "min": "0.02",
       "max": "0.95"
     },

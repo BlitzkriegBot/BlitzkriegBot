@@ -209,7 +209,7 @@ fn bare_sql_writers_do_not_grow() {
     //   trading_reset.rs `save_setting`          — same `strategies` row as
     //       the boot read-back (Gitea #285 Option B: reset_trading revokes
     //       persisted strategy authorization so restart stays disarmed).
-    //   shadow_evolution/mod.rs `save_kernel_meta` — process-scoped switch,
+    //   shadow_evolution/promotion.rs `save_kernel_meta` — process-scoped switch,
     //       no StoreApi face (T0: kernel-meta domain).
     let expected: BTreeSet<(&str, &str)> = [
         ("service/assembly_boot.rs", "save_account_row"),
@@ -219,7 +219,7 @@ fn bare_sql_writers_do_not_grow() {
         ("service/trading_round_duration.rs", "save_setting"),
         ("service/strategies/enable.rs", "save_setting"),
         ("service/accounts/persist.rs", "save_setting"),
-        ("shadow_evolution/mod.rs", "save_kernel_meta"),
+        ("shadow_evolution/promotion.rs", "save_kernel_meta"),
     ]
     .into_iter()
     .collect();

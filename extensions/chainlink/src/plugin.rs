@@ -57,11 +57,14 @@ impl MarketPlugin for ChainlinkPlugin {
         Some(&CHAINLINK_FEED)
     }
 
-    /// PolyBolt uses Polymarket L2 CLOB credentials when available and falls
-    /// back to public RTDS in credential-free dry sessions, so no dedicated
-    /// credentials block startup.
+    /// PolyBolt官方 Chainlink 60s TWAP 行情订阅所需的 Polymarket L2 CLOB 凭证。
+    /// 未配置时喂价循环仍会优雅降级而不阻塞 dry-run 启动，但 WebUI 会据此强制弹窗提示。
     fn required_credential_env(&self) -> &[&str] {
-        &[]
+        &[
+            "POLYMARKET_API_KEY",
+            "POLYMARKET_SECRET",
+            "POLYMARKET_PASSPHRASE",
+        ]
     }
 }
 

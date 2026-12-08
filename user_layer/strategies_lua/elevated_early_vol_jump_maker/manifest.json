@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "b5e92e00dc634d2af0bb0d6171f814323d82c7661e97a57c551b35df34d2d07a",
+  "sha256": "f8fb8dbef1e55908f47173dc6b5a42e1c1034d2d1799bc379cbc5a9b0866e3f1",
   "author": "BlitzkriegBot",
   "description": "[Elevated Early (150-275s Left)] Early-round elevated-vol pure Maker (0.45-0.82) when 60s spot vol >= 14 bps and opening impulse hits >= 10 bps (15s) / >= 3 bps (5s). [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -28,15 +28,15 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "155",
+      "default": "45",
       "min": "10",
-      "max": "280"
+      "max": "110"
     },
     "max_time_left": {
       "type": "int",
-      "default": "265",
+      "default": "120",
       "min": "30",
-      "max": "295"
+      "max": "120"
     },
     "max_spread": {
       "type": "decimal",

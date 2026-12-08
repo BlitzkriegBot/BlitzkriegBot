@@ -264,7 +264,7 @@ local function read_config()
   return {
     round_sec = int_param(p, "round_sec", 300),
     assets = p.assets or "BTC",
-    entry_elapsed_min_sec = int_param(p, "entry_elapsed_min_sec", 90),
+    entry_elapsed_min_sec = int_param(p, "entry_elapsed_min_sec", 180),
     entry_elapsed_max_sec = int_param(p, "entry_elapsed_max_sec", 240),
     min_entry_price = dec_param(p, "min_entry_price", { m = 55, s = 2 }),
     max_entry_price = dec_param(p, "max_entry_price", { m = 88, s = 2 }),
@@ -455,7 +455,8 @@ function bk_evaluate()
     end
   end
   local elapsed = cfg.round_sec - round.time_left_sec
-  local in_window = elapsed >= cfg.entry_elapsed_min_sec
+  local in_window = round.time_left_sec <= 120
+    and elapsed >= cfg.entry_elapsed_min_sec
     and elapsed <= cfg.entry_elapsed_max_sec
   -- in_window / schedule_ok are loop-invariant. The per-round opening cap is
   -- NOT cached here: it is re-judged PER MARKET inside the loop (bk.markets()

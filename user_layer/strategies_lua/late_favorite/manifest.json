@@ -30,13 +30,13 @@
       "type": "int",
       "default": "15",
       "min": "0",
-      "max": "300"
+      "max": "110"
     },
     "max_time_left": {
       "type": "int",
       "default": "65",
       "min": "30",
-      "max": "600"
+      "max": "120"
     },
     "maker_entry": {
       "type": "int",

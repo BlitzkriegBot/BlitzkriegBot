@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "3097a6e9290b9261fc62eed006371a7c7b34e9202a1730b7601c20c162d04e57",
+  "sha256": "cf9ce578904028ebb7e752a2d630b4a6506bd9af4aebdbe8a70ca6e53ed82276",
   "author": "BlitzkriegBot",
   "description": "[Extreme Panic (25-220s Left)] Panic-exempt pure Maker (0.52-0.90) riding extreme 60s spot displacements (>= 25 bps) confirmed by 15s (>= 8 bps) and open (>= 15 bps). [Tail-33% Favorite Lock-in: 0.80-0.95, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

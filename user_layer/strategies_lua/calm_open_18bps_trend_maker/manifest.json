@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "1b1eb9932d228fd58f3a2cc2214c9ae26ffdcd89f68c0da10dc35b6144b21583",
+  "sha256": "24b5b5d19bf3d63db56211234958c02e325c9565d7306cf250956adbbca9497b",
   "author": "BlitzkriegBot",
   "description": "[Normal (45-225s Left)] Mid-round Maker (0.50-0.88) when round open drift >= 18 bps with >= 6 bps (15s) and >= 2 bps (5s). [Early-Round Shock Favorite: 0.80-0.96, 150-270s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

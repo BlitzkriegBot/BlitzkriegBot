@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "6ae347718368928457905964c4ad32b44d23d0e8cb14cd965136ec2d29384855",
+  "sha256": "ac17dd02bf1ddc0de014d3cab8fc55f1b812baa9f89d7abb0fcb18e3a81cb1b7",
   "author": "BlitzkriegBot",
   "description": "[Late-Round Settlement (15-90s Left)] With 15-90s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot lead as pure Maker and holds to 0%-fee settlement. [Tail-20% Ultra-Late Lock-in: 0.80-0.96, 15-60s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

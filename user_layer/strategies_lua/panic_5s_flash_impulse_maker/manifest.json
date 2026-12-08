@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "20bab6ffe936daa46af30ec9f84965dc15f34ed5ebec20409b0963a978478f1c",
+  "sha256": "c2a6d00b179b79389a969b3e4911a947ce266720744b0344e7037b2b8926f2a3",
   "author": "BlitzkriegBot",
   "description": "[Panic (25-250s Left)] Panic-exempt Maker (0.45-0.88) capturing violent 5s flash moves (>= 7 bps) aligned with >= 12 bps (15s). [Early-Round Shock Favorite: 0.80-0.96, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

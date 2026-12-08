@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c65a9c15a6c4af5ddc0e2d7903e5abc10a139a1da6e74c0ef4f059042201e256",
+  "sha256": "5b7e42f10f5d709fc9b89cfa2b4e8248191a448e31bab9c19f7f5e1539326fa2",
   "author": "BlitzkriegBot",
   "description": "[Normal Early (160-275s Left)] Early-round pure Maker (0.46-0.82) entering when 15s spot impulse >= 10 bps, 5s >= 3 bps, and open drift >= 6 bps. [Early-Round Shock Favorite: 0.80-0.96, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

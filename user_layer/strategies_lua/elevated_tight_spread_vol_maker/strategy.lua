@@ -324,8 +324,8 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.80)
-    local max_px = num_param(params, "max_px", 0.96)
+    local min_px = num_param(params, "min_px", 0.68)
+    local max_px = num_param(params, "max_px", 0.86)
     local min_tl = int_param(params, "min_time_left", 30)
     local max_tl = int_param(params, "max_time_left", 140)
     local max_spread = num_param(params, "max_spread", 0.02)

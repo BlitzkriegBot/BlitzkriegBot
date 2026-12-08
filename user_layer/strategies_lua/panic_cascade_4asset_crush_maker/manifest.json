@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "ef9ff3fb8328895c65569f103de84e7726d696cd37cc27aea3e71ad084f98bc1",
+  "sha256": "2fef42876af3817c89ce354f6661ca1a7610d2abe13b392efc30cf38664374aa",
   "author": "BlitzkriegBot",
   "description": "[Extreme Panic (25-250s Left)] Panic-exempt pure Maker (0.45-0.88) firing during synchronized multi-asset cascades (>= 3 assets >= 10 bps in 15s, target >= 12 bps & 5s >= 3 bps). [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

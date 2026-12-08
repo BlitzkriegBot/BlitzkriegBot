@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "a5c0f5c00d7640bb86fb9d3aad0050c83f17ca2736b3d30cd67d31a2280dd74b",
+  "sha256": "c3505cd311a645c7d79108e150ebfdf76f1eacb5ab5c2094c535ecc4d693ac47",
   "author": "BlitzkriegBot",
   "description": "[Normal (50-220s Left)] Mid-round Maker (0.46-0.86) when ETH & SOL open drift >= 12 bps and target 15s >= 6 bps & 5s >= 2 bps. [Early-Round Shock Favorite: 0.80-0.96, 150-270s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

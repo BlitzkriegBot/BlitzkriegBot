@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7c50216fca8b90d90cc5e4e5d2569b7459f694f1417cb9bc80026506ab9afcb2",
+  "sha256": "2c4e5a295122b6b6644345045e65b6bb0e2be116746605139a18ea914991a935",
   "author": "BlitzkriegBot",
   "description": "[Normal / Calm (40-200s Left)] In calm mid-round windows, buys 0.50-0.74 value contracts when spot leads round open (>= 5 bps) with aligned 30s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker. [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

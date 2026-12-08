@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e7c58c115ea09c8db8fe8ae00dfcf25b872c0d1a27cc92f0b30d24678a89e43e",
+  "sha256": "ee48c60a2595d7bb9ffc15b166899279a951f69a1f6e38cad1866ad5940c94f8",
   "author": "BlitzkriegBot",
   "description": "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when mid exceeds 25s avg by >= 0.04 backed by >= 12 bps (15s) & >= 3 bps (5s). [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 60-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

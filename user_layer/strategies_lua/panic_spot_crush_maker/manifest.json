@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c886eab89f751ec1a35d47f387e35eb001ac4e6599ce0e3891ccec28bdd7127a",
+  "sha256": "d6160001daca11b60638e4fe460a2c36edb8edb0d53063c19273bae3ed30be6b",
   "author": "BlitzkriegBot",
   "description": "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

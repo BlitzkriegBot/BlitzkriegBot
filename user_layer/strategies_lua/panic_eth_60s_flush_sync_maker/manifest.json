@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "35e8ffcfdce955af8a24e2cd8ad57fa1945829d82a0e9f68cc4ea6a5a3f978cf",
+  "sha256": "a8d3e6d4c81cc3b276815526caa5abf88e77f5ca643fbcfd0d6697803f19741c",
   "author": "BlitzkriegBot",
   "description": "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when ETH displaces >= 22 bps (60s) & >= 10 bps (15s) and asset 5s >= 2 bps. [Tail-33% Favorite Lock-in: 0.80-0.96, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

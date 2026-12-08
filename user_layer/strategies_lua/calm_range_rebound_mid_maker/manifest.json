@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "bc862b36040d96dc937c8ef2f4638b8dd15ca6aec9fcf5724344c682125f9e05",
+  "sha256": "a1731ecd078229e11cdad4dace2e14b2bf7104a42d8ce90ecb4491aedb790f86",
   "author": "BlitzkriegBot",
   "description": "[Normal (55-220s Left)] Mid-round Maker (0.46-0.85) when 25s book range >= 0.05, rebound >= 0.025, 15s >= 8 bps, and 5s >= 2 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 45-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

@@ -263,6 +263,52 @@ impl LocalBookStore {
 
 const MAX_WS_VENUE_LAG_MS: i64 = 5_000;
 const STALE_WARN_LOG_INTERVAL: Duration = Duration::from_secs(10);
+/// Demote `ws_healthy` to `false` (restoring 250 ms REST fallback immediately)
+/// once stale frames persist without any fresh frame for this long.
+const WS_STALE_DEMOTE_AFTER: Duration = Duration::from_millis(500);
+/// Force-disconnect and rebuild the SDK WS client once stale frames persist
+/// without any fresh frame for this long, flushing the backed-up SDK buffer.
+const WS_STALE_RECONNECT_AFTER: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StaleAction {
+    Continue,
+    DemoteHealth,
+    Reconnect,
+}
+
+/// Tracks sustained stale-frame bursts where `is_ws_venue_stale` drops every
+/// frame and no fresh frame arrives. Prevents fake-healthy WS deadlocks where
+/// backed-up stale frames keep resetting `last_rx` while `batches_emitted=0`.
+#[derive(Debug, Default)]
+struct StaleLagTracker {
+    stale_since: Option<Instant>,
+    dropped_since_fresh: u64,
+}
+
+impl StaleLagTracker {
+    fn on_fresh(&mut self) {
+        self.stale_since = None;
+        self.dropped_since_fresh = 0;
+    }
+
+    fn on_stale(&mut self, now: Instant) -> StaleAction {
+        self.dropped_since_fresh += 1;
+        let since = *self.stale_since.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed >= WS_STALE_RECONNECT_AFTER {
+            StaleAction::Reconnect
+        } else if elapsed >= WS_STALE_DEMOTE_AFTER {
+            StaleAction::DemoteHealth
+        } else {
+            StaleAction::Continue
+        }
+    }
+
+    fn dropped_since_fresh(&self) -> u64 {
+        self.dropped_since_fresh
+    }
+}
 
 /// Drop stale WS book/price frames whose venue timestamp lags the calibrated
 /// local clock by more than [`MAX_WS_VENUE_LAG_MS`]. Uncalibrated clocks or
@@ -420,6 +466,7 @@ pub async fn poly_ws_loop(
         let mut last_stats_log = Instant::now();
         let mut stale_dropped: u64 = 0;
         let mut last_stale_warn: Option<Instant> = None;
+        let mut stale_tracker = StaleLagTracker::default();
         let mut pending_batch = CoalescedBatch::new();
         let mut flush_deadline: Option<tokio::time::Instant> = None;
 
@@ -501,10 +548,10 @@ pub async fn poly_ws_loop(
                 },
                 item = book_stream.next() => match item {
                     Some(Ok(book)) => {
-                        last_rx = Instant::now();
                         events_in += 1;
                         let ts = now_ms();
                         if is_ws_venue_stale(book.timestamp, ts) {
+                            let now_inst = Instant::now();
                             stale_dropped += 1;
                             if last_stale_warn
                                 .map(|t| t.elapsed() >= STALE_WARN_LOG_INTERVAL)
@@ -518,11 +565,34 @@ pub async fn poly_ws_loop(
                                     stale_dropped,
                                     "dropping stale ws book snapshot (venue_ts lag exceeded budget)"
                                 );
-                                last_stale_warn = Some(Instant::now());
+                                last_stale_warn = Some(now_inst);
                                 stale_dropped = 0;
                             }
-                            continue;
+                            match stale_tracker.on_stale(now_inst) {
+                                StaleAction::Continue => continue,
+                                StaleAction::DemoteHealth => {
+                                    if promoted_healthy {
+                                        promoted_healthy = false;
+                                        set_health(&ws_healthy_tx, false);
+                                    }
+                                    continue;
+                                }
+                                StaleAction::Reconnect => {
+                                    set_health(&ws_healthy_tx, false);
+                                    let _ = ev_tx
+                                        .send(FeedEvent::Info(format!(
+                                            "poly ws sdk stale lag persisted >= {}s (dropped={}); reconnecting to flush backlog",
+                                            WS_STALE_RECONNECT_AFTER.as_secs(),
+                                            stale_tracker.dropped_since_fresh()
+                                        )))
+                                        .await;
+                                    let _ = ws_client.unsubscribe_orderbook(&asset_ids);
+                                    break false;
+                                }
+                            }
                         }
+                        last_rx = Instant::now();
+                        stale_tracker.on_fresh();
                         let (maybe_book, saw_market) = store.apply_book_update(&book, &subscribed);
                         if saw_market && !promoted_healthy {
                             promoted_healthy = true;
@@ -566,10 +636,10 @@ pub async fn poly_ws_loop(
                 },
                 item = price_stream.next() => match item {
                     Some(Ok(pc)) => {
-                        last_rx = Instant::now();
                         events_in += 1;
                         let ts = now_ms();
                         if is_ws_venue_stale(pc.timestamp, ts) {
+                            let now_inst = Instant::now();
                             stale_dropped += 1;
                             if last_stale_warn
                                 .map(|t| t.elapsed() >= STALE_WARN_LOG_INTERVAL)
@@ -582,11 +652,34 @@ pub async fn poly_ws_loop(
                                     stale_dropped,
                                     "dropping stale ws price_change frame (venue_ts lag exceeded budget)"
                                 );
-                                last_stale_warn = Some(Instant::now());
+                                last_stale_warn = Some(now_inst);
                                 stale_dropped = 0;
                             }
-                            continue;
+                            match stale_tracker.on_stale(now_inst) {
+                                StaleAction::Continue => continue,
+                                StaleAction::DemoteHealth => {
+                                    if promoted_healthy {
+                                        promoted_healthy = false;
+                                        set_health(&ws_healthy_tx, false);
+                                    }
+                                    continue;
+                                }
+                                StaleAction::Reconnect => {
+                                    set_health(&ws_healthy_tx, false);
+                                    let _ = ev_tx
+                                        .send(FeedEvent::Info(format!(
+                                            "poly ws sdk stale lag persisted >= {}s (dropped={}); reconnecting to flush backlog",
+                                            WS_STALE_RECONNECT_AFTER.as_secs(),
+                                            stale_tracker.dropped_since_fresh()
+                                        )))
+                                        .await;
+                                    let _ = ws_client.unsubscribe_orderbook(&asset_ids);
+                                    break false;
+                                }
+                            }
                         }
+                        last_rx = Instant::now();
+                        stale_tracker.on_fresh();
                         let (batch, saw_market) = store.apply_price_change(&pc, &subscribed);
                         if saw_market && !promoted_healthy {
                             promoted_healthy = true;
@@ -891,5 +984,32 @@ mod tests {
             &vec![(dec("0.46"), dec("12")), (dec("0.45"), dec("20"))]
         );
         assert!(asks.is_empty());
+    }
+
+    #[test]
+    fn stale_lag_tracker_demotes_then_reconnects_and_resets_on_fresh() {
+        let mut tracker = StaleLagTracker::default();
+        let t0 = Instant::now();
+        assert_eq!(tracker.on_stale(t0), StaleAction::Continue);
+        assert_eq!(
+            tracker.on_stale(t0 + Duration::from_millis(200)),
+            StaleAction::Continue
+        );
+        assert_eq!(
+            tracker.on_stale(t0 + WS_STALE_DEMOTE_AFTER),
+            StaleAction::DemoteHealth
+        );
+        assert_eq!(
+            tracker.on_stale(t0 + WS_STALE_RECONNECT_AFTER),
+            StaleAction::Reconnect
+        );
+        assert_eq!(tracker.dropped_since_fresh(), 4);
+
+        tracker.on_fresh();
+        assert_eq!(tracker.dropped_since_fresh(), 0);
+        assert_eq!(
+            tracker.on_stale(t0 + Duration::from_secs(10)),
+            StaleAction::Continue
+        );
     }
 }

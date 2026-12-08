@@ -6,7 +6,7 @@
  * 提示音、行情快速轮询）。
  */
 import { computed, onMounted, ref } from 'vue'
-import { Copy, Check, KeyRound, RefreshCw, ShieldCheck, ShieldAlert, ShieldQuestion, LogOut, Info, SlidersHorizontal, RotateCcw, FileKey } from 'lucide-vue-next'
+import { Copy, Check, KeyRound, RefreshCw, ShieldCheck, ShieldAlert, ShieldQuestion, LogOut, Info, SlidersHorizontal, RotateCcw, FileKey, ExternalLink, BookOpen } from 'lucide-vue-next'
 import { getToken, loginAt, logout, ping, probeSession, api } from '@/api/client'
 import type { ResetTradingResultDoc } from '@/api/client'
 import { adjudicateSession } from '@/lib/session'
@@ -313,40 +313,87 @@ async function doResetTrading(): Promise<void> {
          顶栏账户切换器（添加账户弹窗，选交易所 + 填 API）；这里只回答
          「去哪申请、哪个变量填什么」。 ─────────────── -->
     <Card class="mt-3.5">
-      <CardHeader label="如何创建 API（行情插件凭据）">
+      <CardHeader label="如何创建 API 与钱包配置教程">
         <template #title>
           <KeyRound class="size-4 text-faint-fg" />
         </template>
       </CardHeader>
-      <div class="space-y-2.5 text-[12px] text-muted-fg">
+      <div class="space-y-3 text-[12px] text-muted-fg">
         <p>
-          行情与发现不需要凭据即可看数据；只有<b class="text-fg">下单执行器</b>在启动时读取环境变量。
-          配置入口在 <button class="text-primary underline" @click="navToPlugins">顶栏账户切换器 → 添加账户</button>
-          （或直接设置对应的环境变量，真实环境变量始终优先）。
+          创建账户（<b class="text-fg">模拟盘 DRY 与实盘 LIVE 一视同仁</b>）必须填写
+          <code class="font-mono text-fg">POLYMARKET_PRIVATE_KEY</code> 与
+          <code class="font-mono text-fg">POLYMARKET_FUNDER_ADDRESS</code>。
+          内核会自动通过钱包私钥派生 PolyBolt Chainlink 60s TWAP 所需的 CLOB L2 凭证（无需手动申请 API Key，切勿填写网页端 Builder Key），保存后 <b class="text-fg">2 秒内热加载生效</b>。
+          配置入口在 <button class="text-primary underline" @click="navToPlugins">顶栏账户切换器 → 添加账户</button>（存量账户缺项时会自动弹出配置窗口）。
         </p>
+
+        <div class="rounded-md border border-line bg-panel-2 px-3.5 py-3">
+          <div class="flex items-center gap-1.5 text-[12px] font-semibold text-fg">
+            <BookOpen class="size-3.5 text-primary" />
+            <span>分步教程：去哪里获取钱包私钥与代理地址？</span>
+          </div>
+          <ol class="mt-2 list-decimal space-y-1.5 pl-4 text-[11.5px] leading-relaxed text-muted-fg">
+            <li>
+              <strong class="text-fg">POLYMARKET_PRIVATE_KEY（钱包私钥）</strong>：打开 MetaMask / Rabby / Phantom → 点击账户详情 →「导出私钥（Export Private Key）」复制 <code class="font-mono text-fg">0x...</code>。若仅运行模拟盘（DRY）或 PolyBolt 行情，推荐新建一个 <strong>0 余额专用空钱包</strong>。
+            </li>
+            <li>
+              <strong class="text-fg">POLYMARKET_FUNDER_ADDRESS（资金/代理地址）</strong>：登录
+              <a
+                href="https://polymarket.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-2"
+              >
+                Polymarket 官网
+                <ExternalLink class="size-3" />
+              </a>
+              → 点击右上角头像 → <strong>Profile / Deposit</strong> 复制你的 Polymarket 代理钱包地址（<code class="font-mono text-fg">0x...</code>）；若使用 0 余额空钱包测试，直接填写该钱包自身的 <code class="font-mono text-fg">0x</code> 公钥地址即可。
+            </li>
+            <li>
+              官方参考文档：
+              <a
+                href="https://docs.polymarket.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-2"
+              >
+                Polymarket 官方开发者文档
+                <ExternalLink class="size-3" />
+              </a>
+              （CLOB L2 凭证由内核基于 <code class="font-mono text-fg">POLYMARKET_PRIVATE_KEY</code> 自动派生，无需手工执行 SDK）。
+            </li>
+          </ol>
+        </div>
+
         <div class="overflow-x-auto">
           <table class="w-full text-[12px]">
             <thead>
               <tr class="text-left">
                 <th class="label-micro px-2 pb-2">插件</th>
                 <th class="label-micro px-2 pb-2">变量</th>
-                <th class="label-micro px-2 pb-2">怎么拿到</th>
+                <th class="label-micro px-2 pb-2">获取入口与说明</th>
               </tr>
             </thead>
             <tbody>
               <tr class="border-t border-line">
-                <td class="px-2 py-2 font-semibold" rowspan="2">polymarket</td>
+                <td class="px-2 py-2 font-semibold" rowspan="2">polymarket / chainlink</td>
                 <td class="px-2 py-2 font-mono text-[11px]">POLYMARKET_PRIVATE_KEY</td>
-                <td class="px-2 py-2 text-faint-fg">Polygon 钱包私钥（导出钱包时获得）</td>
+                <td class="px-2 py-2 text-faint-fg">Polygon 钱包私钥（MetaMask/Rabby/Phantom 导出；内核自动派生 PolyBolt L2 凭证）</td>
               </tr>
               <tr class="border-t border-line">
                 <td class="px-2 py-2 font-mono text-[11px]">POLYMARKET_FUNDER_ADDRESS</td>
-                <td class="px-2 py-2 text-faint-fg">Polymarket 账户的资金地址（0x…，Profile 页可复制）</td>
+                <td class="px-2 py-2 text-faint-fg">
+                  <a href="https://polymarket.com" target="_blank" rel="noopener noreferrer" class="text-primary underline underline-offset-2">Polymarket Profile / Deposit</a>
+                  复制代理地址（空钱包测试填自身 <code class="font-mono">0x</code> 地址）
+                </td>
               </tr>
               <tr class="border-t border-line">
                 <td class="px-2 py-2 font-semibold" rowspan="2">kalshi</td>
                 <td class="px-2 py-2 font-mono text-[11px]">KALSHI_API_KEY_ID</td>
-                <td class="px-2 py-2 text-faint-fg">Kalshi 账户 API 页创建的 Key ID（demo 环境用 demo 站点的）</td>
+                <td class="px-2 py-2 text-faint-fg">
+                  <a href="https://kalshi.com/account/profile" target="_blank" rel="noopener noreferrer" class="text-primary underline underline-offset-2">Kalshi 账户 API 页</a>
+                  创建的 Key ID（demo 环境用 demo 站点）
+                </td>
               </tr>
               <tr class="border-t border-line">
                 <td class="px-2 py-2 font-mono text-[11px]">KALSHI_RSA_PRIVATE_KEY</td>
@@ -355,7 +402,10 @@ async function doResetTrading(): Promise<void> {
               <tr class="border-t border-line">
                 <td class="px-2 py-2 font-semibold" rowspan="2">predictfun</td>
                 <td class="px-2 py-2 font-mono text-[11px]">PREDICT_API_KEY</td>
-                <td class="px-2 py-2 text-faint-fg">Predict.fun 账户设置里生成的 API Key</td>
+                <td class="px-2 py-2 text-faint-fg">
+                  <a href="https://predict.fun" target="_blank" rel="noopener noreferrer" class="text-primary underline underline-offset-2">Predict.fun</a>
+                  账户设置里生成的 API Key
+                </td>
               </tr>
               <tr class="border-t border-line">
                 <td class="px-2 py-2 font-mono text-[11px]">PREDICT_PRIVATE_KEY</td>
@@ -364,15 +414,13 @@ async function doResetTrading(): Promise<void> {
               <tr class="border-t border-line">
                 <td class="px-2 py-2 font-semibold">polysimulator</td>
                 <td class="px-2 py-2 font-mono text-[11px]">POLYSIM_API_KEY</td>
-                <td class="px-2 py-2 text-faint-fg">PolySimulator（第三方模拟盘）启动时自己签发的 Key</td>
+                <td class="px-2 py-2 text-faint-fg">PolySimulator（第三方模拟盘）启动时签发的 Key</td>
               </tr>
             </tbody>
           </table>
         </div>
         <p class="text-[11.5px] text-faint-fg">
-          安全：值只下行不回显，持久保存（唯一持久凭据格，仅属主可读），
-          留在本机；Live 模式风控与审计照常生效。写入后重启一次内核生效（执行器在启动时读取凭据）；
-          账户切换器里的「凭证已载」徽章在重启后翻绿。
+          安全：值只下行不回显，加密持久化在本机 SQLite（仅属主可读）；PolyBolt 钱包私钥保存后热加载立即生效，交易执行器级凭据变更后建议重启一次内核以确保账户切换器「凭证已载」徽章同步翻绿。
         </p>
       </div>
     </Card>

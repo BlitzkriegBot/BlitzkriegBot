@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "a8d3e6d4c81cc3b276815526caa5abf88e77f5ca643fbcfd0d6697803f19741c",
   "author": "BlitzkriegBot",
-  "description": "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when ETH displaces >= 22 bps (60s) & >= 10 bps (15s) and asset 5s >= 2 bps. [Tail-33% Favorite Lock-in: 0.80-0.96, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Panic (25-230s Left)] Panic-exempt Maker (0.48-0.89) when ETH displaces >= 22 bps (60s) & >= 10 bps (15s) and asset 5s >= 2 bps. [Golden R:R Trend Maker: 0.75-0.88, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.75",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.96",
+      "default": "0.88",
       "min": "0.05",
       "max": "0.98"
     },

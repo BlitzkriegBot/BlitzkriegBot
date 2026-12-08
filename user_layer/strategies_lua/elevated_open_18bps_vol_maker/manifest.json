@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "a086ba45d60c15ad147154ef271c5ee0dfd179f3028b3dfb5bce7621784304cf",
   "author": "BlitzkriegBot",
-  "description": "[Elevated (35-225s Left)] Elevated-vol Maker (0.50-0.88) when vol60 >= 14 bps, open drift >= 18 bps, 15s >= 6 bps, 5s >= 2 bps. [Early-Round Shock Favorite: 0.80-0.95, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Elevated (35-225s Left)] Elevated-vol Maker (0.50-0.88) when vol60 >= 14 bps, open drift >= 18 bps, 15s >= 6 bps, 5s >= 2 bps. [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.65",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.82",
       "min": "0.05",
       "max": "0.98"
     },

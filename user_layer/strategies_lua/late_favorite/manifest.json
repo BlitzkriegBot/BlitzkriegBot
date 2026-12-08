@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "2253618e9571e30f75c683ff80bcd3d867a22815a017a6dbf0289c35a82b48cf",
   "author": "BlitzkriegBot",
-  "description": "Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite. [Tail-20% Ultra-Late Lock-in: Maker 0.80-0.95, 15-65s, 25.6d Train+Blind verified]",
+  "description": "Near-settlement favorite (BTC only). With 45-60 seconds left, buy the BTC side whose touch is inside 0.85-0.96 and hold it to settlement. One attempt per condition per round; a fill or a cancel is not re-entered. maker_entry 0 (default) crosses the ask as a taker (order reason late-taker). maker_entry 1 rests a post-only bid at the touch and cancels it once time_left falls below min_time_left. Not in the default enabled set. The strategy loader does not require a lua_ prefix; the registry id is the directory name late_favorite. [Golden R:R Trend Maker: 0.78-0.90, 15-65s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.78",
       "min": "0.50",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.90",
       "min": "0.55",
       "max": "0.99"
     },

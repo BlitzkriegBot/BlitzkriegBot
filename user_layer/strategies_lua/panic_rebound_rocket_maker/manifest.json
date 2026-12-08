@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "6576021b7f91c85bdde679f3c27cfcb4520e0d8284ea8be1d0757685c069d95f",
   "author": "BlitzkriegBot",
-  "description": "[Panic (30-235s Left)] Panic-exempt Maker (0.42-0.86) catching >= 0.05 off-low book snaps backed by >= 12 bps (15s) & >= 3 bps (5s). [Tail-50% Dip Rebound / V-Reversal: 0.25-0.42, 60-150s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Panic (30-235s Left)] Panic-exempt Maker (0.42-0.86) catching >= 0.05 off-low book snaps backed by >= 12 bps (15s) & >= 3 bps (5s). [Golden R:R Trend Maker: 0.68-0.86, 60-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.25",
+      "default": "0.68",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.86",
       "min": "0.05",
       "max": "0.98"
     },

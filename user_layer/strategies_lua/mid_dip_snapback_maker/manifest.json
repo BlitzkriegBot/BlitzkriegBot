@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "086a31a29e44ffea3786aa63d3924b61fa255896f1325da460088a63492982d9",
   "author": "BlitzkriegBot",
-  "description": "[Mid-Round Reversal (75-205s Left)] In mid-round, buys >= 0.03 book drops in 0.42-0.82 as pure Maker once spot snaps >= 8 bps (15s) and >= 2 bps (5s). [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Mid-Round Reversal (75-205s Left)] In mid-round, buys >= 0.03 book drops in 0.42-0.82 as pure Maker once spot snaps >= 8 bps (15s) and >= 2 bps (5s). [Golden R:R Trend Maker: 0.68-0.86, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.68",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.86",
       "min": "0.05",
       "max": "0.98"
     },

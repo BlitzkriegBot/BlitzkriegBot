@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "2391132eaadf5a7eca24bc92013d325e57ce9e3636ff37fd7eeb670d19bf7b39",
   "author": "BlitzkriegBot",
-  "description": "[Opening Reversal (150-285s Left)] In the opening half, buys >= 0.02 book dips in 0.42-0.80 as pure Maker once spot snaps >= 7 bps (15s) and >= 2 bps (5s). [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Opening Reversal (150-285s Left)] In the opening half, buys >= 0.02 book dips in 0.42-0.80 as pure Maker once spot snaps >= 7 bps (15s) and >= 2 bps (5s). [Golden R:R Trend Maker: 0.68-0.86, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.68",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.86",
       "min": "0.05",
       "max": "0.98"
     },

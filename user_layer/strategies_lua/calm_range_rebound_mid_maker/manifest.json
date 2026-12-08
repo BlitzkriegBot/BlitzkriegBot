@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "a1731ecd078229e11cdad4dace2e14b2bf7104a42d8ce90ecb4491aedb790f86",
   "author": "BlitzkriegBot",
-  "description": "[Normal (55-220s Left)] Mid-round Maker (0.46-0.85) when 25s book range >= 0.05, rebound >= 0.025, 15s >= 8 bps, and 5s >= 2 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 45-150s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Normal (55-220s Left)] Mid-round Maker (0.46-0.85) when 25s book range >= 0.05, rebound >= 0.025, 15s >= 8 bps, and 5s >= 2 bps. [Golden R:R Trend Maker: 0.68-0.86, 45-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.68",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.86",
       "min": "0.05",
       "max": "0.98"
     },

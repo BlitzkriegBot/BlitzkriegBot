@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "87c2a33573bd9f9d5c1ed07ce59ccdde88fd3803960215b3e7b19e8a584b7a40",
   "author": "BlitzkriegBot",
-  "description": "[Panic (130-275s Left)] Panic-exempt early Maker (0.44-0.84) when BTC & ETH both shock >= 10 bps (15s) with open >= 10 bps. [Early-Round Shock Favorite: 0.80-0.95, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Panic (130-275s Left)] Panic-exempt early Maker (0.44-0.84) when BTC & ETH both shock >= 10 bps (15s) with open >= 10 bps. [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.65",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.82",
       "min": "0.05",
       "max": "0.98"
     },

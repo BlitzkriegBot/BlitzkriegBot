@@ -107,10 +107,14 @@ async fn derive_clob_creds_from_private_key(pk: &str) -> Result<ClobCreds, Strin
     let signer = LocalSigner::from_str(pk)
         .map_err(|e| format!("invalid POLYMARKET_PRIVATE_KEY: {e}"))?
         .with_chain_id(Some(polymarket_client_sdk_v2::POLYGON));
-    let clob_url = std::env::var("POLYMARKET_CLOB_URL")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    let clob_url = ["POLYMARKET_CLOB_URL", "CLOB_API_URL"]
+        .iter()
+        .find_map(|k| {
+            std::env::var(k)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
         .unwrap_or_else(|| "https://clob.polymarket.com".to_string());
     let client = ClobClient::new(
         &clob_url,
@@ -126,6 +130,19 @@ async fn derive_clob_creds_from_private_key(pk: &str) -> Result<ClobCreds, Strin
         secret: derived.secret().expose_secret().to_string(),
         passphrase: derived.passphrase().expose_secret().to_string(),
     })
+}
+
+/// Select effective PolyBolt L2 credentials.
+///
+/// When `POLYMARKET_PRIVATE_KEY` is configured, never fall back to static
+/// `POLYMARKET_API_KEY/SECRET/PASSPHRASE` env vars (which may hold stale
+/// Builder/Relayer keys that PolyBolt rejects with `auth_invalid`).
+fn select_polybolt_creds(
+    has_private_key: bool,
+    derived: Option<ClobCreds>,
+    static_env: Option<ClobCreds>,
+) -> Option<ClobCreds> {
+    if has_private_key { derived } else { static_env }
 }
 
 /// Normalize a PolyBolt (`btcusd`) or RTDS (`btc/usd`) symbol into the kernel's
@@ -525,14 +542,19 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
     let mut last_rejected_pk: Option<String> = None;
     let mut derived_cache: Option<(String, ClobCreds)> = None;
     loop {
+        if polybolt_backoff_until.is_some_and(|until| Instant::now() >= until) {
+            polybolt_backoff_until = None;
+            last_rejected_pk = None;
+            last_rejected_creds = None;
+        }
         let env_pk = private_key_from_env();
-        let mut creds = ClobCreds::from_env();
+        let mut derived_creds: Option<ClobCreds> = None;
         if let Some(ref pk) = env_pk {
             if last_rejected_pk.as_deref() != Some(pk.as_str()) {
                 if let Some((cached_pk, cached_creds)) = derived_cache.as_ref()
                     && cached_pk == pk
                 {
-                    creds = Some(cached_creds.clone());
+                    derived_creds = Some(cached_creds.clone());
                 } else {
                     match derive_clob_creds_from_private_key(pk).await {
                         Ok(derived) => {
@@ -541,7 +563,7 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                                 "derived PolyBolt CLOB L2 credentials from POLYMARKET_PRIVATE_KEY automatically"
                             );
                             derived_cache = Some((pk.clone(), derived.clone()));
-                            creds = Some(derived);
+                            derived_creds = Some(derived);
                             polybolt_backoff_until = None;
                             last_rejected_creds = None;
                             last_rejected_pk = None;
@@ -549,9 +571,11 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                         Err(e) => {
                             tracing::warn!(
                                 target: "chainlink",
-                                "auto-derive CLOB L2 credentials from POLYMARKET_PRIVATE_KEY failed: {e}"
+                                "auto-derive CLOB L2 credentials from POLYMARKET_PRIVATE_KEY failed: {e}; falling back to public spot 60s TWAP for 2m before retrying"
                             );
                             last_rejected_pk = Some(pk.clone());
+                            polybolt_backoff_until =
+                                Some(Instant::now() + Duration::from_secs(120));
                         }
                     }
                 }
@@ -560,6 +584,7 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
             derived_cache = None;
             last_rejected_pk = None;
         }
+        let creds = select_polybolt_creds(env_pk.is_some(), derived_creds, ClobCreds::from_env());
         if creds.is_some() && last_rejected_creds.as_ref() != creds.as_ref() {
             polybolt_backoff_until = None;
             last_rejected_creds = None;
@@ -590,7 +615,7 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
             };
             tracing::info!(
                 target: "chainlink",
-                "using credential-free public spot 60s TWAP fallback (source={source:?}); set POLYMARKET_API_KEY/POLYMARKET_SECRET/POLYMARKET_PASSPHRASE for official PolyBolt price.crypto.twap"
+                "using credential-free public spot 60s TWAP fallback (source={source:?}); configure POLYMARKET_PRIVATE_KEY (or CLOB L2 credentials) for official PolyBolt price.crypto.twap"
             );
             let res = run_public_spot_session(
                 &host,
@@ -598,6 +623,7 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                 &assets,
                 last_rejected_creds.as_ref(),
                 last_rejected_pk.as_deref(),
+                polybolt_backoff_until,
             )
             .await;
             if matches!(res, SessionEnd::Error) {
@@ -620,6 +646,7 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                 );
                 last_rejected_creds = creds;
                 if env_pk.is_some() {
+                    derived_cache = None;
                     last_rejected_pk = env_pk;
                 }
                 polybolt_backoff_until = Some(Instant::now() + Duration::from_secs(300));
@@ -668,6 +695,7 @@ async fn run_public_spot_session(
     assets: &[String],
     rejected_creds: Option<&ClobCreds>,
     rejected_pk: Option<&str>,
+    polybolt_backoff_until: Option<Instant>,
 ) -> SessionEnd {
     let started = Instant::now();
     let url = match source {
@@ -724,12 +752,17 @@ async fn run_public_spot_session(
         tokio::select! {
             _ = cred_poll.tick() => {
                 let fresh_pk = private_key_from_env();
+                let backoff_expired =
+                    polybolt_backoff_until.is_some_and(|until| Instant::now() >= until);
                 let pk_upgraded = fresh_pk.as_deref().is_some_and(|pk| rejected_pk != Some(pk));
-                let l2_upgraded = ClobCreds::from_env().is_some_and(|c| rejected_creds != Some(&c));
-                if pk_upgraded || l2_upgraded {
+                let l2_upgraded = fresh_pk.is_none()
+                    && ClobCreds::from_env().is_some_and(|c| rejected_creds != Some(&c));
+                let retry_due =
+                    backoff_expired && (fresh_pk.is_some() || ClobCreds::from_env().is_some());
+                if pk_upgraded || l2_upgraded || retry_due {
                     tracing::info!(
                         target: "chainlink",
-                        "PolyBolt credentials hot-loaded into process env — upgrading from public spot ({source:?}) fallback to official PolyBolt price.crypto.twap"
+                        "PolyBolt credentials ready — upgrading from public spot ({source:?}) fallback to official PolyBolt price.crypto.twap"
                     );
                     return SessionEnd::CredentialsHotReloaded;
                 }
@@ -1312,5 +1345,29 @@ mod tests {
         assert_eq!(ct.asset, "ETH");
         assert_eq!(ct.price, Decimal::from_str("3250.50").unwrap());
         assert!(ct.trade_time > 1_700_000_000_000);
+    }
+
+    #[test]
+    fn select_polybolt_creds_ignores_static_env_when_private_key_is_set() {
+        let static_builder = ClobCreds {
+            api_key: "builder-key".into(),
+            secret: "builder-secret".into(),
+            passphrase: "builder-pass".into(),
+        };
+        let derived_l2 = ClobCreds {
+            api_key: "l2-key".into(),
+            secret: "l2-secret".into(),
+            passphrase: "l2-pass".into(),
+        };
+
+        assert!(select_polybolt_creds(true, None, Some(static_builder.clone())).is_none());
+        assert!(
+            select_polybolt_creds(true, Some(derived_l2.clone()), Some(static_builder.clone()))
+                == Some(derived_l2)
+        );
+        assert!(
+            select_polybolt_creds(false, None, Some(static_builder.clone()))
+                == Some(static_builder)
+        );
     }
 }

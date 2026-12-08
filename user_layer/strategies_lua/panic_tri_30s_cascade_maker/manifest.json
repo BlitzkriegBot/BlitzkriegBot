@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "1bf7ce0a60836b4d781e1ed872afee213cf456a807cc5c2caebb1287ee7869e1",
+  "sha256": "d436f6d6a924cfb1f707f445cff449da27a521f08e12842da606185211e8d099",
   "author": "BlitzkriegBot",
   "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.46-0.89) when BTC+ETH+SOL all surge >= 10 bps (30s), self 30s >= 16 bps, 5s >= 3 bps. [Golden R:R Trend Maker: 0.65-0.82, 60-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.65",
+      "default": "0.72",
       "min": "0.02",
       "max": "0.95"
     },

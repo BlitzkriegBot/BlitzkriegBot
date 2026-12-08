@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "4869844d70449154224f63806dc6a603a82683f06e1cd36710fb03bb9e1ecd9e",
+  "sha256": "e608c93c5e17fcbeaea5a8a5a485571de9c22e04416f60689553f5b4b158ace2",
   "author": "BlitzkriegBot",
   "description": "[Normal / Calm (40-200s Left)] In calm mid-round windows, buys 0.50-0.74 value contracts when spot leads round open (>= 5 bps) with aligned 30s (>= 4 bps) and 5s (>= 1 bps) acceleration as pure Maker. [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.65",
+      "default": "0.72",
       "min": "0.02",
       "max": "0.95"
     },

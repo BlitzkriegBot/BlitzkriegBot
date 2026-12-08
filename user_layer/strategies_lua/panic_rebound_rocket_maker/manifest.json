@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "df045f277a9ec27c0df4800e1aa489a44b52d1234a69221c6f0848513416a0aa",
+  "sha256": "2cdea0f4b1ace8f2fd11ae374e359b950b9500c8f441b68aad776e619500d139",
   "author": "BlitzkriegBot",
   "description": "[Panic (30-235s Left)] Panic-exempt Maker (0.42-0.86) catching >= 0.05 off-low book snaps backed by >= 12 bps (15s) & >= 3 bps (5s). [Golden R:R Trend Maker: 0.68-0.86, 60-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.72",
       "min": "0.02",
       "max": "0.95"
     },

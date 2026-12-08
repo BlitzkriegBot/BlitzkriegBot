@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "46c5cae312e61f97bd9b22b359207108c52789d9ace5a6f34c1b6b260f474eea",
+  "sha256": "be94321f8e744995d78105201585c7a16a0e6591cd4188ba0ab9377a0d8e636c",
   "author": "BlitzkriegBot",
   "description": "[Normal Mid (60-220s Left)] Mid-round pure Maker (0.46-0.85) firing when all 4 crypto spot feeds align >= 5 bps (15s) and target asset >= 7 bps. [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.65",
+      "default": "0.72",
       "min": "0.02",
       "max": "0.95"
     },

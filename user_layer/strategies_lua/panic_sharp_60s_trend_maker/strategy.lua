@@ -356,7 +356,8 @@ function bk_evaluate()
         local used = (cond ~= nil and round_entries[cond]) or 0
         local up_held = market.up_token ~= nil and held[market.up_token] ~= nil
         local dn_held = market.down_token ~= nil and held[market.down_token] ~= nil
-        if cond ~= nil and used < max_entries and not up_held and not dn_held then
+        local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0) and ((market.expires_at_ms - now_ms) / 1000) or round.time_left_sec
+        if cond ~= nil and m_tl >= min_tl and m_tl <= max_tl and used < max_entries and not up_held and not dn_held then
             local legs = {
                 { token = market.up_token, is_up = true },
                 { token = market.down_token, is_up = false },
@@ -396,7 +397,7 @@ function bk_evaluate()
                                 local range25 = (hi25 ~= nil and lo25 ~= nil) and (hi25 - lo25) or 0
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if sr30 >= 0 and sr5 >= -1 then signal_ok = true end
+                                if sr30 >= 6 and sr5 >= 2 and s_open >= 12 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok and bid >= 0.02 and bid < ask then
                                     round_entries[cond] = used + 1

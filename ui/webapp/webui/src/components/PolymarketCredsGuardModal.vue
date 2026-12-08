@@ -3,13 +3,13 @@
  * 存量用户钱包凭证强制配置弹窗（dry 与 live 一视同仁）。
  *
  * 只要内核尚未同时解析 POLYMARKET_PRIVATE_KEY 与 POLYMARKET_FUNDER_ADDRESS，
- * 无论当前处于 dry 还是 live 模式，均强制弹出拦截，引导存量用户补齐钱包信息并
- * 确保存在 default 账户承载该钱包凭证。
+ * 无论当前处于 dry 还是 live 模式，均强制弹出拦截，引导用户补齐钱包信息并
+ * 直接写入内核内置的 default 账户凭证存储。
  *
  * 保存后：
- * 1. 若尚无 default 账户，自动创建 default 账户；
- * 2. 将 POLYMARKET_PRIVATE_KEY 与 POLYMARKET_FUNDER_ADDRESS 加密持久化并热同步至进程环境；
- * 3. Chainlink 喂价在 2 秒内自动用私钥派生 CLOB L2 凭证并热升级至官方 PolyBolt 60s TWAP。
+ * 1. 直接将 POLYMARKET_PRIVATE_KEY 与 POLYMARKET_FUNDER_ADDRESS 加密持久化并热同步至进程环境
+ *    （`default` 为内核保留账户，不能也不需要通过 `account.create` 显式创建）；
+ * 2. Chainlink 喂价在 2 秒内自动用私钥派生 CLOB L2 凭证并热升级至官方 PolyBolt 60s TWAP。
  *
  * 凭据纪律（§9.4）：组件不持有任何凭据字面量；输入仅存在于表单草稿，保存后立即清空。
  */
@@ -63,10 +63,6 @@ const missingKeys = computed(() =>
   REQUIRED_WALLET_KEYS.filter((k) => !resolvedSet.value.has(k)),
 )
 
-const hasDefaultAccount = computed(() =>
-  store.accounts.some((a) => a.id === 'default'),
-)
-
 const needsWalletSetup = computed(
   () => loaded.value && store.connected && missingKeys.value.length > 0,
 )
@@ -102,27 +98,8 @@ async function submit(): Promise<void> {
   error.value = null
   okMsg.value = null
   try {
-    // 第一步：确保存在 default 账户承载钱包配置
-    if (!hasDefaultAccount.value) {
-      try {
-        const created = await api.accountCreate({
-          id: 'default',
-          name: 'default',
-          venue: 'polymarket',
-          reason: 'panel default-wallet-setup',
-        })
-        if (created.error && !created.error.toLowerCase().includes('exist')) {
-          throw new Error(created.error)
-        }
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e)
-        if (!msg.toLowerCase().includes('exist')) {
-          throw e
-        }
-      }
-    }
-
-    // 第二步：加密保存 POLYMARKET_PRIVATE_KEY 与 POLYMARKET_FUNDER_ADDRESS 并热加载
+    // `default` 为内核零配置保留账户（account.create 会显式拒绝 `default`），
+    // 直接加密保存 POLYMARKET_PRIVATE_KEY 与 POLYMARKET_FUNDER_ADDRESS 并热加载即可。
     const vars: Record<string, string> = {}
     for (const k of REQUIRED_WALLET_KEYS) {
       const val = (draft.value[k] ?? '').trim()
@@ -193,7 +170,7 @@ onMounted(() => {
             检测到内核缺失
             <code class="font-mono font-semibold text-down">POLYMARKET_PRIVATE_KEY</code> 或
             <code class="font-mono font-semibold text-down">POLYMARKET_FUNDER_ADDRESS</code>。
-            填写下方钱包信息后，系统将自动确保创建 <code class="font-mono font-semibold">default</code> 账户并通过钱包私钥自动派生
+            填写下方钱包信息后，系统将直接配置至内置 <code class="font-mono font-semibold">default</code> 账户并通过钱包私钥自动派生
             <code class="font-mono">API_KEY / SECRET / PASSPHRASE</code>，<strong>2 秒内热加载生效，无需重启</strong>。
           </div>
 

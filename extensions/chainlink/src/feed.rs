@@ -44,7 +44,12 @@ const TWAP_WINDOW_MS: i64 = (TWAP_WINDOW_SECS as i64) * 1_000;
 const RECONNECT_MIN_SEC: u64 = 2;
 const RECONNECT_MAX_SEC: u64 = 30;
 const DRAIN_RECONNECT_SEC: u64 = 3;
-const READ_IDLE_TIMEOUT_SEC: u64 = 45;
+/// Maximum silence without a fresh price tick on the PolyBolt stream before
+/// forcing a reconnect. PONGs, pings, and stale ticks must NOT reset this.
+const POLYBOLT_DATA_IDLE_TIMEOUT_SEC: u64 = 15;
+/// Drop spot ticks whose venue `trade_time` lags the local clock beyond this
+/// budget so delayed replays cannot masquerade as fresh `now_ms()` spot.
+const MAX_SPOT_TRADE_TIME_LAG_MS: i64 = 10_000;
 const POLYBOLT_PING_SEC: u64 = 30;
 const RTDS_PING_SEC: u64 = 5;
 /// Maximum silence without a real price tick on the public RTDS stream before
@@ -52,6 +57,10 @@ const RTDS_PING_SEC: u64 = 5;
 /// NOT reset this deadline, otherwise a zombie subscription that answers PONG
 /// while emitting zero price ticks stalls spot-dependent strategies forever.
 const RTDS_DATA_IDLE_TIMEOUT_SEC: u64 = 20;
+
+fn is_spot_tick_stale(trade_time_ms: i64, local_now_ms: i64) -> bool {
+    trade_time_ms > 0 && local_now_ms.saturating_sub(trade_time_ms) > MAX_SPOT_TRADE_TIME_LAG_MS
+}
 const WS_SILENCE_LOG_MS: u128 = 5_000;
 /// Prefer native RTDS `crypto_prices_twap_sixty` when it ticked within this window.
 const NATIVE_TWAP_PRECEDENCE_MS: i64 = 10_000;
@@ -937,12 +946,12 @@ async fn run_polybolt_session(
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
 
-    let mut last_rx = Instant::now();
+    let mut last_data_rx = Instant::now();
     let mut saw_tick = false;
 
     loop {
-        let idle = Duration::from_secs(READ_IDLE_TIMEOUT_SEC)
-            .checked_sub(last_rx.elapsed())
+        let idle = Duration::from_secs(POLYBOLT_DATA_IDLE_TIMEOUT_SEC)
+            .checked_sub(last_data_rx.elapsed())
             .unwrap_or(Duration::ZERO);
         tokio::select! {
             _ = ping.tick() => {
@@ -954,7 +963,7 @@ async fn run_polybolt_session(
             _ = tokio::time::sleep(idle) => {
                 tracing::warn!(
                     target: "chainlink",
-                    "polybolt read idle timeout after {READ_IDLE_TIMEOUT_SEC}s — reconnecting"
+                    "polybolt data idle timeout after {POLYBOLT_DATA_IDLE_TIMEOUT_SEC}s (no fresh price ticks) — reconnecting"
                 );
                 break;
             }
@@ -969,11 +978,9 @@ async fn run_polybolt_session(
                                         let ch = v.get("channel").and_then(Value::as_str).unwrap_or("");
                                         let prov = v.get("provider").and_then(Value::as_str).unwrap_or("chainlink");
                                         tracing::info!(target: "chainlink", "subscribed channel={ch} provider={prov}");
-                                        last_rx = Instant::now();
                                         continue;
                                     }
                                     "pong" => {
-                                        last_rx = Instant::now();
                                         continue;
                                     }
                                     "error" => {
@@ -994,7 +1001,19 @@ async fn run_polybolt_session(
                             }
                         }
                         if let Some(tick) = parsed.as_ref().and_then(parse_polybolt_value) {
-                            let silence_ms = last_rx.elapsed().as_millis();
+                            let local_now = blitzkrieg_bk_contract::net::now_ms();
+                            if is_spot_tick_stale(tick.trade_time, local_now) {
+                                tracing::warn!(
+                                    target: "chainlink",
+                                    asset = %tick.asset,
+                                    trade_time_ms = tick.trade_time,
+                                    local_now_ms = local_now,
+                                    max_lag_ms = MAX_SPOT_TRADE_TIME_LAG_MS,
+                                    "dropping stale polybolt spot tick"
+                                );
+                                continue;
+                            }
+                            let silence_ms = last_data_rx.elapsed().as_millis();
                             if saw_tick && silence_ms >= WS_SILENCE_LOG_MS {
                                 tracing::warn!(
                                     target: "chainlink",
@@ -1003,23 +1022,20 @@ async fn run_polybolt_session(
                                 );
                             }
                             saw_tick = true;
-                            last_rx = Instant::now();
+                            last_data_rx = Instant::now();
                             host.on_spot(SpotUpdate {
                                 asset: tick.asset,
                                 price: tick.price,
-                                ts_ms: blitzkrieg_bk_contract::net::now_ms(),
+                                ts_ms: local_now,
                                 trade_time: Some(tick.trade_time),
                             })
                             .await;
                         }
                     }
                     Some(Ok(Message::Ping(p))) => {
-                        last_rx = Instant::now();
                         let _ = write.send(Message::Pong(p)).await;
                     }
-                    Some(Ok(Message::Pong(_))) => {
-                        last_rx = Instant::now();
-                    }
+                    Some(Ok(Message::Pong(_))) => {}
                     Some(Ok(Message::Close(f))) => {
                         let code = f.as_ref().map(|c| u16::from(c.code));
                         tracing::warn!(target: "chainlink", "polybolt closed code={code:?}");
@@ -1369,5 +1385,17 @@ mod tests {
             select_polybolt_creds(false, None, Some(static_builder.clone()))
                 == Some(static_builder)
         );
+    }
+
+    #[test]
+    fn spot_tick_staleness_drops_lagged_ticks_and_passes_fresh_or_zero() {
+        let now = 1_796_735_000_000i64;
+        assert!(!is_spot_tick_stale(0, now));
+        assert!(!is_spot_tick_stale(now - 500, now));
+        assert!(!is_spot_tick_stale(now - MAX_SPOT_TRADE_TIME_LAG_MS, now));
+        assert!(is_spot_tick_stale(
+            now - MAX_SPOT_TRADE_TIME_LAG_MS - 1,
+            now
+        ));
     }
 }

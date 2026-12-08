@@ -866,13 +866,9 @@ async fn poly_rest_loop_with_ws(
                 {
                     return; // host is gone
                 }
-                if n > 0
-                    && ev_tx
-                        .send(FeedEvent::Info(poll_ok_line(lat_ms, now, &venue_ms, n)))
-                        .await
-                        .is_err()
-                {
-                    return;
+                if n > 0 {
+                    let _ =
+                        ev_tx.try_send(FeedEvent::Info(poll_ok_line(lat_ms, now, &venue_ms, n)));
                 }
                 if let Some(line) = bandwidth_line
                     && ev_tx.send(FeedEvent::Info(line)).await.is_err()
@@ -952,12 +948,10 @@ async fn poly_rest_loop_with_ws(
                         .as_ref()
                         .map_or(PollUrgency::default(), |rx| *rx.borrow());
                     let next = tier_ms(&urgency_rx, &ws_healthy_rx);
-                    let _ = ev_tx
-                        .send(FeedEvent::Info(format!(
-                            "poly rest cadence urgency={} interval_ms={next}",
-                            urgency_name(urgency)
-                        )))
-                        .await;
+                    let _ = ev_tx.try_send(FeedEvent::Info(format!(
+                        "poly rest cadence urgency={} interval_ms={next}",
+                        urgency_name(urgency)
+                    )));
                     if !rate_limited && next < interval_ms {
                         interval_ms = next;
                         deadline = (started + Duration::from_millis(next)).max(min_next);
@@ -969,11 +963,9 @@ async fn poly_rest_loop_with_ws(
                     }
                     let ws_healthy = ws_healthy_rx.as_ref().is_some_and(|rx| *rx.borrow());
                     let next = tier_ms(&urgency_rx, &ws_healthy_rx);
-                    let _ = ev_tx
-                        .send(FeedEvent::Info(format!(
-                            "poly rest cadence ws_healthy={ws_healthy} interval_ms={next}"
-                        )))
-                        .await;
+                    let _ = ev_tx.try_send(FeedEvent::Info(format!(
+                        "poly rest cadence ws_healthy={ws_healthy} interval_ms={next}"
+                    )));
                     if !rate_limited && next < interval_ms {
                         interval_ms = next;
                         deadline = (started + Duration::from_millis(next)).max(min_next);

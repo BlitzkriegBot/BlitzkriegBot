@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::db::test_support::TempDb;
 use crate::model::{ExitReason, OrderRole, SignalDirection};

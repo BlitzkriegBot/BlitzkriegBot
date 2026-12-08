@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "095705a1cb1b4df000de472790e6126bb8899b17fe62cfe7b4047ab49c756d08",
+  "sha256": "87c2a33573bd9f9d5c1ed07ce59ccdde88fd3803960215b3e7b19e8a584b7a40",
   "author": "BlitzkriegBot",
   "description": "[Panic (130-275s Left)] Panic-exempt early Maker (0.44-0.84) when BTC & ETH both shock >= 10 bps (15s) with open >= 10 bps. [Early-Round Shock Favorite: 0.80-0.95, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

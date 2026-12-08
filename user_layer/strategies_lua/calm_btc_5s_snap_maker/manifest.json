@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "4c635308d5afa3ee1aec3fda5e50d95b3b547fd12032eba5d3d2a8613b96ed17",
+  "sha256": "64af9e1126f8ca38f702ba4ceb6b527963e20a16ef70792803e36d9201f5904c",
   "author": "BlitzkriegBot",
   "description": "[Normal (55-230s Left)] Mid-round Maker (0.48-0.86) when BTC flashes >= 4 bps (5s) & >= 8 bps (15s) and target confirms >= 4 bps (15s). [Early-Round Shock Favorite: 0.80-0.96, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

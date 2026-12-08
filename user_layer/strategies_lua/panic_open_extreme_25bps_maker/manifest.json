@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "d14462fb1605371354550ffc94157b1adfbcd18a943092236789b216e9be791b",
+  "sha256": "508ec4f2e6fc23812561ebcd1216a745a24611bd8f8a81920900d0dc79c43acd",
   "author": "BlitzkriegBot",
   "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.50-0.90) when round open displacement exceeds >= 25 bps with >= 8 bps (15s) & >= 2 bps (5s). [Early-Round Shock Favorite: 0.80-0.95, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

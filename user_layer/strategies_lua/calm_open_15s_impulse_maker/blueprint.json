@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.46
+        "value": 0.65
       }
     },
     {

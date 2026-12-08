@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "59418c9bdd4f053f8088731767c664ce55947fa0b9712fc61792f9f0be1783e1",
+  "sha256": "7f1d7ba60f416a0f5e2b42ea389786ee20504e5d87abed19e8e35c4dfc1d2244",
   "author": "BlitzkriegBot",
   "description": "[Elevated Volatility (50-210s Left)] Elevated-volatility pure Maker (0.50-0.85) capturing >= 0.06 25s book range expansions backed by >= 10 bps (15s) and >= 10 bps open drift. [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

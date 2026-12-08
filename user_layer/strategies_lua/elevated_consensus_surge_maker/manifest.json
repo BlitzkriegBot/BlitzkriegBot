@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "3652e1ffa7da6ab62312e985174556a781bfd1cc67f7385d7a119ad2eb10335e",
+  "sha256": "01af59a760e879afd95079106e699e04c9b3bf808c97083742d7d35cbdeb89c3",
   "author": "BlitzkriegBot",
   "description": "[Elevated Volatility (55-225s Left)] Elevated-volatility pure Maker (0.48-0.85) when vol60 >= 15 bps, >= 3 assets align >= 5 bps (15s), and target surges >= 9 bps (15s) & >= 10 bps (30s). [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

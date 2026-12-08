@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "42e0c9db5baa46849b1112a21bbd1691980b8c47d97281c8224b909fa65764ed",
+  "sha256": "251b093eae27db38ce88c8461af09d279e14067d5e35da1b3fdbea0736e96e3d",
   "author": "BlitzkriegBot",
   "description": "[Elevated Volatility (45-215s Left)] Elevated-volatility pure Maker (0.48-0.86) when BTC 60s vol >= 10 bps, BTC & ETH both surge >= 8 bps (15s), and asset confirms >= 2 bps (5s). [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-140s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

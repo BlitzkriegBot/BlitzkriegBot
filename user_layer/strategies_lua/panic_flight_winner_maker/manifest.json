@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "937d94ba6751b1e1059c0f881c0dc62d3741f27fb9829a57d628038f080e03b5",
+  "sha256": "f356596f9c8255ea862c205b317a63c424746351ffd420bd55e50d999a52e315",
   "author": "BlitzkriegBot",
   "description": "[Panic / Extreme Volatility (vol60 >= 25 bps)] During extreme volatility (vol60 >= 25 bps), enters 0.60-0.92 surviving favorite backed by >= 10 bps open spot lead as pure Maker. [Tail-33% Favorite Lock-in: 0.80-0.95, 20-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

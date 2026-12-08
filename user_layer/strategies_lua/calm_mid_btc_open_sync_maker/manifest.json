@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "23d66b68661375d7f9a62afd0d2fbfd579b17b19e27150bbfe2bbb3f0ba36418",
+  "sha256": "3d39977efe98ca9b0fecb0d3146007ea6ef00b16f889c4798e7d542b0aaefbbb",
   "author": "BlitzkriegBot",
   "description": "[Normal Mid (60-180s Left)] Mid-round pure Maker (0.54-0.74, spread <= $0.03) when BTC & ETH hold >= 12 bps from round open, target holds >= 10 bps open with >= 6 bps (15s) & >= 2 bps (5s) momentum, BTC 15s >= 4 bps, and vol60 <= 38 bps. [Early-Round Shock Favorite: 0.80-0.95, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

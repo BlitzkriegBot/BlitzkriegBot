@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "45360d2f50f2f5e3d1c7bdde3449e5fd7adcb7ba2807ee821380a12d004bfa73",
+  "sha256": "b4b47b14049ef39e9a8871b9c2193080225f9bcd907974f5faf61583c65e5449",
   "author": "BlitzkriegBot",
   "description": "[Normal Mid (70-210s Left)] Mid-round pure Maker (0.48-0.84) capturing sustained multi-horizon spot breakouts (30s >= 12 bps, 15s >= 7 bps, 5s >= 2 bps). [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

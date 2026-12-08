@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "8a04c5d232032659c78271d787a4bd5627a94d23aa21955092bcbc931ba7aa3b",
+  "sha256": "e2752c0832924dd2c02d05d4724f7ceb78a3322ea65faadd632fdf3195eb215a",
   "author": "BlitzkriegBot",
   "description": "[Elevated (40-235s Left)] Elevated-vol tight-spread Maker (spread <= 0.02, 0.46-0.88) when vol60 >= 13 bps, 15s >= 9 bps, 5s >= 2 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-140s, spread<=0.02, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

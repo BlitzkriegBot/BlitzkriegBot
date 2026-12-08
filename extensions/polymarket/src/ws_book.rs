@@ -262,6 +262,7 @@ impl LocalBookStore {
 }
 
 const MAX_WS_VENUE_LAG_MS: i64 = 5_000;
+const STALE_WARN_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Drop stale WS book/price frames whose venue timestamp lags the calibrated
 /// local clock by more than [`MAX_WS_VENUE_LAG_MS`]. Uncalibrated clocks or
@@ -417,6 +418,8 @@ pub async fn poly_ws_loop(
         let mut events_in: u64 = 0;
         let mut batches_emitted: u64 = 0;
         let mut last_stats_log = Instant::now();
+        let mut stale_dropped: u64 = 0;
+        let mut last_stale_warn: Option<Instant> = None;
         let mut pending_batch = CoalescedBatch::new();
         let mut flush_deadline: Option<tokio::time::Instant> = None;
 
@@ -430,6 +433,7 @@ pub async fn poly_ws_loop(
                 }
             };
             tokio::select! {
+                biased;
                 _ = flush_wait => {
                     flush_deadline = None;
                     if let Some((books, ts)) = pending_batch.drain() {
@@ -501,13 +505,22 @@ pub async fn poly_ws_loop(
                         events_in += 1;
                         let ts = now_ms();
                         if is_ws_venue_stale(book.timestamp, ts) {
-                            tracing::warn!(
-                                token = %book.asset_id,
-                                venue_ts_ms = book.timestamp,
-                                local_now_ms = ts,
-                                max_lag_ms = MAX_WS_VENUE_LAG_MS,
-                                "dropping stale ws book snapshot (venue_ts lag exceeded budget)"
-                            );
+                            stale_dropped += 1;
+                            if last_stale_warn
+                                .map(|t| t.elapsed() >= STALE_WARN_LOG_INTERVAL)
+                                .unwrap_or(true)
+                            {
+                                tracing::warn!(
+                                    token = %book.asset_id,
+                                    venue_ts_ms = book.timestamp,
+                                    local_now_ms = ts,
+                                    max_lag_ms = MAX_WS_VENUE_LAG_MS,
+                                    stale_dropped,
+                                    "dropping stale ws book snapshot (venue_ts lag exceeded budget)"
+                                );
+                                last_stale_warn = Some(Instant::now());
+                                stale_dropped = 0;
+                            }
                             continue;
                         }
                         let (maybe_book, saw_market) = store.apply_book_update(&book, &subscribed);
@@ -557,12 +570,21 @@ pub async fn poly_ws_loop(
                         events_in += 1;
                         let ts = now_ms();
                         if is_ws_venue_stale(pc.timestamp, ts) {
-                            tracing::warn!(
-                                venue_ts_ms = pc.timestamp,
-                                local_now_ms = ts,
-                                max_lag_ms = MAX_WS_VENUE_LAG_MS,
-                                "dropping stale ws price_change frame (venue_ts lag exceeded budget)"
-                            );
+                            stale_dropped += 1;
+                            if last_stale_warn
+                                .map(|t| t.elapsed() >= STALE_WARN_LOG_INTERVAL)
+                                .unwrap_or(true)
+                            {
+                                tracing::warn!(
+                                    venue_ts_ms = pc.timestamp,
+                                    local_now_ms = ts,
+                                    max_lag_ms = MAX_WS_VENUE_LAG_MS,
+                                    stale_dropped,
+                                    "dropping stale ws price_change frame (venue_ts lag exceeded budget)"
+                                );
+                                last_stale_warn = Some(Instant::now());
+                                stale_dropped = 0;
+                            }
                             continue;
                         }
                         let (batch, saw_market) = store.apply_price_change(&pc, &subscribed);

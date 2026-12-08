@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "fadc6f3a6dda316fe3f2267f008850e561003c32231410aaa3486256a708f8be",
+  "sha256": "3106de88bdaade37de368dad919dbd13db2c50e8a45655554261c62bacf590eb",
   "author": "BlitzkriegBot",
   "description": "[Normal (45-225s Left)] Mid-round Maker (0.48-0.87) when BTC open drift >= 14 bps, BTC 15s >= 6 bps, and target 5s >= 2 bps. [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.72",
+      "default": "0.65",
       "min": "0.02",
       "max": "0.95"
     },

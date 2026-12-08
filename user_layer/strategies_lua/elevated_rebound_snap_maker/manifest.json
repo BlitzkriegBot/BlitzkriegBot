@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "bf59967a0e2aa5fb7ee422a25e1be1c57aaabbf2f4a3233f4dffb314869cff05",
+  "sha256": "accb736d9ec214933703fc46ca9c27dc52ec0d8637323b9da8b82756e8554813",
   "author": "BlitzkriegBot",
   "description": "[Elevated Volatility (40-210s Left)] Elevated-volatility pure Maker (0.44-0.84) catching >= 0.04 off-low book rebounds once spot confirms >= 8 bps (15s) and >= 2 bps (5s) in vol60 >= 14 bps. [Golden R:R Trend Maker: 0.68-0.86, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.72",
+      "default": "0.68",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.84",
+      "default": "0.86",
       "min": "0.05",
       "max": "0.98"
     },

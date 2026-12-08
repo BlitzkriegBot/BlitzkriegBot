@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "cc504018efba382b1998578ace95ce545cb594a2c2627148577929534ccca60c",
+  "sha256": "3005662ea54d9d96885569265b0b68d594e00f794eee1d3b28116534d1a1133d",
   "author": "BlitzkriegBot",
   "description": "[Normal (50-220s Left)] Mid-round Maker (0.46-0.86) when ETH & SOL open drift >= 12 bps and target 15s >= 6 bps & 5s >= 2 bps. [Golden R:R Trend Maker: 0.65-0.82, 150-270s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.72",
+      "default": "0.65",
       "min": "0.02",
       "max": "0.95"
     },

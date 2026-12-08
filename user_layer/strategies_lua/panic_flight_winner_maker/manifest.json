@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "6a00af6571ced3d46d7954f94f5edef598026d16a0cbbec606124041c5057720",
+  "sha256": "869d5e640161648eaecd8b53f543ea07bb434a71b3f0c49d14db02ca864db646",
   "author": "BlitzkriegBot",
   "description": "[Panic / Extreme Volatility (vol60 >= 25 bps)] During extreme volatility (vol60 >= 25 bps), enters 0.60-0.92 surviving favorite backed by >= 10 bps open spot lead as pure Maker. [Golden R:R Trend Maker: 0.75-0.88, 20-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.84",
+      "default": "0.88",
       "min": "0.05",
       "max": "0.98"
     },

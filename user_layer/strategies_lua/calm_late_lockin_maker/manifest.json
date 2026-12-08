@@ -3,7 +3,7 @@
   "version": "0.6.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "aa13c6c01bc695c206e7b9daf7c7f8f32b0cc768ad08385cb2f3e1a649085187",
+  "sha256": "5d545689fe2d932532192ed7d08ce0dc81750d72827369ca11199e7e393d5641",
   "author": "BlitzkriegBot",
   "description": "[Normal / Calm (35-110s Left)] In tight-spread (<= $0.02) calm books (vol60 <= 35 bps), buys 0.58-0.72 value contracts backed by >= 10 bps open spot lead, >= 5 bps 15s & >= 2 bps 5s acceleration, and >= 4 bps BTC open alignment as pure Maker. [Golden R:R Trend Maker: 0.78-0.90, 15-60s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.90",
       "min": "0.05",
       "max": "0.98"
     },

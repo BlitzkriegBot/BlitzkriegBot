@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "086a31a29e44ffea3786aa63d3924b61fa255896f1325da460088a63492982d9",
+  "sha256": "a683f72a33c0a6d17d3006b82f8b0c04248657d849b8f483b5cbf7c95cca8e30",
   "author": "BlitzkriegBot",
   "description": "[Mid-Round Reversal (75-205s Left)] In mid-round, buys >= 0.03 book drops in 0.42-0.82 as pure Maker once spot snaps >= 8 bps (15s) and >= 2 bps (5s). [Golden R:R Trend Maker: 0.68-0.86, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -30,13 +30,13 @@
       "type": "int",
       "default": "30",
       "min": "10",
-      "max": "280"
+      "max": "110"
     },
     "max_time_left": {
       "type": "int",
-      "default": "150",
+      "default": "120",
       "min": "30",
-      "max": "295"
+      "max": "120"
     },
     "max_spread": {
       "type": "decimal",

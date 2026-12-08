@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e2752c0832924dd2c02d05d4724f7ceb78a3322ea65faadd632fdf3195eb215a",
+  "sha256": "15f3833e684a4b5b35de1477e00faa2ab46e1b33cfd11b843d4c74cf90465f0f",
   "author": "BlitzkriegBot",
   "description": "[Elevated (40-235s Left)] Elevated-vol tight-spread Maker (spread <= 0.02, 0.46-0.88) when vol60 >= 13 bps, 15s >= 9 bps, 5s >= 2 bps. [Golden R:R Trend Maker: 0.68-0.86, 30-140s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -30,13 +30,13 @@
       "type": "int",
       "default": "30",
       "min": "10",
-      "max": "280"
+      "max": "110"
     },
     "max_time_left": {
       "type": "int",
-      "default": "140",
+      "default": "120",
       "min": "30",
-      "max": "295"
+      "max": "120"
     },
     "max_spread": {
       "type": "decimal",

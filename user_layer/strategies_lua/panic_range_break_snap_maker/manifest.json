@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "331de56923b9237ceee1825ff171f98be38f6b6855571ad471ddb8dca6537942",
+  "sha256": "f19d3ba4f94e6a9b338cf28bc927a4820f91a909149e627812379b2fc4b0fb73",
   "author": "BlitzkriegBot",
   "description": "[Extreme Panic (30-220s Left)] Panic-exempt pure Maker (0.46-0.86) capturing >= 0.08 25s book dislocations backed by >= 12 bps (15s) and >= 3 bps (5s) spot follow-through. [Golden R:R Trend Maker: 0.65-0.82, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -28,15 +28,15 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "70",
+      "default": "30",
       "min": "10",
-      "max": "280"
+      "max": "110"
     },
     "max_time_left": {
       "type": "int",
-      "default": "200",
+      "default": "120",
       "min": "30",
-      "max": "295"
+      "max": "120"
     },
     "max_spread": {
       "type": "decimal",

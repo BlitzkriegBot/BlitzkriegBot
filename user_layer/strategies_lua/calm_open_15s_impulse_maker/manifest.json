@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "5b7e42f10f5d709fc9b89cfa2b4e8248191a448e31bab9c19f7f5e1539326fa2",
+  "sha256": "8c152fdc500a9237d479b6ebbb3340ebcefbfae40826c539d264ea114428ec98",
   "author": "BlitzkriegBot",
   "description": "[Normal Early (160-275s Left)] Early-round pure Maker (0.46-0.82) entering when 15s spot impulse >= 10 bps, 5s >= 3 bps, and open drift >= 6 bps. [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -28,15 +28,15 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "155",
+      "default": "45",
       "min": "10",
-      "max": "280"
+      "max": "110"
     },
     "max_time_left": {
       "type": "int",
-      "default": "265",
+      "default": "120",
       "min": "30",
-      "max": "295"
+      "max": "120"
     },
     "max_spread": {
       "type": "decimal",

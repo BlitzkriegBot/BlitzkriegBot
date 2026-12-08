@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "251b093eae27db38ce88c8461af09d279e14067d5e35da1b3fdbea0736e96e3d",
+  "sha256": "92ad5b8c728f135bda378ecf08e4222c082a19a6999dfdd937d37ea26e70cbbe",
   "author": "BlitzkriegBot",
   "description": "[Elevated Volatility (45-215s Left)] Elevated-volatility pure Maker (0.48-0.86) when BTC 60s vol >= 10 bps, BTC & ETH both surge >= 8 bps (15s), and asset confirms >= 2 bps (5s). [Golden R:R Trend Maker: 0.68-0.86, 30-140s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -30,13 +30,13 @@
       "type": "int",
       "default": "30",
       "min": "10",
-      "max": "280"
+      "max": "110"
     },
     "max_time_left": {
       "type": "int",
-      "default": "140",
+      "default": "120",
       "min": "30",
-      "max": "295"
+      "max": "120"
     },
     "max_spread": {
       "type": "decimal",

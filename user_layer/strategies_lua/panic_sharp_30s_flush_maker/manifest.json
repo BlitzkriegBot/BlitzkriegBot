@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "df4b01d919dd36928387a1576565d27c6c72fdb422ab0812dc2e56e3fb33c1d1",
   "author": "BlitzkriegBot",
-  "description": "[Extreme Panic (25-240s Left)] Panic-exempt pure Maker (0.48-0.88) following violent 30s spot flushes (>= 18 bps) confirmed by 15s (>= 10 bps) and 5s (>= 2 bps). [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Extreme Panic (25-240s Left)] Panic-exempt pure Maker (0.48-0.88) following violent 30s spot flushes (>= 18 bps) confirmed by 15s (>= 10 bps) and 5s (>= 2 bps). [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.65",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.82",
       "min": "0.05",
       "max": "0.98"
     },

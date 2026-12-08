@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "d6160001daca11b60638e4fe460a2c36edb8edb0d53063c19273bae3ed30be6b",
   "author": "BlitzkriegBot",
-  "description": "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [Golden R:R Trend Maker: 0.65-0.82, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.65",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.82",
       "min": "0.05",
       "max": "0.98"
     },

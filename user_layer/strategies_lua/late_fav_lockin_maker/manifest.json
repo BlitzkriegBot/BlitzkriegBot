@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "ac17dd02bf1ddc0de014d3cab8fc55f1b812baa9f89d7abb0fcb18e3a81cb1b7",
   "author": "BlitzkriegBot",
-  "description": "[Late-Round Settlement (15-90s Left)] With 15-90s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot lead as pure Maker and holds to 0%-fee settlement. [Tail-20% Ultra-Late Lock-in: 0.80-0.96, 15-60s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Late-Round Settlement (15-90s Left)] With 15-90s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot lead as pure Maker and holds to 0%-fee settlement. [Golden R:R Trend Maker: 0.78-0.90, 15-60s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.78",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.96",
+      "default": "0.90",
       "min": "0.05",
       "max": "0.98"
     },

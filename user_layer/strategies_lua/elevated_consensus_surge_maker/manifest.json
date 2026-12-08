@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "01af59a760e879afd95079106e699e04c9b3bf808c97083742d7d35cbdeb89c3",
   "author": "BlitzkriegBot",
-  "description": "[Elevated Volatility (55-225s Left)] Elevated-volatility pure Maker (0.48-0.85) when vol60 >= 15 bps, >= 3 assets align >= 5 bps (15s), and target surges >= 9 bps (15s) & >= 10 bps (30s). [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Elevated Volatility (55-225s Left)] Elevated-volatility pure Maker (0.48-0.85) when vol60 >= 15 bps, >= 3 assets align >= 5 bps (15s), and target surges >= 9 bps (15s) & >= 10 bps (30s). [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.65",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.82",
       "min": "0.05",
       "max": "0.98"
     },

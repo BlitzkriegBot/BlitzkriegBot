@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "328e70c7ee12968801b6fdc76e8b1267e503f21c9b9d08ab0c49678d09a10973",
   "author": "BlitzkriegBot",
-  "description": "[Normal / Calm (35-110s Left)] In tight-spread (<= $0.02) calm books (vol60 <= 35 bps), buys 0.58-0.72 value contracts backed by >= 10 bps open spot lead, >= 5 bps 15s & >= 2 bps 5s acceleration, and >= 4 bps BTC open alignment as pure Maker. [Tail-20% Ultra-Late Lock-in: 0.80-0.96, 15-60s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Normal / Calm (35-110s Left)] In tight-spread (<= $0.02) calm books (vol60 <= 35 bps), buys 0.58-0.72 value contracts backed by >= 10 bps open spot lead, >= 5 bps 15s & >= 2 bps 5s acceleration, and >= 4 bps BTC open alignment as pure Maker. [Golden R:R Trend Maker: 0.78-0.90, 15-60s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.78",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.96",
+      "default": "0.90",
       "min": "0.05",
       "max": "0.98"
     },

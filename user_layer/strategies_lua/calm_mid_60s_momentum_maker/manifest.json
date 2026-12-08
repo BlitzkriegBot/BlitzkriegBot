@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "01e136af0aa9074f182b4b6d3c7e019c17b560f1710b45b00d9cfd902f58e0d4",
   "author": "BlitzkriegBot",
-  "description": "[Normal Mid (60-195s Left)] Mid-round pure Maker (0.50-0.86) riding 60s persistent spot trends (>= 12 bps) reinforced by 15s (>= 6 bps) and 5s (>= 2 bps) flow. [Tail-33% Favorite Lock-in: 0.80-0.96, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Normal Mid (60-195s Left)] Mid-round pure Maker (0.50-0.86) riding 60s persistent spot trends (>= 12 bps) reinforced by 15s (>= 6 bps) and 5s (>= 2 bps) flow. [Golden R:R Trend Maker: 0.75-0.88, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.75",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.96",
+      "default": "0.88",
       "min": "0.05",
       "max": "0.98"
     },

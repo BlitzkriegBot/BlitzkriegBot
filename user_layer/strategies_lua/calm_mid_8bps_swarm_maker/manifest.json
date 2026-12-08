@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "cd2a8d881e64c7a8725b042622ea9e6ebddafb542ccd23b621f8cfdf1b0abdb2",
   "author": "BlitzkriegBot",
-  "description": "[Normal (50-235s Left)] Mid-round Maker (0.46-0.86) when >= 3 assets surge >= 8 bps (15s) and self 5s >= 2 bps. [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Normal (50-235s Left)] Mid-round Maker (0.46-0.86) when >= 3 assets surge >= 8 bps (15s) and self 5s >= 2 bps. [Golden R:R Trend Maker: 0.65-0.82, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.26",
+      "default": "0.65",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.42",
+      "default": "0.82",
       "min": "0.05",
       "max": "0.98"
     },

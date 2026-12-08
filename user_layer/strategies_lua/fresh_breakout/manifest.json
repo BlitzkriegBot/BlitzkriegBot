@@ -22,13 +22,13 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.75",
       "min": "0.50",
       "max": "0.98"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.88",
       "min": "0.55",
       "max": "0.99"
     },

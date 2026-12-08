@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "cf9ce578904028ebb7e752a2d630b4a6506bd9af4aebdbe8a70ca6e53ed82276",
   "author": "BlitzkriegBot",
-  "description": "[Extreme Panic (25-220s Left)] Panic-exempt pure Maker (0.52-0.90) riding extreme 60s spot displacements (>= 25 bps) confirmed by 15s (>= 8 bps) and open (>= 15 bps). [Tail-33% Favorite Lock-in: 0.80-0.95, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Extreme Panic (25-220s Left)] Panic-exempt pure Maker (0.52-0.90) riding extreme 60s spot displacements (>= 25 bps) confirmed by 15s (>= 8 bps) and open (>= 15 bps). [Golden R:R Trend Maker: 0.75-0.88, 15-100s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.75",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.88",
       "min": "0.05",
       "max": "0.98"
     },

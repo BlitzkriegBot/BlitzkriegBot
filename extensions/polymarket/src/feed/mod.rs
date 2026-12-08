@@ -636,7 +636,6 @@ fn try_send_if_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blitzkrieg_bk_contract::net::now_ms;
     use std::collections::HashMap;
     use std::str::FromStr;
     use std::sync::atomic::{AtomicU16, Ordering};

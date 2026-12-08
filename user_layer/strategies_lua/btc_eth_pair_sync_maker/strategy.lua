@@ -354,14 +354,25 @@ function bk_evaluate()
     end
 
     local held = held_index()
+    local round_used = round_entries["_round"] or 0
+    if round_used >= max_entries then
+        return out
+    end
+    for _, m in ipairs(markets) do
+        if (m.up_token ~= nil and held[m.up_token] ~= nil)
+            or (m.down_token ~= nil and held[m.down_token] ~= nil)
+        then
+            return out
+        end
+    end
+
+    local best_entry = nil
+    local best_score = nil
     for _, market in ipairs(markets) do
         local sp = spot_now[market.asset]
         local cond = market.condition_id
-        local used = (cond ~= nil and round_entries[cond]) or 0
-        local up_held = market.up_token ~= nil and held[market.up_token] ~= nil
-        local dn_held = market.down_token ~= nil and held[market.down_token] ~= nil
         local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0) and ((market.expires_at_ms - now_ms) / 1000) or round.time_left_sec
-        if cond ~= nil and m_tl >= min_tl and m_tl <= max_tl and used < max_entries and not up_held and not dn_held then
+        if cond ~= nil and m_tl >= min_tl and m_tl <= max_tl then
             local legs = {
                 { token = market.up_token, is_up = true },
                 { token = market.down_token, is_up = false },
@@ -398,13 +409,15 @@ function bk_evaluate()
                                 if btc_open >= 2 and btc_sr15 >= 1 and eth_sr15 >= 1 and sr30 >= 2 and sr5 >= 0 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok and bid >= 0.02 and bid < ask then
-                                    round_entries[cond] = used + 1
-                                    out.entries[#out.entries + 1] = {
-                                        token = tok,
-                                        price = fmt_px(bid),
-                                        reason = "btc-eth-pair-sync",
-                                    }
-                                    break
+                                    local score = (1.0 - bid) * 100.0 + sr30 + sr15
+                                    if best_entry == nil or score > best_score then
+                                        best_score = score
+                                        best_entry = {
+                                            token = tok,
+                                            price = fmt_px(bid),
+                                            reason = "btc-eth-pair-sync",
+                                        }
+                                    end
                                 end
                             end
                         end
@@ -412,6 +425,10 @@ function bk_evaluate()
                 end
             end
         end
+    end
+    if best_entry ~= nil then
+        round_entries["_round"] = round_used + 1
+        out.entries[#out.entries + 1] = best_entry
     end
     return out
 end

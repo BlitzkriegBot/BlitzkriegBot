@@ -27,6 +27,12 @@ pub const DEFAULT_MARKET_WS_URL: &str = "wss://ws-subscriptions-clob.polymarket.
 /// calibrates `CLOCK_GUARD`, and guarantees drift-free L2 depth.
 pub const WS_REST_RECONCILE_MS: u64 = 3_000;
 
+/// Default micro-batch coalescing window (ms) for WS orderbook updates.
+/// Caps downstream `on_books` lock acquisitions to ~66/sec under 2000+ Hz bursts
+/// while keeping per-update latency bounded to <= 15 ms.
+pub const DEFAULT_WS_COALESCE_MS: u64 = 15;
+const MAX_WS_COALESCE_MS: u64 = 250;
+
 /// Maximum silence before treating the WebSocket stream as wedged and
 /// rebuilding the SDK client.
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -69,6 +75,59 @@ pub fn parse_book_ws_mode(raw: Option<&str>) -> WsMode {
         Some("auto") | Some("critical") | Some("ondemand") => WsMode::Auto,
         Some("0") | Some("false") | Some("off") | Some("no") => WsMode::Off,
         _ => WsMode::Always,
+    }
+}
+
+pub fn parse_ws_coalesce_ms(raw: Option<&str>) -> u64 {
+    match raw.map(str::trim) {
+        None | Some("") => DEFAULT_WS_COALESCE_MS,
+        Some(s) => s
+            .parse::<u64>()
+            .map(|v| v.min(MAX_WS_COALESCE_MS))
+            .unwrap_or(DEFAULT_WS_COALESCE_MS),
+    }
+}
+
+/// Per-token latest-wins micro-batch buffer for coalescing high-frequency WS
+/// orderbook updates within a short fixed window.
+#[derive(Debug, Default)]
+struct CoalescedBatch {
+    pending: HashMap<String, BatchBook>,
+    order: Vec<String>,
+    last_ts_ms: i64,
+}
+
+impl CoalescedBatch {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn push(&mut self, book: BatchBook, ts_ms: i64) {
+        let token_id = book.0.clone();
+        if !self.pending.contains_key(&token_id) {
+            self.order.push(token_id.clone());
+        }
+        self.pending.insert(token_id, book);
+        self.last_ts_ms = ts_ms;
+    }
+
+    fn push_many(&mut self, books: Vec<BatchBook>, ts_ms: i64) {
+        for b in books {
+            self.push(b, ts_ms);
+        }
+    }
+
+    fn drain(&mut self) -> Option<(Vec<BatchBook>, i64)> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let books: Vec<BatchBook> = self
+            .order
+            .drain(..)
+            .filter_map(|id| self.pending.remove(&id))
+            .collect();
+        self.pending.clear();
+        Some((books, self.last_ts_ms))
     }
 }
 
@@ -262,6 +321,12 @@ pub async fn poly_ws_loop(
 ) {
     let mut backoff = WS_BACKOFF_INIT;
     let mut store = LocalBookStore::new();
+    let coalesce_ms = parse_ws_coalesce_ms(
+        std::env::var("POLYMARKET_BOOK_WS_COALESCE_MS")
+            .ok()
+            .as_deref(),
+    );
+    let coalesce_window = Duration::from_millis(coalesce_ms);
 
     loop {
         let asset_ids = parse_asset_ids(&tokens);
@@ -339,8 +404,9 @@ pub async fn poly_ws_loop(
         backoff = WS_BACKOFF_INIT;
         let _ = ev_tx
             .send(FeedEvent::Info(format!(
-                "poly ws sdk subscribed ({} tokens)",
-                asset_ids.len()
+                "poly ws sdk subscribed ({} tokens, coalesce={}ms)",
+                asset_ids.len(),
+                coalesce_ms
             )))
             .await;
 
@@ -351,11 +417,36 @@ pub async fn poly_ws_loop(
         let mut events_in: u64 = 0;
         let mut batches_emitted: u64 = 0;
         let mut last_stats_log = Instant::now();
+        let mut pending_batch = CoalescedBatch::new();
+        let mut flush_deadline: Option<tokio::time::Instant> = None;
 
         let reconnect_immediately = loop {
             let idle_deadline =
                 tokio::time::sleep_until(tokio::time::Instant::from_std(last_rx + WS_IDLE_TIMEOUT));
+            let flush_wait = async {
+                match flush_deadline {
+                    Some(d) => tokio::time::sleep_until(d).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
             tokio::select! {
+                _ = flush_wait => {
+                    flush_deadline = None;
+                    if let Some((books, ts)) = pending_batch.drain() {
+                        batches_emitted += 1;
+                        if ev_tx
+                            .send(FeedEvent::Books {
+                                books,
+                                now_ms: ts,
+                            })
+                            .await
+                            .is_err()
+                        {
+                            set_health(&ws_healthy_tx, false);
+                            return;
+                        }
+                    }
+                }
                 _ = idle_deadline => {
                     let _ = ev_tx
                         .send(FeedEvent::Info(format!(
@@ -425,17 +516,25 @@ pub async fn poly_ws_loop(
                             set_health(&ws_healthy_tx, true);
                         }
                         if let Some(b) = maybe_book {
-                            batches_emitted += 1;
-                            if ev_tx
-                                .send(FeedEvent::Books {
-                                    books: vec![b],
-                                    now_ms: ts,
-                                })
-                                .await
-                                .is_err()
-                            {
-                                set_health(&ws_healthy_tx, false);
-                                return;
+                            if coalesce_window.is_zero() {
+                                batches_emitted += 1;
+                                if ev_tx
+                                    .send(FeedEvent::Books {
+                                        books: vec![b],
+                                        now_ms: ts,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    set_health(&ws_healthy_tx, false);
+                                    return;
+                                }
+                            } else {
+                                pending_batch.push(b, ts);
+                                if flush_deadline.is_none() {
+                                    flush_deadline =
+                                        Some(tokio::time::Instant::now() + coalesce_window);
+                                }
                             }
                         }
                     }
@@ -472,17 +571,25 @@ pub async fn poly_ws_loop(
                             set_health(&ws_healthy_tx, true);
                         }
                         if !batch.is_empty() {
-                            batches_emitted += 1;
-                            if ev_tx
-                                .send(FeedEvent::Books {
-                                    books: batch,
-                                    now_ms: ts,
-                                })
-                                .await
-                                .is_err()
-                            {
-                                set_health(&ws_healthy_tx, false);
-                                return;
+                            if coalesce_window.is_zero() {
+                                batches_emitted += 1;
+                                if ev_tx
+                                    .send(FeedEvent::Books {
+                                        books: batch,
+                                        now_ms: ts,
+                                    })
+                                    .await
+                                    .is_err()
+                                {
+                                    set_health(&ws_healthy_tx, false);
+                                    return;
+                                }
+                            } else {
+                                pending_batch.push_many(batch, ts);
+                                if flush_deadline.is_none() {
+                                    flush_deadline =
+                                        Some(tokio::time::Instant::now() + coalesce_window);
+                                }
                             }
                         }
                     }
@@ -570,6 +677,43 @@ mod tests {
         assert!(WsMode::Auto.should_connect(PollUrgency::Critical));
         assert!(WsMode::Always.should_connect(PollUrgency::Relaxed));
         assert!(!WsMode::Off.should_connect(PollUrgency::Critical));
+    }
+
+    #[test]
+    fn ws_coalesce_ms_defaults_to_15_and_clamps_bounds() {
+        assert_eq!(parse_ws_coalesce_ms(None), 15);
+        assert_eq!(parse_ws_coalesce_ms(Some("")), 15);
+        assert_eq!(parse_ws_coalesce_ms(Some("0")), 0);
+        assert_eq!(parse_ws_coalesce_ms(Some("25")), 25);
+        assert_eq!(parse_ws_coalesce_ms(Some("999")), MAX_WS_COALESCE_MS);
+        assert_eq!(parse_ws_coalesce_ms(Some("invalid")), 15);
+    }
+
+    #[test]
+    fn coalesced_batch_overwrites_same_token_and_preserves_order() {
+        let mut batch = CoalescedBatch::new();
+        assert!(batch.drain().is_none());
+
+        batch.push(
+            ("t1".into(), None, vec![(dec("0.50"), dec("10"))], vec![]),
+            100,
+        );
+        batch.push(
+            ("t2".into(), None, vec![(dec("0.40"), dec("5"))], vec![]),
+            105,
+        );
+        batch.push(
+            ("t1".into(), None, vec![(dec("0.52"), dec("20"))], vec![]),
+            112,
+        );
+
+        let (books, ts) = batch.drain().expect("non-empty batch");
+        assert_eq!(ts, 112);
+        assert_eq!(books.len(), 2);
+        assert_eq!(books[0].0, "t1");
+        assert_eq!(books[0].2, vec![(dec("0.52"), dec("20"))]);
+        assert_eq!(books[1].0, "t2");
+        assert!(batch.drain().is_none());
     }
 
     #[test]

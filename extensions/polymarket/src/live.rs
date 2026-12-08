@@ -227,10 +227,39 @@ pub async fn spawn_if_configured(
             }
 
             // 1b) Submit locally-accepted orders (non-blocking 429 cooldown).
+            //     Dispatch concurrently when multiple independent orders arrive on
+            //     the same tick so one slow HTTP round-trip never stalls sibling assets.
             if cancel_strikes == 0 && now_ms() >= rate_limit_until_ms {
-                for order in host.take_pending_orders("polymarket").await {
-                    let core_order_id = order.core_order_id.clone();
-                    match venue.place(order).await {
+                let pending = host.take_pending_orders("polymarket").await;
+                let mut outcomes = Vec::with_capacity(pending.len());
+                if pending.len() <= 1 {
+                    for order in pending {
+                        let core_order_id = order.core_order_id.clone();
+                        let res = venue.place(order).await;
+                        outcomes.push((core_order_id, res));
+                    }
+                } else {
+                    let mut place_set = tokio::task::JoinSet::new();
+                    for order in pending {
+                        let venue = Arc::clone(&venue);
+                        let core_order_id = order.core_order_id.clone();
+                        place_set.spawn(async move {
+                            let res = venue.place(order).await;
+                            (core_order_id, res)
+                        });
+                    }
+                    while let Some(joined) = place_set.join_next().await {
+                        match joined {
+                            Ok(pair) => outcomes.push(pair),
+                            Err(e) => {
+                                eprintln!("polymarket-extension: place task join error: {e}");
+                            }
+                        }
+                    }
+                }
+
+                for (core_order_id, res) in outcomes {
+                    match res {
                         Ok(p) => {
                             place_failures = 0;
                             if let Ok(mut guard) = recent_placements.lock() {
@@ -249,7 +278,6 @@ pub async fn spawn_if_configured(
                                 .await;
                             host.report_error(e).await;
                             rate_limit_until_ms = now_ms() + 250;
-                            break;
                         }
                         Err(e) => {
                             place_failures = place_failures.saturating_add(1);

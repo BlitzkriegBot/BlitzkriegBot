@@ -2,23 +2,21 @@
 /**
  * 添加账户弹层（#517）—— 绑定即启用的账户录入面。
  *
- * 流程：选交易所（必选）→ 可选显示名 → 填该交易所执行器要求的凭据字段
- * （字段名来自 `market.credentials.status`，内核单一事实源；值只下行、
- * 从不回显）。确认后两步落盘：`account.create` 建身份（内核持久账户簿），
- * `market.credentials.set` 写凭据格（值持久化；进程环境在下次启动时
- * 才携带新值，所以「凭证已载」徽章要重启一次才翻绿）。
- * 建户成功但凭据被拒时不回滚账户 —— 面板如实报两步各自的结果。
+ * 规则：创建账户（dry 与 live 一视同仁）必须配置钱包 POLYMARKET_PRIVATE_KEY 与
+ * POLYMARKET_FUNDER_ADDRESS（若内核尚未解析，则表单必填，否则禁止创建）。
+ * 内核会通过 POLYMARKET_PRIVATE_KEY 自动派生 PolyBolt CLOB L2 凭证并热加载生效。
  *
- * 凭据纪律：组件不持有任何凭据字面量；draft 只存在于输入框，
- * 保存后清空。真正的 env 变量名永远来自内核读数，UI 不写第二张表。
+ * 凭据纪律（§9.4）：组件不持有任何凭据字面量；draft 只存在于输入框，保存后清空。
  */
 import { computed, ref, watch } from 'vue'
-import { Plus, ShieldCheck } from 'lucide-vue-next'
+import { Plus, ShieldCheck, BookOpen, ExternalLink } from 'lucide-vue-next'
 import { api, type PluginCredentialRowDoc } from '@/api/client'
 import Button from '@/components/ui/button/Button.vue'
 import Input from '@/components/ui/input/Input.vue'
 import Select from '@/components/ui/select/Select.vue'
 import Badge from '@/components/ui/badge/Badge.vue'
+
+const WALLET_KEYS = ['POLYMARKET_PRIVATE_KEY', 'POLYMARKET_FUNDER_ADDRESS'] as const
 
 const props = defineProps<{
   open: boolean
@@ -35,14 +33,46 @@ const emit = defineEmits<{
 const venue = ref('')
 const name = ref('')
 const credDraft = ref<Record<string, string>>({})
-const credRow = ref<PluginCredentialRowDoc | null>(null)
+const walletDraft = ref<Record<string, string>>({
+  POLYMARKET_PRIVATE_KEY: '',
+  POLYMARKET_FUNDER_ADDRESS: '',
+})
+const allCredRows = ref<PluginCredentialRowDoc[]>([])
 const busy = ref(false)
 const error = ref<string | null>(null)
 const okMsg = ref<string | null>(null)
-/** 建户成功后、凭据失败时的账户 id（提示操作员凭据可后补）。 */
 const createdId = ref<string | null>(null)
 
-const canSubmit = computed(() => venue.value.trim() !== '' && !busy.value)
+const credRow = computed<PluginCredentialRowDoc | null>(
+  () => allCredRows.value.find((r) => r.plugin === venue.value) ?? null,
+)
+
+const walletResolvedSet = computed(() => {
+  const s = new Set<string>()
+  for (const row of allCredRows.value) {
+    if (row.plugin === 'polymarket' || row.plugin === 'chainlink') {
+      for (const v of row.resolvedVars) s.add(v)
+    }
+  }
+  return s
+})
+
+/** 除钱包必填两项外、该交易所额外需要的凭据（如 POLYSIM_API_KEY / KALSHI_*）。 */
+const extraVenueVars = computed(() =>
+  (credRow.value?.requiredVars ?? []).filter(
+    (v) => !(WALLET_KEYS as readonly string[]).includes(v),
+  ),
+)
+
+const missingWalletKeys = computed(() =>
+  WALLET_KEYS.filter(
+    (k) => !walletResolvedSet.value.has(k) && (walletDraft.value[k] ?? '').trim() === '',
+  ),
+)
+
+const canSubmit = computed(
+  () => venue.value.trim() !== '' && missingWalletKeys.value.length === 0 && !busy.value,
+)
 
 watch(
   () => props.open,
@@ -51,31 +81,32 @@ watch(
     venue.value = ''
     name.value = ''
     credDraft.value = {}
-    credRow.value = null
+    walletDraft.value = {
+      POLYMARKET_PRIVATE_KEY: '',
+      POLYMARKET_FUNDER_ADDRESS: '',
+    }
+    allCredRows.value = []
     error.value = null
     okMsg.value = null
     createdId.value = null
     if (props.venues.length) {
       venue.value = props.venues[0] ?? ''
-      await loadRequirements()
     }
+    await loadRequirements()
   },
 )
 
 watch(venue, () => {
   credDraft.value = {}
-  void loadRequirements()
 })
 
-/** 该交易所执行器要求的 env 变量名（内核读数，名字不是值）。 */
+/** 拉取内核凭据解析状态（只有变量名与有无，不含值）。 */
 async function loadRequirements(): Promise<void> {
-  credRow.value = null
-  if (!venue.value) return
   try {
     const doc = await api.marketCredentials()
-    credRow.value = doc.rows.find((r) => r.plugin === venue.value) ?? null
+    allCredRows.value = Array.isArray(doc.rows) ? doc.rows : []
   } catch {
-    credRow.value = null
+    allCredRows.value = []
   }
 }
 
@@ -89,8 +120,24 @@ async function submit(): Promise<void> {
   error.value = null
   okMsg.value = null
   createdId.value = null
-  const id = venue.value.trim() // 账户 id 直接用交易所名：一个交易所一个账户
+  const id = venue.value.trim()
   try {
+    // 第一步：强制写入钱包 POLYMARKET_PRIVATE_KEY / POLYMARKET_FUNDER_ADDRESS（dry 与 live 一视同仁）
+    const walletVars = Object.fromEntries(
+      WALLET_KEYS.map((k) => [k, (walletDraft.value[k] ?? '').trim()]).filter(([, v]) => v !== ''),
+    )
+    if (Object.keys(walletVars).length > 0) {
+      const wRes = await api.marketCredentialsSet({
+        plugin: 'polymarket',
+        vars: walletVars,
+        reason: `panel add-account wallet ${id}`,
+      })
+      if (wRes.error) {
+        throw new Error(`钱包凭证写入失败：${wRes.error}`)
+      }
+    }
+
+    // 第二步：建户
     const created = await api.accountCreate({
       id,
       name: name.value.trim() || undefined,
@@ -100,20 +147,17 @@ async function submit(): Promise<void> {
     if (created.error) throw new Error(created.error)
     createdId.value = id
 
-    // 第二步：凭据（只提交有输入的字段）。失败不回滚账户。
-    const vars = Object.fromEntries(
+    // 第三步：若该交易所另有专属凭据（如 POLYSIM_API_KEY / KALSHI_*），一并持久化
+    const extraVars = Object.fromEntries(
       Object.entries(credDraft.value).filter(([, v]) => v.trim() !== ''),
     )
-    if (Object.keys(vars).length) {
-      // issue 1199 R2: 内核拒绝现在以 ApiError 到达（request() 的 200+{error}
-      // 信封嗅探）——账户已创建成功，这里保留设计的部分失败文案而不是把
-      // 整个提交打成硬错误。
+    if (Object.keys(extraVars).length) {
       let credError: string | null = null
       let written: string[] = []
       try {
         const cred = await api.marketCredentialsSet({
           plugin: venue.value,
-          vars,
+          vars: extraVars,
           reason: `panel add-account ${id}`,
         })
         if (cred.error) credError = cred.error
@@ -122,19 +166,23 @@ async function submit(): Promise<void> {
         credError = e instanceof Error ? e.message : String(e)
       }
       if (credError) {
-        okMsg.value = `账户 ${id} 已创建（已落盘）；但凭据写入被拒：${credError} —— 稍后在设置页指引里补配后重启生效。`
+        okMsg.value = `账户 ${id} 已创建且钱包凭证已保存；交易所附加凭据写入被拒：${credError}`
         emit('created', id)
+        await loadRequirements()
         return
       }
-      // 凭据写入的是内核持久凭据格；本进程环境要等下一次启动（launcher 启动
-      // 时加载）才携带新值，执行器也是启动时挂载的 —— 切换器徽章此刻
-      // 仍读「凭证未载」，重启一次内核才翻绿。
-      okMsg.value = `账户 ${id} 已创建，${written.length} 项凭据已持久化 —— 重启内核后生效（执行器在启动时读取凭据）。`
+      okMsg.value = `账户 ${id} 已创建，钱包凭证与 ${written.length} 项交易所凭据已加密保存并热加载生效。`
     } else {
-      okMsg.value = `账户 ${id} 已创建（未填凭据 —— 下单执行器启动时会缺凭据，稍后可补）。`
+      okMsg.value = `账户 ${id} 已创建，钱包凭证已加密保存；内核将在 2 秒内自动派生 PolyBolt L2 凭证并生效。`
     }
+
     emit('created', id)
     credDraft.value = {}
+    walletDraft.value = {
+      POLYMARKET_PRIVATE_KEY: '',
+      POLYMARKET_FUNDER_ADDRESS: '',
+    }
+    await loadRequirements()
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -150,14 +198,14 @@ async function submit(): Promise<void> {
       v-if="open"
       class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
     >
-      <div class="flex max-h-[88dvh] w-full max-w-md flex-col rounded-lg border border-line bg-panel-solid shadow-lg">
+      <div class="flex max-h-[88dvh] w-full max-w-lg flex-col rounded-lg border border-line bg-panel-solid shadow-lg">
         <div class="flex items-center gap-2 border-b border-line px-4 py-3">
           <Plus class="size-4 text-primary" />
           <h3 class="text-[13.5px] font-semibold">添加账户</h3>
         </div>
 
-        <div class="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
-          <!-- 第一步：选交易所（必选）。可选项 = 已注册的行情插件。 -->
+        <div class="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-4 py-3.5">
+          <!-- 第一步：选交易所（必选） -->
           <div>
             <label class="label-micro" for="add-acct-venue">交易所（必选）</label>
             <Select
@@ -172,7 +220,7 @@ async function submit(): Promise<void> {
             </p>
           </div>
 
-          <!-- 第二步：可选显示名。 -->
+          <!-- 第二步：可选显示名 -->
           <div>
             <label class="label-micro" for="add-acct-name">显示名（可选）</label>
             <Input
@@ -185,40 +233,123 @@ async function submit(): Promise<void> {
             />
           </div>
 
-          <!-- 第三步：该交易所执行器要求的凭据。字段名来自内核读数；
-               值只下行、从不回显 —— 输入框 type=password，保存后清空。 -->
-          <div v-if="venue && credRow && credRow.requiredVars.length">
-            <div class="flex items-center gap-1.5">
-              <ShieldCheck class="size-3.5 text-faint-fg" />
-              <span class="label-micro">API 凭据（{{ credRow.resolvedVars.length }}/{{ credRow.requiredVars.length }} 已解析）</span>
+          <!-- 第三步：钱包必填凭证（dry 与 live 一视同仁） -->
+          <div class="space-y-2 rounded-md border border-line bg-panel-2/60 p-3">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-1.5">
+                <ShieldCheck class="size-3.5 text-primary" />
+                <span class="label-micro">Polymarket 钱包凭证（必填 · 模拟与实盘一视同仁）</span>
+              </div>
+              <Badge v-if="missingWalletKeys.length === 0" variant="up" dot>就绪</Badge>
+              <Badge v-else variant="down" dot>缺 {{ missingWalletKeys.length }} 项</Badge>
             </div>
-            <div class="mt-1 space-y-1.5">
-              <div v-for="v in credRow.requiredVars" :key="v">
-                <label class="flex items-center gap-1 font-mono text-[11px]" :class="credRow.resolvedVars.includes(v) ? 'text-up' : 'text-muted-fg'" :for="`cred-${v}`">
-                  {{ credRow.resolvedVars.includes(v) ? '✓' : '○' }} {{ v }}
+            <div class="space-y-2">
+              <div>
+                <label
+                  class="flex items-center justify-between font-mono text-[11px]"
+                  for="add-wallet-pk"
+                >
+                  <span :class="walletResolvedSet.has('POLYMARKET_PRIVATE_KEY') ? 'text-up' : 'text-fg'">
+                    POLYMARKET_PRIVATE_KEY *
+                  </span>
+                  <span :class="walletResolvedSet.has('POLYMARKET_PRIVATE_KEY') ? 'text-up' : 'text-down'">
+                    {{ walletResolvedSet.has('POLYMARKET_PRIVATE_KEY') ? '已配置' : '必填' }}
+                  </span>
                 </label>
                 <Input
-                  :id="`cred-${v}`"
-                  v-model="credDraft[v]"
+                  id="add-wallet-pk"
+                  v-model="walletDraft.POLYMARKET_PRIVATE_KEY"
                   type="password"
                   class="mt-0.5 font-mono"
                   autocomplete="off"
                   spellcheck="false"
-                  :placeholder="credRow.resolvedVars.includes(v) ? '已解析（留空不覆盖）' : '未配置'"
+                  :placeholder="walletResolvedSet.has('POLYMARKET_PRIVATE_KEY') ? '已解析（留空保持不变）' : '0x 开头的 Polygon 钱包私钥'"
+                  :disabled="busy"
+                />
+              </div>
+              <div>
+                <label
+                  class="flex items-center justify-between font-mono text-[11px]"
+                  for="add-wallet-funder"
+                >
+                  <span :class="walletResolvedSet.has('POLYMARKET_FUNDER_ADDRESS') ? 'text-up' : 'text-fg'">
+                    POLYMARKET_FUNDER_ADDRESS *
+                  </span>
+                  <span :class="walletResolvedSet.has('POLYMARKET_FUNDER_ADDRESS') ? 'text-up' : 'text-down'">
+                    {{ walletResolvedSet.has('POLYMARKET_FUNDER_ADDRESS') ? '已配置' : '必填' }}
+                  </span>
+                </label>
+                <Input
+                  id="add-wallet-funder"
+                  v-model="walletDraft.POLYMARKET_FUNDER_ADDRESS"
+                  type="text"
+                  class="mt-0.5 font-mono"
+                  autocomplete="off"
+                  spellcheck="false"
+                  :placeholder="walletResolvedSet.has('POLYMARKET_FUNDER_ADDRESS') ? '已解析（留空保持不变）' : '0x 开头的 Polymarket 代理/钱包地址'"
                   :disabled="busy"
                 />
               </div>
             </div>
-            <p class="mt-1.5 text-[11px] text-faint-fg">
-              值持久保存（唯一持久凭据格，仅属主可读），启动器下次启动时加载；手工设置的同名环境变量始终优先。如何申请见
-              <span class="text-primary">设置页 → 如何创建 API</span>。
-            </p>
-          </div>
-          <div v-else-if="venue && !credRow" class="text-[11.5px] text-faint-fg">
-            该交易所无需凭据（数据面插件）。
           </div>
 
-          <Badge v-if="okMsg" variant="up" dot>已创建 {{ createdId }}</Badge>          <p v-if="okMsg" class="text-[12px] text-up">{{ okMsg }}</p>
+          <!-- 第四步：交易所专属附加凭据（如 POLYSIM_API_KEY / KALSHI_*） -->
+          <div v-if="venue && extraVenueVars.length" class="space-y-1.5">
+            <div class="flex items-center gap-1.5">
+              <ShieldCheck class="size-3.5 text-faint-fg" />
+              <span class="label-micro">{{ venue }} 附加 API 凭据</span>
+            </div>
+            <div v-for="v in extraVenueVars" :key="v">
+              <label
+                class="flex items-center justify-between font-mono text-[11px]"
+                :for="`cred-${v}`"
+              >
+                <span :class="credRow?.resolvedVars.includes(v) ? 'text-up' : 'text-muted-fg'">{{ v }}</span>
+                <span :class="credRow?.resolvedVars.includes(v) ? 'text-up' : 'text-faint-fg'">
+                  {{ credRow?.resolvedVars.includes(v) ? '已配置' : '可选/按需' }}
+                </span>
+              </label>
+              <Input
+                :id="`cred-${v}`"
+                v-model="credDraft[v]"
+                type="password"
+                class="mt-0.5 font-mono"
+                autocomplete="off"
+                spellcheck="false"
+                :placeholder="credRow?.resolvedVars.includes(v) ? '已解析（留空不覆盖）' : `请输入 ${v}`"
+                :disabled="busy"
+              />
+            </div>
+          </div>
+
+          <!-- 钱包获取教程 -->
+          <div class="rounded-md border border-line bg-panel-2 px-3 py-2.5">
+            <div class="flex items-center gap-1.5 text-[11.5px] font-semibold text-fg">
+              <BookOpen class="size-3.5 text-primary" />
+              <span>获取教程：私钥与代理地址在哪里找？</span>
+            </div>
+            <ol class="mt-1.5 list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-muted-fg">
+              <li>
+                <strong class="text-fg">POLYMARKET_PRIVATE_KEY（钱包私钥）</strong>：打开 MetaMask / Rabby / Phantom → 账户详情 →「导出私钥（Export Private Key）」复制 <code class="font-mono text-fg">0x...</code>。若仅用于模拟盘或行情鉴权，建议新建一个 <strong>0 余额空钱包</strong>。内核会自动用该私钥派生 PolyBolt CLOB L2 凭证，无需手动申请 API Key。
+              </li>
+              <li>
+                <strong class="text-fg">POLYMARKET_FUNDER_ADDRESS（资金/代理地址）</strong>：登录
+                <a
+                  href="https://polymarket.com"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-0.5 text-primary underline underline-offset-2"
+                >
+                  Polymarket 官网
+                  <ExternalLink class="size-2.5" />
+                </a>
+                → 点击右上角头像 → <strong>Profile / Deposit</strong> 复制你的 Polymarket 代理钱包地址（<code class="font-mono text-fg">0x...</code>）；若使用 0 余额空钱包测试，直接填写该钱包自身的 <code class="font-mono text-fg">0x</code> 公钥地址即可。
+              </li>
+            </ol>
+          </div>
+
+          <Badge v-if="okMsg" variant="up" dot>已创建 {{ createdId }}</Badge>
+          <p v-if="okMsg" class="text-[12px] text-up">{{ okMsg }}</p>
           <p v-if="error" class="break-words text-[12px] text-down">{{ error }}</p>
         </div>
 

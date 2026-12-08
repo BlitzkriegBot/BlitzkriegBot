@@ -50,8 +50,10 @@ blitzkrieg-bk-contract :: chrono-tz
 blitzkrieg-bk-contract :: rust_decimal
 blitzkrieg-bk-contract :: serde
 blitzkrieg-bk-contract :: serde_json
+blitzkrieg-chainlink :: alloy
 blitzkrieg-chainlink :: base64
 blitzkrieg-chainlink :: futures-util
+blitzkrieg-chainlink :: polymarket_client_sdk_v2
 blitzkrieg-chainlink :: rust_decimal
 blitzkrieg-chainlink :: serde_json
 blitzkrieg-chainlink :: tokio

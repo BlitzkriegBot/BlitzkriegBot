@@ -1226,9 +1226,11 @@ version = "0.1.0"
 name = "blitzkrieg-chainlink"
 version = "0.4.6"
 dependencies = [
+ "alloy",
  "base64 0.22.1",
  "blitzkrieg-bk-contract",
  "futures-util",
+ "polymarket_client_sdk_v2",
  "rust_decimal",
  "serde_json",
  "tokio",

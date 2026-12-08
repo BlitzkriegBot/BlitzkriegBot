@@ -22,3 +22,5 @@ tokio-tungstenite = { version = "0.29", features = ["rustls-tls-native-roots"] }
 tracing = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 base64 = "0.22"
+polymarket-client-sdk-v2 = { package = "polymarket_client_sdk_v2", git = "https://github.com/Polymarket/rs-clob-client-v2.git", rev = "561830b9ee502c6e67cce314f0e53a80b8885b09", features = ["clob"] }
+alloy = { version = "1.6.3", default-features = false, features = ["signer-local"] }

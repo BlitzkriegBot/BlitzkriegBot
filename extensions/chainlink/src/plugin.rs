@@ -61,6 +61,7 @@ impl MarketPlugin for ChainlinkPlugin {
     /// 未配置时喂价循环仍会优雅降级而不阻塞 dry-run 启动，但 WebUI 会据此强制弹窗提示。
     fn required_credential_env(&self) -> &[&str] {
         &[
+            "POLYMARKET_PRIVATE_KEY",
             "POLYMARKET_API_KEY",
             "POLYMARKET_SECRET",
             "POLYMARKET_PASSPHRASE",

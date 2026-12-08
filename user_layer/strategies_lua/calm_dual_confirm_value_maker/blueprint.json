@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "name": "Dual Confirm Value Maker",
+  "name": "calm_dual_confirm_value_maker",
   "meta": {
     "description": "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps.",
     "holds_to_settlement": true,

@@ -1,10 +1,12 @@
 <script setup lang="ts">
 /**
- * Polymarket L2 API 凭证强制检查弹窗。
+ * Polymarket PolyBolt 鉴权凭证强制检查弹窗。
  *
  * 当启用账户包含 polymarket / polysimulator（含未绑定但激活了 Polymarket/PolySim 的默认账户）
- * 且内核未解析全 POLYMARKET_API_KEY / POLYMARKET_SECRET / POLYMARKET_PASSPHRASE 时，
- * 强制弹出拦截并引导用户完成配置。
+ * 且内核既未解析 POLYMARKET_PRIVATE_KEY 也未解析全 3 项 CLOB L2 凭证时，强制弹出拦截。
+ *
+ * 推荐方式：仅填写 POLYMARKET_PRIVATE_KEY（钱包私钥，0 余额专用行情钱包即可），内核通过
+ * EIP-712 L1 签名自动派生并填充 API_KEY / SECRET / PASSPHRASE，2 秒内热加载接入官方 PolyBolt。
  *
  * 凭据纪律（§9.4）：组件不持有任何凭据字面量；输入仅存在于表单草稿，保存后立即清空。
  */
@@ -13,9 +15,10 @@ import {
   ShieldAlert,
   KeyRound,
   BookOpen,
-  ExternalLink,
   CheckCircle2,
   RefreshCw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-vue-next'
 import { usePanelStore } from '@/stores/panel'
 import { api, type PluginCredentialRowDoc } from '@/api/client'
@@ -23,7 +26,7 @@ import Button from '@/components/ui/button/Button.vue'
 import Input from '@/components/ui/input/Input.vue'
 import Badge from '@/components/ui/badge/Badge.vue'
 
-const REQUIRED_KEYS = [
+const MANUAL_L2_KEYS = [
   'POLYMARKET_API_KEY',
   'POLYMARKET_SECRET',
   'POLYMARKET_PASSPHRASE',
@@ -35,11 +38,14 @@ const credRows = ref<PluginCredentialRowDoc[]>([])
 const loaded = ref(false)
 const checking = ref(false)
 const busy = ref(false)
+const showManual = ref(false)
 const savedThisSession = ref(false)
 const dismissedAfterSave = ref(false)
 const error = ref<string | null>(null)
 const okMsg = ref<string | null>(null)
-const draft = ref<Record<string, string>>({
+
+const privateKeyDraft = ref('')
+const manualDraft = ref<Record<string, string>>({
   POLYMARKET_API_KEY: '',
   POLYMARKET_SECRET: '',
   POLYMARKET_PASSPHRASE: '',
@@ -59,7 +65,6 @@ const matchedAccounts = computed(() =>
     const enabled = a.status !== 'disabled' && a.tradingEnabled !== false
     if (!enabled) return false
     if (isPolyVenue(a.venue)) return true
-    // 未绑定 venue 的启用账户默认可路由至已注册的 polymarket / polysimulator
     if (!a.venue && (isPolyVenue(store.activeAccountVenue) || hasPolyPluginRegistered.value)) {
       return true
     }
@@ -67,29 +72,41 @@ const matchedAccounts = computed(() =>
   }),
 )
 
-const chainlinkRow = computed<PluginCredentialRowDoc | null>(
-  () => credRows.value.find((r) => r.plugin === 'chainlink') ?? null,
-)
+const resolvedSet = computed(() => {
+  const s = new Set<string>()
+  for (const row of credRows.value) {
+    if (row.plugin === 'chainlink' || row.plugin === 'polymarket') {
+      for (const v of row.resolvedVars) s.add(v)
+    }
+  }
+  return s
+})
 
-const resolvedSet = computed(() => new Set(chainlinkRow.value?.resolvedVars ?? []))
-
-const missingKeys = computed(() =>
-  REQUIRED_KEYS.filter((k) => !resolvedSet.value.has(k)),
+const hasPrivateKey = computed(() => resolvedSet.value.has('POLYMARKET_PRIVATE_KEY'))
+const missingManualKeys = computed(() =>
+  MANUAL_L2_KEYS.filter((k) => !resolvedSet.value.has(k)),
 )
+const hasManualL2 = computed(() => missingManualKeys.value.length === 0)
+
+const isReady = computed(() => hasPrivateKey.value || hasManualL2.value)
 
 const needsCredentials = computed(
   () =>
     loaded.value &&
     store.connected &&
     matchedAccounts.value.length > 0 &&
-    missingKeys.value.length > 0,
+    !isReady.value,
 )
 
 const open = computed(() => needsCredentials.value && !dismissedAfterSave.value)
 
 const canSubmit = computed(() => {
   if (busy.value) return false
-  return missingKeys.value.every((k) => (draft.value[k] ?? '').trim().length > 0)
+  if (privateKeyDraft.value.trim().length > 0) return true
+  if (showManual.value) {
+    return missingManualKeys.value.every((k) => (manualDraft.value[k] ?? '').trim().length > 0)
+  }
+  return false
 })
 
 async function checkCredentials(): Promise<void> {
@@ -99,7 +116,7 @@ async function checkCredentials(): Promise<void> {
     const doc = await api.marketCredentials()
     credRows.value = Array.isArray(doc.rows) ? doc.rows : []
     loaded.value = true
-    if (missingKeys.value.length === 0) {
+    if (isReady.value) {
       dismissedAfterSave.value = false
       savedThisSession.value = false
     }
@@ -117,20 +134,28 @@ async function submit(): Promise<void> {
   okMsg.value = null
   try {
     const vars: Record<string, string> = {}
-    for (const k of REQUIRED_KEYS) {
-      const val = (draft.value[k] ?? '').trim()
-      if (val) vars[k] = val
+    const pk = privateKeyDraft.value.trim()
+    if (pk) {
+      vars.POLYMARKET_PRIVATE_KEY = pk
+    }
+    if (showManual.value) {
+      for (const k of MANUAL_L2_KEYS) {
+        const val = (manualDraft.value[k] ?? '').trim()
+        if (val) vars[k] = val
+      }
     }
     const res = await api.marketCredentialsSet({
       plugin: 'chainlink',
       vars,
-      reason: 'panel polymarket-l2-creds-guard',
+      reason: 'panel polybolt-auto-derive-creds-guard',
     })
     if (res.error) throw new Error(res.error)
-    const count = res.written?.length ?? Object.keys(vars).length
-    okMsg.value = `已加密保存 ${count} 项 Polymarket L2 凭证并热加载至内核，无需重启核心进程（Chainlink 将自动切换至官方 PolyBolt 60s TWAP）。`
+    okMsg.value = pk
+      ? '已加密保存钱包私钥并热加载至内核；Chainlink 将在 2 秒内自动通过 EIP-712 派生 CLOB L2 凭证并接入官方 PolyBolt 60s TWAP。'
+      : '已加密保存 CLOB L2 凭证并热加载至内核，无需重启核心进程。'
     savedThisSession.value = true
-    draft.value = {
+    privateKeyDraft.value = ''
+    manualDraft.value = {
       POLYMARKET_API_KEY: '',
       POLYMARKET_SECRET: '',
       POLYMARKET_PASSPHRASE: '',
@@ -171,7 +196,7 @@ onMounted(() => {
           <ShieldAlert class="size-5 shrink-0 text-down" />
           <div class="min-w-0 flex-1">
             <h3 id="poly-creds-guard-title" class="text-[14px] font-semibold text-fg">
-              缺少 Polymarket L2 API 凭证，将无法正确交易
+              缺少 Polymarket 钱包私钥 / CLOB L2 凭证，将无法正确交易
             </h3>
             <p class="mt-0.5 text-[11.5px] text-faint-fg">
               当前启用账户包含 Polymarket / PolySim（{{ matchedAccounts.map((a) => a.name || a.id).join('、') }}）
@@ -183,30 +208,58 @@ onMounted(() => {
         <!-- Body -->
         <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
           <div class="rounded-md border border-down/30 bg-down/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-fg">
-            检测到内核缺失
-            <code class="font-mono font-semibold text-down">POLYMARKET_API_KEY</code> /
-            <code class="font-mono font-semibold text-down">POLYMARKET_SECRET</code> /
-            <code class="font-mono font-semibold text-down">POLYMARKET_PASSPHRASE</code>。
-            缺少这三项 L2 凭证将无法连接官方 PolyBolt Chainlink 60s TWAP 结算价并导致交易执行与定价异常，<strong>将无法正确交易</strong>。请先完成下方配置后再继续使用。
+            缺少 PolyBolt 鉴权凭证时，无法接入官方 Chainlink 60s TWAP 结算价，<strong>将无法正确交易</strong>。
+            <strong>只需填写下方钱包私钥（<code class="font-mono font-semibold text-down">POLYMARKET_PRIVATE_KEY</code>）</strong>，内核会自动通过 EIP-712 签名派生并填充
+            <code class="font-mono">API_KEY / SECRET / PASSPHRASE</code>，2 秒内热加载生效，无需重启。
           </div>
 
-          <!-- Credential status & form -->
-          <div class="space-y-2.5">
+          <!-- Primary: single wallet private key input -->
+          <div class="space-y-2">
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-1.5">
                 <KeyRound class="size-3.5 text-primary" />
-                <span class="label-micro">立即配置 L2 API 凭证（仅下行加密落盘，永不回显）</span>
+                <span class="label-micro">推荐：仅填钱包私钥（内核自动派生全部 3 项 CLOB L2 凭证）</span>
               </div>
-              <span class="text-[11px] text-faint-fg">
-                已解析 {{ REQUIRED_KEYS.length - missingKeys.length }}/{{ REQUIRED_KEYS.length }}
+              <span class="text-[11px]" :class="hasPrivateKey ? 'text-up' : 'text-down'">
+                {{ hasPrivateKey ? '已配置' : '缺失' }}
               </span>
             </div>
+            <div>
+              <label for="guard-pk" class="font-mono text-[11.5px] text-fg">
+                POLYMARKET_PRIVATE_KEY
+              </label>
+              <Input
+                id="guard-pk"
+                v-model="privateKeyDraft"
+                type="password"
+                class="mt-1 font-mono"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="0x 开头的 64 位十六进制 Polygon 钱包私钥（0 余额空钱包即可）"
+                :disabled="busy"
+              />
+            </div>
+          </div>
 
-            <div class="space-y-2">
-              <div v-for="k in REQUIRED_KEYS" :key="k">
+          <!-- Optional collapsible manual L2 inputs -->
+          <div class="rounded-md border border-line bg-panel-2/60 px-3.5 py-2.5">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between text-left text-[11.5px] font-medium text-muted-fg hover:text-fg"
+              @click="showManual = !showManual"
+            >
+              <span>高级选项：手动填写 3 项 CLOB L2 凭证（切勿填写网页端 Builder Key）</span>
+              <ChevronUp v-if="showManual" class="size-3.5" />
+              <ChevronDown v-else class="size-3.5" />
+            </button>
+            <div v-if="showManual" class="mt-2.5 space-y-2">
+              <p class="text-[11px] text-down">
+                注意：PolyBolt 仅接受钱包通过 <code class="font-mono">createOrDeriveApiKey()</code> 派生的 CLOB L2 凭证，网页端 Builder / Relayer Key 会返回 <code class="font-mono">auth_invalid</code>。
+              </p>
+              <div v-for="k in MANUAL_L2_KEYS" :key="k">
                 <label
                   :for="`guard-${k}`"
-                  class="flex items-center justify-between font-mono text-[11.5px]"
+                  class="flex items-center justify-between font-mono text-[11px]"
                 >
                   <span :class="resolvedSet.has(k) ? 'text-up' : 'text-fg'">{{ k }}</span>
                   <span :class="resolvedSet.has(k) ? 'text-up' : 'text-down'">
@@ -215,9 +268,9 @@ onMounted(() => {
                 </label>
                 <Input
                   :id="`guard-${k}`"
-                  v-model="draft[k]"
+                  v-model="manualDraft[k]"
                   type="password"
-                  class="mt-1 font-mono"
+                  class="mt-0.5 font-mono"
                   autocomplete="off"
                   spellcheck="false"
                   :placeholder="resolvedSet.has(k) ? '当前已解析（留空保持不变）' : `请输入 ${k}`"
@@ -231,37 +284,17 @@ onMounted(() => {
           <div class="rounded-md border border-line bg-panel-2 px-3.5 py-3">
             <div class="flex items-center gap-1.5 text-[12px] font-semibold text-fg">
               <BookOpen class="size-3.5 text-primary" />
-              <span>获取教程：这三项 API 凭证在哪里找？</span>
+              <span>获取教程：如何获取钱包私钥？</span>
             </div>
             <ol class="mt-2 list-decimal space-y-1.5 pl-4 text-[11.5px] leading-relaxed text-muted-fg">
               <li>
-                打开
-                <a
-                  href="https://polymarket.com/settings?tab=builder"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="inline-flex items-center gap-0.5 font-medium text-primary underline underline-offset-2"
-                >
-                  Polymarket Builder / API 设置页
-                  <ExternalLink class="size-3" />
-                </a>
-                并连接你的交易钱包（MetaMask / Magic / Phantom 等）完成登录。
+                <strong>最安全做法（模拟/行情专用）</strong>：在 MetaMask / Rabby / Phantom 中新建一个 <strong>0 余额的全新 Polygon 钱包</strong>，点击钱包账户详情 →「导出私钥（Export Private Key）」复制 <code class="font-mono text-fg">0x...</code>。
               </li>
               <li>
-                <strong>方式一（网页直接创建）</strong>：在 Builder / API Keys 面板点击
-                <code class="font-mono text-fg">Create API Key</code>，页面会一次性展示
-                <code class="font-mono text-fg">API Key</code>、
-                <code class="font-mono text-fg">Secret</code> 与
-                <code class="font-mono text-fg">Passphrase</code>（关闭弹窗后无法再次查看，请立刻复制）。
+                <strong>已有实盘钱包</strong>：若已在 Polymarket 使用外部钱包（EOA），直接导出对应签名钱包的私钥即可；内核仅将其加密保存在本地 SQLite，绝不上传或回显。
               </li>
               <li>
-                <strong>方式二（SDK 从钱包私钥派生）</strong>：也可使用 Polymarket 官方
-                <code class="font-mono text-fg">@polymarket/clob-client</code> 或
-                <code class="font-mono text-fg">py-clob-client</code> 调用
-                <code class="font-mono text-fg">createOrDeriveApiKey()</code>，从钱包私钥自动派生上述三项 L2 凭证。
-              </li>
-              <li>
-                将三项分别填入上方输入框点击「保存凭证」，内核会加密持久化并<strong>热加载立即生效（无需重启核心进程）</strong>；Chainlink 喂价将在 2 秒内自动切换至官方 PolyBolt 60s TWAP。
+                粘贴至上方 <code class="font-mono text-fg">POLYMARKET_PRIVATE_KEY</code> 输入框点击「保存并自动派生」，内核将在 <strong>2 秒内自动向 CLOB 派生 L2 凭证并热切换至官方 PolyBolt Chainlink 60s TWAP</strong>，无需重启。
               </li>
             </ol>
           </div>
@@ -294,7 +327,7 @@ onMounted(() => {
               size="sm"
               @click="dismissedAfterSave = true"
             >
-              我已保存，稍后重启
+              关闭窗口
             </Button>
             <Button
               variant="gold"
@@ -302,7 +335,7 @@ onMounted(() => {
               :disabled="!canSubmit"
               @click="submit"
             >
-              {{ busy ? '保存中…' : '保存凭证' }}
+              {{ busy ? '保存中…' : '保存并自动派生' }}
             </Button>
           </div>
         </div>

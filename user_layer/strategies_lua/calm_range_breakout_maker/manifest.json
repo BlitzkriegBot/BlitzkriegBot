@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "6705e19bdb32b54a46e1b14a7043177efe994433a8b46156d07d608bd6e51ac7",
+  "sha256": "99bb40f9f499030ef795ec99c442b400e53102c7212f8998b9e10505780b54b4",
   "author": "BlitzkriegBot",
   "description": "[Calm / Range Breakout (vol60 <= 24 bps)] Detects tight 25s range compression (<= 0.07) in calm markets breaking out on >= 7 bps 15s spot surge in 0.48-0.84. [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

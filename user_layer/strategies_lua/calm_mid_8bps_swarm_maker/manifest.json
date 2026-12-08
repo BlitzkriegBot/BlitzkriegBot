@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "84d6ae438aba605746958885a7a34a6d64aef947bba24ced5b6b4ca9fb7a4d83",
+  "sha256": "84c06f2948016c6fce638edf067f729f9c67cbf380138ac2ca564d7fef1bcba6",
   "author": "BlitzkriegBot",
   "description": "[Normal (50-235s Left)] Mid-round Maker (0.46-0.86) when >= 3 assets surge >= 8 bps (15s) and self 5s >= 2 bps. [Mid-Round Contrarian Rebound: 0.26-0.42, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "a3d50ee12315ef1fb148db1e41aceefd3a6ad7a378310609776b5ebc51c86e95",
+  "sha256": "70a0c0b0c053d0e7e77391e919291fcbab8e1903ddabf42d3772f5911aaec67f",
   "author": "BlitzkriegBot",
   "description": "[Cross-Asset BTC+ETH Alignment] Enters BTC or ETH token (0.50-0.88) as pure Maker when BOTH BTC and ETH 15s spot surge >= 10 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

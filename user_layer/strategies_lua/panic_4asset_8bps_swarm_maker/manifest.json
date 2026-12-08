@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "cf315dca566622b1f501fc725417382020ffc6807a39e33d826ce932b87b52b5",
+  "sha256": "4cd7a4e755a473adf362311fddb3bc733166ace5aa2296fc1965d01c3a45a2c6",
   "author": "BlitzkriegBot",
   "description": "[Panic (25-245s Left)] Panic-exempt Maker (0.45-0.88) when >= 3 assets clear >= 8 bps (15s) and self 30s >= 14 bps & 5s >= 3 bps. [Mid-Round Contrarian Rebound: 0.26-0.42, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

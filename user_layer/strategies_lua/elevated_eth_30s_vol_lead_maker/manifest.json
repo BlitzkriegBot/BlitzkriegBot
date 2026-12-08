@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "11642107bca40eb46b310e434c01c0f5bdf7f4cc2c2c5331b3cf8cd0b0ad4011",
+  "sha256": "725d2cb4025db915a883f6dd4da6eeebf469bcfe6fc6cd4b0c86b7a18d9d2849",
   "author": "BlitzkriegBot",
   "description": "[Elevated (40-225s Left)] Elevated-vol Maker (0.48-0.87) when vol60 >= 12 bps, ETH 30s >= 14 bps, ETH 15s >= 7 bps, and self 5s >= 2 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

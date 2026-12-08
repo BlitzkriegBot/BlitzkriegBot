@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7323368bea3d4c84948a4b76187147e9aa8a9b0646f42179c380b953e4431e99",
+  "sha256": "8d7630c6f09f693a8df179f4d7827812e2b1354fc33a30706b222f40e7db3837",
   "author": "BlitzkriegBot",
   "description": "[Normal (55-190s Left)] Mid-round Maker (0.54-0.74, spread <= $0.03) when BTC & target both lead round open (>= 8 bps), BTC leads >= 14 bps (30s) & >= 8 bps (15s), target 5s >= 3 bps, and vol60 <= 40 bps. [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "1bef64da8dbc92a9b4ec660431027ab6f30d525477d916339ef82827f9110a1f",
+  "sha256": "d03cef92f2ec4ec4708f20cbbbd43a000424344ed125749bb471664c9e76fcce",
   "author": "BlitzkriegBot",
   "description": "[Opening Reversal (150-285s Left)] In the opening half, buys >= 0.02 book dips in 0.42-0.80 as pure Maker once spot snaps >= 7 bps (15s) and >= 2 bps (5s). [Tail-50% Dip Rebound / V-Reversal: 0.26-0.42, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,

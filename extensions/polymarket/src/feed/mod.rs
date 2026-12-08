@@ -16,17 +16,16 @@
 //! market, so it costs almost nothing, and a fill wants to arrive as an event
 //! rather than on a poll boundary.
 
-use blitzkrieg_bk_contract::net::now_ms;
 use blitzkrieg_bk_contract::{BookUpdate, MarketHost, PollUrgency};
 use rust_decimal::Decimal;
-use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
 mod clock;
 mod rest;
 
 use clock::clock_probe_loop;
-use rest::{poly_rest_loop, poly_rest_loop_paced, poly_rest_loop_with_ws};
+#[cfg(test)]
+use rest::poly_rest_loop_paced;
+use rest::{poly_rest_loop, poly_rest_loop_with_ws};
 use tokio::sync::mpsc;
 
 /// Default interval for polling `POST /books`, in milliseconds.

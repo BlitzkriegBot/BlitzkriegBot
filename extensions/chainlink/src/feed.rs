@@ -88,6 +88,10 @@ impl SpotDataWatchdog {
             .unwrap_or(Duration::ZERO)
     }
 
+    fn saw_tick(&self) -> bool {
+        self.saw_tick
+    }
+
     fn accept_tick(&mut self, trade_time_ms: i64, local_now_ms: i64, asset: &str) -> bool {
         if is_spot_tick_stale(trade_time_ms, local_now_ms) {
             tracing::warn!(
@@ -882,7 +886,7 @@ async fn run_public_spot_session(
         }
     }
 
-    if started.elapsed() > Duration::from_secs(60) && saw_tick {
+    if started.elapsed() > Duration::from_secs(60) && watchdog.saw_tick() {
         SessionEnd::HealthyThenDisconnected
     } else {
         SessionEnd::Error
@@ -1200,14 +1204,7 @@ async fn run_rtds_session(
                                 }
                             };
                             if let Some(tick) = emit {
-                                if saw_tick && silence_ms >= WS_SILENCE_LOG_MS {
-                                    tracing::warn!(
-                                        target: "chainlink",
-                                        "rtds gap silence_ms={silence_ms} asset={}",
-                                        tick.asset
-                                    );
-                                }
-                                saw_tick = true;
+
                                 host.on_spot(SpotUpdate {
                                     asset: tick.asset,
                                     price: tick.price,

@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "16f10e4089c840babeaea8f6c186f53268fb6795f61446b478eb168e6afd2f44",
+  "sha256": "ed581774cce133f4bc2a678398039c3cc56e36d61123302f1d5c0033c11c14a6",
   "author": "BlitzkriegBot",
   "description": "[Normal (45-225s Left)] Mid-round Maker (0.50-0.88) when round open drift >= 18 bps with >= 6 bps (15s) and >= 2 bps (5s). [Golden R:R Trend Maker: 0.65-0.82, 150-270s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 150
+    "timing_min_time_left_sec": 45
   },
   "tunables": {
     "min_px": {

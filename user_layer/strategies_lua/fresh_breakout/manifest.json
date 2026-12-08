@@ -28,7 +28,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.84",
       "min": "0.55",
       "max": "0.99"
     },

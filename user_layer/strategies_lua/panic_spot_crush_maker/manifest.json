@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "efb4209fb208a0320fc541b1f25b6945b5f6216492435e86ea6ee0fa85e1c31a",
+  "sha256": "bc434b7b7813fa005c2ebb6557ab36a199fd7f7a23b264a0b52634ee19f74c4d",
   "author": "BlitzkriegBot",
   "description": "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [Golden R:R Trend Maker: 0.65-0.82, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 70
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {

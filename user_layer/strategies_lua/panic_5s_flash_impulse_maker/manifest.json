@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "4113803eefc507df0d25f172d8e505d864af0971542a9770c3af5dc4a108b79c",
+  "sha256": "b52bba3da1f966634cf0ce6c1be707a4b5bf8e73a46f87d26ba769dc9f54f462",
   "author": "BlitzkriegBot",
   "description": "[Panic (25-250s Left)] Panic-exempt Maker (0.45-0.88) capturing violent 5s flash moves (>= 7 bps) aligned with >= 12 bps (15s). [Golden R:R Trend Maker: 0.65-0.82, 155-265s, spread<=0.03, 25.6d Train+Blind verified]",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 155
+    "timing_min_time_left_sec": 45
   },
   "tunables": {
     "min_px": {

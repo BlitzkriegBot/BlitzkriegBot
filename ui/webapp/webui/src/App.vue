@@ -23,6 +23,7 @@ import { NAV, groupOf, type TabId } from './lib/nav'
 import brandMark from './assets/logo.png'
 import LoginView from './components/LoginView.vue'
 import OnboardingTour from './components/OnboardingTour.vue'
+import PolymarketCredsGuardModal from './components/PolymarketCredsGuardModal.vue'
 import AccountSwitcher from './components/AccountSwitcher.vue'
 import SegmentedControl from './components/ui/segmented/SegmentedControl.vue'
 import Button from './components/ui/button/Button.vue'
@@ -362,6 +363,7 @@ onMounted(() => {
     </main>
 
     <OnboardingTour @navigate="goOnboard" />
+    <PolymarketCredsGuardModal />
   </template>
 
   <LoginView v-else :reason="loginReason" @ok="onLogin" />

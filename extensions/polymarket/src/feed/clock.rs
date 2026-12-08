@@ -1,5 +1,6 @@
 //! Background clock-skew probe against Polymarket CLOB `/time`.
 
+use super::REQUEST_TIMEOUT_MS;
 use blitzkrieg_bk_contract::net::now_ms;
 use std::time::Duration;
 

@@ -68,14 +68,16 @@ impl WsMode {
     }
 }
 
+/// Resolve `POLYMARKET_BOOK_WS`. Defaults to [`WsMode::Off`] (gzipped REST
+/// `POST /books`) for bandwidth economy: Polymarket's market WS sends 33-40
+/// GB/day of uncompressed redundant `price_change` frames and saturates
+/// low-spec VPS links, stalling Gamma discovery and PolyBolt ticks.
 pub fn parse_book_ws_mode(raw: Option<&str>) -> WsMode {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None | Some("") | Some("always") | Some("1") | Some("true") | Some("on") | Some("yes") => {
-            WsMode::Always
-        }
+        None | Some("") | Some("0") | Some("false") | Some("off") | Some("no") => WsMode::Off,
         Some("auto") | Some("critical") | Some("ondemand") => WsMode::Auto,
-        Some("0") | Some("false") | Some("off") | Some("no") => WsMode::Off,
-        _ => WsMode::Always,
+        Some("always") | Some("1") | Some("true") | Some("on") | Some("yes") => WsMode::Always,
+        _ => WsMode::Off,
     }
 }
 
@@ -572,10 +574,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn book_ws_mode_defaults_to_always_and_auto_gates_on_critical_urgency() {
+    fn book_ws_mode_defaults_to_off_for_bandwidth_economy() {
         use blitzkrieg_bk_contract::PollUrgency;
-        assert_eq!(parse_book_ws_mode(None), WsMode::Always);
-        assert_eq!(parse_book_ws_mode(Some("")), WsMode::Always);
+        assert_eq!(parse_book_ws_mode(None), WsMode::Off);
+        assert_eq!(parse_book_ws_mode(Some("")), WsMode::Off);
+        assert_eq!(parse_book_ws_mode(Some("invalid")), WsMode::Off);
         assert_eq!(parse_book_ws_mode(Some("auto")), WsMode::Auto);
         assert_eq!(parse_book_ws_mode(Some("critical")), WsMode::Auto);
         assert_eq!(parse_book_ws_mode(Some("ondemand")), WsMode::Auto);

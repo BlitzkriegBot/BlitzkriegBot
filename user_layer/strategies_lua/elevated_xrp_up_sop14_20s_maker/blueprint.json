@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "name": "calm_alt_both_reb_20s_maker",
+  "name": "elevated_xrp_up_sop14_20s_maker",
   "meta": {
     "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s).",
     "holds_to_settlement": true,
@@ -85,6 +85,6 @@
       "when": true
     }
   ],
-  "id": "calm_alt_both_reb_20s_maker",
-  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALT, Dir=BOTH): enters 0.75-0.88 during 20-100s left when vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0."
+  "id": "calm_sol_up_snr_45s_maker",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=XRP, Dir=UP): enters 0.75-0.90 during 20-100s left when asset == \"XRP\", is_up == true, vol60 >= 18.0, s_open >= 14.0, sr60 >= 1.0."
 }

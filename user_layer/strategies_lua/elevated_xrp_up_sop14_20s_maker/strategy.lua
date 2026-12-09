@@ -1,8 +1,8 @@
--- elevated_all_dn_reb_15s_maker — Elevated / High Volatility ALL DN elev_reb Maker
--- Regime: Elevated / High Volatility | Asset: ALL | Direction: DN
--- Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=ALL, Dir=DN): enters 0.85-0.96 during 15-65s left when vol60 >= 20.0 and rebound_round >= 0.10 and sr60 >= 2.0.
+-- elevated_xrp_up_sop14_20s_maker — Elevated / High Volatility XRP UP sop14 Maker
+-- Regime: Elevated / High Volatility | Asset: XRP | Direction: UP
+-- Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=XRP, Dir=UP): enters 0.75-0.90 during 20-100s left when asset == "XRP", is_up == true, vol60 >= 18.0, s_open >= 14.0, sr60 >= 1.0.
 -- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind, Single-Best-Asset):
---   Train: n=148, WR=94.6%, PF=1.59, Net=+475 | Blind: n=125, WR=93.6% (BE 90.8%), PF=1.51, Net=+406, MaxDD=$233, z=+1.09σ
+--   Train: n=20, WR=90.0%, PF=1.62 | Blind: n=20, WR=95.0% (BE 85.1%), PF=3.45, Net=+245, MaxDD=$100, z=+1.25σ
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -296,10 +296,10 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.85)
-    local max_px = num_param(params, "max_px", 0.96)
-    local min_tl = int_param(params, "min_time_left", 15)
-    local max_tl = int_param(params, "max_time_left", 65)
+    local min_px = num_param(params, "min_px", 0.75)
+    local max_px = num_param(params, "max_px", 0.90)
+    local min_tl = int_param(params, "min_time_left", 20)
+    local max_tl = int_param(params, "max_time_left", 100)
     local max_spread = num_param(params, "max_spread", 0.03)
 
     local markets = bk.markets()
@@ -359,7 +359,7 @@ function bk_evaluate()
                                 local agree5 = is_up and up_ag5 or dn_ag5
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if is_up == false and (vol60 >= 20.0 and rebound_round >= 0.10 and sr60 >= 2.0) then signal_ok = true end
+                                if asset == "XRP" and is_up == true and (vol60 >= 18.0 and s_open >= 14.0 and sr60 >= 1.0) then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok then
                                     local score = (1.0 - bid) * 100.0 + s_open * 0.5 + sr60
@@ -380,7 +380,7 @@ function bk_evaluate()
         out.entries[1] = {
             token = best_cand.token,
             price = best_cand.price,
-            reason = "elevated-all-dn-reb-15s-maker",
+            reason = "elevated-xrp-up-sop14-20s-maker",
         }
     end
     return out

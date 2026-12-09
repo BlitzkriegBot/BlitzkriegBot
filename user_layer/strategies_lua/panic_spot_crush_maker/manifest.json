@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7ae06883734c0be9b8cdf447eade2f1e2abe35abc3bedd2ed9b8d52e40c2abcc",
+  "sha256": "31ed1a378e75f52844f1435fb42537edd393c21b27b24c2ebe7149bc3967e60c",
   "author": "BlitzkriegBot",
   "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=ALL, Dir=UP): enters 0.85-0.96 during 150-260s left when drop_round >= 0.02 and s_open >= 10.0.",
   "holds_to_settlement": true,

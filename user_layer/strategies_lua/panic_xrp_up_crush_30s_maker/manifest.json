@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "d5843acac185e292f9ccbdbebeb6e203deeee1caafa5c0276989861a1080f230",
+  "sha256": "c9a765b1660738d6b4c80c7c1018c6be25542f66fe2f4982a86df7d4910e4c52",
   "author": "BlitzkriegBot",
   "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic, Asset=XRP, Dir=UP): enters 0.84-0.95 during 30-120s left when asset == \"XRP\" and is_up == true and (vol60 >= 30.0 and s_open >= 22.0 and sr60 >= 0.0).",
   "holds_to_settlement": true,

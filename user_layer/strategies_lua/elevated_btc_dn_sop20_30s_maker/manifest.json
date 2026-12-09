@@ -1,11 +1,11 @@
 {
-  "name": "elevated_xrp_up_reb_15s_maker",
+  "name": "elevated_btc_dn_sop20_30s_maker",
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e89268e2302585f925e64335cc7ef906abd5d8908b0beae1f2481d382c6f04ed",
+  "sha256": "24508d307ffeb79325c291a5413c5f513b1ffe1812d45a59e2147114f472b7cd",
   "author": "BlitzkriegBot",
-  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=XRP, Dir=UP): enters 0.85-0.96 during 15-65s left when vol60 >= 20.0 and rebound_round >= 0.10 and sr60 >= 2.0.",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=BTC, Dir=DN): enters 0.82-0.94 during 30-115s left when asset == \"BTC\", is_up == false, vol60 >= 20.0, s_open >= 20.0.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,25 +16,25 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.85",
+      "default": "0.82",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.96",
+      "default": "0.94",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "15",
+      "default": "30",
       "min": "10",
       "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "65",
+      "default": "115",
       "min": "30",
       "max": "280"
     },

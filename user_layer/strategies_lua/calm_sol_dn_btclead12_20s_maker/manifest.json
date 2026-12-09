@@ -1,11 +1,11 @@
 {
-  "name": "calm_alt_both_reb_20s_maker",
+  "name": "calm_sol_dn_btclead12_20s_maker",
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e7d6110976ab4b6d27cf9e64610c997806c741d63c22522ff55e13d89da13c19",
+  "sha256": "8bb686297f61410b86f10f2a0d39b823f209bab755f6dd946bd249cf1e0d81e5",
   "author": "BlitzkriegBot",
-  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALT, Dir=BOTH): enters 0.75-0.88 during 20-100s left when vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0.",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=SOL, Dir=DN): enters 0.82-0.94 during 20-100s left when asset == \"SOL\", is_up == false, vol60 <= 30.0, btc_open >= 12.0, s_open >= 8.0.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,13 +16,13 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.75",
+      "default": "0.82",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.94",
       "min": "0.05",
       "max": "0.98"
     },

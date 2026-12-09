@@ -28,27 +28,63 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Merge freshly discovered markets with still-live cached markets from the
+/// same round slot so a transient Gamma timeout on 1–3 assets cannot evict
+/// already-discovered assets from `last_live` and `subscribe_tokens` (REPLACE).
+///
+/// Rules:
+/// - If `discovered` is empty, keep all still-live (`expires_at_ms > now_ms`)
+///   rows from `last_live`.
+/// - If `discovered` is non-empty, keep every newly discovered row, and carry
+///   forward any still-live row from `last_live` in the SAME `round_slot`
+///   whose `asset` is absent from `discovered`.
+/// - Sort deterministically by `asset` so the batch signature never flaps when
+///   concurrent Gamma queries finish in different orders.
+fn merge_live_markets(
+    mut discovered: Vec<MarketDescriptor>,
+    last_live: Option<&[MarketDescriptor]>,
+    now_ms: i64,
+) -> Vec<MarketDescriptor> {
+    if discovered.is_empty() {
+        let mut kept: Vec<MarketDescriptor> = last_live
+            .unwrap_or(&[])
+            .iter()
+            .filter(|m| m.expires_at_ms > now_ms)
+            .cloned()
+            .collect();
+        kept.sort_by(|a, b| a.asset.cmp(&b.asset));
+        return kept;
+    }
+    let active_slot = discovered[0].round_slot;
+    let seen_assets: std::collections::HashSet<String> =
+        discovered.iter().map(|m| m.asset.clone()).collect();
+    if let Some(cached) = last_live {
+        for m in cached {
+            if m.expires_at_ms > now_ms
+                && m.round_slot == active_slot
+                && !seen_assets.contains(&m.asset)
+            {
+                discovered.push(m.clone());
+            }
+        }
+    }
+    discovered.sort_by(|a, b| a.asset.cmp(&b.asset));
+    discovered
+}
+
 /// Live markets one family contributes to this tick's subscribe union.
 ///
 /// `subscribe_tokens` is REPLACE: the union must include every family that
 /// still has a live book, not only the families whose #548 signature changed
-/// this tick. If `discovered` is empty (Gamma miss, or the caller skipped a
-/// same-slot re-feed and forgot to pass the cached batch), fall back to the
-/// last non-empty batch after dropping already-expired rows.
+/// this tick. If `discovered` is empty or partial (transient Gamma miss on
+/// some assets), carry forward still-live cached rows from the same slot so
+/// already-discovered pairs are never evicted.
 fn markets_for_subscribe_union(
     discovered: &[MarketDescriptor],
     last_live: Option<&[MarketDescriptor]>,
     now_ms: i64,
 ) -> Vec<MarketDescriptor> {
-    if !discovered.is_empty() {
-        return discovered.to_vec();
-    }
-    last_live
-        .unwrap_or(&[])
-        .iter()
-        .filter(|m| m.expires_at_ms > now_ms)
-        .cloned()
-        .collect()
+    merge_live_markets(discovered.to_vec(), last_live, now_ms)
 }
 
 /// Group still-live union rows into the per-venue token lists sent to
@@ -229,11 +265,6 @@ pub fn spawn(
                 }
 
                 let mut markets: Vec<MarketDescriptor> = Vec::new();
-                // #498: which configured assets actually landed a market THIS
-                // poll — the venue can list rounds staggered, and the partial
-                // note below decides whether the family keeps re-polling
-                // inside the slot.
-                let mut found_assets: Vec<String> = Vec::new();
                 let gamma_url = crate::nex::resolve_endpoints().gamma_url;
                 let mut join_set = tokio::task::JoinSet::new();
                 for (idx, asset) in assets.iter().enumerate() {
@@ -317,7 +348,6 @@ pub fn spawn(
                     if system == PositionSystem::V2Position {
                         tracing::debug!(slug = %slug, up = %up_id, down = %down_id, "discovered V2 Position market");
                     }
-                    found_assets.push(asset.clone());
                     markets.push(MarketDescriptor {
                         asset: asset.to_uppercase(),
                         condition_id,
@@ -345,7 +375,7 @@ pub fn spawn(
                         question: m.question.clone().unwrap_or_default(),
                     });
                 }
-                if family_ok > 0 {
+                if family_errors == 0 && family_ok > 0 {
                     consecutive_gamma_failures = 0;
                 } else if family_errors > 0 {
                     consecutive_gamma_failures =
@@ -370,15 +400,14 @@ pub fn spawn(
                         }
                     }
                 }
-                mix.push((*fam, found_assets.len()));
+                // Preserve still-live assets from the same round slot when a
+                // subset of concurrent Gamma queries times out, so partial
+                // timeouts never shrink `last_live` or REPLACE-evict active
+                // pairs from the orderbook poller and UI.
+                let markets =
+                    merge_live_markets(markets, last_live.get(fam).map(Vec::as_slice), now);
+                mix.push((*fam, markets.len()));
                 if markets.is_empty() {
-                    // Keep the family's last still-live tokens in this tick's
-                    // union so a transient Gamma miss cannot REPLACE-evict them.
-                    all_markets.extend(markets_for_subscribe_union(
-                        &markets,
-                        last_live.get(fam).map(Vec::as_slice),
-                        now,
-                    ));
                     // Kalshi-style once-per-process alarm: if a family yields
                     // nothing this poll and never has, surface it loudly so an
                     // operator can tell "misconfigured / venue has nothing" from
@@ -400,25 +429,21 @@ pub fn spawn(
                     }
                     continue; // retry next tick (market may not be live yet)
                 }
-                // #498: same shape as the kalshi gate — Gamma can publish the
+                // Same shape as the kalshi gate — Gamma can publish the
                 // round's asset markets at different instants, so keep polling
                 // inside the slot until every configured asset has landed (or
                 // only assets the slug builder itself rejects remain missing,
                 // which is a configuration fact, not a late listing).
                 let found: std::collections::HashSet<&str> =
-                    found_assets.iter().map(|s| s.as_str()).collect();
+                    markets.iter().map(|m| m.asset.as_str()).collect();
                 let missing: Vec<&String> = assets
                     .iter()
-                    .filter(|a| !found.contains(a.as_str()) && slug_for(a, *fam, now_sec).is_some())
+                    .filter(|a| {
+                        !found.contains(a.to_uppercase().as_str())
+                            && slug_for(a, *fam, now_sec).is_some()
+                    })
                     .collect();
 
-                // #548：批未增长且 slot 已喂过 → 跳过重喂。已集齐的 slot 之后
-                // 每 poll 仍会重查（换发检测靠它），但喂过同一批就不必再打扰
-                // 引擎。#1165 L3：闸按族分键——一族的批重不重喂与别族无关。
-                // 披露：这是「集合相等」比较，Gamma 同轮换发 token 时集合不
-                // 同、会重喂——engine 同 slot merge 以 token 去重，旧 token
-                // 行保留（partner/持仓键控在旧 token 上，行内替换是方向 C
-                // 的雷，不做）。
                 let signature = markets
                     .iter()
                     .map(|m| format!("{}:{}|{}", m.asset, m.up_token_id, m.down_token_id))
@@ -428,7 +453,9 @@ pub fn spawn(
                 // even when the engine re-feed is skipped below. The union is
                 // the only input to `subscribe_tokens` (REPLACE).
                 last_live.insert(*fam, markets.clone());
-                last_placeholder_fetch_ms.insert(*fam, now);
+                if family_ok > 0 {
+                    last_placeholder_fetch_ms.insert(*fam, now);
+                }
                 if let Some(end) = markets.iter().map(|m| m.expires_at_ms).max() {
                     last_window_end_ms.insert(*fam, end);
                 }
@@ -619,5 +646,38 @@ mod tests {
         };
         let ordered = order_families_live_first(&[900, 3600, 300, 86400], &plan);
         assert_eq!(ordered, vec![300, 900, 3600, 86400]);
+    }
+
+    #[test]
+    fn partial_discovery_retains_still_live_missing_assets_in_same_slot() {
+        let now = 1_796_797_850_000;
+        let exp = 1_796_798_100_000;
+        let cached = vec![
+            mkt("BTC", 300, exp, "btc-up", "btc-down"),
+            mkt("ETH", 300, exp, "eth-up", "eth-down"),
+            mkt("SOL", 300, exp, "sol-up", "sol-down"),
+            mkt("XRP", 300, exp, "xrp-up", "xrp-down"),
+        ];
+        // Only BTC answered Gamma before timeout; ETH/SOL/XRP timed out.
+        let discovered = vec![mkt("BTC", 300, exp, "btc-up", "btc-down")];
+        let merged = merge_live_markets(discovered, Some(&cached), now);
+        let assets: Vec<&str> = merged.iter().map(|m| m.asset.as_str()).collect();
+        assert_eq!(assets, vec!["BTC", "ETH", "SOL", "XRP"]);
+    }
+
+    #[test]
+    fn rollover_drops_previous_slot_even_if_not_yet_expired() {
+        let now = 1_796_798_099_000;
+        let old_exp = 1_796_798_100_000;
+        let new_exp = 1_796_798_400_000;
+        let cached = vec![
+            mkt("BTC", 300, old_exp, "old-btc-up", "old-btc-down"),
+            mkt("ETH", 300, old_exp, "old-eth-up", "old-eth-down"),
+        ];
+        let discovered = vec![mkt("BTC", 300, new_exp, "new-btc-up", "new-btc-down")];
+        let merged = merge_live_markets(discovered, Some(&cached), now);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].asset, "BTC");
+        assert_eq!(merged[0].up_token_id, "new-btc-up");
     }
 }

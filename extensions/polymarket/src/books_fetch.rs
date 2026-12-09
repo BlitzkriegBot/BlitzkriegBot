@@ -79,7 +79,12 @@ impl BooksClient {
         headers.insert("Connection", HeaderValue::from_static("keep-alive"));
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
-        let http = reqwest::Client::builder()
+        let http = crate::proxy::apply_reqwest(reqwest::Client::builder())?
+            .http1_only()
+            .connect_timeout(std::time::Duration::from_secs(4))
+            .timeout(std::time::Duration::from_secs(8))
+            .pool_idle_timeout(std::time::Duration::from_secs(15))
+            .tcp_keepalive(std::time::Duration::from_secs(15))
             .default_headers(headers)
             .no_gzip()
             .build()

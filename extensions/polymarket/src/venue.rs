@@ -419,20 +419,22 @@ pub async fn spawn_from_env(
 
     // Sweep transport: our own L2-signed client returning raw JSON so empty
     // decimal strings on /data/* rows never break reconciliation sweeps.
-    let sweep_http = crate::proxy::apply_reqwest(
-        reqwest::Client::builder()
-            .tcp_nodelay(true)
-            .user_agent(SWEEP_UA)
-            .default_headers({
-                let mut h = reqwest::header::HeaderMap::new();
-                h.insert(ACCEPT, "application/json".parse().unwrap());
-                h.insert(ACCEPT_LANGUAGE, "en-US,en;q=0.9".parse().unwrap());
-                h
-            }),
-    )
-    .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?
-    .build()
-    .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?;
+    let sweep_http = crate::proxy::apply_reqwest(reqwest::Client::builder())
+        .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?
+        .http1_only()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(12))
+        .pool_idle_timeout(std::time::Duration::from_secs(15))
+        .tcp_keepalive(std::time::Duration::from_secs(15))
+        .user_agent(SWEEP_UA)
+        .default_headers({
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert(ACCEPT, "application/json".parse().unwrap());
+            h.insert(ACCEPT_LANGUAGE, "en-US,en;q=0.9".parse().unwrap());
+            h
+        })
+        .build()
+        .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?;
     let signer_checksum = signer_address.to_checksum(None);
 
     tokio::spawn(async move {

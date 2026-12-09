@@ -125,7 +125,7 @@ if (TEETH) {
     check('stale manifest sha256 reds (loader would refuse the package)', r.status !== 0, `exit=${r.status}`);
 
     // 3. markers stripped — the block is now invisible to the gate
-    r = writeMutated(LUA_DIR, sandbox, 'mid_dip_snapback_maker', stripMarkers);
+    r = writeMutated(LUA_DIR, sandbox, 'calm_all_dn_agree4_15s_maker', stripMarkers);
     check('stripped markers red (no markers = unguarded copy)', r.status !== 0, `exit=${r.status}`);
 
     // 4. source dropped — the ONE source of truth must exist
@@ -140,7 +140,7 @@ if (TEETH) {
     rmSync(dir, { recursive: true, force: true });
     cpSync(LUA_DIR, dir, { recursive: true });
     corruptBlock(join(dir, 'calm_late_lockin_maker'));
-    stripMarkers(join(dir, 'mid_dip_snapback_maker'));
+    stripMarkers(join(dir, 'calm_all_dn_agree4_15s_maker'));
     const healed = runSync(sandbox, ['--apply'], dir);
     check('--apply heals the mutated tree (exit 0)', healed.status === 0, `exit=${healed.status}`);
     const verify = runSync(sandbox, [], dir);

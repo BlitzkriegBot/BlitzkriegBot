@@ -706,7 +706,9 @@ impl Core {
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
             {
-                let early_scale = self.spot_panic_guard.early_entry_size_scale(time_left_sec);
+                let early_scale = self
+                    .spot_panic_guard
+                    .early_entry_size_scale(&name, time_left_sec);
                 if early_scale > Decimal::ZERO && early_scale < Decimal::ONE {
                     let scaled = ((req.size * early_scale) * Decimal::from(100)).trunc()
                         / Decimal::from(100);
@@ -1292,7 +1294,7 @@ impl Core {
             {
                 let early_scale = self
                     .spot_panic_guard
-                    .early_entry_size_scale(policy_time_left_sec);
+                    .early_entry_size_scale(&name, policy_time_left_sec);
                 if early_scale > Decimal::ZERO && early_scale < Decimal::ONE {
                     let scaled = ((req.size * early_scale) * Decimal::from(100)).trunc()
                         / Decimal::from(100);

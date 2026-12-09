@@ -575,8 +575,8 @@ impl SpotPanicGuard {
     }
 
     /// Curated zero-similarity orthogonal +EV strategy pool for the current
-    /// regime (45 elite orthogonal 5m Makers: 17 Normal / 12 Elevated / 16 Panic
-    /// + 4 core strategies; all early/mid strategies strictly Blind PF >= 1.50,
+    /// regime (45 elite orthogonal 5m Makers: 17 Normal / 12 Elevated / 16 Panic,
+    /// plus 4 core strategies; all early/mid strategies strictly Blind PF >= 1.50,
     /// with <=120s tail entries at 1.0x and >120s entries at 0.50x light size).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
@@ -1125,13 +1125,15 @@ impl SpotPanicGuard {
         self.cfg.elevated_size_scale
     }
 
-    /// Returns `< 1.0` (default `0.50`) when an opening BUY fires early in a
-    /// round (`time_left_sec > early_entry_cutoff_secs`, default `120s`),
-    /// keeping tail entries (`<= 120s`) at full `1.0x` size while halving
-    /// early-entry exposure to mid-round V-reversals.
-    pub fn early_entry_size_scale(&self, time_left_sec: i64) -> Decimal {
+    /// Returns `< 1.0` (default `0.50`) when a 5m Maker strategy's opening BUY
+    /// fires early in a round (`time_left_sec > early_entry_cutoff_secs`,
+    /// default `120s`), keeping tail entries (`<= 120s`) at full `1.0x` size
+    /// while halving early-entry exposure to mid-round V-reversals.
+    /// Scoped to `*_maker` strategies so legacy core/synthetic strategies stay untouched.
+    pub fn early_entry_size_scale(&self, strategy: &str, time_left_sec: i64) -> Decimal {
         if !self.cfg.enabled
             || !self.auto_route
+            || !strategy.ends_with("_maker")
             || self.cfg.early_entry_cutoff_secs <= 0
             || self.cfg.early_entry_size_scale >= Decimal::ONE
             || self.cfg.early_entry_size_scale <= Decimal::ZERO

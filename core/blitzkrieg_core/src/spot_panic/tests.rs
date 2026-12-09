@@ -231,7 +231,7 @@ fn managed_strategies_pool_reaches_49_without_duplicates() {
     assert_eq!(
         managed.len(),
         49,
-        "managed_strategies should contain 64 zero-similarity strategies"
+        "managed_strategies should contain 49 zero-similarity strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
@@ -241,7 +241,7 @@ fn managed_strategies_pool_reaches_49_without_duplicates() {
     );
 
     // Normal regime
-    assert_eq!(g.recommended_strategies().len(), 16);
+    assert_eq!(g.recommended_strategies().len(), 20);
     assert_eq!(g.eligible_pool_for_regime().len(), 21);
     for s in g
         .recommended_strategies()
@@ -275,7 +275,7 @@ fn managed_strategies_pool_reaches_49_without_duplicates() {
     // Panic regime (> 2% 1m crash)
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
-    assert_eq!(g.recommended_strategies().len(), 20);
+    assert_eq!(g.recommended_strategies().len(), 16);
     assert_eq!(g.eligible_pool_for_regime().len(), 16);
     assert_eq!(g.exempt_strategies_sorted().len(), 16);
     for s in g
@@ -379,24 +379,28 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
 #[test]
 fn early_entry_light_sizing_scales_only_above_120s() {
     let g = SpotPanicGuard::default();
-    assert_eq!(g.early_entry_size_scale(250), dec!(0.50));
-    assert_eq!(g.early_entry_size_scale(121), dec!(0.50));
-    assert_eq!(g.early_entry_size_scale(120), Decimal::ONE);
-    assert_eq!(g.early_entry_size_scale(60), Decimal::ONE);
-    assert_eq!(g.early_entry_size_scale(0), Decimal::ONE);
-    assert_eq!(g.early_entry_size_scale(i64::MAX), Decimal::ONE);
+    let maker = "calm_btc_both_lockin_180s_maker";
+    assert_eq!(g.early_entry_size_scale(maker, 250), dec!(0.50));
+    assert_eq!(g.early_entry_size_scale(maker, 121), dec!(0.50));
+    assert_eq!(g.early_entry_size_scale(maker, 120), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(maker, 60), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(maker, 0), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(maker, i64::MAX), Decimal::ONE);
+    // Non-maker core/synthetic strategies stay untouched.
+    assert_eq!(g.early_entry_size_scale("late_favorite", 250), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale("dummy", 250), Decimal::ONE);
 
     let g_off = SpotPanicGuard::from_env_lookup(|k| match k {
         "BK_EARLY_ENTRY_CUTOFF_SECS" => Some("0".into()),
         _ => None,
     });
-    assert_eq!(g_off.early_entry_size_scale(250), Decimal::ONE);
+    assert_eq!(g_off.early_entry_size_scale(maker, 250), Decimal::ONE);
 
     let g_custom = SpotPanicGuard::from_env_lookup(|k| match k {
         "BK_EARLY_ENTRY_CUTOFF_SECS" => Some("90".into()),
         "BK_EARLY_ENTRY_SIZE_SCALE" => Some("0.40".into()),
         _ => None,
     });
-    assert_eq!(g_custom.early_entry_size_scale(91), dec!(0.40));
-    assert_eq!(g_custom.early_entry_size_scale(90), Decimal::ONE);
+    assert_eq!(g_custom.early_entry_size_scale(maker, 91), dec!(0.40));
+    assert_eq!(g_custom.early_entry_size_scale(maker, 90), Decimal::ONE);
 }

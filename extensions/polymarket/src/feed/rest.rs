@@ -49,13 +49,16 @@ pub(super) async fn poly_rest_loop_paced(
     base_ms: u64,
     urgency_rx: Option<tokio::sync::watch::Receiver<PollUrgency>>,
 ) {
-    poly_rest_loop_with_ws(tokens, ev_tx, ctl_rx, host, base_ms, urgency_rx, None).await;
+    poly_rest_loop_with_ws(tokens, ev_tx, ctl_rx, host, base_ms, urgency_rx, None, None).await;
 }
 
 /// [`poly_rest_loop_paced`] coordinated with the WebSocket book stream: while
 /// `ws_healthy_rx` reports `true`, REST relaxes to low-frequency reconciliation
 /// (`WS_REST_RECONCILE_MS`); as soon as WS drops (`false`), REST immediately
-/// cuts the current wait and resumes fast adaptive polling.
+/// cuts the current wait and resumes fast adaptive polling. When
+/// `hot_tokens_tx` is provided (`WsMode::Auto`), each REST snapshot also
+/// publishes the single hottest candidate market (<=2 tokens) for on-demand WS.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn poly_rest_loop_with_ws(
     mut tokens: Vec<String>,
     ev_tx: mpsc::Sender<FeedEvent>,
@@ -64,6 +67,7 @@ pub(super) async fn poly_rest_loop_with_ws(
     base_ms: u64,
     mut urgency_rx: Option<tokio::sync::watch::Receiver<PollUrgency>>,
     mut ws_healthy_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    hot_tokens_tx: Option<tokio::sync::watch::Sender<Vec<String>>>,
 ) {
     use crate::books_fetch::{BandwidthMeter, BooksClient, Fetched};
     use polymarket_client_sdk_v2::clob::types::request::OrderBookSummaryRequest;
@@ -151,6 +155,27 @@ pub(super) async fn poly_rest_loop_with_ws(
                 // （up 是本批、down 还是上一批），这正是跨腿折价幻觉的来源。
                 // 单次响应的解析仍是纯本地计算（无 await），收集不引入额外
                 // 的批内时间漂移。
+                if let Some(ref hot_tx) = hot_tokens_tx {
+                    let quotes: Vec<_> = books
+                        .iter()
+                        .map(|b| {
+                            let best_ask = b.asks.iter().map(|l| l.price).min();
+                            (b.market, b.asset_id.to_string(), best_ask)
+                        })
+                        .collect();
+                    let next_hot = {
+                        let cur = hot_tx.borrow();
+                        crate::ws_book::select_hot_market_tokens(&quotes, &cur)
+                    };
+                    hot_tx.send_if_modified(|cur| {
+                        if same_token_set(cur, &next_hot) {
+                            false
+                        } else {
+                            *cur = next_hot;
+                            true
+                        }
+                    });
+                }
                 let now = now_ms();
                 let mut batch: Vec<BatchBook> = Vec::with_capacity(books.len());
                 let mut venue_ms: Vec<i64> = Vec::with_capacity(books.len());

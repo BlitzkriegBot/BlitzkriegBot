@@ -464,17 +464,15 @@ impl GammaMarketRecord {
 /// share a single HTTP/2 stream that suffers head-of-line blocking or silent
 /// NAT half-open stalls on high-latency VPS links.
 pub fn build_gamma_http() -> anyhow::Result<reqwest::Client> {
-    crate::proxy::apply_reqwest(
-        reqwest::Client::builder()
-            .http1_only()
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(10))
-            .pool_idle_timeout(std::time::Duration::from_secs(15))
-            .tcp_keepalive(std::time::Duration::from_secs(15)),
-    )
-    .map_err(|e| anyhow::anyhow!("gamma http client: {e}"))?
-    .build()
-    .map_err(|e| anyhow::anyhow!("gamma http client: {e}"))
+    crate::proxy::apply_reqwest(reqwest::Client::builder())
+        .map_err(|e| anyhow::anyhow!("gamma http client: {e}"))?
+        .http1_only()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .pool_idle_timeout(std::time::Duration::from_secs(15))
+        .tcp_keepalive(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| anyhow::anyhow!("gamma http client: {e}"))
 }
 
 async fn fetch_gamma_markets_query(

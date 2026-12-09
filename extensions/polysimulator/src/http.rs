@@ -58,7 +58,11 @@ pub(crate) fn build_client(
     force_no_proxy: bool,
 ) -> Result<reqwest::Client, String> {
     let builder = reqwest::Client::builder()
+        .http1_only()
+        .connect_timeout(timeout.min(Duration::from_secs(5)))
         .timeout(timeout)
+        .pool_idle_timeout(Duration::from_secs(15))
+        .tcp_keepalive(Duration::from_secs(15))
         .tcp_nodelay(true)
         .user_agent(BROWSER_UA);
     let builder = if force_no_proxy {

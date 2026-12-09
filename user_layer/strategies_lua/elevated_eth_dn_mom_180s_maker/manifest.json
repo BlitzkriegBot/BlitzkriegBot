@@ -1,0 +1,54 @@
+{
+  "name": "elevated_eth_dn_mom_180s_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "450c2273ce2accc19e53588ec60edcd8aa94861e09a8e758fe5bc50341cb56b0",
+  "author": "BlitzkriegBot",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=ETH, Dir=DN): enters 0.72-0.85 during 180-275s left when vol60 >= 20.0 and s_open >= 12.0 and sr60 >= 3.0.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 90
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.72",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.85",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "180",
+      "min": "10",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "275",
+      "min": "30",
+      "max": "280"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

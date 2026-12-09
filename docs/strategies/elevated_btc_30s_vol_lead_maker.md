@@ -1,33 +1,17 @@
----
-title: "elevated_btc_30s_vol_lead_maker"
-description: "Golden Risk-Reward Trend Maker (0.68-0.86, 30-150s, spread<=0.03, 25.6d Train+Blind verified)"
----
+# `elevated_btc_30s_vol_lead_maker` — Elevated BTC-Momentum Volatility Lead Maker (v3)
 
-# `elevated_btc_30s_vol_lead_maker`
+- **适用状态 (Regime)**：Elevated / High Volatility (45-180s Left, vol60 >= 20 bps)
+- **执行模式**：0% 手续费 Maker 挂单入场 + 持有到期结算（`bk_thesis_death = false`），每轮单资产最优择优（Single-Best-Asset）
+- **核心信号（低自由度 `<= 3` 条件）**：`if vol60 >= 20.0 and btc_sr60 >= 3.0 and s_open >= 8.0 then signal_ok = true end`
+- **价格与时间窗口**：`min_px = 0.85`，`max_px = 0.96`，`time_left = 45–180s`
 
-> **时机与赔率档位**：中尾段黄金赔率顺势（30–150s · 0.68–0.86） · **执行模式**：`0% Maker + Hold-to-Settlement` · **验证基准**：**25.6 天链上（24,684 市场 · 18d 训练 + 8d 盲测）**
+## 策略逻辑
 
-本策略采用**三段黄金赔率顺势结构**：彻底切除 `0.90` 以上低赔率尾部，在强势边 `0.68–0.86`（剩余时间 `30–150s`，点差 `<= 0.03`）挂 0% 费率 Maker 单，兼顾高胜率与健康单笔盈亏比，持有至 5 分钟结算。
+Single-best-asset elevated volatility BTC-lead maker: enters 0.85-0.96 when 3m volatility >= 20 bps, BTC 1m return >= 3 bps, and asset open lead >= 8 bps.
 
-## 1. 25.6 天链上样本外回测表现（10 份标准仓位）
+## 27 天链上严格样本外回测（70% Train / 30% Strict Blind，$100/笔）
 
-| 指标 | 前 18 天训练集 | 后 8 天盲测集 | 25.6 天全量合并 |
-| --- | --- | --- | --- |
-| **总成交笔数（胜 / 负）** | 2,534（2,258 / 276） | **1,264（1,120 / 144）** | **3,798（3,378 / 420）** |
-| **实测胜率 / 盈亏平衡** | 89.1% / 78.2% | **88.6% / 78.1%** | **88.9% / 78.2%** |
-| **单笔赔率（赢 : 输）** | `1:3.5` | **`1:3.5`** | **`1:3.5`** |
-| **显著性（z-score）** | `+17.78σ` | **`+11.79σ`** | **`+21.32σ`** |
-| **盈亏比（PF）** | 2.31 | **2.20** | **2.28** |
-| **净利（Net PnL）** | +$2,765.3 | **+$1,327.9** | **+$4,093.2** |
-| **单笔期望（EV）** | +$1.09 | **+$1.05** | **+$1.08** |
-
-## 2. 核心入场条件
-
-- **黄金赔率价格带**：`best_bid ∈ [0.68, 0.86]`（拒绝 `0.91+` 畸形低赔率）
-- **入场时间窗**：`time_left_sec ∈ [30, 150]`
-- **点差门禁**：`ask - bid <= 0.03`
-- **核心信号**：
-  ```lua
-  if vol60 >= 8 and btc_sr30 >= 3 and btc_open >= 2 and sr15 >= 1 and sr5 >= 0 then signal_ok = true end
-  ```
-- **出场规则**：`bk_thesis_death = false`，0% 挂单入场并持有至 5 分钟合约结算（`$1.00 / $0.00`）。
+| 阶段 | 交易数 | 胜率 (WR) | 盈亏平衡 (BE) | 盈利因子 (PF) | 净收益 | 最大回撤 | 显著性 (z) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Train (70%)** | 1346 | **93.3%** | — | **1.28** | +$2,539 | — | — |
+| **Strict Blind (30%)** | 959 | **93.0%** | 91.3% | **1.27** | **+$1,782** | $419 | **+1.88σ** |

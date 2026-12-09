@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""
+BlitzkriegBot Autonomous 27-Day Walk-Forward Backtest & Clone Auditor
+=====================================================================
+Audits every Lua strategy in `user_layer/strategies_lua/` against local on-chain
+Polymarket 5m CLOB history (`data/onchain/pm5m_30d.jsonl`) and Binance 1m spot
+candles (`data/onchain/binance_spot_30d_1m.json`) using strict chronological
+70% Train / 30% Strict Blind walk-forward validation (zero lookahead).
+
+Also computes pairwise Jaccard trade overlap on the Strict Blind split to detect
+homogeneous clone clusters (default threshold: Jaccard >= 0.75).
+
+Usage:
+  python3 scripts/backtest-audit-27d.py
+  python3 scripts/backtest-audit-27d.py --clone-threshold 0.55 --json-out /tmp/audit.json
+"""
+import argparse
+import json
+import math
+import os
+import re
+import sys
+import time
+from collections import defaultdict
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_dataset(pm_file: Path, spot_file: Path, train_ratio: float = 0.70):
+    t0 = time.time()
+    if not pm_file.exists():
+        raise FileNotFoundError(f"Missing Polymarket 5m dataset: {pm_file}")
+    if not spot_file.exists():
+        raise FileNotFoundError(f"Missing Binance 1m spot dataset: {spot_file}")
+
+    with spot_file.open() as f:
+        raw_spot = json.load(f)
+    spot_idx = {
+        a: {int(r[0] // 1000): (r[1], r[2], r[3], r[4]) for r in rows}
+        for a, rows in raw_spot.items()
+    }
+
+    mkts = {}
+    with pm_file.open() as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except Exception:
+                continue
+            if d.get("ph"):
+                mkts[(d["asset"], int(d["slot"]))] = d
+
+    slots = sorted({k[1] for k in mkts})
+    if not slots:
+        raise RuntimeError("No valid markets with price history found.")
+    split_slot = slots[int(len(slots) * train_ratio)]
+
+    def get_sp(a, ts):
+        c = spot_idx.get(a, {}).get(((ts // 60) - 1) * 60)
+        return c[3] if c else None
+
+    def get_op(a, slot):
+        c = spot_idx.get(a, {}).get(slot)
+        return c[0] if c else None
+
+    def get_1m(a, ts):
+        m = spot_idx.get(a, {})
+        m1 = ((ts // 60) - 1) * 60
+        c1, c2 = m.get(m1), m.get(m1 - 60)
+        return ((c1[3] - c2[3]) / c2[3] * 10000.0) if (c1 and c2 and c2[3] > 0) else 0.0
+
+    def get_v3(a, ts):
+        m = spot_idx.get(a, {})
+        m1 = ((ts // 60) - 1) * 60
+        hi = lo = None
+        for k in (m1, m1 - 60, m1 - 120):
+            c = m.get(k)
+            if c:
+                hi = c[1] if hi is None or c[1] > hi else hi
+                lo = c[2] if lo is None or c[2] < lo else lo
+        return ((hi - lo) / lo * 10000.0) if (lo and lo > 0) else 0.0
+
+    train_by_slot = defaultdict(list)
+    blind_by_slot = defaultdict(list)
+
+    for (asset, slot), d in mkts.items():
+        op = get_op(asset, slot)
+        if not op:
+            continue
+        btc_op, eth_op = get_op("BTC", slot), get_op("ETH", slot)
+        sol_op, xrp_op = get_op("SOL", slot), get_op("XRP", slot)
+        ph = sorted(d["ph"], key=lambda x: x[0])
+        hi_u = lo_u = ph[0][1]
+        hi_d = lo_d = 1.0 - ph[0][1]
+        rows = []
+        for ts, p_up in ph:
+            if p_up <= 0.01 or p_up >= 0.99:
+                continue
+            tl = (slot + 300) - ts
+            if tl < 10 or tl > 290:
+                continue
+            sp = get_sp(asset, ts)
+            if not sp:
+                continue
+            sop_u = (sp - op) / op * 10000.0
+            sr1_u = get_1m(asset, ts)
+            vol = get_v3(asset, ts)
+            b_sp, e_sp = get_sp("BTC", ts), get_sp("ETH", ts)
+            s_sp, x_sp = get_sp("SOL", ts), get_sp("XRP", ts)
+            b_sop = ((b_sp - btc_op) / btc_op * 10000.0) if (b_sp and btc_op) else 0.0
+            e_sop = ((e_sp - eth_op) / eth_op * 10000.0) if (e_sp and eth_op) else 0.0
+            s_sop = ((s_sp - sol_op) / sol_op * 10000.0) if (s_sp and sol_op) else 0.0
+            x_sop = ((x_sp - xrp_op) / xrp_op * 10000.0) if (x_sp and xrp_op) else 0.0
+            b_sr1 = get_1m("BTC", ts)
+            e_sr1 = get_1m("ETH", ts)
+            ag5_u = sum(1 for v in (b_sop, e_sop, s_sop, x_sop) if v >= 5.0)
+            ag5_d = sum(1 for v in (b_sop, e_sop, s_sop, x_sop) if v <= -5.0)
+            p_dn = round(1.0 - p_up, 4)
+            hi_u, lo_u = max(hi_u, p_up), min(lo_u, p_up)
+            hi_d, lo_d = max(hi_d, p_dn), min(lo_d, p_dn)
+            for is_up, px, hp, lp, ag5 in [
+                (True, p_up, hi_u, lo_u, ag5_u),
+                (False, p_dn, hi_d, lo_d, ag5_d),
+            ]:
+                sgn = 1.0 if is_up else -1.0
+                sop = sop_u * sgn
+                rows.append((
+                    asset, tl, px, sop, sr1_u * sgn, vol,
+                    hp - px, px - lp, b_sop * sgn, e_sop * sgn, ag5, 0,
+                    b_sr1 * sgn, e_sr1 * sgn, sop / max(vol, 5.0), is_up, d["up_won"]
+                ))
+        if rows:
+            (train_by_slot if slot < split_slot else blind_by_slot)[slot].append((asset, rows))
+
+    elapsed = time.time() - t0
+    return train_by_slot, blind_by_slot, len(mkts), len(slots), elapsed
+
+
+def calc_stats(trades, stake: float = 100.0):
+    n = len(trades)
+    if n == 0:
+        return {"n": 0, "w": 0, "l": 0, "wr": 0.0, "be": 0.0, "edge": 0.0, "pf": 0.0, "net": 0.0, "dd": 0.0, "z": 0.0}
+    w = 0
+    gp = gl = px_sum = eq = peak = max_dd = 0.0
+    for px, won in trades:
+        px_sum += px
+        if won:
+            w += 1
+            pnl = stake * (1.0 - px) / px
+            gp += pnl
+        else:
+            pnl = -stake
+            gl += stake
+        eq += pnl
+        peak = max(peak, eq)
+        max_dd = max(max_dd, peak - eq)
+    wr = 100.0 * w / n
+    be = 100.0 * px_sum / n
+    pf = gp / gl if gl > 0 else (99.9 if gp > 0 else 0.0)
+    p0 = be / 100.0
+    z = (wr - be) / (math.sqrt(p0 * (1.0 - p0) / n) * 100.0) if (0 < p0 < 1) else 0.0
+    return {
+        "n": n, "w": w, "l": n - w,
+        "wr": round(wr, 2), "be": round(be, 2), "edge": round(wr - be, 2),
+        "pf": round(pf, 2), "net": round(gp - gl, 1), "dd": round(max_dd, 1), "z": round(z, 2),
+    }
+
+
+def eval_rule(by_slot, pred, single_best: bool = False):
+    trades = []
+    hit_keys = set()
+    for slot in sorted(by_slot.keys()):
+        if single_best:
+            cands = []
+            for asset, rows in by_slot[slot]:
+                for r in rows:
+                    if pred(r):
+                        score = (1.0 - r[2]) * 100.0 + r[3] * 0.5 + r[4]
+                        cands.append((r[1], score, r[2], r[15] == r[16], asset))
+                        break
+            if cands:
+                max_tl = max(c[0] for c in cands)
+                near = [c for c in cands if max_tl - c[0] <= 15]
+                chosen = max(near, key=lambda c: c[1])
+                trades.append((chosen[2], chosen[3]))
+                hit_keys.add((slot, chosen[4]))
+        else:
+            for asset, rows in by_slot[slot]:
+                for r in rows:
+                    if pred(r):
+                        trades.append((r[2], r[15] == r[16]))
+                        hit_keys.add((slot, asset))
+                        break
+    return calc_stats(trades), hit_keys
+
+
+def parse_lua_strategy(strat_dir: Path):
+    lp = strat_dir / "strategy.lua"
+    mp = strat_dir / "manifest.json"
+    if not lp.exists() or not mp.exists():
+        return None
+    code = lp.read_text()
+    m = re.search(r"-- === STRATEGY SPECIFIC SIGNAL ===\n(.*?)\n[ \t]*-- === END SIGNAL ===", code, re.S)
+    if not m:
+        return None
+    sig = m.group(1)
+    man = json.loads(mp.read_text())
+    tun = man.get("tunables", {})
+    min_px = float(tun["min_px"]["default"])
+    max_px = float(tun["max_px"]["default"])
+    min_tl = int(tun["min_time_left"]["default"])
+    max_tl = int(tun["max_time_left"]["default"])
+    single_best = ("best_cand" in code) or ("best_entry" in code) or ("round_traded" in code)
+
+    vlo = float(x.group(1)) if (x := re.search(r"vol60\s*>=\s*([0-9.]+)", sig)) else 0.0
+    vhi = float(x.group(1)) if (x := re.search(r"vol60\s*<=\s*([0-9.]+)", sig)) else 999.0
+    d_lo = float(x.group(1)) if (x := re.search(r"drop(?:25|_round)\s*>=\s*([0-9.]+)", sig)) else 0.0
+    r_lo = float(x.group(1)) if (x := re.search(r"rebound(?:25|_round)\s*>=\s*([0-9.]+)", sig)) else 0.0
+    sr_lo = float(x.group(1)) if (x := re.search(r"\bsr(?:30|60)\s*>=\s*(-?[0-9.]+)", sig)) else -999.0
+    sop_lo = float(x.group(1)) if (x := re.search(r"\bs_open\s*>=\s*(-?[0-9.]+)", sig)) else -999.0
+    bsr_lo = float(x.group(1)) if (x := re.search(r"\bbtc_sr60\s*>=\s*(-?[0-9.]+)", sig)) else -999.0
+    esr_lo = float(x.group(1)) if (x := re.search(r"\beth_sr60\s*>=\s*(-?[0-9.]+)", sig)) else -999.0
+    bop_lo = float(x.group(1)) if (x := re.search(r"\bbtc_open\s*>=\s*(-?[0-9.]+)", sig)) else -999.0
+    snr_lo = float(x.group(1)) if (x := re.search(r"(?:\bsnr|\(?s_open\s*/\s*math\.max\(vol60,\s*5(?:\.0)?\)\)?)\s*>=\s*([0-9.]+)", sig)) else -999.0
+    ag5_lo = int(x.group(1)) if (x := re.search(r"\bagree5\s*>=\s*([0-9]+)", sig)) else 0
+    alt_only = ('"SOL"' in sig and '"XRP"' in sig)
+    maj_only = ('"BTC"' in sig and '"ETH"' in sig)
+
+    def pred(r):
+        if not (min_px <= r[2] <= max_px and min_tl <= r[1] <= max_tl):
+            return False
+        if not (vlo <= r[5] <= vhi):
+            return False
+        if r[6] < d_lo or r[7] < r_lo:
+            return False
+        if r[4] < sr_lo or r[3] < sop_lo:
+            return False
+        if r[12] < bsr_lo or r[13] < esr_lo or r[8] < bop_lo or r[14] < snr_lo or r[10] < ag5_lo:
+            return False
+        if alt_only and r[0] not in ("SOL", "XRP"):
+            return False
+        if maj_only and r[0] not in ("BTC", "ETH"):
+            return False
+        return True
+
+    return {
+        "name": strat_dir.name,
+        "single_best": single_best,
+        "px": f"{min_px:.2f}-{max_px:.2f}",
+        "tl": f"{min_tl}-{max_tl}s",
+        "pred": pred,
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(description="BlitzkriegBot 27-day Walk-Forward Backtest & Clone Auditor")
+    ap.add_argument("--data-dir", default=str(REPO_ROOT / "data/onchain"))
+    ap.add_argument("--strategies-dir", default=str(REPO_ROOT / "user_layer/strategies_lua"))
+    ap.add_argument("--train-ratio", type=float, default=0.70)
+    ap.add_argument("--clone-threshold", type=float, default=0.55)
+    ap.add_argument("--min-wr", type=float, default=80.0)
+    ap.add_argument("--min-pf", type=float, default=1.15)
+    ap.add_argument("--min-z", type=float, default=0.50)
+    ap.add_argument("--json-out", default="")
+    args = ap.parse_args()
+
+    data_dir = Path(args.data_dir)
+    strat_root = Path(args.strategies_dir)
+    train_by_slot, blind_by_slot, n_mkts, n_slots, elapsed = load_dataset(
+        data_dir / "pm5m_30d.jsonl",
+        data_dir / "binance_spot_30d_1m.json",
+        train_ratio=args.train_ratio,
+    )
+    print(f"Loaded {n_mkts} markets across {n_slots} slots ({len(train_by_slot)} train / {len(blind_by_slot)} blind) in {elapsed:.1f}s")
+
+    audited = []
+    non_std = []
+    for entry in sorted(strat_root.iterdir()):
+        if not entry.is_dir() or entry.name == "common":
+            continue
+        parsed = parse_lua_strategy(entry)
+        if parsed is None:
+            non_std.append(entry.name)
+            continue
+        tr, _ = eval_rule(train_by_slot, parsed["pred"], single_best=parsed["single_best"])
+        bl, bk = eval_rule(blind_by_slot, parsed["pred"], single_best=parsed["single_best"])
+        tot_n = tr["n"] + bl["n"]
+        tot_wr = round(100.0 * (tr["w"] + bl["w"]) / tot_n, 2) if tot_n else 0.0
+        tot_net = round(tr["net"] + bl["net"], 1)
+        passed = (
+            tr["wr"] >= args.min_wr
+            and bl["wr"] >= args.min_wr
+            and bl["pf"] >= args.min_pf
+            and bl["net"] > 0
+            and bl["z"] >= args.min_z
+        )
+        audited.append({
+            "name": parsed["name"],
+            "mode": "SB" if parsed["single_best"] else "PM",
+            "px": parsed["px"],
+            "tl": parsed["tl"],
+            "tr": tr,
+            "bl": bl,
+            "tot_wr": tot_wr,
+            "tot_net": tot_net,
+            "passed": passed,
+            "bl_keys": bk,
+        })
+
+    print(f"\nNon-standard core strategies ({len(non_std)}): {', '.join(non_std)}")
+    print(f"5m Maker strategies audited: {len(audited)} | Passing: {sum(1 for a in audited if a['passed'])}/{len(audited)}\n")
+
+    audited.sort(key=lambda x: (-x["bl"]["pf"], -x["bl"]["net"]))
+    for a in audited:
+        tr, bl = a["tr"], a["bl"]
+        tag = "PASS" if a["passed"] else "FAIL"
+        print(
+            f"  [{tag}] {a['name']:34s} [{a['mode']}] {a['px']} {a['tl']:8s} | "
+            f"TR n={tr['n']:4d} WR={tr['wr']:5.1f}% PF={tr['pf']:4.2f} | "
+            f"BL n={bl['n']:4d} WR={bl['wr']:5.1f}% BE={bl['be']:5.1f}% PF={bl['pf']:4.2f} "
+            f"net={bl['net']:+6.0f} dd={bl['dd']:4.0f} z={bl['z']:+4.2f} | 27d={a['tot_net']:+7.0f}"
+        )
+
+    # Pairwise Jaccard clone check
+    max_j = (0.0, "", "")
+    clones = []
+    for i in range(len(audited)):
+        for j in range(i + 1, len(audited)):
+            ka, kb = audited[i]["bl_keys"], audited[j]["bl_keys"]
+            jac = len(ka & kb) / len(ka | kb) if (ka | kb) else 0.0
+            if jac > max_j[0]:
+                max_j = (jac, audited[i]["name"], audited[j]["name"])
+            if jac >= args.clone_threshold:
+                clones.append((jac, audited[i]["name"], audited[j]["name"]))
+
+    print(f"\nPairwise Blind Jaccard check ({len(audited)*(len(audited)-1)//2} pairs): max = {max_j[0]:.2f} ({max_j[1]} <-> {max_j[2]})")
+    if clones:
+        print(f"  WARNING: {len(clones)} pair(s) >= {args.clone_threshold:.2f}:")
+        for jac, n1, n2 in sorted(clones, reverse=True):
+            print(f"    J={jac:.2f}: {n1} <-> {n2}")
+    else:
+        print(f"  ZERO-CLONE PASS: all pairs strictly below {args.clone_threshold:.2f}.")
+
+    if args.json_out:
+        out = {
+            "markets": n_mkts,
+            "slots": n_slots,
+            "non_standard": non_std,
+            "max_jaccard": {"value": round(max_j[0], 4), "a": max_j[1], "b": max_j[2]},
+            "strategies": [
+                {k: v for k, v in a.items() if k != "bl_keys"}
+                for a in audited
+            ],
+        }
+        Path(args.json_out).write_text(json.dumps(out, indent=2))
+        print(f"Wrote JSON report to {args.json_out}")
+
+    failed = [a["name"] for a in audited if not a["passed"]]
+    if failed or clones:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

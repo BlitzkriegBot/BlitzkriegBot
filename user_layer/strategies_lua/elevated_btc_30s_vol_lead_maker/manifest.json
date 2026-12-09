@@ -3,9 +3,9 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "ad87ac902ac4233506eec869bd32840afe54e85d80fb24bba5673cb9b321328e",
+  "sha256": "202bd3ae010199733944d900b7df359092b829573fb598420b436e61fe8f1402",
   "author": "BlitzkriegBot",
-  "description": "[Elevated (40-225s Left)] Elevated-vol Maker (0.48-0.87) when BTC vol60 >= 10 bps, BTC 30s >= 13 bps, BTC 15s >= 7 bps, and self 5s >= 2 bps. [Golden R:R Trend Maker: 0.68-0.86, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "Single-best-asset elevated volatility BTC-lead maker: enters 0.85-0.96 when 3m volatility >= 20 bps, BTC 1m return >= 3 bps, and asset open lead >= 8 bps.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,25 +16,25 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.85",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.96",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "45",
       "min": "10",
       "max": "110"
     },
     "max_time_left": {
       "type": "int",
-      "default": "120",
+      "default": "180",
       "min": "30",
       "max": "120"
     },

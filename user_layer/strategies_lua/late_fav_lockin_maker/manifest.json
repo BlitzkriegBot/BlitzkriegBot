@@ -3,9 +3,9 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "dcea7c679e6d37e3dca80bd3eaa4baf519542b85acfaa1fd9cdb1ac84098ffc1",
+  "sha256": "597cbf11cb68f1179373e65a5d28cf810258f81ad7b674c2c695f380dc1255a3",
   "author": "BlitzkriegBot",
-  "description": "[Late-Round Settlement (15-90s Left)] With 15-90s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot lead as pure Maker and holds to 0%-fee settlement. [Golden R:R Trend Maker: 0.78-0.90, 15-60s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "Single-best-asset swarm lock-in: requires >= 3 of 4 major crypto assets moving >= 5 bps in the same direction plus >= 10 bps own open spot lead in 0.82-0.95.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,25 +16,25 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.78",
+      "default": "0.82",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.90",
+      "default": "0.95",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "15",
+      "default": "60",
       "min": "10",
       "max": "110"
     },
     "max_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "180",
       "min": "30",
       "max": "120"
     },

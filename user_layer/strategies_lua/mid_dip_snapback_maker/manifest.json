@@ -3,9 +3,9 @@
   "version": "0.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "9b9bb9a04dde357088b55d3949870935dbf74adea8d8e4a9b217c4dd036ca518",
+  "sha256": "4b0b2e875f8e9c0d1374f8903f84f9d6a1ea5b68d2ff2ab611b9990ba768b2f3",
   "author": "BlitzkriegBot",
-  "description": "[Mid-Round Reversal (75-205s Left)] In mid-round, buys >= 0.03 book drops in 0.42-0.82 as pure Maker once spot snaps >= 8 bps (15s) and >= 2 bps (5s). [Golden R:R Trend Maker: 0.68-0.86, 30-150s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "Single-best-asset calm pullback snapback: in low-volatility regimes (vol60 <= 30 bps), buys >= 0.02 intra-round dip in 0.84-0.95 backed by >= 6 bps open spot lead.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,25 +16,25 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.84",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.95",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "45",
       "min": "10",
       "max": "110"
     },
     "max_time_left": {
       "type": "int",
-      "default": "120",
+      "default": "180",
       "min": "30",
       "max": "120"
     },

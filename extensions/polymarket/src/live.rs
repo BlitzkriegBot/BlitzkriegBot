@@ -155,16 +155,31 @@ pub async fn spawn_if_configured(
         redeem_cfg,
     ));
 
+    // Coalescing background balance sync: fills notify this task instead of
+    // blocking user-WS ingestion behind slow REST queries.
+    let balance_sync_notify = Arc::new(tokio::sync::Notify::new());
+    tokio::spawn({
+        let host = Arc::clone(&host);
+        let venue = Arc::clone(&venue);
+        let notify = Arc::clone(&balance_sync_notify);
+        async move {
+            loop {
+                notify.notified().await;
+                sync_venue_balance(&host, &venue).await;
+            }
+        }
+    });
+
     // Venue events (fills, order live/cancelled) get their own task: a fill is
     // applied the moment the user stream delivers it instead of waiting for an
     // in-flight `venue.place().await` on the egress loop. A fill that beats its
     // order's acceptance is held by the OME's unknown-order buffer.
     tokio::spawn({
         let host = Arc::clone(&host);
-        let venue = Arc::clone(&venue);
+        let notify = Arc::clone(&balance_sync_notify);
         async move {
             while let Some(ev) = evt_rx.recv().await {
-                dispatch_venue_event(&host, &venue, ev).await;
+                dispatch_venue_event(&host, &notify, ev).await;
             }
         }
     });
@@ -314,14 +329,15 @@ async fn sync_venue_balance(host: &Arc<dyn MarketHost>, venue: &Arc<crate::venue
 
 async fn dispatch_venue_event(
     host: &Arc<dyn MarketHost>,
-    venue: &Arc<crate::venue::LiveVenue>,
+    balance_sync_notify: &Arc<tokio::sync::Notify>,
     ev: VenueEvent,
 ) {
     match ev {
         VenueEvent::Fill(fill) => {
             host.on_fill(fill).await;
-            // Immediately align local ledger cash to exchange truth after every buy/sell fill.
-            sync_venue_balance(host, venue).await;
+            // Coalesce balance sync onto a background task so rapid fills never
+            // stall user-WS ingestion behind slow REST queries.
+            balance_sync_notify.notify_one();
         }
         VenueEvent::OrderLive { venue_order_id } => host.on_order_live(&venue_order_id).await,
         VenueEvent::OrderCancelled { venue_order_id } => {

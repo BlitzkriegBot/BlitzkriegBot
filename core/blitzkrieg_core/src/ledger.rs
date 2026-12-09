@@ -132,7 +132,10 @@ pub struct Ledger {
     venue_reported: bool,
     /// latched true on any journal append or reset rewrite failure so callers
     /// can detect durability loss and fail closed.
-    journal_write_failed: bool,
+    journal_write_failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Optional background persistence worker so hot-path journal appends do
+    /// not block Core's mutex on disk fsync.
+    async_persist: Option<std::sync::Arc<crate::async_persist::AsyncPersistWorker>>,
     /// Cumulative unverified model-estimated fees charged on this book since
     /// boot/reset (receipt-confirmed fees do not increment this counter).
     model_fees_charged: Decimal,
@@ -183,6 +186,15 @@ impl Ledger {
     /// #277: returns true if any durable journal append or rewrite failed.
     pub fn journal_write_failed(&self) -> bool {
         self.journal_write_failed
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Attach the off-lock background persistence worker for journal appends.
+    pub(crate) fn set_async_persist(
+        &mut self,
+        worker: std::sync::Arc<crate::async_persist::AsyncPersistWorker>,
+    ) {
+        self.async_persist = Some(worker);
     }
 
     /// Attach the durable journal file. Boot-replay only — a ledger that
@@ -277,14 +289,23 @@ impl Ledger {
                 ref_: ref_.to_string(),
                 fee_source: fee_source.to_string(),
             };
-            if let Some(path) = self.journal_path.clone()
-                && !crate::jsonl::append(&path, &entry)
-            {
-                self.journal_write_failed = true;
-                tracing::error!(
-                    path = %path.display(),
-                    "ledger journal append failed — durability fault latched"
-                );
+            if let Some(path) = self.journal_path.clone() {
+                let entry_for_disk = entry.clone();
+                let fault = std::sync::Arc::clone(&self.journal_write_failed);
+                let persist_entry = move || {
+                    if !crate::jsonl::append(&path, &entry_for_disk) {
+                        fault.store(true, std::sync::atomic::Ordering::Release);
+                        tracing::error!(
+                            path = %path.display(),
+                            "ledger journal append failed — durability fault latched"
+                        );
+                    }
+                };
+                if let Some(worker) = self.async_persist.as_ref() {
+                    worker.enqueue_io(persist_entry);
+                } else {
+                    persist_entry();
+                }
             }
             if self.journal.len() == JOURNAL_CAP {
                 self.journal.pop_front();
@@ -738,6 +759,10 @@ impl Ledger {
             ref_: "reset".to_string(),
             fee_source: String::new(),
         };
+        // Drain any queued async appends before rewriting the file synchronously.
+        if let Some(worker) = self.async_persist.as_ref() {
+            worker.flush();
+        }
         // #277 disk-first: persist the reset snapshot BEFORE mutating in-memory
         // balance/journal so a disk failure never leaves memory diverged from disk.
         if let Some(path) = self.journal_path.clone() {
@@ -745,7 +770,8 @@ impl Ledger {
                 Ok(mut bytes) => {
                     bytes.push(b'\n');
                     if !crate::jsonl::rewrite_atomic(&path, &bytes) {
-                        self.journal_write_failed = true;
+                        self.journal_write_failed
+                            .store(true, std::sync::atomic::Ordering::Release);
                         tracing::error!(
                             path = %path.display(),
                             "account journal rewrite failed — aborting in-memory reset so disk and memory stay consistent"
@@ -754,7 +780,8 @@ impl Ledger {
                     }
                 }
                 Err(e) => {
-                    self.journal_write_failed = true;
+                    self.journal_write_failed
+                        .store(true, std::sync::atomic::Ordering::Release);
                     tracing::error!(error = %e, "account journal reset serialization failed");
                     return false;
                 }

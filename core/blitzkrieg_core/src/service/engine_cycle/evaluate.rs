@@ -697,6 +697,36 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
+            // Tiered early-entry light sizing (live/dry only; offline replay
+            // baselines stay byte-identical): opening BUY entries with > 120s
+            // left are scaled down (default 0.50x) to limit mid-round V-reversal
+            // drawdown while keeping <= 120s tail entries at full 1.0x size.
+            if !replay_sched
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+            {
+                let early_scale = self
+                    .spot_panic_guard
+                    .early_entry_size_scale(&name, time_left_sec);
+                if early_scale > Decimal::ZERO && early_scale < Decimal::ONE {
+                    let scaled = ((req.size * early_scale) * Decimal::from(100)).trunc()
+                        / Decimal::from(100);
+                    let floor = self.config.min_shares.max(Decimal::ONE);
+                    let adjusted = scaled.max(floor).min(req.size);
+                    if adjusted > Decimal::ZERO && adjusted < req.size {
+                        tracing::info!(
+                            target: "strategy",
+                            strategy = %name,
+                            time_left_sec,
+                            scale = %early_scale,
+                            "early-entry light sizing: {} -> {} shares",
+                            req.size,
+                            adjusted
+                        );
+                        req.size = adjusted;
+                    }
+                }
+            }
             // #1199: silent clamp to the account's per-order notional cap —
             // an over-cap ticket is SIZED DOWN to the cap instead of refused.
             // Rationale: a strategy that wants 8.60 on a 6.00 cap still
@@ -1255,6 +1285,33 @@ impl Core {
                     account_id, e.message);
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
+            }
+            // Tiered early-entry light sizing (live event-driven cycle parity).
+            if live
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+            {
+                let early_scale = self
+                    .spot_panic_guard
+                    .early_entry_size_scale(&name, policy_time_left_sec);
+                if early_scale > Decimal::ZERO && early_scale < Decimal::ONE {
+                    let scaled = ((req.size * early_scale) * Decimal::from(100)).trunc()
+                        / Decimal::from(100);
+                    let floor = self.config.min_shares.max(Decimal::ONE);
+                    let adjusted = scaled.max(floor).min(req.size);
+                    if adjusted > Decimal::ZERO && adjusted < req.size {
+                        tracing::info!(
+                            target: "strategy",
+                            strategy = %name,
+                            time_left_sec = policy_time_left_sec,
+                            scale = %early_scale,
+                            "early-entry light sizing: {} -> {} shares",
+                            req.size,
+                            adjusted
+                        );
+                        req.size = adjusted;
+                    }
+                }
             }
             // #1199: silent clamp to the per-order notional cap — the SAME
             // seam as the real cycle above, for the same reason: it must run

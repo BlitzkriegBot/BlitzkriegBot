@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "name": "panic_xrp_up_crush_30s_maker",
+  "meta": {
+    "description": "[Panic Tail (30-120s)] XRP UP crush Maker (0.84-0.95).",
+    "holds_to_settlement": true,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 30
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 120
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.84
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.95
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.08
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ],
+  "id": "panic_xrp_up_crush_30s_maker",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic, Asset=XRP, Dir=UP): enters 0.84-0.95 during 30-120s left when asset == \"XRP\" and is_up == true and (vol60 >= 30.0 and s_open >= 22.0 and sr60 >= 0.0)."
+}

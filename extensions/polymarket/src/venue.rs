@@ -409,13 +409,10 @@ pub async fn spawn_from_env(
     let _ = PREWARM_TX.set(prewarm_tx);
     tokio::spawn(prewarm_loop(trade_clients, prewarm_rx));
 
-    if parse_heartbeat_enabled(
-        std::env::var("POLYMARKET_HEARTBEAT_ENABLED")
-            .ok()
-            .as_deref(),
-    ) {
-        spawn_heartbeat_loop(client.clone());
-    }
+    // Always spawn the heartbeat loop; it re-reads `POLYMARKET_HEARTBEAT_ENABLED`
+    // on every 5s tick (default ON) so Settings UI toggles apply within 5s without
+    // restarting the process.
+    spawn_heartbeat_loop(client.clone());
 
     // Sweep transport: our own L2-signed client returning raw JSON so empty
     // decimal strings on /data/* rows never break reconciliation sweeps.
@@ -457,18 +454,28 @@ pub async fn spawn_from_env(
     Ok(handle)
 }
 
+/// Bounded in-flight concurrency on the order-egress lane so a single slow
+/// place/cancel cannot head-of-line block urgent stop-loss or cancel commands.
+const TRADE_MAX_IN_FLIGHT: usize = 8;
+/// Hard per-request timeout on place/cancel/balance SDK calls.
+const TRADE_CMD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Hard per-tick timeout on CLOB dead-man's-switch heartbeat calls.
+const HEARTBEAT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Whether the Polymarket CLOB order dead-man's-switch heartbeat (`POST /v1/heartbeats`)
-/// is enabled via `POLYMARKET_HEARTBEAT_ENABLED`. Opt-in (default false) so dry/readonly
-/// or single-shot setups do not arm the venue's 10s cancel-all timer unexpectedly.
+/// is enabled via `POLYMARKET_HEARTBEAT_ENABLED`. Enabled by default in live mode so
+/// resting orders are automatically cancelled ~10s after an unclean VPS/network drop;
+/// opt out via `0` / `false` / `no` / `off` or the Settings UI toggle.
 fn parse_heartbeat_enabled(raw: Option<&str>) -> bool {
-    matches!(
+    !matches!(
         raw.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
-        Some("1" | "true" | "yes" | "on")
+        Some("0" | "false" | "no" | "off")
     )
 }
 
 /// Official CLOB dead-man's-switch heartbeat loop: sends `POST /v1/heartbeats` every 5s
 /// via the official SDK so resting orders are automatically cancelled ~10s after disconnect.
+/// Re-reads `POLYMARKET_HEARTBEAT_ENABLED` each tick so runtime toggles take effect without restart.
 fn spawn_heartbeat_loop(client: Client<Authenticated<Normal>>) {
     tokio::spawn(async move {
         let mut heartbeat_id = None;
@@ -476,12 +483,27 @@ fn spawn_heartbeat_loop(client: Client<Authenticated<Normal>>) {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
-            match client.post_heartbeat(heartbeat_id).await {
-                Ok(resp) => {
+            if !parse_heartbeat_enabled(
+                std::env::var("POLYMARKET_HEARTBEAT_ENABLED")
+                    .ok()
+                    .as_deref(),
+            ) {
+                heartbeat_id = None;
+                continue;
+            }
+            match tokio::time::timeout(HEARTBEAT_TIMEOUT, client.post_heartbeat(heartbeat_id)).await
+            {
+                Ok(Ok(resp)) => {
                     heartbeat_id = Some(resp.heartbeat_id);
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     tracing::warn!(error = %e, "polymarket CLOB heartbeat failed");
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        timeout_secs = HEARTBEAT_TIMEOUT.as_secs(),
+                        "polymarket CLOB heartbeat timed out"
+                    );
                 }
             }
         }
@@ -606,14 +628,22 @@ impl TradeClients {
     }
 }
 
-async fn trade_loop<S: alloy::signers::Signer + Sync>(
+async fn trade_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     clients: TradeClients,
     signer: S,
     mut trade_rx: mpsc::Receiver<VenueCmd>,
 ) {
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(TRADE_MAX_IN_FLIGHT));
     while let Some(cmd) = trade_rx.recv().await {
-        let client = clients.pick(&crate::clock_guard::CLOCK_GUARD);
-        serve_trade_cmd(client, &signer, cmd).await;
+        let Ok(permit) = sem.clone().acquire_owned().await else {
+            break;
+        };
+        let client = clients.pick(&crate::clock_guard::CLOCK_GUARD).clone();
+        let signer = signer.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            serve_trade_cmd(&client, &signer, cmd).await;
+        });
     }
 }
 
@@ -682,18 +712,39 @@ async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
 ) {
     match cmd {
         VenueCmd::Place { order, reply } => {
-            let res = sdk_place(client, signer, &order).await;
+            let res =
+                match tokio::time::timeout(TRADE_CMD_TIMEOUT, sdk_place(client, signer, &order))
+                    .await
+                {
+                    Ok(r) => r,
+                    Err(_) => Err(CoreError::new(
+                        CoreErrorCode::Timeout,
+                        format!(
+                            "venue place timed out after {}s",
+                            TRADE_CMD_TIMEOUT.as_secs()
+                        ),
+                    )),
+                };
             let _ = reply.send(res);
         }
         VenueCmd::Cancel {
             venue_order_id,
             reply,
         } => {
-            let res = client
-                .cancel_order(&venue_order_id)
-                .await
-                .map(|_| ())
-                .map_err(|e| map_sdk_err(&e.to_string()));
+            let res =
+                match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_order(&venue_order_id))
+                    .await
+                {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
+                    Err(_) => Err(CoreError::new(
+                        CoreErrorCode::Timeout,
+                        format!(
+                            "venue cancel timed out after {}s",
+                            TRADE_CMD_TIMEOUT.as_secs()
+                        ),
+                    )),
+                };
             let _ = reply.send(res);
         }
         other => reject_misrouted(other),
@@ -964,9 +1015,17 @@ async fn sdk_balance(client: &Client<Authenticated<Normal>>) -> CoreResult<Decim
     let req = BalanceAllowanceRequest::builder()
         .asset_type(AssetType::Collateral)
         .build();
-    let bal = client
-        .balance_allowance(req)
+    let bal = tokio::time::timeout(TRADE_CMD_TIMEOUT, client.balance_allowance(req))
         .await
+        .map_err(|_| {
+            CoreError::new(
+                CoreErrorCode::Timeout,
+                format!(
+                    "venue balance timed out after {}s",
+                    TRADE_CMD_TIMEOUT.as_secs()
+                ),
+            )
+        })?
         .map_err(|e| map_sdk_err(&e.to_string()))?;
     // The CLOB reports collateral in USDC base units (6 decimals); the ledger
     // runs in plain dollars, so scale exactly once at this boundary.
@@ -1807,9 +1866,12 @@ mod tests {
 
     #[test]
     fn heartbeat_flag_and_user_ws_backoff_behave_as_expected() {
-        assert!(!parse_heartbeat_enabled(None));
+        assert!(parse_heartbeat_enabled(None));
+        assert!(parse_heartbeat_enabled(Some("")));
         assert!(!parse_heartbeat_enabled(Some("0")));
         assert!(!parse_heartbeat_enabled(Some("false")));
+        assert!(!parse_heartbeat_enabled(Some("NO")));
+        assert!(!parse_heartbeat_enabled(Some("off")));
         assert!(parse_heartbeat_enabled(Some("1")));
         assert!(parse_heartbeat_enabled(Some("true")));
         assert!(parse_heartbeat_enabled(Some("YES")));

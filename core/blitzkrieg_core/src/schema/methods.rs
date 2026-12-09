@@ -223,6 +223,8 @@ pub mod method {
     pub const SYSTEM_VERSION: &str = "system.version";
     /// Explicitly re-read reload-safe values from `.env`.
     pub const SYSTEM_ENV_RELOAD: &str = "system.env.reload";
+    pub const SYSTEM_HEARTBEAT_GET: &str = "system.heartbeat.get";
+    pub const SYSTEM_HEARTBEAT_SET: &str = "system.heartbeat.set";
     /// Read/write of the update switches (§7.4). The write lands an audit record.
     pub const SYSTEM_UPDATE_CONFIGURE: &str = "system.update.configure";
     /// One manual update check (the UI's "check for updates" button).

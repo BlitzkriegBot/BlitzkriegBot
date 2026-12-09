@@ -355,6 +355,17 @@ pub(crate) fn sync_process_env(
     }
 }
 
+/// Sync the Polymarket CLOB dead-man's-switch heartbeat flag into process env so
+/// the running venue heartbeat loop picks up UI/boot changes within 5s without restart.
+pub(crate) fn sync_heartbeat_env(enabled: bool) {
+    let mut vars = std::collections::BTreeMap::new();
+    vars.insert(
+        "POLYMARKET_HEARTBEAT_ENABLED".to_string(),
+        if enabled { "1" } else { "0" }.to_string(),
+    );
+    sync_process_env(&vars, &[]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

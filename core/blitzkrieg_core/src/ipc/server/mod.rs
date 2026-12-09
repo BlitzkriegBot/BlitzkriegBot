@@ -474,6 +474,12 @@ async fn handle_line(
         method::SYSTEM_ENV_RELOAD => {
             handlers::system::handle_system(method, core, peer, update_state, session, params).await
         }
+        method::SYSTEM_HEARTBEAT_GET => {
+            handlers::system::handle_system(method, core, peer, update_state, session, params).await
+        }
+        method::SYSTEM_HEARTBEAT_SET => {
+            handlers::system::handle_system(method, core, peer, update_state, session, params).await
+        }
         method::RISK_LIMITS => handlers::risk::handle_risk(method, core, peer, params).await,
         method::SYSTEM_UPDATE_CONFIGURE => {
             handlers::system::handle_system(method, core, peer, update_state, session, params).await

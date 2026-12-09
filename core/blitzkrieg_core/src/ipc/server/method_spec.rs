@@ -270,6 +270,8 @@ pub const METHODS: &[MethodSpec] = &[
     write(method::UNIFIED_REVOKE),
     write(method::SE_SET_AUTO),
     write(method::SYSTEM_ENV_RELOAD),
+    read(method::SYSTEM_HEARTBEAT_GET),
+    write(method::SYSTEM_HEARTBEAT_SET),
     write(method::SYSTEM_UPDATE_CONFIGURE),
     write(method::SYSTEM_UPDATE_CHECK),
     write(method::SYSTEM_UPDATE_STAGE),

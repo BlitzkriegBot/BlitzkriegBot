@@ -40,6 +40,82 @@ pub(crate) async fn handle_system(
             });
             Ok(result)
         }
+        method::SYSTEM_HEARTBEAT_GET => {
+            let db = {
+                let c = core.lock().await;
+                c.account_risk_db_handle()
+            };
+            let stored = db
+                .as_ref()
+                .and_then(|d| {
+                    d.load_kernel_meta(crate::risk::account_store::POLYMARKET_HEARTBEAT_META)
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|raw| match raw.trim() {
+                    "true" => Some(true),
+                    "false" => Some(false),
+                    _ => None,
+                });
+            let (enabled, source) = if let Some(val) = stored {
+                (val, "store")
+            } else if let Ok(raw) = std::env::var("POLYMARKET_HEARTBEAT_ENABLED") {
+                let disabled = matches!(
+                    raw.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                );
+                (!disabled, "env")
+            } else {
+                (true, "default")
+            };
+            Ok(serde_json::json!({
+                "enabled": enabled,
+                "source": source,
+                "intervalSec": 5,
+                "cancelAfterSec": 10,
+            }))
+        }
+        method::SYSTEM_HEARTBEAT_SET => {
+            #[derive(serde::Deserialize)]
+            struct HeartbeatSetParams {
+                enabled: bool,
+            }
+            let req: HeartbeatSetParams = serde_json::from_value(params)
+                .map_err(|e| (Failure::INVALID_PARAMS, format!("{e}"), None))?;
+            let db = {
+                let c = core.lock().await;
+                c.account_risk_db_handle()
+            };
+            let val = if req.enabled { "true" } else { "false" };
+            if let Some(d) = db.as_ref() {
+                d.save_kernel_meta(crate::risk::account_store::POLYMARKET_HEARTBEAT_META, val)
+                    .map_err(|e| {
+                        (
+                            Failure::APPLICATION,
+                            format!("heartbeat setting not persisted: {e}"),
+                            None,
+                        )
+                    })?;
+            }
+            crate::db::credentials::sync_heartbeat_env(req.enabled);
+            let actor = match peer {
+                PeerAuth::SameUid { uid } => format!("uid:{uid}"),
+                _ => "uid:unknown".to_string(),
+            };
+            tracing::info!(
+                target: "risk",
+                actor = %actor,
+                enabled = req.enabled,
+                "polymarket CLOB heartbeat toggled"
+            );
+            Ok(serde_json::json!({
+                "ok": true,
+                "enabled": req.enabled,
+                "source": "store",
+                "intervalSec": 5,
+                "cancelAfterSec": 10,
+            }))
+        }
         method::SYSTEM_UPDATE_CONFIGURE => {
             match serde_json::from_value::<crate::ipc::version::UpdateConfigureParams>(
                 params.clone(),

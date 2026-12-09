@@ -708,8 +708,10 @@ impl Core {
                 let early_scale = self
                     .spot_panic_guard
                     .early_entry_size_scale(&name, time_left_sec);
-                if early_scale > Decimal::ZERO && early_scale < Decimal::ONE {
-                    let scaled = ((req.size * early_scale) * Decimal::from(100)).trunc()
+                let payoff_scale = self.spot_panic_guard.payoff_size_scale(&name, req.price);
+                let combined_scale = early_scale.min(payoff_scale);
+                if combined_scale > Decimal::ZERO && combined_scale < Decimal::ONE {
+                    let scaled = ((req.size * combined_scale) * Decimal::from(100)).trunc()
                         / Decimal::from(100);
                     let floor = self.config.min_shares.max(Decimal::ONE);
                     let adjusted = scaled.max(floor).min(req.size);
@@ -718,8 +720,11 @@ impl Core {
                             target: "strategy",
                             strategy = %name,
                             time_left_sec,
-                            scale = %early_scale,
-                            "early-entry light sizing: {} -> {} shares",
+                            price = %req.price,
+                            early_scale = %early_scale,
+                            payoff_scale = %payoff_scale,
+                            scale = %combined_scale,
+                            "tiered entry light sizing: {} -> {} shares",
                             req.size,
                             adjusted
                         );
@@ -1294,8 +1299,10 @@ impl Core {
                 let early_scale = self
                     .spot_panic_guard
                     .early_entry_size_scale(&name, policy_time_left_sec);
-                if early_scale > Decimal::ZERO && early_scale < Decimal::ONE {
-                    let scaled = ((req.size * early_scale) * Decimal::from(100)).trunc()
+                let payoff_scale = self.spot_panic_guard.payoff_size_scale(&name, req.price);
+                let combined_scale = early_scale.min(payoff_scale);
+                if combined_scale > Decimal::ZERO && combined_scale < Decimal::ONE {
+                    let scaled = ((req.size * combined_scale) * Decimal::from(100)).trunc()
                         / Decimal::from(100);
                     let floor = self.config.min_shares.max(Decimal::ONE);
                     let adjusted = scaled.max(floor).min(req.size);
@@ -1304,8 +1311,11 @@ impl Core {
                             target: "strategy",
                             strategy = %name,
                             time_left_sec = policy_time_left_sec,
-                            scale = %early_scale,
-                            "early-entry light sizing: {} -> {} shares",
+                            price = %req.price,
+                            early_scale = %early_scale,
+                            payoff_scale = %payoff_scale,
+                            scale = %combined_scale,
+                            "tiered entry light sizing: {} -> {} shares",
                             req.size,
                             adjusted
                         );

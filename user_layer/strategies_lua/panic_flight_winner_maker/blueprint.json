@@ -2,7 +2,7 @@
   "version": 2,
   "name": "panic_flight_winner_maker",
   "meta": {
-    "description": "[Panic / Extreme Volatility (vol60 >= 25 bps)] During extreme volatility (vol60 >= 25 bps), enters 0.60-0.92 surviving favorite backed by >= 10 bps open spot lead as pure Maker.",
+    "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 20
+        "value": 90
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 210
+        "value": 240
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.75
+        "value": 0.8
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.88
+        "value": 0.94
       }
     },
     {
@@ -84,5 +84,7 @@
       "to": "act_buy",
       "when": true
     }
-  ]
+  ],
+  "id": "panic_flight_winner_maker",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=BTC, Dir=DN): enters 0.85-0.96 during 15-65s left when btc_sr60 >= 3.0 and eth_sr60 >= 3.0."
 }

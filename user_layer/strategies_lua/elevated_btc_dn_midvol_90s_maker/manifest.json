@@ -1,0 +1,54 @@
+{
+  "name": "elevated_btc_dn_midvol_90s_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "789d44241da78f8df0b87910f9f266eb59b730b2b48eb6e123d0f327876df1e6",
+  "author": "BlitzkriegBot",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=BTC, Dir=DN): enters 0.88-0.97 during 90-240s left when vol60 >= 15.0 and vol60 <= 35.0 and s_open >= 8.0 and sr60 >= 2.0.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 90
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.88",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.97",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "90",
+      "min": "10",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "240",
+      "min": "30",
+      "max": "280"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

@@ -3,38 +3,38 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "0ac0736174d4609376cc616230ad42607134649950378516d78f33c740c41aa4",
+  "sha256": "92115df86e62754c3876eeb7e4d1b36ee37e7d864324f60f64715a093f29d917",
   "author": "BlitzkriegBot",
-  "description": "[Late Rebound (20-100s Left)] Late-Round Strong Rebound & Spot Momentum Maker (0.80-0.94, 20-100s, single-best-asset). 27d On-Chain Verified: WR 90.7% (Blind WR 91.2%, PF 1.41, Net +$5641).",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=ALL, Dir=BOTH): enters 0.85-0.96 during 90-240s left when btc_sr60 >= 3.0 and eth_sr60 >= 3.0.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 20
+    "timing_min_time_left_sec": 90
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.85",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.94",
+      "default": "0.96",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "20",
+      "default": "90",
       "min": "10",
       "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "100",
+      "default": "240",
       "min": "30",
       "max": "280"
     },

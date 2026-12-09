@@ -231,7 +231,7 @@ fn managed_strategies_pool_reaches_64_without_duplicates() {
     assert_eq!(
         managed.len(),
         64,
-        "managed_strategies should contain 64 strategies"
+        "managed_strategies should contain 64 zero-similarity strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
@@ -241,8 +241,8 @@ fn managed_strategies_pool_reaches_64_without_duplicates() {
     );
 
     // Normal regime
-    assert_eq!(g.recommended_strategies().len(), 28);
-    assert_eq!(g.eligible_pool_for_regime().len(), 29);
+    assert_eq!(g.recommended_strategies().len(), 23);
+    assert_eq!(g.eligible_pool_for_regime().len(), 24);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -275,9 +275,9 @@ fn managed_strategies_pool_reaches_64_without_duplicates() {
     // Panic regime (> 2% 1m crash)
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
-    assert_eq!(g.recommended_strategies().len(), 19);
-    assert_eq!(g.eligible_pool_for_regime().len(), 19);
-    assert_eq!(g.exempt_strategies_sorted().len(), 19);
+    assert_eq!(g.recommended_strategies().len(), 20);
+    assert_eq!(g.eligible_pool_for_regime().len(), 20);
+    assert_eq!(g.exempt_strategies_sorted().len(), 20);
     for s in g
         .recommended_strategies()
         .into_iter()

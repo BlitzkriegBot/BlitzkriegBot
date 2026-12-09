@@ -1,5 +1,3 @@
 # mid_dip_snapback_maker
 
-**Regime:** Mid-Round Reversal (75-205s Left)
-
-In mid-round, buys >= 0.03 book drops in 0.42-0.82 as pure Maker once spot snaps >= 8 bps (15s) and >= 2 bps (5s).
+Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALL, Dir=DN): enters 0.80-0.92 during 15-65s left when vol60 <= 30.0 and sr60 >= 0.0.

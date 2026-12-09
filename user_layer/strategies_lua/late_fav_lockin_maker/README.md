@@ -1,5 +1,3 @@
 # late_fav_lockin_maker
 
-**Regime:** Late-Round Settlement (15-90s Left)
-
-With 15-90s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot lead as pure Maker and holds to 0%-fee settlement.
+Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALL, Dir=BOTH): enters 0.85-0.96 during 20-100s left when vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0.

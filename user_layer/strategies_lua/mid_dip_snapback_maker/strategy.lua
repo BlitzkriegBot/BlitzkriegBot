@@ -1,6 +1,8 @@
--- mid_dip_snapback_maker — Mid-Round Book-Dip Spot Snapback Maker
--- Regime: Mid-Round Reversal (75-205s Left)
--- In mid-round, buys >= 0.03 book drops in 0.42-0.82 as pure Maker once spot snaps >= 8 bps (15s) and >= 2 bps (5s).
+-- mid_dip_snapback_maker — Normal / Calm ALL DN calm_lockin Maker
+-- Regime: Normal / Calm | Asset: ALL | Direction: DN
+-- Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALL, Dir=DN): enters 0.80-0.92 during 15-65s left when vol60 <= 30.0 and sr60 >= 0.0.
+-- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind, Single-Best-Asset):
+--   Train: n=387, WR=90.4%, PF=1.48, Net=+1760 | Blind: n=151, WR=93.4% (BE 87.2%), PF=2.08, Net=+1083, MaxDD=$313, z=+2.29σ
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -173,10 +175,11 @@ function bk_thesis_death(_pos, _ctx)
     return false
 end
 
-local mid_hist = {}
+local round_hi = {}
+local round_lo = {}
 local spot_hist = {}
 local open_spot = {}
-local round_entries = {}
+local round_traded = false
 local slot_seen = nil
 
 local function num_param(params, key, fallback)
@@ -204,7 +207,7 @@ local function record_spot(asset, now_ms)
     local last = h[#h]
     if last == nil or (now_ms - last.t) >= 1000 then
         h[#h + 1] = { t = now_ms, p = sp }
-        while #h > 1 and (now_ms - h[1].t) > 65000 do
+        while #h > 1 and (now_ms - h[1].t) > 190000 do
             table.remove(h, 1)
         end
     end
@@ -248,55 +251,24 @@ local function spot_vol_bps(asset, now_ms, win_ms)
     return (hi - lo) / lo * 10000
 end
 
-local function record_mid(token, mid, now_ms)
-    if now_ms == nil or now_ms <= 0 or mid == nil or mid <= 0 then return end
-    local h = mid_hist[token]
-    if h == nil then h = {}; mid_hist[token] = h end
-    local last = h[#h]
-    if last ~= nil and now_ms < last.t then return end
-    if last == nil or (now_ms - last.t) >= 500 then
-        h[#h + 1] = { t = now_ms, p = mid }
-        while #h > 1 and (now_ms - h[1].t) > 35000 do
-            table.remove(h, 1)
-        end
-    end
+local function record_round_px(token, mid)
+    if token == nil or mid == nil or mid <= 0 then return end
+    if round_hi[token] == nil or mid > round_hi[token] then round_hi[token] = mid end
+    if round_lo[token] == nil or mid < round_lo[token] then round_lo[token] = mid end
 end
 
-local function mid_stats(token, now_ms, win_ms)
-    local h = mid_hist[token]
-    if h == nil or #h < 2 then return nil, nil, nil end
-    local lo, hi, sum, cnt = nil, nil, 0, 0
-    for i = 1, #h do
-        if (now_ms - h[i].t) <= win_ms then
-            local p = h[i].p
-            if lo == nil or p < lo then lo = p end
-            if hi == nil or p > hi then hi = p end
-            sum = sum + p
-            cnt = cnt + 1
-        end
-    end
-    if cnt < 2 then return nil, nil, nil end
-    return lo, hi, sum / cnt
-end
-
-local function held_index()
-    local map = {}
+local function held_any()
     local hs = bk.holdings and bk.holdings() or {}
-    if type(hs) ~= "table" then return map end
-    for i = 1, #hs do
-        local h = hs[i]
-        if type(h) == "table" and type(h.token_id) == "string" then
-            map[h.token_id] = h
-        end
-    end
-    return map
+    if type(hs) ~= "table" then return false end
+    return #hs > 0
 end
 
 function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
-        mid_hist = {}
+        round_hi = {}
+        round_lo = {}
         open_spot = {}
-        round_entries = {}
+        round_traded = false
         slot_seen = round.slot
     end
 end
@@ -304,9 +276,8 @@ end
 function bk_on_book(update)
     if update == nil or update.symbol == nil or update.mid == nil then return end
     local m = tonumber(update.mid)
-    local t = tonumber(update.ts_ms) or (bk.now_ms and bk.now_ms() or 0)
-    if m ~= nil and m > 0 and t > 0 then
-        record_mid(update.symbol, m, t)
+    if m ~= nil and m > 0 then
+        record_round_px(update.symbol, m)
     end
 end
 
@@ -315,53 +286,49 @@ function bk_evaluate()
     local round = bk.round()
     if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
     if slot_seen ~= round.slot then
-        mid_hist = {}
+        round_hi = {}
+        round_lo = {}
         open_spot = {}
-        round_entries = {}
+        round_traded = false
         slot_seen = round.slot
     end
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.68)
-    local max_px = num_param(params, "max_px", 0.86)
-    local min_tl = int_param(params, "min_time_left", 30)
-    local max_tl = int_param(params, "max_time_left", 120)
+    local min_px = num_param(params, "min_px", 0.80)
+    local max_px = num_param(params, "max_px", 0.92)
+    local min_tl = int_param(params, "min_time_left", 15)
+    local max_tl = int_param(params, "max_time_left", 65)
     local max_spread = num_param(params, "max_spread", 0.03)
-    local max_entries = int_param(params, "max_entries_per_round", 1)
 
-    -- Always record spot & mid across the entire round before window filtering
     local markets = bk.markets()
     local spot_now = {}
-    local up_fav_cnt, dn_fav_cnt = 0, 0
     for _, m in ipairs(markets) do
         spot_now[m.asset] = record_spot(m.asset, now_ms)
         local ub = m.up_token and bk.book(m.up_token) or nil
         local db = m.down_token and bk.book(m.down_token) or nil
-        if ub and ub.fresh and tonumber(ub.mid) then
-            record_mid(m.up_token, tonumber(ub.mid), now_ms)
-            if tonumber(ub.best_bid) and tonumber(ub.best_bid) >= 0.62 then up_fav_cnt = up_fav_cnt + 1 end
-        end
-        if db and db.fresh and tonumber(db.mid) then
-            record_mid(m.down_token, tonumber(db.mid), now_ms)
-            if tonumber(db.best_bid) and tonumber(db.best_bid) >= 0.62 then dn_fav_cnt = dn_fav_cnt + 1 end
-        end
+        if ub and ub.fresh and tonumber(ub.mid) then record_round_px(m.up_token, tonumber(ub.mid)) end
+        if db and db.fresh and tonumber(db.mid) then record_round_px(m.down_token, tonumber(db.mid)) end
     end
 
-    if round.time_left_sec < min_tl or round.time_left_sec > max_tl then
-        return out
+    if round_traded or held_any() then return out end
+    if round.time_left_sec < min_tl or round.time_left_sec > max_tl then return out end
+
+    local up_ag5, dn_ag5 = 0, 0
+    for _, a in ipairs({"BTC", "ETH", "SOL", "XRP"}) do
+        local r = spot_open_ret_bps(a, spot_now[a])
+        if r >= 5.0 then up_ag5 = up_ag5 + 1 end
+        if r <= -5.0 then dn_ag5 = dn_ag5 + 1 end
     end
 
-    local held = held_index()
+    local best_cand = nil
     for _, market in ipairs(markets) do
-        local sp = spot_now[market.asset]
+        local asset = market.asset
+        local sp = spot_now[asset]
         local cond = market.condition_id
-        local used = (cond ~= nil and round_entries[cond]) or 0
-        local up_held = market.up_token ~= nil and held[market.up_token] ~= nil
-        local dn_held = market.down_token ~= nil and held[market.down_token] ~= nil
         local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0) and ((market.expires_at_ms - now_ms) / 1000) or round.time_left_sec
-        if cond ~= nil and m_tl >= min_tl and m_tl <= max_tl and used < max_entries and not up_held and not dn_held then
+        if cond ~= nil and sp ~= nil and m_tl >= min_tl and m_tl <= max_tl then
             local legs = {
                 { token = market.up_token, is_up = true },
                 { token = market.down_token, is_up = false },
@@ -375,36 +342,30 @@ function bk_evaluate()
                         local bid = tonumber(book.best_bid)
                         local ask = tonumber(book.best_ask)
                         local mid = tonumber(book.mid)
-                        local obi = tonumber(book.obi) or 0
-                        if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= max_px then
+                        if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= max_px and bid >= 0.02 and bid < ask then
                             local spread = ask - bid
                             if spread >= 0 and spread <= max_spread then
                                 local dir_sign = is_up and 1 or -1
-                                local sr5 = spot_ret_bps(market.asset, sp, now_ms, 5000) * dir_sign
-                                local sr15 = spot_ret_bps(market.asset, sp, now_ms, 15000) * dir_sign
-                                local sr30 = spot_ret_bps(market.asset, sp, now_ms, 30000) * dir_sign
-                                local s_open = spot_open_ret_bps(market.asset, sp) * dir_sign
-                                local vol60 = spot_vol_bps(market.asset, now_ms, 60000)
-                                local btc_sr15 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 15000) * dir_sign
-                                local eth_sr15 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 15000) * dir_sign
-                                local sol_sr15 = spot_ret_bps("SOL", spot_now["SOL"], now_ms, 15000) * dir_sign
+                                local s_open = spot_open_ret_bps(asset, sp) * dir_sign
+                                local sr60 = spot_ret_bps(asset, sp, now_ms, 60000) * dir_sign
+                                local vol60 = spot_vol_bps(asset, now_ms, 180000)
                                 local btc_open = spot_open_ret_bps("BTC", spot_now["BTC"]) * dir_sign
-                                local lo25, hi25, avg25 = mid_stats(tok, now_ms, 25000)
-                                local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
-                                local range25 = (hi25 ~= nil and lo25 ~= nil) and (hi25 - lo25) or 0
-                                local aligned_fav_cnt = is_up and up_fav_cnt or dn_fav_cnt
+                                local eth_open = spot_open_ret_bps("ETH", spot_now["ETH"]) * dir_sign
+                                local btc_sr60 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 60000) * dir_sign
+                                local eth_sr60 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 60000) * dir_sign
+                                local drop_round = (round_hi[tok] ~= nil) and (round_hi[tok] - mid) or 0
+                                local rebound_round = (round_lo[tok] ~= nil) and (mid - round_lo[tok]) or 0
+                                local snr = s_open / math.max(vol60, 5.0)
+                                local agree5 = is_up and up_ag5 or dn_ag5
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if sr30 >= 3 and sr15 >= 2 and s_open >= 2 and sr5 >= 0 then signal_ok = true end
+                                if is_up == false and (vol60 <= 30.0 and sr60 >= 0.0) then signal_ok = true end
                                 -- === END SIGNAL ===
-                                if signal_ok and bid >= 0.02 and bid < ask then
-                                    round_entries[cond] = used + 1
-                                    out.entries[#out.entries + 1] = {
-                                        token = tok,
-                                        price = fmt_px(bid),
-                                        reason = "mid-dip-snapback",
-                                    }
-                                    break
+                                if signal_ok then
+                                    local score = (1.0 - bid) * 100.0 + s_open * 0.5 + sr60
+                                    if best_cand == nil or score > best_cand.score then
+                                        best_cand = { token = tok, price = fmt_px(bid), score = score }
+                                    end
                                 end
                             end
                         end
@@ -412,6 +373,15 @@ function bk_evaluate()
                 end
             end
         end
+    end
+
+    if best_cand ~= nil then
+        round_traded = true
+        out.entries[1] = {
+            token = best_cand.token,
+            price = best_cand.price,
+            reason = "mid-dip-snapback-maker",
+        }
     end
     return out
 end

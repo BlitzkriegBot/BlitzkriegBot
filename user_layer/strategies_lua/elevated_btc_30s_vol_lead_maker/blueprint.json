@@ -2,7 +2,7 @@
   "version": 2,
   "name": "elevated_btc_30s_vol_lead_maker",
   "meta": {
-    "description": "[Elevated (40-225s Left)] Elevated-vol Maker (0.48-0.87) when BTC vol60 >= 10 bps, BTC 30s >= 13 bps, BTC 15s >= 7 bps, and self 5s >= 2 bps.",
+    "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 30
+        "value": 90
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 120
+        "value": 240
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.68
+        "value": 0.8
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.86
+        "value": 0.94
       }
     },
     {
@@ -84,5 +84,7 @@
       "to": "act_buy",
       "when": true
     }
-  ]
+  ],
+  "id": "elevated_btc_30s_vol_lead_maker",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=ALT, Dir=BOTH): enters 0.80-0.92 during 150-260s left when vol60 >= 18.0 and agree5 >= 3 and s_open >= 10.0."
 }

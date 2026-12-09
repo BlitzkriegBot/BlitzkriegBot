@@ -29,6 +29,7 @@ const chapterGuide = [
     { text: '智能交易', link: '/smart-trading' },
       { text: '策略库 (64)', link: '/strategies/' },
       { text: '市场建模', link: '/strategies/market-modeling' },
+    { text: '全自动 27 天回测与正期望策略挖掘', link: '/autonomous-backtest-mining' },
     { text: '西蒙斯策略挖掘引擎与工具插件', link: '/strategy-miner' },
     { text: '跨所套利', link: '/arbitrage' },
     { text: '论点死亡', link: '/thesis_death' },

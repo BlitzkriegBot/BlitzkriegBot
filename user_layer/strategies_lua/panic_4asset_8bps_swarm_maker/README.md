@@ -1,8 +1,3 @@
 # panic_4asset_8bps_swarm_maker
 
-- **策略原型**：双主流同步加速（BTC+ETH Dual-Major Spot Acceleration Maker）
-- **价格带 / 窗口**：`0.85–0.96` · `90–240s` · `spread <= 0.03`
-- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
-  - 训练集：2,654 笔，胜率 **91.9%**（BE 90.1%），PF **1.25**，净利 `+$`5,378（`+3.15σ`）
-  - 盲测集：1,358 笔，胜率 **92.6%**（BE 90.2%），PF **1.36**，净利 `+$`3,632，最大回撤 `$`914（`+2.94σ`）
-  - 27 天全量：4,012 笔，胜率 **92.2%**，PF **1.29**，净利 `+$`9,010
+Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=SOL, Dir=BOTH): enters 0.85-0.96 during 45-160s left when drop_round >= 0.02 and s_open >= 10.0.

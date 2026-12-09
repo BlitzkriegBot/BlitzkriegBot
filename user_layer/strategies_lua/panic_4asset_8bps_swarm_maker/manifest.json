@@ -3,9 +3,9 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "bdfe57afe50ff06a175fc9b9e2d0f05037327a1cf213b64db81ad191dd9ee4fc",
+  "sha256": "d51580d15a9de14b6ae4cb50567370ac0b90e1c916107bffbefc86af0a6a59b0",
   "author": "BlitzkriegBot",
-  "description": "[Cross-Asset Dual-Major (90-240s Left)] BTC+ETH Dual-Major Spot Acceleration Maker (0.85-0.96, 90-240s, single-best-asset). 27d On-Chain Verified: WR 92.2% (Blind WR 92.6%, PF 1.36, Net +$9010).",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=SOL, Dir=BOTH): enters 0.85-0.96 during 45-160s left when drop_round >= 0.02 and s_open >= 10.0.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -28,13 +28,13 @@
     },
     "min_time_left": {
       "type": "int",
-      "default": "90",
+      "default": "45",
       "min": "10",
       "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "160",
       "min": "30",
       "max": "280"
     },

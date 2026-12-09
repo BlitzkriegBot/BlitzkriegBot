@@ -155,8 +155,6 @@ impl Default for SpotPanicConfig {
         let mut exempt_strategies = HashSet::new();
         for s in [
             "panic_4asset_8bps_swarm_maker",
-            "panic_alt_both_crush_20s_maker",
-            "panic_btc_dn_snr_180s_maker",
             "panic_eth_both_swarm_15s_maker",
             "panic_flight_winner_maker",
             "panic_sol_both_crush_20s_maker",
@@ -508,7 +506,7 @@ impl SpotPanicGuard {
     }
 
     /// Curated orthogonal +EV elite strategy pool for the current regime
-    /// (24 orthogonal 5m Makers: 8 Normal / 8 Elevated / 8 Panic).
+    /// (18 small-capital elite 5m Makers: 6 Normal / 6 Elevated / 6 Panic).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
@@ -516,25 +514,19 @@ impl SpotPanicGuard {
                 "calm_btc_dn_btclead_30s_maker",
                 "calm_late_lockin_maker",
                 "calm_maj_dn_snr_30s_maker",
-                "calm_sol_both_deepdip_45s_maker",
                 "calm_sol_both_drift_20s_maker",
                 "calm_sol_dn_dual_20s_maker",
-                "mid_dip_snapback_maker",
             ],
             SpotPanicLevel::Elevated => vec![
                 "elevated_alt_both_agree4_15s_maker",
                 "elevated_alt_both_mom_15s_maker",
                 "elevated_alt_up_snr_20s_maker",
-                "elevated_btc_dn_sop20_30s_maker",
                 "elevated_eth_up_mom_45s_maker",
                 "elevated_sol_dn_swarm_20s_maker",
                 "elevated_sol_up_midvol_20s_maker",
-                "elevated_xrp_dn_dual_20s_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 "panic_4asset_8bps_swarm_maker",
-                "panic_alt_both_crush_20s_maker",
-                "panic_btc_dn_snr_180s_maker",
                 "panic_eth_both_swarm_15s_maker",
                 "panic_flight_winner_maker",
                 "panic_sol_both_crush_20s_maker",
@@ -546,28 +538,22 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Full universe of 24 built-in orthogonal +EV strategies managed by automatic regime routing.
+    /// Full universe of 18 built-in small-capital elite +EV strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
             "calm_all_dn_agree4_15s_maker",
             "calm_btc_dn_btclead_30s_maker",
             "calm_late_lockin_maker",
             "calm_maj_dn_snr_30s_maker",
-            "calm_sol_both_deepdip_45s_maker",
             "calm_sol_both_drift_20s_maker",
             "calm_sol_dn_dual_20s_maker",
-            "mid_dip_snapback_maker",
             "elevated_alt_both_agree4_15s_maker",
             "elevated_alt_both_mom_15s_maker",
             "elevated_alt_up_snr_20s_maker",
-            "elevated_btc_dn_sop20_30s_maker",
             "elevated_eth_up_mom_45s_maker",
             "elevated_sol_dn_swarm_20s_maker",
             "elevated_sol_up_midvol_20s_maker",
-            "elevated_xrp_dn_dual_20s_maker",
             "panic_4asset_8bps_swarm_maker",
-            "panic_alt_both_crush_20s_maker",
-            "panic_btc_dn_snr_180s_maker",
             "panic_eth_both_swarm_15s_maker",
             "panic_flight_winner_maker",
             "panic_sol_both_crush_20s_maker",

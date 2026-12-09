@@ -231,24 +231,24 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_24_without_duplicates() {
+fn managed_strategies_pool_reaches_18_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        24,
-        "managed_strategies should contain 24 orthogonal elite strategies"
+        18,
+        "managed_strategies should contain 18 orthogonal elite strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        24,
+        18,
         "managed_strategies must not contain duplicates"
     );
 
     // Normal regime
-    assert_eq!(g.recommended_strategies().len(), 8);
-    assert_eq!(g.eligible_pool_for_regime().len(), 8);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -265,8 +265,8 @@ fn managed_strategies_pool_reaches_24_without_duplicates() {
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 8);
-    assert_eq!(g.eligible_pool_for_regime().len(), 8);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -281,9 +281,9 @@ fn managed_strategies_pool_reaches_24_without_duplicates() {
     // Panic regime (> 2% 1m crash)
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
-    assert_eq!(g.recommended_strategies().len(), 8);
-    assert_eq!(g.eligible_pool_for_regime().len(), 8);
-    assert_eq!(g.exempt_strategies_sorted().len(), 8);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
+    assert_eq!(g.exempt_strategies_sorted().len(), 6);
     for s in g
         .recommended_strategies()
         .into_iter()

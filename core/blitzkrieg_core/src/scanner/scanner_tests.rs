@@ -687,11 +687,16 @@ fn pool_membership_is_the_admission_authority() {
     // A family nobody anchors → structural NoMarkets (not exemptible).
     let mut m1h = gate_market(3_600_000, "polymarket");
     m1h.round_duration_sec = 3600;
-    assert_eq!(
-        s.can_trade_reason_for(&m1h, now),
-        Err(TimingBlock::NoMarkets),
-        "a family nobody anchors is not enterable"
-    );
+    {
+        let _guard = OFF_POOL_TRACING_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            s.can_trade_reason_for(&m1h, now),
+            Err(TimingBlock::NoMarkets),
+            "a family nobody anchors is not enterable"
+        );
+    }
     // Undeclared rows ride the cfg grid (900), pool has it → enters.
     let mut m0 = gate_market(1_800_000, "polymarket");
     m0.round_duration_sec = 0;
@@ -728,6 +733,10 @@ fn off_pool_refusal_info_is_once_per_venue_and_family() {
     use tracing_subscriber::layer::SubscriberExt as _;
     use tracing_subscriber::registry;
 
+    let _guard = OFF_POOL_TRACING_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
     let mut s = Scanner::new(ScannerConfig {
         round_duration_sec: 300,
         min_round_age_sec: 0,
@@ -745,8 +754,8 @@ fn off_pool_refusal_info_is_once_per_venue_and_family() {
 
     let (capture, got) = OffPoolLogCapture::new();
     tracing::subscriber::with_default(registry().with(capture), || {
-        // Refresh global callsite interest cache so parallel tests with
-        // narrower tracing filters cannot suppress the first INFO event.
+        // Refresh global callsite interest cache after acquiring the test lock
+        // so an earlier no-subscriber refusal cannot leave INFO cached as never.
         tracing::callsite::rebuild_interest_cache();
         for _ in 0..3 {
             assert_eq!(
@@ -778,6 +787,7 @@ fn off_pool_refusal_info_is_once_per_venue_and_family() {
     eth.up_token_id = "eth-up".into();
     let (capture, got) = OffPoolLogCapture::new();
     tracing::subscriber::with_default(registry().with(capture), || {
+        tracing::callsite::rebuild_interest_cache();
         assert_eq!(
             s.can_trade_reason_for(&eth, now),
             Err(TimingBlock::NoMarkets)
@@ -795,6 +805,7 @@ fn off_pool_refusal_info_is_once_per_venue_and_family() {
     kalshi.venue = "kalshi".into();
     let (capture, got) = OffPoolLogCapture::new();
     tracing::subscriber::with_default(registry().with(capture), || {
+        tracing::callsite::rebuild_interest_cache();
         assert_eq!(
             s.can_trade_reason_for(&kalshi, now),
             Err(TimingBlock::NoMarkets)

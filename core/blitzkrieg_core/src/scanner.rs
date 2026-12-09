@@ -11,6 +11,12 @@ use std::collections::{HashMap, HashSet};
 mod scanner_tests;
 mod scanner_types;
 
+/// Serializes unit tests that trigger the off-pool refusal `tracing::info!`
+/// callsite so a concurrent no-subscriber test cannot race `DefaultCallsite`
+/// registration and overwrite its cached `Interest` with `never`.
+#[cfg(test)]
+pub(crate) static OFF_POOL_TRACING_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub use scanner_types::*;
 
 pub struct Scanner {

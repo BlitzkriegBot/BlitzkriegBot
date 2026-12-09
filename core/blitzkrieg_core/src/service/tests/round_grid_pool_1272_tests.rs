@@ -128,14 +128,19 @@ fn a_round_write_for_one_account_never_evicts_another_accounts_family() {
         !pool_before.contains(&(String::new(), 300)),
         "nothing anchors 300s before the write: {pool_before:?}"
     );
-    assert_eq!(
-        c.engine()
-            .expect("engine")
-            .scanner()
-            .can_trade_reason_for(&market_row("polymarket", "a", 300), NOW),
-        Err(crate::scanner::TimingBlock::NoMarkets),
-        "an unanchored family is not enterable"
-    );
+    {
+        let _guard = crate::scanner::OFF_POOL_TRACING_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert_eq!(
+            c.engine()
+                .expect("engine")
+                .scanner()
+                .can_trade_reason_for(&market_row("polymarket", "a", 300), NOW),
+            Err(crate::scanner::TimingBlock::NoMarkets),
+            "an unanchored family is not enterable"
+        );
+    }
 
     // Account A writes 300s.
     let update = c

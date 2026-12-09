@@ -2,7 +2,7 @@
   "version": 2,
   "name": "panic_4asset_8bps_swarm_maker",
   "meta": {
-    "description": "[Panic (25-245s Left)] Panic-exempt Maker (0.45-0.88) when >= 3 assets clear >= 8 bps (15s) and self 30s >= 14 bps & 5s >= 3 bps.",
+    "description": "[Cross-Asset Dual-Major (90-240s Left)] BTC+ETH Dual-Major Spot Acceleration Maker (0.85-0.96, 90-240s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 30
+        "value": 90
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 120
+        "value": 240
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.65
+        "value": 0.85
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.82
+        "value": 0.96
       }
     },
     {

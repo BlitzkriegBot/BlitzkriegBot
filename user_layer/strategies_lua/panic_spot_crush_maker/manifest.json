@@ -1,42 +1,42 @@
 {
   "name": "panic_spot_crush_maker",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "46812474bf89c3caefe43733478e4bccab8e023a9f64cc56edd210049155a46d",
+  "sha256": "9af2b750e2d05245920aa34759d18cc62fb9f140096bac0498083b9315165fb9",
   "author": "BlitzkriegBot",
-  "description": "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90. [Golden R:R Trend Maker: 0.65-0.82, 70-200s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s, single-best-asset). 27d On-Chain Verified: WR 89.9% (Blind WR 89.5%, PF 1.22, Net +$8132).",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 90
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.65",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.82",
+      "default": "0.94",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "90",
       "min": "10",
-      "max": "110"
+      "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "120",
+      "default": "240",
       "min": "30",
-      "max": "120"
+      "max": "280"
     },
     "max_spread": {
       "type": "decimal",

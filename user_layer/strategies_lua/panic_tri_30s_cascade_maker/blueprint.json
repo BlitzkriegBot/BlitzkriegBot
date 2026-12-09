@@ -2,7 +2,7 @@
   "version": 2,
   "name": "panic_tri_30s_cascade_maker",
   "meta": {
-    "description": "[Panic (25-240s Left)] Panic-exempt Maker (0.46-0.89) when BTC+ETH+SOL all surge >= 10 bps (30s), self 30s >= 16 bps, 5s >= 3 bps.",
+    "description": "[High-SNR Drift (45-180s Left)] High-SNR Spot Drift Trend Maker (0.85-0.96, 45-180s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 30
+        "value": 45
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 120
+        "value": 180
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.65
+        "value": 0.85
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.82
+        "value": 0.96
       }
     },
     {

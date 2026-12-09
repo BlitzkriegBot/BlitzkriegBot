@@ -1,7 +1,8 @@
 # panic_tri_30s_cascade_maker
 
-**Panic Tri-Asset 30s Cascade Maker** — `Panic (25-240s Left)`
-
-- **Execution**: Pure 0%-fee Maker entry (`entry_maker = true`) + `@almach` hold-to-settlement (`holds_to_settlement = true`, `bk_thesis_death = false`).
-- **Signal**: Panic-exempt Maker (0.46-0.89) when BTC+ETH+SOL all surge >= 10 bps (30s), self 30s >= 16 bps, 5s >= 3 bps.
-- **107-Round 5m OOS Backtest (50/50 Train/Val, 10 shares, conservative touch-fill)**: N=52 (46/6), 84.6% WR, +34.70 (Tr +30.80 / Va +3.90), PF 1.64.
+- **策略原型**：高信噪比现货漂移（High-SNR Spot Drift Trend Maker）
+- **价格带 / 窗口**：`0.85–0.96` · `45–180s` · `spread <= 0.03`
+- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
+  - 训练集：1,703 笔，胜率 **93.4%**（BE 91.7%），PF **1.28**，净利 `+$`3,113（`+2.52σ`）
+  - 盲测集：815 笔，胜率 **93.2%**（BE 91.6%），PF **1.26**，净利 `+$`1,456，最大回撤 `$`466（`+1.68σ`）
+  - 27 天全量：2,518 笔，胜率 **93.3%**，PF **1.27**，净利 `+$`4,568

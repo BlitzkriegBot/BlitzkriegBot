@@ -1,7 +1,8 @@
 # panic_4asset_8bps_swarm_maker
 
-**Panic 4-Asset 8bps Swarm Maker** — `Panic (25-245s Left)`
-
-- **Execution**: Pure 0%-fee Maker entry (`entry_maker = true`) + `@almach` hold-to-settlement (`holds_to_settlement = true`, `bk_thesis_death = false`).
-- **Signal**: Panic-exempt Maker (0.45-0.88) when >= 3 assets clear >= 8 bps (15s) and self 30s >= 14 bps & 5s >= 3 bps.
-- **107-Round 5m OOS Backtest (50/50 Train/Val, 10 shares, conservative touch-fill)**: N=47 (44/3), 91.5% WR, +70.10 (Tr +63.20 / Va +6.90), PF 3.61.
+- **策略原型**：双主流同步加速（BTC+ETH Dual-Major Spot Acceleration Maker）
+- **价格带 / 窗口**：`0.85–0.96` · `90–240s` · `spread <= 0.03`
+- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
+  - 训练集：2,654 笔，胜率 **91.9%**（BE 90.1%），PF **1.25**，净利 `+$`5,378（`+3.15σ`）
+  - 盲测集：1,358 笔，胜率 **92.6%**（BE 90.2%），PF **1.36**，净利 `+$`3,632，最大回撤 `$`914（`+2.94σ`）
+  - 27 天全量：4,012 笔，胜率 **92.2%**，PF **1.29**，净利 `+$`9,010

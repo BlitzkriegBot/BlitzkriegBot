@@ -2,7 +2,7 @@
   "version": 2,
   "name": "calm_tight_spread_burst_maker",
   "meta": {
-    "description": "[Normal (45-235s Left)] Tight-spread Maker (spread <= 0.02, 0.46-0.86) capturing >= 9 bps (15s) and >= 3 bps (5s) bursts.",
+    "description": "[Calm Low-Vol (20-100s Left)] Calm Low-Vol Late Spot Acceleration Maker (0.82-0.94, 20-100s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 30
+        "value": 20
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 120
+        "value": 100
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.68
+        "value": 0.82
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.86
+        "value": 0.94
       }
     },
     {

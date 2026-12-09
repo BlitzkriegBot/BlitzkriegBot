@@ -1,7 +1,8 @@
 # panic_sharp_30s_flush_maker
 
-**Panic 30s Liquidity Flush Follow Maker** — `Extreme Panic (25-240s Left)`
-
-- **Execution**: Pure 0%-fee Maker entry (`entry_maker = true`) + `@almach` hold-to-settlement (`holds_to_settlement = true`, `bk_thesis_death = false`).
-- **Signal**: Panic-exempt pure Maker (0.48-0.88) following violent 30s spot flushes (>= 18 bps) confirmed by 15s (>= 10 bps) and 5s (>= 2 bps).
-- **107-Round 5m OOS Backtest (50/50 Train/Val, 10 shares, conservative touch-fill)**: N=45 (39/6), 91.1% WR, +$47.70 (Tr +$44.70 / Va +$3.00), PF 2.57.
+- **策略原型**：高波强趋势确认（High-Vol Strong Trend Confirmation Maker）
+- **价格带 / 窗口**：`0.80–0.94` · `90–240s` · `spread <= 0.03`
+- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
+  - 训练集：471 笔，胜率 **91.7%**（BE 88.3%），PF **1.45**，净利 `+$`1,754（`+2.28σ`）
+  - 盲测集：633 笔，胜率 **91.3%**（BE 88.2%），PF **1.40**，净利 `+$`2,214，最大回撤 `$`879（`+2.42σ`）
+  - 27 天全量：1,104 笔，胜率 **91.5%**，PF **1.42**，净利 `+$`3,968

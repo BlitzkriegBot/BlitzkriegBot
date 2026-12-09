@@ -1,42 +1,42 @@
 {
   "name": "late_fav_lockin_maker",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "597cbf11cb68f1179373e65a5d28cf810258f81ad7b674c2c695f380dc1255a3",
+  "sha256": "a83e7c5f9d0f766f8421ccbdc651dc16db82be4d786d99d30ab4da64b0f69cd1",
   "author": "BlitzkriegBot",
-  "description": "Single-best-asset swarm lock-in: requires >= 3 of 4 major crypto assets moving >= 5 bps in the same direction plus >= 10 bps own open spot lead in 0.82-0.95.",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALL, Dir=BOTH): enters 0.85-0.96 during 20-100s left when vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 15
+    "timing_min_time_left_sec": 90
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.82",
+      "default": "0.85",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.96",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "20",
       "min": "10",
-      "max": "110"
+      "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "180",
+      "default": "100",
       "min": "30",
-      "max": "120"
+      "max": "280"
     },
     "max_spread": {
       "type": "decimal",

@@ -1,42 +1,42 @@
 {
   "name": "mid_dip_snapback_maker",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "4b0b2e875f8e9c0d1374f8903f84f9d6a1ea5b68d2ff2ab611b9990ba768b2f3",
+  "sha256": "9f7c50c4ac8fb6536577cb9479d624fb968c553c535cc2a35c6277dc7ce028d9",
   "author": "BlitzkriegBot",
-  "description": "Single-best-asset calm pullback snapback: in low-volatility regimes (vol60 <= 30 bps), buys >= 0.02 intra-round dip in 0.84-0.95 backed by >= 6 bps open spot lead.",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALL, Dir=DN): enters 0.80-0.92 during 15-65s left when vol60 <= 30.0 and sr60 >= 0.0.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 90
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.84",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.95",
+      "default": "0.92",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "45",
+      "default": "15",
       "min": "10",
-      "max": "110"
+      "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "180",
+      "default": "65",
       "min": "30",
-      "max": "120"
+      "max": "280"
     },
     "max_spread": {
       "type": "decimal",

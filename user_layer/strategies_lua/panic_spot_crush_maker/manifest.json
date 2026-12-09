@@ -3,9 +3,9 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "9af2b750e2d05245920aa34759d18cc62fb9f140096bac0498083b9315165fb9",
+  "sha256": "7ae06883734c0be9b8cdf447eade2f1e2abe35abc3bedd2ed9b8d52e40c2abcc",
   "author": "BlitzkriegBot",
-  "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s, single-best-asset). 27d On-Chain Verified: WR 89.9% (Blind WR 89.5%, PF 1.22, Net +$8132).",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=ALL, Dir=UP): enters 0.85-0.96 during 150-260s left when drop_round >= 0.02 and s_open >= 10.0.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,25 +16,25 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.85",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.94",
+      "default": "0.96",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "90",
+      "default": "150",
       "min": "10",
       "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "240",
+      "default": "260",
       "min": "30",
       "max": "280"
     },

@@ -1,8 +1,8 @@
--- elevated_btc_30s_vol_lead_maker — Elevated BTC-Momentum Volatility Lead Maker (v3)
--- Regime: Elevated / High Volatility (45-180s Left, vol60 >= 20 bps)
--- Single-best-asset elevated volatility BTC-lead maker: enters 0.85-0.96 when 3m volatility >= 20 bps, BTC 1m return >= 3 bps, and asset open lead >= 8 bps.
--- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind):
---   Train: n=1346, WR=93.3%, PF=1.28, Net=+$2,539 | Blind: n=959, WR=93.0% (BE 91.3%), PF=1.27, Net=+$1,782, MaxDD=$419, z=+1.88σ
+-- elevated_btc_30s_vol_lead_maker — Elevated / High Volatility ALT BOTH elev_swarm Maker
+-- Regime: Elevated / High Volatility | Asset: ALT | Direction: BOTH
+-- Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=ALT, Dir=BOTH): enters 0.80-0.92 during 150-260s left when vol60 >= 18.0 and agree5 >= 3 and s_open >= 10.0.
+-- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind, Single-Best-Asset):
+--   Train: n=1110, WR=89.4%, PF=1.32, Net=+3789 | Blind: n=691, WR=89.6% (BE 86.4%), PF=1.35, Net=+2555, MaxDD=$528, z=+2.44σ
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -296,10 +296,10 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.85)
-    local max_px = num_param(params, "max_px", 0.96)
-    local min_tl = int_param(params, "min_time_left", 45)
-    local max_tl = int_param(params, "max_time_left", 180)
+    local min_px = num_param(params, "min_px", 0.80)
+    local max_px = num_param(params, "max_px", 0.92)
+    local min_tl = int_param(params, "min_time_left", 150)
+    local max_tl = int_param(params, "max_time_left", 260)
     local max_spread = num_param(params, "max_spread", 0.03)
 
     local markets = bk.markets()
@@ -315,7 +315,6 @@ function bk_evaluate()
     if round_traded or held_any() then return out end
     if round.time_left_sec < min_tl or round.time_left_sec > max_tl then return out end
 
-    -- Cross-asset open spot alignment count (>= 5 bps)
     local up_ag5, dn_ag5 = 0, 0
     for _, a in ipairs({"BTC", "ETH", "SOL", "XRP"}) do
         local r = spot_open_ret_bps(a, spot_now[a])
@@ -360,7 +359,7 @@ function bk_evaluate()
                                 local agree5 = is_up and up_ag5 or dn_ag5
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if vol60 >= 20.0 and btc_sr60 >= 3.0 and s_open >= 8.0 then signal_ok = true end
+                                if (asset == "SOL" or asset == "XRP") and (vol60 >= 18.0 and agree5 >= 3 and s_open >= 10.0) then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok then
                                     local score = (1.0 - bid) * 100.0 + s_open * 0.5 + sr60
@@ -381,7 +380,7 @@ function bk_evaluate()
         out.entries[1] = {
             token = best_cand.token,
             price = best_cand.price,
-            reason = "elevated-btc-vol-lead-v3",
+            reason = "elevated-btc-30s-vol-lead-maker",
         }
     end
     return out

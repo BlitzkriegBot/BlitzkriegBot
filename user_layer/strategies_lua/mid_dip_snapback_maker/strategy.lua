@@ -1,8 +1,8 @@
--- mid_dip_snapback_maker — Calm Mid-Round Pullback Snapback Maker (v3)
--- Regime: Normal / Calm (45-180s Left, vol60 <= 30 bps)
--- Single-best-asset calm pullback snapback: in low-volatility regimes (vol60 <= 30 bps), buys >= 0.02 intra-round dip in 0.84-0.95 backed by >= 6 bps open spot lead.
--- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind):
---   Train: n=260, WR=90.8%, PF=1.29, Net=+$687 | Blind: n=85, WR=91.8% (BE 88.0%), PF=1.53, Net=+$374, MaxDD=$252, z=+1.08σ
+-- mid_dip_snapback_maker — Normal / Calm ALL DN calm_lockin Maker
+-- Regime: Normal / Calm | Asset: ALL | Direction: DN
+-- Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALL, Dir=DN): enters 0.80-0.92 during 15-65s left when vol60 <= 30.0 and sr60 >= 0.0.
+-- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind, Single-Best-Asset):
+--   Train: n=387, WR=90.4%, PF=1.48, Net=+1760 | Blind: n=151, WR=93.4% (BE 87.2%), PF=2.08, Net=+1083, MaxDD=$313, z=+2.29σ
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -296,10 +296,10 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.84)
-    local max_px = num_param(params, "max_px", 0.95)
-    local min_tl = int_param(params, "min_time_left", 45)
-    local max_tl = int_param(params, "max_time_left", 180)
+    local min_px = num_param(params, "min_px", 0.80)
+    local max_px = num_param(params, "max_px", 0.92)
+    local min_tl = int_param(params, "min_time_left", 15)
+    local max_tl = int_param(params, "max_time_left", 65)
     local max_spread = num_param(params, "max_spread", 0.03)
 
     local markets = bk.markets()
@@ -315,7 +315,6 @@ function bk_evaluate()
     if round_traded or held_any() then return out end
     if round.time_left_sec < min_tl or round.time_left_sec > max_tl then return out end
 
-    -- Cross-asset open spot alignment count (>= 5 bps)
     local up_ag5, dn_ag5 = 0, 0
     for _, a in ipairs({"BTC", "ETH", "SOL", "XRP"}) do
         local r = spot_open_ret_bps(a, spot_now[a])
@@ -360,7 +359,7 @@ function bk_evaluate()
                                 local agree5 = is_up and up_ag5 or dn_ag5
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if vol60 <= 30.0 and drop_round >= 0.02 and s_open >= 6.0 then signal_ok = true end
+                                if is_up == false and (vol60 <= 30.0 and sr60 >= 0.0) then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok then
                                     local score = (1.0 - bid) * 100.0 + s_open * 0.5 + sr60
@@ -381,7 +380,7 @@ function bk_evaluate()
         out.entries[1] = {
             token = best_cand.token,
             price = best_cand.price,
-            reason = "mid-dip-snapback-v3",
+            reason = "mid-dip-snapback-maker",
         }
     end
     return out

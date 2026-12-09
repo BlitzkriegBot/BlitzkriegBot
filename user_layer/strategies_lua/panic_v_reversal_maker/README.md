@@ -1,8 +1,3 @@
 # panic_v_reversal_maker
 
-- **策略原型**：尾盘强势反弹（Late-Round Strong Rebound & Spot Momentum Maker）
-- **价格带 / 窗口**：`0.80–0.94` · `20–100s` · `spread <= 0.03`
-- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
-  - 训练集：1,171 笔，胜率 **90.4%**（BE 87.9%），PF **1.31**，净利 `+$`3,516（`+2.69σ`）
-  - 盲测集：590 笔，胜率 **91.2%**（BE 88.1%），PF **1.41**，净利 `+$`2,125，最大回撤 `$`367（`+2.31σ`）
-  - 27 天全量：1,761 笔，胜率 **90.7%**，PF **1.34**，净利 `+$`5,641
+Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=ALL, Dir=BOTH): enters 0.85-0.96 during 90-240s left when btc_sr60 >= 3.0 and eth_sr60 >= 3.0.

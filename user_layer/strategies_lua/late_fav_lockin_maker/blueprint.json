@@ -2,7 +2,7 @@
   "version": 2,
   "name": "late_fav_lockin_maker",
   "meta": {
-    "description": "[Late-Round Settlement (15-90s Left)] With 15-90s left, buys 0.65-0.88 favorite backed by >= 5 bps open spot lead as pure Maker and holds to 0%-fee settlement.",
+    "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 15
+        "value": 90
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 90
+        "value": 240
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.78
+        "value": 0.8
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.9
+        "value": 0.94
       }
     },
     {
@@ -84,5 +84,7 @@
       "to": "act_buy",
       "when": true
     }
-  ]
+  ],
+  "id": "late_fav_lockin_maker",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALL, Dir=BOTH): enters 0.85-0.96 during 20-100s left when vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0."
 }

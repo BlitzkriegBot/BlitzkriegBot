@@ -1,0 +1,54 @@
+{
+  "name": "panic_alt_both_crush_20s_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "6254eca3a8370332abf44be305d4d63473e189ae1ca579809e3a5eab83e2aeaf",
+  "author": "BlitzkriegBot",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=ALT, Dir=BOTH): enters 0.75-0.88 during 20-100s left when s_open >= 12.0 and sr60 >= 5.0.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 90
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.75",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.88",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "20",
+      "min": "10",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "100",
+      "min": "30",
+      "max": "280"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

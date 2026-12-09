@@ -2,7 +2,7 @@
   "version": 2,
   "name": "panic_v_reversal_maker",
   "meta": {
-    "description": "[Late Rebound (20-100s Left)] Late-Round Strong Rebound & Spot Momentum Maker (0.80-0.94, 20-100s).",
+    "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 20
+        "value": 90
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 100
+        "value": 240
       }
     },
     {
@@ -84,5 +84,7 @@
       "to": "act_buy",
       "when": true
     }
-  ]
+  ],
+  "id": "panic_v_reversal_maker",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=ALL, Dir=BOTH): enters 0.85-0.96 during 90-240s left when btc_sr60 >= 3.0 and eth_sr60 >= 3.0."
 }

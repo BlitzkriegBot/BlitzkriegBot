@@ -1,42 +1,42 @@
 {
   "name": "elevated_btc_30s_vol_lead_maker",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "202bd3ae010199733944d900b7df359092b829573fb598420b436e61fe8f1402",
+  "sha256": "3f1f8ecc12373ee6596354e6b22675f59e68ca829b1e987d9d2a9afb2adda302",
   "author": "BlitzkriegBot",
-  "description": "Single-best-asset elevated volatility BTC-lead maker: enters 0.85-0.96 when 3m volatility >= 20 bps, BTC 1m return >= 3 bps, and asset open lead >= 8 bps.",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=ALT, Dir=BOTH): enters 0.80-0.92 during 150-260s left when vol60 >= 18.0 and agree5 >= 3 and s_open >= 10.0.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 90
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.85",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.96",
+      "default": "0.92",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "45",
+      "default": "150",
       "min": "10",
-      "max": "110"
+      "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "180",
+      "default": "260",
       "min": "30",
-      "max": "120"
+      "max": "280"
     },
     "max_spread": {
       "type": "decimal",

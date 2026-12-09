@@ -1,8 +1,3 @@
 # panic_spot_crush_maker
 
-- **策略原型**：现货偏移加速突破（Spot-Open Offset & 1m Acceleration Breakout Maker）
-- **价格带 / 窗口**：`0.80–0.94` · `90–240s` · `spread <= 0.03`
-- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
-  - 训练集：1,858 笔，胜率 **90.2%**（BE 87.7%），PF **1.29**，净利 `+$`5,213（`+3.24σ`）
-  - 盲测集：1,241 笔，胜率 **89.5%**（BE 87.4%），PF **1.22**，净利 `+$`2,920，最大回撤 `$`1,093（`+2.21σ`）
-  - 27 天全量：3,099 笔，胜率 **89.9%**，PF **1.26**，净利 `+$`8,132
+Orthogonal 27d-verified single-best-asset 5m Maker (Panic / Extreme Volatility, Asset=ALL, Dir=UP): enters 0.85-0.96 during 150-260s left when drop_round >= 0.02 and s_open >= 10.0.

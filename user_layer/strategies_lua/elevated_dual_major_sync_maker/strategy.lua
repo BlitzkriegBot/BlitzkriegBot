@@ -1,8 +1,8 @@
--- elevated_dual_major_sync_maker — Elevated Pure-Majors (BTC/ETH) Dual-Sync Late Maker (v3)
--- Regime: Elevated / High Volatility (15-60s Left, BTC & ETH Only)
--- Single-best-asset BTC/ETH-only dual-major late sync: enters 0.78-0.90 in final 15-60s when both BTC and ETH 1m spot returns >= 2 bps in the same direction.
--- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind):
---   Train: n=237, WR=89.9%, PF=1.66, Net=+$1,590 | Blind: n=94, WR=93.6% (BE 84.6%), PF=2.71, Net=+$1,028, MaxDD=$403, z=+2.42σ
+-- elevated_dual_major_sync_maker — Elevated / High Volatility ALL BOTH elev_dual Maker
+-- Regime: Elevated / High Volatility | Asset: ALL | Direction: BOTH
+-- Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=ALL, Dir=BOTH): enters 0.78-0.90 during 20-100s left when btc_sr60 >= 2.0 and eth_sr60 >= 2.0.
+-- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind, Single-Best-Asset):
+--   Train: n=640, WR=88.0%, PF=1.38, Net=+2891 | Blind: n=341, WR=89.7% (BE 84.8%), PF=1.58, Net=+2017, MaxDD=$421, z=+2.54σ
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -298,8 +298,8 @@ function bk_evaluate()
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.78)
     local max_px = num_param(params, "max_px", 0.90)
-    local min_tl = int_param(params, "min_time_left", 15)
-    local max_tl = int_param(params, "max_time_left", 60)
+    local min_tl = int_param(params, "min_time_left", 20)
+    local max_tl = int_param(params, "max_time_left", 100)
     local max_spread = num_param(params, "max_spread", 0.03)
 
     local markets = bk.markets()
@@ -315,7 +315,6 @@ function bk_evaluate()
     if round_traded or held_any() then return out end
     if round.time_left_sec < min_tl or round.time_left_sec > max_tl then return out end
 
-    -- Cross-asset open spot alignment count (>= 5 bps)
     local up_ag5, dn_ag5 = 0, 0
     for _, a in ipairs({"BTC", "ETH", "SOL", "XRP"}) do
         local r = spot_open_ret_bps(a, spot_now[a])
@@ -360,7 +359,7 @@ function bk_evaluate()
                                 local agree5 = is_up and up_ag5 or dn_ag5
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if (asset == "BTC" or asset == "ETH") and btc_sr60 >= 2.0 and eth_sr60 >= 2.0 then signal_ok = true end
+                                if (btc_sr60 >= 2.0 and eth_sr60 >= 2.0) then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok then
                                     local score = (1.0 - bid) * 100.0 + s_open * 0.5 + sr60
@@ -381,7 +380,7 @@ function bk_evaluate()
         out.entries[1] = {
             token = best_cand.token,
             price = best_cand.price,
-            reason = "elevated-dual-major-sync-v3",
+            reason = "elevated-dual-major-sync-maker",
         }
     end
     return out

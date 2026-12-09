@@ -177,20 +177,20 @@ def eval_rule(by_slot, pred, single_best: bool = False):
                 for r in rows:
                     if pred(r):
                         score = (1.0 - r[2]) * 100.0 + r[3] * 0.5 + r[4]
-                        cands.append((r[1], score, r[2], r[15] == r[16], asset))
+                        cands.append((r[1], score, r[2], r[15] == r[16], asset, r[15]))
                         break
             if cands:
                 max_tl = max(c[0] for c in cands)
                 near = [c for c in cands if max_tl - c[0] <= 15]
                 chosen = max(near, key=lambda c: c[1])
                 trades.append((chosen[2], chosen[3]))
-                hit_keys.add((slot, chosen[4]))
+                hit_keys.add((slot, chosen[4], chosen[5]))
         else:
             for asset, rows in by_slot[slot]:
                 for r in rows:
                     if pred(r):
                         trades.append((r[2], r[15] == r[16]))
-                        hit_keys.add((slot, asset))
+                        hit_keys.add((slot, asset, r[15]))
                         break
     return calc_stats(trades), hit_keys
 
@@ -226,6 +226,13 @@ def parse_lua_strategy(strat_dir: Path):
     ag5_lo = int(x.group(1)) if (x := re.search(r"\bagree5\s*>=\s*([0-9]+)", sig)) else 0
     alt_only = ('"SOL"' in sig and '"XRP"' in sig)
     maj_only = ('"BTC"' in sig and '"ETH"' in sig)
+    single_asset = None
+    if not alt_only and not maj_only:
+        ma = re.search(r'asset\s*==\s*"(BTC|ETH|SOL|XRP)"', sig)
+        if ma:
+            single_asset = ma.group(1)
+    up_only = "is_up == true" in sig
+    dn_only = "is_up == false" in sig
 
     def pred(r):
         if not (min_px <= r[2] <= max_px and min_tl <= r[1] <= max_tl):
@@ -241,6 +248,12 @@ def parse_lua_strategy(strat_dir: Path):
         if alt_only and r[0] not in ("SOL", "XRP"):
             return False
         if maj_only and r[0] not in ("BTC", "ETH"):
+            return False
+        if single_asset is not None and r[0] != single_asset:
+            return False
+        if up_only and r[15] is not True:
+            return False
+        if dn_only and r[15] is not False:
             return False
         return True
 

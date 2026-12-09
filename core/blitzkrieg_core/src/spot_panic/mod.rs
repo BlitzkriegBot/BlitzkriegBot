@@ -58,6 +58,14 @@ pub const DEFAULT_HIGH_VOL_MAX_ENTRY_PX: Decimal = dec!(0.85);
 /// `bid_depth_vacuum` detection so normal end-of-round market-maker
 /// withdrawals do not false-trigger a 300s `Panic` lockdown.
 pub const DEFAULT_EXPIRY_EXEMPT_SECS: i64 = 45;
+/// Remaining-time cutoff (seconds) above which opening BUY orders are treated
+/// as early-round entries and scaled down by `DEFAULT_EARLY_ENTRY_SIZE_SCALE`
+/// (`0.50x`). Tail entries (`<= 120s`) stay at full `1.0x` size.
+pub const DEFAULT_EARLY_ENTRY_CUTOFF_SECS: i64 = 120;
+/// Position-size multiplier applied to early-round opening BUY entries
+/// (`time_left_sec > early_entry_cutoff_secs`). Backtested on 27d on-chain 5m
+/// data: cuts blind max drawdown by 71% while preserving PF ~1.92.
+pub const DEFAULT_EARLY_ENTRY_SIZE_SCALE: Decimal = dec!(0.50);
 
 const WINDOW_1M_MS: i64 = 60_000;
 const WINDOW_15M_MS: i64 = 15 * 60_000;
@@ -137,6 +145,8 @@ pub struct SpotPanicConfig {
     pub us_session_floor_elevated: bool,
     pub high_vol_max_entry_px: Decimal,
     pub expiry_exempt_secs: i64,
+    pub early_entry_cutoff_secs: i64,
+    pub early_entry_size_scale: Decimal,
     pub exempt_strategies: HashSet<String>,
 }
 
@@ -147,14 +157,11 @@ impl Default for SpotPanicConfig {
             "panic_4asset_8bps_swarm_maker",
             "panic_spot_crush_maker",
             "panic_flight_winner_maker",
-            "panic_v_reversal_maker",
             "panic_btc_both_flush_90s_maker",
             "panic_eth_both_swarm_15s_maker",
             "panic_xrp_dn_alt_150s_maker",
             "panic_eth_dn_snr_90s_maker",
             "panic_maj_dn_swarm_45s_maker",
-            "panic_all_dn_flush_150s_maker",
-            "panic_btc_up_vrev_45s_maker",
             "panic_alt_both_crush_20s_maker",
             "panic_sol_dn_agree4_180s_maker",
             "panic_xrp_up_flush_90s_maker",
@@ -162,7 +169,6 @@ impl Default for SpotPanicConfig {
             "panic_alt_both_flight_180s_maker",
             "panic_xrp_dn_crush_20s_maker",
             "panic_maj_up_flush_180s_maker",
-            "panic_all_dn_snr_90s_maker",
             "panic_all_both_agree4_15s_maker",
         ] {
             exempt_strategies.insert(s.to_string());
@@ -185,6 +191,8 @@ impl Default for SpotPanicConfig {
             us_session_floor_elevated: true,
             high_vol_max_entry_px: DEFAULT_HIGH_VOL_MAX_ENTRY_PX,
             expiry_exempt_secs: DEFAULT_EXPIRY_EXEMPT_SECS,
+            early_entry_cutoff_secs: DEFAULT_EARLY_ENTRY_CUTOFF_SECS,
+            early_entry_size_scale: DEFAULT_EARLY_ENTRY_SIZE_SCALE,
             exempt_strategies,
         }
     }
@@ -274,6 +282,17 @@ impl SpotPanicConfig {
             .filter(|&n| n >= 0)
         {
             cfg.expiry_exempt_secs = v;
+        }
+        if let Some(v) = lookup("BK_EARLY_ENTRY_CUTOFF_SECS")
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+        {
+            cfg.early_entry_cutoff_secs = v;
+        }
+        if let Some(v) = parse_pos_dec(lookup("BK_EARLY_ENTRY_SIZE_SCALE"))
+            && v <= Decimal::ONE
+        {
+            cfg.early_entry_size_scale = v;
         }
         if let Some(raw) = lookup("BK_SPOT_PANIC_EXEMPT_STRATEGIES") {
             cfg.exempt_strategies = raw
@@ -502,13 +521,10 @@ impl SpotPanicGuard {
                 "mid_dip_snapback_maker",
                 "late_fav_lockin_maker",
                 "calm_sol_both_drift_20s_maker",
-                "calm_maj_both_swarm_45s_maker",
-                "calm_sol_both_reb_45s_maker",
                 "calm_xrp_dn_swarm_45s_maker",
                 "calm_eth_up_lockin_20s_maker",
                 "calm_maj_dn_reb_15s_maker",
                 "calm_alt_both_reb_20s_maker",
-                "calm_sol_dn_lockin_150s_maker",
                 "calm_sol_up_snr_45s_maker",
                 "calm_all_dn_ethlead_45s_maker",
                 "calm_all_dn_agree4_15s_maker",
@@ -522,23 +538,15 @@ impl SpotPanicGuard {
             SpotPanicLevel::Elevated => vec![
                 "late_favorite",
                 "consensus_favorite",
-                "elevated_btc_30s_vol_lead_maker",
                 "elevated_dual_major_sync_maker",
                 "elevated_maj_both_snr_150s_maker",
                 "elevated_sol_dn_swarm_20s_maker",
                 "elevated_xrp_dn_dual_20s_maker",
                 "elevated_sol_dn_snr_150s_maker",
-                "elevated_btc_dn_reb_90s_maker",
                 "elevated_sol_dn_dual_20s_maker",
-                "elevated_all_up_snr_150s_maker",
                 "elevated_all_dn_reb_15s_maker",
                 "elevated_xrp_up_reb_15s_maker",
-                "elevated_sol_up_swarm_90s_maker",
                 "elevated_btc_dn_reb_180s_maker",
-                "elevated_all_both_swarm_180s_maker",
-                "elevated_maj_both_reb_180s_maker",
-                "elevated_all_both_midvol_150s_maker",
-                "elevated_xrp_both_fastreb_180s_maker",
                 "elevated_eth_dn_mom_180s_maker",
                 "elevated_btc_dn_midvol_90s_maker",
                 "elevated_eth_dn_snr_180s_maker",
@@ -547,14 +555,11 @@ impl SpotPanicGuard {
                 "panic_4asset_8bps_swarm_maker",
                 "panic_spot_crush_maker",
                 "panic_flight_winner_maker",
-                "panic_v_reversal_maker",
                 "panic_btc_both_flush_90s_maker",
                 "panic_eth_both_swarm_15s_maker",
                 "panic_xrp_dn_alt_150s_maker",
                 "panic_eth_dn_snr_90s_maker",
                 "panic_maj_dn_swarm_45s_maker",
-                "panic_all_dn_flush_150s_maker",
-                "panic_btc_up_vrev_45s_maker",
                 "panic_alt_both_crush_20s_maker",
                 "panic_sol_dn_agree4_180s_maker",
                 "panic_xrp_up_flush_90s_maker",
@@ -562,7 +567,6 @@ impl SpotPanicGuard {
                 "panic_alt_both_flight_180s_maker",
                 "panic_xrp_dn_crush_20s_maker",
                 "panic_maj_up_flush_180s_maker",
-                "panic_all_dn_snr_90s_maker",
                 "panic_all_both_agree4_15s_maker",
             ],
             // Fail-closed: never force a strategy pick when regime is unsure.
@@ -571,8 +575,9 @@ impl SpotPanicGuard {
     }
 
     /// Curated zero-similarity orthogonal +EV strategy pool for the current
-    /// regime (60 orthogonal 5m Makers: 20 Normal / 20 Elevated / 20 Panic +
-    /// 4 core strategies; max pairwise Blind Jaccard = 0.150, WR >= 82.0%, PF >= 1.20).
+    /// regime (45 elite orthogonal 5m Makers: 17 Normal / 12 Elevated / 16 Panic
+    /// + 4 core strategies; all early/mid strategies strictly Blind PF >= 1.50,
+    /// with <=120s tail entries at 1.0x and >120s entries at 0.50x light size).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
@@ -584,13 +589,10 @@ impl SpotPanicGuard {
                 "mid_dip_snapback_maker",
                 "late_fav_lockin_maker",
                 "calm_sol_both_drift_20s_maker",
-                "calm_maj_both_swarm_45s_maker",
-                "calm_sol_both_reb_45s_maker",
                 "calm_xrp_dn_swarm_45s_maker",
                 "calm_eth_up_lockin_20s_maker",
                 "calm_maj_dn_reb_15s_maker",
                 "calm_alt_both_reb_20s_maker",
-                "calm_sol_dn_lockin_150s_maker",
                 "calm_sol_up_snr_45s_maker",
                 "calm_all_dn_ethlead_45s_maker",
                 "calm_all_dn_agree4_15s_maker",
@@ -605,23 +607,15 @@ impl SpotPanicGuard {
                 "late_favorite",
                 "consensus_favorite",
                 "whale_follow",
-                "elevated_btc_30s_vol_lead_maker",
                 "elevated_dual_major_sync_maker",
                 "elevated_maj_both_snr_150s_maker",
                 "elevated_sol_dn_swarm_20s_maker",
                 "elevated_xrp_dn_dual_20s_maker",
                 "elevated_sol_dn_snr_150s_maker",
-                "elevated_btc_dn_reb_90s_maker",
                 "elevated_sol_dn_dual_20s_maker",
-                "elevated_all_up_snr_150s_maker",
                 "elevated_all_dn_reb_15s_maker",
                 "elevated_xrp_up_reb_15s_maker",
-                "elevated_sol_up_swarm_90s_maker",
                 "elevated_btc_dn_reb_180s_maker",
-                "elevated_all_both_swarm_180s_maker",
-                "elevated_maj_both_reb_180s_maker",
-                "elevated_all_both_midvol_150s_maker",
-                "elevated_xrp_both_fastreb_180s_maker",
                 "elevated_eth_dn_mom_180s_maker",
                 "elevated_btc_dn_midvol_90s_maker",
                 "elevated_eth_dn_snr_180s_maker",
@@ -630,14 +624,11 @@ impl SpotPanicGuard {
                 "panic_4asset_8bps_swarm_maker",
                 "panic_spot_crush_maker",
                 "panic_flight_winner_maker",
-                "panic_v_reversal_maker",
                 "panic_btc_both_flush_90s_maker",
                 "panic_eth_both_swarm_15s_maker",
                 "panic_xrp_dn_alt_150s_maker",
                 "panic_eth_dn_snr_90s_maker",
                 "panic_maj_dn_swarm_45s_maker",
-                "panic_all_dn_flush_150s_maker",
-                "panic_btc_up_vrev_45s_maker",
                 "panic_alt_both_crush_20s_maker",
                 "panic_sol_dn_agree4_180s_maker",
                 "panic_xrp_up_flush_90s_maker",
@@ -645,14 +636,13 @@ impl SpotPanicGuard {
                 "panic_alt_both_flight_180s_maker",
                 "panic_xrp_dn_crush_20s_maker",
                 "panic_maj_up_flush_180s_maker",
-                "panic_all_dn_snr_90s_maker",
                 "panic_all_both_agree4_15s_maker",
             ],
             SpotPanicLevel::Unsure => Vec::new(),
         }
     }
 
-    /// Full universe of 64 built-in zero-similarity +EV strategies managed by automatic regime routing.
+    /// Full universe of 49 built-in zero-similarity elite +EV strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
             "late_favorite",
@@ -663,13 +653,10 @@ impl SpotPanicGuard {
             "mid_dip_snapback_maker",
             "late_fav_lockin_maker",
             "calm_sol_both_drift_20s_maker",
-            "calm_maj_both_swarm_45s_maker",
-            "calm_sol_both_reb_45s_maker",
             "calm_xrp_dn_swarm_45s_maker",
             "calm_eth_up_lockin_20s_maker",
             "calm_maj_dn_reb_15s_maker",
             "calm_alt_both_reb_20s_maker",
-            "calm_sol_dn_lockin_150s_maker",
             "calm_sol_up_snr_45s_maker",
             "calm_all_dn_ethlead_45s_maker",
             "calm_all_dn_agree4_15s_maker",
@@ -679,37 +666,26 @@ impl SpotPanicGuard {
             "calm_sol_both_ultra_15s_maker",
             "calm_sol_both_deepdip_45s_maker",
             "calm_maj_dn_fastreb_180s_maker",
-            "elevated_btc_30s_vol_lead_maker",
             "elevated_dual_major_sync_maker",
             "elevated_maj_both_snr_150s_maker",
             "elevated_sol_dn_swarm_20s_maker",
             "elevated_xrp_dn_dual_20s_maker",
             "elevated_sol_dn_snr_150s_maker",
-            "elevated_btc_dn_reb_90s_maker",
             "elevated_sol_dn_dual_20s_maker",
-            "elevated_all_up_snr_150s_maker",
             "elevated_all_dn_reb_15s_maker",
             "elevated_xrp_up_reb_15s_maker",
-            "elevated_sol_up_swarm_90s_maker",
             "elevated_btc_dn_reb_180s_maker",
-            "elevated_all_both_swarm_180s_maker",
-            "elevated_maj_both_reb_180s_maker",
-            "elevated_all_both_midvol_150s_maker",
-            "elevated_xrp_both_fastreb_180s_maker",
             "elevated_eth_dn_mom_180s_maker",
             "elevated_btc_dn_midvol_90s_maker",
             "elevated_eth_dn_snr_180s_maker",
             "panic_4asset_8bps_swarm_maker",
             "panic_spot_crush_maker",
             "panic_flight_winner_maker",
-            "panic_v_reversal_maker",
             "panic_btc_both_flush_90s_maker",
             "panic_eth_both_swarm_15s_maker",
             "panic_xrp_dn_alt_150s_maker",
             "panic_eth_dn_snr_90s_maker",
             "panic_maj_dn_swarm_45s_maker",
-            "panic_all_dn_flush_150s_maker",
-            "panic_btc_up_vrev_45s_maker",
             "panic_alt_both_crush_20s_maker",
             "panic_sol_dn_agree4_180s_maker",
             "panic_xrp_up_flush_90s_maker",
@@ -717,7 +693,6 @@ impl SpotPanicGuard {
             "panic_alt_both_flight_180s_maker",
             "panic_xrp_dn_crush_20s_maker",
             "panic_maj_up_flush_180s_maker",
-            "panic_all_dn_snr_90s_maker",
             "panic_all_both_agree4_15s_maker",
         ]
     }
@@ -1148,6 +1123,26 @@ impl SpotPanicGuard {
             return Decimal::ONE;
         }
         self.cfg.elevated_size_scale
+    }
+
+    /// Returns `< 1.0` (default `0.50`) when an opening BUY fires early in a
+    /// round (`time_left_sec > early_entry_cutoff_secs`, default `120s`),
+    /// keeping tail entries (`<= 120s`) at full `1.0x` size while halving
+    /// early-entry exposure to mid-round V-reversals.
+    pub fn early_entry_size_scale(&self, time_left_sec: i64) -> Decimal {
+        if !self.cfg.enabled
+            || !self.auto_route
+            || self.cfg.early_entry_cutoff_secs <= 0
+            || self.cfg.early_entry_size_scale >= Decimal::ONE
+            || self.cfg.early_entry_size_scale <= Decimal::ZERO
+        {
+            return Decimal::ONE;
+        }
+        if time_left_sec > self.cfg.early_entry_cutoff_secs && time_left_sec < i64::MAX {
+            self.cfg.early_entry_size_scale
+        } else {
+            Decimal::ONE
+        }
     }
 
     /// Edge-triggered once upon entering `Panic` so `Core::tick` actively

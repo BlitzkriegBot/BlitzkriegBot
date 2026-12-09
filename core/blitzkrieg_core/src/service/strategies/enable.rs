@@ -770,10 +770,10 @@ mod auto_route_tests {
         {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
-                "late_favorite",
-                "consensus_favorite",
-                "whale_follow",
                 "calm_late_lockin_maker",
+                "midlow_sol_dn_ag4_maker",
+                "midhi_maj_dn_calm_sl_maker",
+                "pair_btc_tight_5m_maker",
                 "panic_flight_winner_maker",
                 "panic_spot_crush_maker",
                 "twap_sniper",
@@ -790,16 +790,16 @@ mod auto_route_tests {
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime: enables +EV core + verified calm/mid maker strategies,
+        // Normal regime: enables balanced-36 Normal makers (calm + midlow + midhi SL + pair),
         // disables panic-only & non-target twap_sniper, and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
         let en1 = core.enabled_strategy_names();
-        assert!(en1.contains(&"late_favorite".to_string()));
-        assert!(en1.contains(&"consensus_favorite".to_string()));
-        assert!(en1.contains(&"whale_follow".to_string()));
         assert!(en1.contains(&"calm_late_lockin_maker".to_string()));
+        assert!(en1.contains(&"midlow_sol_dn_ag4_maker".to_string()));
+        assert!(en1.contains(&"midhi_maj_dn_calm_sl_maker".to_string()));
+        assert!(en1.contains(&"pair_btc_tight_5m_maker".to_string()));
         assert!(!en1.contains(&"panic_flight_winner_maker".to_string()));
         assert!(!en1.contains(&"panic_spot_crush_maker".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
@@ -811,11 +811,13 @@ mod auto_route_tests {
             .on_spot("BTC", dec!(58500), t0 + 1_000);
         core.tick(t0 + 1_000).expect("tick");
         let en2 = core.enabled_strategy_names();
-        assert!(!en2.contains(&"late_favorite".to_string()));
         assert!(!en2.contains(&"calm_late_lockin_maker".to_string()));
+        assert!(!en2.contains(&"midlow_sol_dn_ag4_maker".to_string()));
+        assert!(!en2.contains(&"midhi_maj_dn_calm_sl_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_flight_winner_maker".to_string()));
         assert!(en2.contains(&"panic_spot_crush_maker".to_string()));
+        assert!(en2.contains(&"pair_btc_tight_5m_maker".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
         // At +1800s (30m), Panic steps down to Elevated while the -2.5% 1h drawdown is still inside the 1h window.
@@ -829,8 +831,10 @@ mod auto_route_tests {
         // Once the 1h window cools (>3600s), tick recovers back to Normal -> re-enables normal makers!
         core.tick(t0 + 3_662_000).expect("tick");
         let en3 = core.enabled_strategy_names();
-        assert!(en3.contains(&"late_favorite".to_string()));
         assert!(en3.contains(&"calm_late_lockin_maker".to_string()));
+        assert!(en3.contains(&"midlow_sol_dn_ag4_maker".to_string()));
+        assert!(en3.contains(&"midhi_maj_dn_calm_sl_maker".to_string()));
+        assert!(en3.contains(&"pair_btc_tight_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_flight_winner_maker".to_string()));
         assert!(!en3.contains(&"panic_spot_crush_maker".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));

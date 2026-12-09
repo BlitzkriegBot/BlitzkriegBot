@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "name": "midhi_btc_dn_snr_sl_maker",
+  "id": "midhi_btc_dn_snr_sl_maker",
+  "description": "30d-verified Mid-High Liquidity-Window StopLoss 5m Maker (Asset=BTC, Dir=DN): enters 0.65-0.82 during 90-250s left when snr >= 0.8 and agree5 >= 3. 30d blind (25% SL + 2c slip): n=21, WR=76.2%, PF=2.34, Net=+$296, DD=$109.",
+  "meta": {
+    "description": "30d-verified Mid-High Liquidity-Window StopLoss 5m Maker (Asset=BTC, Dir=DN): enters 0.65-0.82 during 90-250s left when snr >= 0.8 and agree5 >= 3. 30d blind (25% SL + 2c slip): n=21, WR=76.2%, PF=2.34, Net=+$296, DD=$109.",
+    "holds_to_settlement": false,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 60
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 250
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.45
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.8
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.08
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ]
+}

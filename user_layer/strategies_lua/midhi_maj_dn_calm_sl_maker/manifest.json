@@ -1,0 +1,54 @@
+{
+  "name": "midhi_maj_dn_calm_sl_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "e58dc7a15d65bb8a66a1fa7a7069e28d8b642ec79b4f3cf12e408d55f9e1606e",
+  "author": "BlitzkriegBot",
+  "description": "30d-verified Mid-High Liquidity-Window StopLoss 5m Maker (Asset=MAJ, Dir=DN): enters 0.60-0.82 during 90-250s left when vol60 <= 25.0 and s_open >= 10.0. 30d blind (25% SL + 2c slip): n=174, WR=74.1%, PF=1.57, Net=+$1659, DD=$234.",
+  "holds_to_settlement": false,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 90
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.60",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.82",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "90",
+      "min": "10",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "250",
+      "min": "30",
+      "max": "280"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

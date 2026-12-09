@@ -211,7 +211,11 @@ fn bare_sql_writers_do_not_grow() {
     //       persisted strategy authorization so restart stays disarmed).
     //   shadow_evolution/promotion.rs `save_kernel_meta` — process-scoped switch,
     //       no StoreApi face (T0: kernel-meta domain).
+    //   ipc/server/handlers/system.rs `save_kernel_meta` — process-scoped CLOB
+    //       heartbeat switch (`POLYMARKET_HEARTBEAT_META`), no StoreApi face
+    //       (T0: kernel-meta domain).
     let expected: BTreeSet<(&str, &str)> = [
+        ("ipc/server/handlers/system.rs", "save_kernel_meta"),
         ("service/assembly_boot.rs", "save_account_row"),
         ("service/assembly_boot.rs", "save_credential_names"),
         ("service/assembly_boot.rs", "save_setting"),

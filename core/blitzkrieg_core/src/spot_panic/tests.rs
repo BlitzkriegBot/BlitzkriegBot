@@ -13,9 +13,12 @@ fn btc_1m_drop_over_2pct_triggers_panic_within_1s_halts_normal_and_routes_exempt
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert_eq!(g.regime_wire_name(), "extreme_panic");
     assert!(g.confidence_index(t0 + 600) < 35);
-    assert!(g.blocks_new_entry("late_favorite", t0 + 600).is_some());
     assert!(
-        g.blocks_new_entry("panic_spot_crush_maker", t0 + 600)
+        g.blocks_new_entry("calm_late_lockin_maker", t0 + 600)
+            .is_some()
+    );
+    assert!(
+        g.blocks_new_entry("panic_flight_winner_maker", t0 + 600)
             .is_none()
     );
     assert!(
@@ -158,9 +161,12 @@ fn elevated_volatility_scales_opening_size_without_halting() {
     g.on_spot("BTC", dec!(59280), t0 + 20_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert_eq!(g.regime_wire_name(), "low_liquidity");
-    assert!(g.blocks_new_entry("late_favorite", t0 + 20_000).is_none());
-    assert_eq!(g.size_scale_for("late_favorite"), dec!(0.50));
-    assert_eq!(g.size_scale_for("panic_spot_crush_maker"), Decimal::ONE);
+    assert!(
+        g.blocks_new_entry("calm_late_lockin_maker", t0 + 20_000)
+            .is_none()
+    );
+    assert_eq!(g.size_scale_for("calm_late_lockin_maker"), dec!(0.50));
+    assert_eq!(g.size_scale_for("panic_flight_winner_maker"), Decimal::ONE);
 }
 
 #[test]
@@ -338,10 +344,10 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     g.on_spot("BTC", dec!(59280), t0 + 10_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.85), "elevated_btc_30s_vol_lead_maker")
+        g.blocks_high_vol_entry_price(dec!(0.85), "elevated_sol_dn_swarm_20s_maker")
             .is_none()
     );
-    let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_btc_30s_vol_lead_maker");
+    let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_sol_dn_swarm_20s_maker");
     assert!(
         blocked
             .as_deref()
@@ -352,11 +358,11 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     g.on_spot("BTC", dec!(58000), t0 + 11_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.85), "panic_spot_crush_maker")
+        g.blocks_high_vol_entry_price(dec!(0.85), "panic_flight_winner_maker")
             .is_none()
     );
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.88), "panic_spot_crush_maker")
+        g.blocks_high_vol_entry_price(dec!(0.88), "panic_flight_winner_maker")
             .is_some()
     );
 
@@ -371,7 +377,7 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     assert_eq!(g_off.level(), SpotPanicLevel::Panic);
     assert!(
         g_off
-            .blocks_high_vol_entry_price(dec!(0.92), "panic_spot_crush_maker")
+            .blocks_high_vol_entry_price(dec!(0.92), "panic_flight_winner_maker")
             .is_none()
     );
 }
@@ -403,4 +409,35 @@ fn early_entry_light_sizing_scales_only_above_120s() {
     });
     assert_eq!(g_custom.early_entry_size_scale(maker, 91), dec!(0.40));
     assert_eq!(g_custom.early_entry_size_scale(maker, 90), Decimal::ONE);
+}
+
+#[test]
+fn payoff_size_scale_shrinks_high_price_negative_odds_entries() {
+    let mut g = SpotPanicGuard::default();
+    let maker = "calm_late_lockin_maker";
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.45)), Decimal::ONE);
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.65)), Decimal::ONE);
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.70)), dec!(0.75));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.75)), dec!(0.75));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.80)), dec!(0.50));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.85)), dec!(0.50));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.86)), dec!(0.30));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.94)), dec!(0.30));
+    // Non-maker core/synthetic strategies stay untouched.
+    assert_eq!(
+        g.payoff_size_scale("late_favorite", dec!(0.92)),
+        Decimal::ONE
+    );
+    assert_eq!(g.payoff_size_scale("dummy", dec!(0.92)), Decimal::ONE);
+
+    // Turning auto_route off disables scaling.
+    g.set_auto_route(false);
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.92)), Decimal::ONE);
+
+    // Explicit env disable switch.
+    let g_off = SpotPanicGuard::from_env_lookup(|k| match k {
+        "BK_PAYOFF_SIZING_ENABLED" => Some("false".into()),
+        _ => None,
+    });
+    assert_eq!(g_off.payoff_size_scale(maker, dec!(0.92)), Decimal::ONE);
 }

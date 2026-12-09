@@ -771,11 +771,13 @@ mod auto_route_tests {
             let engine = core.engine.as_mut().expect("engine installed");
             for name in [
                 "calm_late_lockin_maker",
+                "calm_maj_dn_snr_30s_maker",
+                "elevated_sol_dn_swarm_20s_maker",
                 "midlow_sol_dn_ag4_maker",
                 "midhi_maj_dn_calm_sl_maker",
                 "pair_btc_tight_5m_maker",
                 "panic_flight_winner_maker",
-                "panic_spot_crush_maker",
+                "panic_4asset_8bps_swarm_maker",
                 "twap_sniper",
                 "cross_venue_arb",
             ] {
@@ -786,22 +788,24 @@ mod auto_route_tests {
             engine.set_strategy_enabled("twap_sniper", true);
             engine.set_strategy_enabled("cross_venue_arb", true);
             engine.set_strategy_enabled("panic_flight_winner_maker", true);
-            engine.set_strategy_enabled("panic_spot_crush_maker", true);
+            engine.set_strategy_enabled("panic_4asset_8bps_swarm_maker", true);
         }
 
         let t0 = 1_700_000_000_000i64;
         // Normal regime: enables balanced-36 Normal makers (calm + midlow + midhi SL + pair),
-        // disables panic-only & non-target twap_sniper, and leaves cross_venue_arb untouched.
+        // disables elevated-only, panic-only & non-target twap_sniper, and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
         let en1 = core.enabled_strategy_names();
         assert!(en1.contains(&"calm_late_lockin_maker".to_string()));
+        assert!(en1.contains(&"calm_maj_dn_snr_30s_maker".to_string()));
         assert!(en1.contains(&"midlow_sol_dn_ag4_maker".to_string()));
         assert!(en1.contains(&"midhi_maj_dn_calm_sl_maker".to_string()));
         assert!(en1.contains(&"pair_btc_tight_5m_maker".to_string()));
+        assert!(!en1.contains(&"elevated_sol_dn_swarm_20s_maker".to_string()));
         assert!(!en1.contains(&"panic_flight_winner_maker".to_string()));
-        assert!(!en1.contains(&"panic_spot_crush_maker".to_string()));
+        assert!(!en1.contains(&"panic_4asset_8bps_swarm_maker".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
         assert!(en1.contains(&"cross_venue_arb".to_string()));
 
@@ -812,11 +816,12 @@ mod auto_route_tests {
         core.tick(t0 + 1_000).expect("tick");
         let en2 = core.enabled_strategy_names();
         assert!(!en2.contains(&"calm_late_lockin_maker".to_string()));
+        assert!(!en2.contains(&"calm_maj_dn_snr_30s_maker".to_string()));
         assert!(!en2.contains(&"midlow_sol_dn_ag4_maker".to_string()));
         assert!(!en2.contains(&"midhi_maj_dn_calm_sl_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_flight_winner_maker".to_string()));
-        assert!(en2.contains(&"panic_spot_crush_maker".to_string()));
+        assert!(en2.contains(&"panic_4asset_8bps_swarm_maker".to_string()));
         assert!(en2.contains(&"pair_btc_tight_5m_maker".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
@@ -832,11 +837,12 @@ mod auto_route_tests {
         core.tick(t0 + 3_662_000).expect("tick");
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"calm_late_lockin_maker".to_string()));
+        assert!(en3.contains(&"calm_maj_dn_snr_30s_maker".to_string()));
         assert!(en3.contains(&"midlow_sol_dn_ag4_maker".to_string()));
         assert!(en3.contains(&"midhi_maj_dn_calm_sl_maker".to_string()));
         assert!(en3.contains(&"pair_btc_tight_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_flight_winner_maker".to_string()));
-        assert!(!en3.contains(&"panic_spot_crush_maker".to_string()));
+        assert!(!en3.contains(&"panic_4asset_8bps_swarm_maker".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
     }
@@ -849,8 +855,8 @@ mod auto_route_tests {
 
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let strategies_root = manifest_dir.join("../../user_layer/strategies_lua");
-        let normal_dir = strategies_root.join("mid_dip_snapback_maker");
-        let panic_dir = strategies_root.join("panic_spot_crush_maker");
+        let normal_dir = strategies_root.join("calm_late_lockin_maker");
+        let panic_dir = strategies_root.join("panic_flight_winner_maker");
         assert!(
             normal_dir.is_dir() && panic_dir.is_dir(),
             "expected strategy packages under {}",
@@ -880,16 +886,16 @@ mod auto_route_tests {
         );
 
         let default_id = AccountId::from("default");
-        // 1. Switch to Panic-only: drops `mid_dip_snapback_maker` and rewires overrides.
-        core.rebuild_account_scopes(&default_id, &["panic_spot_crush_maker".to_string()], &[]);
-        // 2. Recover to Normal/Elevated: re-instantiates `mid_dip_snapback_maker` from disk;
+        // 1. Switch to Panic-only: drops `calm_late_lockin_maker` and rewires overrides.
+        core.rebuild_account_scopes(&default_id, &["panic_flight_winner_maker".to_string()], &[]);
+        // 2. Recover to Normal/Elevated: re-instantiates `calm_late_lockin_maker` from disk;
         //    `rebuild_account_scopes` MUST rewire `holder_stop_overrides`.
-        core.rebuild_account_scopes(&default_id, &["mid_dip_snapback_maker".to_string()], &[]);
+        core.rebuild_account_scopes(&default_id, &["calm_late_lockin_maker".to_string()], &[]);
 
         let t0 = 1_796_467_600_000i64;
         let pos = core.positions.open(
             OpenParams {
-                strategy: "mid_dip_snapback_maker".to_string(),
+                strategy: "calm_late_lockin_maker".to_string(),
                 asset: "ETH".to_string(),
                 direction: SignalDirection::Up,
                 token_id: "tok-eth-up".to_string(),

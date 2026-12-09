@@ -9,6 +9,16 @@ export const versionApi = {
     '/system/env-reload',
     { method: 'POST' },
   ),
+  heartbeatGet: () => request<{ enabled: boolean; source: 'store' | 'env' | 'default'; intervalSec: number; cancelAfterSec: number; error?: string }>(
+    '/system/heartbeat',
+  ),
+  heartbeatSet: (enabled: boolean) => request<{ ok: boolean; enabled: boolean; source: 'store' | 'env' | 'default'; intervalSec: number; cancelAfterSec: number; error?: string }>(
+    '/system/heartbeat',
+    {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    },
+  ),
   /**
    * 设置页「检查更新」按钮（VERSIONING.md §6.3）。网关只负责把请求转给内核并
    * 立即返回 —— 内核拨 GitHub 以秒计，网关的单线程接受循环绝不等它。轮询

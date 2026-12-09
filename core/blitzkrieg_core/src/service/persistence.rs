@@ -273,8 +273,13 @@ impl Core {
     pub fn enable_async_persistence(&mut self) {
         if self.async_persist.is_none() {
             let worker = std::sync::Arc::new(crate::async_persist::AsyncPersistWorker::spawn());
-            // The intent audit's per-record append rides the same writer.
+            // The intent audit, cash ledger journals, and daily-loss state all
+            // ride the same off-lock persistence writer.
             self.intent_audit.set_writer(std::sync::Arc::clone(&worker));
+            self.accounts
+                .set_async_persist(std::sync::Arc::clone(&worker));
+            self.positions
+                .set_async_persist(std::sync::Arc::clone(&worker));
             self.async_persist = Some(worker);
         }
     }

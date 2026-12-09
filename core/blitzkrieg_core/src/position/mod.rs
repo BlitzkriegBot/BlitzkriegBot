@@ -598,6 +598,13 @@ impl DailyLossStore {
     }
 
     fn save(&self, accounts: &std::collections::BTreeMap<AccountId, DailyLossState>) {
+        Self::save_to_path(&self.path, accounts);
+    }
+
+    fn save_to_path(
+        path: &std::path::Path,
+        accounts: &std::collections::BTreeMap<AccountId, DailyLossState>,
+    ) {
         let file = DailyLossFile {
             accounts: accounts
                 .iter()
@@ -609,8 +616,8 @@ impl DailyLossStore {
                 // #463: atomic rewrite. This file IS the "restart cannot launder
                 // today's losses" guarantee — a truncate-in-place write is the
                 // one crash window that defeats it.
-                if !crate::jsonl::rewrite_atomic(&self.path, text.as_bytes()) {
-                    tracing::warn!(path = %self.path.display(), "daily-loss persist failed");
+                if !crate::jsonl::rewrite_atomic(path, text.as_bytes()) {
+                    tracing::warn!(path = %path.display(), "daily-loss persist failed");
                 }
             }
             Err(e) => tracing::warn!(error = %e, "daily-loss serialize failed"),
@@ -1059,6 +1066,7 @@ pub struct PositionManager {
     /// separate field, so persistence cannot drift.
     daily_by_account: std::collections::BTreeMap<AccountId, DailyLossState>,
     daily_store: Option<DailyLossStore>,
+    async_persist: Option<std::sync::Arc<crate::async_persist::AsyncPersistWorker>>,
     /// The budget file existed but was unparseable on boot. While set, no day
     /// is stamped, `opening_equity_usd` is never re-anchored, and every new
     /// entry is refused: a corrupt daily-loss budget is fail-closed
@@ -1190,6 +1198,7 @@ impl PositionManager {
             next_id: 1,
             daily_by_account: daily,
             daily_store,
+            async_persist: None,
             daily_budget_unreadable,
             last_stop_loss_at: 0,
             exit_cooldowns: Default::default(),
@@ -1206,6 +1215,14 @@ impl PositionManager {
             holder_stop_overrides: Default::default(),
             parked_fills: Vec::new(),
         }
+    }
+
+    /// Attach the off-lock background persistence worker for daily-loss writes.
+    pub(crate) fn set_async_persist(
+        &mut self,
+        worker: std::sync::Arc<crate::async_persist::AsyncPersistWorker>,
+    ) {
+        self.async_persist = Some(worker);
     }
 
     pub fn set_config(&mut self, config: PositionConfig) {

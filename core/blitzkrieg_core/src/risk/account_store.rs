@@ -51,6 +51,9 @@ pub const TRADING_WINDOWS_SETTING: &str = "risk.trading_windows";
 pub const SHADOW_ENABLED_META: &str = "shadow_enabled";
 /// `kernel_meta` key: Shadow Evolution unattended application on/off.
 pub const SHADOW_AUTO_EVOLVE_META: &str = "shadow_auto_evolve";
+/// Polymarket CLOB 断线撤单心跳开关（`"true"` / `"false"`），默认开启；
+/// 设置页写入后同时刷新进程内 `POLYMARKET_HEARTBEAT_ENABLED`，5s 内生效无需重启。
+pub const POLYMARKET_HEARTBEAT_META: &str = "polymarket_heartbeat_enabled";
 
 /// `kernel_meta` key prefix for UI-submitted credential values:
 /// `credential.<ENV_VAR_NAME>` → AES-256-GCM sealed blob, base64-encoded

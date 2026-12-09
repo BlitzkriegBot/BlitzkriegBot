@@ -629,6 +629,16 @@ impl AccountLedgers {
         }
     }
 
+    /// Attach the off-lock persistence worker to every account's ledger.
+    pub(crate) fn set_async_persist(
+        &mut self,
+        worker: std::sync::Arc<crate::async_persist::AsyncPersistWorker>,
+    ) {
+        for ledger in self.ledgers.values_mut() {
+            ledger.set_async_persist(std::sync::Arc::clone(&worker));
+        }
+    }
+
     /// Whether ANY account's journal file FOR THIS MODE already exists on
     /// disk. The boot seed decision reads this: a deployment with journals
     /// replays them and must NOT be re-seeded (a re-seed would overwrite the

@@ -110,6 +110,18 @@ pub async fn run(
             ),
         }
     }
+    if let Ok(Some(raw)) =
+        meta_db.load_kernel_meta(crate::risk::account_store::POLYMARKET_HEARTBEAT_META)
+    {
+        match raw.trim() {
+            "true" => crate::db::credentials::sync_heartbeat_env(true),
+            "false" => crate::db::credentials::sync_heartbeat_env(false),
+            other => eprintln!(
+                "blitzkrieg-core: WARNING: kernel_meta polymarket_heartbeat_enabled=`{other}` is not \
+                 true/false — the env spelling stands"
+            ),
+        }
+    }
 
     // issue #1199 PR-2: the database opens BY DEFAULT. The path comes from
     // `db::default_db_path` — the SAME resolver the launcher's one-shot

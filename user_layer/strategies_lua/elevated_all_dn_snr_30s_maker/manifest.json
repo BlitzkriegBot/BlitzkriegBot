@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "55353dfee689bacf186b4bee7c98d24e04c90fd0ddab0797199fa3357e26ad1a",
+  "sha256": "c926f7a4a51416dfb7d6276914046a982c912cb1b4bfe1bdc5b94df02ff134a9",
   "author": "BlitzkriegBot",
   "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated, Asset=ALL, Dir=DN): enters 0.84-0.95 during 30-90s left when is_up == false and (vol60 >= 18.0 and snr >= 0.65 and s_open >= 12.0).",
   "holds_to_settlement": true,

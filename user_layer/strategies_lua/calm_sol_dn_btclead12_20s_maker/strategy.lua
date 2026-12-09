@@ -1,8 +1,8 @@
--- calm_maj_dn_reb_15s_maker — Normal / Calm MAJ DN calm_reb Maker
--- Regime: Normal / Calm | Asset: MAJ | Direction: DN
--- Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=MAJ, Dir=DN): enters 0.75-0.88 during 15-65s left when vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0.
+-- calm_sol_dn_btclead12_20s_maker — Normal / Calm SOL DN btclead12 Maker
+-- Regime: Normal / Calm | Asset: SOL | Direction: DN
+-- Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=SOL, Dir=DN): enters 0.82-0.94 during 20-100s left when asset == "SOL", is_up == false, vol60 <= 30.0, btc_open >= 12.0, s_open >= 8.0.
 -- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind, Single-Best-Asset):
---   Train: n=125, WR=90.4%, PF=2.00, Net=+1205 | Blind: n=39, WR=89.7% (BE 82.4%), PF=1.91, Net=+365, MaxDD=$236, z=+1.21σ
+--   Train: n=23, WR=95.7%, PF=2.58 | Blind: n=13, WR=100.0% (BE 90.6%), PF=99.9, Net=+136, MaxDD=$0, z=+1.16σ
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -296,10 +296,10 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.75)
-    local max_px = num_param(params, "max_px", 0.88)
-    local min_tl = int_param(params, "min_time_left", 15)
-    local max_tl = int_param(params, "max_time_left", 65)
+    local min_px = num_param(params, "min_px", 0.82)
+    local max_px = num_param(params, "max_px", 0.94)
+    local min_tl = int_param(params, "min_time_left", 20)
+    local max_tl = int_param(params, "max_time_left", 100)
     local max_spread = num_param(params, "max_spread", 0.03)
 
     local markets = bk.markets()
@@ -359,7 +359,7 @@ function bk_evaluate()
                                 local agree5 = is_up and up_ag5 or dn_ag5
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if (asset == "BTC" or asset == "ETH") and is_up == false and (vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0) then signal_ok = true end
+                                if asset == "SOL" and is_up == false and (vol60 <= 30.0 and btc_open >= 12.0 and s_open >= 8.0) then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok then
                                     local score = (1.0 - bid) * 100.0 + s_open * 0.5 + sr60
@@ -380,7 +380,7 @@ function bk_evaluate()
         out.entries[1] = {
             token = best_cand.token,
             price = best_cand.price,
-            reason = "calm-maj-dn-reb-15s-maker",
+            reason = "calm-sol-dn-btclead12-20s-maker",
         }
     end
     return out

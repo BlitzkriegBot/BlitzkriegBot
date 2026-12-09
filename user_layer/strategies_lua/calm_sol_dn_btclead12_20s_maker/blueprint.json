@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "name": "elevated_sol_both_reb_15s_maker",
+  "name": "calm_sol_dn_btclead12_20s_maker",
   "meta": {
-    "description": "[Elevated Tail (15-75s)] SOL BOTH reb Maker (0.78-0.92).",
+    "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 15
+        "value": 90
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 75
+        "value": 240
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.78
+        "value": 0.8
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.92
+        "value": 0.94
       }
     },
     {
@@ -85,6 +85,6 @@
       "when": true
     }
   ],
-  "id": "elevated_sol_both_reb_15s_maker",
-  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated, Asset=SOL, Dir=BOTH): enters 0.78-0.92 during 15-75s left when asset == \"SOL\" and (vol60 >= 18.0 and rebound_round >= 0.15 and sr60 >= 2.0)."
+  "id": "calm_sol_up_snr_45s_maker",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=SOL, Dir=DN): enters 0.82-0.94 during 20-100s left when asset == \"SOL\", is_up == false, vol60 <= 30.0, btc_open >= 12.0, s_open >= 8.0."
 }

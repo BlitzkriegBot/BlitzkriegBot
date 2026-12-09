@@ -1,8 +1,8 @@
--- late_fav_lockin_maker — Normal / Calm ALL BOTH calm_reb Maker
+-- late_fav_lockin_maker — Normal / Calm ALL BOTH sop12 Maker
 -- Regime: Normal / Calm | Asset: ALL | Direction: BOTH
--- Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALL, Dir=BOTH): enters 0.85-0.96 during 20-100s left when vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0.
+-- Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=ALL, Dir=BOTH): enters 0.85-0.94 during 20-100s left when vol60 <= 30.0 and s_open >= 12.0 and sr60 >= 1.0.
 -- Validated on 27d on-chain 5m CLOB + Binance 1m spot (70/30 strict blind, Single-Best-Asset):
---   Train: n=1050, WR=93.1%, PF=1.27, Net=+1935 | Blind: n=383, WR=94.0% (BE 90.9%), PF=1.58, Net=+1328, MaxDD=$395, z=+2.09σ
+--   Train: n=109, WR=94.5%, PF=1.74 | Blind: n=60, WR=95.0% (BE 90.2%), PF=2.04, Net=+312, MaxDD=$104, z=+1.24σ
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -297,7 +297,7 @@ function bk_evaluate()
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.85)
-    local max_px = num_param(params, "max_px", 0.96)
+    local max_px = num_param(params, "max_px", 0.94)
     local min_tl = int_param(params, "min_time_left", 20)
     local max_tl = int_param(params, "max_time_left", 100)
     local max_spread = num_param(params, "max_spread", 0.03)
@@ -359,7 +359,7 @@ function bk_evaluate()
                                 local agree5 = is_up and up_ag5 or dn_ag5
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if (vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0) then signal_ok = true end
+                                if vol60 <= 30.0 and s_open >= 12.0 and sr60 >= 1.0 then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok then
                                     local score = (1.0 - bid) * 100.0 + s_open * 0.5 + sr60

@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "4907b8fc97de4820a54894c305f32abfaf9d51e9d36a20d52e9f8b48e78a26f6",
+  "sha256": "da55681da031a197d59387487963d7cc6af310897bbb44727813db3c2238947a",
   "author": "BlitzkriegBot",
   "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=BTC, Dir=BOTH): enters 0.88-0.97 during 180-275s left when vol60 <= 30.0 and sr60 >= 0.0.",
   "holds_to_settlement": true,

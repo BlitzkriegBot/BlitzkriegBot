@@ -342,7 +342,8 @@ function bk_evaluate()
                         local bid = tonumber(book.best_bid)
                         local ask = tonumber(book.best_ask)
                         local mid = tonumber(book.mid)
-                        if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= max_px and bid >= 0.02 and bid < ask then
+                        local eff_max_px = (m_tl > 45 and max_px > 0.94) and 0.94 or max_px
+                        if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= eff_max_px and bid >= 0.02 and bid < ask then
                             local spread = ask - bid
                             if spread >= 0 and spread <= max_spread then
                                 local dir_sign = is_up and 1 or -1

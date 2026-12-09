@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "56d9e78b16bd0cd7c6f2a267c26cda2baa5112fe76f4e6e2f161b426a9f6b108",
+  "sha256": "87ac55c74e1760880e9ee3011c9f6a52643bea3abdacf421a832d72cdd8e5854",
   "author": "BlitzkriegBot",
   "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Panic, Asset=ETH, Dir=BOTH): enters 0.84-0.95 during 20-105s left when asset == \"ETH\" and (vol60 >= 25.0 and snr >= 0.70 and s_open >= 18.0).",
   "holds_to_settlement": true,

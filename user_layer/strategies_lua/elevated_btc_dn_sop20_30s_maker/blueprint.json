@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "name": "calm_maj_dn_reb_15s_maker",
+  "name": "elevated_btc_dn_sop20_30s_maker",
   "meta": {
     "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s).",
     "holds_to_settlement": true,
@@ -85,6 +85,6 @@
       "when": true
     }
   ],
-  "id": "calm_maj_dn_reb_15s_maker",
-  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=MAJ, Dir=DN): enters 0.75-0.88 during 15-65s left when vol60 <= 30.0 and rebound_round >= 0.08 and sr60 >= 2.0."
+  "id": "calm_sol_up_snr_45s_maker",
+  "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Elevated / High Volatility, Asset=BTC, Dir=DN): enters 0.82-0.94 during 30-115s left when asset == \"BTC\", is_up == false, vol60 >= 20.0, s_open >= 20.0."
 }

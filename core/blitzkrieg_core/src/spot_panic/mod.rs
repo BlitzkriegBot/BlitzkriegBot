@@ -170,6 +170,10 @@ impl Default for SpotPanicConfig {
             "panic_xrp_dn_crush_20s_maker",
             "panic_maj_up_flush_180s_maker",
             "panic_all_both_agree4_15s_maker",
+            "panic_eth_both_snr_20s_maker",
+            "panic_xrp_up_crush_30s_maker",
+            "panic_sol_both_crush_20s_maker",
+            "panic_xrp_dn_flight_20s_maker",
         ] {
             exempt_strategies.insert(s.to_string());
         }
@@ -534,6 +538,9 @@ impl SpotPanicGuard {
                 "calm_sol_both_ultra_15s_maker",
                 "calm_sol_both_deepdip_45s_maker",
                 "calm_maj_dn_fastreb_180s_maker",
+                "calm_sol_dn_dual_20s_maker",
+                "calm_maj_dn_snr_30s_maker",
+                "calm_btc_dn_btclead_30s_maker",
             ],
             SpotPanicLevel::Elevated => vec![
                 "late_favorite",
@@ -550,6 +557,14 @@ impl SpotPanicGuard {
                 "elevated_eth_dn_mom_180s_maker",
                 "elevated_btc_dn_midvol_90s_maker",
                 "elevated_eth_dn_snr_180s_maker",
+                "elevated_alt_both_mom_15s_maker",
+                "elevated_eth_up_mom_45s_maker",
+                "elevated_sol_up_midvol_20s_maker",
+                "elevated_alt_up_snr_20s_maker",
+                "elevated_alt_both_agree4_15s_maker",
+                "elevated_sol_both_reb_15s_maker",
+                "elevated_all_dn_snr_30s_maker",
+                "elevated_eth_dn_snr_45s_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 "panic_4asset_8bps_swarm_maker",
@@ -568,6 +583,10 @@ impl SpotPanicGuard {
                 "panic_xrp_dn_crush_20s_maker",
                 "panic_maj_up_flush_180s_maker",
                 "panic_all_both_agree4_15s_maker",
+                "panic_eth_both_snr_20s_maker",
+                "panic_xrp_up_crush_30s_maker",
+                "panic_sol_both_crush_20s_maker",
+                "panic_xrp_dn_flight_20s_maker",
             ],
             // Fail-closed: never force a strategy pick when regime is unsure.
             SpotPanicLevel::Unsure => Vec::new(),
@@ -575,7 +594,7 @@ impl SpotPanicGuard {
     }
 
     /// Curated zero-similarity orthogonal +EV strategy pool for the current
-    /// regime (45 elite orthogonal 5m Makers: 17 Normal / 12 Elevated / 16 Panic,
+    /// regime (60 elite orthogonal 5m Makers: 20 Normal / 20 Elevated / 20 Panic,
     /// plus 4 core strategies; all early/mid strategies strictly Blind PF >= 1.50,
     /// with <=120s tail entries at 1.0x and >120s entries at 0.50x light size).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
@@ -602,6 +621,9 @@ impl SpotPanicGuard {
                 "calm_sol_both_ultra_15s_maker",
                 "calm_sol_both_deepdip_45s_maker",
                 "calm_maj_dn_fastreb_180s_maker",
+                "calm_sol_dn_dual_20s_maker",
+                "calm_maj_dn_snr_30s_maker",
+                "calm_btc_dn_btclead_30s_maker",
             ],
             SpotPanicLevel::Elevated => vec![
                 "late_favorite",
@@ -619,6 +641,14 @@ impl SpotPanicGuard {
                 "elevated_eth_dn_mom_180s_maker",
                 "elevated_btc_dn_midvol_90s_maker",
                 "elevated_eth_dn_snr_180s_maker",
+                "elevated_alt_both_mom_15s_maker",
+                "elevated_eth_up_mom_45s_maker",
+                "elevated_sol_up_midvol_20s_maker",
+                "elevated_alt_up_snr_20s_maker",
+                "elevated_alt_both_agree4_15s_maker",
+                "elevated_sol_both_reb_15s_maker",
+                "elevated_all_dn_snr_30s_maker",
+                "elevated_eth_dn_snr_45s_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 "panic_4asset_8bps_swarm_maker",
@@ -637,12 +667,16 @@ impl SpotPanicGuard {
                 "panic_xrp_dn_crush_20s_maker",
                 "panic_maj_up_flush_180s_maker",
                 "panic_all_both_agree4_15s_maker",
+                "panic_eth_both_snr_20s_maker",
+                "panic_xrp_up_crush_30s_maker",
+                "panic_sol_both_crush_20s_maker",
+                "panic_xrp_dn_flight_20s_maker",
             ],
             SpotPanicLevel::Unsure => Vec::new(),
         }
     }
 
-    /// Full universe of 49 built-in zero-similarity elite +EV strategies managed by automatic regime routing.
+    /// Full universe of 64 built-in zero-similarity elite +EV strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
             "late_favorite",
@@ -666,6 +700,9 @@ impl SpotPanicGuard {
             "calm_sol_both_ultra_15s_maker",
             "calm_sol_both_deepdip_45s_maker",
             "calm_maj_dn_fastreb_180s_maker",
+            "calm_sol_dn_dual_20s_maker",
+            "calm_maj_dn_snr_30s_maker",
+            "calm_btc_dn_btclead_30s_maker",
             "elevated_dual_major_sync_maker",
             "elevated_maj_both_snr_150s_maker",
             "elevated_sol_dn_swarm_20s_maker",
@@ -678,6 +715,14 @@ impl SpotPanicGuard {
             "elevated_eth_dn_mom_180s_maker",
             "elevated_btc_dn_midvol_90s_maker",
             "elevated_eth_dn_snr_180s_maker",
+            "elevated_alt_both_mom_15s_maker",
+            "elevated_eth_up_mom_45s_maker",
+            "elevated_sol_up_midvol_20s_maker",
+            "elevated_alt_up_snr_20s_maker",
+            "elevated_alt_both_agree4_15s_maker",
+            "elevated_sol_both_reb_15s_maker",
+            "elevated_all_dn_snr_30s_maker",
+            "elevated_eth_dn_snr_45s_maker",
             "panic_4asset_8bps_swarm_maker",
             "panic_spot_crush_maker",
             "panic_flight_winner_maker",
@@ -694,6 +739,10 @@ impl SpotPanicGuard {
             "panic_xrp_dn_crush_20s_maker",
             "panic_maj_up_flush_180s_maker",
             "panic_all_both_agree4_15s_maker",
+            "panic_eth_both_snr_20s_maker",
+            "panic_xrp_up_crush_30s_maker",
+            "panic_sol_both_crush_20s_maker",
+            "panic_xrp_dn_flight_20s_maker",
         ]
     }
 

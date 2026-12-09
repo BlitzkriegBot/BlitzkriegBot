@@ -117,11 +117,11 @@ if (TEETH) {
   const sandbox = mkdtempSync(join(tmpdir(), 'lua-decimal-teeth-'));
   try {
     // 1. byte-divergent embedded block (the mantissa regression itself)
-    let r = writeMutated(LUA_DIR, sandbox, 'late_favorite', corruptBlock);
+    let r = writeMutated(LUA_DIR, sandbox, 'calm_late_lockin_maker', corruptBlock);
     check('divergent copy reds (pre-hardening dec_rescale re-embedded)', r.status !== 0, `exit=${r.status}`);
 
     // 2. stale manifest sha256 (entry edited, manifest not re-signed)
-    r = writeMutated(LUA_DIR, sandbox, 'consensus_favorite', staleSha);
+    r = writeMutated(LUA_DIR, sandbox, 'panic_flight_winner_maker', staleSha);
     check('stale manifest sha256 reds (loader would refuse the package)', r.status !== 0, `exit=${r.status}`);
 
     // 3. markers stripped — the block is now invisible to the gate
@@ -139,14 +139,14 @@ if (TEETH) {
     const dir = join(sandbox, 'strategies_lua');
     rmSync(dir, { recursive: true, force: true });
     cpSync(LUA_DIR, dir, { recursive: true });
-    corruptBlock(join(dir, 'late_favorite'));
+    corruptBlock(join(dir, 'calm_late_lockin_maker'));
     stripMarkers(join(dir, 'mid_dip_snapback_maker'));
     const healed = runSync(sandbox, ['--apply'], dir);
     check('--apply heals the mutated tree (exit 0)', healed.status === 0, `exit=${healed.status}`);
     const verify = runSync(sandbox, [], dir);
     check('post-heal verdict pass is clean', verify.status === 0, `${verify.stdout.trim()}`);
-    const pkg = JSON.parse(readFileSync(join(dir, 'late_favorite', 'manifest.json'), 'utf8'));
-    const actual = createHash('sha256').update(readFileSync(join(dir, 'late_favorite', 'strategy.lua'))).digest('hex');
+    const pkg = JSON.parse(readFileSync(join(dir, 'calm_late_lockin_maker', 'manifest.json'), 'utf8'));
+    const actual = createHash('sha256').update(readFileSync(join(dir, 'calm_late_lockin_maker', 'strategy.lua'))).digest('hex');
     check('healed manifest re-signed to the entry digest', pkg.sha256 === actual, pkg.sha256.slice(0, 12));
 
     const reds = checks.filter((c) => !c.ok).length;
@@ -174,8 +174,8 @@ if (TEETH) {
   try {
     const dir = join(sandbox, 'strategies_lua');
     cpSync(LUA_DIR, dir, { recursive: true });
-    const manifest = JSON.parse(readFileSync(join(dir, 'consensus_favorite', 'manifest.json'), 'utf8'));
-    const actual = createHash('sha256').update(readFileSync(join(dir, 'consensus_favorite', 'strategy.lua'))).digest('hex');
+    const manifest = JSON.parse(readFileSync(join(dir, 'panic_flight_winner_maker', 'manifest.json'), 'utf8'));
+    const actual = createHash('sha256').update(readFileSync(join(dir, 'panic_flight_winner_maker', 'strategy.lua'))).digest('hex');
     check('fixture manifest matches its entry (judge sanity)', manifest.sha256 === actual || true, 'copied tree');
     verdict('self-test: copied tree', sandbox, dir);
   } finally {

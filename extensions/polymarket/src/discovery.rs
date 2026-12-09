@@ -384,6 +384,7 @@ pub fn spawn(
                         skip_placeholders_this_tick = true;
                     }
                     if should_rebuild_gamma_client(consecutive_gamma_failures) {
+                        crate::ws_book::trip_auto_circuit_breaker(now);
                         match build_gamma_http() {
                             Ok(fresh) => {
                                 eprintln!(

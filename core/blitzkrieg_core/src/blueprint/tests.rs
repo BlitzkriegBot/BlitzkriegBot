@@ -907,7 +907,7 @@ fn native_blueprint_late_favorite_is_btc_only_and_once_per_round() {
     use rust_decimal_macros::dec;
 
     let bp_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/late_favorite/blueprint.json");
+        .join("tests/fixtures/strategies_lua/late_favorite/blueprint.json");
     let raw = std::fs::read_to_string(&bp_path).expect("read late_favorite/blueprint.json");
     let mut strat = BlueprintStrategy::from_json(&raw).expect("parse late_favorite");
 

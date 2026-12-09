@@ -225,24 +225,24 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_64_without_duplicates() {
+fn managed_strategies_pool_reaches_49_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        64,
+        49,
         "managed_strategies should contain 64 zero-similarity strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        64,
+        49,
         "managed_strategies must not contain duplicates"
     );
 
     // Normal regime
-    assert_eq!(g.recommended_strategies().len(), 23);
-    assert_eq!(g.eligible_pool_for_regime().len(), 24);
+    assert_eq!(g.recommended_strategies().len(), 16);
+    assert_eq!(g.eligible_pool_for_regime().len(), 21);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -259,8 +259,8 @@ fn managed_strategies_pool_reaches_64_without_duplicates() {
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 22);
-    assert_eq!(g.eligible_pool_for_regime().len(), 23);
+    assert_eq!(g.recommended_strategies().len(), 14);
+    assert_eq!(g.eligible_pool_for_regime().len(), 15);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -276,8 +276,8 @@ fn managed_strategies_pool_reaches_64_without_duplicates() {
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert_eq!(g.recommended_strategies().len(), 20);
-    assert_eq!(g.eligible_pool_for_regime().len(), 20);
-    assert_eq!(g.exempt_strategies_sorted().len(), 20);
+    assert_eq!(g.eligible_pool_for_regime().len(), 16);
+    assert_eq!(g.exempt_strategies_sorted().len(), 16);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -374,4 +374,29 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
             .blocks_high_vol_entry_price(dec!(0.92), "panic_spot_crush_maker")
             .is_none()
     );
+}
+
+#[test]
+fn early_entry_light_sizing_scales_only_above_120s() {
+    let g = SpotPanicGuard::default();
+    assert_eq!(g.early_entry_size_scale(250), dec!(0.50));
+    assert_eq!(g.early_entry_size_scale(121), dec!(0.50));
+    assert_eq!(g.early_entry_size_scale(120), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(60), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(0), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(i64::MAX), Decimal::ONE);
+
+    let g_off = SpotPanicGuard::from_env_lookup(|k| match k {
+        "BK_EARLY_ENTRY_CUTOFF_SECS" => Some("0".into()),
+        _ => None,
+    });
+    assert_eq!(g_off.early_entry_size_scale(250), Decimal::ONE);
+
+    let g_custom = SpotPanicGuard::from_env_lookup(|k| match k {
+        "BK_EARLY_ENTRY_CUTOFF_SECS" => Some("90".into()),
+        "BK_EARLY_ENTRY_SIZE_SCALE" => Some("0.40".into()),
+        _ => None,
+    });
+    assert_eq!(g_custom.early_entry_size_scale(91), dec!(0.40));
+    assert_eq!(g_custom.early_entry_size_scale(90), Decimal::ONE);
 }

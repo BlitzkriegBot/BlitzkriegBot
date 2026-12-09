@@ -101,6 +101,7 @@ fn core_with_probe(fast: bool) -> (Core, std::sync::Arc<std::sync::atomic::Atomi
         engine_enabled: true,
         auto_exits_enabled: false,
         backtest_fast: fast,
+        event_driven_eval: false,
         ..Default::default()
     });
     c.enable_engine(Engine::new(engine_cfg()));

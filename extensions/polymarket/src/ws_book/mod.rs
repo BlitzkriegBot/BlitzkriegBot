@@ -13,10 +13,12 @@ use crate::feed::{BatchBook, FeedEvent, same_token_set};
 use blitzkrieg_bk_contract::net::now_ms;
 use futures_util::StreamExt;
 use polymarket_client_sdk_v2::clob::ws::Client as SdkWsClient;
-use polymarket_client_sdk_v2::types::U256;
+use polymarket_client_sdk_v2::types::{B256, U256};
 use polymarket_client_sdk_v2::ws::config::Config as SdkWsConfig;
-use std::collections::HashSet;
+use rust_decimal::Decimal;
+use std::collections::{BTreeMap, HashSet};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 use store::{
     CoalescedBatch, MAX_WS_VENUE_LAG_MS, STALE_WARN_LOG_INTERVAL, StaleAction, StaleLagTracker,
@@ -38,6 +40,95 @@ const MAX_WS_COALESCE_MS: u64 = 250;
 /// rebuilding the SDK client.
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// Maximum tokens subscribed concurrently in [`WsMode::Auto`] (one binary
+/// market: Up + Down). Caps peak WS bandwidth to ~1/4 of an 8-token flood.
+pub const AUTO_MAX_TOKENS: usize = 2;
+
+/// Cooldown duration after the auto circuit breaker trips (10 minutes).
+pub const WS_AUTO_COOLDOWN_MS: i64 = 10 * 60 * 1_000;
+
+/// Periodic check interval while connected in `Auto` so an external circuit
+/// breaker trip (e.g. Gamma discovery timeout) stands down WS within 2s.
+const AUTO_CIRCUIT_POLL: Duration = Duration::from_secs(2);
+
+/// Process-wide cooldown deadline (epoch ms) for [`WsMode::Auto`]. Tripped by
+/// sustained WS stale lag, WS idle timeout, or consecutive Gamma query
+/// failures so WS never starves a bandwidth-capped VPS.
+static AUTO_COOLDOWN_UNTIL_MS: AtomicI64 = AtomicI64::new(0);
+
+/// Trip the [`WsMode::Auto`] circuit breaker for [`WS_AUTO_COOLDOWN_MS`].
+pub fn trip_auto_circuit_breaker(now_ms: i64) {
+    let until = now_ms.saturating_add(WS_AUTO_COOLDOWN_MS);
+    AUTO_COOLDOWN_UNTIL_MS.fetch_max(until, Ordering::Relaxed);
+}
+
+/// Remaining cooldown in milliseconds (`0` when the breaker is closed).
+pub fn auto_cooldown_remaining_ms(now_ms: i64) -> i64 {
+    AUTO_COOLDOWN_UNTIL_MS
+        .load(Ordering::Relaxed)
+        .saturating_sub(now_ms)
+        .max(0)
+}
+
+/// Pick at most one candidate market (<= 2 tokens) whose best ask is inside
+/// the tail-maker entry band `[0.75, 0.96]`, with hysteresis `[0.72, 0.97]`
+/// for the already-selected market to avoid WS reconnect thrashing.
+pub fn select_hot_market_tokens(
+    books: &[(B256, String, Option<Decimal>)],
+    current_hot: &[String],
+) -> Vec<String> {
+    let enter_lo = rust_decimal_macros::dec!(0.75);
+    let enter_hi = rust_decimal_macros::dec!(0.96);
+    let keep_lo = rust_decimal_macros::dec!(0.72);
+    let keep_hi = rust_decimal_macros::dec!(0.97);
+
+    let mut by_market: BTreeMap<B256, Vec<(String, Option<Decimal>)>> = BTreeMap::new();
+    for (market, tok, ask) in books {
+        by_market
+            .entry(*market)
+            .or_default()
+            .push((tok.clone(), *ask));
+    }
+
+    let cur_set: HashSet<&str> = current_hot.iter().map(String::as_str).collect();
+    if !cur_set.is_empty() {
+        for entries in by_market.values() {
+            let matches_current = entries.iter().any(|(t, _)| cur_set.contains(t.as_str()));
+            if matches_current
+                && entries
+                    .iter()
+                    .any(|(_, a)| a.is_some_and(|p| p >= keep_lo && p <= keep_hi))
+            {
+                let mut toks: Vec<String> = entries.iter().map(|(t, _)| t.clone()).collect();
+                toks.sort();
+                toks.dedup();
+                toks.truncate(AUTO_MAX_TOKENS);
+                return toks;
+            }
+        }
+    }
+
+    let mut best: Option<(Decimal, B256, Vec<String>)> = None;
+    for (market, entries) in by_market {
+        let Some(score) = entries
+            .iter()
+            .filter_map(|(_, a)| *a)
+            .filter(|p| *p >= enter_lo && *p <= enter_hi)
+            .max()
+        else {
+            continue;
+        };
+        let mut toks: Vec<String> = entries.iter().map(|(t, _)| t.clone()).collect();
+        toks.sort();
+        toks.dedup();
+        toks.truncate(AUTO_MAX_TOKENS);
+        if best.as_ref().is_none_or(|(b_score, _, _)| score > *b_score) {
+            best = Some((score, market, toks));
+        }
+    }
+    best.map(|(_, _, toks)| toks).unwrap_or_default()
+}
+
 /// Initial and maximum reconnect backoff durations.
 const WS_BACKOFF_INIT: Duration = Duration::from_millis(500);
 const WS_BACKOFF_MAX: Duration = Duration::from_secs(15);
@@ -54,7 +145,7 @@ impl WsMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::Auto => "auto(critical-only)",
+            Self::Auto => "auto(single-asset+breaker)",
             Self::Always => "always",
         }
     }
@@ -68,16 +159,15 @@ impl WsMode {
     }
 }
 
-/// Resolve `POLYMARKET_BOOK_WS`. Defaults to [`WsMode::Off`] (gzipped REST
-/// `POST /books`) for bandwidth economy: Polymarket's market WS sends 33-40
-/// GB/day of uncompressed redundant `price_change` frames and saturates
-/// low-spec VPS links, stalling Gamma discovery and PolyBolt ticks.
+/// Resolve `POLYMARKET_BOOK_WS`. Defaults to [`WsMode::Auto`] (single-asset
+/// critical-window WS with automatic 10-minute circuit breaker back to gzipped
+/// REST) instead of `Always`, avoiding the 33-40 GB/day uncompressed WS flood.
 pub fn parse_book_ws_mode(raw: Option<&str>) -> WsMode {
     match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        None | Some("") | Some("0") | Some("false") | Some("off") | Some("no") => WsMode::Off,
-        Some("auto") | Some("critical") | Some("ondemand") => WsMode::Auto,
+        None | Some("") | Some("auto") | Some("critical") | Some("ondemand") => WsMode::Auto,
         Some("always") | Some("1") | Some("true") | Some("on") | Some("yes") => WsMode::Always,
-        _ => WsMode::Off,
+        Some("0") | Some("false") | Some("off") | Some("no") => WsMode::Off,
+        _ => WsMode::Auto,
     }
 }
 
@@ -294,8 +384,16 @@ impl WsSessionState {
     }
 }
 
+async fn hot_tokens_changed(rx: &mut Option<watch::Receiver<Vec<String>>>) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
 /// Persistent Polymarket CLOB market WebSocket loop backed by
 /// `polymarket_client_sdk_v2::clob::ws::Client`.
+#[allow(clippy::too_many_arguments)]
 pub async fn poly_ws_loop(
     mut tokens: Vec<String>,
     ev_tx: mpsc::Sender<FeedEvent>,
@@ -304,6 +402,7 @@ pub async fn poly_ws_loop(
     mode: WsMode,
     mut urgency_rx: watch::Receiver<blitzkrieg_bk_contract::PollUrgency>,
     ws_healthy_tx: watch::Sender<bool>,
+    mut hot_tokens_rx: Option<watch::Receiver<Vec<String>>>,
 ) {
     let mut backoff = WS_BACKOFF_INIT;
     let mut store = LocalBookStore::new();
@@ -315,12 +414,33 @@ pub async fn poly_ws_loop(
     let coalesce_window = Duration::from_millis(coalesce_ms);
 
     loop {
-        let asset_ids = parse_asset_ids(&tokens);
-        if asset_ids.is_empty() || !mode.should_connect(*urgency_rx.borrow()) {
+        let cooldown_ms = if mode == WsMode::Auto {
+            auto_cooldown_remaining_ms(now_ms())
+        } else {
+            0
+        };
+        let active_tokens: Vec<String> = if mode == WsMode::Auto {
+            match &hot_tokens_rx {
+                Some(rx) => rx.borrow().iter().take(AUTO_MAX_TOKENS).cloned().collect(),
+                None => tokens.iter().take(AUTO_MAX_TOKENS).cloned().collect(),
+            }
+        } else {
+            tokens.clone()
+        };
+        let asset_ids = parse_asset_ids(&active_tokens);
+        if cooldown_ms > 0 || asset_ids.is_empty() || !mode.should_connect(*urgency_rx.borrow()) {
             set_health(&ws_healthy_tx, false);
             store.clear();
             backoff = WS_BACKOFF_INIT;
+            let cooldown_wait = async {
+                if cooldown_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(cooldown_ms as u64)).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
             tokio::select! {
+                _ = cooldown_wait => continue,
                 update = ctl_rx.recv() => match update {
                     Some(next) => {
                         tokens = next;
@@ -331,6 +451,12 @@ pub async fn poly_ws_loop(
                 res = urgency_rx.changed() => {
                     if res.is_err() {
                         return;
+                    }
+                    continue;
+                },
+                alive = hot_tokens_changed(&mut hot_tokens_rx) => {
+                    if !alive {
+                        hot_tokens_rx = None;
                     }
                     continue;
                 }
@@ -414,6 +540,13 @@ pub async fn poly_ws_loop(
                     None => std::future::pending::<()>().await,
                 }
             };
+            let breaker_check = async {
+                if mode == WsMode::Auto {
+                    tokio::time::sleep(AUTO_CIRCUIT_POLL).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
             tokio::select! {
                 biased;
                 _ = flush_wait => {
@@ -421,7 +554,33 @@ pub async fn poly_ws_loop(
                         return;
                     }
                 }
+                _ = breaker_check => {
+                    if auto_cooldown_remaining_ms(now_ms()) > 0 {
+                        emit_info(
+                            &ev_tx,
+                            format!(
+                                "poly ws auto standing down (circuit breaker tripped for {}s); falling back to gzip rest",
+                                WS_AUTO_COOLDOWN_MS / 1_000
+                            ),
+                        );
+                        let _ = ws_client.unsubscribe_orderbook(&asset_ids);
+                        break true;
+                    }
+                }
                 _ = idle_deadline => {
+                    if mode == WsMode::Auto {
+                        trip_auto_circuit_breaker(now_ms());
+                        emit_info(
+                            &ev_tx,
+                            format!(
+                                "poly ws auto idle timeout after {}s — circuit breaker tripped for {}s; falling back to gzip rest",
+                                WS_IDLE_TIMEOUT.as_secs(),
+                                WS_AUTO_COOLDOWN_MS / 1_000
+                            ),
+                        );
+                        let _ = ws_client.unsubscribe_orderbook(&asset_ids);
+                        break true;
+                    }
                     emit_info(
                         &ev_tx,
                         format!(
@@ -456,6 +615,24 @@ pub async fn poly_ws_loop(
                         break true;
                     }
                 }
+                alive = hot_tokens_changed(&mut hot_tokens_rx) => {
+                    if !alive {
+                        hot_tokens_rx = None;
+                    } else if mode == WsMode::Auto
+                        && let Some(rx) = &hot_tokens_rx
+                    {
+                        let next_hot: Vec<String> = rx
+                            .borrow()
+                            .iter()
+                            .take(AUTO_MAX_TOKENS)
+                            .cloned()
+                            .collect();
+                        if !same_token_set(&active_tokens, &next_hot) {
+                            let _ = ws_client.unsubscribe_orderbook(&asset_ids);
+                            break true;
+                        }
+                    }
+                }
                 update = ctl_rx.recv() => match update {
                     Some(next) => {
                         if same_token_set(&tokens, &next) {
@@ -485,8 +662,11 @@ pub async fn poly_ws_loop(
                             match outcome {
                                 FrameOutcome::Continue => continue,
                                 FrameOutcome::Reconnect => {
+                                    if mode == WsMode::Auto {
+                                        trip_auto_circuit_breaker(ts);
+                                    }
                                     let _ = ws_client.unsubscribe_orderbook(&asset_ids);
-                                    break false;
+                                    break mode == WsMode::Auto;
                                 }
                                 FrameOutcome::Shutdown => return,
                             }
@@ -523,8 +703,11 @@ pub async fn poly_ws_loop(
                             match outcome {
                                 FrameOutcome::Continue => continue,
                                 FrameOutcome::Reconnect => {
+                                    if mode == WsMode::Auto {
+                                        trip_auto_circuit_breaker(ts);
+                                    }
                                     let _ = ws_client.unsubscribe_orderbook(&asset_ids);
-                                    break false;
+                                    break mode == WsMode::Auto;
                                 }
                                 FrameOutcome::Shutdown => return,
                             }
@@ -574,11 +757,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn book_ws_mode_defaults_to_off_for_bandwidth_economy() {
+    fn book_ws_mode_defaults_to_auto_single_asset_with_breaker() {
         use blitzkrieg_bk_contract::PollUrgency;
-        assert_eq!(parse_book_ws_mode(None), WsMode::Off);
-        assert_eq!(parse_book_ws_mode(Some("")), WsMode::Off);
-        assert_eq!(parse_book_ws_mode(Some("invalid")), WsMode::Off);
+        assert_eq!(parse_book_ws_mode(None), WsMode::Auto);
+        assert_eq!(parse_book_ws_mode(Some("")), WsMode::Auto);
+        assert_eq!(parse_book_ws_mode(Some("invalid")), WsMode::Auto);
         assert_eq!(parse_book_ws_mode(Some("auto")), WsMode::Auto);
         assert_eq!(parse_book_ws_mode(Some("critical")), WsMode::Auto);
         assert_eq!(parse_book_ws_mode(Some("ondemand")), WsMode::Auto);
@@ -593,6 +776,70 @@ mod tests {
         assert!(WsMode::Auto.should_connect(PollUrgency::Critical));
         assert!(WsMode::Always.should_connect(PollUrgency::Relaxed));
         assert!(!WsMode::Off.should_connect(PollUrgency::Critical));
+    }
+
+    #[test]
+    fn select_hot_market_tokens_picks_single_asset_with_hysteresis() {
+        let m_btc = B256::with_last_byte(1);
+        let m_eth = B256::with_last_byte(2);
+        // No market in [0.75, 0.96] -> empty (WS stays disconnected).
+        let quiet = vec![
+            (
+                m_btc,
+                "btc-up".into(),
+                Some(rust_decimal_macros::dec!(0.52)),
+            ),
+            (
+                m_btc,
+                "btc-dn".into(),
+                Some(rust_decimal_macros::dec!(0.49)),
+            ),
+            (
+                m_eth,
+                "eth-up".into(),
+                Some(rust_decimal_macros::dec!(0.60)),
+            ),
+        ];
+        assert!(select_hot_market_tokens(&quiet, &[]).is_empty());
+
+        // Both in band -> picks single highest-ask market (ETH, 2 tokens max).
+        let hot = vec![
+            (
+                m_btc,
+                "btc-up".into(),
+                Some(rust_decimal_macros::dec!(0.82)),
+            ),
+            (
+                m_btc,
+                "btc-dn".into(),
+                Some(rust_decimal_macros::dec!(0.19)),
+            ),
+            (
+                m_eth,
+                "eth-up".into(),
+                Some(rust_decimal_macros::dec!(0.91)),
+            ),
+            (
+                m_eth,
+                "eth-dn".into(),
+                Some(rust_decimal_macros::dec!(0.10)),
+            ),
+        ];
+        let picked = select_hot_market_tokens(&hot, &[]);
+        assert_eq!(picked, vec!["eth-dn".to_string(), "eth-up".to_string()]);
+
+        // Hysteresis keeps current BTC while still inside [0.72, 0.97].
+        let kept = select_hot_market_tokens(&hot, &["btc-up".into(), "btc-dn".into()]);
+        assert_eq!(kept, vec!["btc-dn".to_string(), "btc-up".to_string()]);
+    }
+
+    #[test]
+    fn auto_circuit_breaker_enforces_cooldown_window() {
+        let t0 = 1_800_000_000_000i64;
+        trip_auto_circuit_breaker(t0);
+        assert_eq!(auto_cooldown_remaining_ms(t0), WS_AUTO_COOLDOWN_MS);
+        assert!(auto_cooldown_remaining_ms(t0 + WS_AUTO_COOLDOWN_MS - 1) > 0);
+        assert_eq!(auto_cooldown_remaining_ms(t0 + WS_AUTO_COOLDOWN_MS), 0);
     }
 
     #[test]

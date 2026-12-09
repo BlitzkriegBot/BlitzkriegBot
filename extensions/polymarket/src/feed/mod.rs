@@ -394,9 +394,15 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
     };
     let (urgency_tx, urgency_rx) = tokio::sync::watch::channel(PollUrgency::default());
 
-    let (ws_tx, ws_healthy_rx) = if ws_mode != crate::ws_book::WsMode::Off {
+    let (ws_tx, ws_healthy_rx, hot_tokens_tx) = if ws_mode != crate::ws_book::WsMode::Off {
         let (ws_ctl_tx, ws_ctl_rx) = mpsc::channel::<Vec<String>>(16);
         let (ws_healthy_tx, ws_healthy_rx) = tokio::sync::watch::channel(false);
+        let (hot_tx, hot_rx) = if ws_mode == crate::ws_book::WsMode::Auto {
+            let (tx, rx) = tokio::sync::watch::channel(Vec::new());
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let ev_tx_ws = ev_tx.clone();
         let tokens_ws = token_ids.clone();
         let ws_url_task = ws_url.clone();
@@ -410,12 +416,18 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
                 ws_mode,
                 urgency_rx_ws,
                 ws_healthy_tx,
+                hot_rx,
             )
             .await;
         });
-        (Some(ws_ctl_tx), Some(ws_healthy_rx))
+        let rest_ws_rx = if ws_mode == crate::ws_book::WsMode::Always {
+            Some(ws_healthy_rx)
+        } else {
+            None
+        };
+        (Some(ws_ctl_tx), rest_ws_rx, hot_tx)
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     {
@@ -431,6 +443,7 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
                 poll_ms,
                 Some(urgency_rx),
                 ws_healthy_rx,
+                hot_tokens_tx,
             )
             .await;
         });
@@ -1386,6 +1399,7 @@ mod tests {
             250,
             None,
             Some(ws_rx),
+            None,
         ));
         tokio::spawn(async move { while ev_rx.recv().await.is_some() {} });
         tokio::time::sleep(Duration::from_millis(5)).await;

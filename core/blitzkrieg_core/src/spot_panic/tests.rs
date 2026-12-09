@@ -13,9 +13,12 @@ fn btc_1m_drop_over_2pct_triggers_panic_within_1s_halts_normal_and_routes_exempt
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert_eq!(g.regime_wire_name(), "extreme_panic");
     assert!(g.confidence_index(t0 + 600) < 35);
-    assert!(g.blocks_new_entry("late_favorite", t0 + 600).is_some());
     assert!(
-        g.blocks_new_entry("panic_spot_crush_maker", t0 + 600)
+        g.blocks_new_entry("calm_late_lockin_maker", t0 + 600)
+            .is_some()
+    );
+    assert!(
+        g.blocks_new_entry("panic_flight_winner_maker", t0 + 600)
             .is_none()
     );
     assert!(
@@ -158,9 +161,12 @@ fn elevated_volatility_scales_opening_size_without_halting() {
     g.on_spot("BTC", dec!(59280), t0 + 20_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert_eq!(g.regime_wire_name(), "low_liquidity");
-    assert!(g.blocks_new_entry("late_favorite", t0 + 20_000).is_none());
-    assert_eq!(g.size_scale_for("late_favorite"), dec!(0.50));
-    assert_eq!(g.size_scale_for("panic_spot_crush_maker"), Decimal::ONE);
+    assert!(
+        g.blocks_new_entry("calm_late_lockin_maker", t0 + 20_000)
+            .is_none()
+    );
+    assert_eq!(g.size_scale_for("calm_late_lockin_maker"), dec!(0.50));
+    assert_eq!(g.size_scale_for("panic_flight_winner_maker"), Decimal::ONE);
 }
 
 #[test]
@@ -225,24 +231,24 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_64_without_duplicates() {
+fn managed_strategies_pool_reaches_24_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        64,
-        "managed_strategies should contain 64 zero-similarity strategies"
+        24,
+        "managed_strategies should contain 24 orthogonal elite strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        64,
+        24,
         "managed_strategies must not contain duplicates"
     );
 
     // Normal regime
-    assert_eq!(g.recommended_strategies().len(), 23);
-    assert_eq!(g.eligible_pool_for_regime().len(), 24);
+    assert_eq!(g.recommended_strategies().len(), 8);
+    assert_eq!(g.eligible_pool_for_regime().len(), 8);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -259,8 +265,8 @@ fn managed_strategies_pool_reaches_64_without_duplicates() {
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 22);
-    assert_eq!(g.eligible_pool_for_regime().len(), 23);
+    assert_eq!(g.recommended_strategies().len(), 8);
+    assert_eq!(g.eligible_pool_for_regime().len(), 8);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -275,9 +281,9 @@ fn managed_strategies_pool_reaches_64_without_duplicates() {
     // Panic regime (> 2% 1m crash)
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
-    assert_eq!(g.recommended_strategies().len(), 20);
-    assert_eq!(g.eligible_pool_for_regime().len(), 20);
-    assert_eq!(g.exempt_strategies_sorted().len(), 20);
+    assert_eq!(g.recommended_strategies().len(), 8);
+    assert_eq!(g.eligible_pool_for_regime().len(), 8);
+    assert_eq!(g.exempt_strategies_sorted().len(), 8);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -338,10 +344,10 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     g.on_spot("BTC", dec!(59280), t0 + 10_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.85), "elevated_btc_30s_vol_lead_maker")
+        g.blocks_high_vol_entry_price(dec!(0.85), "elevated_sol_dn_swarm_20s_maker")
             .is_none()
     );
-    let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_btc_30s_vol_lead_maker");
+    let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_sol_dn_swarm_20s_maker");
     assert!(
         blocked
             .as_deref()
@@ -352,11 +358,11 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     g.on_spot("BTC", dec!(58000), t0 + 11_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.85), "panic_spot_crush_maker")
+        g.blocks_high_vol_entry_price(dec!(0.85), "panic_flight_winner_maker")
             .is_none()
     );
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.88), "panic_spot_crush_maker")
+        g.blocks_high_vol_entry_price(dec!(0.88), "panic_flight_winner_maker")
             .is_some()
     );
 
@@ -371,7 +377,7 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     assert_eq!(g_off.level(), SpotPanicLevel::Panic);
     assert!(
         g_off
-            .blocks_high_vol_entry_price(dec!(0.92), "panic_spot_crush_maker")
+            .blocks_high_vol_entry_price(dec!(0.92), "panic_flight_winner_maker")
             .is_none()
     );
 }

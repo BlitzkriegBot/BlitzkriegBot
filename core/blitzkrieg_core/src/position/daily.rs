@@ -423,7 +423,13 @@ impl PositionManager {
 
     fn persist_daily(&self) {
         if let Some(store) = self.daily_store.as_ref() {
-            store.save(&self.daily_by_account);
+            if let Some(worker) = self.async_persist.as_ref() {
+                let path = store.path.clone();
+                let snapshot = self.daily_by_account.clone();
+                worker.enqueue_io(move || DailyLossStore::save_to_path(&path, &snapshot));
+            } else {
+                store.save(&self.daily_by_account);
+            }
         }
     }
 

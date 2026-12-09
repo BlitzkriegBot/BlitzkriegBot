@@ -6,7 +6,7 @@
  * 提示音、行情快速轮询）。
  */
 import { computed, onMounted, ref } from 'vue'
-import { Copy, Check, KeyRound, RefreshCw, ShieldCheck, ShieldAlert, ShieldQuestion, LogOut, Info, SlidersHorizontal, RotateCcw, FileKey, ExternalLink, BookOpen } from 'lucide-vue-next'
+import { Copy, Check, KeyRound, RefreshCw, ShieldCheck, ShieldAlert, ShieldQuestion, LogOut, Info, SlidersHorizontal, RotateCcw, FileKey, ExternalLink, BookOpen, HeartPulse } from 'lucide-vue-next'
 import { getToken, loginAt, logout, ping, probeSession, api } from '@/api/client'
 import type { ResetTradingResultDoc } from '@/api/client'
 import { adjudicateSession } from '@/lib/session'
@@ -28,6 +28,55 @@ const settings = useSettingsStore()
 const envReloadBusy = ref(false)
 const envReloadErr = ref<string | null>(null)
 const envReloadMsg = ref<string | null>(null)
+
+// ── Polymarket CLOB 断线撤单心跳开关 ───────────────────────────────────────
+const heartbeatEnabled = ref(true)
+const heartbeatSource = ref<'store' | 'env' | 'default'>('default')
+const heartbeatIntervalSec = ref(5)
+const heartbeatCancelAfterSec = ref(10)
+const heartbeatBusy = ref(false)
+const heartbeatErr = ref<string | null>(null)
+const heartbeatMsg = ref<string | null>(null)
+
+async function loadHeartbeat(): Promise<void> {
+  try {
+    const res = await api.heartbeatGet()
+    if (!res.error) {
+      heartbeatEnabled.value = res.enabled
+      heartbeatSource.value = res.source
+      heartbeatIntervalSec.value = res.intervalSec || 5
+      heartbeatCancelAfterSec.value = res.cancelAfterSec || 10
+    }
+  } catch {
+    // Keep optimistic default if kernel is temporarily unreachable.
+  }
+}
+
+async function toggleHeartbeat(next: boolean): Promise<void> {
+  heartbeatBusy.value = true
+  heartbeatErr.value = null
+  heartbeatMsg.value = null
+  try {
+    const res = await api.heartbeatSet(next)
+    if (res.error || !res.ok) {
+      heartbeatErr.value = res.error ?? '保存心跳开关失败'
+    } else {
+      heartbeatEnabled.value = res.enabled
+      heartbeatSource.value = res.source
+      heartbeatMsg.value = res.enabled
+        ? `已开启 CLOB 断线撤单心跳（每 ${heartbeatIntervalSec.value}s 保活，断线约 ${heartbeatCancelAfterSec.value}s 自动撤单），5 秒内热生效。`
+        : '已关闭 CLOB 断线撤单心跳（断线后交易所挂单将保持挂出状态），5 秒内热生效。'
+    }
+  } catch (e) {
+    heartbeatErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    heartbeatBusy.value = false
+  }
+}
+
+onMounted(() => {
+  void loadHeartbeat()
+})
 
 async function reloadEnv(): Promise<void> {
   envReloadBusy.value = true
@@ -233,6 +282,34 @@ async function doResetTrading(): Promise<void> {
       <AlertBanner v-if="envReloadMsg" class="mt-3" tone="info">{{ envReloadMsg }}</AlertBanner>
     </Card>
 
+    <!-- ── Polymarket CLOB 断线撤单心跳（Dead-man's Switch）──────────────── -->
+    <Card class="mt-3.5">
+      <CardHeader label="交易所断线撤单心跳">
+        <template #title>
+          <HeartPulse class="size-4 text-faint-fg" />
+        </template>
+        <template #action>
+          <Badge :variant="heartbeatEnabled ? 'up' : 'outline'" dot>
+            {{ heartbeatEnabled ? '已开启' : '已关闭' }}
+          </Badge>
+        </template>
+      </CardHeader>
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <div class="text-[12.5px] font-semibold">Polymarket CLOB 心跳保护（Dead-man's Switch）</div>
+          <p class="mt-0.5 text-[11px] leading-snug text-faint-fg">
+            默认开启。实盘模式下每 {{ heartbeatIntervalSec }}s 发送一次 CLOB 心跳；若 VPS 进程崩溃或网络中断约 {{ heartbeatCancelAfterSec }}s，交易所自动撤销全部未成交挂单，防止剧烈波动时被扫单。切换后 5 秒内热生效并持久化，无需重启。
+          </p>
+        </div>
+        <Switch
+          :model-value="heartbeatEnabled"
+          :disabled="heartbeatBusy"
+          @update:model-value="toggleHeartbeat"
+        />
+      </div>
+      <AlertBanner v-if="heartbeatErr" class="mt-3" tone="error">{{ heartbeatErr }}</AlertBanner>
+      <AlertBanner v-if="heartbeatMsg" class="mt-3" tone="info">{{ heartbeatMsg }}</AlertBanner>
+    </Card>
 
     <!-- ── 还原当前账户到初始状态 ──────────────────────────────────────────── -->
     <Card class="mt-3.5">

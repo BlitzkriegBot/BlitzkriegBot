@@ -1242,6 +1242,9 @@ impl Core {
         // in the in-memory trail only and a restart wakes the account at zero
         // (生产 probe2 实锤: balance 1000 → restart → 0).
         let ledger = self.accounts.get_mut(&id)?;
+        if let Some(worker) = self.async_persist.as_ref() {
+            ledger.set_async_persist(std::sync::Arc::clone(worker));
+        }
         if let Some(dir) = self.config.ledger_journal_dir.as_deref() {
             // issue #941: the journal file name carries the mode — a live
             // mint writes the live book, a dry mint writes the dry book; the

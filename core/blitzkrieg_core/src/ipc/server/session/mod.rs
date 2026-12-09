@@ -995,12 +995,14 @@ pub async fn run(
             watchdog_notify,
             now_ms(),
         );
+        let low_spec_mode = config.low_spec_mode;
         tokio::spawn(async move {
             // Maintenance is deadline-scheduled: a busy kernel keeps the plain
             // `tick_ms` cadence, a quiet one sleeps to its next clock deadline
             // (`Core::next_live_maintenance_ms`) instead of taking the lock
             // every 10 ms for nothing.
             let tick = tick_ms.max(10);
+            let relief_threshold_ms: u64 = if low_spec_mode { 10 } else { 25 };
             let mut next_housekeeping = tokio::time::Instant::now();
             loop {
                 let run_housekeeping = tokio::select! {
@@ -1039,12 +1041,11 @@ pub async fn run(
                 let wake = c.next_live_maintenance_ms(now);
                 drop(c);
                 // Adaptive lock-relief pacing: on fast hosts (<25ms eval) yield
-                // with zero delay; on 2-core VPS where 28 Lua strategies hold
-                // `core.lock()` for tens of ms per pass, pause briefly after
-                // releasing the lock so queued book/spot ingest tasks always
-                // drain instead of starving past the stale-tick drop budget.
+                // with zero delay; on LowSpec VPS (<=2 vCPU / <=4GB RAM) trigger
+                // lock relief at >=10ms so queued ingest/IPC tasks never starve
+                // `core.lock()` between back-to-back `eval_notify` wakes.
                 let eval_elapsed_ms = eval_start.elapsed().as_millis() as u64;
-                if eval_elapsed_ms >= 25 {
+                if eval_elapsed_ms >= relief_threshold_ms {
                     tokio::time::sleep(std::time::Duration::from_millis(eval_elapsed_ms.min(150)))
                         .await;
                 } else {

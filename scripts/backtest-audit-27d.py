@@ -212,6 +212,7 @@ def parse_lua_strategy(strat_dir: Path):
     min_tl = int(tun["min_time_left"]["default"])
     max_tl = int(tun["max_time_left"]["default"])
     single_best = ("best_cand" in code) or ("best_entry" in code) or ("round_traded" in code)
+    anti_knife = ("eff_max_px" in code)
 
     vlo = float(x.group(1)) if (x := re.search(r"vol60\s*>=\s*([0-9.]+)", sig)) else 0.0
     vhi = float(x.group(1)) if (x := re.search(r"vol60\s*<=\s*([0-9.]+)", sig)) else 999.0
@@ -235,7 +236,8 @@ def parse_lua_strategy(strat_dir: Path):
     dn_only = "is_up == false" in sig
 
     def pred(r):
-        if not (min_px <= r[2] <= max_px and min_tl <= r[1] <= max_tl):
+        eff_max = 0.94 if (anti_knife and r[1] > 45 and max_px > 0.94) else max_px
+        if not (min_px <= r[2] <= eff_max and min_tl <= r[1] <= max_tl):
             return False
         if not (vlo <= r[5] <= vhi):
             return False

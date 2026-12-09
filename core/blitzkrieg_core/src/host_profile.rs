@@ -29,7 +29,7 @@ pub const LOW_SPEC_MAX_RAM_MB: u64 = 4096;
 
 /// Housekeeping tick floor (ms) under `LowSpec` (`eval_notify` still wakes
 /// `engine_evaluate` immediately on every book/spot arrival with zero delay).
-pub const LOW_SPEC_MIN_TICK_MS: u64 = 50;
+pub const LOW_SPEC_MIN_TICK_MS: u64 = 100;
 
 /// Periodic 3-way accounting audit cadence (sec) under `LowSpec` (vs 30s default).
 pub const LOW_SPEC_AUDIT_INTERVAL_SEC: i64 = 60;

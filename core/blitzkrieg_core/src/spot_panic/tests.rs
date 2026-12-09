@@ -381,3 +381,32 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
             .is_none()
     );
 }
+
+#[test]
+fn early_entry_light_sizing_scales_only_above_120s() {
+    let g = SpotPanicGuard::default();
+    let maker = "calm_btc_both_lockin_180s_maker";
+    assert_eq!(g.early_entry_size_scale(maker, 250), dec!(0.50));
+    assert_eq!(g.early_entry_size_scale(maker, 121), dec!(0.50));
+    assert_eq!(g.early_entry_size_scale(maker, 120), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(maker, 60), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(maker, 0), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(maker, i64::MAX), Decimal::ONE);
+    // Non-maker core/synthetic strategies stay untouched.
+    assert_eq!(g.early_entry_size_scale("late_favorite", 250), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale("dummy", 250), Decimal::ONE);
+
+    let g_off = SpotPanicGuard::from_env_lookup(|k| match k {
+        "BK_EARLY_ENTRY_CUTOFF_SECS" => Some("0".into()),
+        _ => None,
+    });
+    assert_eq!(g_off.early_entry_size_scale(maker, 250), Decimal::ONE);
+
+    let g_custom = SpotPanicGuard::from_env_lookup(|k| match k {
+        "BK_EARLY_ENTRY_CUTOFF_SECS" => Some("90".into()),
+        "BK_EARLY_ENTRY_SIZE_SCALE" => Some("0.40".into()),
+        _ => None,
+    });
+    assert_eq!(g_custom.early_entry_size_scale(maker, 91), dec!(0.40));
+    assert_eq!(g_custom.early_entry_size_scale(maker, 90), Decimal::ONE);
+}

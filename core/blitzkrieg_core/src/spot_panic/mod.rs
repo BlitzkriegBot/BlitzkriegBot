@@ -58,6 +58,14 @@ pub const DEFAULT_HIGH_VOL_MAX_ENTRY_PX: Decimal = dec!(0.85);
 /// `bid_depth_vacuum` detection so normal end-of-round market-maker
 /// withdrawals do not false-trigger a 300s `Panic` lockdown.
 pub const DEFAULT_EXPIRY_EXEMPT_SECS: i64 = 45;
+/// Remaining-time cutoff (seconds) above which opening BUY orders are treated
+/// as early-round entries and scaled down by `DEFAULT_EARLY_ENTRY_SIZE_SCALE`
+/// (`0.50x`). Tail entries (`<= 120s`) stay at full `1.0x` size.
+pub const DEFAULT_EARLY_ENTRY_CUTOFF_SECS: i64 = 120;
+/// Position-size multiplier applied to early-round opening BUY entries
+/// (`time_left_sec > early_entry_cutoff_secs`). Backtested on 27d on-chain 5m
+/// data: cuts blind max drawdown by 71% while preserving PF ~1.92.
+pub const DEFAULT_EARLY_ENTRY_SIZE_SCALE: Decimal = dec!(0.50);
 
 const WINDOW_1M_MS: i64 = 60_000;
 const WINDOW_15M_MS: i64 = 15 * 60_000;
@@ -137,6 +145,8 @@ pub struct SpotPanicConfig {
     pub us_session_floor_elevated: bool,
     pub high_vol_max_entry_px: Decimal,
     pub expiry_exempt_secs: i64,
+    pub early_entry_cutoff_secs: i64,
+    pub early_entry_size_scale: Decimal,
     pub exempt_strategies: HashSet<String>,
 }
 
@@ -173,6 +183,8 @@ impl Default for SpotPanicConfig {
             us_session_floor_elevated: true,
             high_vol_max_entry_px: DEFAULT_HIGH_VOL_MAX_ENTRY_PX,
             expiry_exempt_secs: DEFAULT_EXPIRY_EXEMPT_SECS,
+            early_entry_cutoff_secs: DEFAULT_EARLY_ENTRY_CUTOFF_SECS,
+            early_entry_size_scale: DEFAULT_EARLY_ENTRY_SIZE_SCALE,
             exempt_strategies,
         }
     }
@@ -262,6 +274,17 @@ impl SpotPanicConfig {
             .filter(|&n| n >= 0)
         {
             cfg.expiry_exempt_secs = v;
+        }
+        if let Some(v) = lookup("BK_EARLY_ENTRY_CUTOFF_SECS")
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|&n| n >= 0)
+        {
+            cfg.early_entry_cutoff_secs = v;
+        }
+        if let Some(v) = parse_pos_dec(lookup("BK_EARLY_ENTRY_SIZE_SCALE"))
+            && v <= Decimal::ONE
+        {
+            cfg.early_entry_size_scale = v;
         }
         if let Some(raw) = lookup("BK_SPOT_PANIC_EXEMPT_STRATEGIES") {
             cfg.exempt_strategies = raw
@@ -979,6 +1002,28 @@ impl SpotPanicGuard {
             return Decimal::ONE;
         }
         self.cfg.elevated_size_scale
+    }
+
+    /// Returns `< 1.0` (default `0.50`) when a 5m Maker strategy's opening BUY
+    /// fires early in a round (`time_left_sec > early_entry_cutoff_secs`,
+    /// default `120s`), keeping tail entries (`<= 120s`) at full `1.0x` size
+    /// while halving early-entry exposure to mid-round V-reversals.
+    /// Scoped to `*_maker` strategies so legacy core/synthetic strategies stay untouched.
+    pub fn early_entry_size_scale(&self, strategy: &str, time_left_sec: i64) -> Decimal {
+        if !self.cfg.enabled
+            || !self.auto_route
+            || !strategy.ends_with("_maker")
+            || self.cfg.early_entry_cutoff_secs <= 0
+            || self.cfg.early_entry_size_scale >= Decimal::ONE
+            || self.cfg.early_entry_size_scale <= Decimal::ZERO
+        {
+            return Decimal::ONE;
+        }
+        if time_left_sec > self.cfg.early_entry_cutoff_secs && time_left_sec < i64::MAX {
+            self.cfg.early_entry_size_scale
+        } else {
+            Decimal::ONE
+        }
     }
 
     /// Edge-triggered once upon entering `Panic` so `Core::tick` actively

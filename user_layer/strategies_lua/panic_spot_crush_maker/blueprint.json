@@ -2,7 +2,7 @@
   "version": 2,
   "name": "panic_spot_crush_maker",
   "meta": {
-    "description": "[Panic / Sustained Impulse (vol60 >= 24 bps)] In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90.",
+    "description": "[Trend Momentum (90-240s Left)] Spot-Open Offset & 1m Acceleration Breakout Maker (0.80-0.94, 90-240s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 30
+        "value": 90
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 120
+        "value": 240
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.65
+        "value": 0.8
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.82
+        "value": 0.94
       }
     },
     {

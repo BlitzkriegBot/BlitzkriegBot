@@ -2,7 +2,7 @@
   "version": 2,
   "name": "panic_range_break_snap_maker",
   "meta": {
-    "description": "[Extreme Panic (30-220s Left)] Panic-exempt pure Maker (0.46-0.86) capturing >= 0.08 25s book dislocations backed by >= 12 bps (15s) and >= 3 bps (5s) spot follow-through.",
+    "description": "[Trend Pullback (90-240s Left)] Strong-Trend Orderbook Pullback Entry Maker (0.85-0.96, 90-240s).",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
@@ -15,7 +15,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": ">=",
-        "value": 30
+        "value": 90
       }
     },
     {
@@ -24,7 +24,7 @@
       "params": {
         "field": "tick.time_left_sec",
         "op": "<=",
-        "value": 120
+        "value": 240
       }
     },
     {
@@ -33,7 +33,7 @@
       "params": {
         "field": "tick.price",
         "op": ">=",
-        "value": 0.65
+        "value": 0.85
       }
     },
     {
@@ -42,7 +42,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.82
+        "value": 0.96
       }
     },
     {

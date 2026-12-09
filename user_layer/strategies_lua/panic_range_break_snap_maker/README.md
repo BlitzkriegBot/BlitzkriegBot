@@ -1,7 +1,8 @@
 # panic_range_break_snap_maker
 
-**Panic Extreme Book Range-Break Maker** — `Extreme Panic (30-220s Left)`
-
-- **Execution**: Pure 0%-fee Maker entry (`entry_maker = true`) + `@almach` hold-to-settlement (`holds_to_settlement = true`, `bk_thesis_death = false`).
-- **Signal**: Panic-exempt pure Maker (0.46-0.86) capturing >= 0.08 25s book dislocations backed by >= 12 bps (15s) and >= 3 bps (5s) spot follow-through.
-- **107-Round 5m OOS Backtest (50/50 Train/Val, 10 shares, conservative touch-fill)**: N=36 (33/3), 86.1% WR, +$41.10 (Tr +$34.00 / Va +$7.10), PF 2.39.
+- **策略原型**：强趋势回撤接针（Strong-Trend Orderbook Pullback Entry Maker）
+- **价格带 / 窗口**：`0.85–0.96` · `90–240s` · `spread <= 0.03`
+- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
+  - 训练集：206 笔，胜率 **94.2%**（BE 89.5%），PF **1.89**，净利 `+$`1,066（`+2.17σ`）
+  - 盲测集：148 笔，胜率 **91.9%**（BE 88.9%），PF **1.42**，净利 `+$`505，最大回撤 `$`200（`+1.16σ`）
+  - 27 天全量：354 笔，胜率 **93.2%**，PF **1.65**，净利 `+$`1,571

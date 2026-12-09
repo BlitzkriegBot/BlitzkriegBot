@@ -1,46 +1,46 @@
 {
   "name": "calm_tight_spread_burst_maker",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "2cca0a082fbc1251d0d8c93973a2addd92d3300d00dc0bfe3a7ca18999682307",
+  "sha256": "e122524fe4915ae5838983691308051556d65e68b136a2220df748ed138c8d72",
   "author": "BlitzkriegBot",
-  "description": "[Normal (45-235s Left)] Tight-spread Maker (spread <= 0.02, 0.46-0.86) capturing >= 9 bps (15s) and >= 3 bps (5s) bursts. [Golden R:R Trend Maker: 0.68-0.86, 30-140s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Calm Low-Vol (20-100s Left)] Calm Low-Vol Late Spot Acceleration Maker (0.82-0.94, 20-100s, single-best-asset). 27d On-Chain Verified: WR 92.1% (Blind WR 91.3%, PF 1.31, Net +$2077).",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 20
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.82",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.94",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "20",
       "min": "10",
-      "max": "110"
+      "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "120",
+      "default": "100",
       "min": "30",
-      "max": "120"
+      "max": "280"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.02",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.15"
     },

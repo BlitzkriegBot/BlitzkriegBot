@@ -3,40 +3,40 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "526c54ee82f2e1933f313b79f218c0e21c7a28eef7f3a19ef71a851ae2ba2ec0",
+  "sha256": "0ac0736174d4609376cc616230ad42607134649950378516d78f33c740c41aa4",
   "author": "BlitzkriegBot",
-  "description": "[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps), buys 0.50-0.78 contracts when both BTC open lead (>= 8 bps) and own open lead (>= 8 bps) align with BTC+ETH 15s momentum (>= 3 bps) as pure Maker. [Golden R:R Trend Maker: 0.68-0.86, 60-150s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Late Rebound (20-100s Left)] Late-Round Strong Rebound & Spot Momentum Maker (0.80-0.94, 20-100s, single-best-asset). 27d On-Chain Verified: WR 90.7% (Blind WR 91.2%, PF 1.41, Net +$5641).",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 20
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.68",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.94",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "20",
       "min": "10",
-      "max": "110"
+      "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "120",
+      "default": "100",
       "min": "30",
-      "max": "120"
+      "max": "280"
     },
     "max_spread": {
       "type": "decimal",

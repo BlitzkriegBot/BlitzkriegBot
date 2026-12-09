@@ -1,42 +1,42 @@
 {
   "name": "panic_sharp_30s_flush_maker",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c56a0330fd13e011cdc7268be0cdac6ecfec6c96f8237f4866a1e39d45a2fc4b",
+  "sha256": "38160d66872c7d601a8381eaa2d19d8d186cc5ca9c0e6baa6d575e5ebfb34171",
   "author": "BlitzkriegBot",
-  "description": "[Extreme Panic (25-240s Left)] Panic-exempt pure Maker (0.48-0.88) following violent 30s spot flushes (>= 18 bps) confirmed by 15s (>= 10 bps) and 5s (>= 2 bps). [Golden R:R Trend Maker: 0.65-0.82, 75-195s, spread<=0.03, 25.6d Train+Blind verified]",
+  "description": "[Panic High-Vol (90-240s Left)] High-Vol Strong Trend Confirmation Maker (0.80-0.94, 90-240s, single-best-asset). 27d On-Chain Verified: WR 91.5% (Blind WR 91.3%, PF 1.40, Net +$3968).",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 30
+    "timing_min_time_left_sec": 90
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.65",
+      "default": "0.80",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.82",
+      "default": "0.94",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "30",
+      "default": "90",
       "min": "10",
-      "max": "110"
+      "max": "240"
     },
     "max_time_left": {
       "type": "int",
-      "default": "120",
+      "default": "240",
       "min": "30",
-      "max": "120"
+      "max": "280"
     },
     "max_spread": {
       "type": "decimal",

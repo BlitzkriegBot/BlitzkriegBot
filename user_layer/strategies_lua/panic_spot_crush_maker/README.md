@@ -1,5 +1,8 @@
 # panic_spot_crush_maker
 
-**Regime:** Panic / Sustained Impulse (vol60 >= 24 bps)
-
-In panic volatility (vol60 >= 24 bps), backs sustained 30s spot impulses (>= 12 bps) aligned with >= 10 bps open lead in 0.58-0.90.
+- **策略原型**：现货偏移加速突破（Spot-Open Offset & 1m Acceleration Breakout Maker）
+- **价格带 / 窗口**：`0.80–0.94` · `90–240s` · `spread <= 0.03`
+- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
+  - 训练集：1,858 笔，胜率 **90.2%**（BE 87.7%），PF **1.29**，净利 `+$`5,213（`+3.24σ`）
+  - 盲测集：1,241 笔，胜率 **89.5%**（BE 87.4%），PF **1.22**，净利 `+$`2,920，最大回撤 `$`1,093（`+2.21σ`）
+  - 27 天全量：3,099 笔，胜率 **89.9%**，PF **1.26**，净利 `+$`8,132

@@ -24,21 +24,21 @@ description: "基于 25.66 天 24,684 个真实 Polymarket 5m 链上市场，按
 | 11 | [`elevated_tight_spread_vol_maker`](/strategies/elevated_tight_spread_vol_maker) | 第 3 档 | `30–140s` | `0.26–0.42` | 2,051 | **38.1%**/33.9% | **1.20** | **+$25,664.4** | **`+4.01σ`** |
 | 12 | [`calm_tight_spread_30s_trend_maker`](/strategies/calm_tight_spread_30s_trend_maker) | 第 3 档 | `60–150s` | `0.26–0.42` | 1,517 | **38.8%**/33.9% | **1.23** | **+$21,578.9** | **`+4.00σ`** |
 | 13 | [`calm_range_rebound_mid_maker`](/strategies/calm_range_rebound_mid_maker) | 第 3 档 | `45–150s` | `0.26–0.42` | 1,851 | **38.4%**/34.0% | **1.21** | **+$23,782.4** | **`+3.98σ`** |
-| 14 | [`calm_tight_spread_burst_maker`](/strategies/calm_tight_spread_burst_maker) | 第 3 档 | `30–140s` | `0.26–0.42` | 1,886 | **38.2%**/33.9% | **1.20** | **+$23,259.9** | **`+3.90σ`** |
+| 14 | [`calm_tight_spread_burst_maker`](/strategies/calm_tight_spread_burst_maker) | 第 4 档 | `20–100s` | `0.82–0.94` | 609 | **92.1%**/89.1% | **1.43** | **+$2,077.0** | **`+2.38σ`** |
 | 15 | [`calm_mid_4asset_burst_maker`](/strategies/calm_mid_4asset_burst_maker) | 第 2 档 | `75–195s` | `0.26–0.42` | 2,009 | **37.8%**/33.8% | **1.20** | **+$24,587.6** | **`+3.80σ`** |
-| 16 | [`panic_4asset_8bps_swarm_maker`](/strategies/panic_4asset_8bps_swarm_maker) | 第 2 档 | `75–195s` | `0.26–0.42` | 2,568 | **37.3%**/33.8% | **1.17** | **+$27,104.1** | **`+3.76σ`** |
+| 16 | [`panic_4asset_8bps_swarm_maker`](/strategies/panic_4asset_8bps_swarm_maker) | 第 2 档 | `90–240s` | `0.85–0.96` | 4,012 | **92.2%**/90.1% | **1.29** | **+$9,010.0** | **`+4.30σ`** |
 | 17 | [`calm_range_breakout_maker`](/strategies/calm_range_breakout_maker) | 第 2 档 | `75–195s` | `0.26–0.42` | 2,216 | **37.6%**/33.9% | **1.18** | **+$25,188.7** | **`+3.74σ`** |
 | 18 | [`calm_mid_8bps_swarm_maker`](/strategies/calm_mid_8bps_swarm_maker) | 第 2 档 | `70–200s` | `0.26–0.42` | 2,018 | **37.7%**/33.8% | **1.19** | **+$24,191.3** | **`+3.73σ`** |
 | 19 | [`calm_mid_spot_drift_maker`](/strategies/calm_mid_spot_drift_maker) | 第 2 档 | `70–200s` | `0.26–0.42` | 2,227 | **37.6%**/33.9% | **1.18** | **+$24,874.0** | **`+3.69σ`** |
-| 20 | [`panic_sharp_30s_flush_maker`](/strategies/panic_sharp_30s_flush_maker) | 第 2 档 | `75–195s` | `0.26–0.42` | 2,629 | **37.2%**/33.9% | **1.16** | **+$26,491.1** | **`+3.67σ`** |
+| 20 | [`panic_sharp_30s_flush_maker`](/strategies/panic_sharp_30s_flush_maker) | 第 2 档 | `90–240s` | `0.80–0.94` | 1,104 | **91.5%**/88.2% | **1.42** | **+$3,968.0** | **`+3.33σ`** |
 | 21 | [`panic_alt_lag_catchup_maker`](/strategies/panic_alt_lag_catchup_maker) | 第 2 档 | `70–200s` | `0.26–0.42` | 2,585 | **37.3%**/33.8% | **1.16** | **+$26,430.4** | **`+3.67σ`** |
 | 22 | [`calm_mid_30s_tri_sync_maker`](/strategies/calm_mid_30s_tri_sync_maker) | 第 2 档 | `75–195s` | `0.26–0.42` | 2,373 | **37.5%**/34.0% | **1.17** | **+$25,307.2** | **`+3.66σ`** |
-| 23 | [`panic_cascade_4asset_crush_maker`](/strategies/panic_cascade_4asset_crush_maker) | 第 2 档 | `75–195s` | `0.26–0.42` | 2,749 | **37.2%**/33.9% | **1.16** | **+$26,962.3** | **`+3.65σ`** |
+| 23 | [`panic_cascade_4asset_crush_maker`](/strategies/panic_cascade_4asset_crush_maker) | 第 2 档 | `90–240s` | `0.78–0.92` | 1,619 | **88.6%**/86.1% | **1.25** | **+$4,604.0** | **`+2.89σ`** |
 | 24 | [`calm_mid_30s_breakout_maker`](/strategies/calm_mid_30s_breakout_maker) | 第 2 档 | `70–200s` | `0.26–0.42` | 2,385 | **37.4%**/34.0% | **1.17** | **+$24,892.5** | **`+3.59σ`** |
-| 25 | [`panic_tri_30s_cascade_maker`](/strategies/panic_tri_30s_cascade_maker) | 第 2 档 | `60–200s` | `0.26–0.42` | 2,605 | **37.2%**/33.8% | **1.16** | **+$25,775.1** | **`+3.57σ`** |
+| 25 | [`panic_tri_30s_cascade_maker`](/strategies/panic_tri_30s_cascade_maker) | 第 3 档 | `45–180s` | `0.85–0.96` | 2,518 | **93.3%**/91.7% | **1.27** | **+$4,568.0** | **`+3.04σ`** |
 | 26 | [`elevated_4asset_vol_sync_maker`](/strategies/elevated_4asset_vol_sync_maker) | 第 2 档 | `75–195s` | `0.26–0.42` | 2,164 | **37.3%**/33.7% | **1.18** | **+$24,213.1** | **`+3.57σ`** |
-| 27 | [`panic_spot_crush_maker`](/strategies/panic_spot_crush_maker) | 第 2 档 | `70–200s` | `0.26–0.42` | 2,647 | **37.1%**/33.9% | **1.15** | **+$25,717.4** | **`+3.56σ`** |
-| 28 | [`panic_range_break_snap_maker`](/strategies/panic_range_break_snap_maker) | 第 2 档 | `70–200s` | `0.26–0.42` | 2,767 | **37.1%**/33.9% | **1.15** | **+$26,188.6** | **`+3.54σ`** |
+| 27 | [`panic_spot_crush_maker`](/strategies/panic_spot_crush_maker) | 第 2 档 | `90–240s` | `0.80–0.94` | 3,099 | **89.9%**/87.6% | **1.26** | **+$8,132.0** | **`+3.92σ`** |
+| 28 | [`panic_range_break_snap_maker`](/strategies/panic_range_break_snap_maker) | 第 2 档 | `90–240s` | `0.85–0.96` | 354 | **93.2%**/89.2% | **1.65** | **+$1,571.0** | **`+2.41σ`** |
 | 29 | [`consensus_favorite`](/strategies/consensus_favorite) | 第 4 档 | `15–100s` | `0.80–0.95` | 3,058 | **91.6%**/89.7% | **1.27** | **+$6,812.6** | **`+3.49σ`** |
 | 30 | [`fresh_breakout`](/strategies/fresh_breakout) | 第 4 档 | `15–100s` | `0.80–0.95` | 3,058 | **91.6%**/89.7% | **1.27** | **+$6,812.6** | **`+3.49σ`** |
 | 31 | [`panic_eth_60s_flush_sync_maker`](/strategies/panic_eth_60s_flush_sync_maker) | 第 4 档 | `15–100s` | `0.80–0.96` | 3,765 | **91.4%**/89.6% | **1.23** | **+$7,537.4** | **`+3.48σ`** |
@@ -73,7 +73,7 @@ description: "基于 25.66 天 24,684 个真实 Polymarket 5m 链上市场，按
 | 60 | [`calm_late_lockin_maker`](/strategies/calm_late_lockin_maker) | 第 5 档 | `15–60s` | `0.80–0.96` | 1,939 | **91.8%**/89.8% | **1.28** | **+$4,391.6** | **`+2.84σ`** |
 | 61 | [`panic_rebound_rocket_maker`](/strategies/panic_rebound_rocket_maker) | 第 3 档 | `60–150s` | `0.25–0.42` | 1,041 | **37.3%**/33.2% | **1.20** | **+$12,897.1** | **`+2.81σ`** |
 | 62 | [`panic_above_avg_disloc_maker`](/strategies/panic_above_avg_disloc_maker) | 第 3 档 | `60–150s` | `0.26–0.42` | 1,131 | **37.8%**/33.9% | **1.18** | **+$12,861.8** | **`+2.72σ`** |
-| 63 | [`panic_v_reversal_maker`](/strategies/panic_v_reversal_maker) | 第 3 档 | `60–150s` | `0.26–0.42` | 1,104 | **37.8%**/33.9% | **1.19** | **+$12,730.7** | **`+2.72σ`** |
+| 63 | [`panic_v_reversal_maker`](/strategies/panic_v_reversal_maker) | 第 4 档 | `20–100s` | `0.80–0.94` | 1,761 | **90.7%**/88.0% | **1.34** | **+$5,641.0** | **`+3.55σ`** |
 | 64 | [`whale_follow`](/strategies/whale_follow) | 实时链上聪明钱流（全轮次） | `-–-s` | `-–-` | 192 | **75.5%**/72.5% | **1.19** | **+$878.1** | **`+0.93σ`** |
 
 ## 按 5 档入场时机浏览

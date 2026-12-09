@@ -1,7 +1,8 @@
 # panic_cascade_4asset_crush_maker
 
-**Panic Multi-Asset Cascade Crush Maker** — `Extreme Panic (25-250s Left)`
-
-- **Execution**: Pure 0%-fee Maker entry (`entry_maker = true`) + `@almach` hold-to-settlement (`holds_to_settlement = true`, `bk_thesis_death = false`).
-- **Signal**: Panic-exempt pure Maker (0.45-0.88) firing during synchronized multi-asset cascades (>= 3 assets >= 10 bps in 15s, target >= 12 bps & 5s >= 3 bps).
-- **107-Round 5m OOS Backtest (50/50 Train/Val, 10 shares, conservative touch-fill)**: N=24 (21/3), 100.0% WR, +$48.60 (Tr +$41.70 / Va +$6.90), PF inf.
+- **策略原型**：BTC 领涨山寨补涨（BTC-Lead Altcoin (SOL/XRP) Catchup Maker）
+- **价格带 / 窗口**：`0.78–0.92` · `90–240s` · `spread <= 0.03`
+- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
+  - 训练集：885 笔，胜率 **89.2%**（BE 86.2%），PF **1.31**，净利 `+$`3,021（`+2.58σ`）
+  - 盲测集：734 笔，胜率 **87.9%**（BE 86.0%），PF **1.18**，净利 `+$`1,583，最大回撤 `$`767（`+1.47σ`）
+  - 27 天全量：1,619 笔，胜率 **88.6%**，PF **1.25**，净利 `+$`4,604

@@ -1,8 +1,8 @@
 # panic_v_reversal_maker
 
-[Panic / High-Vol (25-190s Left)] During elevated volatility (vol60 >= 10 bps), buys 0.50-0.78 contracts when both BTC open lead (>= 8 bps) and own open lead (>= 8 bps) align with BTC+ETH 15s momentum (>= 3 bps) as pure Maker.
-
-- **Version**: `0.2.0`
-- **Regime**: Panic / High-Vol (25-190s Left)
-- **Entry**: Pure 0%-fee Maker (`entry_maker: true`), holds to settlement (`holds_to_settlement: true`)
-- **Signal**: `if vol60 >= 10 and btc_open >= 8 and s_open >= 8 and btc_sr15 >= 3 and eth_sr15 >= 3 then signal_ok = true end`
+- **策略原型**：尾盘强势反弹（Late-Round Strong Rebound & Spot Momentum Maker）
+- **价格带 / 窗口**：`0.80–0.94` · `20–100s` · `spread <= 0.03`
+- **27 天链上盲测验证（70% 训练 / 30% 严格盲测，单笔 $100）**：
+  - 训练集：1,171 笔，胜率 **90.4%**（BE 87.9%），PF **1.31**，净利 `+$`3,516（`+2.69σ`）
+  - 盲测集：590 笔，胜率 **91.2%**（BE 88.1%），PF **1.41**，净利 `+$`2,125，最大回撤 `$`367（`+2.31σ`）
+  - 27 天全量：1,761 笔，胜率 **90.7%**，PF **1.34**，净利 `+$`5,641

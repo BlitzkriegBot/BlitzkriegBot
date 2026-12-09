@@ -164,6 +164,7 @@ local function int_param(params, name, fallback)
   if n == nil or n ~= math.floor(n) then return fallback end
   return math.floor(n)
 end
+
 -- END common/decimal.lua
 
 -- Pure 0%-fee Maker-Entry + Hold-to-Settlement strategy:

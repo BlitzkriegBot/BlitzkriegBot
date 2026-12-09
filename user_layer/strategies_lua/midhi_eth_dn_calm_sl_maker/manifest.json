@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "d6eea928f122caaf3aacdacc2098b2c97ef5709bd60724bcb73a706e4e11130e",
+  "sha256": "45c6ba125c77611bd34f0e0330013622295d3e1eb912baa1ac5f5d80ebb3b793",
   "author": "BlitzkriegBot",
   "description": "30d-verified Mid-High Liquidity-Window StopLoss 5m Maker (Asset=ETH, Dir=DN): enters 0.60-0.78 during 60-240s left when vol60 <= 25.0 and s_open >= 10.0. 30d blind (25% SL + 2c slip): n=67, WR=73.1%, PF=1.75, Net=+$856, DD=$174.",
   "holds_to_settlement": false,

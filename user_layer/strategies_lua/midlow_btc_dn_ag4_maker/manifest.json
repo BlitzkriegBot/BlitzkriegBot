@@ -3,9 +3,9 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "950a9b8e1342947643abd3a6d7b8c52556ef5957980725c4d73491fdf0e7851a",
+  "sha256": "804957bb4a1557e062ffe44da80b144981f0a9ea85f415163b6863fce5419aed",
   "author": "BlitzkriegBot",
-  "description": "30d-verified Mid-Low Positive-Payoff 5m Maker (Asset=BTC, Dir=DN): enters 0.45-0.60 during 45-220s left when agree5 >= 4 and s_open >= 6.0. 30d blind: n=61, WR=62.3%, PF=1.37, Net=+$860, DD=$466, z=+1.28\u03c3.",
+  "description": "30d-verified Mid-Low Positive-Payoff 5m Maker (Asset=BTC, Dir=DN): enters 0.45-0.60 during 45-220s left when agree5 >= 4 and s_open >= 6.0. 30d blind: n=61, WR=62.3%, PF=1.37, Net=+$860, DD=$466, z=+1.28σ.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {

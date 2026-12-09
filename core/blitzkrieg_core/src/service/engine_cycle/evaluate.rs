@@ -39,15 +39,14 @@ impl Core {
     /// Event-driven live evaluation: whether this live/dry kernel may skip
     /// the Lua call on a quiet tick at all — the switch is on, no replay
     /// scheduling owns the cycle, shadow evolution is off (its cadence rides
-    /// real evaluations), and every enabled strategy is clock-safe.
+    /// real evaluations), and an engine is installed. Strategies that read
+    /// `now_ms` still wake on every input change and every whole-second edge
+    /// via `live_eval_due`, so they do not need sub-second busy-polling.
     pub(crate) fn live_event_eval_engaged(&self) -> bool {
         self.config.event_driven_eval
             && !self.replay_sched()
             && !self.shadow_evolution.is_enabled()
-            && self
-                .engine
-                .as_ref()
-                .is_some_and(|e| e.clock_safe_for_event_eval())
+            && self.engine.is_some()
     }
 
     /// Event-driven live evaluation: whether THIS cycle must call Lua. Must
@@ -1587,5 +1586,57 @@ mod startup_warmup_tests {
         let core = Core::new(CoreConfig::default());
         let t0 = core.started_at_ms();
         assert!(!core.in_startup_warmup(t0));
+    }
+
+    struct WallClockStub;
+
+    impl crate::strategies::EngineStrategy for WallClockStub {
+        fn name(&self) -> &str {
+            "wall_clock_stub"
+        }
+        fn on_book(
+            &mut self,
+            _token_id: &str,
+            _snap: &crate::model::OrderbookSnapshot,
+            _now_ms: i64,
+        ) {
+        }
+        fn on_round(&mut self, _slot: i64, _time_left_sec: i64, _now_ms: i64) {}
+        fn find_candidates(
+            &mut self,
+            _ctx: &crate::strategies::StrategyCtx<'_>,
+        ) -> Vec<crate::signal::TradeSignal> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn wall_clock_strategy_still_engages_quiet_eval_and_skips_subsecond_ticks() {
+        let mut core = Core::new(CoreConfig::default());
+        let mut engine = crate::engine::Engine::new(crate::engine::EngineConfig::default());
+        engine
+            .register_user_strategy(Box::new(WallClockStub), "test".into())
+            .expect("register strategy");
+        assert!(engine.set_strategy_enabled("wall_clock_stub", true));
+        assert!(!engine.clock_safe_for_event_eval());
+        core.enable_engine(engine);
+
+        assert!(core.live_event_eval_engaged());
+
+        let base = 1_700_000_001_100;
+        assert_eq!(core.engine_evaluate(base), 0);
+        let after_first = core.stats.lua_evaluations;
+        assert_eq!(after_first, 1);
+        assert!(core.live_maintenance_quiet());
+        assert!(core.next_live_maintenance_ms(base).is_some());
+
+        // Same whole second, no input changes: Lua evaluation is skipped.
+        assert_eq!(core.engine_evaluate(base + 50), 0);
+        assert_eq!(core.engine_evaluate(base + 200), 0);
+        assert_eq!(core.stats.lua_evaluations, after_first);
+
+        // Next whole second boundary wakes a real Lua evaluation.
+        assert_eq!(core.engine_evaluate(base + 1_000), 0);
+        assert_eq!(core.stats.lua_evaluations, after_first + 1);
     }
 }

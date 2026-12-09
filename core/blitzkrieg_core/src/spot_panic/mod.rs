@@ -147,6 +147,9 @@ pub struct SpotPanicConfig {
     pub expiry_exempt_secs: i64,
     pub early_entry_cutoff_secs: i64,
     pub early_entry_size_scale: Decimal,
+    /// Scale down opening BUY share size on high-price negative-odds binary
+    /// entries (>0.65) so one tail loss cannot wipe out 5+ wins.
+    pub payoff_sizing_enabled: bool,
     pub exempt_strategies: HashSet<String>,
 }
 
@@ -183,6 +186,7 @@ impl Default for SpotPanicConfig {
             expiry_exempt_secs: DEFAULT_EXPIRY_EXEMPT_SECS,
             early_entry_cutoff_secs: DEFAULT_EARLY_ENTRY_CUTOFF_SECS,
             early_entry_size_scale: DEFAULT_EARLY_ENTRY_SIZE_SCALE,
+            payoff_sizing_enabled: true,
             exempt_strategies,
         }
     }
@@ -283,6 +287,10 @@ impl SpotPanicConfig {
             && v <= Decimal::ONE
         {
             cfg.early_entry_size_scale = v;
+        }
+        if let Some(raw) = lookup("BK_PAYOFF_SIZING_ENABLED") {
+            let v = raw.trim().to_ascii_lowercase();
+            cfg.payoff_sizing_enabled = !matches!(v.as_str(), "0" | "false" | "off" | "no");
         }
         if let Some(raw) = lookup("BK_SPOT_PANIC_EXEMPT_STRATEGIES") {
             cfg.exempt_strategies = raw
@@ -1007,6 +1015,30 @@ impl SpotPanicGuard {
         }
         if time_left_sec > self.cfg.early_entry_cutoff_secs && time_left_sec < i64::MAX {
             self.cfg.early_entry_size_scale
+        } else {
+            Decimal::ONE
+        }
+    }
+
+    /// Payoff-asymmetry size multiplier for binary-option opening BUY entries.
+    /// Payout is capped at $1.00, so high-price entries (>0.65) carry steep
+    /// negative reward/risk (e.g. 0.88 = 1:7.3). Keeps <=0.65 at full 1.0x and
+    /// steps down high-price tail exposure (0.75x / 0.50x / 0.30x).
+    /// ponytail: fixed 4-tier ladder; expose per-tier env knobs only if live data demands tuning.
+    pub fn payoff_size_scale(&self, strategy: &str, price: Decimal) -> Decimal {
+        if !self.cfg.enabled
+            || !self.auto_route
+            || !self.cfg.payoff_sizing_enabled
+            || !strategy.ends_with("_maker")
+        {
+            return Decimal::ONE;
+        }
+        if price > dec!(0.85) {
+            dec!(0.30)
+        } else if price > dec!(0.75) {
+            dec!(0.50)
+        } else if price > dec!(0.65) {
+            dec!(0.75)
         } else {
             Decimal::ONE
         }

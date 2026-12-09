@@ -410,3 +410,34 @@ fn early_entry_light_sizing_scales_only_above_120s() {
     assert_eq!(g_custom.early_entry_size_scale(maker, 91), dec!(0.40));
     assert_eq!(g_custom.early_entry_size_scale(maker, 90), Decimal::ONE);
 }
+
+#[test]
+fn payoff_size_scale_shrinks_high_price_negative_odds_entries() {
+    let mut g = SpotPanicGuard::default();
+    let maker = "calm_late_lockin_maker";
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.45)), Decimal::ONE);
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.65)), Decimal::ONE);
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.70)), dec!(0.75));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.75)), dec!(0.75));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.80)), dec!(0.50));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.85)), dec!(0.50));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.86)), dec!(0.30));
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.94)), dec!(0.30));
+    // Non-maker core/synthetic strategies stay untouched.
+    assert_eq!(
+        g.payoff_size_scale("late_favorite", dec!(0.92)),
+        Decimal::ONE
+    );
+    assert_eq!(g.payoff_size_scale("dummy", dec!(0.92)), Decimal::ONE);
+
+    // Turning auto_route off disables scaling.
+    g.set_auto_route(false);
+    assert_eq!(g.payoff_size_scale(maker, dec!(0.92)), Decimal::ONE);
+
+    // Explicit env disable switch.
+    let g_off = SpotPanicGuard::from_env_lookup(|k| match k {
+        "BK_PAYOFF_SIZING_ENABLED" => Some("false".into()),
+        _ => None,
+    });
+    assert_eq!(g_off.payoff_size_scale(maker, dec!(0.92)), Decimal::ONE);
+}

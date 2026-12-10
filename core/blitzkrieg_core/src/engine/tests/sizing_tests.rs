@@ -788,7 +788,7 @@ fn pair_strategy_sizes_combined_ab_from_account_risk_knobs_with_equal_shares() {
     let pair_signals = |p_up: Decimal, p_down: Decimal, depth: Decimal| {
         vec![
             TradeSignal {
-                strategy: "pair_passive_5m_maker".into(),
+                strategy: "pair_mid_5m_maker".into(),
                 account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.to_string(),
                 asset: "BTC".into(),
                 direction: SignalDirection::Up,
@@ -800,7 +800,7 @@ fn pair_strategy_sizes_combined_ab_from_account_risk_knobs_with_equal_shares() {
                 pair: None,
             },
             TradeSignal {
-                strategy: "pair_passive_5m_maker".into(),
+                strategy: "pair_mid_5m_maker".into(),
                 account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.to_string(),
                 asset: "BTC".into(),
                 direction: SignalDirection::Down,

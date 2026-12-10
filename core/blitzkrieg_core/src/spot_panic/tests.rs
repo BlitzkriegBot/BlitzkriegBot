@@ -229,24 +229,24 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_15_without_duplicates() {
+fn managed_strategies_pool_reaches_14_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        15,
-        "managed_strategies should contain 15 canonical asset-agnostic hold-to-settlement + pair strategies"
+        14,
+        "managed_strategies should contain 14 canonical asset-agnostic hold-to-settlement + pair strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        15,
+        14,
         "managed_strategies must not contain duplicates"
     );
 
-    // Normal regime: 4 Calm + 3 Pair = 7
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
+    // Normal regime: 4 Calm + 2 Pair = 6
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -258,13 +258,13 @@ fn managed_strategies_pool_reaches_15_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 3 Pair = 7
+    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 2 Pair = 6
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -276,12 +276,12 @@ fn managed_strategies_pool_reaches_15_without_duplicates() {
         );
     }
 
-    // Panic regime (> 2% 1m crash): 4 Panic + 3 Pair-Discount = 7 (all exempt)
+    // Panic regime (> 2% 1m crash): 4 Panic + 2 Pair-Discount = 6 (all exempt)
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
-    assert_eq!(g.exempt_strategies_sorted().len(), 7);
+    assert_eq!(g.recommended_strategies().len(), 6);
+    assert_eq!(g.eligible_pool_for_regime().len(), 6);
+    assert_eq!(g.exempt_strategies_sorted().len(), 6);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -444,7 +444,7 @@ fn payoff_size_scale_shrinks_high_price_negative_odds_entries() {
 fn pair_collector_strategies_exempt_from_asymmetric_sizing_and_high_vol_price_cap() {
     let mut g = SpotPanicGuard::default();
     let t0 = 1_700_000_000_000i64;
-    let pair = "pair_passive_5m_maker";
+    let pair = "pair_mid_5m_maker";
 
     // Equal-share pair collectors must never be scaled down asymmetrically by
     // early-entry or high-price payoff ladders.

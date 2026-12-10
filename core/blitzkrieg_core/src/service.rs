@@ -35,7 +35,9 @@ mod extensions;
 mod family_feed_sync;
 mod feed_cadence;
 mod hedge_config;
-pub use hedge_config::{HedgeConfig, HedgeProfileConfig, HedgeStatusView, HedgeUnpairedLegView};
+pub use hedge_config::{
+    HedgeConfig, HedgeProfileConfig, HedgeStatusView, HedgeUnpairedLegView, STANDARD_HEDGE_PROFILES,
+};
 mod helpers;
 pub(crate) mod intent_gate;
 mod live_wake;

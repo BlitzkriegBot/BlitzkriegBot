@@ -1229,3 +1229,152 @@ fn unobserved_expiry_credits_no_cash() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Live-mode regression: under `UnverifiedExpiryPolicy::Cash`, the venue owns
+/// cash truth via balance sync. When an expired winning position is closed by
+/// the fallback sweep after the venue already settled and credited cash, the
+/// local ledger must NOT double-credit `price × shares` on top of the synced
+/// venue balance (e.g., 17 shares @ 1.00 turning $1,026.77 into $1,043.77).
+#[test]
+fn live_mode_expiry_fallback_cash_policy_never_double_credits_venue_cash() {
+    let dir = scratch("live-cash-no-double-credit");
+    let path = |name: &str| Some(dir.join(name).to_string_lossy().to_string());
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Live,
+        round_duration_sec: 900,
+        unverified_expiry_policy: UnverifiedExpiryPolicy::Cash,
+        auto_exits_enabled: false,
+        position_log_path: path("positions.jsonl"),
+        trade_log_path: path("trades.jsonl"),
+        settlement_log_path: path("settlements.jsonl"),
+        order_log_path: path("orders.jsonl"),
+        ..Default::default()
+    });
+    // Venue already auto-settled the winning 17-share position and synced
+    // real wallet cash to $1,026.77.
+    c.set_balance(dec!(1026.77));
+    let mut pos = c.positions_mut().open(
+        OpenParams {
+            strategy: "calm_maj_dn_snr_30s_maker".into(),
+            asset: "BTC".into(),
+            direction: crate::model::SignalDirection::Down,
+            token_id: "tok".into(),
+            condition_id: "cond".into(),
+            account_id: crate::model::default_account_id(),
+            venue: "polysimulator".into(),
+            partner_token_id: String::new(),
+            entry_price: dec!(0.857),
+            expires_at_ms: EXPIRES_MS,
+            was_maker: true,
+            target_exit_price: None,
+            round_duration_sec: 300,
+            round_slot: 1,
+        },
+        1,
+    );
+    pos.shares = dec!(17);
+    pos.cost_usd = dec!(14.569);
+    observe(&mut pos, dec!(0.99));
+    c.positions_mut().restore_open(vec![pos], None);
+
+    let after_bound = EXPIRES_MS + super::EXPIRY_ESTIMATE_SETTLE_AFTER_MS + 1_000;
+    c.tick(after_bound).unwrap();
+
+    assert!(c.positions().open_positions().is_empty());
+    let closed = &c.positions().closed_positions()[0];
+    assert_eq!(
+        closed.exit_reason,
+        crate::model::ExitReason::UnverifiableExpiry
+    );
+    assert_eq!(closed.exit_price, dec!(1));
+    // Cash must stay at the venue-synced $1,026.77, NOT $1,043.77 (+$17.00).
+    assert_eq!(c.accounts().active_ledger().balance(), dec!(1026.77));
+    assert!(
+        !c.ledger()
+            .journal_snapshot()
+            .iter()
+            .any(|e| matches!(e.kind, crate::ledger::JournalKind::ExpiryFallback)),
+        "live mode must not emit local ExpiryFallback cash credits"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Live-mode regression: under `UnverifiedExpiryPolicy::Receivable`, redeeming
+/// a fallback claim on market resolution must clear the claim and reconcile
+/// trade history without crediting cash a second time on top of venue-synced
+/// balance.
+#[test]
+fn live_mode_receivable_fallback_redemption_never_double_credits_venue_cash() {
+    let dir = scratch("live-receivable-no-double-credit");
+    let path = |name: &str| Some(dir.join(name).to_string_lossy().to_string());
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Live,
+        round_duration_sec: 900,
+        unverified_expiry_policy: UnverifiedExpiryPolicy::Receivable,
+        auto_exits_enabled: false,
+        position_log_path: path("positions.jsonl"),
+        trade_log_path: path("trades.jsonl"),
+        settlement_log_path: path("settlements.jsonl"),
+        order_log_path: path("orders.jsonl"),
+        ..Default::default()
+    });
+    c.set_balance(dec!(1026.77));
+    let mut pos = c.positions_mut().open(
+        OpenParams {
+            strategy: "calm_maj_dn_snr_30s_maker".into(),
+            asset: "BTC".into(),
+            direction: crate::model::SignalDirection::Down,
+            token_id: "tok".into(),
+            condition_id: "cond".into(),
+            account_id: crate::model::default_account_id(),
+            venue: "polysimulator".into(),
+            partner_token_id: String::new(),
+            entry_price: dec!(0.857),
+            expires_at_ms: EXPIRES_MS,
+            was_maker: true,
+            target_exit_price: None,
+            round_duration_sec: 300,
+            round_slot: 1,
+        },
+        1,
+    );
+    pos.shares = dec!(17);
+    pos.cost_usd = dec!(14.569);
+    observe(&mut pos, dec!(0.99));
+    c.positions_mut().restore_open(vec![pos], None);
+
+    let after_bound = EXPIRES_MS + super::EXPIRY_ESTIMATE_SETTLE_AFTER_MS + 1_000;
+    c.tick(after_bound).unwrap();
+    assert_eq!(c.settlement.pending_fallback_claim_count(), 1);
+    assert_eq!(c.accounts().active_ledger().balance(), dec!(1026.77));
+
+    let resolution = blitzkrieg_market_api::MarketResolution {
+        condition_id: "cond".into(),
+        resolved: true,
+        payouts: vec![("tok".to_string(), Decimal::ONE)],
+        neg_risk: false,
+        source: "test".into(),
+    };
+    c.on_market_resolution(resolution, after_bound + 1_000);
+
+    assert_eq!(
+        c.settlement.pending_fallback_claim_count(),
+        0,
+        "fallback claim is still cleared on resolution"
+    );
+    assert_eq!(
+        c.accounts().active_ledger().balance(),
+        dec!(1026.77),
+        "live mode must not double-credit cash when clearing a fallback claim"
+    );
+    assert!(
+        !c.ledger()
+            .journal_snapshot()
+            .iter()
+            .any(|e| matches!(e.kind, crate::ledger::JournalKind::Redemption)),
+        "live mode must not emit local Redemption cash credits for fallback claims"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

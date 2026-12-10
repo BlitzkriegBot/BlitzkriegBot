@@ -273,15 +273,19 @@ impl Core {
         self.credit_expiry_fallback_cash(closed, price);
     }
 
-    /// Direct cash-model ledger leg (default policy, operator decision
-    /// 2026-11-27): credit `price × dust_shares` directly into the position's
-    /// account book (`JournalKind::ExpiryFallback`). Live trading continuously
-    /// syncs the real wallet balance via venue reconciliation.
+    /// Direct cash-model ledger leg: in local-settlement modes (Dry/ReadOnly),
+    /// credit `price × dust_shares` into the position's account book
+    /// (`JournalKind::ExpiryFallback`). In Live mode, venue balance sync owns
+    /// cash truth — crediting the full settlement payout locally would double-
+    /// count auto-settled venue cash (or invent unredeemed on-chain USDC).
     pub(crate) fn credit_expiry_fallback_cash(
         &mut self,
         closed: &crate::position::ClosedPosition,
         price: Decimal,
     ) {
+        if !self.config.mode.settles_locally() {
+            return;
+        }
         let amount = price * closed.dust_shares;
         if amount <= Decimal::ZERO {
             return;
@@ -377,28 +381,30 @@ impl Core {
             };
             let venue_usd = venue_price * shares;
             let delta = venue_usd - booked;
-            let a = AccountId::from(account_id.as_str());
-            match self.accounts.get_mut(&a) {
-                Ok(l) => {
-                    l.credit_redemption_with_correction(booked, venue_usd, &position_id);
-                }
-                Err(e) => {
-                    // UNREACHABLE by construction: this pass resolved the same
-                    // account above, before consuming the claim, and the whole
-                    // redemption runs under one `&mut self` with no await in
-                    // between. Kept as a loud error rather than an `expect`
-                    // because panicking in a money path is worse than a row the
-                    // operator has to read: if it ever fires, the claim IS
-                    // already consumed (the pre-check was defeated), so this is
-                    // the one branch that must page a human.
-                    tracing::error!(
-                        position = %position_id,
-                        account = %account_id,
-                        error = %e,
-                        "fallback claim redemption lost its account between the \
-                         precondition and the credit — claim consumed, cash NOT \
-                         credited: manual reconciliation required"
-                    );
+            if self.config.mode.settles_locally() {
+                let a = AccountId::from(account_id.as_str());
+                match self.accounts.get_mut(&a) {
+                    Ok(l) => {
+                        l.credit_redemption_with_correction(booked, venue_usd, &position_id);
+                    }
+                    Err(e) => {
+                        // UNREACHABLE by construction: this pass resolved the same
+                        // account above, before consuming the claim, and the whole
+                        // redemption runs under one `&mut self` with no await in
+                        // between. Kept as a loud error rather than an `expect`
+                        // because panicking in a money path is worse than a row the
+                        // operator has to read: if it ever fires, the claim IS
+                        // already consumed (the pre-check was defeated), so this is
+                        // the one branch that must page a human.
+                        tracing::error!(
+                            position = %position_id,
+                            account = %account_id,
+                            error = %e,
+                            "fallback claim redemption lost its account between the \
+                             precondition and the credit — claim consumed, cash NOT \
+                             credited: manual reconciliation required"
+                        );
+                    }
                 }
             }
             // The trade record's net moves with the cash (Δrealized == Δcash),

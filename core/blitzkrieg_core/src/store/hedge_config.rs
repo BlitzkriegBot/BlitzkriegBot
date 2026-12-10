@@ -10,7 +10,15 @@ pub(crate) fn load_hedge_config(path: Option<&Path>) -> HedgeConfig {
         return HedgeConfig::default();
     };
     match std::fs::read_to_string(p) {
-        Ok(raw) => serde_json::from_str::<HedgeConfig>(&raw).unwrap_or_default(),
+        Ok(raw) => match serde_json::from_str::<HedgeConfig>(&raw) {
+            Ok(mut cfg) => {
+                cfg.profiles.retain(|prof| {
+                    crate::service::STANDARD_HEDGE_PROFILES.contains(&prof.name.as_str())
+                });
+                cfg
+            }
+            Err(_) => HedgeConfig::default(),
+        },
         Err(_) => HedgeConfig::default(),
     }
 }

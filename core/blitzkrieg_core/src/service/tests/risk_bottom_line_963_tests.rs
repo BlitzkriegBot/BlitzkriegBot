@@ -928,7 +928,7 @@ fn passive_maker_buy_below_ask_passes_adverse_slippage_guard_while_overpay_is_re
         "pair-bid-up",
     );
     maker_bid.mode = FillPolicy::Maker;
-    maker_bid.strategy = "pair_passive_5m_maker".into();
+    maker_bid.strategy = "pair_mid_5m_maker".into();
     let (_, status) = c
         .place(maker_bid, -1, t)
         .expect("passive maker buy below best_ask must not be rejected by slippage guard");
@@ -990,7 +990,7 @@ fn pair_collector_legs_bypass_same_direction_round_cap_and_do_not_consume_direct
         );
         let mut req = fault_order_on(tok, asset, dir, dec!(0.47), dec!(10), key);
         req.mode = FillPolicy::Maker;
-        req.strategy = "pair_passive_5m_maker".into();
+        req.strategy = "pair_mid_5m_maker".into();
         req.round_slot = slot;
         c.place(req, -1, t)
             .expect("pair collector legs must not hit same_direction_round_cap");
@@ -1142,7 +1142,7 @@ fn pair_strategy_single_leg_maker_is_exempt_from_stale_maker_entry_sweep() {
     );
     pair_req.condition_id = "cond-pair".into();
     pair_req.mode = FillPolicy::Maker;
-    pair_req.strategy = "pair_passive_5m_maker".into();
+    pair_req.strategy = "pair_mid_5m_maker".into();
     let (pair_id, _) = c.place(pair_req, -1, t0).expect("pair leg rests");
 
     // Single resting Maker BUY for a directional strategy on its own condition.
@@ -1210,7 +1210,7 @@ fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
     c.book_snapshot("tok-up", vec![], vec![(dec!(0.45), dec!(100))], t);
     let mut leg1 = fault_order_on("tok-up", "BTC", "up", dec!(0.45), dec!(10), "pair-up");
     leg1.condition_id = "cond-stop-hedge".into();
-    leg1.strategy = "pair_passive_5m_maker".into();
+    leg1.strategy = "pair_mid_5m_maker".into();
     let (_, st1) = c.place(leg1, 0, t).expect("first leg fills");
     assert_eq!(st1, OrderStatus::Filled);
 
@@ -1232,7 +1232,7 @@ fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
     );
     leg2_rescue.condition_id = "cond-stop-hedge".into();
     leg2_rescue.mode = FillPolicy::Taker;
-    leg2_rescue.strategy = "pair_passive_5m_maker".into();
+    leg2_rescue.strategy = "pair_mid_5m_maker".into();
     let (_, st2) = c
         .place(leg2_rescue, 0, t)
         .expect("pair_* completion at A + B >= 1.00 must be allowed as a stop-loss hedge");

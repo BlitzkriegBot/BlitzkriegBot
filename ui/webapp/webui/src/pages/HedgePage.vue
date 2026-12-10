@@ -28,11 +28,6 @@ const PROFILE_META: Record<string, { title: string; subtitle: string; modeLabel:
     subtitle: '盘口中间价挂单，兼顾成交率与安全边际（默认主力）',
     modeLabel: 'mode=2',
   },
-  pair_passive_5m_maker: {
-    title: '保守买一档 (Passive)',
-    subtitle: '纯被动挂 best_bid，点差保护最强，适合高波动币种',
-    modeLabel: 'mode=3',
-  },
 }
 
 const loading = ref(false)
@@ -48,15 +43,14 @@ const draft = ref<HedgeConfigDoc>({
   budgetUsd: '0',
   maxPositions: 0,
   maxPositionsPerAsset: 0,
-  maxOrderNotionalUsd: '0',
-  minLegPrice: '0.30',
+  maxOrderNotionalUsd: '25',
+  minLegPrice: '0.40',
   forceHedgeLegPrice: '0.20',
   forceHedgeSec: 90,
-  maxPairCost: '0.980',
+  maxPairCost: '0.975',
   profiles: [
     { name: 'pair_tight_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
     { name: 'pair_mid_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
-    { name: 'pair_passive_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
   ],
 })
 
@@ -74,10 +68,10 @@ async function refresh() {
       draft.value = {
         ...doc.config,
         budgetUsd: String(doc.config.budgetUsd ?? '0'),
-        maxOrderNotionalUsd: String(doc.config.maxOrderNotionalUsd ?? '0'),
-        minLegPrice: String(doc.config.minLegPrice ?? '0.30'),
+        maxOrderNotionalUsd: String(doc.config.maxOrderNotionalUsd ?? '25'),
+        minLegPrice: String(doc.config.minLegPrice ?? '0.40'),
         forceHedgeLegPrice: String(doc.config.forceHedgeLegPrice ?? '0.20'),
-        maxPairCost: String(doc.config.maxPairCost ?? '0.980'),
+        maxPairCost: String(doc.config.maxPairCost ?? '0.975'),
         profiles: doc.config.profiles.map((p) => ({ ...p })),
       }
     }
@@ -119,10 +113,10 @@ async function toggleMasterSwitch(next: boolean) {
       ? {
           ...base,
           budgetUsd: String(base.budgetUsd ?? '0'),
-          maxOrderNotionalUsd: String(base.maxOrderNotionalUsd ?? '0'),
-          minLegPrice: String(base.minLegPrice ?? '0.30'),
+          maxOrderNotionalUsd: String(base.maxOrderNotionalUsd ?? '25'),
+          minLegPrice: String(base.minLegPrice ?? '0.40'),
           forceHedgeLegPrice: String(base.forceHedgeLegPrice ?? '0.20'),
-          maxPairCost: String(base.maxPairCost ?? '0.980'),
+          maxPairCost: String(base.maxPairCost ?? '0.975'),
           profiles: base.profiles.map((p) => ({ ...p })),
           enabled: next,
         }
@@ -198,7 +192,7 @@ onMounted(() => {
           对冲工作台
         </h1>
         <p class="text-xs text-muted mt-0.5">
-          独立预算池、独立风控阈值与 3 档标准配对策略（与方向性策略额度物理隔离）
+          独立预算池、独立风控阈值与 2 档标准配对策略（与方向性策略额度物理隔离）
         </p>
       </div>
       <div class="flex items-center gap-2">
@@ -325,7 +319,7 @@ onMounted(() => {
       </Card>
 
       <Card>
-        <CardHeader title="标准对冲档位 (3 档)" subtitle="按报价风格启停并勾选覆盖币种，取代 10 个重复单币种包" />
+        <CardHeader title="标准对冲档位 (2 档)" subtitle="按报价风格启停并勾选覆盖币种，取代 10 个重复单币种包" />
         <div class="p-4 space-y-3">
           <div
             v-for="(prof, idx) in draft.profiles"

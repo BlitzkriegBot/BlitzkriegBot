@@ -162,10 +162,9 @@ impl Default for SpotPanicConfig {
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
             "panic_swarm_5m_maker",
-            // 3 canonical directionless pair-discount merge collectors
+            // 2 canonical directionless pair-discount merge collectors
             "pair_tight_5m_maker",
             "pair_mid_5m_maker",
-            "pair_passive_5m_maker",
         ] {
             exempt_strategies.insert(s.to_string());
         }
@@ -516,9 +515,9 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Canonical 15-strategy asset-agnostic pool routed by regime:
+    /// Canonical 14-strategy asset-agnostic pool routed by regime:
     /// - 12 canonical 5m Makers (4 Calm / 4 Elevated / 4 Panic)
-    /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
+    /// - 2 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
@@ -527,10 +526,9 @@ impl SpotPanicGuard {
                 "calm_dual_5m_maker",
                 "calm_snr_5m_maker",
                 "calm_drift_5m_maker",
-                // 3 canonical Pair-Discount merge collectors
+                // 2 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
-                "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
                 // 4 canonical Elevated makers
@@ -538,10 +536,9 @@ impl SpotPanicGuard {
                 "elevated_mom_5m_maker",
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
-                // 3 canonical Pair-Discount merge collectors
+                // 2 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
-                "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Panic => vec![
                 // 4 canonical Panic makers
@@ -549,17 +546,16 @@ impl SpotPanicGuard {
                 "panic_dual_5m_maker",
                 "panic_mom_5m_maker",
                 "panic_swarm_5m_maker",
-                // 3 canonical Pair-Discount merge collectors
+                // 2 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
-                "pair_passive_5m_maker",
             ],
             // Fail-closed: never force a strategy pick when regime is unsure.
             SpotPanicLevel::Unsure => Vec::new(),
         }
     }
 
-    /// Full universe of 15 canonical strategies managed by automatic regime routing.
+    /// Full universe of 14 canonical strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
             // 4 canonical Calm makers
@@ -577,10 +573,9 @@ impl SpotPanicGuard {
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
             "panic_swarm_5m_maker",
-            // 3 canonical Pair-Discount merge collectors
+            // 2 canonical Pair-Discount merge collectors
             "pair_tight_5m_maker",
             "pair_mid_5m_maker",
-            "pair_passive_5m_maker",
         ]
     }
 

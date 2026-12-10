@@ -212,7 +212,7 @@ outline: [2, 3]
 
 | method | params | result |
 |:---|:---|:---|
-| `hedge.config.get` | `{}` | `HedgeConfig`（camelCase）：`version, enabled, budgetUsd, maxPositions, maxPositionsPerAsset, maxOrderNotionalUsd, minLegPrice, forceHedgeLegPrice, forceHedgeSec, maxPairCost, profiles[{name,enabled,assets}]`；默认 `minLegPrice=0.30, forceHedgeLegPrice=0.20, forceHedgeSec=90, maxPairCost=0.980`；只读 |
+| `hedge.config.get` | `{}` | `HedgeConfig`（camelCase）：`version, enabled, budgetUsd, maxPositions, maxPositionsPerAsset, maxOrderNotionalUsd, minLegPrice, forceHedgeLegPrice, forceHedgeSec, maxPairCost, profiles[{name,enabled,assets}]`；默认 `maxOrderNotionalUsd=25, minLegPrice=0.40, forceHedgeLegPrice=0.20, forceHedgeSec=90, maxPairCost=0.975`；只读 |
 | `hedge.config.set` | 整份 `HedgeConfig` | 返回生效后的 `HedgeConfig`；**写方法**（ReadOnly 拒绝）：validate → 落盘 → **成功后才替换内存并 apply 到引擎**；反序列化失败 `-32700`，校验/落盘失败 → 应用错误 |
 | `hedge.status` | `{}` | `HedgeStatusView`：`{config, openPositionsCount, usedNotionalUsd, restingBuyNotionalUsd, effectiveBudgetUsd, unpairedLegs[{accountId,strategy,asset,conditionId,direction,shares,entryPrice,currentPrice?,nearForceHedge}]}`；只读 |
 

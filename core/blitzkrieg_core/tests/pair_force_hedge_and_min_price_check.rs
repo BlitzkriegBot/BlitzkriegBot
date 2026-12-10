@@ -1,5 +1,5 @@
 //! Acceptance checks for pair strategy low-price forced hedge (< 0.20)
-//! and minimum leg price floor (>= 0.30) on the live pair_mid_5m_maker package.
+//! and minimum leg price floor (>= 0.40) on the live pair_mid_5m_maker package.
 
 use std::path::PathBuf;
 
@@ -121,13 +121,13 @@ fn single_leg_above_threshold_does_not_force_hedge_outside_final_window() {
 }
 
 #[test]
-fn fresh_pair_entry_skips_leg_priced_below_0_30() {
+fn fresh_pair_entry_skips_leg_priced_below_0_40() {
     let mut a = adapter();
     let markets = vec![market()];
 
-    // Case 1: UP ask 0.29 < 0.30 -> must skip fresh entry.
-    let up_cheap = token_book(UP, dec!(0.28), dec!(0.29), NOW);
-    let down_exp = token_book(DOWN, dec!(0.68), dec!(0.70), NOW);
+    // Case 1: UP ask 0.39 < 0.40 -> must skip fresh entry.
+    let up_cheap = token_book(UP, dec!(0.38), dec!(0.39), NOW);
+    let down_exp = token_book(DOWN, dec!(0.57), dec!(0.58), NOW);
     let fresh_cheap = move |t: &str| match t {
         UP => Some(up_cheap.clone()),
         DOWN => Some(down_exp.clone()),
@@ -137,10 +137,10 @@ fn fresh_pair_entry_skips_leg_priced_below_0_30() {
     let cands_cheap = a.find_candidates(&ctx_cheap);
     assert!(
         cands_cheap.is_empty(),
-        "must not buy legs priced below 0.30: {cands_cheap:?}"
+        "must not buy legs priced below 0.40: {cands_cheap:?}"
     );
 
-    // Case 2: Both legs >= 0.30 and sum <= max_pair_cost -> emits both legs.
+    // Case 2: Both legs >= 0.40 and sum <= max_pair_cost (0.975) -> emits both legs.
     let up_ok = token_book(UP, dec!(0.44), dec!(0.45), NOW + 1_000);
     let down_ok = token_book(DOWN, dec!(0.44), dec!(0.45), NOW + 1_000);
     let fresh_ok = move |t: &str| match t {
@@ -159,17 +159,16 @@ fn fresh_pair_entry_skips_leg_priced_below_0_30() {
     assert_eq!(
         cands_ok.len(),
         2,
-        "balanced pair with both legs >= 0.30 must emit both legs: {cands_ok:?}"
+        "balanced pair with both legs >= 0.40 must emit both legs: {cands_ok:?}"
     );
 }
 
-fn passive_package_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/pair_passive_5m_maker")
+fn mid_package_dir() -> PathBuf {
+    package_dir()
 }
 
-fn passive_adapter() -> LuaEngineAdapter {
-    let loaded = load_lua_package(&passive_package_dir()).expect("pair_passive_5m_maker must load");
+fn mid_adapter() -> LuaEngineAdapter {
+    let loaded = load_lua_package(&mid_package_dir()).expect("pair_mid_5m_maker must load");
     LuaEngineAdapter::new(loaded.strategy, loaded.tunables)
         .declare(loaded.holds_to_settlement, loaded.gate_exemptions)
         .declare_atomic_batch(loaded.atomic_batch)
@@ -219,11 +218,11 @@ fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_int
     let mut engine = Engine::new(cfg.engine_config());
     engine
         .register_user_strategy(
-            Box::new(passive_adapter()),
-            format!("lua:{}", passive_package_dir().display()),
+            Box::new(mid_adapter()),
+            format!("lua:{}", mid_package_dir().display()),
         )
-        .expect("register pair_passive_5m_maker");
-    assert!(engine.set_strategy_enabled("pair_passive_5m_maker", true));
+        .expect("register pair_mid_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_mid_5m_maker", true));
     core.enable_engine(engine);
 
     let slot = 5_666_666i64;
@@ -259,8 +258,8 @@ fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_int
     core.engine_on_data(
         DataEvent::Book {
             token_id: eth_up.into(),
-            bids: vec![(dec!(0.46), dec!(101))],
-            asks: vec![(dec!(0.47), dec!(101))],
+            bids: vec![(dec!(0.46), dec!(50))],
+            asks: vec![(dec!(0.47), dec!(50))],
             now_ms: t0,
         },
         t0,
@@ -268,8 +267,8 @@ fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_int
     core.engine_on_data(
         DataEvent::Book {
             token_id: eth_down.into(),
-            bids: vec![(dec!(0.45), dec!(101))],
-            asks: vec![(dec!(0.46), dec!(101))],
+            bids: vec![(dec!(0.45), dec!(50))],
+            asks: vec![(dec!(0.46), dec!(50))],
             now_ms: t0,
         },
         t0,
@@ -296,7 +295,7 @@ fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_int
         .order_id
         .clone();
 
-    // UP fills 101 shares @ 0.46 when UP ask drops to 0.45; DOWN is cancelled
+    // UP fills 50 shares @ 0.46 when UP ask drops to 0.45; DOWN is cancelled
     // (leaving 0 live orders, matching screenshot state).
     let t1 = t0 + 5_000;
     core.engine_on_data(
@@ -315,7 +314,7 @@ fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_int
     );
     assert!(core.ome().live_orders().is_empty());
     assert_eq!(core.positions().open_positions().len(), 1);
-    assert_eq!(core.positions().open_positions()[0].shares, dec!(101));
+    assert_eq!(core.positions().open_positions()[0].shares, dec!(50));
 
     // UP collapses to 0.010 (< 0.20) outside the final 90s window (150s left),
     // and UP book even stops updating (becomes stale 30s later), while DOWN is fresh @ 0.99.
@@ -342,7 +341,7 @@ fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_int
     );
 
     // Evaluation must trigger gap-fill-taker on DOWN, supersede the dead
-    // DOWN intent in SQLite intent_ledger, and fill all 101 shares.
+    // DOWN intent in SQLite intent_ledger, and fill all 50 shares.
     let rescue_placed = core.engine_evaluate(t2);
     assert!(
         rescue_placed >= 1,
@@ -356,8 +355,8 @@ fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_int
         .expect("DOWN rescue position must be filled");
     assert_eq!(
         down_pos.shares,
-        dec!(101),
-        "all 101 shares must be hedged without early-entry or payoff shrink"
+        dec!(50),
+        "all 50 shares must be hedged without early-entry or payoff shrink"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -407,11 +406,11 @@ fn end_to_end_partial_fill_opposite_leg_completes_remaining_shares() {
     let mut engine = Engine::new(cfg.engine_config());
     engine
         .register_user_strategy(
-            Box::new(passive_adapter()),
-            format!("lua:{}", passive_package_dir().display()),
+            Box::new(mid_adapter()),
+            format!("lua:{}", mid_package_dir().display()),
         )
-        .expect("register pair_passive_5m_maker");
-    assert!(engine.set_strategy_enabled("pair_passive_5m_maker", true));
+        .expect("register pair_mid_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_mid_5m_maker", true));
     core.enable_engine(engine);
 
     let slot = 5_666_667i64;
@@ -447,8 +446,8 @@ fn end_to_end_partial_fill_opposite_leg_completes_remaining_shares() {
     core.engine_on_data(
         DataEvent::Book {
             token_id: eth_up.into(),
-            bids: vec![(dec!(0.46), dec!(101))],
-            asks: vec![(dec!(0.47), dec!(101))],
+            bids: vec![(dec!(0.46), dec!(50))],
+            asks: vec![(dec!(0.47), dec!(50))],
             now_ms: t0,
         },
         t0,
@@ -456,8 +455,8 @@ fn end_to_end_partial_fill_opposite_leg_completes_remaining_shares() {
     core.engine_on_data(
         DataEvent::Book {
             token_id: eth_down.into(),
-            bids: vec![(dec!(0.45), dec!(101))],
-            asks: vec![(dec!(0.46), dec!(101))],
+            bids: vec![(dec!(0.45), dec!(50))],
+            asks: vec![(dec!(0.46), dec!(50))],
             now_ms: t0,
         },
         t0,
@@ -473,7 +472,7 @@ fn end_to_end_partial_fill_opposite_leg_completes_remaining_shares() {
         .order_id
         .clone();
 
-    // UP fills 101; DOWN partially fills only 10 shares, then cancels.
+    // UP fills 50; DOWN partially fills only 10 shares, then cancels.
     let t1 = t0 + 5_000;
     core.engine_on_data(
         DataEvent::Book {
@@ -537,8 +536,8 @@ fn end_to_end_partial_fill_opposite_leg_completes_remaining_shares() {
         .sum();
     assert_eq!(
         down_total,
-        dec!(101),
-        "partial fill (10) + rescue (91) must equal 101"
+        dec!(50),
+        "partial fill (10) + rescue (40) must equal 50"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -588,13 +587,13 @@ fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create scratch dir");
 
-    // Tight cash budget ($150): UP fills 101 @ 0.46 ($46.46), DOWN rests 101 @ 0.45 ($45.45).
-    // Free cash while DOWN maker is resting = $58.09, which is LESS than DOWN taker cost
-    // ($81.81 @ 0.81). The kernel MUST cancel the resting DOWN maker BEFORE arbitration's
-    // Ledger::reserve check so the freed $45.45 allows immediate Taker execution ($103.54 free).
+    // Tight cash budget ($75): UP fills 50 @ 0.46 ($23.00), DOWN rests 50 @ 0.45 ($22.50).
+    // Free cash while DOWN maker is resting = $29.50, which is LESS than DOWN taker cost
+    // ($40.50 @ 0.81). The kernel MUST cancel the resting DOWN maker BEFORE arbitration's
+    // Ledger::reserve check so the freed $22.50 allows immediate Taker execution ($52.00 free).
     let cfg = CoreConfig {
         mode: Mode::Dry,
-        dry_seed_balance: dec!(150),
+        dry_seed_balance: dec!(75),
         auto_exits_enabled: false,
         engine_enabled: true,
         round_duration_sec: 300,
@@ -610,18 +609,18 @@ fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
     };
 
     let mut core = Core::new(cfg.clone());
-    core.set_balance(dec!(150));
+    core.set_balance(dec!(75));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     core.set_event_sink(tx);
 
     let mut engine = Engine::new(cfg.engine_config());
     engine
         .register_user_strategy(
-            Box::new(passive_adapter()),
-            format!("lua:{}", passive_package_dir().display()),
+            Box::new(mid_adapter()),
+            format!("lua:{}", mid_package_dir().display()),
         )
-        .expect("register pair_passive_5m_maker");
-    assert!(engine.set_strategy_enabled("pair_passive_5m_maker", true));
+        .expect("register pair_mid_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_mid_5m_maker", true));
     core.enable_engine(engine);
 
     let slot = 5_666_668i64;
@@ -657,8 +656,8 @@ fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
     core.engine_on_data(
         DataEvent::Book {
             token_id: eth_up.into(),
-            bids: vec![(dec!(0.46), dec!(101))],
-            asks: vec![(dec!(0.47), dec!(101))],
+            bids: vec![(dec!(0.46), dec!(50))],
+            asks: vec![(dec!(0.47), dec!(50))],
             now_ms: t0,
         },
         t0,
@@ -666,8 +665,8 @@ fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
     core.engine_on_data(
         DataEvent::Book {
             token_id: eth_down.into(),
-            bids: vec![(dec!(0.45), dec!(101))],
-            asks: vec![(dec!(0.46), dec!(101))],
+            bids: vec![(dec!(0.45), dec!(50))],
+            asks: vec![(dec!(0.46), dec!(50))],
             now_ms: t0,
         },
         t0,
@@ -683,7 +682,7 @@ fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
         .order_id
         .clone();
 
-    // UP fills 101 @ 0.46; DOWN Maker remains LIVE and resting on the book!
+    // UP fills 50 @ 0.46; DOWN Maker remains LIVE and resting on the book!
     let t1 = t0 + 5_000;
     core.engine_on_data(
         DataEvent::Book {
@@ -753,7 +752,7 @@ fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
         .iter()
         .find(|p| p.token_id == eth_down)
         .expect("DOWN rescue position must be filled immediately");
-    assert_eq!(down_pos.shares, dec!(101));
+    assert_eq!(down_pos.shares, dec!(50));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

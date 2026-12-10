@@ -6,11 +6,7 @@ use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const STANDARD_HEDGE_PROFILES: &[&str] = &[
-    "pair_tight_5m_maker",
-    "pair_mid_5m_maker",
-    "pair_passive_5m_maker",
-];
+pub const STANDARD_HEDGE_PROFILES: &[&str] = &["pair_tight_5m_maker", "pair_mid_5m_maker"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -44,11 +40,11 @@ impl Default for HedgeConfig {
             budget_usd: Decimal::ZERO,
             max_positions: 0,
             max_positions_per_asset: 0,
-            max_order_notional_usd: Decimal::ZERO,
-            min_leg_price: dec!(0.30),
+            max_order_notional_usd: dec!(25),
+            min_leg_price: dec!(0.40),
             force_hedge_leg_price: dec!(0.20),
             force_hedge_sec: 90,
-            max_pair_cost: dec!(0.980),
+            max_pair_cost: dec!(0.975),
             profiles: STANDARD_HEDGE_PROFILES
                 .iter()
                 .map(|name| HedgeProfileConfig {
@@ -249,22 +245,17 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn default_hedge_config_has_three_standard_profiles_and_safe_floors() {
+    fn default_hedge_config_has_two_standard_profiles_and_ev_floors() {
         let cfg = HedgeConfig::default();
         assert!(cfg.enabled);
-        assert_eq!(cfg.min_leg_price, dec!(0.30));
+        assert_eq!(cfg.max_order_notional_usd, dec!(25));
+        assert_eq!(cfg.min_leg_price, dec!(0.40));
         assert_eq!(cfg.force_hedge_leg_price, dec!(0.20));
         assert_eq!(cfg.force_hedge_sec, 90);
-        assert_eq!(cfg.profiles.len(), 3);
+        assert_eq!(cfg.max_pair_cost, dec!(0.975));
+        assert_eq!(cfg.profiles.len(), 2);
         let names: Vec<&str> = cfg.profiles.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(
-            names,
-            vec![
-                "pair_tight_5m_maker",
-                "pair_mid_5m_maker",
-                "pair_passive_5m_maker",
-            ]
-        );
+        assert_eq!(names, vec!["pair_tight_5m_maker", "pair_mid_5m_maker",]);
     }
 
     #[test]

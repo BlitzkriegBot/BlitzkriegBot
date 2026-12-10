@@ -721,6 +721,7 @@ impl Core {
             if !replay_sched
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
+                && !req_is_hedge
             {
                 let early_scale = self
                     .spot_panic_guard
@@ -1313,6 +1314,7 @@ impl Core {
             if live
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
+                && !req_is_hedge
             {
                 let early_scale = self
                     .spot_panic_guard

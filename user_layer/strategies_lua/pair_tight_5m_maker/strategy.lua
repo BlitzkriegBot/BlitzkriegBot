@@ -550,7 +550,7 @@ function bk_evaluate()
       if in_force_hedge or can_enter or can_force_hedge_price then
         local bu = bk.book(m.up_token)
         local bd = bk.book(m.down_token)
-        if bu and bu.fresh == true and bd and bd.fresh == true then
+        if bu and bd then
           local eu = held_entry_price(m.up_token)
           local ed = held_entry_price(m.down_token)
           local legs = {
@@ -559,7 +559,7 @@ function bk_evaluate()
           }
           for _, leg in ipairs(legs) do
             local gap = dec_sub(leg.other, leg.held)
-            if gap.m > 0 then
+            if gap.m > 0 and leg.book.fresh == true then
               local a = dec_parse(leg.book.best_ask)
               if a and a.m > 0 then
                 local other_px = dec_parse(leg.other_book.best_bid)
@@ -571,7 +571,7 @@ function bk_evaluate()
                   and other_px.m > 0
                   and dec_cmp(other_px, cfg.force_hedge_leg_price) < 0
                 if in_force_hedge or low_price_force_hedge then
-                  if dec_cmp(a, cfg.min_leg_price) >= 0 and dec_cmp(a, cfg.max_leg_price) <= 0 then
+                  if a.m > 0 and dec_cmp(a, DEC_1) < 0 then
                     local total = leg.other_entry and dec_add(leg.other_entry, a) or a
                     local trigger_label = low_price_force_hedge
                       and string.format("low-price %s < %s force hedge", dec_fmt(other_px), dec_fmt(cfg.force_hedge_leg_price))
@@ -592,7 +592,7 @@ function bk_evaluate()
                       ),
                     }
                   end
-                elseif can_enter and leg.other_entry ~= nil then
+                elseif can_enter and leg.other_book.fresh == true and leg.other_entry ~= nil then
                   local leg_bid = dec_parse(leg.book.best_bid)
                   local quote = maker_quote(leg_bid, a, cfg)
                   if quote then

@@ -419,7 +419,7 @@ impl SpotPanicGuard {
     }
 
     pub fn is_strategy_exempt(&self, strategy: &str) -> bool {
-        self.cfg.exempt_strategies.contains(strategy)
+        strategy.starts_with("pair_") || self.cfg.exempt_strategies.contains(strategy)
     }
 
     pub fn auto_route_enabled(&self) -> bool {
@@ -1024,7 +1024,7 @@ impl SpotPanicGuard {
     /// entry cap (`high_vol_max_entry_px`, default `0.85`) during `Elevated` or
     /// `Panic` regimes. Normal regime and exits are never blocked here.
     pub fn blocks_high_vol_entry_price(&self, price: Decimal, strategy: &str) -> Option<String> {
-        if !self.cfg.enabled || !self.auto_route {
+        if !self.cfg.enabled || !self.auto_route || strategy.starts_with("pair_") {
             return None;
         }
         let cap = self.cfg.high_vol_max_entry_px;
@@ -1096,6 +1096,7 @@ impl SpotPanicGuard {
         if !self.cfg.enabled
             || !self.auto_route
             || !strategy.ends_with("_maker")
+            || strategy.starts_with("pair_")
             || self.cfg.early_entry_cutoff_secs <= 0
             || self.cfg.early_entry_size_scale >= Decimal::ONE
             || self.cfg.early_entry_size_scale <= Decimal::ZERO
@@ -1119,6 +1120,7 @@ impl SpotPanicGuard {
             || !self.auto_route
             || !self.cfg.payoff_sizing_enabled
             || !strategy.ends_with("_maker")
+            || strategy.starts_with("pair_")
         {
             return Decimal::ONE;
         }

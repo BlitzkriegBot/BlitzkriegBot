@@ -441,3 +441,25 @@ fn payoff_size_scale_shrinks_high_price_negative_odds_entries() {
     });
     assert_eq!(g_off.payoff_size_scale(maker, dec!(0.92)), Decimal::ONE);
 }
+
+#[test]
+fn pair_collector_strategies_exempt_from_asymmetric_sizing_and_high_vol_price_cap() {
+    let mut g = SpotPanicGuard::default();
+    let t0 = 1_700_000_000_000i64;
+    let pair = "pair_maj_bid_5m_maker";
+
+    // Equal-share pair collectors must never be scaled down asymmetrically by
+    // early-entry or high-price payoff ladders.
+    assert_eq!(g.early_entry_size_scale(pair, 280), Decimal::ONE);
+    assert_eq!(g.early_entry_size_scale(pair, 150), Decimal::ONE);
+    assert_eq!(g.payoff_size_scale(pair, dec!(0.06)), Decimal::ONE);
+    assert_eq!(g.payoff_size_scale(pair, dec!(0.70)), Decimal::ONE);
+    assert_eq!(g.payoff_size_scale(pair, dec!(0.94)), Decimal::ONE);
+
+    // Even in Elevated/Panic regimes, the expensive leg of a pair must not be
+    // rejected while the cheap leg fills.
+    g.on_spot("BTC", dec!(60000), t0);
+    g.on_spot("BTC", dec!(58000), t0 + 1_000);
+    assert_eq!(g.level(), SpotPanicLevel::Panic);
+    assert!(g.blocks_high_vol_entry_price(dec!(0.94), pair).is_none());
+}

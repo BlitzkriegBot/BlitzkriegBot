@@ -649,16 +649,13 @@ function bk_evaluate()
 end
 
 -- THESIS DEATH DECLARATION
---   entry thesis : pair-discount collector — hold equal UP+DOWN shares at combined cost < max_pair_cost to MERGE for $1.00
---   death cond 1 : naked leg whose counterpart resting maker quote ran away past breakeven (entry_price + other_quote >= $1.02 after fill grace, or >= $1.06 immediately)
---   death cond 2 : naked leg with missing/stale counterpart book or invalid ask (cannot price or complete hedge)
---   death cond 3 : naked leg after the round's min_time_left_sec floor (top-up window closed, unhedged remainder stranded)
---   enforcement  : runtime-injected thesis_death_exit (complete hedged pairs and resting within-budget pairs return false and continue to MERGE)
+--   entry thesis : pair-discount collector — hold equal UP+DOWN shares at combined cost < max_pair_cost to MERGE for $1.00; unhedged remainders stay open for gap-fill completion and 0%-fee settlement
+--   death cond 1 : sustained counterpart book outage (missing, stale, or zero-ask for >= 45s while >= 60s remain in round — pairing infrastructure broken, cannot price or complete hedge)
+--   death cond 2 : legacy taker-mode baseline (entry_quote_mode == 0) only: entry_price + counterpart_ask + taker_fee >= max_top_up_cost
+--   enforcement  : post-only maker legs NEVER taker-dump on normal intraround price noise or near expiry (holds_to_settlement = true)
 
-local TD_MAKER_RUNAWAY_SOFT = { m = 102, s = 2 } -- $1.02: 2c past $1 MERGE breakeven
-local TD_MAKER_RUNAWAY_HARD = { m = 106, s = 2 } -- $1.06: 6c severe runaway, exit immediately
-local TD_MAKER_GRACE_MS = 10000                  -- 10s fill grace for resting counterpart maker leg
-local TD_LOCKED_GRACE_MS = 5000                  -- 5s grace if counterpart book is momentarily locked
+local TD_BOOK_OUTAGE_MS = 45000     -- 45s continuous counterpart book outage before declaring feed dead
+local TD_MIN_OUTAGE_LEFT_SEC = 60   -- within last 60s, always ride to 0%-fee settlement instead of paying taker spread
 
 function bk_thesis_death(h)
   if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
@@ -692,40 +689,24 @@ function bk_thesis_death(h)
     return false
   end
 
-  -- Naked leg after the top-up time floor: pair can no longer be completed.
   local round = bk.round()
   local slot = round and round.slot or 0
   local now_ms = round and round.now_ms or 0
-  if round ~= nil and type(round.time_left_sec) == "number"
-    and round.time_left_sec < cfg.min_time_left_sec then
-    return true
-  end
 
-  -- Track when this leg was first observed naked in the current round.
-  local rec = naked_since[h.token_id]
-  if rec == nil or rec.slot ~= slot then
-    rec = { slot = slot, ts_ms = now_ms }
-    naked_since[h.token_id] = rec
-  end
-  local naked_ms = (now_ms > 0 and rec.ts_ms > 0) and (now_ms - rec.ts_ms) or 0
-
-  -- Counterpart book missing or stale while leg is unhedged.
-  local other_book = bk.book(counterpart)
-  if other_book == nil or other_book.fresh ~= true then
-    return true
-  end
-  local other_ask = dec_parse(other_book.best_ask)
-  if other_ask == nil or other_ask.m <= 0 then
-    return true
-  end
-
-  local entry_px = dec_parse(h.entry_price)
-  if entry_px == nil or entry_px.m <= 0 then
-    return false
-  end
-
+  -- Legacy taker/at-ask baseline (never used by live post-only maker packages).
   if cfg.entry_quote_mode == 0 then
-    -- Taker/at-ask baseline: check entry_price + counterpart_ask + taker_fee.
+    local other_book = bk.book(counterpart)
+    if other_book == nil or other_book.fresh ~= true then
+      return true
+    end
+    local other_ask = dec_parse(other_book.best_ask)
+    if other_ask == nil or other_ask.m <= 0 then
+      return true
+    end
+    local entry_px = dec_parse(h.entry_price)
+    if entry_px == nil or entry_px.m <= 0 then
+      return false
+    end
     local other_fee = { m = 0, s = 0 }
     local fees = bk.fees()
     if fees ~= nil then
@@ -740,21 +721,29 @@ function bk_thesis_death(h)
     return dec_cmp(combined, cfg.max_top_up_cost) >= 0
   end
 
-  -- Post-only Maker mode (0% maker fee): evaluate against the counterpart's
-  -- actual restable Maker quote instead of best_ask, so a freshly filled first
-  -- leg gives the resting counterpart leg time to fill on the book.
-  local other_bid = dec_parse(other_book.best_bid)
-  local other_q = maker_quote(other_bid, other_ask, cfg)
-  if other_q == nil then
-    return naked_ms >= TD_LOCKED_GRACE_MS
-  end
-  local combined = dec_add(entry_px, other_q)
-  if dec_cmp(combined, TD_MAKER_RUNAWAY_HARD) >= 0 then
-    return true
-  end
-  if dec_cmp(combined, TD_MAKER_RUNAWAY_SOFT) >= 0 and naked_ms >= TD_MAKER_GRACE_MS then
-    return true
+  -- Post-only Maker collector (holds_to_settlement = true): never taker-dump
+  -- on normal price movement or in the final 60s before 0%-fee settlement.
+  if round == nil or type(round.time_left_sec) ~= "number"
+    or round.time_left_sec < TD_MIN_OUTAGE_LEFT_SEC then
+    naked_since[h.token_id] = nil
+    return false
   end
 
-  return false
+  -- Only declare thesis dead on a sustained counterpart book outage (>= 45s).
+  local other_book = bk.book(counterpart)
+  local other_ask = other_book and other_book.fresh == true and dec_parse(other_book.best_ask) or nil
+  local book_dead = (other_ask == nil or other_ask.m <= 0)
+  if not book_dead then
+    naked_since[h.token_id] = nil
+    return false
+  end
+
+  local rec = naked_since[h.token_id]
+  if rec == nil or rec.slot ~= slot then
+    rec = { slot = slot, ts_ms = now_ms }
+    naked_since[h.token_id] = rec
+    return false
+  end
+  local outage_ms = (now_ms > 0 and rec.ts_ms > 0) and (now_ms - rec.ts_ms) or 0
+  return outage_ms >= TD_BOOK_OUTAGE_MS
 end

@@ -1529,18 +1529,60 @@ fn holder_view_uses_pure_maker_timeout_and_backstop_tp_is_pure_maker() {
 #[test]
 fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
     let defaults = ExitConfig::default();
-    assert_eq!(defaults.stop_min_time_left_sec, 60);
-    assert_eq!(defaults.stop_max_spread, dec!(0.05));
-    assert!(defaults.stop_require_spot_flip);
+    assert_eq!(defaults.stop_min_time_left_sec, 0);
+    assert_eq!(defaults.stop_max_spread, Decimal::ZERO);
+    assert!(!defaults.stop_require_spot_flip);
 
     let tight_book = book(0.50, 0.52); // spread = 0.02 <= 0.05
     let wide_book = book(0.50, 0.58); // spread = 0.08 > 0.05
     let st = ExitState::new(dec!(0.70), 0);
 
     for simple in [false, true] {
+        // Under factory defaults, neither last-minute time_left nor a wide crash
+        // spread silently vetoes an active StopLoss.
+        let default_cfg = ExitConfig {
+            simple_exit_enabled: simple,
+            stop_loss_pct: dec!(20),
+            ..Default::default()
+        };
+        let fire_late_default = decide_exit(ExitTickInput {
+            entry_price: dec!(0.70),
+            book: Some(&tight_book),
+            fallback_price: None,
+            time_left_sec: 45,
+            hold_sec: 20,
+            state: &st,
+            now_ms: 20_000,
+            cfg: &default_cfg,
+        });
+        assert_eq!(
+            fire_late_default.map(|d| d.reason),
+            Some(ExitReason::StopLoss),
+            "simple={simple}: factory default must NOT block last-minute StopLoss"
+        );
+        let fire_wide_default = decide_exit(ExitTickInput {
+            entry_price: dec!(0.70),
+            book: Some(&wide_book),
+            fallback_price: None,
+            time_left_sec: 45,
+            hold_sec: 20,
+            state: &st,
+            now_ms: 20_000,
+            cfg: &default_cfg,
+        });
+        assert_eq!(
+            fire_wide_default.map(|d| d.reason),
+            Some(ExitReason::StopLoss),
+            "simple={simple}: factory default must NOT block wide-spread StopLoss"
+        );
+
+        // When an operator explicitly opts in to the conditional guards, both
+        // time-window and spread suppression work as configured.
         let cfg = ExitConfig {
             simple_exit_enabled: simple,
             stop_loss_pct: dec!(20),
+            stop_min_time_left_sec: 60,
+            stop_max_spread: dec!(0.05),
             ..Default::default()
         };
 
@@ -1561,7 +1603,7 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
             "simple={simple}: mid-round tight-spread stop must fire"
         );
 
-        // Last minute (time_left=45s < 60s): StopLoss suppressed by time-window guard.
+        // Last minute (time_left=45s < 60s): StopLoss suppressed by opt-in time-window guard.
         let blocked_late = decide_exit(ExitTickInput {
             entry_price: dec!(0.70),
             book: Some(&tight_book),
@@ -1574,10 +1616,10 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
         });
         assert!(
             blocked_late.is_none(),
-            "simple={simple}: last-minute stop must be withheld"
+            "simple={simple}: opt-in last-minute stop guard must withhold StopLoss"
         );
 
-        // Wide spread (0.08 > 0.05) even mid-round: StopLoss suppressed by spread guard.
+        // Wide spread (0.08 > 0.05) even mid-round: StopLoss suppressed by opt-in spread guard.
         let blocked_spread = decide_exit(ExitTickInput {
             entry_price: dec!(0.70),
             book: Some(&wide_book),
@@ -1590,7 +1632,7 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
         });
         assert!(
             blocked_spread.is_none(),
-            "simple={simple}: wide-spread stop must be withheld"
+            "simple={simple}: opt-in wide-spread stop guard must withhold StopLoss"
         );
     }
 }

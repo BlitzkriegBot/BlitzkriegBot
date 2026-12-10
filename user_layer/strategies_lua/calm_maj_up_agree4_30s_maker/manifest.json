@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "acb526930550b7776dd7050da0bad6ea59d2c3a325ace696f77b99f878f51ae6",
+  "sha256": "2de9cd8e0b185e88efc8fca489c587a74a2b00f963a066166f58568f86ce2eea",
   "author": "BlitzkriegBot",
   "description": "30d-verified Normal / Calm 5m Maker (Asset=MAJ, Dir=UP): enters 0.85-0.96 during 30-120s left when vol60 <= 30.0 and agree5 >= 4 and sr60 >= 1.0. 30d blind: n=62, WR=98.4%, PF=5.57, Net=+$68, DD=$15, z=+2.20σ.",
   "holds_to_settlement": true,
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "120",
+      "default": "60",
       "min": "30",
       "max": "280"
     },

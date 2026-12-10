@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "03fa6f391c3b40e1f3654146fbfbb59eb9e399e34a295e1e34269370201b41ed",
+  "sha256": "b8b5b60cee140e715ee6b45483b946e81c88a1aa30f82b9c939c1f38c75a06fb",
   "author": "BlitzkriegBot",
   "description": "30d-verified Normal / Calm 5m Maker (Asset=ETH, Dir=BOTH): enters 0.84-0.95 during 30-120s left when vol60 <= 30.0 and agree5 >= 4 and sr60 >= 1.0. 30d blind: n=71, WR=98.6%, PF=7.08, Net=+$87, DD=$14, z=+2.45σ.",
   "holds_to_settlement": true,
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "120",
+      "default": "60",
       "min": "30",
       "max": "280"
     },

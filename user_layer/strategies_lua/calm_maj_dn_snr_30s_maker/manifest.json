@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "1d6b007e7c8b2cc8b698849c47470bd6c6f440445d485b089044429ef5610adb",
+  "sha256": "c5b5fff2b1940ad72f48b72d96ed38ffee5e109e05d43d7028da585bc2c3378d",
   "author": "BlitzkriegBot",
   "description": "Orthogonal 27d-verified single-best-asset 5m Maker (Normal / Calm, Asset=MAJ, Dir=DN): enters 0.85-0.96 during 30-120s left when (asset == \"BTC\" or asset == \"ETH\") and is_up == false and (vol60 <= 30.0 and snr >= 0.70 and s_open >= 10.0).",
   "holds_to_settlement": true,
@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 90
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "120",
+      "default": "60",
       "min": "30",
       "max": "280"
     },

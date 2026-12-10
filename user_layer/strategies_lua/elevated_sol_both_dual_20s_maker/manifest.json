@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "77ea197b7484b16059eed9f9aa4ca90099c5a1f3298acec89c4722538208e2b8",
+  "sha256": "c9236b6a17efa85309c76b52fd0fe8a1230aa3dc5e5906a5840d7272597f047f",
   "author": "BlitzkriegBot",
   "description": "30d-verified Elevated-Vol 5m Maker (Asset=SOL, Dir=BOTH): enters 0.80-0.94 during 20-105s left when vol60 >= 18.0 and btc_sr60 >= 4.0 and eth_sr60 >= 4.0. 30d blind: n=146, WR=95.2%, PF=3.36, Net=+$211, DD=$27, z=+2.64σ.",
   "holds_to_settlement": true,
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "105",
+      "default": "50",
       "min": "30",
       "max": "280"
     },

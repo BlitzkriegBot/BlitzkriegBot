@@ -519,6 +519,24 @@ pub(super) fn classify_rejection(err: &crate::model::CoreError) -> String {
         "risk.auditHalt".to_string()
     } else if msg.contains("persistence fault") {
         "risk.persistenceFault".to_string()
+    } else if msg.starts_with("entry slippage guard") {
+        "risk.slippageGuard".to_string()
+    } else if msg.starts_with("same_direction_round_cap") {
+        "risk.sameDirCap".to_string()
+    } else if msg.starts_with("pair-cost cap") {
+        "risk.pairCostCap".to_string()
+    } else if msg.starts_with("high_vol_entry_price_cap") {
+        "risk.highVolPriceCap".to_string()
+    } else if msg.starts_with("latency_decay_negative_edge") {
+        "ome.latencyDecay".to_string()
+    } else if msg.starts_with("toxic_flow_ask_surge") {
+        "ome.toxicFlow".to_string()
+    } else if msg.starts_with("no_ask_liquidity_at_limit")
+        || msg.starts_with("no_bid_liquidity_at_limit")
+    {
+        "ome.noLiquidity".to_string()
+    } else if msg.starts_with("adverse_book_collapse") {
+        "ome.adverseCollapse".to_string()
     } else {
         format!("{}.{}", code_label(err.code), "other")
     }

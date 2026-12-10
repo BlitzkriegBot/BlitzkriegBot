@@ -25,7 +25,9 @@ impl Core {
         asset: &str,
         direction: &SignalDirection,
         account_id: &AccountId,
+        strategy: &str,
     ) -> Option<Decimal> {
+        let req_is_hedge = crate::position::is_hedge_strategy(strategy);
         self.positions
             .open_positions()
             .iter()
@@ -35,6 +37,7 @@ impl Core {
                     && p.direction != *direction
                     && p.shares > Decimal::ZERO
                     && &p.account_id == account_id
+                    && crate::position::is_hedge_strategy(&p.strategy) == req_is_hedge
             })
             .map(|p| p.cost_usd / p.shares)
             .max()
@@ -55,20 +58,27 @@ impl Core {
         // must not freeze B's fresh entry. The default scope's filter is a
         // no-op on a single-book deployment (every position already carries
         // `default`), so the historical numbers are unchanged.
+        let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
         let used: Decimal = self
             .positions
             .open_positions()
             .iter()
-            .filter(|p| p.account_id == req.account_id)
+            .filter(|p| {
+                p.account_id == req.account_id
+                    && crate::position::is_hedge_strategy(&p.strategy) == req_is_hedge
+            })
             .map(|p| p.cost_usd)
-            // #461: resting BUY orders are committed cash — they count
-            // against the portfolio cap the moment they rest, not only
-            // when they fill.
+            // Resting BUY orders are committed cash — they count against the
+            // portfolio cap the moment they rest, not only when they fill.
             .chain(
                 self.ome
                     .live_orders()
                     .iter()
-                    .filter(|o| o.side == Side::Buy && o.account_id == req.account_id)
+                    .filter(|o| {
+                        o.side == Side::Buy
+                            && o.account_id == req.account_id
+                            && crate::position::is_hedge_strategy(&o.strategy) == req_is_hedge
+                    })
                     .map(|o| (o.price * (o.size - o.filled_size)).max(Decimal::ZERO)),
             )
             .sum();

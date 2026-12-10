@@ -699,6 +699,7 @@ impl Core {
                     &req.asset,
                     &parse_direction(&req.direction),
                     &req.account_id,
+                    &req.strategy,
                 )
             {
                 let total = paid + req.price;
@@ -821,8 +822,9 @@ impl Core {
                 ));
             }
             let direction = parse_direction(&req.direction);
-            if let Err(reason) = self.positions.can_open(
+            if let Err(reason) = self.positions.can_open_for_strategy(
                 req.account_id.as_str(),
+                Some(&req.strategy),
                 Some(&req.asset),
                 Some(direction),
                 now_ms,
@@ -871,7 +873,7 @@ impl Core {
             // pair collectors, pair-completion legs, and atomic cross-venue arb
             // legs are exempt and do not consume directional correlation slots.
             let is_pair_collector = |strategy: &str| -> bool {
-                strategy.starts_with("pair_")
+                crate::position::is_hedge_strategy(strategy)
                     || self
                         .engine
                         .as_ref()

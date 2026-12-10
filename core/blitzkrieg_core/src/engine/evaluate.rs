@@ -16,6 +16,7 @@ impl Engine {
             // spot-freshness guard in `momentum_ok` (OFF by default, R6).
             spot_last_trade_time: HashMap::new(),
             pending_tokens: HashSet::new(),
+            hedge_pending_tokens: HashSet::new(),
             last_candidates: Vec::new(),
             candidates_stable: false,
             inputs_epoch: 0,
@@ -1061,6 +1062,8 @@ impl Engine {
                 };
                 self.pending_tokens
                     .retain(|(_, tok)| !family_tokens.contains(tok));
+                self.hedge_pending_tokens
+                    .retain(|(_, tok)| !family_tokens.contains(tok));
                 // Issue #390 (replay nofast): the new round retires every
                 // staged candidate — the base's next collection ran against
                 // the new market list and round clock, so a replayed set from
@@ -1545,9 +1548,12 @@ impl Engine {
     /// every-tick walk.
     pub fn has_standing_candidates(&self) -> bool {
         self.last_candidates.iter().any(|sig| {
-            !self
-                .pending_tokens
-                .contains(&(sig.account_id.clone(), sig.token_id.clone()))
+            let key = (sig.account_id.clone(), sig.token_id.clone());
+            if crate::position::is_hedge_strategy(&sig.strategy) {
+                !self.hedge_pending_tokens.contains(&key)
+            } else {
+                !self.pending_tokens.contains(&key)
+            }
         })
     }
 }

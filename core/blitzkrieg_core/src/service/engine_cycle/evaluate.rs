@@ -409,9 +409,11 @@ impl Core {
                 .iter()
                 .map(|(_, req)| {
                     let account_id = req.account_id.as_str();
+                    let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
                     let live = open
                         .iter()
                         .filter(|p| p.account_id.as_str() == account_id)
+                        .filter(|p| crate::position::is_hedge_strategy(&p.strategy) == req_is_hedge)
                         .filter(|p| p.expires_at_ms > now_ms)
                         .count() as u32;
                     let bal = self
@@ -441,7 +443,7 @@ impl Core {
         } else {
             Vec::new()
         };
-        let mut cycle_placed: HashMap<String, u32> = HashMap::new();
+        let mut cycle_placed: HashMap<(String, bool), u32> = HashMap::new();
         // Hoist invariant per-cycle round token list and clock outside the intent loop.
         let round_tokens = self
             .engine
@@ -521,8 +523,9 @@ impl Core {
             // (live positions + already-placed buys) — the precomputed map
             // judged against the cycle-begin book alone, which is how
             // N same-millisecond intents all cleared a 2-cap backstop.
+            let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
             let already_placed = cycle_placed
-                .get(req.account_id.as_str())
+                .get(&(req.account_id.as_str().to_string(), req_is_hedge))
                 .copied()
                 .unwrap_or(0);
             let verdict: Option<
@@ -533,12 +536,14 @@ impl Core {
             > = if already_placed > 0 {
                 match &self.execution_policy {
                     Some(policy) => {
-                        // issue #983: count LIVE positions for THIS account only.
                         let account_id = req.account_id.as_str();
                         let open = self.positions.open_positions();
                         let live = open
                             .iter()
                             .filter(|p| p.account_id.as_str() == account_id)
+                            .filter(|p| {
+                                crate::position::is_hedge_strategy(&p.strategy) == req_is_hedge
+                            })
                             .filter(|p| p.expires_at_ms > now_ms)
                             .count() as u32;
                         let facts = crate::execution_policy::PolicyInput {
@@ -978,16 +983,17 @@ impl Core {
                             .placed += 1;
                     }
                     if let Some(engine) = self.engine.as_mut() {
-                        engine.note_scoped_order_placed(placed_account.as_str(), &token);
+                        engine.note_scoped_strategy_order_placed(
+                            placed_account.as_str(),
+                            &name,
+                            &token,
+                        );
                     }
-                    // Issue #966: the SAME cycle's next intents for this
-                    // account judge the reopened policy fact with this buy
-                    // counted — a 2-cap backstop cannot admit 3 orders in
-                    // one tick anymore (the 八连发 seam). A virtual-governed
-                    // leg's commitment is the leg's own quota, judged under
-                    // the same policy: it counts like the real money.
                     *cycle_placed
-                        .entry(placed_account.as_str().to_string())
+                        .entry((
+                            placed_account.as_str().to_string(),
+                            crate::position::is_hedge_strategy(&name),
+                        ))
                         .or_default() += 1;
                     placed += 1;
                 }
@@ -1143,28 +1149,22 @@ impl Core {
         // #966 seam: per-account cycle-local placement tally so N same-millisecond
         // intents from one account see each other's placements in `open_positions`
         // (same-millisecond three-leg bypass root cause).
-        let mut cycle_placed: HashMap<String, u32> = HashMap::new();
+        let mut cycle_placed: HashMap<(String, bool), u32> = HashMap::new();
         for (token, mut req) in tokens {
             let name = req.strategy.clone();
-            // ── #363: the policy verdict for THIS intent. A Skip refuses here
-            // — the intent never reaches the RiskGate. A Place caps the
-            // ticket size. The shipped defaults never bite (see the comment
-            // at the real cycle's verdict map).
+            let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
             let already_placed = cycle_placed
-                .get(req.account_id.as_str())
+                .get(&(req.account_id.as_str().to_string(), req_is_hedge))
                 .copied()
                 .unwrap_or(0);
             let policy = self.execution_policy.clone();
             let policy_verdict = policy.map(|policy| {
-                // issue #983: open_positions counts LIVE positions for this
-                // account only (expired rounds are settlement-dead). Per-account
-                // risk isolation — one account's open book must not cap another
-                // account's entries.
                 let account_id = req.account_id.as_str();
                 let open = self.positions.open_positions();
                 let live = open
                     .iter()
                     .filter(|p| p.account_id.as_str() == account_id)
+                    .filter(|p| crate::position::is_hedge_strategy(&p.strategy) == req_is_hedge)
                     .filter(|p| p.expires_at_ms > now_ms)
                     .count() as u32;
                 let facts = crate::execution_policy::PolicyInput {
@@ -1552,10 +1552,17 @@ impl Core {
                             .placed += 1;
                     }
                     if let Some(engine) = self.engine.as_mut() {
-                        engine.note_scoped_order_placed(placed_account.as_str(), &token);
+                        engine.note_scoped_strategy_order_placed(
+                            placed_account.as_str(),
+                            &name,
+                            &token,
+                        );
                     }
                     *cycle_placed
-                        .entry(placed_account.as_str().to_string())
+                        .entry((
+                            placed_account.as_str().to_string(),
+                            crate::position::is_hedge_strategy(&name),
+                        ))
                         .or_default() += 1;
                     placed += 1;
                 }

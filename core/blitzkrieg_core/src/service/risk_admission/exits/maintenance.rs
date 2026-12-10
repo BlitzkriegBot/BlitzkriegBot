@@ -505,6 +505,7 @@ impl Core {
                 &req.asset,
                 &parse_direction(&req.direction),
                 &req.account_id,
+                &req.strategy,
             )
         {
             let total = paid + chase_price;

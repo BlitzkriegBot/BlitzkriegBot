@@ -21,7 +21,7 @@ impl Engine {
         // At most one entry per token per cycle: the first candidate (in
         // registration order) wins, matching the one-live-entry-per-token rule
         // the caller enforces across cycles via `pending_tokens`.
-        let mut emitted: HashSet<(String, String)> = HashSet::new();
+        let mut emitted: HashSet<(String, String, bool)> = HashSet::new();
         // ── RFC #541 方案 2a-i 挂钩 A（原型）：declared_atomic 策略的 scope
         // 判定先整组化。逐条路径里四个 scope 门（trading/frozen/exits_only/
         // admits_token）任一拒绝是「静默丢腿」——pair 的两条腿会在这里断开，
@@ -169,15 +169,18 @@ impl Engine {
             if !self.scope_admits_token(&sig.account_id, &sig.token_id) {
                 continue;
             }
-            if self
-                .pending_tokens
-                .contains(&(sig.account_id.clone(), sig.token_id.clone()))
-            {
+            let is_hedge = crate::position::is_hedge_strategy(&sig.strategy);
+            let pending_set = if is_hedge {
+                &self.hedge_pending_tokens
+            } else {
+                &self.pending_tokens
+            };
+            if pending_set.contains(&(sig.account_id.clone(), sig.token_id.clone())) {
                 continue;
             }
-            // One entry per (scope, token) per cycle: account A's candidate
-            // for a token never blocks account B's.
-            if !emitted.insert((sig.account_id.clone(), sig.token_id.clone())) {
+            // One entry per (scope, token, pool) per cycle: hedge and
+            // non-hedge strategies never suppress each other on the same token.
+            if !emitted.insert((sig.account_id.clone(), sig.token_id.clone(), is_hedge)) {
                 continue;
             }
             // Multi-plugin data plane: the timing verdict is PER-CANDIDATE —

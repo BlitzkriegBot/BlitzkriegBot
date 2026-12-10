@@ -406,6 +406,9 @@ pub struct Engine {
     /// keys are `("default", token)`, indistinguishable in effect from the
     /// old bare-token set.
     pending_tokens: HashSet<(String, String)>,
+    /// Separate pending-token suppression set for hedge strategies so hedge
+    /// placements never suppress non-hedge entries on the same token.
+    hedge_pending_tokens: HashSet<(String, String)>,
     /// Issue #390 (replay nofast): the candidate signals of the most recent
     /// REAL evaluation — the set the quiet-tick replay cycles re-judge. The
     /// inputs behind a candidate (books, spot, trend tracker, round list) are
@@ -932,16 +935,38 @@ impl Engine {
         }
     }
 
+    /// Strategy-pool-aware pending marker: routes hedge strategies into
+    /// `hedge_pending_tokens` so they never suppress non-hedge entries on the
+    /// same token (and vice versa).
+    pub fn note_scoped_strategy_order_placed(
+        &mut self,
+        account: &str,
+        strategy: &str,
+        token_id: &str,
+    ) {
+        let key = (account.to_string(), token_id.to_string());
+        let inserted = if crate::position::is_hedge_strategy(strategy) {
+            self.hedge_pending_tokens.insert(key)
+        } else {
+            self.pending_tokens.insert(key)
+        };
+        if inserted {
+            self.bump_inputs();
+        }
+    }
+
     /// Release the repeat-suppression on a token whose entry order reached a
     /// terminal state (filled, cancelled, rejected). The suppression exists to
     /// stop duplicate RESTING orders, not to pin the round: a partially-filled
     /// leg that ended its order is exactly the gap a strategy may need to top
     /// up this same round. No-op for a token that never had an order.
     pub fn release_pending_token(&mut self, token_id: &str) {
-        if self.pending_tokens.remove(&(
+        let key = (
             blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.to_string(),
             token_id.to_string(),
-        )) {
+        );
+        let lifted = self.pending_tokens.remove(&key) | self.hedge_pending_tokens.remove(&key);
+        if lifted {
             self.bump_inputs();
         }
     }
@@ -949,10 +974,9 @@ impl Engine {
     /// Scope-aware release used by the service layer: the order carried an
     /// account_id, so the release targets exactly that scope's suppression.
     pub fn release_scoped_pending_token(&mut self, account: &str, token_id: &str) {
-        if self
-            .pending_tokens
-            .remove(&(account.to_string(), token_id.to_string()))
-        {
+        let key = (account.to_string(), token_id.to_string());
+        let lifted = self.pending_tokens.remove(&key) | self.hedge_pending_tokens.remove(&key);
+        if lifted {
             self.bump_inputs();
         }
     }
@@ -979,9 +1003,8 @@ impl Engine {
                 && s.strategy.holds_to_settlement()
         });
         if is_holder {
-            let lifted = self
-                .pending_tokens
-                .remove(&(account.to_string(), token_id.to_string()));
+            let key = (account.to_string(), token_id.to_string());
+            let lifted = self.pending_tokens.remove(&key) | self.hedge_pending_tokens.remove(&key);
             if lifted {
                 self.bump_inputs();
             }

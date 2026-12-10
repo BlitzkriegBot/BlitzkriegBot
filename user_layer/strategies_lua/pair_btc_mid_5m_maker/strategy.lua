@@ -328,6 +328,10 @@ local function read_config()
     -- a pure maker quote-pull).
     entry_quote_mode = int_param(p, "entry_quote_mode", 1),
     entry_reprice_ticks = int_param(p, "entry_reprice_ticks", 1),
+    -- Per-leg notional cap (USD) used to size BOTH legs identically against
+    -- max(qu, qd) so the kernel's per-order cap never clips one leg more than
+    -- the other and leaves an unmergeable naked remainder.
+    max_leg_notional = dec_param(p, "max_leg_notional", { m = 25, s = 0 }),
   }
 end
 
@@ -406,6 +410,7 @@ end
 -- that token), so the latch stays set.
 
 local armed = {}
+local naked_since = {}
 
 -- ── holdings helpers ────────────────────────────────────────────────────────
 
@@ -444,6 +449,9 @@ function bk_evaluate()
   -- A new round retires every latch: conditions do not survive their round.
   for cond, s in pairs(armed) do
     if s ~= slot then armed[cond] = nil end
+  end
+  for tok, rec in pairs(naked_since) do
+    if rec.slot ~= slot then naked_since[tok] = nil end
   end
 
   -- Entry preconditions: inside the time floor AND a fee schedule in force.
@@ -567,6 +575,35 @@ function bk_evaluate()
               local dd = dec_parse(bd.ask_depth)
               if du and dd and du.m > 0 and dd.m > 0 then
                 local shares = dec_floor2(dec_cmp(du, dd) < 0 and du or dd)
+                -- Equal-share budget cap: size against the MORE EXPENSIVE leg
+                -- so neither leg is clipped asymmetrically by per-order caps.
+                local max_q = dec_cmp(qu, qd) >= 0 and qu or qd
+                local leg_budget = cfg.max_leg_notional
+                local acct = bk.account and bk.account() or nil
+                if acct and type(acct.available) == "string" then
+                  local avail = dec_parse(acct.available)
+                  if avail and avail.m > 0 then
+                    local pct_cap = dec_mul(avail, { m = 4, s = 2 })
+                    if dec_cmp(pct_cap, leg_budget) < 0 then
+                      leg_budget = pct_cap
+                    end
+                  end
+                end
+                if leg_budget and leg_budget.m > 0 and max_q.m > 0 then
+                  local b_usd = leg_budget.m / POW10[leg_budget.s]
+                  local p_usd = max_q.m / POW10[max_q.s]
+                  local cap_whole = math.floor(b_usd / p_usd)
+                  if cap_whole >= 0 then
+                    local cap_dec = { m = cap_whole, s = 0 }
+                    if dec_cmp(cap_dec, shares) < 0 then
+                      shares = cap_dec
+                    end
+                  end
+                end
+                local whole_s = math.floor(shares.m / POW10[shares.s])
+                if whole_s >= 1 then
+                  shares = { m = whole_s, s = 0 }
+                end
                 if dec_cmp(shares, cfg.min_pair_shares) >= 0 then
                   local edge_pct = ((1 - total.m / POW10[total.s]) * 100)
                   local template = "pair %s (%s+%s) vs $1, edge %.2f%%, maker %s, %ds left"
@@ -613,10 +650,15 @@ end
 
 -- THESIS DEATH DECLARATION
 --   entry thesis : pair-discount collector — hold equal UP+DOWN shares at combined cost < max_pair_cost to MERGE for $1.00
---   death cond 1 : naked leg (held_shares > counterpart_shares) whose counterpart ask + fee + entry_price >= max_top_up_cost (discount vanished)
+--   death cond 1 : naked leg whose counterpart resting maker quote ran away past breakeven (entry_price + other_quote >= $1.02 after fill grace, or >= $1.06 immediately)
 --   death cond 2 : naked leg with missing/stale counterpart book or invalid ask (cannot price or complete hedge)
 --   death cond 3 : naked leg after the round's min_time_left_sec floor (top-up window closed, unhedged remainder stranded)
---   enforcement  : runtime-injected thesis_death_exit (complete hedged pairs return false and continue to MERGE)
+--   enforcement  : runtime-injected thesis_death_exit (complete hedged pairs and resting within-budget pairs return false and continue to MERGE)
+
+local TD_MAKER_RUNAWAY_SOFT = { m = 102, s = 2 } -- $1.02: 2c past $1 MERGE breakeven
+local TD_MAKER_RUNAWAY_HARD = { m = 106, s = 2 } -- $1.06: 6c severe runaway, exit immediately
+local TD_MAKER_GRACE_MS = 10000                  -- 10s fill grace for resting counterpart maker leg
+local TD_LOCKED_GRACE_MS = 5000                  -- 5s grace if counterpart book is momentarily locked
 
 function bk_thesis_death(h)
   if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
@@ -646,15 +688,26 @@ function bk_thesis_death(h)
   -- Complete paired position: $1.00 MERGE payout is already locked in.
   local other_held = held_shares(counterpart)
   if dec_cmp(other_held, mine) >= 0 then
+    naked_since[h.token_id] = nil
     return false
   end
 
   -- Naked leg after the top-up time floor: pair can no longer be completed.
   local round = bk.round()
+  local slot = round and round.slot or 0
+  local now_ms = round and round.now_ms or 0
   if round ~= nil and type(round.time_left_sec) == "number"
     and round.time_left_sec < cfg.min_time_left_sec then
     return true
   end
+
+  -- Track when this leg was first observed naked in the current round.
+  local rec = naked_since[h.token_id]
+  if rec == nil or rec.slot ~= slot then
+    rec = { slot = slot, ts_ms = now_ms }
+    naked_since[h.token_id] = rec
+  end
+  local naked_ms = (now_ms > 0 and rec.ts_ms > 0) and (now_ms - rec.ts_ms) or 0
 
   -- Counterpart book missing or stale while leg is unhedged.
   local other_book = bk.book(counterpart)
@@ -666,13 +719,14 @@ function bk_thesis_death(h)
     return true
   end
 
-  -- Pair discount vanished: entry_price + counterpart_ask + fee >= max_top_up_cost.
   local entry_px = dec_parse(h.entry_price)
   if entry_px == nil or entry_px.m <= 0 then
     return false
   end
-  local other_fee = { m = 0, s = 0 }
+
   if cfg.entry_quote_mode == 0 then
+    -- Taker/at-ask baseline: check entry_price + counterpart_ask + taker_fee.
+    local other_fee = { m = 0, s = 0 }
     local fees = bk.fees()
     if fees ~= nil then
       local rate = dec_parse(fees.rate)
@@ -682,9 +736,23 @@ function bk_thesis_death(h)
         if f ~= nil then other_fee = f end
       end
     end
+    local combined = dec_add(dec_add(entry_px, other_ask), other_fee)
+    return dec_cmp(combined, cfg.max_top_up_cost) >= 0
   end
-  local combined = dec_add(dec_add(entry_px, other_ask), other_fee)
-  if dec_cmp(combined, cfg.max_top_up_cost) >= 0 then
+
+  -- Post-only Maker mode (0% maker fee): evaluate against the counterpart's
+  -- actual restable Maker quote instead of best_ask, so a freshly filled first
+  -- leg gives the resting counterpart leg time to fill on the book.
+  local other_bid = dec_parse(other_book.best_bid)
+  local other_q = maker_quote(other_bid, other_ask, cfg)
+  if other_q == nil then
+    return naked_ms >= TD_LOCKED_GRACE_MS
+  end
+  local combined = dec_add(entry_px, other_q)
+  if dec_cmp(combined, TD_MAKER_RUNAWAY_HARD) >= 0 then
+    return true
+  end
+  if dec_cmp(combined, TD_MAKER_RUNAWAY_SOFT) >= 0 and naked_ms >= TD_MAKER_GRACE_MS then
     return true
   end
 

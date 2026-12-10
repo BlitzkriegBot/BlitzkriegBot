@@ -694,12 +694,17 @@ impl Core {
                 &req.account_id,
             ) {
                 let total = paid + req.price;
-                if total > Decimal::ONE {
+                let exceeds = if is_pair_strategy {
+                    total >= Decimal::ONE
+                } else {
+                    total > Decimal::ONE
+                };
+                if exceeds {
                     return Err(CoreError::new(
                         CoreErrorCode::RiskRejected,
                         format!(
                             "pair-cost cap: counterpart leg basis {paid}/share + buying at {} = \
-                             {total} > $1.00 a pair redeems — the merge would lock in a loss",
+                             {total} >= $1.00 a pair redeems — refusing breakeven or losing merge",
                             req.price
                         ),
                     ));

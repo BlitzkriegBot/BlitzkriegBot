@@ -1,4 +1,4 @@
--- pair_eth_tight_5m_maker — ETH tight 5m pair-discount collector (Asset=ETH, max_pair_cost=0.985, quote_mode=1)
+-- pair_eth_tight_5m_maker — ETH tight 5m pair-discount collector (Asset=ETH, max_pair_cost=0.900, quote_mode=1)
 -- pair_discount_arb — the pair-discount collector, as a Lua strategy package
 -- (§6.5 contract).
 --
@@ -275,12 +275,12 @@ end
 local function read_config()
   local p = bk.params()
   return {
-    max_pair_cost = dec_param(p, "max_pair_cost", { m = 995, s = 3 }),
+    max_pair_cost = dec_param(p, "max_pair_cost", { m = 900, s = 3 }),
     -- A top-up share merges against a sunk-cost counterpart share, so its
     -- ceiling is per-$1 economics, not the fresh-pair test. Default leaves
     -- a 0.5¢ margin under $1; raising it past 1.00 would buy guaranteed
     -- losses and is rejected by the same `<` test.
-    max_top_up_cost = dec_param(p, "max_top_up_cost", { m = 995, s = 3 }),
+    max_top_up_cost = dec_param(p, "max_top_up_cost", { m = 900, s = 3 }),
     min_leg_price = dec_param(p, "min_leg_price", { m = 1, s = 2 }),
     max_leg_price = dec_param(p, "max_leg_price", { m = 99, s = 2 }),
     min_pair_shares = dec_param(p, "min_pair_shares", { m = 1, s = 0 }),
@@ -428,6 +428,17 @@ local function held_shares(token)
   return { m = 0, s = 2 }
 end
 
+local function held_entry_price(token)
+  local hs = bk.holdings and bk.holdings() or {}
+  for _, h in ipairs(hs) do
+    if h.token_id == token then
+      local d = dec_parse(h.entry_price)
+      if d and d.m > 0 then return d end
+    end
+  end
+  return nil
+end
+
 -- ── entry points (§6.5) ─────────────────────────────────────────────────────
 
 --- The suggestion surface. Per market: a discounted pair emits BOTH legs
@@ -501,41 +512,53 @@ function bk_evaluate()
         if bu and bu.fresh == true and bd and bd.fresh == true then
           local hu = held_shares(m.up_token)
           local hd = held_shares(m.down_token)
+          local eu = held_entry_price(m.up_token)
+          local ed = held_entry_price(m.down_token)
           local legs = {
-            { book = bu,  held = hu, other = hd, side = "up" },
-            { book = bd,  held = hd, other = hu, side = "down" },
+            { book = bu, held = hu, other = hd, other_entry = ed, side = "up" },
+            { book = bd, held = hd, other = hu, other_entry = eu, side = "down" },
           }
           for _, leg in ipairs(legs) do
             local gap = dec_sub(leg.other, leg.held)
-            if gap.m > 0 then
+            if gap.m > 0 and leg.other_entry ~= nil then
               local a = dec_parse(leg.book.best_ask)
               if a and a.m > 0 then
                 local leg_bid = dec_parse(leg.book.best_bid)
                 local quote = maker_quote(leg_bid, a, cfg)
                 if quote then
-                  local total
-                  if cfg.entry_quote_mode == 0 then
-                    local f = fee_per_share(a, rate, exponent)
-                    if f then total = dec_add(a, f) end
-                  else
-                    -- Post-only maker legs pay 0% maker fee: the exact realized
-                    -- incremental cost of a filled top-up is its resting quote.
-                    total = quote
+                  -- Cap the resting gap-fill bid so `other_entry + quote <= max_top_up_cost`
+                  -- instead of chasing breakeven 1.00.
+                  local max_q = dec_floor2(dec_sub(cfg.max_top_up_cost, leg.other_entry))
+                  if cfg.entry_quote_mode ~= 0 and dec_cmp(max_q, quote) < 0 then
+                    quote = max_q
                   end
-                  if total and dec_cmp(total, cfg.max_top_up_cost) < 0 then
-                    entries[#entries + 1] = {
-                      token = leg.side == "up" and m.up_token or m.down_token,
-                      price = dec_fmt(quote),
-                      shares = dec_fmt(dec_floor2(gap)),
-                      reason = string.format(
-                        "gap-fill %s leg: %.2f held vs %.2f counterpart, top up %s at %s (cost %s vs $1)",
-                        leg.side,
-                        leg.held.m / POW10[leg.held.s],
-                        leg.other.m / POW10[leg.other.s],
-                        quote_label(cfg),
-                        dec_fmt(quote), dec_fmt(total)
-                      ),
-                    }
+                  if dec_cmp(quote, cfg.min_leg_price) >= 0
+                    and (cfg.entry_quote_mode == 0 or dec_cmp(quote, a) < 0) then
+                    local total
+                    if cfg.entry_quote_mode == 0 then
+                      local f = fee_per_share(a, rate, exponent)
+                      if f then total = dec_add(dec_add(leg.other_entry, a), f) end
+                    else
+                      -- Post-only maker legs pay 0% maker fee: exact realized pair
+                      -- cost is counterpart entry price + top-up quote.
+                      total = dec_add(leg.other_entry, quote)
+                    end
+                    if total and dec_cmp(total, cfg.max_top_up_cost) <= 0 then
+                      entries[#entries + 1] = {
+                        token = leg.side == "up" and m.up_token or m.down_token,
+                        price = dec_fmt(quote),
+                        shares = dec_fmt(dec_floor2(gap)),
+                        reason = string.format(
+                          "gap-fill %s leg: %.2f held vs %.2f counterpart (basis %s), top up %s at %s (pair %s vs $1)",
+                          leg.side,
+                          leg.held.m / POW10[leg.held.s],
+                          leg.other.m / POW10[leg.other.s],
+                          dec_fmt(leg.other_entry),
+                          quote_label(cfg),
+                          dec_fmt(quote), dec_fmt(total)
+                        ),
+                      }
+                    end
                   end
                 end
               end
@@ -570,7 +593,7 @@ function bk_evaluate()
               -- qu + qd (redeeming $1.00 on MERGE).
               total = dec_add(qu, qd)
             end
-            if total and dec_cmp(total, cfg.max_pair_cost) < 0 then
+            if total and dec_cmp(total, cfg.max_pair_cost) <= 0 then
               local du = dec_parse(bu.ask_depth)
               local dd = dec_parse(bd.ask_depth)
               if du and dd and du.m > 0 and dd.m > 0 then

@@ -3,9 +3,9 @@
   "version": "1.3.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "2da6a285324e2de879514a2bfd2ccd69921a72f64824fd17c32608960d2f2d2e",
+  "sha256": "e5f6335c8d5dcc6ac093ab473fbadebc86f7ec1a9311ce3ff7bf34bb8918ad90",
   "author": "BlitzkriegBot",
-  "description": "XRP mid-quote 5m pair-discount collector (Asset=XRP, max_pair_cost=0.982, entry_quote_mode=2, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
+  "description": "XRP mid-quote 5m pair-discount collector (Asset=XRP, max_pair_cost=0.900, entry_quote_mode=2, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,8 +16,8 @@
   "tunables": {
     "max_pair_cost": {
       "type": "decimal",
-      "default": "0.982",
-      "min": "0.98",
+      "default": "0.900",
+      "min": "0.50",
       "max": "0.999"
     },
     "min_leg_price": {
@@ -46,8 +46,8 @@
     },
     "max_top_up_cost": {
       "type": "decimal",
-      "default": "0.995",
-      "min": "0.98",
+      "default": "0.900",
+      "min": "0.50",
       "max": "0.999"
     },
     "entry_window": {

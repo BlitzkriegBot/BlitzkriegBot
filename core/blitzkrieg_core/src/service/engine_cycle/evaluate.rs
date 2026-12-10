@@ -84,12 +84,18 @@ impl Core {
         engine.set_equity_usd(self.accounts.active_ledger().balance());
         for a in self.accounts.account_list() {
             let id = a.id.as_str();
-            let equity = self
+            let (equity, available) = self
                 .accounts
                 .ledger_of(&a.id)
-                .map(|l| l.balance())
+                .map(|l| (l.balance(), l.available()))
                 .unwrap_or_default();
             engine.set_account_equity(id, equity);
+            engine.set_account_available(id, available);
+            engine.set_account_max_order_notional(id, self.risk.per_order_cap(id));
+            engine.set_account_max_position_size(
+                id,
+                self.risk.account_limits(id).max_position_size.value(),
+            );
             engine.set_account_trading(id, a.trading_enabled);
             engine.set_account_venue(id, &a.venue);
             let blocked = self.account_gates.get(id).is_some_and(|g| {
@@ -225,12 +231,18 @@ impl Core {
         engine.set_equity_usd(self.accounts.active_ledger().balance());
         for a in self.accounts.account_list() {
             let id = a.id.as_str();
-            let equity = self
+            let (equity, available) = self
                 .accounts
                 .ledger_of(&a.id)
-                .map(|l| l.balance())
+                .map(|l| (l.balance(), l.available()))
                 .unwrap_or_default();
             engine.set_account_equity(id, equity);
+            engine.set_account_available(id, available);
+            engine.set_account_max_order_notional(id, self.risk.per_order_cap(id));
+            engine.set_account_max_position_size(
+                id,
+                self.risk.account_limits(id).max_position_size.value(),
+            );
             engine.set_account_trading(id, a.trading_enabled);
             engine.set_account_venue(id, &a.venue);
             // #1045: the engine mirror is fed by the single in-memory gate,
@@ -1069,12 +1081,18 @@ impl Core {
                 e.set_equity_usd(self.accounts.active_ledger().balance());
                 for a in self.accounts.account_list() {
                     let id = a.id.as_str();
-                    let equity = self
+                    let (equity, available) = self
                         .accounts
                         .ledger_of(&a.id)
-                        .map(|l| l.balance())
+                        .map(|l| (l.balance(), l.available()))
                         .unwrap_or_default();
                     e.set_account_equity(id, equity);
+                    e.set_account_available(id, available);
+                    e.set_account_max_order_notional(id, self.risk.per_order_cap(id));
+                    e.set_account_max_position_size(
+                        id,
+                        self.risk.account_limits(id).max_position_size.value(),
+                    );
                     e.set_account_trading(id, a.trading_enabled);
                     e.set_account_venue(id, &a.venue);
                     // #1045: the engine mirror is fed by the single in-memory gate,

@@ -19,22 +19,27 @@ impl Core {
     /// replace path cannot be ridden into doubling a filled pair.
     pub(super) fn is_naked_leg_requote(&self, req: &OrderRequest) -> bool {
         let direction = parse_direction(&req.direction);
-        let held = |dir: SignalDirection| {
-            self.positions.open_positions().iter().any(|p| {
-                p.strategy == req.strategy
-                    && p.condition_id == req.condition_id
-                    && p.direction == dir
-            })
+        let held_shares = |dir: SignalDirection| -> Decimal {
+            self.positions
+                .open_positions()
+                .iter()
+                .filter(|p| {
+                    p.strategy == req.strategy
+                        && p.condition_id == req.condition_id
+                        && p.direction == dir
+                })
+                .map(|p| p.shares)
+                .sum()
         };
-        let opposite_held = match direction {
-            SignalDirection::Up => held(SignalDirection::Down),
-            SignalDirection::Down => held(SignalDirection::Up),
+        let my_shares = held_shares(direction);
+        let opp_shares = match direction {
+            SignalDirection::Up => held_shares(SignalDirection::Down),
+            SignalDirection::Down => held_shares(SignalDirection::Up),
         };
         self.engine
             .as_ref()
             .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy))
-            && opposite_held
-            && !held(direction)
+            && opp_shares > my_shares
     }
 
     /// The price a taker leg must state to guarantee a full fill of `size` on

@@ -39,6 +39,9 @@ impl Engine {
             cfg,
             equity_usd: Decimal::ZERO,
             equity_by_account: HashMap::new(),
+            available_by_account: HashMap::new(),
+            max_order_notional_by_account: HashMap::new(),
+            max_position_size_by_account: HashMap::new(),
             trading_by_account: HashMap::new(),
             frozen_by_account: HashMap::new(),
             venue_by_account: HashMap::new(),
@@ -188,6 +191,57 @@ impl Engine {
         self.bump_inputs();
     }
 
+    /// Push one account's free available cash (balance minus reserved) so
+    /// pair sizing never commits beyond available liquidity.
+    pub fn set_account_available(&mut self, account: &str, available: Decimal) {
+        if let Some(slot) = self.available_by_account.get_mut(account) {
+            if *slot != available {
+                *slot = available;
+                self.bump_inputs();
+            }
+            return;
+        }
+        self.available_by_account
+            .insert(account.to_string(), available);
+        self.bump_inputs();
+    }
+
+    /// Push one account's effective per-order notional cap (USD) from RiskGate.
+    /// `None` or `<= 0` clears the cap (unlimited).
+    pub fn set_account_max_order_notional(&mut self, account: &str, cap: Option<Decimal>) {
+        let val = cap.filter(|v| *v > Decimal::ZERO).unwrap_or(Decimal::ZERO);
+        if let Some(slot) = self.max_order_notional_by_account.get_mut(account) {
+            if *slot != val {
+                *slot = val;
+                self.bump_inputs();
+            }
+            return;
+        }
+        if val > Decimal::ZERO {
+            self.max_order_notional_by_account
+                .insert(account.to_string(), val);
+            self.bump_inputs();
+        }
+    }
+
+    /// Push one account's systemic max_position_size (shares) from RiskGate.
+    /// `<= 0` means disabled.
+    pub fn set_account_max_position_size(&mut self, account: &str, cap: Decimal) {
+        let val = cap.max(Decimal::ZERO);
+        if let Some(slot) = self.max_position_size_by_account.get_mut(account) {
+            if *slot != val {
+                *slot = val;
+                self.bump_inputs();
+            }
+            return;
+        }
+        if val > Decimal::ZERO {
+            self.max_position_size_by_account
+                .insert(account.to_string(), val);
+            self.bump_inputs();
+        }
+    }
+
     /// Mirror one account's trading switch (account book fact). OFF = the
     /// scope contributes no entry candidates; its exits keep flowing.
     pub fn set_account_trading(&mut self, account: &str, enabled: bool) {
@@ -267,6 +321,32 @@ impl Engine {
                 .copied()
                 .unwrap_or(Decimal::ZERO)
         }
+    }
+
+    /// Free available cash for `account`, falling back to `scope_equity` when
+    /// the host/test did not separately push `available`.
+    pub(super) fn scope_available(&self, account: &str) -> Decimal {
+        self.available_by_account
+            .get(account)
+            .copied()
+            .unwrap_or_else(|| self.scope_equity(account))
+    }
+
+    /// Effective per-order notional cap (USD) for `account`, if armed (> 0).
+    pub(super) fn scope_max_order_notional(&self, account: &str) -> Option<Decimal> {
+        self.max_order_notional_by_account
+            .get(account)
+            .copied()
+            .filter(|v| *v > Decimal::ZERO)
+    }
+
+    /// Effective systemic max_position_size (shares) for `account` (0 = off).
+    pub(super) fn scope_max_position_size(&self, account: &str) -> Decimal {
+        self.max_position_size_by_account
+            .get(account)
+            .copied()
+            .filter(|v| *v > Decimal::ZERO)
+            .unwrap_or(Decimal::ZERO)
     }
 
     /// Whether a scope may emit entry candidates this cycle. The default

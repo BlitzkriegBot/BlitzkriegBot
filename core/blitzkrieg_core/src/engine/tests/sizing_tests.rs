@@ -782,3 +782,113 @@ fn max_shares_zero_means_unlimited_for_equity_and_absolute_sizing() {
         dec!(50)
     );
 }
+
+#[test]
+fn pair_strategy_sizes_combined_ab_from_account_risk_knobs_with_equal_shares() {
+    let pair_signals = |p_up: Decimal, p_down: Decimal, depth: Decimal| {
+        vec![
+            TradeSignal {
+                strategy: "pair_maj_bid_5m_maker".into(),
+                account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.to_string(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "up".into(),
+                condition_id: "cond".into(),
+                price: p_up,
+                reason: "pair 0.900 (0.35+0.55) vs $1".into(),
+                shares: Some(depth),
+                pair: None,
+            },
+            TradeSignal {
+                strategy: "pair_maj_bid_5m_maker".into(),
+                account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.to_string(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Down,
+                token_id: "down".into(),
+                condition_id: "cond".into(),
+                price: p_down,
+                reason: "pair 0.900 (0.35+0.55) vs $1".into(),
+                shares: Some(depth),
+                pair: None,
+            },
+        ]
+    };
+
+    let now = 1_000_000i64;
+    let setup_market = |e: &mut Engine| {
+        e.on_data(DataEvent::RoundMarkets {
+            markets: vec![market(1_800_000)],
+            now_ms: now,
+        });
+    };
+
+    // 1. size_pct = 10% of $1000 equity -> $100 combined budget for A + B.
+    //    p_up=0.35, p_down=0.55 -> pair_cost=0.90 -> floor(100 / 0.90) = 111 equal shares.
+    let mut e1 = engine_from(pct_cfg(dec!(10), dec!(5), dec!(500)));
+    setup_market(&mut e1);
+    e1.set_equity_usd(dec!(1000));
+    e1.set_account_available("default", dec!(1000));
+    let orders1 = e1.submit_candidate_orders_for_test(
+        pair_signals(dec!(0.35), dec!(0.55), dec!(500)),
+        now + 2_000,
+    );
+    assert_eq!(orders1.len(), 2);
+    assert_eq!(orders1[0].size, dec!(111));
+    assert_eq!(orders1[1].size, dec!(111));
+
+    // 2. size_pct = 20% ($200), but per-order notional cap = $100.
+    //    Pricier leg is 0.55 -> uniform cap floor(100 / 0.55) = 181 shares on BOTH legs.
+    let mut e2 = engine_from(pct_cfg(dec!(20), dec!(5), dec!(500)));
+    setup_market(&mut e2);
+    e2.set_equity_usd(dec!(1000));
+    e2.set_account_available("default", dec!(1000));
+    e2.set_account_max_order_notional("default", Some(dec!(100)));
+    let orders2 = e2.submit_candidate_orders_for_test(
+        pair_signals(dec!(0.35), dec!(0.55), dec!(500)),
+        now + 2_000,
+    );
+    assert_eq!(orders2.len(), 2);
+    assert_eq!(orders2[0].size, dec!(181));
+    assert_eq!(orders2[1].size, dec!(181));
+
+    // 3. size_pct = 0, max_order_notional_usd = $90 -> combined A + B targets $90 -> 100 shares each.
+    let mut e3 = engine_from(pct_cfg(Decimal::ZERO, dec!(5), dec!(500)));
+    setup_market(&mut e3);
+    e3.set_equity_usd(dec!(1000));
+    e3.set_account_available("default", dec!(1000));
+    e3.set_account_max_order_notional("default", Some(dec!(90)));
+    let orders3 = e3.submit_candidate_orders_for_test(
+        pair_signals(dec!(0.35), dec!(0.55), dec!(500)),
+        now + 2_000,
+    );
+    assert_eq!(orders3.len(), 2);
+    assert_eq!(orders3[0].size, dec!(100));
+    assert_eq!(orders3[1].size, dec!(100));
+
+    // 4. max_position_size = 75 -> caps BOTH legs uniformly at 75 shares.
+    let mut e4 = engine_from(pct_cfg(dec!(20), dec!(5), dec!(500)));
+    setup_market(&mut e4);
+    e4.set_equity_usd(dec!(1000));
+    e4.set_account_available("default", dec!(1000));
+    e4.set_account_max_position_size("default", dec!(75));
+    let orders4 = e4.submit_candidate_orders_for_test(
+        pair_signals(dec!(0.35), dec!(0.55), dec!(500)),
+        now + 2_000,
+    );
+    assert_eq!(orders4.len(), 2);
+    assert_eq!(orders4[0].size, dec!(75));
+    assert_eq!(orders4[1].size, dec!(75));
+
+    // 5. Free available cash ($45) tighter than equity ($1000) -> floor(45 / 0.90) = 50 shares each.
+    let mut e5 = engine_from(pct_cfg(dec!(20), dec!(5), dec!(500)));
+    setup_market(&mut e5);
+    e5.set_equity_usd(dec!(1000));
+    e5.set_account_available("default", dec!(45));
+    let orders5 = e5.submit_candidate_orders_for_test(
+        pair_signals(dec!(0.35), dec!(0.55), dec!(500)),
+        now + 2_000,
+    );
+    assert_eq!(orders5.len(), 2);
+    assert_eq!(orders5[0].size, dec!(50));
+    assert_eq!(orders5[1].size, dec!(50));
+}

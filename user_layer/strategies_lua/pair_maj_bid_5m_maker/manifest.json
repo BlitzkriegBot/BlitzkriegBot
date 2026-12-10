@@ -3,9 +3,9 @@
   "version": "1.3.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "28d425d9e22e1dfb5404c61828fda80c7c3bc25ff43c799f7047363c0d64b72b",
+  "sha256": "a693fa97f45d569fc1221d760b4a504da1f7fb30eb92ee41cf0989e0b3d48770",
   "author": "BlitzkriegBot",
-  "description": "BTC+ETH passive-bid 5m pair-discount collector (Asset=MAJ, max_pair_cost=0.900, entry_quote_mode=3, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
+  "description": "BTC+ETH passive-bid 5m pair-discount collector (Asset=MAJ, max_pair_cost=0.980, entry_quote_mode=3, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,7 +16,7 @@
   "tunables": {
     "max_pair_cost": {
       "type": "decimal",
-      "default": "0.900",
+      "default": "0.980",
       "min": "0.50",
       "max": "0.999"
     },
@@ -46,9 +46,9 @@
     },
     "max_top_up_cost": {
       "type": "decimal",
-      "default": "0.900",
+      "default": "1.000",
       "min": "0.50",
-      "max": "0.999"
+      "max": "1.500"
     },
     "entry_window": {
       "type": "decimal",
@@ -73,6 +73,12 @@
       "default": "1",
       "min": "1",
       "max": "10"
+    },
+    "force_hedge_sec": {
+      "type": "int",
+      "default": "90",
+      "min": "0",
+      "max": "300"
     }
   },
   "modes": [

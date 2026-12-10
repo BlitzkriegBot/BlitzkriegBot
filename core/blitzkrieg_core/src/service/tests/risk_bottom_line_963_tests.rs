@@ -1189,10 +1189,14 @@ fn pair_strategy_single_leg_maker_is_exempt_from_stale_maker_entry_sweep() {
 }
 
 #[test]
-fn pair_strategy_completion_rejects_exact_one_dollar_breakeven() {
+fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
     let mut c = Core::new(CoreConfig {
         risk: RiskConfig {
             max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        positions: PositionConfig {
+            max_positions: 10,
             ..Default::default()
         },
         dry_seed_balance: dec!(1000),
@@ -1205,25 +1209,49 @@ fn pair_strategy_completion_rejects_exact_one_dollar_breakeven() {
     // Leg 1: UP filled at 0.45.
     c.book_snapshot("tok-up", vec![], vec![(dec!(0.45), dec!(100))], t);
     let mut leg1 = fault_order_on("tok-up", "BTC", "up", dec!(0.45), dec!(10), "pair-up");
-    leg1.condition_id = "cond-breakeven".into();
+    leg1.condition_id = "cond-stop-hedge".into();
     leg1.strategy = "pair_maj_bid_5m_maker".into();
     let (_, st1) = c.place(leg1, 0, t).expect("first leg fills");
     assert_eq!(st1, OrderStatus::Filled);
 
-    // Leg 2 at 0.55 makes 0.45 + 0.55 = 1.00 (zero-profit breakeven) — must be refused.
+    // Leg 2 at 0.60 makes 0.45 + 0.60 = 1.05 (final-90s stop-loss symmetry hedge) —
+    // kernel must NOT reject pair_* completion at A + B >= 1.00.
     c.book_snapshot(
         "tok-dn",
-        vec![(dec!(0.54), dec!(100))],
-        vec![(dec!(0.56), dec!(100))],
+        vec![(dec!(0.59), dec!(100))],
+        vec![(dec!(0.60), dec!(100))],
         t,
     );
-    let mut leg2_even = fault_order_on("tok-dn", "BTC", "down", dec!(0.55), dec!(10), "pair-dn-1");
-    leg2_even.condition_id = "cond-breakeven".into();
-    leg2_even.mode = FillPolicy::Maker;
-    leg2_even.strategy = "pair_maj_bid_5m_maker".into();
+    let mut leg2_rescue = fault_order_on(
+        "tok-dn",
+        "BTC",
+        "down",
+        dec!(0.60),
+        dec!(10),
+        "pair-dn-rescue",
+    );
+    leg2_rescue.condition_id = "cond-stop-hedge".into();
+    leg2_rescue.mode = FillPolicy::Taker;
+    leg2_rescue.strategy = "pair_maj_bid_5m_maker".into();
+    let (_, st2) = c
+        .place(leg2_rescue, 0, t)
+        .expect("pair_* completion at A + B >= 1.00 must be allowed as a stop-loss hedge");
+    assert_eq!(st2, OrderStatus::Filled);
+
+    // Control: non-pair strategy (spread_arb) still enforces total <= 1.00.
+    c.book_snapshot("tok-sa-up", vec![], vec![(dec!(0.60), dec!(100))], t);
+    let mut sa1 = fault_order_on("tok-sa-up", "ETH", "up", dec!(0.60), dec!(5), "sa-up");
+    sa1.condition_id = "cond-sa".into();
+    sa1.strategy = "spread_arb".into();
+    c.place(sa1, 0, t).expect("spread_arb leg 1 fills");
+
+    c.book_snapshot("tok-sa-dn", vec![], vec![(dec!(0.45), dec!(100))], t);
+    let mut sa2 = fault_order_on("tok-sa-dn", "ETH", "down", dec!(0.45), dec!(5), "sa-dn");
+    sa2.condition_id = "cond-sa".into();
+    sa2.strategy = "spread_arb".into();
     let err = c
-        .place(leg2_even, -1, t)
-        .expect_err("pair_* completion at exact 1.00 breakeven must be refused");
+        .place(sa2, 0, t)
+        .expect_err("non-pair strategy still rejects A + B > 1.00");
     assert!(
         err.message.contains("pair-cost cap"),
         "expected pair-cost cap rejection, got: {err}"

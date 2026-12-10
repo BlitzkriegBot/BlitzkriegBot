@@ -265,8 +265,12 @@ pub fn process_intent(intent: &StrategyIntent, ctx: &mut IntentCtx<'_>) -> Outco
         // falls back to the default/global matrix.
         let account_limits = ctx.risk.account_limits(intent.request.account_id.as_str());
         if account_limits.any_armed() {
-            let bound_stop_pct =
-                effective_stop_pct(ctx.exit_cfg.stop_loss_pct, ctx.time_left_sec, ctx.exit_cfg);
+            let is_pair_strategy = intent.request.strategy.starts_with("pair_");
+            let bound_stop_pct = if is_pair_strategy {
+                Decimal::ZERO
+            } else {
+                effective_stop_pct(ctx.exit_cfg.stop_loss_pct, ctx.time_left_sec, ctx.exit_cfg)
+            };
             match judge_entry_account(
                 account_limits,
                 intent.request.price,

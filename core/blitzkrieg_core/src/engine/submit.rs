@@ -141,6 +141,7 @@ impl Engine {
                 });
             }
         }
+        let pair_batch_sizes = self.compute_pair_batch_shares(&candidates, &dropped_atomic);
         for sig in candidates {
             if dropped_atomic.contains(&sig.strategy) {
                 continue;
@@ -238,14 +239,17 @@ impl Engine {
                 // round has a large `time_left_sec`, so it stays waived; the block
                 // this actually stops is "too close to expiry", which by definition
                 // sits below the floor.
+                let force_hedge_rescue =
+                    sig.reason.starts_with("gap-fill-taker") && cand_round.time_left_sec >= 5;
                 let waived = block.exemptible()
-                    && self
-                        .strategy_gate_exemptions(&sig.strategy)
-                        .is_some_and(|e| {
-                            e.timing
-                                && cand_round.time_left_sec
-                                    >= e.timing_floor_sec(self.cfg.scanner.min_time_left_sec)
-                        });
+                    && (force_hedge_rescue
+                        || self
+                            .strategy_gate_exemptions(&sig.strategy)
+                            .is_some_and(|e| {
+                                e.timing
+                                    && cand_round.time_left_sec
+                                        >= e.timing_floor_sec(self.cfg.scanner.min_time_left_sec)
+                            }));
                 if !waived {
                     let mid = self
                         .book_snapshot(&sig.token_id)
@@ -340,51 +344,78 @@ impl Engine {
             // mergeable. A declared count below one share buys NOTHING —
             // falling back to notional sizing would open the naked leg of a
             // pair — and `None` keeps notional sizing.
-            let size = match sig.shares {
-                Some(n) => {
-                    if n < Decimal::ONE {
+            // Unified risk-driven pair sizing for fresh two-leg `pair_*` entries:
+            // size A + B together against the account's risk knobs (size_pct,
+            // max_order_notional_usd, max_shares, max_position_size) so both legs
+            // always receive strictly 1:1 equal whole shares and combined notional
+            // A + B aligns with the configured risk budget rather than a tiny
+            // per-leg Lua cap. Single-leg gap-fill top-ups keep their declared
+            // shortfall size bounded by the standard risk caps below.
+            let pair_key = (
+                sig.strategy.clone(),
+                sig.account_id.clone(),
+                sig.condition_id.clone(),
+            );
+            let size = if let Some(pair_decision) = pair_batch_sizes.get(&pair_key) {
+                match *pair_decision {
+                    Some(pair_shares) => pair_shares,
+                    None => {
+                        self.size_pct_skipped += 1;
                         continue;
                     }
-                    let sizing = self.effective_sizing_for_account(&sig.strategy, &sig.account_id);
-                    let mut capped = if sizing.max_shares > Decimal::ZERO {
-                        n.min(sizing.max_shares)
-                    } else {
-                        n
-                    };
-                    if sizing.size_pct > Decimal::ZERO {
-                        // #932: the venue's own declared minimum rides the
-                        // affordability gate — a depth-shaped leg dies inside
-                        // the kernel on the same floor it would die at the
-                        // venue, before a rejection streak can freeze the
-                        // account.
-                        let ticket =
-                            self.equity_shares(&sig.token_id, sig.price, &sizing, &sig.account_id);
-                        if ticket <= Decimal::ZERO {
+                }
+            } else {
+                match sig.shares {
+                    Some(n) => {
+                        if n < Decimal::ONE {
+                            continue;
+                        }
+                        let sizing =
+                            self.effective_sizing_for_account(&sig.strategy, &sig.account_id);
+                        let mut capped = if sizing.max_shares > Decimal::ZERO {
+                            n.min(sizing.max_shares)
+                        } else {
+                            n
+                        };
+                        if sizing.size_pct > Decimal::ZERO {
+                            // The venue's own declared minimum rides the
+                            // affordability gate — a depth-shaped leg dies inside
+                            // the kernel on the same floor it would die at the
+                            // venue, before a rejection streak can freeze the
+                            // account.
+                            let ticket = self.equity_shares(
+                                &sig.token_id,
+                                sig.price,
+                                &sizing,
+                                &sig.account_id,
+                            );
+                            if ticket <= Decimal::ZERO {
+                                self.size_pct_skipped += 1;
+                                continue;
+                            }
+                            capped = capped.min(ticket);
+                        }
+                        let venue_min = self.venue_min_shares_floor(&sig.token_id);
+                        if venue_min > Decimal::ZERO && capped < venue_min {
                             self.size_pct_skipped += 1;
                             continue;
                         }
-                        capped = capped.min(ticket);
+                        capped
                     }
-                    let venue_min = self.venue_min_shares_floor(&sig.token_id);
-                    if venue_min > Decimal::ZERO && capped < venue_min {
-                        self.size_pct_skipped += 1;
-                        continue;
+                    // An equity-relative budget too small for one whole share
+                    // produces NO order (counted, not emitted as a 0-size rejection).
+                    None => {
+                        let Some(size) = self.entry_token_ticket(
+                            &sig.token_id,
+                            sig.price,
+                            &sig.strategy,
+                            &sig.account_id,
+                        ) else {
+                            self.size_pct_skipped += 1;
+                            continue;
+                        };
+                        size
                     }
-                    capped
-                }
-                // #202: an equity-relative budget too small for one whole share
-                // produces NO order (counted, not emitted as a 0-size rejection).
-                None => {
-                    let Some(size) = self.entry_token_ticket(
-                        &sig.token_id,
-                        sig.price,
-                        &sig.strategy,
-                        &sig.account_id,
-                    ) else {
-                        self.size_pct_skipped += 1;
-                        continue;
-                    };
-                    size
                 }
             };
             // Persist the venue start-ts identifier (slot × family duration),
@@ -411,7 +442,9 @@ impl Engine {
                 // `late-taker` is late_favorite's crossing entry. A post-only
                 // quote at the ask is rejected, and MakerThenTaker would
                 // rest before it crossed, so this reason is a taker fill.
-                mode: if sig.reason.starts_with("late-taker") {
+                mode: if sig.reason.starts_with("late-taker")
+                    || sig.reason.starts_with("gap-fill-taker")
+                {
                     crate::model::FillPolicy::Taker
                 } else if sig.reason.starts_with("late-maker")
                     || self.strategy_entry_maker(&sig.strategy)
@@ -458,6 +491,143 @@ impl Engine {
             });
         }
         orders
+    }
+
+    /// Compute unified 1:1 whole-share sizing for fresh two-leg `pair_*` entries
+    /// so combined pair notional `A + B` targets the account's configured risk
+    /// knobs (`size_pct`, `max_order_notional_usd`, `max_shares`,
+    /// `max_position_size`) while bounding both legs identically against free
+    /// cash, per-order caps, and visible book depth.
+    fn compute_pair_batch_shares(
+        &self,
+        candidates: &[TradeSignal],
+        dropped_atomic: &HashSet<String>,
+    ) -> HashMap<(String, String, String), Option<Decimal>> {
+        type PairBatchKey = (String, String, String);
+        type LegInfo = (Decimal, Decimal, String);
+        type PairLegs = (Option<LegInfo>, Option<LegInfo>);
+        let mut grouped: HashMap<PairBatchKey, PairLegs> = HashMap::new();
+        for sig in candidates {
+            if !sig.strategy.starts_with("pair_")
+                || dropped_atomic.contains(&sig.strategy)
+                || sig.reason.starts_with("gap-fill")
+            {
+                continue;
+            }
+            let Some(depth) = sig.shares else {
+                continue;
+            };
+            let key = (
+                sig.strategy.clone(),
+                sig.account_id.clone(),
+                sig.condition_id.clone(),
+            );
+            let entry = grouped.entry(key).or_insert((None, None));
+            let info = (sig.price, depth, sig.token_id.clone());
+            match sig.direction {
+                SignalDirection::Up => {
+                    if entry.0.is_none() {
+                        entry.0 = Some(info);
+                    }
+                }
+                SignalDirection::Down => {
+                    if entry.1.is_none() {
+                        entry.1 = Some(info);
+                    }
+                }
+            }
+        }
+        let mut out = HashMap::new();
+        for (key, (up, down)) in grouped {
+            let (Some((p_up, d_up, tok_up)), Some((p_down, d_down, tok_down))) = (up, down) else {
+                continue;
+            };
+            let pair_cost = p_up + p_down;
+            let max_leg_price = p_up.max(p_down);
+            let depth_cap = d_up.min(d_down).floor();
+            if pair_cost <= Decimal::ZERO
+                || max_leg_price <= Decimal::ZERO
+                || depth_cap < Decimal::ONE
+            {
+                out.insert(key, None);
+                continue;
+            }
+            let (ref strategy, ref account_id, _) = key;
+            let sizing = self.effective_sizing_for_account(strategy, account_id);
+            let equity = self.scope_equity(account_id);
+            let available = self.scope_available(account_id);
+            let order_notional_cap = self.scope_max_order_notional(account_id);
+            let pos_size_cap = self.scope_max_position_size(account_id);
+
+            // Step 1: target pair shares from account risk sizing knobs (A + B combined).
+            let target_opt: Option<Decimal> = if sizing.size_pct > Decimal::ZERO {
+                if equity <= Decimal::ZERO {
+                    None
+                } else {
+                    equity
+                        .checked_mul(sizing.size_pct)
+                        .and_then(|v| v.checked_div(Decimal::ONE_HUNDRED))
+                        .and_then(|raw| match sizing.size_weight {
+                            Some(w) => raw.checked_mul(w).map(|v| v.max(Decimal::ZERO).min(raw)),
+                            None => Some(raw),
+                        })
+                        .filter(|b| *b > Decimal::ZERO)
+                        .and_then(|budget| budget.checked_div(pair_cost))
+                        .map(|s| s.floor())
+                }
+            } else if let Some(cap) = order_notional_cap {
+                cap.checked_div(pair_cost).map(|s| s.floor())
+            } else if sizing.max_shares > Decimal::ZERO || pos_size_cap > Decimal::ZERO {
+                let share_cap = match (
+                    sizing.max_shares > Decimal::ZERO,
+                    pos_size_cap > Decimal::ZERO,
+                ) {
+                    (true, true) => sizing.max_shares.min(pos_size_cap),
+                    (true, false) => sizing.max_shares,
+                    (false, true) => pos_size_cap,
+                    (false, false) => Decimal::ZERO,
+                };
+                Some(share_cap.floor())
+            } else if sizing.size_usd > Decimal::ZERO {
+                sizing.size_usd.checked_div(pair_cost).map(|s| s.floor())
+            } else {
+                Some(depth_cap)
+            };
+
+            let Some(target) = target_opt else {
+                out.insert(key, None);
+                continue;
+            };
+
+            // Step 2: apply all hard ceilings uniformly to BOTH legs.
+            let mut shares = target.min(depth_cap);
+            if sizing.max_shares > Decimal::ZERO {
+                shares = shares.min(sizing.max_shares.floor());
+            }
+            if pos_size_cap > Decimal::ZERO {
+                shares = shares.min(pos_size_cap.floor());
+            }
+            if let Some(cap) = order_notional_cap
+                && let Some(leg_cap) = cap.checked_div(max_leg_price).map(|s| s.floor())
+            {
+                shares = shares.min(leg_cap);
+            }
+            if available > Decimal::ZERO
+                && let Some(cash_cap) = available.checked_div(pair_cost).map(|s| s.floor())
+            {
+                shares = shares.min(cash_cap);
+            }
+            let venue_min = self
+                .venue_min_shares_floor(&tok_up)
+                .max(self.venue_min_shares_floor(&tok_down));
+            let floor = venue_min.max(Decimal::ONE);
+            if shares < floor {
+                out.insert(key, None);
+            } else {
+                out.insert(key, Some(shares));
+            }
+        }
+        out
     }
 
     /// Drain finalized near-miss records for persistence.

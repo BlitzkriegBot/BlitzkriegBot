@@ -231,24 +231,24 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_60_without_duplicates() {
+fn managed_strategies_pool_reaches_39_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        60,
-        "managed_strategies should contain 60 balanced-payoff strategies"
+        39,
+        "managed_strategies should contain 39 pure hold-to-settlement + pair strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        60,
+        39,
         "managed_strategies must not contain duplicates"
     );
 
-    // Normal regime: 10 Calm + 11 Mid-Low + 10 Mid-High SL + 10 Pair = 41
-    assert_eq!(g.recommended_strategies().len(), 41);
-    assert_eq!(g.eligible_pool_for_regime().len(), 41);
+    // Normal regime: 10 Calm + 10 Pair = 20
+    assert_eq!(g.recommended_strategies().len(), 20);
+    assert_eq!(g.eligible_pool_for_regime().len(), 20);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -260,13 +260,13 @@ fn managed_strategies_pool_reaches_60_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 9 Elevated + 31 balanced = 40
+    // Elevated regime (> 2.5% 1h move without panic drop): 9 Elevated + 10 Pair = 19
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 40);
-    assert_eq!(g.eligible_pool_for_regime().len(), 40);
+    assert_eq!(g.recommended_strategies().len(), 19);
+    assert_eq!(g.eligible_pool_for_regime().len(), 19);
     for s in g
         .recommended_strategies()
         .into_iter()

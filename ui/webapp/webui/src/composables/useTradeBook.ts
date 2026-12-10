@@ -41,7 +41,7 @@ export function useTradeBook(
    * was fed), not by asset name — the same key the books view now exposes.
    * Empty on older cores: the card hides rather than queries a wrong key.
    *
-   * K线只属于 CEX 现货/合约：二元预测市场（prediction）的价格就是 0..1 概率，
+   * K线只属于 CEX 现货/合约：事件合约（prediction）的价格就是 0..1 概率，
    * 没有 OHLC 概念，卡片必须藏——哪怕行情插件带了真 token id。
    */
   const KLINE_MARKET_TYPES = new Set(['spot', 'futures', 'options'])

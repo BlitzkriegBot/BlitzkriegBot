@@ -45,7 +45,7 @@ outline: [2, 3]
 | **RiskGate / 风控门** | 下单前的强制检查。策略绕不过它；被拒的单会留下原因。 |
 | **OME** | 内核里的订单管理与撮合入口，负责把通过风控的意图提交出去。 |
 | **venue / 场地** | 一个市场插件的实例，例如 Polymarket、Kalshi、predict.fun、PolySimulator。 |
-| **轮次（round）** | 二元事件的一个结算周期，例如 5 分钟或 15 分钟的 Up/Down。 |
+| **轮次（round）** | 事件合约的一个结算周期，例如 5 分钟或 15 分钟的 Up/Down。 |
 | **tick size** | 该合约允许的最小价格步进。 |
 | **neg-risk** | Polymarket 上与负风险（一组互斥结果）相关的市场标记，下单前需要知道。 |
 

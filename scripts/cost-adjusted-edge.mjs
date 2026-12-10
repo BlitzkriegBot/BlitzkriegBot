@@ -328,7 +328,7 @@ function renderMarkdown(report) {
     lines.push(`| \`${name}\` | ${d.version} | ${d.decision} |`);
   }
   lines.push('');
-  lines.push('## 每个二元轮的合并盈亏（1 手，合并拿回 $1）');
+  lines.push('## 每个事件合约轮的合并盈亏（1 手，合并拿回 $1）');
   lines.push('');
   lines.push(`样本：${report.rounds} 个 (condition, roundSlot)。两边 ask 都在，且时间戳相差不超过 ${report.staleMs} ms。每个轮取 ask 之和的中位数那一对。滑点把买价推离中间：taker 加 1 tick，maker 报价减 1 tick。超出 0.01–0.99 网格的一轮记为不可成交，不记成亏损。`);
   lines.push('');

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 行情面板 — 二元预测市场通用模板页（源自 ui/hft.html）。倒计时条、行情卡、
+ * 行情面板 — 事件合约通用模板页（源自 ui/hft.html）。倒计时条、行情卡、
  * 权益曲线、胜率分布、交易统计、持仓/历史瀑布流（全量、过滤器、分页），
  * 以及 hft.html 的提示音（盈/亏/开仓/熔断）。数据全部来自 /api/snapshot。
  *
@@ -122,12 +122,12 @@ const marketName = computed(() => {
   return identityVenue.value
 })
 /**
- * 倒计时卡徽章的短文案：prediction 在徽章里只说「二元预测」——徽章宽度
+ * 倒计时卡徽章的短文案：prediction 在徽章里只说「事件合约」——徽章宽度
  * 换取行情名可读空间；其余类型维持全称。MARKET_TYPE_LABELS 的全称仍是
  * 其他消费方（插件页 identity 徽章等）的口径，这里只做本卡的展示缩短。
  */
 function shortMarketType(label: string): string {
-  return label === '二元预测市场' ? '二元预测' : label
+  return label === '事件合约' ? '事件合约' : label
 }
 const marketTypeText = computed(() => {
   if (!identityVenue.value) return shortMarketType(marketTypeLabel(snap.value?.marketActiveType ?? null))

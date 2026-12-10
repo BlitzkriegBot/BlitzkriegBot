@@ -1,0 +1,63 @@
+{
+  "version": 2,
+  "name": "pair_sol_tight_5m_maker",
+  "id": "pair_sol_tight_5m_maker",
+  "description": "SOL tight 5m pair-discount collector (Asset=SOL, max_pair_cost=0.985, entry_quote_mode=1, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
+  "meta": {
+    "description": "SOL tight 5m pair-discount collector (Asset=SOL, max_pair_cost=0.985, entry_quote_mode=1, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
+    "holds_to_settlement": true,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_pair",
+      "type": "condition",
+      "params": {
+        "field": "tick.pair_ask_sum",
+        "op": "<=",
+        "value": 0.985
+      }
+    },
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 45
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_pair",
+      "type": "action_buy_pair",
+      "params": {
+        "maker": true,
+        "budget_ratio": 0.1
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_pair",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_pair",
+      "when": true
+    }
+  ]
+}

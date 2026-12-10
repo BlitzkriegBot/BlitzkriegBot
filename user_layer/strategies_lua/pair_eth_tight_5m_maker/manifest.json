@@ -3,9 +3,9 @@
   "version": "1.3.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "b8afba5d513772b4be5e3c9f6a8223532bc82081b193a345c609fa167b4185a5",
+  "sha256": "f847acb4807ceaffb12164dff70af7609c65e9f4af88edb44d093d096c3ca024",
   "author": "BlitzkriegBot",
-  "description": "ETH tight 5m pair-discount collector (Asset=ETH, max_pair_cost=0.900, entry_quote_mode=1, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
+  "description": "ETH tight 5m pair-discount collector (Asset=ETH, max_pair_cost=0.980, entry_quote_mode=1, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {

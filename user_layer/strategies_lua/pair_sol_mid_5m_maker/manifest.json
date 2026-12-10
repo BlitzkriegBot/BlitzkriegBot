@@ -3,9 +3,9 @@
   "version": "1.3.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "01d1ddbf6f2e763d1fdb71a94f1cff8cf901325e47ba960978ad9f2f92659bee",
+  "sha256": "9447c4d828040e2c9af1827f240467febefb98f1b3c57700bd33f1f6bf446aa7",
   "author": "BlitzkriegBot",
-  "description": "SOL mid-quote 5m pair-discount collector (Asset=SOL, max_pair_cost=0.900, entry_quote_mode=2, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
+  "description": "SOL mid-quote 5m pair-discount collector (Asset=SOL, max_pair_cost=0.980, entry_quote_mode=2, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {

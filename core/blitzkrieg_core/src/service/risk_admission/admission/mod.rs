@@ -590,7 +590,9 @@ impl Core {
                     .map(|e| e.last_time_left_sec())
                     .unwrap_or(i64::MAX);
                 let exit_cfg = self.exit_config_for(&req.account_id);
-                let bound_stop_pct = if holder {
+                let bound_stop_pct = if is_pair_strategy {
+                    Decimal::ZERO
+                } else if holder {
                     crate::exit_policy::holder_effective_stop_pct(time_left_sec, &exit_cfg)
                 } else {
                     crate::exit_policy::effective_stop_pct(

@@ -517,6 +517,15 @@ pub struct Engine {
     /// non-default scopes. Absent = the host has not pushed that account
     /// (sizing then treats the budget as zero — fail-closed, no ticket).
     equity_by_account: HashMap<String, Decimal>,
+    /// Per-account free available cash (balance minus reserved) pushed by the
+    /// host before each evaluation so pair sizing never over-commits free cash.
+    available_by_account: HashMap<String, Decimal>,
+    /// Per-account effective per-order notional cap (USD) pushed from RiskGate
+    /// so two-leg pair sizing targets and clamps both legs symmetrically.
+    max_order_notional_by_account: HashMap<String, Decimal>,
+    /// Per-account systemic max_position_size (shares) pushed from RiskGate so
+    /// two-leg pair sizing bounds both legs identically.
+    max_position_size_by_account: HashMap<String, Decimal>,
     /// Per-account trading switches mirrored from the account book
     /// (`account.trading.set`). An OFF scope still runs its exits (open
     /// positions stay managed to settlement) but contributes NO entry

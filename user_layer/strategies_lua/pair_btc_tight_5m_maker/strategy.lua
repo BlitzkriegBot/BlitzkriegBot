@@ -1,4 +1,4 @@
--- pair_btc_tight_5m_maker — BTC tight 5m pair-discount collector (Asset=BTC, max_pair_cost=0.900, quote_mode=1)
+-- pair_btc_tight_5m_maker — BTC tight 5m pair-discount collector (Asset=BTC, max_pair_cost=0.980, quote_mode=1)
 -- pair_discount_arb — the pair-discount collector, as a Lua strategy package
 -- (§6.5 contract).
 --
@@ -275,12 +275,12 @@ end
 local function read_config()
   local p = bk.params()
   return {
-    max_pair_cost = dec_param(p, "max_pair_cost", { m = 900, s = 3 }),
+    max_pair_cost = dec_param(p, "max_pair_cost", { m = 980, s = 3 }),
     -- A top-up share merges against a sunk-cost counterpart share, so its
     -- ceiling is per-$1 economics, not the fresh-pair test. Default leaves
     -- a 0.5¢ margin under $1; raising it past 1.00 would buy guaranteed
     -- losses and is rejected by the same `<` test.
-    max_top_up_cost = dec_param(p, "max_top_up_cost", { m = 900, s = 3 }),
+    max_top_up_cost = dec_param(p, "max_top_up_cost", { m = 980, s = 3 }),
     min_leg_price = dec_param(p, "min_leg_price", { m = 1, s = 2 }),
     max_leg_price = dec_param(p, "max_leg_price", { m = 99, s = 2 }),
     min_pair_shares = dec_param(p, "min_pair_shares", { m = 1, s = 0 }),
@@ -597,32 +597,11 @@ function bk_evaluate()
               local du = dec_parse(bu.ask_depth)
               local dd = dec_parse(bd.ask_depth)
               if du and dd and du.m > 0 and dd.m > 0 then
+                -- Emit visible equal-leg book depth (whole shares); the Rust
+                -- kernel applies authoritative account-level risk sizing
+                -- (size_pct, max_order_notional_usd, max_shares,
+                -- max_position_size, available cash) uniformly to A + B.
                 local shares = dec_floor2(dec_cmp(du, dd) < 0 and du or dd)
-                -- Equal-share budget cap: size against the MORE EXPENSIVE leg
-                -- so neither leg is clipped asymmetrically by per-order caps.
-                local max_q = dec_cmp(qu, qd) >= 0 and qu or qd
-                local leg_budget = cfg.max_leg_notional
-                local acct = bk.account and bk.account() or nil
-                if acct and type(acct.available) == "string" then
-                  local avail = dec_parse(acct.available)
-                  if avail and avail.m > 0 then
-                    local pct_cap = dec_mul(avail, { m = 4, s = 2 })
-                    if dec_cmp(pct_cap, leg_budget) < 0 then
-                      leg_budget = pct_cap
-                    end
-                  end
-                end
-                if leg_budget and leg_budget.m > 0 and max_q.m > 0 then
-                  local b_usd = leg_budget.m / POW10[leg_budget.s]
-                  local p_usd = max_q.m / POW10[max_q.s]
-                  local cap_whole = math.floor(b_usd / p_usd)
-                  if cap_whole >= 0 then
-                    local cap_dec = { m = cap_whole, s = 0 }
-                    if dec_cmp(cap_dec, shares) < 0 then
-                      shares = cap_dec
-                    end
-                  end
-                end
                 local whole_s = math.floor(shares.m / POW10[shares.s])
                 if whole_s >= 1 then
                   shares = { m = whole_s, s = 0 }

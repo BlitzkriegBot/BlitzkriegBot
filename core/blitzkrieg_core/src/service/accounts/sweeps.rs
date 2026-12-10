@@ -89,7 +89,7 @@ impl Core {
     ///      `maker_entry_max_drift` above `order.price` (meaning the market ran
     ///      away without us, so any later fill would be an adverse reversal).
     ///
-    /// Pair-arb legs (`atomic_batch` strategies, or orders whose
+    /// Pair-arb legs (`pair_*` / `atomic_batch` strategies, or orders whose
     /// `(account_id, condition_id)` has a counterpart live BUY order or open
     /// position on another token) are exempt so pair strategies keep their
     /// full-round resting semantics.
@@ -125,10 +125,11 @@ impl Core {
             {
                 continue;
             }
-            if self
-                .engine
-                .as_ref()
-                .is_some_and(|e| e.strategy_atomic_batch(&o.strategy))
+            if o.strategy.starts_with("pair_")
+                || self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|e| e.strategy_atomic_batch(&o.strategy))
             {
                 continue;
             }

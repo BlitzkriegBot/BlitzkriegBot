@@ -3,7 +3,7 @@
   "version": "1.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "8b261e7d072de483fbbd028a5a1c648e001151678c391744fdcb250ecac3e330",
+  "sha256": "75022a5b6fc4f4213fd413bd7a59f2187fef5ef2499c9a06ef79981f5eae4655",
   "author": "BlitzkriegBot",
   "description": "Unified multi-asset mid-quote 5m pair-discount collector (entry_quote_mode=2, configurable assets).",
   "holds_to_settlement": true,

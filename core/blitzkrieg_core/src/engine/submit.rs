@@ -567,7 +567,8 @@ impl Engine {
             let sizing = self.effective_sizing_for_account(strategy, account_id);
             let equity = self.scope_equity(account_id);
             let available = self.scope_available(account_id);
-            let order_notional_cap = self.scope_max_order_notional(account_id);
+            let risk_order_notional_cap = self.scope_max_order_notional(account_id);
+            let order_notional_cap = self.effective_pair_order_notional_cap(account_id);
             let pos_size_cap = self.scope_max_position_size(account_id);
 
             // Step 1: target pair shares from account risk sizing knobs (A + B combined).
@@ -586,7 +587,7 @@ impl Engine {
                         .and_then(|budget| budget.checked_div(pair_cost))
                         .map(|s| s.floor())
                 }
-            } else if let Some(cap) = order_notional_cap {
+            } else if let Some(cap) = risk_order_notional_cap {
                 cap.checked_div(pair_cost).map(|s| s.floor())
             } else if sizing.max_shares > Decimal::ZERO || pos_size_cap > Decimal::ZERO {
                 let share_cap = match (

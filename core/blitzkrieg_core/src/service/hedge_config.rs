@@ -144,11 +144,12 @@ impl Core {
         &self.hedge_config
     }
 
-    pub(crate) fn apply_hedge_config_to_engine(&mut self) {
+    pub(crate) fn apply_hedge_params_to_engine(&mut self) {
         let cfg = self.hedge_config.clone();
         let Some(engine) = self.engine.as_mut() else {
             return;
         };
+        engine.set_hedge_max_order_notional(cfg.max_order_notional_usd);
         let shared = [
             ("min_leg_price".to_string(), cfg.min_leg_price.to_string()),
             (
@@ -162,10 +163,18 @@ impl Core {
             ("max_pair_cost".to_string(), cfg.max_pair_cost.to_string()),
         ];
         for prof in &cfg.profiles {
-            engine.set_strategy_enabled(&prof.name, cfg.enabled && prof.enabled);
             let mut overrides = shared.to_vec();
             overrides.push(("assets".to_string(), prof.assets.clone()));
             let _ = engine.apply_string_params(&prof.name, &overrides);
+        }
+    }
+
+    pub(crate) fn apply_hedge_config_to_engine(&mut self) {
+        self.apply_hedge_params_to_engine();
+        if let Some(engine) = self.engine.as_mut() {
+            for prof in &self.hedge_config.profiles {
+                engine.set_strategy_enabled(&prof.name, self.hedge_config.enabled && prof.enabled);
+            }
         }
     }
 

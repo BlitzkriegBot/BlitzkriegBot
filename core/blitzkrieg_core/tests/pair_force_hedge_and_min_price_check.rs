@@ -756,3 +756,156 @@ fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn fresh_pair_entry_honors_max_pair_cost_in_early_round_without_090_starvation() {
+    let mut a = adapter();
+    let markets = vec![market()];
+    // 280s left (< 20% elapsed in a 300s round): previously time_decay_ceiling
+    // capped fresh_pair_cap at 0.90, starving realistic 0.96 Polymarket pairs.
+    let up_book = token_book(UP, dec!(0.48), dec!(0.49), NOW);
+    let down_book = token_book(DOWN, dec!(0.48), dec!(0.49), NOW);
+    let fresh = move |t: &str| match t {
+        UP => Some(up_book.clone()),
+        DOWN => Some(down_book.clone()),
+        _ => None,
+    };
+    let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 280, NOW, &fresh);
+    let cands = a.find_candidates(&ctx);
+    assert_eq!(
+        cands.len(),
+        2,
+        "early-round 0.96 maker pair (<= 0.975 max_pair_cost) must emit both legs: {cands:?}"
+    );
+}
+
+#[test]
+fn end_to_end_hedge_max_order_notional_shrinks_both_legs_symmetrically_instead_of_rejecting() {
+    use blitzkrieg_core::engine::{DataEvent, Engine};
+    use blitzkrieg_core::model::Mode;
+    use blitzkrieg_core::risk::RiskConfig;
+    use blitzkrieg_core::service::{Core, CoreConfig};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "bk-pair-notional-cap-e2e-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+
+    // $1000 equity * 10% size_pct = $100 pair budget, while default HedgeConfig
+    // caps each leg at $25 (RiskGate max_order_notional is $1000).
+    // Both legs must shrink symmetrically to floor(25 / 0.49) = 51 shares
+    // instead of hitting place_gated hard-rejects.
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(1000),
+        size_pct: dec!(10),
+        auto_exits_enabled: false,
+        engine_enabled: true,
+        round_duration_sec: 300,
+        min_shares: dec!(1),
+        max_shares: dec!(10000),
+        assets: vec!["BTC".into()],
+        db_path: Some(dir.join("store.sqlite")),
+        risk: RiskConfig {
+            max_order_notional: dec!(1000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut core = Core::new(cfg.clone());
+    core.set_balance(dec!(1000));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    core.set_event_sink(tx);
+
+    let mut engine = Engine::new(cfg.engine_config());
+    engine
+        .register_user_strategy(
+            Box::new(mid_adapter()),
+            format!("lua:{}", mid_package_dir().display()),
+        )
+        .expect("register pair_mid_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_mid_5m_maker", true));
+    core.enable_engine(engine);
+
+    let slot = 5_666_669i64;
+    let slot_start_ms = slot * ROUND_SEC * 1_000;
+    let t0 = slot_start_ms + 20_000; // 280s left in 300s round
+    let btc_up = "btc_up_cap";
+    let btc_down = "btc_down_cap";
+
+    let btc_market = CryptoMarket {
+        asset: "BTC".into(),
+        condition_id: "cond_btc_cap_5m".into(),
+        question_id: "q_btc_cap_5m".into(),
+        up_token_id: btc_up.into(),
+        down_token_id: btc_down.into(),
+        up_price: dec!(0.50),
+        down_price: dec!(0.48),
+        expires_at_ms: slot_start_ms + ROUND_SEC * 1_000,
+        round_slot: slot,
+        round_duration_sec: ROUND_SEC,
+        archive_verdict: false,
+        venue: "polymarket".into(),
+        neg_risk: false,
+        question: "BTC 5m cap up or down".into(),
+    };
+
+    core.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![btc_market],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: btc_up.into(),
+            bids: vec![(dec!(0.49), dec!(500))],
+            asks: vec![(dec!(0.50), dec!(500))],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: btc_down.into(),
+            bids: vec![(dec!(0.47), dec!(500))],
+            asks: vec![(dec!(0.48), dec!(500))],
+            now_ms: t0,
+        },
+        t0,
+    );
+
+    let placed = core.engine_evaluate(t0);
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(format!("{ev:?}"));
+    }
+    assert_eq!(
+        placed, 2,
+        "expected both maker legs shrunk symmetrically under $25 hedge cap, events={events:?}"
+    );
+    let live = core.ome().live_orders();
+    assert_eq!(live.len(), 2, "both legs must rest live: {live:?}");
+    for o in &live {
+        assert_eq!(
+            o.size,
+            dec!(51),
+            "expected floor(25 / 0.49) = 51 shares on both legs, got {o:?}"
+        );
+        assert!(
+            o.price * o.size <= dec!(25),
+            "leg notional must respect $25 hedge cap: {o:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -523,9 +523,8 @@ function bk_evaluate()
   -- gap-fill top-ups run to the last tick regardless.
   local window_open = cfg.entry_window_pct <= 0
     or round.time_left_sec * 100 >= (100 - cfg.entry_window_pct) * cfg.round_sec
-  local decay_cap = time_decay_ceiling(round.time_left_sec, cfg)
-  local fresh_pair_cap = dec_cmp(decay_cap, cfg.max_pair_cost) < 0 and decay_cap or cfg.max_pair_cost
-  local top_up_cap = dec_cmp(decay_cap, cfg.max_top_up_cost) < 0 and decay_cap or cfg.max_top_up_cost
+  local fresh_pair_cap = cfg.max_pair_cost
+  local top_up_cap = cfg.max_top_up_cost
   local in_force_hedge = cfg.force_hedge_sec > 0
     and round.time_left_sec <= cfg.force_hedge_sec
     and round.time_left_sec >= 5

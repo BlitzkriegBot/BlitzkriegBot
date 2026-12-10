@@ -82,6 +82,7 @@ impl Core {
             return;
         };
         engine.set_equity_usd(self.accounts.active_ledger().balance());
+        engine.set_hedge_max_order_notional(self.hedge_config.max_order_notional_usd);
         for a in self.accounts.account_list() {
             let id = a.id.as_str();
             let (equity, available) = self
@@ -229,6 +230,7 @@ impl Core {
         // against ITS account. (§9.4: the kernel drives strategies; per-
         // account routing happens when each order passes through the gates.)
         engine.set_equity_usd(self.accounts.active_ledger().balance());
+        engine.set_hedge_max_order_notional(self.hedge_config.max_order_notional_usd);
         for a in self.accounts.account_list() {
             let id = a.id.as_str();
             let (equity, available) = self
@@ -1097,6 +1099,7 @@ impl Core {
                 // replay book is single-default — the loop is one iteration,
                 // byte-identical outcomes with the pre-scope shape).
                 e.set_equity_usd(self.accounts.active_ledger().balance());
+                e.set_hedge_max_order_notional(self.hedge_config.max_order_notional_usd);
                 for a in self.accounts.account_list() {
                     let id = a.id.as_str();
                     let (equity, available) = self

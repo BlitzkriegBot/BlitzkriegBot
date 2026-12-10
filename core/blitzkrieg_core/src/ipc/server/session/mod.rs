@@ -466,6 +466,27 @@ pub async fn run(
                 migrated
             );
         }
+        core.apply_hedge_config_to_engine();
+        for name in &config.disabled_strategies {
+            let _ = core.set_strategy_enabled(name, false);
+        }
+        {
+            let hc = core.hedge_config();
+            let enabled_profiles: Vec<&str> = hc
+                .profiles
+                .iter()
+                .filter(|p| hc.enabled && p.enabled)
+                .map(|p| p.name.as_str())
+                .collect();
+            eprintln!(
+                "blitzkrieg-core: hedge config applied at boot (enabled={} profiles={:?} maxOrderNotionalUsd={} maxPairCost={} minLegPrice={})",
+                hc.enabled,
+                enabled_profiles,
+                hc.max_order_notional_usd,
+                hc.max_pair_cost,
+                hc.min_leg_price
+            );
+        }
         eprintln!("blitzkrieg-core: self-driving engine enabled");
     }
     let ui_cache_ttl_ms =

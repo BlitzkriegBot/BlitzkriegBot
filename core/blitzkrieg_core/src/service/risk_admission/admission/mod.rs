@@ -377,11 +377,18 @@ impl Core {
             self.refuse_maintenance_entry(&req, now_ms)?;
         }
         // Microstructure Toxicity Guard & Latency Decay Penalty (Dec 14 CLOB
-        // anti-bagholder defense): opening BUY entries only — closes are NEVER
+        // anti-bagholder defense): opening BUY entries only — closes and
+        // market-neutral pair collectors (`pair_*` / `atomic_batch`) are NEVER
         // blocked here.
+        let is_pair_strategy = req.strategy.starts_with("pair_")
+            || self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_atomic_batch(&req.strategy));
         if entry_gates
             && req.side == Side::Buy
             && !crate::risk::is_close_intent(&req.internal_key)
+            && !is_pair_strategy
             && let Some(book) = self.books.get(&req.token_id)
         {
             // 1) Toxicity Guard: if best-ask sell-wall depth surged >= 10x in
@@ -755,7 +762,8 @@ impl Core {
                     }
                 }
             }
-            if req.mode == FillPolicy::Taker
+            if !is_pair_strategy
+                && req.mode == FillPolicy::Taker
                 && req.price >= Decimal::new(80, 2)
                 && let Some(book) = self.books.get(&req.token_id)
                 && let Some(best_ask) = book.best_ask()

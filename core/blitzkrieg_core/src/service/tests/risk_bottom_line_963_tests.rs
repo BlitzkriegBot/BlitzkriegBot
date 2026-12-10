@@ -1053,3 +1053,137 @@ fn classify_rejection_maps_microstructure_and_slippage_guards_to_explicit_bucket
         "ome.toxicFlow"
     );
 }
+
+#[test]
+fn pair_strategy_bypasses_toxic_flow_ask_surge_while_directional_is_blocked() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+
+    // Seed normal ask depth (10), then surge >= 10x (150) in the next tick.
+    c.book_snapshot(
+        "tok-toxic",
+        vec![(dec!(0.47), dec!(100))],
+        vec![(dec!(0.49), dec!(10))],
+        t,
+    );
+    c.book_snapshot(
+        "tok-toxic",
+        vec![(dec!(0.47), dec!(100))],
+        vec![(dec!(0.49), dec!(150))],
+        t + 100,
+    );
+
+    // Directional strategy must still be refused by toxic_flow_ask_surge.
+    let mut dir_req = fault_order_on("tok-toxic", "BTC", "up", dec!(0.47), dec!(10), "dir-toxic");
+    dir_req.mode = FillPolicy::Maker;
+    dir_req.strategy = "calm_maj_up_agree4_30s_maker".into();
+    let err = c
+        .place(dir_req, -1, t + 100)
+        .expect_err("directional buy must be blocked on 15x ask depth surge");
+    assert!(
+        err.message.contains("toxic_flow_ask_surge"),
+        "expected toxic_flow_ask_surge, got: {err}"
+    );
+
+    // Market-neutral pair_* collector must bypass toxic_flow_ask_surge.
+    let mut pair_req = fault_order_on("tok-toxic", "BTC", "up", dec!(0.47), dec!(10), "pair-toxic");
+    pair_req.mode = FillPolicy::Maker;
+    pair_req.strategy = "pair_btc_mid_5m_maker".into();
+    let (_, status) = c
+        .place(pair_req, -1, t + 100)
+        .expect("pair_* strategy must bypass toxic_flow_ask_surge");
+    assert_eq!(status, OrderStatus::Live);
+}
+
+#[test]
+fn pair_strategy_single_leg_maker_is_exempt_from_stale_maker_entry_sweep() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        maker_entry_stale_ttl_ms: 5_000,
+        maker_entry_max_drift: dec!(0.03),
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    let t0 = 1_700_000_000_000i64;
+
+    c.book_snapshot(
+        "tok-pair-leg",
+        vec![(dec!(0.45), dec!(100))],
+        vec![(dec!(0.49), dec!(100))],
+        t0,
+    );
+    c.book_snapshot(
+        "tok-dir-leg",
+        vec![(dec!(0.45), dec!(100))],
+        vec![(dec!(0.49), dec!(100))],
+        t0,
+    );
+
+    // Single resting Maker BUY for pair_* (no counterpart leg yet).
+    let mut pair_req = fault_order_on(
+        "tok-pair-leg",
+        "BTC",
+        "up",
+        dec!(0.45),
+        dec!(10),
+        "pair-single-leg",
+    );
+    pair_req.mode = FillPolicy::Maker;
+    pair_req.strategy = "pair_maj_bid_5m_maker".into();
+    let (pair_id, _) = c.place(pair_req, -1, t0).expect("pair leg rests");
+
+    // Single resting Maker BUY for a directional strategy.
+    let mut dir_req = fault_order_on(
+        "tok-dir-leg",
+        "ETH",
+        "up",
+        dec!(0.45),
+        dec!(10),
+        "dir-single-leg",
+    );
+    dir_req.mode = FillPolicy::Maker;
+    dir_req.strategy = "calm_maj_up_agree4_30s_maker".into();
+    let (dir_id, _) = c.place(dir_req, -1, t0).expect("directional leg rests");
+
+    // Advance past stale TTL AND rally best_bid by +0.05 (> max_drift 0.03).
+    let t1 = t0 + 10_000;
+    c.book_snapshot(
+        "tok-pair-leg",
+        vec![(dec!(0.50), dec!(100))],
+        vec![(dec!(0.52), dec!(100))],
+        t1,
+    );
+    c.book_snapshot(
+        "tok-dir-leg",
+        vec![(dec!(0.50), dec!(100))],
+        vec![(dec!(0.52), dec!(100))],
+        t1,
+    );
+
+    c.run_stale_maker_entry_sweep(t1);
+
+    assert_eq!(
+        c.ome().get(&pair_id).map(|o| o.status),
+        Some(OrderStatus::Live),
+        "pair_* resting maker leg must never be cancelled by stale_maker_entry_sweep"
+    );
+    assert_eq!(
+        c.ome().get(&dir_id).map(|o| o.status),
+        Some(OrderStatus::Cancelled),
+        "directional single-leg maker must still be cancelled on adverse drift / stale TTL"
+    );
+}

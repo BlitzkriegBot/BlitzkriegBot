@@ -586,7 +586,7 @@ pub enum MarketStructure {
     CallAuction,
     /// 恒定函数做市（AMM/CFMM）。
     AutomatedMarketMaker,
-    /// 二元结果轮盘：一轮一结，两个 token 互补（Polymarket 预测市场）。
+    /// 事件合约：一轮一结，两个 token 互补（Polymarket 预测市场）。
     BinaryOutcomeWheel,
     /// 询价成交（期权、大宗）。
     RequestForQuote,
@@ -2297,7 +2297,7 @@ end
 # lua_momentum（Lua 5.4 参考策略）
 
 ## 它做什么
-在二元结果轮盘市场（`prediction` / `binary_outcome_wheel`）上，当某侧 token 的中间价落入
+在事件合约市场（`prediction` / `binary_outcome_wheel`）上，当某侧 token 的中间价落入
 `[band_lo, band_hi]` 且本回合剩余时间 ≥ `min_left` 秒时，提交一笔买入建议。
 
 ## 它不做什么

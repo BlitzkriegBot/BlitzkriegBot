@@ -341,7 +341,7 @@ Format: [Keep a Changelog](https://keepachangelog.com); versioning: semver.
   轮次长度持久格抬到 TOML 之上——面板切换形同虚设根治（#499）；行情快照按
   到期 slot 过滤 + (venue,asset) 唯一化——行情页重复币对行根治（#560/#567）；
   PM 盘口批路径归档/探针双盲区（#548/#555）；运行时挂载把 boot discovery
-  config 传给插件（#536）；kalshi daily 族禁用（行权阶梯非二元）+ polymarket
+  config 传给插件（#536）；kalshi daily 族禁用（行权阶梯非事件合约）+ polymarket
   1h/daily ET 命名族 slug 解锁（#583/#584）；行情页账户切换重绑定 + 倒计时
   per-venue 重臂（#551/#572）。
 - **面板与运维**：长时间空闲后假死——IPC 客户端 64 行跳过上限移除（#476/

@@ -21,7 +21,7 @@ pub struct SetExitParams {
     /// 止损（入场价百分比）：跌破即触发保护性离场。出厂 12。
     #[serde(default, with = "crate::decimal::opt")]
     pub stop_loss_pct: Option<Decimal>,
-    /// 止盈（入场价百分比）：兜底入袋规则。出厂 100（近确定二元的胜利入袋）。
+    /// 止盈（入场价百分比）：兜底入袋规则。出厂 100（近确定事件合约的胜利入袋）。
     #[serde(default, with = "crate::decimal::opt")]
     pub take_profit_pct: Option<Decimal>,
     /// 价格天花板止盈（绝对价格，0 = 关闭，出厂 0.98）。

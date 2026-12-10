@@ -75,7 +75,7 @@ function toolCapLabel(c: string): string {
   return TOOL_CAP_LABELS[c] ?? c
 }
 
-/** Identity badge: 二元预测市场 / 现货市场 / 合约市场 / 期货实现；未知类型原样展示。 */
+/** Identity badge: 事件合约 / 现货市场 / 合约市场 / 期货实现；未知类型原样展示。 */
 function identity(r: PluginRow): string {
   const kval = r.type ?? r.kind
   return marketTypeLabel(kval) || kval || '—'

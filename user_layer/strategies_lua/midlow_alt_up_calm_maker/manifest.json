@@ -1,0 +1,54 @@
+{
+  "name": "midlow_alt_up_calm_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "5526e6ba3fce71d297cdee27981519f588117703e4a6a27d7ec370305eb831fd",
+  "author": "BlitzkriegBot",
+  "description": "30d-verified Mid-Low Positive-Payoff 5m Maker (Asset=ALT, Dir=UP): enters 0.35-0.60 during 45-220s left when vol60 <= 24.0 and s_open >= 8.0. 30d blind: n=64, WR=57.8%, PF=1.39, Net=+$1066, DD=$673, z=+1.04σ.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 45
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.35",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.60",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "45",
+      "min": "10",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "220",
+      "min": "30",
+      "max": "280"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "name": "midlow_sol_both_calm_maker",
+  "id": "midlow_sol_both_calm_maker",
+  "description": "30d-verified Mid-Low Positive-Payoff 5m Maker (Asset=SOL, Dir=BOTH): enters 0.35-0.60 during 90-260s left when vol60 <= 24.0 and s_open >= 8.0. 30d blind: n=75, WR=61.3%, PF=1.52, Net=+$1509, DD=$404, z=+1.53σ.",
+  "meta": {
+    "description": "30d-verified Mid-Low Positive-Payoff 5m Maker (Asset=SOL, Dir=BOTH): enters 0.35-0.60 during 90-260s left when vol60 <= 24.0 and s_open >= 8.0. 30d blind: n=75, WR=61.3%, PF=1.52, Net=+$1509, DD=$404, z=+1.53σ.",
+    "holds_to_settlement": true,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": false
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 90
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 260
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.35
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.6
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.08
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ]
+}

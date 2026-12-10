@@ -1,0 +1,54 @@
+{
+  "name": "panic_eth_both_crush_20s_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "6aec37a17e66fc8b00b3ac0d8ca2bb4a41e17a7bb56055f0f51d660eabd470d6",
+  "author": "BlitzkriegBot",
+  "description": "30d-verified Panic-Regime 5m Maker (Asset=ETH, Dir=BOTH): enters 0.75-0.90 during 20-105s left when vol60 >= 28.0 and s_open >= 20.0 and sr60 >= 0.0. 30d blind: n=29, WR=96.6%, PF=5.31, Net=+$67, DD=$16, z=+1.66σ.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 20
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.75",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.90",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "20",
+      "min": "10",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "105",
+      "min": "30",
+      "max": "280"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

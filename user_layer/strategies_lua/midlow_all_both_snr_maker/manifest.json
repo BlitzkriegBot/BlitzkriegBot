@@ -1,0 +1,54 @@
+{
+  "name": "midlow_all_both_snr_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "abd9c85e91a93860aefe71daabe74ca66d4d0bc91feef181d4d43b0828a0bece",
+  "author": "BlitzkriegBot",
+  "description": "30d-verified Mid-Low Positive-Payoff 5m Maker (Asset=ALL, Dir=BOTH): enters 0.35-0.60 during 90-260s left when snr >= 0.75 and s_open >= 8.0. 30d blind: n=34, WR=64.7%, PF=1.55, Net=+$663, DD=$513, z=+1.18σ.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 90
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.35",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.60",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "90",
+      "min": "10",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "260",
+      "min": "30",
+      "max": "280"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

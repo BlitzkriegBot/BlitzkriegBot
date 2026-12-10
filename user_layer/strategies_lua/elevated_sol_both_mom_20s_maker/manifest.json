@@ -1,0 +1,54 @@
+{
+  "name": "elevated_sol_both_mom_20s_maker",
+  "version": "0.5.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "87316247abf98a691655e60ee23f65504700d4945c2c0a35e7e6003649b4a315",
+  "author": "BlitzkriegBot",
+  "description": "30d-verified Elevated-Vol 5m Maker (Asset=SOL, Dir=BOTH): enters 0.80-0.94 during 20-105s left when vol60 >= 20.0 and s_open >= 15.0 and sr60 >= 4.0. 30d blind: n=60, WR=96.7%, PF=3.90, Net=+$74, DD=$15, z=+1.86σ.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 20
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.80",
+      "min": "0.02",
+      "max": "0.95"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.94",
+      "min": "0.05",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "20",
+      "min": "10",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "105",
+      "min": "30",
+      "max": "280"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "4"
+    }
+  }
+}

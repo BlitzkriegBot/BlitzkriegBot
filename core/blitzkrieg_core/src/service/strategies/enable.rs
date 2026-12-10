@@ -792,7 +792,7 @@ mod auto_route_tests {
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime: enables balanced-36 Normal makers (calm + midlow + midhi SL + pair),
+        // Normal regime: enables balanced-64 Normal makers (calm + midlow + midhi SL + pair),
         // disables elevated-only, panic-only & non-target twap_sniper, and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);

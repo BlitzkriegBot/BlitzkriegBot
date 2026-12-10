@@ -42,6 +42,7 @@ impl Engine {
             equity_by_account: HashMap::new(),
             available_by_account: HashMap::new(),
             max_order_notional_by_account: HashMap::new(),
+            hedge_max_order_notional_usd: Decimal::ZERO,
             max_position_size_by_account: HashMap::new(),
             trading_by_account: HashMap::new(),
             frozen_by_account: HashMap::new(),
@@ -225,6 +226,16 @@ impl Engine {
         }
     }
 
+    /// Push hedge-pool per-order notional cap (USD) from `HedgeConfig`.
+    /// `<= 0` means disabled.
+    pub fn set_hedge_max_order_notional(&mut self, cap: Decimal) {
+        let val = cap.max(Decimal::ZERO);
+        if self.hedge_max_order_notional_usd != val {
+            self.hedge_max_order_notional_usd = val;
+            self.bump_inputs();
+        }
+    }
+
     /// Push one account's systemic max_position_size (shares) from RiskGate.
     /// `<= 0` means disabled.
     pub fn set_account_max_position_size(&mut self, account: &str, cap: Decimal) {
@@ -339,6 +350,20 @@ impl Engine {
             .get(account)
             .copied()
             .filter(|v| *v > Decimal::ZERO)
+    }
+
+    /// Effective per-order notional cap for two-leg `pair_*` entries: the
+    /// tighter of the account RiskGate cap and `HedgeConfig::max_order_notional_usd`.
+    pub(super) fn effective_pair_order_notional_cap(&self, account: &str) -> Option<Decimal> {
+        let risk_cap = self.scope_max_order_notional(account);
+        let hedge_cap = (self.hedge_max_order_notional_usd > Decimal::ZERO)
+            .then_some(self.hedge_max_order_notional_usd);
+        match (risk_cap, hedge_cap) {
+            (Some(r), Some(h)) => Some(r.min(h)),
+            (Some(r), None) => Some(r),
+            (None, Some(h)) => Some(h),
+            (None, None) => None,
+        }
     }
 
     /// Effective systemic max_position_size (shares) for `account` (0 = off).

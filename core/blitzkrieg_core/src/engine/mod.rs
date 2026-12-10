@@ -526,6 +526,10 @@ pub struct Engine {
     /// Per-account effective per-order notional cap (USD) pushed from RiskGate
     /// so two-leg pair sizing targets and clamps both legs symmetrically.
     max_order_notional_by_account: HashMap<String, Decimal>,
+    /// Hedge-pool per-order notional cap (USD) mirrored from `HedgeConfig`
+    /// so two-leg `pair_*` sizing shrinks both legs symmetrically instead of
+    /// hitting `place_gated` hard-rejects. `0` = off.
+    hedge_max_order_notional_usd: Decimal,
     /// Per-account systemic max_position_size (shares) pushed from RiskGate so
     /// two-leg pair sizing bounds both legs identically.
     max_position_size_by_account: HashMap<String, Decimal>,

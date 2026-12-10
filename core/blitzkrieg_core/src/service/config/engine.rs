@@ -258,6 +258,9 @@ impl CoreConfig {
                 e.set_arb_leg_config(core.arb_leg_config.clone());
             }
         }
+        if !is_replay {
+            core.apply_hedge_params_to_engine();
+        }
         self.strategy_startup_self_check(core)
     }
 

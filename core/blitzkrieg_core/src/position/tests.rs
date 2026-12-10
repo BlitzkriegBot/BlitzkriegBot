@@ -1654,7 +1654,7 @@ fn carried_trip_cleared_at_real_utc_day_boundary() {
 
 #[test]
 fn hedge_and_non_hedge_quota_pools_are_isolated() {
-    assert!(is_hedge_strategy("pair_btc_mid_5m_maker"));
+    assert!(is_hedge_strategy("pair_mid_5m_maker"));
     assert!(is_hedge_strategy("hedge_delta_neutral"));
     assert!(is_hedge_strategy("cross_venue_arb"));
     assert!(!is_hedge_strategy("spread_arb"));
@@ -1668,14 +1668,14 @@ fn hedge_and_non_hedge_quota_pools_are_isolated() {
     let mut pm = PositionManager::new(cfg);
 
     let mut hedge_p = params("BTC", SignalDirection::Up, dec!(0.45));
-    hedge_p.strategy = "pair_btc_mid_5m_maker".into();
+    hedge_p.strategy = "pair_mid_5m_maker".into();
     enter(&mut pm, hedge_p, OrderRole::Maker, 1_000);
 
     // Hedge pool is at capacity (1/1) for BTC and globally.
     assert!(
         pm.can_open_for_strategy(
             crate::model::default_account_id().as_str(),
-            Some("pair_eth_mid_5m_maker"),
+            Some("pair_tight_5m_maker"),
             Some("ETH"),
             Some(SignalDirection::Up),
             2_000,

@@ -157,28 +157,15 @@ impl Default for SpotPanicConfig {
     fn default() -> Self {
         let mut exempt_strategies = HashSet::new();
         for s in [
-            // 10 Panic-tested elite makers
-            "panic_4asset_8bps_swarm_maker",
-            "panic_eth_both_swarm_15s_maker",
-            "panic_flight_winner_maker",
-            "panic_sol_both_crush_20s_maker",
-            "panic_xrp_dn_crush_20s_maker",
-            "panic_xrp_up_crush_30s_maker",
-            "panic_sol_both_dual_20s_maker",
-            "panic_alt_both_mom_15s_maker",
-            "panic_eth_both_crush_20s_maker",
-            "panic_sol_up_crush_20s_maker",
-            // 10 Directionless pair-discount merge collectors
-            "pair_btc_tight_5m_maker",
-            "pair_eth_tight_5m_maker",
-            "pair_sol_mid_5m_maker",
-            "pair_xrp_mid_5m_maker",
-            "pair_maj_bid_5m_maker",
-            "pair_alt_bid_5m_maker",
-            "pair_btc_mid_5m_maker",
-            "pair_eth_mid_5m_maker",
-            "pair_sol_tight_5m_maker",
-            "pair_xrp_tight_5m_maker",
+            // 4 canonical Panic makers (asset-agnostic)
+            "panic_crush_5m_maker",
+            "panic_dual_5m_maker",
+            "panic_mom_5m_maker",
+            "panic_swarm_5m_maker",
+            // 3 canonical directionless pair-discount merge collectors
+            "pair_tight_5m_maker",
+            "pair_mid_5m_maker",
+            "pair_passive_5m_maker",
         ] {
             exempt_strategies.insert(s.to_string());
         }
@@ -529,133 +516,71 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Curated 39-strategy 0-fee hold-to-settlement + pair-discount pool routed by regime:
-    /// - 29 elite 5m late-round Makers (10 Normal / 9 Elevated / 10 Panic)
-    /// - 10 directionless pair-discount merge collectors (`pair_*_5m_maker`)
+    /// Canonical 15-strategy asset-agnostic pool routed by regime:
+    /// - 12 canonical 5m Makers (4 Calm / 4 Elevated / 4 Panic)
+    /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 10 Calm elites
-                "calm_all_dn_agree4_15s_maker",
-                "calm_btc_dn_btclead_30s_maker",
-                "calm_late_lockin_maker",
-                "calm_maj_dn_snr_30s_maker",
-                "calm_sol_both_drift_20s_maker",
-                "calm_sol_dn_dual_20s_maker",
-                "calm_eth_both_agree4_30s_maker",
-                "calm_maj_both_agree4_20s_maker",
-                "calm_maj_up_agree4_30s_maker",
-                "calm_btc_dn_dual_20s_maker",
-                // 10 Pair-Discount merge collectors
-                "pair_btc_tight_5m_maker",
-                "pair_eth_tight_5m_maker",
-                "pair_sol_mid_5m_maker",
-                "pair_xrp_mid_5m_maker",
-                "pair_maj_bid_5m_maker",
-                "pair_alt_bid_5m_maker",
-                "pair_btc_mid_5m_maker",
-                "pair_eth_mid_5m_maker",
-                "pair_sol_tight_5m_maker",
-                "pair_xrp_tight_5m_maker",
+                // 4 canonical Calm makers
+                "calm_agree_5m_maker",
+                "calm_dual_5m_maker",
+                "calm_snr_5m_maker",
+                "calm_drift_5m_maker",
+                // 3 canonical Pair-Discount merge collectors
+                "pair_tight_5m_maker",
+                "pair_mid_5m_maker",
+                "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                // 9 Elevated elites
-                "elevated_alt_both_agree4_15s_maker",
-                "elevated_alt_both_mom_15s_maker",
-                "elevated_alt_up_snr_20s_maker",
-                "elevated_eth_up_mom_45s_maker",
-                "elevated_sol_up_midvol_20s_maker",
-                "elevated_sol_both_dual_20s_maker",
-                "elevated_sol_both_mom_20s_maker",
-                "elevated_eth_up_dual_20s_maker",
-                "elevated_all_both_dual_20s_maker",
-                // 10 Pair-Discount merge collectors
-                "pair_btc_tight_5m_maker",
-                "pair_eth_tight_5m_maker",
-                "pair_sol_mid_5m_maker",
-                "pair_xrp_mid_5m_maker",
-                "pair_maj_bid_5m_maker",
-                "pair_alt_bid_5m_maker",
-                "pair_btc_mid_5m_maker",
-                "pair_eth_mid_5m_maker",
-                "pair_sol_tight_5m_maker",
-                "pair_xrp_tight_5m_maker",
+                // 4 canonical Elevated makers
+                "elevated_dual_5m_maker",
+                "elevated_mom_5m_maker",
+                "elevated_agree_5m_maker",
+                "elevated_snr_5m_maker",
+                // 3 canonical Pair-Discount merge collectors
+                "pair_tight_5m_maker",
+                "pair_mid_5m_maker",
+                "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Panic => vec![
-                // 10 Panic elites
-                "panic_4asset_8bps_swarm_maker",
-                "panic_eth_both_swarm_15s_maker",
-                "panic_flight_winner_maker",
-                "panic_sol_both_crush_20s_maker",
-                "panic_xrp_dn_crush_20s_maker",
-                "panic_xrp_up_crush_30s_maker",
-                "panic_sol_both_dual_20s_maker",
-                "panic_alt_both_mom_15s_maker",
-                "panic_eth_both_crush_20s_maker",
-                "panic_sol_up_crush_20s_maker",
-                // 10 Directionless pair-discount merge collectors
-                "pair_btc_tight_5m_maker",
-                "pair_eth_tight_5m_maker",
-                "pair_sol_mid_5m_maker",
-                "pair_xrp_mid_5m_maker",
-                "pair_maj_bid_5m_maker",
-                "pair_alt_bid_5m_maker",
-                "pair_btc_mid_5m_maker",
-                "pair_eth_mid_5m_maker",
-                "pair_sol_tight_5m_maker",
-                "pair_xrp_tight_5m_maker",
+                // 4 canonical Panic makers
+                "panic_crush_5m_maker",
+                "panic_dual_5m_maker",
+                "panic_mom_5m_maker",
+                "panic_swarm_5m_maker",
+                // 3 canonical Pair-Discount merge collectors
+                "pair_tight_5m_maker",
+                "pair_mid_5m_maker",
+                "pair_passive_5m_maker",
             ],
             // Fail-closed: never force a strategy pick when regime is unsure.
             SpotPanicLevel::Unsure => Vec::new(),
         }
     }
 
-    /// Full universe of 39 strategies managed by automatic regime routing.
+    /// Full universe of 15 canonical strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
-            // 10 Calm elites
-            "calm_all_dn_agree4_15s_maker",
-            "calm_btc_dn_btclead_30s_maker",
-            "calm_late_lockin_maker",
-            "calm_maj_dn_snr_30s_maker",
-            "calm_sol_both_drift_20s_maker",
-            "calm_sol_dn_dual_20s_maker",
-            "calm_eth_both_agree4_30s_maker",
-            "calm_maj_both_agree4_20s_maker",
-            "calm_maj_up_agree4_30s_maker",
-            "calm_btc_dn_dual_20s_maker",
-            // 9 Elevated elites
-            "elevated_alt_both_agree4_15s_maker",
-            "elevated_alt_both_mom_15s_maker",
-            "elevated_alt_up_snr_20s_maker",
-            "elevated_eth_up_mom_45s_maker",
-            "elevated_sol_up_midvol_20s_maker",
-            "elevated_sol_both_dual_20s_maker",
-            "elevated_sol_both_mom_20s_maker",
-            "elevated_eth_up_dual_20s_maker",
-            "elevated_all_both_dual_20s_maker",
-            // 10 Panic elites
-            "panic_4asset_8bps_swarm_maker",
-            "panic_eth_both_swarm_15s_maker",
-            "panic_flight_winner_maker",
-            "panic_sol_both_crush_20s_maker",
-            "panic_xrp_dn_crush_20s_maker",
-            "panic_xrp_up_crush_30s_maker",
-            "panic_sol_both_dual_20s_maker",
-            "panic_alt_both_mom_15s_maker",
-            "panic_eth_both_crush_20s_maker",
-            "panic_sol_up_crush_20s_maker",
-            // 10 Pair-Discount merge collectors
-            "pair_btc_tight_5m_maker",
-            "pair_eth_tight_5m_maker",
-            "pair_sol_mid_5m_maker",
-            "pair_xrp_mid_5m_maker",
-            "pair_maj_bid_5m_maker",
-            "pair_alt_bid_5m_maker",
-            "pair_btc_mid_5m_maker",
-            "pair_eth_mid_5m_maker",
-            "pair_sol_tight_5m_maker",
-            "pair_xrp_tight_5m_maker",
+            // 4 canonical Calm makers
+            "calm_agree_5m_maker",
+            "calm_dual_5m_maker",
+            "calm_snr_5m_maker",
+            "calm_drift_5m_maker",
+            // 4 canonical Elevated makers
+            "elevated_dual_5m_maker",
+            "elevated_mom_5m_maker",
+            "elevated_agree_5m_maker",
+            "elevated_snr_5m_maker",
+            // 4 canonical Panic makers
+            "panic_crush_5m_maker",
+            "panic_dual_5m_maker",
+            "panic_mom_5m_maker",
+            "panic_swarm_5m_maker",
+            // 3 canonical Pair-Discount merge collectors
+            "pair_tight_5m_maker",
+            "pair_mid_5m_maker",
+            "pair_passive_5m_maker",
         ]
     }
 
@@ -1047,8 +972,8 @@ impl SpotPanicGuard {
     }
 
     /// Returns `Some(reason)` when a strategy's opening BUY must be blocked.
-    /// Exempt strategies (`panic_spot_crush_maker`, `panic_flight_winner_maker`,
-    /// `panic_v_reversal_maker`) are routed past `Panic`.
+    /// Exempt strategies (`panic_crush_5m_maker`, `panic_dual_5m_maker`,
+    /// `panic_mom_5m_maker`) are routed past `Panic`.
     pub fn blocks_new_entry(&self, strategy: &str, now_ms: i64) -> Option<String> {
         if !self.cfg.enabled || !self.auto_route {
             return None;

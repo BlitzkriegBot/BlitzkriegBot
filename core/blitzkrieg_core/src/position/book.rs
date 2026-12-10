@@ -384,6 +384,20 @@ impl PositionManager {
         direction: Option<SignalDirection>,
         now_ms: i64,
     ) -> Result<(), String> {
+        self.can_open_for_strategy(account, None, asset, direction, now_ms)
+    }
+
+    /// Strategy-pool-aware capacity check: hedge strategies and non-hedge
+    /// strategies draw from separate position-count and per-asset quota pools
+    /// so hedge activity never blocks non-hedge entries (and vice versa).
+    pub fn can_open_for_strategy(
+        &self,
+        account: &str,
+        strategy: Option<&str>,
+        asset: Option<&str>,
+        direction: Option<SignalDirection>,
+        now_ms: i64,
+    ) -> Result<(), String> {
         // Fail-closed: an unreadable daily-loss budget refuses every new entry
         // (exits never pass through can_open, so position closes keep flowing).
         if self.daily_budget_unreadable {
@@ -392,10 +406,19 @@ impl PositionManager {
                     .to_string(),
             );
         }
+        let same_pool = |pos_strategy: &str| {
+            strategy.is_none_or(|s| {
+                super::is_hedge_strategy(pos_strategy) == super::is_hedge_strategy(s)
+            })
+        };
         let live = self
             .open
             .iter()
-            .filter(|p| p.expires_at_ms > now_ms && p.account_id.as_str() == account)
+            .filter(|p| {
+                p.expires_at_ms > now_ms
+                    && p.account_id.as_str() == account
+                    && same_pool(&p.strategy)
+            })
             .count();
         let max_positions = self
             .config
@@ -437,7 +460,10 @@ impl PositionManager {
                 .open
                 .iter()
                 .filter(|p| {
-                    p.asset == asset && p.expires_at_ms > now_ms && p.account_id.as_str() == account
+                    p.asset == asset
+                        && p.expires_at_ms > now_ms
+                        && p.account_id.as_str() == account
+                        && same_pool(&p.strategy)
                 })
                 .count();
             if in_asset >= self.config.max_positions_per_asset as usize {

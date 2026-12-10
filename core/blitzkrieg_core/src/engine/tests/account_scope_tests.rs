@@ -732,3 +732,28 @@ fn per_account_size_pct_and_share_band_size_independently_on_same_strategy() {
     );
     assert_eq!(e.compute_shares(dec!(0.50), "probe", "acct_b"), dec!(30));
 }
+
+#[test]
+fn hedge_pending_token_does_not_suppress_non_hedge_on_same_token() {
+    let mut e = engine_from(pct_cfg(dec!(2), dec!(1), dec!(500)));
+    e.set_equity_usd(dec!(1000));
+
+    // Register a hedge placement on token_up in default account.
+    e.note_scoped_strategy_order_placed(DEFAULT_ACCT, "pair_btc_mid_5m_maker", "tok_up");
+    assert!(
+        e.hedge_pending_tokens
+            .contains(&(DEFAULT_ACCT.to_string(), "tok_up".to_string()))
+    );
+    assert!(
+        !e.pending_tokens
+            .contains(&(DEFAULT_ACCT.to_string(), "tok_up".to_string())),
+        "hedge placement must not populate non-hedge pending_tokens"
+    );
+
+    // Release clears hedge_pending_tokens cleanly.
+    e.release_scoped_pending_token(DEFAULT_ACCT, "tok_up");
+    assert!(
+        !e.hedge_pending_tokens
+            .contains(&(DEFAULT_ACCT.to_string(), "tok_up".to_string()))
+    );
+}

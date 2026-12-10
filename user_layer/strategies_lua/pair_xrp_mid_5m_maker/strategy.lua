@@ -282,7 +282,8 @@ local function read_config()
     -- losses and is rejected by the same `<` test.
     max_top_up_cost = dec_param(p, "max_top_up_cost", { m = 1000, s = 3 }),
     force_hedge_sec = int_param(p, "force_hedge_sec", 90),
-    min_leg_price = dec_param(p, "min_leg_price", { m = 1, s = 2 }),
+    force_hedge_leg_price = dec_param(p, "force_hedge_leg_price", { m = 20, s = 2 }),
+    min_leg_price = dec_param(p, "min_leg_price", { m = 30, s = 2 }),
     max_leg_price = dec_param(p, "max_leg_price", { m = 99, s = 2 }),
     min_pair_shares = dec_param(p, "min_pair_shares", { m = 1, s = 0 }),
     min_time_left_sec = int_param(p, "min_time_left_sec", 30),
@@ -517,6 +518,8 @@ function bk_evaluate()
   local in_force_hedge = cfg.force_hedge_sec > 0
     and round.time_left_sec <= cfg.force_hedge_sec
     and round.time_left_sec >= 5
+  local can_force_hedge_price = cfg.force_hedge_leg_price.m > 0
+    and round.time_left_sec >= 5
 
   for _, m in ipairs(bk.markets()) do
     local hu = held_shares(m.up_token)
@@ -533,32 +536,43 @@ function bk_evaluate()
       --   * In the final force_hedge_sec (<= 90s): if still unpaired, force-buy
       --     the opposite leg as a Taker (`gap-fill-taker`) at live best_ask
       --     even when A + B >= 1.00 (stop-loss symmetry hedge).
-      if in_force_hedge or can_enter then
+      if in_force_hedge or can_enter or can_force_hedge_price then
         local bu = bk.book(m.up_token)
         local bd = bk.book(m.down_token)
         if bu and bu.fresh == true and bd and bd.fresh == true then
           local eu = held_entry_price(m.up_token)
           local ed = held_entry_price(m.down_token)
           local legs = {
-            { book = bu, held = hu, other = hd, other_entry = ed, side = "up" },
-            { book = bd, held = hd, other = hu, other_entry = eu, side = "down" },
+            { book = bu, other_book = bd, held = hu, other = hd, other_entry = ed, side = "up" },
+            { book = bd, other_book = bu, held = hd, other = hu, other_entry = eu, side = "down" },
           }
           for _, leg in ipairs(legs) do
             local gap = dec_sub(leg.other, leg.held)
             if gap.m > 0 then
               local a = dec_parse(leg.book.best_ask)
               if a and a.m > 0 then
-                if in_force_hedge then
+                local other_px = dec_parse(leg.other_book.best_bid)
+                if other_px == nil or other_px.m <= 0 then
+                  other_px = dec_parse(leg.other_book.best_ask)
+                end
+                local low_price_force_hedge = can_force_hedge_price
+                  and other_px ~= nil
+                  and other_px.m > 0
+                  and dec_cmp(other_px, cfg.force_hedge_leg_price) < 0
+                if in_force_hedge or low_price_force_hedge then
                   if dec_cmp(a, cfg.min_leg_price) >= 0 and dec_cmp(a, cfg.max_leg_price) <= 0 then
                     local total = leg.other_entry and dec_add(leg.other_entry, a) or a
+                    local trigger_label = low_price_force_hedge
+                      and string.format("low-price %s < %s force hedge", dec_fmt(other_px), dec_fmt(cfg.force_hedge_leg_price))
+                      or string.format("final %ds force hedge", round.time_left_sec)
                     entries[#entries + 1] = {
                       token = leg.side == "up" and m.up_token or m.down_token,
                       price = dec_fmt(a),
                       shares = dec_fmt(dec_floor2(gap)),
                       reason = string.format(
-                        "gap-fill-taker %s leg (final %ds force hedge): %.2f held vs %.2f counterpart (basis %s), cross ask %s (pair %s vs $1)",
+                        "gap-fill-taker %s leg (%s): %.2f held vs %.2f counterpart (basis %s), cross ask %s (pair %s vs $1)",
                         leg.side,
-                        round.time_left_sec,
+                        trigger_label,
                         leg.held.m / POW10[leg.held.s],
                         leg.other.m / POW10[leg.other.s],
                         leg.other_entry and dec_fmt(leg.other_entry) or "?",
@@ -567,7 +581,7 @@ function bk_evaluate()
                       ),
                     }
                   end
-                elseif leg.other_entry ~= nil then
+                elseif can_enter and leg.other_entry ~= nil then
                   local leg_bid = dec_parse(leg.book.best_bid)
                   local quote = maker_quote(leg_bid, a, cfg)
                   if quote then

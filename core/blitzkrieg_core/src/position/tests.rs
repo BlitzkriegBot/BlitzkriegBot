@@ -1651,3 +1651,66 @@ fn carried_trip_cleared_at_real_utc_day_boundary() {
         "carried_trip must be false at a real UTC day boundary; tripped must not carry over"
     );
 }
+
+#[test]
+fn hedge_and_non_hedge_quota_pools_are_isolated() {
+    assert!(is_hedge_strategy("pair_btc_mid_5m_maker"));
+    assert!(is_hedge_strategy("hedge_delta_neutral"));
+    assert!(is_hedge_strategy("cross_venue_arb"));
+    assert!(!is_hedge_strategy("spread_arb"));
+    assert!(!is_hedge_strategy("lua_momentum"));
+
+    let cfg = PositionConfig {
+        max_positions: 1,
+        max_positions_per_asset: 1,
+        ..Default::default()
+    };
+    let mut pm = PositionManager::new(cfg);
+
+    let mut hedge_p = params("BTC", SignalDirection::Up, dec!(0.45));
+    hedge_p.strategy = "pair_btc_mid_5m_maker".into();
+    enter(&mut pm, hedge_p, OrderRole::Maker, 1_000);
+
+    // Hedge pool is at capacity (1/1) for BTC and globally.
+    assert!(
+        pm.can_open_for_strategy(
+            crate::model::default_account_id().as_str(),
+            Some("pair_eth_mid_5m_maker"),
+            Some("ETH"),
+            Some(SignalDirection::Up),
+            2_000,
+        )
+        .is_err(),
+        "second hedge strategy must respect hedge pool max_positions"
+    );
+
+    // Non-hedge strategy on the SAME asset (BTC) and account must NOT be blocked.
+    assert!(
+        pm.can_open_for_strategy(
+            crate::model::default_account_id().as_str(),
+            Some("spread_arb"),
+            Some("BTC"),
+            Some(SignalDirection::Up),
+            2_000,
+        )
+        .is_ok(),
+        "hedge open position must not consume non-hedge position or per-asset quota"
+    );
+
+    // Open a non-hedge position on BTC; now non-hedge pool is full while hedge pool stays independent.
+    let mut dir_p = params("BTC", SignalDirection::Down, dec!(0.52));
+    dir_p.strategy = "spread_arb".into();
+    enter(&mut pm, dir_p, OrderRole::Taker, 2_000);
+
+    assert!(
+        pm.can_open_for_strategy(
+            crate::model::default_account_id().as_str(),
+            Some("lua_momentum"),
+            Some("ETH"),
+            Some(SignalDirection::Up),
+            3_000,
+        )
+        .is_err(),
+        "non-hedge pool must still enforce its own max_positions cap"
+    );
+}

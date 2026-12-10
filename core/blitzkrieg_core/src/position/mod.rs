@@ -1640,6 +1640,12 @@ pub struct UnattributedExposureEntry {
 // SignalDirection::as_str lives on the shared type (strategy_logic::model) —
 // cooldown keys and logs read it from there.
 
+/// Whether a strategy belongs to the hedge/market-neutral quota pool.
+pub fn is_hedge_strategy(strategy: &str) -> bool {
+    let s = strategy.trim();
+    s.starts_with("pair_") || s.starts_with("hedge_") || s == "cross_venue_arb"
+}
+
 #[cfg(test)]
 mod tests;
 

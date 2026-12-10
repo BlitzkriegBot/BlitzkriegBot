@@ -529,10 +529,11 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Curated 64-strategy balanced-payoff pool routed by regime:
-    /// - 30 elite 5m Makers (10 Normal / 10 Elevated / 10 Panic)
-    /// - 12 mid-low (`0.35-0.60`) `>=1:1` payoff trend/breakout Makers
-    /// - 12 mid-high (`0.60-0.82`) active stop-loss Makers (`holds_to_settlement: false`)
+    /// Curated 60-strategy balanced-payoff pool routed by regime (pruned 4
+    /// live/dry underperformers from the 64-strategy pool):
+    /// - 29 elite 5m Makers (10 Normal / 9 Elevated / 10 Panic)
+    /// - 11 mid-low (`0.35-0.60`) `>=1:1` payoff trend/breakout Makers
+    /// - 10 mid-high (`0.60-0.82`) active stop-loss Makers (`holds_to_settlement: false`)
     /// - 10 directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
@@ -548,8 +549,7 @@ impl SpotPanicGuard {
                 "calm_maj_both_agree4_20s_maker",
                 "calm_maj_up_agree4_30s_maker",
                 "calm_btc_dn_dual_20s_maker",
-                // 12 Mid-Low >=1:1 payoff
-                "midlow_sol_dn_ag4_maker",
+                // 11 Mid-Low >=1:1 payoff
                 "midlow_btc_dn_ag4_maker",
                 "midlow_btc_dn_mom_maker",
                 "midlow_xrp_dn_ag3_maker",
@@ -561,13 +561,11 @@ impl SpotPanicGuard {
                 "midlow_btc_up_reb_maker",
                 "midlow_alt_up_calm_maker",
                 "midlow_all_both_snr_maker",
-                // 12 Mid-High active-SL
-                "midhi_maj_dn_calm_sl_maker",
+                // 10 Mid-High active-SL
                 "midhi_eth_dn_calm_sl_maker",
                 "midhi_btc_dn_snr_sl_maker",
                 "midhi_maj_dn_mom_sl_maker",
                 "midhi_xrp_dn_ag3_sl_maker",
-                "midhi_btc_dn_calm_sl_maker",
                 "midhi_all_both_dual_sl_maker",
                 "midhi_all_both_reb_sl_maker",
                 "midhi_maj_both_dual_sl_maker",
@@ -587,19 +585,17 @@ impl SpotPanicGuard {
                 "pair_xrp_tight_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                // 10 Elevated elites
+                // 9 Elevated elites
                 "elevated_alt_both_agree4_15s_maker",
                 "elevated_alt_both_mom_15s_maker",
                 "elevated_alt_up_snr_20s_maker",
                 "elevated_eth_up_mom_45s_maker",
-                "elevated_sol_dn_swarm_20s_maker",
                 "elevated_sol_up_midvol_20s_maker",
                 "elevated_sol_both_dual_20s_maker",
                 "elevated_sol_both_mom_20s_maker",
                 "elevated_eth_up_dual_20s_maker",
                 "elevated_all_both_dual_20s_maker",
-                // 12 Mid-Low >=1:1 payoff
-                "midlow_sol_dn_ag4_maker",
+                // 11 Mid-Low >=1:1 payoff
                 "midlow_btc_dn_ag4_maker",
                 "midlow_btc_dn_mom_maker",
                 "midlow_xrp_dn_ag3_maker",
@@ -611,13 +607,11 @@ impl SpotPanicGuard {
                 "midlow_btc_up_reb_maker",
                 "midlow_alt_up_calm_maker",
                 "midlow_all_both_snr_maker",
-                // 12 Mid-High active-SL
-                "midhi_maj_dn_calm_sl_maker",
+                // 10 Mid-High active-SL
                 "midhi_eth_dn_calm_sl_maker",
                 "midhi_btc_dn_snr_sl_maker",
                 "midhi_maj_dn_mom_sl_maker",
                 "midhi_xrp_dn_ag3_sl_maker",
-                "midhi_btc_dn_calm_sl_maker",
                 "midhi_all_both_dual_sl_maker",
                 "midhi_all_both_reb_sl_maker",
                 "midhi_maj_both_dual_sl_maker",
@@ -665,7 +659,7 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Full universe of 64 balanced-payoff strategies managed by automatic regime routing.
+    /// Full universe of 60 balanced-payoff strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
             // 10 Calm elites
@@ -679,12 +673,11 @@ impl SpotPanicGuard {
             "calm_maj_both_agree4_20s_maker",
             "calm_maj_up_agree4_30s_maker",
             "calm_btc_dn_dual_20s_maker",
-            // 10 Elevated elites
+            // 9 Elevated elites
             "elevated_alt_both_agree4_15s_maker",
             "elevated_alt_both_mom_15s_maker",
             "elevated_alt_up_snr_20s_maker",
             "elevated_eth_up_mom_45s_maker",
-            "elevated_sol_dn_swarm_20s_maker",
             "elevated_sol_up_midvol_20s_maker",
             "elevated_sol_both_dual_20s_maker",
             "elevated_sol_both_mom_20s_maker",
@@ -701,8 +694,7 @@ impl SpotPanicGuard {
             "panic_alt_both_mom_15s_maker",
             "panic_eth_both_crush_20s_maker",
             "panic_sol_up_crush_20s_maker",
-            // 12 Mid-Low >=1:1 payoff
-            "midlow_sol_dn_ag4_maker",
+            // 11 Mid-Low >=1:1 payoff
             "midlow_btc_dn_ag4_maker",
             "midlow_btc_dn_mom_maker",
             "midlow_xrp_dn_ag3_maker",
@@ -714,13 +706,11 @@ impl SpotPanicGuard {
             "midlow_btc_up_reb_maker",
             "midlow_alt_up_calm_maker",
             "midlow_all_both_snr_maker",
-            // 12 Mid-High active-SL
-            "midhi_maj_dn_calm_sl_maker",
+            // 10 Mid-High active-SL
             "midhi_eth_dn_calm_sl_maker",
             "midhi_btc_dn_snr_sl_maker",
             "midhi_maj_dn_mom_sl_maker",
             "midhi_xrp_dn_ag3_sl_maker",
-            "midhi_btc_dn_calm_sl_maker",
             "midhi_all_both_dual_sl_maker",
             "midhi_all_both_reb_sl_maker",
             "midhi_maj_both_dual_sl_maker",

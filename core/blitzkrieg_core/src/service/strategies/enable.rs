@@ -772,9 +772,9 @@ mod auto_route_tests {
             for name in [
                 "calm_late_lockin_maker",
                 "calm_maj_dn_snr_30s_maker",
-                "elevated_sol_dn_swarm_20s_maker",
-                "midlow_sol_dn_ag4_maker",
-                "midhi_maj_dn_calm_sl_maker",
+                "elevated_sol_up_midvol_20s_maker",
+                "midlow_btc_both_ag4_maker",
+                "midhi_maj_dn_mom_sl_maker",
                 "pair_btc_tight_5m_maker",
                 "panic_flight_winner_maker",
                 "panic_4asset_8bps_swarm_maker",
@@ -792,7 +792,7 @@ mod auto_route_tests {
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime: enables balanced-64 Normal makers (calm + midlow + midhi SL + pair),
+        // Normal regime: enables balanced-60 Normal makers (calm + midlow + midhi SL + pair),
         // disables elevated-only, panic-only & non-target twap_sniper, and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
@@ -800,10 +800,10 @@ mod auto_route_tests {
         let en1 = core.enabled_strategy_names();
         assert!(en1.contains(&"calm_late_lockin_maker".to_string()));
         assert!(en1.contains(&"calm_maj_dn_snr_30s_maker".to_string()));
-        assert!(en1.contains(&"midlow_sol_dn_ag4_maker".to_string()));
-        assert!(en1.contains(&"midhi_maj_dn_calm_sl_maker".to_string()));
+        assert!(en1.contains(&"midlow_btc_both_ag4_maker".to_string()));
+        assert!(en1.contains(&"midhi_maj_dn_mom_sl_maker".to_string()));
         assert!(en1.contains(&"pair_btc_tight_5m_maker".to_string()));
-        assert!(!en1.contains(&"elevated_sol_dn_swarm_20s_maker".to_string()));
+        assert!(!en1.contains(&"elevated_sol_up_midvol_20s_maker".to_string()));
         assert!(!en1.contains(&"panic_flight_winner_maker".to_string()));
         assert!(!en1.contains(&"panic_4asset_8bps_swarm_maker".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
@@ -817,8 +817,8 @@ mod auto_route_tests {
         let en2 = core.enabled_strategy_names();
         assert!(!en2.contains(&"calm_late_lockin_maker".to_string()));
         assert!(!en2.contains(&"calm_maj_dn_snr_30s_maker".to_string()));
-        assert!(!en2.contains(&"midlow_sol_dn_ag4_maker".to_string()));
-        assert!(!en2.contains(&"midhi_maj_dn_calm_sl_maker".to_string()));
+        assert!(!en2.contains(&"midlow_btc_both_ag4_maker".to_string()));
+        assert!(!en2.contains(&"midhi_maj_dn_mom_sl_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"panic_flight_winner_maker".to_string()));
         assert!(en2.contains(&"panic_4asset_8bps_swarm_maker".to_string()));
@@ -838,8 +838,8 @@ mod auto_route_tests {
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"calm_late_lockin_maker".to_string()));
         assert!(en3.contains(&"calm_maj_dn_snr_30s_maker".to_string()));
-        assert!(en3.contains(&"midlow_sol_dn_ag4_maker".to_string()));
-        assert!(en3.contains(&"midhi_maj_dn_calm_sl_maker".to_string()));
+        assert!(en3.contains(&"midlow_btc_both_ag4_maker".to_string()));
+        assert!(en3.contains(&"midhi_maj_dn_mom_sl_maker".to_string()));
         assert!(en3.contains(&"pair_btc_tight_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_flight_winner_maker".to_string()));
         assert!(!en3.contains(&"panic_4asset_8bps_swarm_maker".to_string()));

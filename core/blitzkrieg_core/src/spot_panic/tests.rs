@@ -231,24 +231,24 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_64_without_duplicates() {
+fn managed_strategies_pool_reaches_60_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        64,
-        "managed_strategies should contain 64 balanced-payoff strategies"
+        60,
+        "managed_strategies should contain 60 balanced-payoff strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        64,
+        60,
         "managed_strategies must not contain duplicates"
     );
 
-    // Normal regime: 10 Calm + 12 Mid-Low + 12 Mid-High SL + 10 Pair = 44
-    assert_eq!(g.recommended_strategies().len(), 44);
-    assert_eq!(g.eligible_pool_for_regime().len(), 44);
+    // Normal regime: 10 Calm + 11 Mid-Low + 10 Mid-High SL + 10 Pair = 41
+    assert_eq!(g.recommended_strategies().len(), 41);
+    assert_eq!(g.eligible_pool_for_regime().len(), 41);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -260,13 +260,13 @@ fn managed_strategies_pool_reaches_64_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 10 Elevated + 34 balanced = 44
+    // Elevated regime (> 2.5% 1h move without panic drop): 9 Elevated + 31 balanced = 40
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 44);
-    assert_eq!(g.eligible_pool_for_regime().len(), 44);
+    assert_eq!(g.recommended_strategies().len(), 40);
+    assert_eq!(g.eligible_pool_for_regime().len(), 40);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -344,10 +344,10 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     g.on_spot("BTC", dec!(59280), t0 + 10_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.85), "elevated_sol_dn_swarm_20s_maker")
+        g.blocks_high_vol_entry_price(dec!(0.85), "elevated_sol_up_midvol_20s_maker")
             .is_none()
     );
-    let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_sol_dn_swarm_20s_maker");
+    let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_sol_up_midvol_20s_maker");
     assert!(
         blocked
             .as_deref()

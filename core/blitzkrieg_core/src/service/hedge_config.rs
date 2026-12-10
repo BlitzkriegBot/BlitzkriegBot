@@ -97,41 +97,11 @@ pub(crate) fn hedge_config_path_from_core_cfg(
 }
 
 pub(crate) fn load_hedge_config(path: Option<&Path>) -> HedgeConfig {
-    let Some(p) = path else {
-        return HedgeConfig::default();
-    };
-    match std::fs::read_to_string(p) {
-        Ok(raw) => serde_json::from_str::<HedgeConfig>(&raw).unwrap_or_default(),
-        Err(_) => HedgeConfig::default(),
-    }
+    crate::store::hedge_config::load_hedge_config(path)
 }
 
 pub(crate) fn save_hedge_config(path: &Path, cfg: &HedgeConfig) -> CoreResult<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            CoreError::new(
-                CoreErrorCode::Internal,
-                format!("create hedge config dir: {e}"),
-            )
-        })?;
-    }
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| {
-        CoreError::new(
-            CoreErrorCode::Internal,
-            format!("serialize hedge config: {e}"),
-        )
-    })?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, format!("{json}\n")).map_err(|e| {
-        CoreError::new(
-            CoreErrorCode::Internal,
-            format!("write hedge config tmp: {e}"),
-        )
-    })?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        CoreError::new(CoreErrorCode::Internal, format!("rename hedge config: {e}"))
-    })?;
-    Ok(())
+    crate::store::hedge_config::save_hedge_config(path, cfg)
 }
 
 fn validate_hedge_config(cfg: &HedgeConfig) -> CoreResult<()> {

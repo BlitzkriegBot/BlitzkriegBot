@@ -965,3 +965,89 @@ fn restart_preserves_daily_loss_cap_and_realized_loss() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn user_withdrawal_and_insufficient_funds_never_freeze_account() {
+    let mut c = gate_core();
+    let t0 = 1_700_000_000_000;
+    // Place a resting BUY order that reserves 10 * 0.4 = 4.00.
+    let (oid, _) = c.place_pending(entry_req("k-withdraw"), t0).unwrap();
+    assert_eq!(c.accounts.active_ledger().reserved(), dec!(4));
+
+    // User withdraws cash externally so balance drops below reserved (unfunded_reserved = 3).
+    c.accounts.active_ledger_mut().apply_venue_report(dec!(1));
+    let report = c.run_accounting_audit(t0 + 1_000);
+    assert!(!report.ok);
+    assert!(!report.structural_failure);
+    assert!(!c.audit_blocks_entries());
+    assert!(
+        !c.account_gate_blocked("default", t0 + 1_100),
+        "external user withdrawal must never freeze trading"
+    );
+
+    // Release resting order and simulate 6 consecutive InsufficientFunds venue rejections.
+    c.reject_live(&oid, t0 + 1_200).unwrap();
+    let err = CoreError::new(
+        CoreErrorCode::InsufficientFunds,
+        "insufficient balance on exchange",
+    );
+    for i in 0..6 {
+        c.note_venue_rejection(
+            &format!("k-insuff-{i}"),
+            "s1".into(),
+            "default",
+            &err,
+            t0 + 2_000 + i * 100,
+        );
+    }
+    assert!(
+        !c.account_gate_blocked("default", t0 + 3_000),
+        "InsufficientFunds venue rejections must never auto-freeze the account"
+    );
+}
+
+#[test]
+fn polysimulator_orders_align_to_integer_shares_before_reservation() {
+    use crate::account::{Account, AccountId, AccountLedgers, AccountStatus, CredentialKeys};
+
+    let poly_id = AccountId::from("polysimulator");
+    let book = AccountLedgers::new(
+        vec![Account {
+            id: poly_id.clone(),
+            name: "polysimulator".into(),
+            market_type: blitzkrieg_market_api::MarketType::Prediction,
+            status: AccountStatus::Active,
+            credential_keys: CredentialKeys::default(),
+            venue: "polysimulator".into(),
+            trading_enabled: true,
+            strategies: Vec::new(),
+            rounds: Vec::new(),
+            opening_equity: None,
+            updated_at_ms: 0,
+        }],
+        poly_id.clone(),
+    );
+    let mut c = crate::service::Core::with_account_book(
+        crate::service::CoreConfig {
+            mode: Mode::Dry,
+            risk: RiskConfig {
+                max_order_notional: dec!(10_000),
+                ..Default::default()
+            },
+            dry_seed_balance: SEED,
+            auto_exits_enabled: false,
+            ..Default::default()
+        },
+        book,
+    );
+    let mut r = entry_req("k-polysim-frac");
+    r.account_id = poly_id.clone();
+    r.price = dec!(0.60);
+    r.size = dec!(24.6);
+    let (oid, _) = c.place_pending(r, 1_700_000_000_000).unwrap();
+    assert_eq!(c.ome.get(&oid).unwrap().size, dec!(24));
+    assert_eq!(
+        c.accounts.ledger_of(&poly_id).unwrap().reserved(),
+        dec!(14.40)
+    );
+}

@@ -260,6 +260,34 @@ impl Core {
         ))
     }
 
+    /// Align order size to integer shares for venues whose executors truncate
+    /// fractional shares before submission, preventing reservation/fill drift.
+    pub(crate) fn align_order_size_for_venue(&self, req: &mut OrderRequest) -> CoreResult<()> {
+        let exec_venue = self.execution_venue_of(req.account_id.as_str(), &req.token_id);
+        let venue = if !exec_venue.is_empty() {
+            exec_venue
+        } else {
+            self.accounts
+                .account(&req.account_id)
+                .map(|a| a.venue.clone())
+                .unwrap_or_default()
+        };
+        if matches!(venue.as_str(), "polysimulator" | "kalshi") {
+            let truncated = req.size.trunc();
+            if truncated < Decimal::ONE {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "order size {} rounds to zero on integer-share venue {venue}",
+                        req.size
+                    ),
+                ));
+            }
+            req.size = truncated;
+        }
+        Ok(())
+    }
+
     /// The round-length family a token's market declares on `venue`, in seconds,
     /// as the admission gate reads it. Resolves the venue-qualified dual-key row
     /// first so shared-token `feed_source` consumers (e.g. `polysimulator`
@@ -492,6 +520,7 @@ impl Core {
         // declares one, so this admits everything today — the hook is placed
         // now, in position, and takes its teeth from B1d's assembly.
         self.refuse_unsubscribed_duration(&req)?;
+        self.align_order_size_for_venue(&mut req)?;
         // #202: the equity-relative per-order cap is a percentage of the account
         // AT SUBMISSION, so the gate is handed the live balance rather than a
         // remembered copy of it. E28: the account is the one the request names —
@@ -570,6 +599,7 @@ impl Core {
                             "systemic: entry shrunk at the submission gate"
                         );
                         req.size = approved;
+                        self.align_order_size_for_venue(&mut req)?;
                     }
                     crate::risk::limits::EntryJudgment::Reject { detail, .. } => {
                         return Err(CoreError::new(CoreErrorCode::RiskRejected, detail));

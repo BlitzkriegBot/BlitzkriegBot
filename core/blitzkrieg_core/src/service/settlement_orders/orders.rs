@@ -93,9 +93,10 @@ impl Core {
     /// Used by the live adapter before the async CLOB POST resolves.
     pub fn place_pending(
         &mut self,
-        req: OrderRequest,
+        mut req: OrderRequest,
         now_ms: i64,
     ) -> CoreResult<(OrderId, OrderStatus)> {
+        self.align_order_size_for_venue(&mut req)?;
         if req.side == Side::Buy {
             // Same entry gate as `place`, plus maintenance-window guard.
             self.audit_entry_gate()?;
@@ -517,7 +518,10 @@ impl Core {
         // and responsive — they must never trip the consecutive-rejection
         // account freeze. Per-intent backoff and strategy stats still record them.
         let benign_book_miss = err.code == blitzkrieg_market_api::CoreErrorCode::WouldCross;
-        let freeze_exempt = benign_close || benign_book_miss;
+        // User withdrawals or manual trades can leave the venue balance short
+        // without anything being wrong with the bot or venue transport.
+        let user_funds_short = err.code == blitzkrieg_market_api::CoreErrorCode::InsufficientFunds;
+        let freeze_exempt = benign_close || benign_book_miss || user_funds_short;
         if benign_close {
             if !self.place_cooldowns.contains_key(internal_key) {
                 tracing::warn!(

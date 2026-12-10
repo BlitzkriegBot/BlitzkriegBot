@@ -392,14 +392,9 @@ impl Core {
         if !venue.is_empty() {
             self.auto_lift_venue_halt(venue, snap.now_ms);
         }
-        // Ledger + position effects for any gap fills the OME just applied.
-        for gap in report.actions.iter().filter_map(|a| match a {
-            crate::reconcile::ReconcileAction::FilledGap { delta, .. } => Some(delta.clone()),
-            _ => None,
-        }) {
-            self.apply_delta_effects(gap, snap.now_ms);
-        }
-        // Fills the sweep absorbed into an order that had already ended (#178):
+        // Gap fills were already applied atomically inside `reconcile_scoped`
+        // before ghost detection so reservations match `ome.filled_size`.
+        // Fills the sweep absorbed into an order that had already ended:
         // the size is booked, the terminal status kept, and the operator told.
         for late in report.late_fills.clone() {
             self.emit_late_fill(&late, snap.now_ms);

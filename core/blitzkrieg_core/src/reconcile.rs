@@ -50,6 +50,19 @@ pub fn reconcile_scoped(
 ) -> CoreResult<ReconcileReport> {
     let mut report = ReconcileReport::default();
     fills::repair_missed_fills(&mut core.ome, snap, &mut report)?;
+    // Apply ledger and position effects for gap fills before ghost detection
+    // so reservations and positions stay atomic with `ome.filled_size`.
+    let gaps: Vec<_> = report
+        .actions
+        .iter()
+        .filter_map(|a| match a {
+            ReconcileAction::FilledGap { delta, .. } => Some(delta.clone()),
+            _ => None,
+        })
+        .collect();
+    for gap in gaps {
+        core.apply_delta_effects(gap, snap.now_ms);
+    }
     ghosts::detect_ghosts(core, snap, skip, &mut report)?;
     Ok(report)
 }

@@ -1,0 +1,343 @@
+use super::*;
+use crate::position::is_hedge_strategy;
+use crate::service::Core;
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const STANDARD_HEDGE_PROFILES: &[&str] = &[
+    "pair_tight_5m_maker",
+    "pair_mid_5m_maker",
+    "pair_passive_5m_maker",
+];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HedgeProfileConfig {
+    pub name: String,
+    pub enabled: bool,
+    pub assets: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HedgeConfig {
+    pub version: u32,
+    pub enabled: bool,
+    pub budget_usd: Decimal,
+    pub max_positions: usize,
+    pub max_positions_per_asset: u32,
+    pub max_order_notional_usd: Decimal,
+    pub min_leg_price: Decimal,
+    pub force_hedge_leg_price: Decimal,
+    pub force_hedge_sec: i64,
+    pub max_pair_cost: Decimal,
+    pub profiles: Vec<HedgeProfileConfig>,
+}
+
+impl Default for HedgeConfig {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            enabled: true,
+            budget_usd: Decimal::ZERO,
+            max_positions: 0,
+            max_positions_per_asset: 0,
+            max_order_notional_usd: Decimal::ZERO,
+            min_leg_price: dec!(0.30),
+            force_hedge_leg_price: dec!(0.20),
+            force_hedge_sec: 90,
+            max_pair_cost: dec!(0.980),
+            profiles: STANDARD_HEDGE_PROFILES
+                .iter()
+                .map(|name| HedgeProfileConfig {
+                    name: (*name).to_string(),
+                    enabled: true,
+                    assets: "BTC,ETH,SOL,XRP".to_string(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HedgeUnpairedLegView {
+    pub account_id: String,
+    pub strategy: String,
+    pub asset: String,
+    pub condition_id: String,
+    pub direction: String,
+    pub shares: Decimal,
+    pub entry_price: Decimal,
+    pub current_price: Option<Decimal>,
+    pub near_force_hedge: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HedgeStatusView {
+    pub config: HedgeConfig,
+    pub open_positions_count: usize,
+    pub used_notional_usd: Decimal,
+    pub resting_buy_notional_usd: Decimal,
+    pub effective_budget_usd: Decimal,
+    pub unpaired_legs: Vec<HedgeUnpairedLegView>,
+}
+
+pub(crate) fn hedge_config_path_from_core_cfg(
+    cfg: &crate::service::config::CoreConfig,
+) -> Option<PathBuf> {
+    cfg.risk_state_path
+        .as_deref()
+        .or(cfg.strategy_state_path.as_deref())
+        .and_then(|p| Path::new(p).parent())
+        .map(|dir| dir.join("hedge-config.json"))
+}
+
+pub(crate) fn load_hedge_config(path: Option<&Path>) -> HedgeConfig {
+    crate::store::hedge_config::load_hedge_config(path)
+}
+
+pub(crate) fn save_hedge_config(path: &Path, cfg: &HedgeConfig) -> CoreResult<()> {
+    crate::store::hedge_config::save_hedge_config(path, cfg)
+}
+
+fn validate_hedge_config(cfg: &HedgeConfig) -> CoreResult<()> {
+    let err = |msg: String| CoreError::new(CoreErrorCode::InvalidParams, msg);
+    if cfg.version != 1 {
+        return Err(err(format!(
+            "hedge.config.set: version must be 1 (got {})",
+            cfg.version
+        )));
+    }
+    if cfg.budget_usd < Decimal::ZERO {
+        return Err(err("hedge.config.set: budgetUsd must be >= 0".to_string()));
+    }
+    if cfg.max_order_notional_usd < Decimal::ZERO {
+        return Err(err(
+            "hedge.config.set: maxOrderNotionalUsd must be >= 0".to_string()
+        ));
+    }
+    if cfg.min_leg_price < dec!(0.01) || cfg.min_leg_price > dec!(0.49) {
+        return Err(err(
+            "hedge.config.set: minLegPrice must be in [0.01, 0.49]".to_string()
+        ));
+    }
+    if cfg.force_hedge_leg_price < Decimal::ZERO || cfg.force_hedge_leg_price > dec!(0.50) {
+        return Err(err(
+            "hedge.config.set: forceHedgeLegPrice must be in [0.00, 0.50]".to_string(),
+        ));
+    }
+    if cfg.force_hedge_sec < 0 || cfg.force_hedge_sec > 300 {
+        return Err(err(
+            "hedge.config.set: forceHedgeSec must be in [0, 300]".to_string()
+        ));
+    }
+    if cfg.max_pair_cost < dec!(0.50) || cfg.max_pair_cost > dec!(0.999) {
+        return Err(err(
+            "hedge.config.set: maxPairCost must be in [0.50, 0.999]".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+impl Core {
+    pub fn hedge_config(&self) -> &HedgeConfig {
+        &self.hedge_config
+    }
+
+    pub(crate) fn apply_hedge_config_to_engine(&mut self) {
+        let cfg = self.hedge_config.clone();
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let shared = [
+            ("min_leg_price".to_string(), cfg.min_leg_price.to_string()),
+            (
+                "force_hedge_leg_price".to_string(),
+                cfg.force_hedge_leg_price.to_string(),
+            ),
+            (
+                "force_hedge_sec".to_string(),
+                cfg.force_hedge_sec.to_string(),
+            ),
+            ("max_pair_cost".to_string(), cfg.max_pair_cost.to_string()),
+        ];
+        for prof in &cfg.profiles {
+            engine.set_strategy_enabled(&prof.name, cfg.enabled && prof.enabled);
+            let mut overrides = shared.to_vec();
+            overrides.push(("assets".to_string(), prof.assets.clone()));
+            let _ = engine.apply_string_params(&prof.name, &overrides);
+        }
+    }
+
+    pub fn set_hedge_config(&mut self, cfg: HedgeConfig) -> CoreResult<()> {
+        validate_hedge_config(&cfg)?;
+        if let Some(path) = hedge_config_path_from_core_cfg(&self.config) {
+            save_hedge_config(&path, &cfg)?;
+        }
+        self.hedge_config = cfg;
+        self.apply_hedge_config_to_engine();
+        Ok(())
+    }
+
+    pub fn hedge_status(&self) -> HedgeStatusView {
+        let open = self.positions.open_positions();
+        let hedge_open: Vec<_> = open
+            .iter()
+            .filter(|p| is_hedge_strategy(&p.strategy))
+            .collect();
+        let used_notional_usd: Decimal = hedge_open.iter().map(|p| p.cost_usd).sum();
+        let resting_buy_notional_usd: Decimal = self
+            .ome
+            .live_orders()
+            .iter()
+            .filter(|o| o.side == crate::model::Side::Buy && is_hedge_strategy(&o.strategy))
+            .map(|o| (o.price * (o.size - o.filled_size)).max(Decimal::ZERO))
+            .sum();
+        let effective_budget_usd = if self.hedge_config.budget_usd > Decimal::ZERO {
+            self.hedge_config.budget_usd
+        } else {
+            self.risk.config().max_open_notional_usd
+        };
+
+        let mut unpaired_legs = Vec::new();
+        for p in &hedge_open {
+            let has_counterpart = hedge_open.iter().any(|other| {
+                other.account_id == p.account_id
+                    && other.condition_id == p.condition_id
+                    && other.direction != p.direction
+                    && other.shares > Decimal::ZERO
+            });
+            if !has_counterpart && p.shares > Decimal::ZERO {
+                let current_price = self.books.get(&p.token_id).and_then(|b| b.best_bid());
+                let near_force_hedge = current_price
+                    .is_some_and(|px| px <= self.hedge_config.force_hedge_leg_price + dec!(0.05));
+                unpaired_legs.push(HedgeUnpairedLegView {
+                    account_id: p.account_id.to_string(),
+                    strategy: p.strategy.clone(),
+                    asset: p.asset.clone(),
+                    condition_id: p.condition_id.clone(),
+                    direction: p.direction.as_str().to_string(),
+                    shares: p.shares,
+                    entry_price: p.cost_usd / p.shares,
+                    current_price,
+                    near_force_hedge,
+                });
+            }
+        }
+
+        HedgeStatusView {
+            config: self.hedge_config.clone(),
+            open_positions_count: hedge_open.len(),
+            used_notional_usd,
+            resting_buy_notional_usd,
+            effective_budget_usd,
+            unpaired_legs,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{CryptoMarket, OrderbookSnapshot};
+    use crate::strategies::{EngineStrategy, StrategyCtx};
+    use crate::strategy_engine::lua_loader::{LuaEngineAdapter, load_lua_package};
+    use std::path::PathBuf;
+
+    #[test]
+    fn default_hedge_config_has_three_standard_profiles_and_safe_floors() {
+        let cfg = HedgeConfig::default();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.min_leg_price, dec!(0.30));
+        assert_eq!(cfg.force_hedge_leg_price, dec!(0.20));
+        assert_eq!(cfg.force_hedge_sec, 90);
+        assert_eq!(cfg.profiles.len(), 3);
+        let names: Vec<&str> = cfg.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "pair_tight_5m_maker",
+                "pair_mid_5m_maker",
+                "pair_passive_5m_maker",
+            ]
+        );
+    }
+
+    #[test]
+    fn validate_rejects_invalid_hedge_bounds() {
+        let cfg = HedgeConfig {
+            min_leg_price: dec!(0.60),
+            ..Default::default()
+        };
+        assert!(validate_hedge_config(&cfg).is_err());
+
+        let cfg = HedgeConfig {
+            force_hedge_leg_price: dec!(0.80),
+            ..Default::default()
+        };
+        assert!(validate_hedge_config(&cfg).is_err());
+
+        let cfg = HedgeConfig {
+            budget_usd: dec!(-1),
+            ..Default::default()
+        };
+        assert!(validate_hedge_config(&cfg).is_err());
+    }
+
+    #[test]
+    fn unified_pair_mid_package_respects_assets_tunable() {
+        let pkg_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../user_layer/strategies_lua/pair_mid_5m_maker");
+        let loaded = load_lua_package(&pkg_dir).expect("pair_mid_5m_maker must load");
+        let mut tunables = loaded.tunables;
+        tunables.insert("assets".to_string(), "BTC".to_string());
+        let mut adapter = LuaEngineAdapter::new(loaded.strategy, tunables);
+
+        let now = 1_700_000_000_000i64;
+        let slot = now / 300_000;
+        let eth_market = CryptoMarket {
+            asset: "ETH".into(),
+            condition_id: "cond_eth".into(),
+            question_id: "q_eth".into(),
+            up_token_id: "eth_up".to_string(),
+            down_token_id: "eth_down".to_string(),
+            up_price: dec!(0.50),
+            down_price: dec!(0.50),
+            expires_at_ms: now + 250_000,
+            round_slot: slot,
+            round_duration_sec: 300,
+            archive_verdict: false,
+            venue: String::new(),
+            neg_risk: false,
+            question: "ETH 5m".into(),
+        };
+        let up_b = OrderbookSnapshot::from_levels(
+            "eth_up",
+            vec![(dec!(0.44), dec!(500))],
+            vec![(dec!(0.45), dec!(500))],
+            now,
+        );
+        let down_b = OrderbookSnapshot::from_levels(
+            "eth_down",
+            vec![(dec!(0.44), dec!(500))],
+            vec![(dec!(0.45), dec!(500))],
+            now,
+        );
+        let fresh = move |t: &str| match t {
+            "eth_up" => Some(up_b.clone()),
+            "eth_down" => Some(down_b.clone()),
+            _ => None,
+        };
+        let markets = vec![eth_market];
+        let ctx = StrategyCtx::new(&markets, slot, 250, now, &fresh);
+        let cands = adapter.find_candidates(&ctx);
+        assert!(
+            cands.is_empty(),
+            "ETH must be skipped when assets=BTC: {cands:?}"
+        );
+    }
+}

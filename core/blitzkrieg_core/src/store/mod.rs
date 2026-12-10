@@ -14,6 +14,7 @@
 //! path pair was `None`, now decided once at assembly instead of per call.
 
 pub mod episode_sink;
+pub(crate) mod hedge_config;
 mod sqlite;
 
 pub use sqlite::{DEFAULTS_ACCOUNT_ID, SqliteStore};

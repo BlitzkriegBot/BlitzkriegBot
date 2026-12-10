@@ -49,16 +49,18 @@ impl Core {
     ) -> Result<(), String> {
         // Read the LIVE risk config: a runtime update (risk_config_mut /
         // IPC) lands in the gate, not in the static CoreConfig.
-        let cap = self.risk.config().max_open_notional_usd;
+        let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
+        if req_is_hedge && !self.hedge_config.enabled {
+            return Err("hedge cockpit disabled".to_string());
+        }
+        let cap = if req_is_hedge && self.hedge_config.budget_usd > Decimal::ZERO {
+            self.hedge_config.budget_usd
+        } else {
+            self.risk.config().max_open_notional_usd
+        };
         if cap <= Decimal::ZERO {
             return Ok(());
         }
-        // The cap is per-ACCOUNT: each account's notional pot is its own
-        // (positions + resting buys of THAT account only) — A's full book
-        // must not freeze B's fresh entry. The default scope's filter is a
-        // no-op on a single-book deployment (every position already carries
-        // `default`), so the historical numbers are unchanged.
-        let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
         let used: Decimal = self
             .positions
             .open_positions()

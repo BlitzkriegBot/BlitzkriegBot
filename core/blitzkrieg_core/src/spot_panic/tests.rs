@@ -14,11 +14,11 @@ fn btc_1m_drop_over_2pct_triggers_panic_within_1s_halts_normal_and_routes_exempt
     assert_eq!(g.regime_wire_name(), "extreme_panic");
     assert!(g.confidence_index(t0 + 600) < 35);
     assert!(
-        g.blocks_new_entry("calm_late_lockin_maker", t0 + 600)
+        g.blocks_new_entry("calm_agree_5m_maker", t0 + 600)
             .is_some()
     );
     assert!(
-        g.blocks_new_entry("panic_flight_winner_maker", t0 + 600)
+        g.blocks_new_entry("panic_dual_5m_maker", t0 + 600)
             .is_none()
     );
     assert!(
@@ -162,11 +162,11 @@ fn elevated_volatility_scales_opening_size_without_halting() {
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert_eq!(g.regime_wire_name(), "low_liquidity");
     assert!(
-        g.blocks_new_entry("calm_late_lockin_maker", t0 + 20_000)
+        g.blocks_new_entry("calm_agree_5m_maker", t0 + 20_000)
             .is_none()
     );
-    assert_eq!(g.size_scale_for("calm_late_lockin_maker"), dec!(0.50));
-    assert_eq!(g.size_scale_for("panic_flight_winner_maker"), Decimal::ONE);
+    assert_eq!(g.size_scale_for("calm_agree_5m_maker"), dec!(0.50));
+    assert_eq!(g.size_scale_for("panic_dual_5m_maker"), Decimal::ONE);
 }
 
 #[test]
@@ -186,13 +186,11 @@ fn env_lookup_overrides_thresholds_and_exempt_list() {
         "BK_SPOT_PANIC_1M_DROP_PCT" => Some("1.5".into()),
         "BK_SPOT_PANIC_COOLDOWN_SECS" => Some("3600".into()),
         "BK_SPOT_PANIC_EXPIRY_EXEMPT_SEC" => Some("60".into()),
-        "BK_SPOT_PANIC_EXEMPT_STRATEGIES" => {
-            Some("panic_spot_crush_maker, pair_discount_arb".into())
-        }
+        "BK_SPOT_PANIC_EXEMPT_STRATEGIES" => Some("panic_crush_5m_maker, pair_discount_arb".into()),
         _ => None,
     });
     assert!(g.is_enabled());
-    assert!(g.is_strategy_exempt("panic_spot_crush_maker"));
+    assert!(g.is_strategy_exempt("panic_crush_5m_maker"));
     assert!(g.is_strategy_exempt("pair_discount_arb"));
     assert!(!g.is_strategy_exempt("late_favorite"));
 }
@@ -231,24 +229,24 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_39_without_duplicates() {
+fn managed_strategies_pool_reaches_15_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        39,
-        "managed_strategies should contain 39 pure hold-to-settlement + pair strategies"
+        15,
+        "managed_strategies should contain 15 canonical asset-agnostic hold-to-settlement + pair strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        39,
+        15,
         "managed_strategies must not contain duplicates"
     );
 
-    // Normal regime: 10 Calm + 10 Pair = 20
-    assert_eq!(g.recommended_strategies().len(), 20);
-    assert_eq!(g.eligible_pool_for_regime().len(), 20);
+    // Normal regime: 4 Calm + 3 Pair = 7
+    assert_eq!(g.recommended_strategies().len(), 7);
+    assert_eq!(g.eligible_pool_for_regime().len(), 7);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -260,13 +258,13 @@ fn managed_strategies_pool_reaches_39_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 9 Elevated + 10 Pair = 19
+    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 3 Pair = 7
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 19);
-    assert_eq!(g.eligible_pool_for_regime().len(), 19);
+    assert_eq!(g.recommended_strategies().len(), 7);
+    assert_eq!(g.eligible_pool_for_regime().len(), 7);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -278,12 +276,12 @@ fn managed_strategies_pool_reaches_39_without_duplicates() {
         );
     }
 
-    // Panic regime (> 2% 1m crash): 10 Panic + 10 Pair-Discount = 20 (all exempt)
+    // Panic regime (> 2% 1m crash): 4 Panic + 3 Pair-Discount = 7 (all exempt)
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
-    assert_eq!(g.recommended_strategies().len(), 20);
-    assert_eq!(g.eligible_pool_for_regime().len(), 20);
-    assert_eq!(g.exempt_strategies_sorted().len(), 20);
+    assert_eq!(g.recommended_strategies().len(), 7);
+    assert_eq!(g.eligible_pool_for_regime().len(), 7);
+    assert_eq!(g.exempt_strategies_sorted().len(), 7);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -335,7 +333,7 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
 
     // Normal regime: 0.90 is allowed
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.90), "calm_late_lockin_maker")
+        g.blocks_high_vol_entry_price(dec!(0.90), "calm_agree_5m_maker")
             .is_none()
     );
 
@@ -344,10 +342,10 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     g.on_spot("BTC", dec!(59280), t0 + 10_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.85), "elevated_sol_up_midvol_20s_maker")
+        g.blocks_high_vol_entry_price(dec!(0.85), "elevated_mom_5m_maker")
             .is_none()
     );
-    let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_sol_up_midvol_20s_maker");
+    let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_mom_5m_maker");
     assert!(
         blocked
             .as_deref()
@@ -358,11 +356,11 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     g.on_spot("BTC", dec!(58000), t0 + 11_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.85), "panic_flight_winner_maker")
+        g.blocks_high_vol_entry_price(dec!(0.85), "panic_dual_5m_maker")
             .is_none()
     );
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.88), "panic_flight_winner_maker")
+        g.blocks_high_vol_entry_price(dec!(0.88), "panic_dual_5m_maker")
             .is_some()
     );
 
@@ -377,7 +375,7 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     assert_eq!(g_off.level(), SpotPanicLevel::Panic);
     assert!(
         g_off
-            .blocks_high_vol_entry_price(dec!(0.92), "panic_flight_winner_maker")
+            .blocks_high_vol_entry_price(dec!(0.92), "panic_dual_5m_maker")
             .is_none()
     );
 }
@@ -385,7 +383,7 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
 #[test]
 fn early_entry_light_sizing_scales_only_above_120s() {
     let g = SpotPanicGuard::default();
-    let maker = "calm_btc_both_lockin_180s_maker";
+    let maker = "calm_agree_5m_maker";
     assert_eq!(g.early_entry_size_scale(maker, 250), dec!(0.50));
     assert_eq!(g.early_entry_size_scale(maker, 121), dec!(0.50));
     assert_eq!(g.early_entry_size_scale(maker, 120), Decimal::ONE);
@@ -414,7 +412,7 @@ fn early_entry_light_sizing_scales_only_above_120s() {
 #[test]
 fn payoff_size_scale_shrinks_high_price_negative_odds_entries() {
     let mut g = SpotPanicGuard::default();
-    let maker = "calm_late_lockin_maker";
+    let maker = "calm_agree_5m_maker";
     assert_eq!(g.payoff_size_scale(maker, dec!(0.45)), Decimal::ONE);
     assert_eq!(g.payoff_size_scale(maker, dec!(0.65)), Decimal::ONE);
     assert_eq!(g.payoff_size_scale(maker, dec!(0.70)), dec!(0.75));
@@ -446,7 +444,7 @@ fn payoff_size_scale_shrinks_high_price_negative_odds_entries() {
 fn pair_collector_strategies_exempt_from_asymmetric_sizing_and_high_vol_price_cap() {
     let mut g = SpotPanicGuard::default();
     let t0 = 1_700_000_000_000i64;
-    let pair = "pair_maj_bid_5m_maker";
+    let pair = "pair_passive_5m_maker";
 
     // Equal-share pair collectors must never be scaled down asymmetrically by
     // early-entry or high-price payoff ladders.

@@ -857,6 +857,9 @@ impl Core {
             .notify_dispatcher
             .clone()
             .unwrap_or_else(|| Arc::new(crate::notify::NotifyDispatcher::noop()));
+        let hedge_config = crate::service::hedge_config::load_hedge_config(
+            crate::service::hedge_config::hedge_config_path_from_core_cfg(&config).as_deref(),
+        );
         let mut core = Self {
             intent_ledger,
             risk: RiskGate::new(config.risk.clone()),
@@ -1067,6 +1070,7 @@ impl Core {
             // unconfigured: the legacy unified-confirm chain stays the only
             // pairing source and the account-stamp is inert.
             arb_leg_config,
+            hedge_config,
             // RFC 568 阶段一：配对簿随进程启动为空账（不持久化 —— 事实事件
             // 重放经同一事件流重建，#559 3c 的口径见 pair 模块注释）。
             pair_book: crate::pair::PairBook::default(),

@@ -879,7 +879,7 @@ fn high_vol_entry_price_cap_blocks_over_085_buy_in_elevated_regime() {
     // 0.88 BUY rejected by high_vol_entry_price_cap
     c.book_snapshot("tok-hi", vec![], vec![(dec!(0.88), dec!(500))], t0 + 5_000);
     let mut req_hi = fault_order_on("tok-hi", "BTC", "up", dec!(0.88), dec!(5), "hi");
-    req_hi.strategy = "elevated_btc_30s_vol_lead_maker".into();
+    req_hi.strategy = "elevated_dual_5m_maker".into();
     let err = c.place(req_hi, 0, t0 + 5_000).unwrap_err();
     assert!(
         err.message.contains("high_vol_entry_price_cap"),
@@ -889,7 +889,7 @@ fn high_vol_entry_price_cap_blocks_over_085_buy_in_elevated_regime() {
     // 0.82 BUY allowed
     c.book_snapshot("tok-ok", vec![], vec![(dec!(0.82), dec!(500))], t0 + 5_000);
     let mut req_ok = fault_order_on("tok-ok", "BTC", "up", dec!(0.82), dec!(5), "ok");
-    req_ok.strategy = "elevated_btc_30s_vol_lead_maker".into();
+    req_ok.strategy = "elevated_dual_5m_maker".into();
     c.place(req_ok, 0, t0 + 5_000)
         .expect("0.82 BUY should pass high_vol_entry_price_cap");
 }
@@ -928,7 +928,7 @@ fn passive_maker_buy_below_ask_passes_adverse_slippage_guard_while_overpay_is_re
         "pair-bid-up",
     );
     maker_bid.mode = FillPolicy::Maker;
-    maker_bid.strategy = "pair_maj_bid_5m_maker".into();
+    maker_bid.strategy = "pair_passive_5m_maker".into();
     let (_, status) = c
         .place(maker_bid, -1, t)
         .expect("passive maker buy below best_ask must not be rejected by slippage guard");
@@ -990,7 +990,7 @@ fn pair_collector_legs_bypass_same_direction_round_cap_and_do_not_consume_direct
         );
         let mut req = fault_order_on(tok, asset, dir, dec!(0.47), dec!(10), key);
         req.mode = FillPolicy::Maker;
-        req.strategy = "pair_maj_bid_5m_maker".into();
+        req.strategy = "pair_passive_5m_maker".into();
         req.round_slot = slot;
         c.place(req, -1, t)
             .expect("pair collector legs must not hit same_direction_round_cap");
@@ -1005,7 +1005,7 @@ fn pair_collector_legs_bypass_same_direction_round_cap_and_do_not_consume_direct
     );
     let mut sol_pair = fault_order_on("tok-sol-up", "SOL", "up", dec!(0.47), dec!(10), "p-sol-up");
     sol_pair.mode = FillPolicy::Maker;
-    sol_pair.strategy = "pair_alt_bid_5m_maker".into();
+    sol_pair.strategy = "pair_tight_5m_maker".into();
     sol_pair.round_slot = slot;
     c.place(sol_pair, -1, t)
         .expect("additional pair collector leg must pass same_direction_round_cap");
@@ -1013,7 +1013,7 @@ fn pair_collector_legs_bypass_same_direction_round_cap_and_do_not_consume_direct
     // Resting pair collector legs must NOT starve a directional strategy's cap.
     c.book_snapshot("tok-xrp-up", vec![], vec![(dec!(0.60), dec!(500))], t);
     let mut dir1 = fault_order_on("tok-xrp-up", "XRP", "up", dec!(0.60), dec!(5), "dir-1");
-    dir1.strategy = "calm_maj_up_agree4_30s_maker".into();
+    dir1.strategy = "calm_agree_5m_maker".into();
     dir1.round_slot = slot;
     c.place(dir1, 0, t)
         .expect("directional strategy should still have its own round slots");
@@ -1083,7 +1083,7 @@ fn pair_strategy_bypasses_toxic_flow_ask_surge_while_directional_is_blocked() {
     // Directional strategy must still be refused by toxic_flow_ask_surge.
     let mut dir_req = fault_order_on("tok-toxic", "BTC", "up", dec!(0.47), dec!(10), "dir-toxic");
     dir_req.mode = FillPolicy::Maker;
-    dir_req.strategy = "calm_maj_up_agree4_30s_maker".into();
+    dir_req.strategy = "calm_agree_5m_maker".into();
     let err = c
         .place(dir_req, -1, t + 100)
         .expect_err("directional buy must be blocked on 15x ask depth surge");
@@ -1095,7 +1095,7 @@ fn pair_strategy_bypasses_toxic_flow_ask_surge_while_directional_is_blocked() {
     // Market-neutral pair_* collector must bypass toxic_flow_ask_surge.
     let mut pair_req = fault_order_on("tok-toxic", "BTC", "up", dec!(0.47), dec!(10), "pair-toxic");
     pair_req.mode = FillPolicy::Maker;
-    pair_req.strategy = "pair_btc_mid_5m_maker".into();
+    pair_req.strategy = "pair_mid_5m_maker".into();
     let (_, status) = c
         .place(pair_req, -1, t + 100)
         .expect("pair_* strategy must bypass toxic_flow_ask_surge");
@@ -1142,7 +1142,7 @@ fn pair_strategy_single_leg_maker_is_exempt_from_stale_maker_entry_sweep() {
     );
     pair_req.condition_id = "cond-pair".into();
     pair_req.mode = FillPolicy::Maker;
-    pair_req.strategy = "pair_maj_bid_5m_maker".into();
+    pair_req.strategy = "pair_passive_5m_maker".into();
     let (pair_id, _) = c.place(pair_req, -1, t0).expect("pair leg rests");
 
     // Single resting Maker BUY for a directional strategy on its own condition.
@@ -1156,7 +1156,7 @@ fn pair_strategy_single_leg_maker_is_exempt_from_stale_maker_entry_sweep() {
     );
     dir_req.condition_id = "cond-dir".into();
     dir_req.mode = FillPolicy::Maker;
-    dir_req.strategy = "calm_maj_up_agree4_30s_maker".into();
+    dir_req.strategy = "calm_agree_5m_maker".into();
     let (dir_id, _) = c.place(dir_req, -1, t0).expect("directional leg rests");
 
     // Advance past stale TTL AND rally best_bid by +0.05 (> max_drift 0.03).
@@ -1210,7 +1210,7 @@ fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
     c.book_snapshot("tok-up", vec![], vec![(dec!(0.45), dec!(100))], t);
     let mut leg1 = fault_order_on("tok-up", "BTC", "up", dec!(0.45), dec!(10), "pair-up");
     leg1.condition_id = "cond-stop-hedge".into();
-    leg1.strategy = "pair_maj_bid_5m_maker".into();
+    leg1.strategy = "pair_passive_5m_maker".into();
     let (_, st1) = c.place(leg1, 0, t).expect("first leg fills");
     assert_eq!(st1, OrderStatus::Filled);
 
@@ -1232,7 +1232,7 @@ fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
     );
     leg2_rescue.condition_id = "cond-stop-hedge".into();
     leg2_rescue.mode = FillPolicy::Taker;
-    leg2_rescue.strategy = "pair_maj_bid_5m_maker".into();
+    leg2_rescue.strategy = "pair_passive_5m_maker".into();
     let (_, st2) = c
         .place(leg2_rescue, 0, t)
         .expect("pair_* completion at A + B >= 1.00 must be allowed as a stop-loss hedge");

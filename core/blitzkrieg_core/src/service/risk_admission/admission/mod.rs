@@ -822,6 +822,62 @@ impl Core {
                 ));
             }
             let direction = parse_direction(&req.direction);
+            let is_hedge_req = crate::position::is_hedge_strategy(&req.strategy);
+            if is_hedge_req && !self.hedge_config.enabled {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    "hedge cockpit disabled",
+                ));
+            }
+            if is_hedge_req && self.hedge_config.max_order_notional_usd > Decimal::ZERO {
+                let order_notional = req.price * req.size;
+                if order_notional > self.hedge_config.max_order_notional_usd {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "hedge order notional {order_notional} > max {}",
+                            self.hedge_config.max_order_notional_usd
+                        ),
+                    ));
+                }
+            }
+            if is_hedge_req && self.hedge_config.max_positions > 0 {
+                let hedge_live = self
+                    .positions
+                    .open_positions()
+                    .iter()
+                    .filter(|p| {
+                        p.expires_at_ms > now_ms
+                            && p.account_id == req.account_id
+                            && crate::position::is_hedge_strategy(&p.strategy)
+                    })
+                    .count();
+                if hedge_live >= self.hedge_config.max_positions {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!("hedge max positions ({})", self.hedge_config.max_positions),
+                    ));
+                }
+            }
+            if is_hedge_req && self.hedge_config.max_positions_per_asset > 0 {
+                let hedge_asset_live = self
+                    .positions
+                    .open_positions()
+                    .iter()
+                    .filter(|p| {
+                        p.expires_at_ms > now_ms
+                            && p.account_id == req.account_id
+                            && p.asset == req.asset
+                            && crate::position::is_hedge_strategy(&p.strategy)
+                    })
+                    .count();
+                if hedge_asset_live >= self.hedge_config.max_positions_per_asset as usize {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!("Already in {}", req.asset),
+                    ));
+                }
+            }
             if let Err(reason) = self.positions.can_open_for_strategy(
                 req.account_id.as_str(),
                 Some(&req.strategy),

@@ -739,7 +739,7 @@ fn hedge_pending_token_does_not_suppress_non_hedge_on_same_token() {
     e.set_equity_usd(dec!(1000));
 
     // Register a hedge placement on token_up in default account.
-    e.note_scoped_strategy_order_placed(DEFAULT_ACCT, "pair_btc_mid_5m_maker", "tok_up");
+    e.note_scoped_strategy_order_placed(DEFAULT_ACCT, "pair_mid_5m_maker", "tok_up");
     assert!(
         e.hedge_pending_tokens
             .contains(&(DEFAULT_ACCT.to_string(), "tok_up".to_string()))

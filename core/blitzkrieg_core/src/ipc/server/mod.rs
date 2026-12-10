@@ -712,6 +712,9 @@ async fn handle_line(
         method::ARB_CONFIG_GET => handlers::arb::handle_arb(method, core, registry, params).await,
         method::ARB_CONFIG_CLEAR => handlers::arb::handle_arb(method, core, registry, params).await,
         method::ARB_STATUS => handlers::arb::handle_arb(method, core, registry, params).await,
+        method::HEDGE_CONFIG_GET => handlers::hedge::handle_hedge(method, core, params).await,
+        method::HEDGE_CONFIG_SET => handlers::hedge::handle_hedge(method, core, params).await,
+        method::HEDGE_STATUS => handlers::hedge::handle_hedge(method, core, params).await,
         method::EXTENSION_LIST => {
             let now = now_ms();
             if let Some(cached) = session.read_cache.get(CacheSlot::ExtensionList, now) {

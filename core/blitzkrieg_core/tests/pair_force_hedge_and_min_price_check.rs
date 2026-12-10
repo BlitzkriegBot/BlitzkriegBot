@@ -1,5 +1,5 @@
 //! Acceptance checks for pair strategy low-price forced hedge (< 0.20)
-//! and minimum leg price floor (>= 0.30) on the live pair_btc_mid_5m_maker package.
+//! and minimum leg price floor (>= 0.30) on the live pair_mid_5m_maker package.
 
 use std::path::PathBuf;
 
@@ -16,11 +16,11 @@ const DOWN: &str = "btc_down_tok";
 
 fn package_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/pair_btc_mid_5m_maker")
+        .join("../../user_layer/strategies_lua/pair_mid_5m_maker")
 }
 
 fn adapter() -> LuaEngineAdapter {
-    let loaded = load_lua_package(&package_dir()).expect("pair_btc_mid_5m_maker must load");
+    let loaded = load_lua_package(&package_dir()).expect("pair_mid_5m_maker must load");
     LuaEngineAdapter::new(loaded.strategy, loaded.tunables)
 }
 
@@ -54,7 +54,7 @@ fn token_book(token: &str, bid: Decimal, ask: Decimal, ts: i64) -> OrderbookSnap
 
 fn held_up(entry: &str, shares: &str) -> Vec<HeldPosition> {
     vec![HeldPosition {
-        strategy: "pair_btc_mid_5m_maker".into(),
+        strategy: "pair_mid_5m_maker".into(),
         account_id: blitzkrieg_core::model::default_account_id().to_string(),
         condition_id: "cond_btc_5m".into(),
         token_id: UP.into(),

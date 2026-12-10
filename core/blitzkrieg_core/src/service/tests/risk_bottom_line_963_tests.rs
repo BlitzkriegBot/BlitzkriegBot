@@ -893,3 +893,163 @@ fn high_vol_entry_price_cap_blocks_over_085_buy_in_elevated_regime() {
     c.place(req_ok, 0, t0 + 5_000)
         .expect("0.82 BUY should pass high_vol_entry_price_cap");
 }
+
+#[test]
+fn passive_maker_buy_below_ask_passes_adverse_slippage_guard_while_overpay_is_rejected() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        max_slippage_tolerance: dec!(0.02),
+        dry_seed_balance: dec!(1000),
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+
+    // 7-cent spread: best_bid = 0.45, best_ask = 0.52.
+    c.book_snapshot(
+        "tok-pair-up",
+        vec![(dec!(0.45), dec!(500))],
+        vec![(dec!(0.52), dec!(500))],
+        t,
+    );
+
+    // Passive Maker BUY resting at 0.45 (7 cents BELOW best_ask) is favorable
+    // pricing, not adverse slippage, and must pass.
+    let mut maker_bid = fault_order_on(
+        "tok-pair-up",
+        "BTC",
+        "up",
+        dec!(0.45),
+        dec!(10),
+        "pair-bid-up",
+    );
+    maker_bid.mode = FillPolicy::Maker;
+    maker_bid.strategy = "pair_maj_bid_5m_maker".into();
+    let (_, status) = c
+        .place(maker_bid, -1, t)
+        .expect("passive maker buy below best_ask must not be rejected by slippage guard");
+    assert_eq!(status, OrderStatus::Live);
+
+    // Overpaying BUY 8 cents ABOVE best_ask (0.60 vs 0.52) is adverse slippage
+    // and must still be rejected.
+    let mut overpay = fault_order_on(
+        "tok-pair-up",
+        "BTC",
+        "up",
+        dec!(0.60),
+        dec!(5),
+        "taker-overpay",
+    );
+    overpay.mode = FillPolicy::Taker;
+    let err = c
+        .place(overpay, 0, t)
+        .expect_err("overpaying above best_ask + max_slippage_tolerance must be rejected");
+    assert!(err.message.contains("entry slippage guard"));
+    assert_eq!(
+        crate::service::helpers::classify_rejection(&err),
+        "risk.slippageGuard"
+    );
+}
+
+#[test]
+fn pair_collector_legs_bypass_same_direction_round_cap_and_do_not_consume_directional_slots() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        positions: PositionConfig {
+            max_positions: 10,
+            max_same_direction_per_round: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+    let slot = 1_700_000_000i64;
+
+    // Pair collector rests 2 UP + 2 DOWN legs across BTC & ETH in this round.
+    for (tok, asset, dir, key) in [
+        ("tok-btc-up", "BTC", "up", "p-btc-up"),
+        ("tok-btc-dn", "BTC", "down", "p-btc-dn"),
+        ("tok-eth-up", "ETH", "up", "p-eth-up"),
+        ("tok-eth-dn", "ETH", "down", "p-eth-dn"),
+    ] {
+        c.book_snapshot(
+            tok,
+            vec![(dec!(0.47), dec!(500))],
+            vec![(dec!(0.49), dec!(500))],
+            t,
+        );
+        let mut req = fault_order_on(tok, asset, dir, dec!(0.47), dec!(10), key);
+        req.mode = FillPolicy::Maker;
+        req.strategy = "pair_maj_bid_5m_maker".into();
+        req.round_slot = slot;
+        c.place(req, -1, t)
+            .expect("pair collector legs must not hit same_direction_round_cap");
+    }
+
+    // A 3rd pair collector leg (SOL UP) in the same round must ALSO be allowed.
+    c.book_snapshot(
+        "tok-sol-up",
+        vec![(dec!(0.47), dec!(500))],
+        vec![(dec!(0.49), dec!(500))],
+        t,
+    );
+    let mut sol_pair = fault_order_on("tok-sol-up", "SOL", "up", dec!(0.47), dec!(10), "p-sol-up");
+    sol_pair.mode = FillPolicy::Maker;
+    sol_pair.strategy = "pair_alt_bid_5m_maker".into();
+    sol_pair.round_slot = slot;
+    c.place(sol_pair, -1, t)
+        .expect("additional pair collector leg must pass same_direction_round_cap");
+
+    // Resting pair collector legs must NOT starve a directional strategy's cap.
+    c.book_snapshot("tok-xrp-up", vec![], vec![(dec!(0.60), dec!(500))], t);
+    let mut dir1 = fault_order_on("tok-xrp-up", "XRP", "up", dec!(0.60), dec!(5), "dir-1");
+    dir1.strategy = "calm_maj_up_agree4_30s_maker".into();
+    dir1.round_slot = slot;
+    c.place(dir1, 0, t)
+        .expect("directional strategy should still have its own round slots");
+}
+
+#[test]
+fn classify_rejection_maps_microstructure_and_slippage_guards_to_explicit_buckets() {
+    use crate::model::{CoreError, CoreErrorCode};
+    use crate::service::helpers::classify_rejection;
+
+    assert_eq!(
+        classify_rejection(&CoreError::new(
+            CoreErrorCode::RiskRejected,
+            "entry slippage guard rejected tok"
+        )),
+        "risk.slippageGuard"
+    );
+    assert_eq!(
+        classify_rejection(&CoreError::new(
+            CoreErrorCode::RiskRejected,
+            "same_direction_round_cap: account default"
+        )),
+        "risk.sameDirCap"
+    );
+    assert_eq!(
+        classify_rejection(&CoreError::new(
+            CoreErrorCode::WouldCross,
+            "latency_decay_negative_edge: best_ask 0.50"
+        )),
+        "ome.latencyDecay"
+    );
+    assert_eq!(
+        classify_rejection(&CoreError::new(
+            CoreErrorCode::WouldCross,
+            "toxic_flow_ask_surge: best-ask depth jumped 12.0x"
+        )),
+        "ome.toxicFlow"
+    );
+}

@@ -403,30 +403,36 @@ impl Core {
                 });
                 return Err(CoreError::new(CoreErrorCode::WouldCross, msg));
             }
-            // 2) Latency Decay Penalty: deduct EW-RLS expected adverse drift
-            //    for this host's P90 delay; refuse if net price exceeds limit.
-            let decay_bps = self.shadow_evolution.latency_edge_buffer_bps();
-            if decay_bps > Decimal::ZERO
-                && let Some(best_ask) = book.best_ask()
-                && best_ask > Decimal::ZERO
-            {
-                let drift = best_ask * decay_bps / Decimal::from(10_000u32);
-                if best_ask + drift > req.price {
-                    return Err(CoreError::new(
-                        CoreErrorCode::WouldCross,
-                        format!(
-                            "latency_decay_negative_edge: best_ask {best_ask} + P90 decay {drift:.4} ({decay_bps} bps) > buy limit {} (strategy {})",
-                            req.price, req.strategy
-                        ),
-                    ));
+            // 2) Latency Decay Penalty (Taker BUY only): deduct EW-RLS expected
+            //    adverse drift for this host's P90 delay; refuse if net crossing
+            //    price exceeds limit. Passive Maker BUY orders always rest
+            //    strictly below best_ask by design and must never be evaluated
+            //    against a taker crossing condition.
+            if req.mode == FillPolicy::Taker {
+                let decay_bps = self.shadow_evolution.latency_edge_buffer_bps();
+                if decay_bps > Decimal::ZERO
+                    && let Some(best_ask) = book.best_ask()
+                    && best_ask > Decimal::ZERO
+                {
+                    let drift = best_ask * decay_bps / Decimal::from(10_000u32);
+                    if best_ask + drift > req.price {
+                        return Err(CoreError::new(
+                            CoreErrorCode::WouldCross,
+                            format!(
+                                "latency_decay_negative_edge: best_ask {best_ask} + P90 decay {drift:.4} ({decay_bps} bps) > buy limit {} (strategy {})",
+                                req.price, req.strategy
+                            ),
+                        ));
+                    }
                 }
             }
         }
-        // Entry-only slippage guard: reject entries whose limit deviates from
-        // the live top-of-book beyond `max_slippage_tolerance`. Exits and risk
-        // stop-losses are NEVER blocked here. In live mode, a missing or empty
-        // opposite side of the book also fails closed rather than silently
-        // bypassing the slippage guard.
+        // Entry-only adverse slippage guard: reject entries whose limit pays
+        // worse than live top-of-book beyond `max_slippage_tolerance` (BUY
+        // above best_ask, SELL below best_bid). Passive Maker quotes placed
+        // inside or behind the spread are favorable pricing, not adverse
+        // slippage. Exits and risk stop-losses are NEVER blocked here. In live
+        // mode, a missing or empty opposite side of the book also fails closed.
         if entry_gates
             && !crate::risk::is_close_intent(&req.internal_key)
             && self.config.max_slippage_tolerance > Decimal::ZERO
@@ -440,7 +446,10 @@ impl Core {
                 });
             match ref_price {
                 Some(book_price) => {
-                    let slippage = (req.price - book_price).abs();
+                    let slippage = match req.side {
+                        Side::Buy => (req.price - book_price).max(Decimal::ZERO),
+                        Side::Sell => (book_price - req.price).max(Decimal::ZERO),
+                    };
                     if slippage > self.config.max_slippage_tolerance {
                         let msg = format!(
                             "entry slippage guard rejected {} ({:?}): order_price={} book_price={} diff={} > max={}",
@@ -840,19 +849,34 @@ impl Core {
                 );
             }
             // Same-direction per-round correlation cap: prevents multiple
-            // strategies from stacking 3–4 correlated BTC/ETH/SOL/XRP bets in
-            // the same direction within one 5m/15m round. Pair-completion legs
-            // and atomic cross-venue arb legs are exempt.
-            let is_pair_or_arb = self.engine.as_ref().is_some_and(|e| {
-                e.strategy_atomic_batch(&req.strategy)
-                    || (e.strategy_holds_to_settlement(&req.strategy)
-                        && self.positions.open_positions().iter().any(|p| {
+            // directional strategies from stacking 3–4 correlated BTC/ETH/SOL/XRP
+            // bets in the same direction within one 5m/15m round. Market-neutral
+            // pair collectors, pair-completion legs, and atomic cross-venue arb
+            // legs are exempt and do not consume directional correlation slots.
+            let is_pair_collector = |strategy: &str| -> bool {
+                strategy.starts_with("pair_")
+                    || self
+                        .engine
+                        .as_ref()
+                        .is_some_and(|e| e.strategy_atomic_batch(strategy))
+            };
+            let is_pair_or_arb = is_pair_collector(&req.strategy)
+                || self.engine.as_ref().is_some_and(|e| {
+                    e.strategy_holds_to_settlement(&req.strategy)
+                        && (self.positions.open_positions().iter().any(|p| {
                             p.asset == req.asset
                                 && p.condition_id == req.condition_id
                                 && p.strategy == req.strategy
                                 && p.direction != direction
+                        }) || self.ome.live_orders().into_iter().any(|o| {
+                            o.side == Side::Buy
+                                && o.status.is_live()
+                                && o.asset == req.asset
+                                && o.condition_id == req.condition_id
+                                && o.strategy == req.strategy
+                                && parse_direction(&o.direction) != direction
                         }))
-            });
+                });
             let same_dir_cap = self.config.positions.max_same_direction_per_round;
             if same_dir_cap > 0 && !is_pair_or_arb {
                 let target_slot = if req.round_slot > 0 {
@@ -868,6 +892,7 @@ impl Core {
                         p.expires_at_ms > now_ms
                             && p.account_id == req.account_id
                             && p.direction == direction
+                            && !is_pair_collector(&p.strategy)
                             && (target_slot == 0
                                 || p.round_slot == 0
                                 || p.round_slot == target_slot)
@@ -884,6 +909,7 @@ impl Core {
                             && o.internal_key != req.internal_key
                             && o.account_id == req.account_id
                             && parse_direction(&o.direction) == direction
+                            && !is_pair_collector(&o.strategy)
                             && (target_slot == 0
                                 || o.round_slot == 0
                                 || o.round_slot == target_slot)

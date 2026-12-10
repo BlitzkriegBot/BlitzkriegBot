@@ -113,6 +113,13 @@ pub(super) fn core_with_cross_venue_arb(virtual_cap: Option<Decimal>) -> Core {
         round_duration_sec: None,
     })
     .expect("the leg configuration lands (memory-only core)");
+    // Fixture explicitly sets RiskConfig::max_order_notional = $10,000 and
+    // $1,000 virtual pots for 250-share arb legs; inherit global notional cap
+    // instead of the $25 default hedge cockpit floor.
+    let mut hc = c.hedge_config().clone();
+    hc.max_order_notional_usd = Decimal::ZERO;
+    c.set_hedge_config(hc)
+        .expect("fixture inherits global max_order_notional");
     c
 }
 

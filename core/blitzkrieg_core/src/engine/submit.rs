@@ -503,9 +503,10 @@ impl Engine {
         candidates: &[TradeSignal],
         dropped_atomic: &HashSet<String>,
     ) -> HashMap<(String, String, String), Option<Decimal>> {
+        type PairBatchKey = (String, String, String);
         type LegInfo = (Decimal, Decimal, String);
-        let mut grouped: HashMap<(String, String, String), (Option<LegInfo>, Option<LegInfo>)> =
-            HashMap::new();
+        type PairLegs = (Option<LegInfo>, Option<LegInfo>);
+        let mut grouped: HashMap<PairBatchKey, PairLegs> = HashMap::new();
         for sig in candidates {
             if !sig.strategy.starts_with("pair_")
                 || dropped_atomic.contains(&sig.strategy)

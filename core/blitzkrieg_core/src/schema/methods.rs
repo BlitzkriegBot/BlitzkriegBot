@@ -459,6 +459,11 @@ pub mod method {
     /// Live cross-venue arbitrage cockpit status (`arb.status`).
     pub const ARB_STATUS: &str = "arb.status";
 
+    // ── Independent Hedge Cockpit (budget, shared rules, profiles) ──────────
+    pub const HEDGE_CONFIG_GET: &str = "hedge.config.get";
+    pub const HEDGE_CONFIG_SET: &str = "hedge.config.set";
+    pub const HEDGE_STATUS: &str = "hedge.status";
+
     // ── Smart Money Reverse-to-Strategy (RFC #249) ──────────────────────────
     pub const SMART_MONEY_SCAN: &str = "smart_money.scan";
     pub const SMART_MONEY_ANALYZE: &str = "smart_money.analyze";

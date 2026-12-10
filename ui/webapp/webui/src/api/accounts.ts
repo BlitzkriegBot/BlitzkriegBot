@@ -223,6 +223,49 @@ export interface TradingWindowStatusDoc {
   error?: string
 }
 
+export interface HedgeProfileConfig {
+  name: string
+  enabled: boolean
+  assets: string
+}
+
+export interface HedgeConfigDoc {
+  version: number
+  enabled: boolean
+  budgetUsd: string
+  maxPositions: number
+  maxPositionsPerAsset: number
+  maxOrderNotionalUsd: string
+  minLegPrice: string
+  forceHedgeLegPrice: string
+  forceHedgeSec: number
+  maxPairCost: string
+  profiles: HedgeProfileConfig[]
+  error?: string
+}
+
+export interface HedgeUnpairedLegDoc {
+  accountId: string
+  strategy: string
+  asset: string
+  conditionId: string
+  direction: string
+  shares: string
+  entryPrice: string
+  currentPrice: string | null
+  nearForceHedge: boolean
+}
+
+export interface HedgeStatusDoc {
+  config: HedgeConfigDoc
+  openPositionsCount: number
+  usedNotionalUsd: string
+  restingBuyNotionalUsd: string
+  effectiveBudgetUsd: string
+  unpairedLegs: HedgeUnpairedLegDoc[]
+  error?: string
+}
+
 export interface ArbStatusDoc {
   version: number
   configured: boolean
@@ -474,6 +517,14 @@ export const accountsApi = {
     }),
   /** 套利工作台实时状态快照（arb.status）。 */
   arbStatus: () => request<ArbStatusDoc>('/arb-status'),
+  /** 独立对冲工作台配置与状态（hedge.config.* / hedge.status）。 */
+  hedgeConfigGet: () => request<HedgeConfigDoc>('/hedge-config'),
+  hedgeConfigSet: (body: HedgeConfigDoc) =>
+    request<HedgeConfigDoc>('/hedge-config/set', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  hedgeStatus: () => request<HedgeStatusDoc>('/hedge-status'),
   riskTradingWindows: (account?: string) => {
     const q = account ? `?account=${encodeURIComponent(account)}` : ''
     return request<TradingWindowStatusDoc>(`/risk-trading-windows${q}`)

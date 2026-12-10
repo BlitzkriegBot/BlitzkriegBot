@@ -12,6 +12,7 @@ pub(crate) mod blueprint;
 pub(crate) mod engine;
 pub(crate) mod execution_policy;
 pub(crate) mod extension;
+pub(crate) mod hedge;
 pub(crate) mod intent;
 pub(crate) mod kline;
 pub(crate) mod market;

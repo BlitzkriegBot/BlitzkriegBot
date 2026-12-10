@@ -697,6 +697,13 @@ impl WebServer {
                 // 6 项就绪体检、实时跨所价差扫描、PairBook 活跃配对与双腿合并历史。
                 self.proxy_read("arb.status", serde_json::json!({}))
             }
+            ("GET", "/api/hedge-config") => {
+                self.proxy_read("hedge.config.get", serde_json::json!({}))
+            }
+            ("POST", "/api/hedge-config/set") => {
+                self.proxy_backtest_body("hedge.config.set", &req.body)
+            }
+            ("GET", "/api/hedge-status") => self.proxy_read("hedge.status", serde_json::json!({})),
             ("POST", "/api/account-trading/set") => {
                 // 多账户扇出（PR B of #518）：交易开关写 —— body 即
                 // `account.trading.set` 的 params 对象

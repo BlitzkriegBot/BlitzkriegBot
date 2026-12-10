@@ -187,7 +187,7 @@ const query = ref('')
 
 /** 跨所套利已迁至独立「套利」页签（ArbitragePage.vue）；本页只展示传统单所策略。 */
 const ARB_STRATEGY = 'cross_venue_arb' // 平台化时换成配置驱动
-const singleRows = computed<StrategyStatsRow[]>(() => rows.value.filter((r) => r.name !== ARB_STRATEGY))
+const singleRows = computed<StrategyStatsRow[]>(() => rows.value.filter((r) => r.name !== ARB_STRATEGY && !r.name.startsWith('pair_')))
 
 const filteredRows = computed(() => {
   const base = singleRows.value

@@ -208,6 +208,14 @@ outline: [2, 3]
 | `arb.config.clear` | `{ actor? }` —— 缺省 `"panel"` | `{ version, configured: false }` —— **写方法**（ReadOnly 拒绝）：原子清除已持久化的跨所套利双腿配置与内存/引擎镜像；持久化失败报错且不动现状 |
 | `arb.status` | `{}` | `{ version, configured, running, config, readiness[], scanner[], activePairs[], summary: { netPnlUsd, wins, losses, closedTrades, activePairs, ordersCount }, orders[], trades[] }` —— **只读**（ReadOnly 放行）：返回跨所套利实时驾驶舱状态（双腿配置、就绪检查、价差扫描、活跃配对、汇总盈亏及近期委托/成交） |
 
+#### 2.5.7 独立对冲工作台配置与状态：hedge.config.* / hedge.status
+
+| method | params | result |
+|:---|:---|:---|
+| `hedge.config.get` | `{}` | `HedgeConfig`（camelCase）：`version, enabled, budgetUsd, maxPositions, maxPositionsPerAsset, maxOrderNotionalUsd, minLegPrice, forceHedgeLegPrice, forceHedgeSec, maxPairCost, profiles[{name,enabled,assets}]`；默认 `minLegPrice=0.30, forceHedgeLegPrice=0.20, forceHedgeSec=90, maxPairCost=0.980`；只读 |
+| `hedge.config.set` | 整份 `HedgeConfig` | 返回生效后的 `HedgeConfig`；**写方法**（ReadOnly 拒绝）：validate → 落盘 → **成功后才替换内存并 apply 到引擎**；反序列化失败 `-32700`，校验/落盘失败 → 应用错误 |
+| `hedge.status` | `{}` | `HedgeStatusView`：`{config, openPositionsCount, usedNotionalUsd, restingBuyNotionalUsd, effectiveBudgetUsd, unpairedLegs[{accountId,strategy,asset,conditionId,direction,shares,entryPrice,currentPrice?,nearForceHedge}]}`；只读 |
+
 ### 2.10 账户簿运行时管理 + 显示指针（2026-10-26 补册）
 
 账户配置面在 §2.2.1（E28 三读一换）之外的全部写路径 + 钱包流水读面：

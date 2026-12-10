@@ -170,12 +170,15 @@ impl Engine {
                 continue;
             }
             let is_hedge = crate::position::is_hedge_strategy(&sig.strategy);
+            let is_force_hedge_taker = sig.reason.starts_with("gap-fill-taker");
             let pending_set = if is_hedge {
                 &self.hedge_pending_tokens
             } else {
                 &self.pending_tokens
             };
-            if pending_set.contains(&(sig.account_id.clone(), sig.token_id.clone())) {
+            if !is_force_hedge_taker
+                && pending_set.contains(&(sig.account_id.clone(), sig.token_id.clone()))
+            {
                 continue;
             }
             // One entry per (scope, token, pool) per cycle: hedge and
@@ -373,31 +376,36 @@ impl Engine {
                         if n < Decimal::ONE {
                             continue;
                         }
-                        let sizing =
-                            self.effective_sizing_for_account(&sig.strategy, &sig.account_id);
-                        let mut capped = if sizing.max_shares > Decimal::ZERO {
-                            n.min(sizing.max_shares)
-                        } else {
+                        let capped = if is_force_hedge_taker {
                             n
-                        };
-                        if sizing.size_pct > Decimal::ZERO {
-                            // The venue's own declared minimum rides the
-                            // affordability gate — a depth-shaped leg dies inside
-                            // the kernel on the same floor it would die at the
-                            // venue, before a rejection streak can freeze the
-                            // account.
-                            let ticket = self.equity_shares(
-                                &sig.token_id,
-                                sig.price,
-                                &sizing,
-                                &sig.account_id,
-                            );
-                            if ticket <= Decimal::ZERO {
-                                self.size_pct_skipped += 1;
-                                continue;
+                        } else {
+                            let sizing =
+                                self.effective_sizing_for_account(&sig.strategy, &sig.account_id);
+                            let mut c = if sizing.max_shares > Decimal::ZERO {
+                                n.min(sizing.max_shares)
+                            } else {
+                                n
+                            };
+                            if sizing.size_pct > Decimal::ZERO {
+                                // The venue's own declared minimum rides the
+                                // affordability gate — a depth-shaped leg dies inside
+                                // the kernel on the same floor it would die at the
+                                // venue, before a rejection streak can freeze the
+                                // account.
+                                let ticket = self.equity_shares(
+                                    &sig.token_id,
+                                    sig.price,
+                                    &sizing,
+                                    &sig.account_id,
+                                );
+                                if ticket <= Decimal::ZERO {
+                                    self.size_pct_skipped += 1;
+                                    continue;
+                                }
+                                c = c.min(ticket);
                             }
-                            capped = capped.min(ticket);
-                        }
+                            c
+                        };
                         let venue_min = self.venue_min_shares_floor(&sig.token_id);
                         if venue_min > Decimal::ZERO && capped < venue_min {
                             self.size_pct_skipped += 1;

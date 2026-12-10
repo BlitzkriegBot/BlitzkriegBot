@@ -3,7 +3,7 @@
   "version": "1.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "678f128915209af69a6d156b6347e11c4e9e913ce34ed548ee5971bdef404215",
+  "sha256": "e07cf55166aeefdc59b2ba8af780a930c5896411a6b71a028ddb4cc20a4ca507",
   "author": "BlitzkriegBot",
   "description": "Unified multi-asset tight 5m pair-discount collector (entry_quote_mode=1, ask-1t, configurable assets).",
   "holds_to_settlement": true,

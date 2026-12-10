@@ -42,6 +42,68 @@ impl Core {
             && opp_shares > my_shares
     }
 
+    /// True when `req` is an immediate Taker stop-loss hedge buying the
+    /// counterpart leg of an already-held naked pair position.
+    pub(crate) fn is_hedge_taker_rescue(&self, req: &OrderRequest) -> bool {
+        req.side == Side::Buy
+            && req.mode == FillPolicy::Taker
+            && crate::position::is_hedge_strategy(&req.strategy)
+            && self.is_naked_leg_requote(req)
+    }
+
+    /// Retire any live resting Maker BUY order on the counterpart leg BEFORE
+    /// arbitration and quota checks run, so its reserved cash and OME slot
+    /// are freed immediately for the Taker rescue order.
+    pub(crate) fn retire_resting_maker_for_hedge_rescue(
+        &mut self,
+        req: &OrderRequest,
+        now_ms: i64,
+    ) {
+        let mut to_cancel: Vec<String> = Vec::new();
+        if let Some(resting_id) = self.ome.live_id_for(&req.internal_key)
+            && self
+                .ome
+                .get(&resting_id)
+                .is_some_and(|o| o.mode != FillPolicy::Taker)
+        {
+            to_cancel.push(resting_id);
+        }
+        for o in self.ome.live_orders() {
+            if o.side == Side::Buy
+                && o.mode != FillPolicy::Taker
+                && o.account_id == req.account_id
+                && o.token_id == req.token_id
+                && o.strategy == req.strategy
+                && !to_cancel.iter().any(|id| id == &o.order_id)
+            {
+                to_cancel.push(o.order_id.clone());
+            }
+        }
+        if to_cancel.is_empty() {
+            return;
+        }
+        self.supersede_intent(req, now_ms);
+        for resting_id in to_cancel {
+            tracing::info!(
+                strategy = %req.strategy,
+                token = %req.token_id,
+                resting = %resting_id,
+                price = %req.price,
+                size = %req.size,
+                "hedge taker stop-loss: immediately cancelling resting maker order before arbitration"
+            );
+            if let Err(err) = self.cancel(&resting_id, now_ms) {
+                tracing::warn!(
+                    strategy = %req.strategy,
+                    token = %req.token_id,
+                    resting = %resting_id,
+                    error = %err,
+                    "hedge taker stop-loss: failed to cancel resting maker order before arbitration"
+                );
+            }
+        }
+    }
+
     /// The price a taker leg must state to guarantee a full fill of `size` on
     /// `token`, walked off the mirrored book (best levels first, no worse
     /// than `limit`), plus the volume-weighted price the walk would fill at.

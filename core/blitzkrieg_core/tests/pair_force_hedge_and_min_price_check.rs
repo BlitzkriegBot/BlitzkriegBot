@@ -543,3 +543,217 @@ fn end_to_end_partial_fill_opposite_leg_completes_remaining_shares() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn single_leg_at_exact_0_20_triggers_immediate_taker_force_hedge() {
+    let mut a = adapter();
+    let markets = vec![market()];
+    let up_book = token_book(UP, dec!(0.20), dec!(0.21), NOW);
+    let down_book = token_book(DOWN, dec!(0.79), dec!(0.81), NOW);
+    let fresh = move |t: &str| match t {
+        UP => Some(up_book.clone()),
+        DOWN => Some(down_book.clone()),
+        _ => None,
+    };
+    let held = held_up("0.45", "10.00");
+    let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 200, NOW, &fresh)
+        .with_positions(&held);
+    let cands = a.find_candidates(&ctx);
+    assert_eq!(cands.len(), 1, "expected forced hedge at 0.20: {cands:?}");
+    assert_eq!(cands[0].token_id, DOWN);
+    assert_eq!(cands[0].price, dec!(0.81));
+    assert!(
+        cands[0].reason.starts_with("gap-fill-taker"),
+        "exact 0.20 threshold must trigger gap-fill-taker immediately, got: {}",
+        cands[0].reason
+    );
+}
+
+#[test]
+fn end_to_end_low_price_immediately_cancels_resting_maker_and_fills_taker() {
+    use blitzkrieg_core::engine::{DataEvent, Engine};
+    use blitzkrieg_core::model::{FillPolicy, Mode, OrderStatus};
+    use blitzkrieg_core::risk::RiskConfig;
+    use blitzkrieg_core::service::{Core, CoreConfig};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "bk-pair-immediate-taker-e2e-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+
+    // Tight cash budget ($150): UP fills 101 @ 0.46 ($46.46), DOWN rests 101 @ 0.45 ($45.45).
+    // Free cash while DOWN maker is resting = $58.09, which is LESS than DOWN taker cost
+    // ($81.81 @ 0.81). The kernel MUST cancel the resting DOWN maker BEFORE arbitration's
+    // Ledger::reserve check so the freed $45.45 allows immediate Taker execution ($103.54 free).
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(150),
+        auto_exits_enabled: false,
+        engine_enabled: true,
+        round_duration_sec: 300,
+        min_shares: dec!(1),
+        max_shares: dec!(10000),
+        assets: vec!["ETH".into()],
+        db_path: Some(dir.join("store.sqlite")),
+        risk: RiskConfig {
+            max_order_notional: dec!(1000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut core = Core::new(cfg.clone());
+    core.set_balance(dec!(150));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    core.set_event_sink(tx);
+
+    let mut engine = Engine::new(cfg.engine_config());
+    engine
+        .register_user_strategy(
+            Box::new(passive_adapter()),
+            format!("lua:{}", passive_package_dir().display()),
+        )
+        .expect("register pair_passive_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_passive_5m_maker", true));
+    core.enable_engine(engine);
+
+    let slot = 5_666_668i64;
+    let slot_start_ms = slot * ROUND_SEC * 1_000;
+    let t0 = slot_start_ms + 70_000;
+    let eth_up = "eth_up_immediate_taker";
+    let eth_down = "eth_down_immediate_taker";
+
+    let eth_market = CryptoMarket {
+        asset: "ETH".into(),
+        condition_id: "cond_eth_imm_5m".into(),
+        question_id: "q_eth_imm_5m".into(),
+        up_token_id: eth_up.into(),
+        down_token_id: eth_down.into(),
+        up_price: dec!(0.47),
+        down_price: dec!(0.46),
+        expires_at_ms: slot_start_ms + ROUND_SEC * 1_000,
+        round_slot: slot,
+        round_duration_sec: ROUND_SEC,
+        archive_verdict: false,
+        venue: "polymarket".into(),
+        neg_risk: false,
+        question: "ETH 5m immediate taker up or down".into(),
+    };
+
+    core.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![eth_market],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.46), dec!(101))],
+            asks: vec![(dec!(0.47), dec!(101))],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.45), dec!(101))],
+            asks: vec![(dec!(0.46), dec!(101))],
+            now_ms: t0,
+        },
+        t0,
+    );
+
+    assert_eq!(core.engine_evaluate(t0), 2);
+    let resting_down_id = core
+        .ome()
+        .live_orders()
+        .into_iter()
+        .find(|o| o.token_id == eth_down)
+        .expect("resting DOWN maker")
+        .order_id
+        .clone();
+
+    // UP fills 101 @ 0.46; DOWN Maker remains LIVE and resting on the book!
+    let t1 = t0 + 5_000;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.44), dec!(200))],
+            asks: vec![(dec!(0.45), dec!(200))],
+            now_ms: t1,
+        },
+        t1,
+    );
+    assert_eq!(
+        core.ome().get(&resting_down_id).unwrap().status,
+        OrderStatus::Live,
+        "DOWN maker must still be resting before 0.20 trigger"
+    );
+
+    // UP hits 0.20 (<= 0.20) outside final 90s; DOWN ask jumps to 0.81.
+    let t2 = slot_start_ms + 130_000;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.20), dec!(500))],
+            asks: vec![(dec!(0.21), dec!(500))],
+            now_ms: t2,
+        },
+        t2,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.79), dec!(500))],
+            asks: vec![(dec!(0.81), dec!(500))],
+            now_ms: t2,
+        },
+        t2,
+    );
+
+    while rx.try_recv().is_ok() {}
+    let rescue_placed = core.engine_evaluate(t2);
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(format!("{ev:?}"));
+    }
+
+    assert!(
+        rescue_placed >= 1,
+        "expected immediate taker stop-loss hedge, events={events:?}"
+    );
+    assert_eq!(
+        core.ome().get(&resting_down_id).unwrap().status,
+        OrderStatus::Cancelled,
+        "resting DOWN maker must be cancelled immediately"
+    );
+    let taker_order = core
+        .ome()
+        .all()
+        .into_iter()
+        .find(|o| o.token_id == eth_down && o.order_id != resting_down_id)
+        .expect("new DOWN taker order must exist");
+    assert_eq!(taker_order.mode, FillPolicy::Taker);
+    assert_eq!(taker_order.maker_timeout_ms, 0);
+    assert_eq!(taker_order.status, OrderStatus::Filled);
+
+    let down_pos = core
+        .positions()
+        .open_positions()
+        .iter()
+        .find(|p| p.token_id == eth_down)
+        .expect("DOWN rescue position must be filled immediately");
+    assert_eq!(down_pos.shares, dec!(101));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

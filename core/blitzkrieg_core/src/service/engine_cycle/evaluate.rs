@@ -496,7 +496,13 @@ impl Core {
             // out (the clock is the caller's — the rule states a duration,
             // the kernel owns the time). Expired entries are dropped on
             // sight, and nothing about exits is slowed: only entries.
-            if let Some(&until) = self.policy_cooldowns.get(req.account_id.as_str()) {
+            let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req);
+            if is_hedge_taker_rescue {
+                self.retire_resting_maker_for_hedge_rescue(&req, now_ms);
+            }
+            if !is_hedge_taker_rescue
+                && let Some(&until) = self.policy_cooldowns.get(req.account_id.as_str())
+            {
                 if until > now_ms {
                     tracing::info!(target: "strategy",
                         "entry rejected: strategy={name} cause=policy.cooldown account={} \
@@ -533,7 +539,9 @@ impl Core {
                     crate::execution_policy::PolicyOutput,
                     crate::execution_policy::PolicyRefusal,
                 >,
-            > = if already_placed > 0 {
+            > = if is_hedge_taker_rescue {
+                None
+            } else if already_placed > 0 {
                 match &self.execution_policy {
                     Some(policy) => {
                         let account_id = req.account_id.as_str();
@@ -894,7 +902,7 @@ impl Core {
             // per-strategy caps partition it, but their sum needs its own
             // ceiling. The check ADDS a constraint; the RiskGate hard bounds
             // (kill switch, price band, per-order cap) are untouched.
-            if let Err(reason) = self.portfolio_limit_ok(&req) {
+            if !is_hedge_taker_rescue && let Err(reason) = self.portfolio_limit_ok(&req) {
                 self.stats
                     .note_strategy_limit_rejected(req.account_id.as_str());
                 let acc = self
@@ -908,7 +916,8 @@ impl Core {
                 tracing::info!(target: "strategy", "entry rejected: strategy={name} cause=limit.portfolioNotionalCap reason={reason}");
                 continue;
             }
-            if let Some(limit) = self.config.strategy_limits.get(&name).cloned()
+            if !is_hedge_taker_rescue
+                && let Some(limit) = self.config.strategy_limits.get(&name).cloned()
                 && let Err(reason) = self.strategy_limit_ok(&req, &limit, now_ms)
             {
                 // E9-c: the reason existed before but was discarded — bucket
@@ -963,9 +972,11 @@ impl Core {
             // `entry_maker` doctrine: a pure-maker package's leg carries the
             // OME's never-escalate clock (`maker_timeout_ms < 0` — see
             // `escalation_delay_ms`); an unfilled quote rests to the round's
-            // own end-of-life. Every other strategy keeps the configured
-            // maker→taker window, byte-identically.
-            let maker_timeout = if req.mode == crate::model::FillPolicy::Maker
+            // own end-of-life. An explicit Taker request (e.g. gap-fill-taker
+            // stop-loss hedge) executes immediately with `maker_timeout = 0`.
+            let maker_timeout = if req.mode == crate::model::FillPolicy::Taker {
+                0
+            } else if req.mode == crate::model::FillPolicy::Maker
                 || self
                     .engine
                     .as_ref()
@@ -1153,12 +1164,20 @@ impl Core {
         let mut cycle_placed: HashMap<(String, bool), u32> = HashMap::new();
         for (token, mut req) in tokens {
             let name = req.strategy.clone();
+            let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req);
+            if is_hedge_taker_rescue {
+                self.retire_resting_maker_for_hedge_rescue(&req, now_ms);
+            }
             let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
             let already_placed = cycle_placed
                 .get(&(req.account_id.as_str().to_string(), req_is_hedge))
                 .copied()
                 .unwrap_or(0);
-            let policy = self.execution_policy.clone();
+            let policy = if is_hedge_taker_rescue {
+                None
+            } else {
+                self.execution_policy.clone()
+            };
             let policy_verdict = policy.map(|policy| {
                 let account_id = req.account_id.as_str();
                 let open = self.positions.open_positions();
@@ -1467,7 +1486,7 @@ impl Core {
                 req.size = *approved;
             }
             // E16/#98 portfolio-level exposure cap (0 = off).
-            if let Err(reason) = self.portfolio_limit_ok(&req) {
+            if !is_hedge_taker_rescue && let Err(reason) = self.portfolio_limit_ok(&req) {
                 self.stats
                     .note_strategy_limit_rejected(req.account_id.as_str());
                 let acc = self
@@ -1481,7 +1500,8 @@ impl Core {
                 tracing::info!(target: "strategy", "entry rejected: strategy={name} cause=limit.portfolioNotionalCap reason={reason}");
                 continue;
             }
-            if let Some(limit) = self.config.strategy_limits.get(&name).cloned()
+            if !is_hedge_taker_rescue
+                && let Some(limit) = self.config.strategy_limits.get(&name).cloned()
                 && let Err(reason) = self.strategy_limit_ok(&req, &limit, now_ms)
             {
                 let bucket = if reason.contains("position cap") {
@@ -1533,9 +1553,11 @@ impl Core {
             // `entry_maker` doctrine: a pure-maker package's leg carries the
             // OME's never-escalate clock (`maker_timeout_ms < 0` — see
             // `escalation_delay_ms`); an unfilled quote rests to the round's
-            // own end-of-life. Every other strategy keeps the configured
-            // maker→taker window, byte-identically.
-            let maker_timeout = if req.mode == crate::model::FillPolicy::Maker
+            // own end-of-life. An explicit Taker request (e.g. gap-fill-taker
+            // stop-loss hedge) executes immediately with `maker_timeout = 0`.
+            let maker_timeout = if req.mode == crate::model::FillPolicy::Taker {
+                0
+            } else if req.mode == crate::model::FillPolicy::Maker
                 || self
                     .engine
                     .as_ref()

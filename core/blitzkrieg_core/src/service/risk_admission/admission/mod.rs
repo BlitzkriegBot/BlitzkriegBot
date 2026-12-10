@@ -440,7 +440,9 @@ impl Core {
         // inside or behind the spread are favorable pricing, not adverse
         // slippage. Exits and risk stop-losses are NEVER blocked here. In live
         // mode, a missing or empty opposite side of the book also fails closed.
+        let is_hedge_taker_rescue = entry_gates && self.is_hedge_taker_rescue(&req);
         if entry_gates
+            && !is_hedge_taker_rescue
             && !crate::risk::is_close_intent(&req.internal_key)
             && self.config.max_slippage_tolerance > Decimal::ZERO
         {
@@ -492,11 +494,6 @@ impl Core {
         // re-POSTing at full tick rate is exactly the rejection storm this
         // guards against. Manual attempts are only paused while the backoff
         // window is running (≤ 30s), never permanently abandoned.
-        let is_hedge_taker_rescue = entry_gates
-            && req.side == Side::Buy
-            && req.mode == FillPolicy::Taker
-            && crate::position::is_hedge_strategy(&req.strategy)
-            && self.is_naked_leg_requote(&req);
         if !is_hedge_taker_rescue
             && let Some(cd) = self.place_cooldowns.get(&req.internal_key)
             && now_ms < cd.next_ok_ms

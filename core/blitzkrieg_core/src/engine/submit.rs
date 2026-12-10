@@ -239,14 +239,17 @@ impl Engine {
                 // round has a large `time_left_sec`, so it stays waived; the block
                 // this actually stops is "too close to expiry", which by definition
                 // sits below the floor.
+                let force_hedge_rescue =
+                    sig.reason.starts_with("gap-fill-taker") && cand_round.time_left_sec >= 5;
                 let waived = block.exemptible()
-                    && self
-                        .strategy_gate_exemptions(&sig.strategy)
-                        .is_some_and(|e| {
-                            e.timing
-                                && cand_round.time_left_sec
-                                    >= e.timing_floor_sec(self.cfg.scanner.min_time_left_sec)
-                        });
+                    && (force_hedge_rescue
+                        || self
+                            .strategy_gate_exemptions(&sig.strategy)
+                            .is_some_and(|e| {
+                                e.timing
+                                    && cand_round.time_left_sec
+                                        >= e.timing_floor_sec(self.cfg.scanner.min_time_left_sec)
+                            }));
                 if !waived {
                     let mid = self
                         .book_snapshot(&sig.token_id)
@@ -439,7 +442,9 @@ impl Engine {
                 // `late-taker` is late_favorite's crossing entry. A post-only
                 // quote at the ask is rejected, and MakerThenTaker would
                 // rest before it crossed, so this reason is a taker fill.
-                mode: if sig.reason.starts_with("late-taker") {
+                mode: if sig.reason.starts_with("late-taker")
+                    || sig.reason.starts_with("gap-fill-taker")
+                {
                     crate::model::FillPolicy::Taker
                 } else if sig.reason.starts_with("late-maker")
                     || self.strategy_entry_maker(&sig.strategy)

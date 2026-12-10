@@ -689,24 +689,25 @@ impl Core {
             // share of UP plus one share of DOWN redeems exactly $1.
             // 跨账户双腿：分母只看本账户的对手腿（同一账本内赎回 $1，
             // 见 counterpart_pair_basis 的裁决注释）。
-            if let Some(paid) = self.counterpart_pair_basis(
-                &req.condition_id,
-                &req.asset,
-                &parse_direction(&req.direction),
-                &req.account_id,
-            ) {
+            // Pair strategies (`pair_*` / `atomic_batch`) enforce their own
+            // time-decay A+B ceiling and use A+B >= $1.00 symmetry completion
+            // in the final 90s as a stop-loss hedge to cap naked-leg risk, so
+            // the kernel must never reject their completion legs here.
+            if !is_pair_strategy
+                && let Some(paid) = self.counterpart_pair_basis(
+                    &req.condition_id,
+                    &req.asset,
+                    &parse_direction(&req.direction),
+                    &req.account_id,
+                )
+            {
                 let total = paid + req.price;
-                let exceeds = if is_pair_strategy {
-                    total >= Decimal::ONE
-                } else {
-                    total > Decimal::ONE
-                };
-                if exceeds {
+                if total > Decimal::ONE {
                     return Err(CoreError::new(
                         CoreErrorCode::RiskRejected,
                         format!(
                             "pair-cost cap: counterpart leg basis {paid}/share + buying at {} = \
-                             {total} >= $1.00 a pair redeems — refusing breakeven or losing merge",
+                             {total} > $1.00 a pair redeems — the merge would lock in a loss",
                             req.price
                         ),
                     ));
@@ -843,10 +844,11 @@ impl Core {
                 // and every other can_open reason (capacity, daily loss,
                 // cooldowns) still applies.
                 let pair_completion = reason.starts_with("Already in")
-                    && self
-                        .engine
-                        .as_ref()
-                        .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy))
+                    && (is_pair_strategy
+                        || self
+                            .engine
+                            .as_ref()
+                            .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy)))
                     && self.positions.open_positions().iter().any(|p| {
                         p.asset == req.asset
                             && p.condition_id == req.condition_id
@@ -1026,7 +1028,11 @@ impl Core {
         {
             let resting = self.ome.get(&resting_id);
             let differs = resting
-                .map(|o| o.price != req.price || (o.size - o.filled_size) != req.size)
+                .map(|o| {
+                    o.price != req.price
+                        || (o.size - o.filled_size) != req.size
+                        || o.mode != req.mode
+                })
                 .unwrap_or(true);
             if self.is_naked_leg_requote(&req) {
                 if differs {

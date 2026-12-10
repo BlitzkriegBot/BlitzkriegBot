@@ -493,7 +493,13 @@ impl Core {
         //    the strategy's own <1.00 decision). Per-share: one UP share plus
         //    one DOWN share redeems exactly $1.00. 跨账户双腿：分母只看本
         //    账户的对手腿（同一账本内赎回 $1）。
+        let is_pair_strategy = req.strategy.starts_with("pair_")
+            || self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_atomic_batch(&req.strategy));
         if req.side == Side::Buy
+            && !is_pair_strategy
             && let Some(paid) = self.counterpart_pair_basis(
                 &req.condition_id,
                 &req.asset,

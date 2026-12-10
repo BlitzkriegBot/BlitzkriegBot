@@ -3,7 +3,7 @@
   "version": "1.3.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "896600cd8d265f6d6bebe00c679d61c61c41daf9571b4a13872ac2cd379e95cf",
+  "sha256": "c8bfe082374a00251d04c6c4e2a083f8c8dea5a51f176fc65ee94c858aea6b3a",
   "author": "BlitzkriegBot",
   "description": "BTC mid-quote 5m pair-discount collector (Asset=BTC, max_pair_cost=0.982, entry_quote_mode=2, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
   "holds_to_settlement": true,

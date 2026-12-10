@@ -962,7 +962,7 @@ impl Core {
                     continue;
                 };
                 if holds_settlement(&pos) {
-                    if self.replay_sched() {
+                    if self.replay_sched() || pos.strategy.starts_with("pair_") {
                         continue;
                     }
                     let is_pair_leg = self.positions.open_positions().iter().any(|other| {

@@ -28,6 +28,11 @@ const PROFILE_META: Record<string, { title: string; subtitle: string; modeLabel:
     subtitle: '盘口中间价挂单，兼顾成交率与安全边际（默认主力）',
     modeLabel: 'mode=2',
   },
+  pair_passive_5m_maker: {
+    title: '保守买一档 (Passive)',
+    subtitle: '纯被动挂 best_bid，点差保护最强，适合高波动币种',
+    modeLabel: 'mode=3',
+  },
 }
 
 const loading = ref(false)
@@ -51,6 +56,7 @@ const draft = ref<HedgeConfigDoc>({
   profiles: [
     { name: 'pair_tight_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
     { name: 'pair_mid_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
+    { name: 'pair_passive_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
   ],
 })
 
@@ -192,7 +198,7 @@ onMounted(() => {
           对冲工作台
         </h1>
         <p class="text-xs text-muted mt-0.5">
-          独立预算池、独立风控阈值与 2 档标准配对策略（与方向性策略额度物理隔离）
+          独立预算池、独立风控阈值与 3 档标准配对策略（与方向性策略额度物理隔离）
         </p>
       </div>
       <div class="flex items-center gap-2">
@@ -319,7 +325,7 @@ onMounted(() => {
       </Card>
 
       <Card>
-        <CardHeader title="标准对冲档位 (2 档)" subtitle="按报价风格启停并勾选覆盖币种，取代 10 个重复单币种包" />
+        <CardHeader title="标准对冲档位 (3 档)" subtitle="按报价风格启停并勾选覆盖币种，取代 10 个重复单币种包" />
         <div class="p-4 space-y-3">
           <div
             v-for="(prof, idx) in draft.profiles"

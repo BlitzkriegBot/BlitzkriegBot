@@ -15,6 +15,15 @@ pub(crate) fn load_hedge_config(path: Option<&Path>) -> HedgeConfig {
                 cfg.profiles.retain(|prof| {
                     crate::service::STANDARD_HEDGE_PROFILES.contains(&prof.name.as_str())
                 });
+                for &std_name in crate::service::STANDARD_HEDGE_PROFILES {
+                    if !cfg.profiles.iter().any(|p| p.name == std_name) {
+                        cfg.profiles.push(crate::service::HedgeProfileConfig {
+                            name: std_name.to_string(),
+                            enabled: true,
+                            assets: "BTC,ETH,SOL,XRP".to_string(),
+                        });
+                    }
+                }
                 cfg
             }
             Err(_) => HedgeConfig::default(),

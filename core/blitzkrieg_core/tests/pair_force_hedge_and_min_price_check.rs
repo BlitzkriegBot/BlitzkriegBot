@@ -909,3 +909,37 @@ fn end_to_end_hedge_max_order_notional_shrinks_both_legs_symmetrically_instead_o
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn pair_passive_quotes_at_best_bid_and_emits_in_early_round() {
+    let passive_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../user_layer/strategies_lua/pair_passive_5m_maker");
+    let loaded = load_lua_package(&passive_dir).expect("pair_passive_5m_maker must load");
+    let mut a = LuaEngineAdapter::new(loaded.strategy, loaded.tunables)
+        .declare(loaded.holds_to_settlement, loaded.gate_exemptions)
+        .declare_atomic_batch(loaded.atomic_batch)
+        .declare_trailing_exit(loaded.trailing_exit)
+        .declare_entry_maker(loaded.entry_maker);
+
+    let markets = vec![market()];
+    // 2c-spread book where ask sum = 1.01, mid sum = 0.99, but best_bid sum = 0.97 <= 0.975.
+    let up_book = token_book(UP, dec!(0.49), dec!(0.51), NOW);
+    let down_book = token_book(DOWN, dec!(0.48), dec!(0.50), NOW);
+    let fresh = move |t: &str| match t {
+        UP => Some(up_book.clone()),
+        DOWN => Some(down_book.clone()),
+        _ => None,
+    };
+    // Early round (280s left): must NOT be starved by the removed 0.90 decay cap.
+    let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 280, NOW, &fresh);
+    let cands = a.find_candidates(&ctx);
+    assert_eq!(
+        cands.len(),
+        2,
+        "pair_passive_5m_maker must emit both legs at best_bid in early round: {cands:?}"
+    );
+    let up_px = cands.iter().find(|c| c.token_id == UP).unwrap().price;
+    let down_px = cands.iter().find(|c| c.token_id == DOWN).unwrap().price;
+    assert_eq!(up_px, dec!(0.49));
+    assert_eq!(down_px, dec!(0.48));
+}

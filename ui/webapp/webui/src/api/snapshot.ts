@@ -220,7 +220,7 @@ export type MarketType =
   | 'bot'
 
 export const MARKET_TYPE_LABELS: Record<MarketType, string> = {
-  prediction: '二元预测市场',
+  prediction: '事件合约',
   spot: '现货市场',
   margin: '杠杆现货',
   futures: '合约市场',

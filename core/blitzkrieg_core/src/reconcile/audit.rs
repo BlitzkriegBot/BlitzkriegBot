@@ -160,11 +160,15 @@ pub fn audit_accounting(input: &AuditInput, anchor: Option<&CashIdentity>) -> Au
     let id = &input.identity;
     let mut checks: Vec<AuditCheck> = Vec::with_capacity(2);
 
-    // 1) The ledger's own cash identity.
+    // 1) The ledger's own cash identity. User withdrawals can legitimately
+    // lower venue balance below resting reservations (`unfunded_reserved > 0`),
+    // so report it for visibility without marking it a structural trading halt:
+    // `available()` already floors at zero and naturally blocks unaffordable buys.
+    // A broken/missing ledger with zero unfunded reservation remains structural.
     checks.push(AuditCheck {
         name: "cash_identity".into(),
         ok: input.ledger_balanced && input.unfunded_reserved <= AUDIT_TOL_USD,
-        structural: true,
+        structural: !input.ledger_balanced && input.unfunded_reserved == Decimal::ZERO,
         expected: Decimal::ZERO,
         actual: input.unfunded_reserved,
         drift: input.unfunded_reserved,

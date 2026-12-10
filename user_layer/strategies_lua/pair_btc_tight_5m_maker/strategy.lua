@@ -286,9 +286,17 @@ local function read_config()
     min_pair_shares = dec_param(p, "min_pair_shares", { m = 1, s = 0 }),
     min_time_left_sec = int_param(p, "min_time_left_sec", 30),
     -- Entry window: only the FIRST `entry_window` fraction of the round may
-    -- arm a NEW pair attempt (0 = the whole round). Read as an exact integer
-    -- percent so the comparison never touches floats.
-    entry_window_pct = int_param(p, "entry_window", 50),
+    -- arm a NEW pair attempt (0 = the whole round). Accepts either a decimal
+    -- fraction in (0, 1] (e.g. "0.6" -> 60%) or an integer percent (1..100).
+    entry_window_pct = (function()
+      local raw = p["entry_window"]
+      if type(raw) ~= "string" then return 50 end
+      local n = tonumber(raw)
+      if n == nil or n < 0 then return 50 end
+      if n > 0 and n <= 1 then return math.floor(n * 100 + 0.5) end
+      if n > 100 then return 100 end
+      return math.floor(n + 0.5)
+    end)(),
     -- The round's total length, the hot_side_momentum precedent: bk.round()
     -- carries only `time_left_sec`, so progress needs the declared total
     -- (900 = the 15m wheel; a 5m family sets 300 via --round-sec).
@@ -450,7 +458,7 @@ function bk_evaluate()
     end
   end
   local can_enter = round.time_left_sec >= cfg.min_time_left_sec
-    and rate ~= nil and exponent ~= nil
+    and (cfg.entry_quote_mode ~= 0 or (rate ~= nil and exponent ~= nil))
 
   -- The in-round entry window: a NEW pair attempt needs time_left strictly
   -- past the window's floor — `(100 − pct)%` of the round still to run.
@@ -494,33 +502,32 @@ function bk_evaluate()
             if gap.m > 0 then
               local a = dec_parse(leg.book.best_ask)
               if a and a.m > 0 then
-                local f = fee_per_share(a, rate, exponent)
-                if f then
-                  -- Incremental all-in per share: ask + fee, redeeming $1
-                  -- against a sunk-cost counterpart share. The TEST stays on
-                  -- the ask (the cost ceiling); the quote below can only fill
-                  -- cheaper — and an at-ask quote would be refused at POST
-                  -- like any other (#464), so the top-up rests under the ask
-                  -- under the SAME fill-path policy as a fresh pair.
-                  local total = dec_add(a, f)
-                  if dec_cmp(total, cfg.max_top_up_cost) < 0 then
-                    local leg_bid = dec_parse(leg.book.best_bid)
-                    local quote = maker_quote(leg_bid, a, cfg)
-                    if quote then
-                      entries[#entries + 1] = {
-                        token = leg.side == "up" and m.up_token or m.down_token,
-                        price = dec_fmt(quote),
-                        shares = dec_fmt(dec_floor2(gap)),
-                        reason = string.format(
-                          "gap-fill %s leg: %.2f held vs %.2f counterpart, top up %s at %s (cost %s vs $1)",
-                          leg.side,
-                          leg.held.m / POW10[leg.held.s],
-                          leg.other.m / POW10[leg.other.s],
-                          quote_label(cfg),
-                          dec_fmt(quote), dec_fmt(total)
-                        ),
-                      }
-                    end
+                local leg_bid = dec_parse(leg.book.best_bid)
+                local quote = maker_quote(leg_bid, a, cfg)
+                if quote then
+                  local total
+                  if cfg.entry_quote_mode == 0 then
+                    local f = fee_per_share(a, rate, exponent)
+                    if f then total = dec_add(a, f) end
+                  else
+                    -- Post-only maker legs pay 0% maker fee: the exact realized
+                    -- incremental cost of a filled top-up is its resting quote.
+                    total = quote
+                  end
+                  if total and dec_cmp(total, cfg.max_top_up_cost) < 0 then
+                    entries[#entries + 1] = {
+                      token = leg.side == "up" and m.up_token or m.down_token,
+                      price = dec_fmt(quote),
+                      shares = dec_fmt(dec_floor2(gap)),
+                      reason = string.format(
+                        "gap-fill %s leg: %.2f held vs %.2f counterpart, top up %s at %s (cost %s vs $1)",
+                        leg.side,
+                        leg.held.m / POW10[leg.held.s],
+                        leg.other.m / POW10[leg.other.s],
+                        quote_label(cfg),
+                        dec_fmt(quote), dec_fmt(total)
+                      ),
+                    }
                   end
                 end
               end
@@ -537,62 +544,62 @@ function bk_evaluate()
         if au and ad and au.m > 0 and ad.m > 0
           and dec_cmp(au, cfg.min_leg_price) >= 0 and dec_cmp(au, cfg.max_leg_price) <= 0
           and dec_cmp(ad, cfg.min_leg_price) >= 0 and dec_cmp(ad, cfg.max_leg_price) <= 0 then
-          local fu = fee_per_share(au, rate, exponent)
-          local fd = fee_per_share(ad, rate, exponent)
-          if fu and fd then
-            -- All-in cost per pair: both asks + both entry fees. The merge
-            -- redeems $1.00, so the locked edge is 1 − total. The TEST stays
-            -- on the asks (the worst case); the quotes below can only fill
-            -- cheaper.
-            local total = dec_add(dec_add(au, ad), dec_add(fu, fd))
-            if dec_cmp(total, cfg.max_pair_cost) < 0 then
+          local bu_bid = dec_parse(bu.best_bid)
+          local bd_bid = dec_parse(bd.best_bid)
+          local qu = maker_quote(bu_bid, au, cfg)
+          local qd = maker_quote(bd_bid, ad, cfg)
+          if qu and qd then
+            local total
+            if cfg.entry_quote_mode == 0 then
+              local fu = fee_per_share(au, rate, exponent)
+              local fd = fee_per_share(ad, rate, exponent)
+              if fu and fd then
+                total = dec_add(dec_add(au, ad), dec_add(fu, fd))
+              end
+            else
+              -- Post-only maker quotes pay 0% maker fee and never escalate to
+              -- taker: the exact realized pair cost when both legs fill is
+              -- qu + qd (redeeming $1.00 on MERGE).
+              total = dec_add(qu, qd)
+            end
+            if total and dec_cmp(total, cfg.max_pair_cost) < 0 then
               local du = dec_parse(bu.ask_depth)
               local dd = dec_parse(bd.ask_depth)
               if du and dd and du.m > 0 and dd.m > 0 then
                 local shares = dec_floor2(dec_cmp(du, dd) < 0 and du or dd)
                 if dec_cmp(shares, cfg.min_pair_shares) >= 0 then
-                  -- v1.3 fill path: quote each leg where a post-only buy can
-                  -- actually REST (strictly under its ask — #464 refuses the
-                  -- at-ask POST). A leg with no restable quote skips the
-                  -- whole attempt: a pair leg is worthless naked.
-                  local bu_bid = dec_parse(bu.best_bid)
-                  local bd_bid = dec_parse(bd.best_bid)
-                  local qu = maker_quote(bu_bid, au, cfg)
-                  local qd = maker_quote(bd_bid, ad, cfg)
-                  if qu and qd then
-                    local edge_pct = ((1 - total.m / POW10[total.s]) * 100)
-                    local template = "pair %s (%s+%s+fee) vs $1, edge %.2f%%, maker %s, %ds left"
-                    entries[#entries + 1] = {
-                      token = m.up_token,
-                      price = dec_fmt(qu),
-                      shares = dec_fmt(shares),
-                      reason = string.format(
-                        template,
-                        dec_fmt(total),
-                        dec_fmt(au), dec_fmt(ad),
-                        edge_pct,
-                        quote_label(cfg),
-                        round.time_left_sec
-                      ),
-                    }
-                    entries[#entries + 1] = {
-                      token = m.down_token,
-                      price = dec_fmt(qd),
-                      shares = dec_fmt(shares),
-                      reason = string.format(
-                        template,
-                        dec_fmt(total),
-                        dec_fmt(au), dec_fmt(ad),
-                        edge_pct,
-                        quote_label(cfg),
-                        round.time_left_sec
-                      ),
-                    }
-                    -- One attempt per condition per round: the declared share
-                    -- count carries the size, a rejected attempt is not retried
-                    -- into the same book.
-                    armed[m.condition_id] = slot
-                  end
+                  local edge_pct = ((1 - total.m / POW10[total.s]) * 100)
+                  local template = "pair %s (%s+%s) vs $1, edge %.2f%%, maker %s, %ds left"
+                  entries[#entries + 1] = {
+                    token = m.up_token,
+                    price = dec_fmt(qu),
+                    shares = dec_fmt(shares),
+                    reason = string.format(
+                      template,
+                      dec_fmt(total),
+                      dec_fmt(qu), dec_fmt(qd),
+                      edge_pct,
+                      quote_label(cfg),
+                      round.time_left_sec
+                    ),
+                  }
+                  entries[#entries + 1] = {
+                    token = m.down_token,
+                    price = dec_fmt(qd),
+                    shares = dec_fmt(shares),
+                    reason = string.format(
+                      template,
+                      dec_fmt(total),
+                      dec_fmt(qu), dec_fmt(qd),
+                      edge_pct,
+                      quote_label(cfg),
+                      round.time_left_sec
+                    ),
+                  }
+                  -- One attempt per condition per round: the declared share
+                  -- count carries the size, a rejected attempt is not retried
+                  -- into the same book.
+                  armed[m.condition_id] = slot
                 end
               end
             end
@@ -665,13 +672,15 @@ function bk_thesis_death(h)
     return false
   end
   local other_fee = { m = 0, s = 0 }
-  local fees = bk.fees()
-  if fees ~= nil then
-    local rate = dec_parse(fees.rate)
-    local exponent = fees.exponent
-    if rate ~= nil and rate.m >= 0 and type(exponent) == "number" and exponent >= 0 then
-      local f = fee_per_share(other_ask, rate, exponent)
-      if f ~= nil then other_fee = f end
+  if cfg.entry_quote_mode == 0 then
+    local fees = bk.fees()
+    if fees ~= nil then
+      local rate = dec_parse(fees.rate)
+      local exponent = fees.exponent
+      if rate ~= nil and rate.m >= 0 and type(exponent) == "number" and exponent >= 0 then
+        local f = fee_per_share(other_ask, rate, exponent)
+        if f ~= nil then other_fee = f end
+      end
     end
   end
   local combined = dec_add(dec_add(entry_px, other_ask), other_fee)

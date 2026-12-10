@@ -11,7 +11,7 @@
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 90
+    "timing_min_time_left_sec": 15
   },
   "tunables": {
     "min_px": {

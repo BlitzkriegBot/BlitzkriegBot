@@ -3,7 +3,7 @@
   "version": "1.3.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "fadfe16cf2dbbb7a6aa2a50709eaac820bd1f4321785beb01b0db40230f31a35",
+  "sha256": "0ff06d0e70e6314845464e1195e5dd37c8c97513afe3f5f1da3c9bf0f85a82b5",
   "author": "BlitzkriegBot",
   "description": "XRP tight 5m pair-discount collector (Asset=XRP, max_pair_cost=0.985, entry_quote_mode=1, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
   "holds_to_settlement": true,

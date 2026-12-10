@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "87316247abf98a691655e60ee23f65504700d4945c2c0a35e7e6003649b4a315",
+  "sha256": "37c89d56936122352a8f72fc1f2e3357449873c97510ee56082a8c79907f6c44",
   "author": "BlitzkriegBot",
   "description": "30d-verified Elevated-Vol 5m Maker (Asset=SOL, Dir=BOTH): enters 0.80-0.94 during 20-105s left when vol60 >= 20.0 and s_open >= 15.0 and sr60 >= 4.0. 30d blind: n=60, WR=96.7%, PF=3.90, Net=+$74, DD=$15, z=+1.86σ.",
   "holds_to_settlement": true,
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "105",
+      "default": "50",
       "min": "30",
       "max": "280"
     },

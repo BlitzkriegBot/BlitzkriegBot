@@ -299,7 +299,7 @@ function bk_evaluate()
     local min_px = num_param(params, "min_px", 0.84)
     local max_px = num_param(params, "max_px", 0.95)
     local min_tl = int_param(params, "min_time_left", 30)
-    local max_tl = int_param(params, "max_time_left", 120)
+    local max_tl = int_param(params, "max_time_left", 60)
     local max_spread = num_param(params, "max_spread", 0.03)
 
     local markets = bk.markets()

@@ -3,7 +3,7 @@
   "version": "0.5.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "6aec37a17e66fc8b00b3ac0d8ca2bb4a41e17a7bb56055f0f51d660eabd470d6",
+  "sha256": "267ddaa77d395901a697c922f9a6fe5eba8585a1d52c7a56cac71238162d7152",
   "author": "BlitzkriegBot",
   "description": "30d-verified Panic-Regime 5m Maker (Asset=ETH, Dir=BOTH): enters 0.75-0.90 during 20-105s left when vol60 >= 28.0 and s_open >= 20.0 and sr60 >= 0.0. 30d blind: n=29, WR=96.6%, PF=5.31, Net=+$67, DD=$16, z=+1.66σ.",
   "holds_to_settlement": true,
@@ -34,7 +34,7 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "105",
+      "default": "50",
       "min": "30",
       "max": "280"
     },

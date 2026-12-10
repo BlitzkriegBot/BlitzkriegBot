@@ -118,18 +118,21 @@ pub struct ExitConfig {
     /// ONE answer, and the 30–60 s band where a stop could still act while the
     /// profit side was already blind is stated here rather than implied.
     pub max_book_age_sec: i64,
-    /// Conditional stop-loss time-window guard (default `60`s; `0` disables):
-    /// suppress protective `StopLoss` when `time_left_sec` is below this
-    /// threshold so the bot does not dump into hollow last-minute bid books.
+    /// Conditional stop-loss time-window guard (default `0` = disabled):
+    /// when `> 0`, suppress protective `StopLoss` when `time_left_sec` is below
+    /// this threshold. Disabled by default so late-round positions are never
+    /// silently prevented from honoring `holder_stop_pct` / `stop_loss_pct`.
     pub stop_min_time_left_sec: i64,
-    /// Conditional stop-loss spread guard (default `$0.05`; `0` disables):
+    /// Conditional stop-loss spread guard (default `0` = disabled): when `> 0`,
     /// suppress protective `StopLoss` when the live two-sided book spread
-    /// (`best_ask - best_bid`) exceeds this dollar width.
+    /// (`best_ask - best_bid`) exceeds this dollar width. Disabled by default
+    /// because crashing binary books widen naturally while `max_bid_wick_pct`
+    /// already filters single-sided wick dislocation.
     pub stop_max_spread: Decimal,
-    /// Conditional stop-loss thesis-death guard (default `true`; `false`
-    /// disables): when `true`, `Core::run_exit_checks` only admits `StopLoss`
-    /// if live spot momentum has actually moved against the position's
-    /// direction (filtering out pure orderbook whipsaw).
+    /// Conditional stop-loss thesis-death guard (default `false` = disabled):
+    /// when `true`, `Core::run_exit_checks` only admits `StopLoss` if live spot
+    /// momentum has moved against the position's direction. Disabled by default
+    /// so a lagging spot feed never silently vetoes an active stop-loss.
     pub stop_require_spot_flip: bool,
 }
 
@@ -144,14 +147,11 @@ pub(super) const QUOTE_TRUST_SEC: i64 = 30;
 /// while a remembered price has no one standing behind it.
 pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
-/// Default percentage stop width for hold-to-settlement strategies (`60%` —
-/// guarded by the 3 conditional stop-loss filters: `stop_min_time_left_sec = 60`,
-/// `stop_max_spread = $0.05`, and `stop_require_spot_flip = true`).
-/// 472-round live archive replay showed that `60%` with conditional guards
-/// matches pure `0%` hold-to-settlement net PnL while cutting catastrophic
-/// mid-round thesis-death drawdowns with near-zero false stops.
-/// Operators can still set `0%` (pure hold-to-settlement) or another width hot
-/// via `risk.setExit`.
+/// Default percentage stop width for hold-to-settlement strategies (`60%`).
+/// Conditional stop-loss filters (`stop_min_time_left_sec`, `stop_max_spread`,
+/// `stop_require_spot_flip`) default to disabled so an active stop-loss is
+/// never silently vetoed during late-round crashes; operators can still tune
+/// `holder_stop_pct` or opt into any conditional guard hot via `risk.setExit`.
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
 impl ExitConfig {
@@ -265,9 +265,9 @@ impl Default for ExitConfig {
             // has not filled within one round-trip stops queueing and crosses.
             exit_maker_timeout_ms: 250,
             max_book_age_sec: BOOK_TRUST_SEC,
-            stop_min_time_left_sec: 60,
-            stop_max_spread: dec!(0.05),
-            stop_require_spot_flip: true,
+            stop_min_time_left_sec: 0,
+            stop_max_spread: Decimal::ZERO,
+            stop_require_spot_flip: false,
         }
     }
 }

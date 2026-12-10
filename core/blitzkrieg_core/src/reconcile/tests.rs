@@ -473,18 +473,77 @@ fn reservation_total_mismatch_is_caught() {
     assert_eq!(c.drift, dec!(2));
 }
 
-/// A ledger whose reserved exceeds its balance fails the local identity.
+/// An unfunded reservation (for example after a user withdraws exchange funds
+/// while a BUY rests) is surfaced on `cash_identity` for visibility but must
+/// not trigger a structural trading halt (`available()` already floors at zero).
 #[test]
-fn unbalanced_ledger_is_structural() {
+fn unfunded_reserved_does_not_halt_entries() {
     let mut input = clean_input();
     input.ledger_balanced = false;
     input.unfunded_reserved = dec!(10);
     let r = audit_accounting(&input, None);
-    assert!(r.structural_failure);
-    assert!(r.halt_entries);
+    assert!(!r.ok);
+    assert!(!r.structural_failure);
+    assert!(!r.halt_entries);
     let c = r.checks.iter().find(|c| c.name == "cash_identity").unwrap();
     assert!(!c.ok);
     assert_eq!(c.drift, dec!(10));
+}
+
+/// Regression: a live BUY order with a real ledger reservation that receives a
+/// partial gap fill AND disappears from `open_order_ids` in the same sweep must
+/// atomically book the position, retire the full reservation to zero, mark the
+/// order Cancelled, and leave the accounting audit clean with zero drift.
+#[test]
+fn reconcile_partial_gap_fill_and_vanish_books_position_and_clears_reservation() {
+    let mut core = new_core();
+    core.accounts.active_ledger_mut().seed(dec!(100));
+    let mut r = req("k-partial-vanish", dec!(25.5));
+    r.price = dec!(0.60);
+    let (core_id, _) = core.place_pending(r, 1).unwrap();
+    core.bind_venue(&core_id, "v-pv".into(), 2).unwrap();
+    assert_eq!(core.accounts.active_ledger().reserved(), dec!(15.30));
+
+    let snap = VenueSnapshot {
+        open_order_ids: vec![],
+        trades: vec![VenueTrade {
+            venue_order_id: "v-pv".into(),
+            trade_id: "t-pv".into(),
+            token_id: "tok".into(),
+            side: Side::Buy,
+            size: dec!(25),
+            price: dec!(0.60),
+            ts_ms: 3,
+            tx_hash: None,
+            maker: Some(true),
+            account: Some(crate::model::default_account_id()),
+            venue_fee_usd: None,
+        }],
+        now_ms: 4,
+    };
+    let report = core.reconcile(snap).unwrap();
+    assert!(
+        report
+            .actions
+            .iter()
+            .any(|a| matches!(a, ReconcileAction::FilledGap { .. }))
+    );
+    assert!(
+        report
+            .actions
+            .iter()
+            .any(|a| matches!(a, ReconcileAction::MarkedCancelled { .. }))
+    );
+    assert_eq!(
+        core.ome.get(&core_id).unwrap().status,
+        OrderStatus::Cancelled
+    );
+    assert_eq!(core.accounts.active_ledger().reserved(), Decimal::ZERO);
+    assert_eq!(core.positions.open_positions().len(), 1);
+    assert_eq!(core.positions.open_positions()[0].shares, dec!(25));
+    let audit = core.run_accounting_audit(5);
+    assert!(audit.ok, "audit must pass with zero drift: {}", audit.note);
+    assert!(!core.audit_blocks_entries());
 }
 
 /// Authoritative `venue_fee_usd` on a venue trade flows through `reconcile`

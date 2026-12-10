@@ -603,3 +603,81 @@ function bk_evaluate()
   end
   return { entries = entries, exits = exits, breaks = {} }
 end
+
+-- THESIS DEATH DECLARATION
+--   entry thesis : pair-discount collector — hold equal UP+DOWN shares at combined cost < max_pair_cost to MERGE for $1.00
+--   death cond 1 : naked leg (held_shares > counterpart_shares) whose counterpart ask + fee + entry_price >= max_top_up_cost (discount vanished)
+--   death cond 2 : naked leg with missing/stale counterpart book or invalid ask (cannot price or complete hedge)
+--   death cond 3 : naked leg after the round's min_time_left_sec floor (top-up window closed, unhedged remainder stranded)
+--   enforcement  : runtime-injected thesis_death_exit (complete hedged pairs return false and continue to MERGE)
+
+function bk_thesis_death(h)
+  if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
+    return false
+  end
+  local mine = dec_parse(h.shares)
+  if mine == nil or mine.m <= 0 then
+    return false
+  end
+
+  local cfg = read_config()
+  local counterpart = nil
+  for _, m in ipairs(bk.markets()) do
+    if m.condition_id == h.condition_id then
+      if m.up_token == h.token_id then
+        counterpart = m.down_token
+      elseif m.down_token == h.token_id then
+        counterpart = m.up_token
+      end
+      break
+    end
+  end
+  if counterpart == nil then
+    return false
+  end
+
+  -- Complete paired position: $1.00 MERGE payout is already locked in.
+  local other_held = held_shares(counterpart)
+  if dec_cmp(other_held, mine) >= 0 then
+    return false
+  end
+
+  -- Naked leg after the top-up time floor: pair can no longer be completed.
+  local round = bk.round()
+  if round ~= nil and type(round.time_left_sec) == "number"
+    and round.time_left_sec < cfg.min_time_left_sec then
+    return true
+  end
+
+  -- Counterpart book missing or stale while leg is unhedged.
+  local other_book = bk.book(counterpart)
+  if other_book == nil or other_book.fresh ~= true then
+    return true
+  end
+  local other_ask = dec_parse(other_book.best_ask)
+  if other_ask == nil or other_ask.m <= 0 then
+    return true
+  end
+
+  -- Pair discount vanished: entry_price + counterpart_ask + fee >= max_top_up_cost.
+  local entry_px = dec_parse(h.entry_price)
+  if entry_px == nil or entry_px.m <= 0 then
+    return false
+  end
+  local other_fee = { m = 0, s = 0 }
+  local fees = bk.fees()
+  if fees ~= nil then
+    local rate = dec_parse(fees.rate)
+    local exponent = fees.exponent
+    if rate ~= nil and rate.m >= 0 and type(exponent) == "number" and exponent >= 0 then
+      local f = fee_per_share(other_ask, rate, exponent)
+      if f ~= nil then other_fee = f end
+    end
+  end
+  local combined = dec_add(dec_add(entry_px, other_ask), other_fee)
+  if dec_cmp(combined, cfg.max_top_up_cost) >= 0 then
+    return true
+  end
+
+  return false
+end

@@ -3,7 +3,7 @@
   "version": "1.3.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "2c56c39a042274702dd327067cb4154b2e8be348ce8ff31f2a268ef4c5bc8f73",
+  "sha256": "5f1ed741e927b11cfebef1a15e132db13f06077419503995105ed1c23008adac",
   "author": "BlitzkriegBot",
   "description": "BTC+ETH passive-bid 5m pair-discount collector (Asset=MAJ, max_pair_cost=0.980, entry_quote_mode=3, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
   "holds_to_settlement": true,

@@ -3,7 +3,7 @@
   "version": "1.3.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "ea1b50bd5978a6e120448af11998648c2b8790b77cb36b78579e3f5aa85f605b",
+  "sha256": "3a1b230af6027e5662fd9d3c241e2f9834c0e0295f5dea46f711bcdd5ade34f0",
   "author": "BlitzkriegBot",
   "description": "ETH mid-quote 5m pair-discount collector (Asset=ETH, max_pair_cost=0.982, entry_quote_mode=2, 5m round): buys both UP and DOWN legs when ask_UP + ask_DOWN + fees < max_pair_cost and merges for $1.00.",
   "holds_to_settlement": true,

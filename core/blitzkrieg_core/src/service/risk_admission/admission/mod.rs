@@ -492,7 +492,13 @@ impl Core {
         // re-POSTing at full tick rate is exactly the rejection storm this
         // guards against. Manual attempts are only paused while the backoff
         // window is running (≤ 30s), never permanently abandoned.
-        if let Some(cd) = self.place_cooldowns.get(&req.internal_key)
+        let is_hedge_taker_rescue = entry_gates
+            && req.side == Side::Buy
+            && req.mode == FillPolicy::Taker
+            && crate::position::is_hedge_strategy(&req.strategy)
+            && self.is_naked_leg_requote(&req);
+        if !is_hedge_taker_rescue
+            && let Some(cd) = self.place_cooldowns.get(&req.internal_key)
             && now_ms < cd.next_ok_ms
         {
             return Err(crate::model::CoreError::new(
@@ -829,7 +835,10 @@ impl Core {
                     "hedge cockpit disabled",
                 ));
             }
-            if is_hedge_req && self.hedge_config.max_order_notional_usd > Decimal::ZERO {
+            if is_hedge_req
+                && !is_hedge_taker_rescue
+                && self.hedge_config.max_order_notional_usd > Decimal::ZERO
+            {
                 let order_notional = req.price * req.size;
                 if order_notional > self.hedge_config.max_order_notional_usd {
                     return Err(CoreError::new(
@@ -841,7 +850,7 @@ impl Core {
                     ));
                 }
             }
-            if is_hedge_req && self.hedge_config.max_positions > 0 {
+            if is_hedge_req && !is_hedge_taker_rescue && self.hedge_config.max_positions > 0 {
                 let hedge_live = self
                     .positions
                     .open_positions()
@@ -859,7 +868,10 @@ impl Core {
                     ));
                 }
             }
-            if is_hedge_req && self.hedge_config.max_positions_per_asset > 0 {
+            if is_hedge_req
+                && !is_hedge_taker_rescue
+                && self.hedge_config.max_positions_per_asset > 0
+            {
                 let hedge_asset_live = self
                     .positions
                     .open_positions()
@@ -886,33 +898,25 @@ impl Core {
                 now_ms,
             ) {
                 // PAIR-COMPLETION exemption (hold-to-settlement strategies
-                // only): the one-position-per-asset gate would reject the
-                // second leg of a complete set, but UP + DOWN of the SAME
-                // condition is market-neutral — the pair pays $1 at settlement
-                // regardless of the outcome, so it is not a doubling of
-                // exposure. The override is deliberately narrow: only the
-                // specific "Already in {asset}" rejection, only for a strategy
-                // that declared hold-to-settlement, only against a position
-                // it already holds on the SAME condition — either the
-                // OPPOSITE leg (the second leg of a fresh pair) or a TOP-UP
-                // of a partially-filled leg toward its counterpart (the
-                // gap-fill loop; the opened position itself is the evidence
-                // of the incomplete pair). Same-direction stacking across
-                // conditions and multi-condition exposure remain rejected,
-                // and every other can_open reason (capacity, daily loss,
-                // cooldowns) still applies.
-                let pair_completion = reason.starts_with("Already in")
+                // only): the one-position-per-asset / max-positions gate would
+                // reject the second leg or partial-fill remainder of a complete
+                // set, but UP + DOWN of the SAME condition is market-neutral —
+                // the pair pays $1 at settlement regardless of the outcome, so
+                // it is not a doubling of exposure.
+                let pair_completion = (reason.starts_with("Already in")
+                    || reason.starts_with("Max positions"))
                     && (is_pair_strategy
                         || self
                             .engine
                             .as_ref()
                             .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy)))
-                    && self.positions.open_positions().iter().any(|p| {
-                        p.asset == req.asset
-                            && p.condition_id == req.condition_id
-                            && p.strategy == req.strategy
-                            && (p.direction != direction || p.shares < req.size)
-                    });
+                    && (self.is_naked_leg_requote(&req)
+                        || self.positions.open_positions().iter().any(|p| {
+                            p.asset == req.asset
+                                && p.condition_id == req.condition_id
+                                && p.strategy == req.strategy
+                                && (p.direction != direction || p.shares < req.size)
+                        }));
                 if !pair_completion {
                     return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                 }
@@ -920,7 +924,7 @@ impl Core {
                     strategy = %req.strategy,
                     asset = %req.asset,
                     direction = req.direction,
-                    "pair-completion entry allowed past the one-per-asset gate (hold-to-settlement)"
+                    "pair-completion entry allowed past capacity gate (hold-to-settlement)"
                 );
             }
             // Same-direction per-round correlation cap: prevents multiple
@@ -1080,46 +1084,55 @@ impl Core {
         // keeps today's dedup refusal byte-identically. The predicate sits
         // AFTER every refusal gate above, so a doomed retry never cancels
         // the resting order it meant to replace.
-        if entry_gates
-            && req.side == Side::Buy
-            && let Some(resting_id) = self.ome.live_id_for(&req.internal_key)
-        {
-            let resting = self.ome.get(&resting_id);
-            let differs = resting
-                .map(|o| {
-                    o.price != req.price
-                        || (o.size - o.filled_size) != req.size
-                        || o.mode != req.mode
-                })
-                .unwrap_or(true);
-            if self.is_naked_leg_requote(&req) {
-                if differs {
-                    tracing::info!(
-                        strategy = %req.strategy,
-                        token = %req.token_id,
-                        resting = %resting_id,
-                        price = %req.price,
-                        size = %req.size,
-                        "pair completion gap-fill: retiring the resting leg order, \
-                         the requote replaces it (same internal key, one live order)"
-                    );
-                    // #185: the intent row still names the order being
-                    // retired. Supersede it BEFORE the cancel, so a duplicate
-                    // replays the REPLACEMENT (recorded below), never the dead
-                    // id; a failed cancel leaves the row re-claimable and the
-                    // retry finds the resting order here again.
-                    self.supersede_intent(&req, now_ms);
-                    self.cancel(&resting_id, now_ms)?;
-                } else {
-                    let (id, status) = resting
-                        .map(|o| (o.order_id.clone(), o.status))
-                        .expect("looked up above");
-                    return Ok(PlaceOutcome {
-                        order_id: id,
-                        status,
-                        rejection: None,
-                    });
+        if entry_gates && req.side == Side::Buy {
+            if let Some(resting_id) = self.ome.live_id_for(&req.internal_key) {
+                let resting = self.ome.get(&resting_id);
+                let differs = resting
+                    .map(|o| {
+                        o.price != req.price
+                            || (o.size - o.filled_size) != req.size
+                            || o.mode != req.mode
+                    })
+                    .unwrap_or(true);
+                if self.is_naked_leg_requote(&req) {
+                    if differs {
+                        tracing::info!(
+                            strategy = %req.strategy,
+                            token = %req.token_id,
+                            resting = %resting_id,
+                            price = %req.price,
+                            size = %req.size,
+                            "pair completion gap-fill: retiring the resting leg order, \
+                             the requote replaces it (same internal key, one live order)"
+                        );
+                        // #185: the intent row still names the order being
+                        // retired. Supersede it BEFORE the cancel, so a duplicate
+                        // replays the REPLACEMENT (recorded below), never the dead
+                        // id; a failed cancel leaves the row re-claimable and the
+                        // retry finds the resting order here again.
+                        self.supersede_intent(&req, now_ms);
+                        self.cancel(&resting_id, now_ms)?;
+                    } else {
+                        let (id, status) = resting
+                            .map(|o| (o.order_id.clone(), o.status))
+                            .expect("looked up above");
+                        return Ok(PlaceOutcome {
+                            order_id: id,
+                            status,
+                            rejection: None,
+                        });
+                    }
                 }
+            } else if self.is_naked_leg_requote(&req) {
+                tracing::info!(
+                    strategy = %req.strategy,
+                    token = %req.token_id,
+                    price = %req.price,
+                    size = %req.size,
+                    "pair completion gap-fill: superseding prior dead leg intent \
+                     (no live resting order, naked counterpart remains)"
+                );
+                self.supersede_intent(&req, now_ms);
             }
         }
 

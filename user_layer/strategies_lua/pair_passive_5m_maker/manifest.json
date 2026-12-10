@@ -3,7 +3,7 @@
   "version": "1.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "128c965cc5021189553d015d0bf5fd855f8348128111e7a37f5895226ab09d8b",
+  "sha256": "95bb6ec0a31b406fc28d1ec0a6bfb16e293ad7882d7988e775abee5ed4903b03",
   "author": "BlitzkriegBot",
   "description": "Unified multi-asset passive-bid 5m pair-discount collector (entry_quote_mode=3, best_bid, configurable assets).",
   "holds_to_settlement": true,

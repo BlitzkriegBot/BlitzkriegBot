@@ -37,6 +37,7 @@ const PROFILE_META: Record<string, { title: string; subtitle: string; modeLabel:
 
 const loading = ref(false)
 const saving = ref(false)
+const togglingEnabled = ref(false)
 const errorMsg = ref<string | null>(null)
 const saveOkMsg = ref<string | null>(null)
 const status = ref<HedgeStatusDoc | null>(null)
@@ -106,6 +107,47 @@ async function saveConfig() {
   }
 }
 
+async function toggleMasterSwitch(next: boolean) {
+  if (togglingEnabled.value) return
+  const prev = draft.value.enabled
+  draft.value.enabled = next
+  togglingEnabled.value = true
+  errorMsg.value = null
+  try {
+    const base = status.value?.config
+    const payload: HedgeConfigDoc = base
+      ? {
+          ...base,
+          budgetUsd: String(base.budgetUsd ?? '0'),
+          maxOrderNotionalUsd: String(base.maxOrderNotionalUsd ?? '0'),
+          minLegPrice: String(base.minLegPrice ?? '0.30'),
+          forceHedgeLegPrice: String(base.forceHedgeLegPrice ?? '0.20'),
+          maxPairCost: String(base.maxPairCost ?? '0.980'),
+          profiles: base.profiles.map((p) => ({ ...p })),
+          enabled: next,
+        }
+      : {
+          ...draft.value,
+          enabled: next,
+          profiles: draft.value.profiles.map((p) => ({ ...p })),
+        }
+    const res = await api.hedgeConfigSet(payload)
+    if (res.error) {
+      draft.value.enabled = prev
+      errorMsg.value = res.error
+      return
+    }
+    if (status.value) {
+      status.value.config = res
+    }
+  } catch (e) {
+    draft.value.enabled = prev
+    errorMsg.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    togglingEnabled.value = false
+  }
+}
+
 function profileAssetsSet(csv: string): Set<string> {
   return new Set(
     csv
@@ -162,7 +204,12 @@ onMounted(() => {
       <div class="flex items-center gap-2">
         <div class="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5">
           <span class="text-xs text-muted">对冲总开关</span>
-          <Switch v-model="draft.enabled" aria-label="切换对冲总开关" />
+          <Switch
+            :model-value="draft.enabled"
+            :disabled="loading || togglingEnabled"
+            aria-label="切换对冲总开关"
+            @update:model-value="toggleMasterSwitch"
+          />
         </div>
         <Button variant="ghost" size="sm" :disabled="loading" @click="refresh">
           <RefreshCw class="h-3.5 w-3.5 mr-1.5" :class="{ 'animate-spin': loading }" />

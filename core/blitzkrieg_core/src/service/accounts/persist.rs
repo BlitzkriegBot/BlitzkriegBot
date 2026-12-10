@@ -428,10 +428,30 @@ impl Core {
             let Some(other) = engine.counterpart_token_of(&p.token_id) else {
                 continue;
             };
-            // 配对已两腿齐（对手方向也有持仓）⇒ 无补齐缺口，不放。
-            if self.positions.open_positions().iter().any(|q| {
-                q.strategy == p.strategy && q.condition_id == p.condition_id && q.token_id == other
-            }) {
+            let my_shares: Decimal = self
+                .positions
+                .open_positions()
+                .iter()
+                .filter(|q| {
+                    q.strategy == p.strategy
+                        && q.condition_id == p.condition_id
+                        && q.token_id == p.token_id
+                })
+                .map(|q| q.shares)
+                .sum();
+            let other_shares: Decimal = self
+                .positions
+                .open_positions()
+                .iter()
+                .filter(|q| {
+                    q.strategy == p.strategy
+                        && q.condition_id == p.condition_id
+                        && q.token_id == other
+                })
+                .map(|q| q.shares)
+                .sum();
+            // 配对已两腿齐（对手方向持仓份额 >= 本腿）⇒ 无补齐缺口，不放。
+            if other_shares >= my_shares {
                 continue;
             }
             let account = self

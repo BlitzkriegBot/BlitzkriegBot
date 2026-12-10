@@ -162,3 +162,384 @@ fn fresh_pair_entry_skips_leg_priced_below_0_30() {
         "balanced pair with both legs >= 0.30 must emit both legs: {cands_ok:?}"
     );
 }
+
+fn passive_package_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../user_layer/strategies_lua/pair_passive_5m_maker")
+}
+
+fn passive_adapter() -> LuaEngineAdapter {
+    let loaded = load_lua_package(&passive_package_dir()).expect("pair_passive_5m_maker must load");
+    LuaEngineAdapter::new(loaded.strategy, loaded.tunables)
+        .declare(loaded.holds_to_settlement, loaded.gate_exemptions)
+        .declare_atomic_batch(loaded.atomic_batch)
+        .declare_trailing_exit(loaded.trailing_exit)
+        .declare_entry_maker(loaded.entry_maker)
+}
+
+#[test]
+fn end_to_end_low_price_force_hedge_after_cancelled_opposite_leg_with_sqlite_intent_ledger() {
+    use blitzkrieg_core::engine::{DataEvent, Engine};
+    use blitzkrieg_core::model::{Mode, OrderStatus};
+    use blitzkrieg_core::risk::RiskConfig;
+    use blitzkrieg_core::service::{Core, CoreConfig};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("bk-pair-hedge-e2e-{}-{nanos}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(10000),
+        auto_exits_enabled: false,
+        engine_enabled: true,
+        round_duration_sec: 300,
+        min_shares: dec!(1),
+        max_shares: dec!(10000),
+        assets: vec!["ETH".into()],
+        db_path: Some(dir.join("store.sqlite")),
+        risk: RiskConfig {
+            max_order_notional: dec!(1000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut core = Core::new(cfg.clone());
+    core.set_balance(dec!(10000));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    core.set_event_sink(tx);
+
+    let mut engine = Engine::new(cfg.engine_config());
+    engine
+        .register_user_strategy(
+            Box::new(passive_adapter()),
+            format!("lua:{}", passive_package_dir().display()),
+        )
+        .expect("register pair_passive_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_passive_5m_maker", true));
+    core.enable_engine(engine);
+
+    let slot = 5_666_666i64;
+    let slot_start_ms = slot * ROUND_SEC * 1_000;
+    let t0 = slot_start_ms + 70_000; // 250s left in 300s round
+    let eth_up = "eth_up_tok";
+    let eth_down = "eth_down_tok";
+
+    let eth_market = CryptoMarket {
+        asset: "ETH".into(),
+        condition_id: "cond_eth_5m".into(),
+        question_id: "q_eth_5m".into(),
+        up_token_id: eth_up.into(),
+        down_token_id: eth_down.into(),
+        up_price: dec!(0.47),
+        down_price: dec!(0.46),
+        expires_at_ms: slot_start_ms + ROUND_SEC * 1_000,
+        round_slot: slot,
+        round_duration_sec: ROUND_SEC,
+        archive_verdict: false,
+        venue: "polymarket".into(),
+        neg_risk: false,
+        question: "ETH 5m up or down".into(),
+    };
+
+    core.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![eth_market],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.46), dec!(101))],
+            asks: vec![(dec!(0.47), dec!(101))],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.45), dec!(101))],
+            asks: vec![(dec!(0.46), dec!(101))],
+            now_ms: t0,
+        },
+        t0,
+    );
+
+    // Initial pair entry places both maker legs (UP @ 0.46, DOWN @ 0.45),
+    // recording both in SQLite intent_ledger.
+    let placed = core.engine_evaluate(t0);
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(format!("{ev:?}"));
+    }
+    assert_eq!(
+        placed, 2,
+        "expected both UP and DOWN maker entries, events={events:?}"
+    );
+
+    let down_order_id = core
+        .ome()
+        .live_orders()
+        .into_iter()
+        .find(|o| o.token_id == eth_down)
+        .expect("resting DOWN order")
+        .order_id
+        .clone();
+
+    // UP fills 101 shares @ 0.46 when UP ask drops to 0.45; DOWN is cancelled
+    // (leaving 0 live orders, matching screenshot state).
+    let t1 = t0 + 5_000;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.44), dec!(200))],
+            asks: vec![(dec!(0.45), dec!(200))],
+            now_ms: t1,
+        },
+        t1,
+    );
+    core.cancel(&down_order_id, t1).expect("cancel DOWN maker");
+    assert_eq!(
+        core.ome().get(&down_order_id).unwrap().status,
+        OrderStatus::Cancelled
+    );
+    assert!(core.ome().live_orders().is_empty());
+    assert_eq!(core.positions().open_positions().len(), 1);
+    assert_eq!(core.positions().open_positions()[0].shares, dec!(101));
+
+    // UP collapses to 0.010 (< 0.20) outside the final 90s window (150s left),
+    // and UP book even stops updating (becomes stale 30s later), while DOWN is fresh @ 0.99.
+    let t_up_drop = t1 + 10_000;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.01), dec!(500))],
+            asks: vec![(dec!(0.02), dec!(500))],
+            now_ms: t_up_drop,
+        },
+        t_up_drop,
+    );
+
+    let t2 = slot_start_ms + 150_000; // 150s left (> 90s), UP book is now stale
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.98), dec!(500))],
+            asks: vec![(dec!(0.99), dec!(500))],
+            now_ms: t2,
+        },
+        t2,
+    );
+
+    // Evaluation must trigger gap-fill-taker on DOWN, supersede the dead
+    // DOWN intent in SQLite intent_ledger, and fill all 101 shares.
+    let rescue_placed = core.engine_evaluate(t2);
+    assert!(
+        rescue_placed >= 1,
+        "expected gap-fill-taker rescue order to place, got {rescue_placed}"
+    );
+    let down_pos = core
+        .positions()
+        .open_positions()
+        .iter()
+        .find(|p| p.token_id == eth_down)
+        .expect("DOWN rescue position must be filled");
+    assert_eq!(
+        down_pos.shares,
+        dec!(101),
+        "all 101 shares must be hedged without early-entry or payoff shrink"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn end_to_end_partial_fill_opposite_leg_completes_remaining_shares() {
+    use blitzkrieg_core::engine::{DataEvent, Engine};
+    use blitzkrieg_core::model::Mode;
+    use blitzkrieg_core::risk::RiskConfig;
+    use blitzkrieg_core::service::{Core, CoreConfig};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "bk-pair-partial-hedge-e2e-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(10000),
+        auto_exits_enabled: false,
+        engine_enabled: true,
+        round_duration_sec: 300,
+        min_shares: dec!(1),
+        max_shares: dec!(10000),
+        assets: vec!["ETH".into()],
+        db_path: Some(dir.join("store.sqlite")),
+        risk: RiskConfig {
+            max_order_notional: dec!(1000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut core = Core::new(cfg.clone());
+    core.set_balance(dec!(10000));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    core.set_event_sink(tx);
+
+    let mut engine = Engine::new(cfg.engine_config());
+    engine
+        .register_user_strategy(
+            Box::new(passive_adapter()),
+            format!("lua:{}", passive_package_dir().display()),
+        )
+        .expect("register pair_passive_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_passive_5m_maker", true));
+    core.enable_engine(engine);
+
+    let slot = 5_666_667i64;
+    let slot_start_ms = slot * ROUND_SEC * 1_000;
+    let t0 = slot_start_ms + 70_000;
+    let eth_up = "eth_up_partial";
+    let eth_down = "eth_down_partial";
+
+    let eth_market = CryptoMarket {
+        asset: "ETH".into(),
+        condition_id: "cond_eth_partial_5m".into(),
+        question_id: "q_eth_partial_5m".into(),
+        up_token_id: eth_up.into(),
+        down_token_id: eth_down.into(),
+        up_price: dec!(0.47),
+        down_price: dec!(0.46),
+        expires_at_ms: slot_start_ms + ROUND_SEC * 1_000,
+        round_slot: slot,
+        round_duration_sec: ROUND_SEC,
+        archive_verdict: false,
+        venue: "polymarket".into(),
+        neg_risk: false,
+        question: "ETH 5m partial up or down".into(),
+    };
+
+    core.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![eth_market],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.46), dec!(101))],
+            asks: vec![(dec!(0.47), dec!(101))],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.45), dec!(101))],
+            asks: vec![(dec!(0.46), dec!(101))],
+            now_ms: t0,
+        },
+        t0,
+    );
+
+    assert_eq!(core.engine_evaluate(t0), 2);
+    let down_order_id = core
+        .ome()
+        .live_orders()
+        .into_iter()
+        .find(|o| o.token_id == eth_down)
+        .expect("resting DOWN order")
+        .order_id
+        .clone();
+
+    // UP fills 101; DOWN partially fills only 10 shares, then cancels.
+    let t1 = t0 + 5_000;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.44), dec!(200))],
+            asks: vec![(dec!(0.45), dec!(200))],
+            now_ms: t1,
+        },
+        t1,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.43), dec!(10))],
+            asks: vec![(dec!(0.44), dec!(10))],
+            now_ms: t1,
+        },
+        t1,
+    );
+    core.cancel(&down_order_id, t1).expect("cancel remainder");
+
+    // UP drops to 0.010, DOWN ask is 0.99 with deep liquidity.
+    let t2 = slot_start_ms + 160_000;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.01), dec!(500))],
+            asks: vec![(dec!(0.02), dec!(500))],
+            now_ms: t2,
+        },
+        t2,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.98), dec!(500))],
+            asks: vec![(dec!(0.99), dec!(500))],
+            now_ms: t2,
+        },
+        t2,
+    );
+
+    while rx.try_recv().is_ok() {}
+    let rescue_placed = core.engine_evaluate(t2);
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(format!("{ev:?}"));
+    }
+    assert!(
+        rescue_placed >= 1,
+        "expected remainder gap-fill-taker, positions={:?}, live_orders={:?}, events={events:?}",
+        core.positions().open_positions(),
+        core.ome().live_orders()
+    );
+    let down_total: Decimal = core
+        .positions()
+        .open_positions()
+        .iter()
+        .filter(|p| p.token_id == eth_down)
+        .map(|p| p.shares)
+        .sum();
+    assert_eq!(
+        down_total,
+        dec!(101),
+        "partial fill (10) + rescue (91) must equal 101"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

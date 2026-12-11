@@ -1458,3 +1458,188 @@ fn fair_value_veto_and_toxic_pause_block_negative_ev_entries() {
         "toxic-paused strategy must be blocked, got: {err_tox}"
     );
 }
+
+#[test]
+fn fv_dislocation_lua_package_executes_cleanly_without_positions_crash() {
+    let lua_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../user_layer/strategies_lua/fv_dislocation_5m_maker/strategy.lua");
+    let src = std::fs::read_to_string(&lua_path).expect("read fv_dislocation strategy.lua");
+    let sb = blitzkrieg_lua_runtime::sandbox::LuaSandbox::new().expect("sandbox");
+    let vm = sb.lua();
+    vm.load(
+        r#"
+        bk = {
+          now_ms = function() return 1700000180000 end,
+          params = function() return {} end,
+          round = function() return { slot = 5666667, time_left_sec = 120, now_ms = 1700000180000 } end,
+          markets = function()
+            return {
+              { asset = "BTC", condition_id = "cond-1", up_token = "tok-btc-up", down_token = "tok-btc-dn", expires_at_ms = 1700000300000 }
+            }
+          end,
+          holdings = function() return {} end,
+          spot = function(sym)
+            if sym == "BTC:RAW" then return "60120.0" end
+            if sym == "BTC" then return "60000.0" end
+            return nil
+          end,
+          book = function(tok)
+            if tok == "tok-btc-up" then
+              return { fresh = true, best_bid = "0.45", best_ask = "0.48", mid = "0.465" }
+            end
+            return { fresh = true, best_bid = "0.52", best_ask = "0.55", mid = "0.535" }
+          end,
+        }
+        "#,
+    )
+    .exec()
+    .expect("seed bk api");
+    vm.load(&src).exec().expect("load strategy.lua");
+
+    let count: usize = vm
+        .load("local r = bk_evaluate(); return #r.entries")
+        .eval()
+        .expect("bk_evaluate must not crash on nonexistent bk.positions()");
+    assert_eq!(count, 1, "dislocation signal should emit 1 entry");
+
+    // Wide 3c spread (0.45 / 0.48) steps 1 tick inside to 0.46 (strictly post-only < 0.48).
+    let px: String = vm
+        .load("bk_on_round({ slot = 5666668 }); local r = bk_evaluate(); return r.entries[1].price")
+        .eval()
+        .expect("read entry price");
+    assert_eq!(px, "0.46");
+
+    // Verify bk_thesis_death resolves asset via token_id (holding has no `asset` field).
+    let died: bool = vm
+        .load(
+            r#"
+            bk.spot = function(sym)
+              if sym == "BTC:RAW" then return "59900.0" end
+              if sym == "BTC" then return "60000.0" end
+              return nil
+            end
+            local d, _ = bk_thesis_death({ token_id = "tok-btc-up", direction = "UP" })
+            return d
+            "#,
+        )
+        .eval()
+        .expect("bk_thesis_death executes cleanly");
+    assert!(died, "adverse -16.7bps reversal must trigger thesis death");
+}
+
+#[test]
+fn tiered_quant_sizing_uses_total_equity_allows_kelly_upside_and_respects_probation() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        min_shares: dec!(10),
+        max_shares: dec!(10),
+        dry_seed_balance: dec!(100),
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::default();
+    c.set_balance(dec!(100));
+    let slot = 5_700_000i64;
+    let t_open = slot * 300_000;
+    let t_now = t_open + 200_000;
+
+    // Seed official strike K = 60000, spot rallies to 60120 (+20bps) -> high UP fair prob.
+    c.engine_on_data(
+        crate::engine::DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(60000),
+            now_ms: t_open + 1_000,
+            trade_time: Some(t_open + 1_000),
+        },
+        t_open + 1_000,
+    );
+    c.engine_on_data(
+        crate::engine::DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(60120),
+            now_ms: t_now,
+            trade_time: Some(t_now),
+        },
+        t_now,
+    );
+
+    // 1. Open a $25 position (cash drops $100 -> ~$74.125 after taker fee, while total equity remains ~$99.125).
+    c.book_snapshot("tok-eq", vec![], vec![(dec!(0.50), dec!(500))], t_now);
+    let mut seed_req = fault_order_on("tok-eq", "ETH", "up", dec!(0.50), dec!(50), "eq-seed");
+    seed_req.round_slot = slot;
+    c.place(seed_req, 0, t_now).expect("seed open");
+    assert!(c.ledger().balance() < dec!(76));
+    assert!(
+        c.account_total_equity(&crate::model::default_account_id()) > dec!(99),
+        "total equity must preserve open position cost basis"
+    );
+
+    // 2. Strong positive Kelly edge at 0.55 (fair prob > 0.80) scales UP above 10 shares
+    //    even though cash balance fell to $75 (total equity is still $100 -> dd_scale = 1.0).
+    let mut strong = fault_order_on("tok-up-k", "BTC", "up", dec!(0.55), dec!(10), "kelly-up");
+    strong.mode = FillPolicy::Maker;
+    strong.strategy = "fv_dislocation_5m_maker".into();
+    strong.round_slot = slot;
+    assert!(c.apply_tiered_quant_sizing(&mut strong, "fv_dislocation_5m_maker", 100, true, t_now));
+    assert!(
+        strong.size > dec!(10) && strong.size <= dec!(13.5),
+        "positive Kelly edge must scale above default 10 shares, got {}",
+        strong.size
+    );
+
+    // 3. Admitted Probation strategy applies 0.25x throttle and is NOT clobbered back to min_shares=10.
+    c.lifecycle_registry.admit("calm_agree_5m_maker");
+    let mut prob_req = fault_order_on("tok-prob", "BTC", "up", dec!(0.55), dec!(10), "prob-sz");
+    prob_req.mode = FillPolicy::Maker;
+    prob_req.strategy = "calm_agree_5m_maker".into();
+    prob_req.round_slot = slot;
+    assert!(c.apply_tiered_quant_sizing(&mut prob_req, "calm_agree_5m_maker", 100, true, t_now));
+    assert!(
+        prob_req.size < dec!(10),
+        "probation throttle must downsize below default min_shares=10, got {}",
+        prob_req.size
+    );
+}
+
+#[test]
+fn cross_horizon_overlapping_same_direction_counts_toward_correlation_cap() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        default_round_duration_sec: 300,
+        round_duration_sec: 300,
+        positions: PositionConfig {
+            max_positions: 10,
+            max_same_direction_per_round: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+    let slot_5m = 1_700_000_000i64;
+
+    // Two live UP bets in the active 5m window `[t, t+300s]`.
+    for (tok, asset, key) in [("tok-c-btc", "BTC", "ch-1"), ("tok-c-eth", "ETH", "ch-2")] {
+        c.book_snapshot(tok, vec![], vec![(dec!(0.60), dec!(500))], t);
+        let mut req = fault_order_on(tok, asset, "up", dec!(0.60), dec!(5), key);
+        req.round_slot = slot_5m;
+        c.place(req, 0, t).expect("initial two bets allowed");
+    }
+
+    // Overlapping cross-horizon slot starting 150s into the same active window must be blocked.
+    c.book_snapshot("tok-c-sol", vec![], vec![(dec!(0.60), dec!(500))], t);
+    let mut overlap = fault_order_on("tok-c-sol", "SOL", "up", dec!(0.60), dec!(5), "ch-3");
+    overlap.round_slot = slot_5m + 150;
+    let err = c.place(overlap, 0, t).unwrap_err();
+    assert!(
+        err.message.contains("same_direction_round_cap"),
+        "overlapping cross-horizon same-direction bet must be rejected, got: {err}"
+    );
+}

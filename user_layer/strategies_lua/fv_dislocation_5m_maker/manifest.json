@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "503c8c9496ab3f0b7d0031ef82ba2090ea3bb658482f42712494322c19b76e4f",
+  "sha256": "10118b17db7d71f01e904fda878da41faeac04e6dc4f8ca50644e4d963d869ea",
   "author": "BlitzkriegBot",
   "description": "Long-Gamma Fast-vs-TWAP Dislocation 5m Maker: buys underpriced 0.25-0.65 convexity when zero-lag CEX spot leads 60s settlement TWAP by >= 12 bps while binary orderbook lags.",
   "holds_to_settlement": false,

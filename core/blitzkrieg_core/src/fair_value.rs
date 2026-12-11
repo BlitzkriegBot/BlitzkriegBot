@@ -1,48 +1,68 @@
 //! Fast-Slow Dual Spot Plane, Analytical Asian TWAP Binary Option Fair Value,
 //! Fractional Kelly Sizing, and Drawdown-Adaptive Risk Scaling.
 //!
-//! Polymarket 5-minute crypto Up/Down markets settle on the Chainlink 60-second
-//! TWAP (`TWAP_60`). Separating the zero-lag raw CEX spot plane (`{ASSET}:RAW`)
+//! Polymarket crypto Up/Down markets settle on the Chainlink 60-second TWAP
+//! (`TWAP_60`). Separating the zero-lag raw CEX spot plane (`{ASSET}:RAW`)
 //! from the 60-second settlement TWAP plane enables three institutional alpha
 //! and execution advantages simultaneously:
 //!
 //! 1. **Zero-Lag Quote Fade (Cancel-on-Adverse-Spot)**: cancels resting passive
-//!    Maker opening BUYs within milliseconds when raw spot moves adversely
+//!    Maker quotes within milliseconds when raw spot moves adversely
 //!    (`>= quote_fade_bps` in `2s`), before slower binary orderbooks reprice.
-//! 2. **Analytical Asian Binary Fair Value**: computes the closed-form normal
-//!    probability `P(TWAP_T > K | elapsed_integral, S_t, sigma_t, tau)` using
-//!    the exact Brownian-bridge remaining-integral variance inside the final
-//!    60s TWAP lock-in window (`w = tau / 60`, `SD = w * S_t * sigma * sqrt(tau / 3)`).
+//! 2. **Fat-Tailed Analytical Asian Binary Fair Value**: computes the closed-form
+//!    Student-t (`df = 4`) probability `P(TWAP_T > K | elapsed_integral, S_t, sigma_t, tau)`
+//!    using the time-weighted elapsed integral inside the final 60s TWAP lock-in
+//!    window (`w = tau / 60`, `SD = w * S_t * sigma * sqrt(tau / 3)`), CEX-to-TWAP
+//!    basis correction, continuous-time EWMA volatility, and multi-horizon strike
+//!    provenance tracking.
 //! 3. **Fractional Kelly & Drawdown Scaling**: scales order sizes proportionally
-//!    to true expected edge `p_fair - (price + fee)` and smoothly throttles
-//!    exposure during equity drawdowns before hard daily-loss breakers trip.
+//!    to true expected edge `p_fair - (price + fee)` (returning `0` on non-positive
+//!    edge) and smoothly throttles exposure during total-equity drawdowns before
+//!    hard daily-loss breakers trip.
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use rust_decimal_macros::dec;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Suffix identifying zero-lag raw CEX spot ticks emitted by the feed layer.
 pub const RAW_SPOT_SUFFIX: &str = ":RAW";
 
 /// Default adverse raw-spot move (bps over 2s) that triggers immediate Quote Fade
-/// cancellation of resting passive Maker opening BUY orders.
+/// cancellation of resting passive Maker quotes.
 pub const DEFAULT_QUOTE_FADE_BPS: f64 = 12.0;
 const QUOTE_FADE_WINDOW_MS: i64 = 2_000;
 const RAW_SPOT_FRESH_MS: i64 = 5_000;
+const TWAP_BASIS_FRESH_MS: i64 = 15_000;
 const FAST_BUCKET_MS: i64 = 100;
 const MAX_FAST_BUCKETS: usize = 60;
 const TWAP_WINDOW_SECS: f64 = 60.0;
-const ROUND_SEC: i64 = 300;
+/// Default Polymarket short-horizon binary round duration (seconds).
+pub const DEFAULT_ROUND_SEC: i64 = 300;
+/// Supported multi-horizon round durations tracked concurrently for strikes.
+const TRACKED_ROUND_DURATIONS_SEC: [i64; 3] = [300, 900, 3_600];
+/// Maximum elapsed time past a round open boundary during which a locally
+/// observed tick may seed that round's strike price `K`. Booting mid-round
+/// past this grace fails closed (`None`) instead of fabricating a wrong strike.
+const MAX_STRIKE_CAPTURE_GRACE_MS: i64 = 15_000;
+const MAX_STRIKES_PER_ASSET: usize = 16;
 
-/// Volatility bounds (per sqrt-second):
-/// - Floor `1.5e-5` (~15% annualized) prevents over-confident 0/1 probabilities.
-/// - Ceiling `2.5e-3` (~2500% annualized) caps outlier feed glitches.
-const MIN_SIGMA_PER_SQRT_SEC: f64 = 1.5e-5;
+/// Volatility bounds (per sqrt-second; `sqrt(31_536_000) ~= 5615.69`):
+/// - Floor `2.5e-5` (~14.0% annualized) prevents over-confident 0/1 probabilities.
+/// - Default `1.0e-4` (~56.2% annualized crypto baseline) before warmup completes.
+/// - Ceiling `2.5e-3` (~1404% annualized) caps outlier feed glitches.
+const MIN_SIGMA_PER_SQRT_SEC: f64 = 2.5e-5;
 const MAX_SIGMA_PER_SQRT_SEC: f64 = 2.5e-3;
-const DEFAULT_SIGMA_PER_SQRT_SEC: f64 = 8.0e-5; // ~80% annualized crypto baseline
-const EWMA_LAMBDA: f64 = 0.94;
+const DEFAULT_SIGMA_PER_SQRT_SEC: f64 = 1.0e-4;
+/// Continuous-time EWMA variance half-life (seconds).
+const VOL_HALF_LIFE_SECS: f64 = 90.0;
 const MIN_SIGMA_SAMPLES: u32 = 8;
+/// Maximum smoothed CEX-vs-Chainlink basis adjustment (+/- 25 bps).
+const MAX_BASIS_RATIO: f64 = 0.0025;
+const BASIS_EWMA_ALPHA: f64 = 0.15;
+/// Jump/kurtosis dispersion multiplier applied before Student-t (`df = 4`) CDF
+/// so high-probability tails `[0.80, 0.99]` reflect leptokurtic crypto moves.
+const STUDENT_T4_TAIL_SCALE: f64 = 1.15;
 
 /// Parse an incoming spot asset symbol into `(base_asset, is_raw_cex)`.
 pub fn split_raw_spot_asset(asset: &str) -> (&str, bool) {
@@ -54,9 +74,24 @@ pub fn split_raw_spot_asset(asset: &str) -> (&str, bool) {
     (asset, false)
 }
 
+/// Provenance of a round's opening strike `K`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrikeProvenance {
+    /// Captured from the authoritative Chainlink 60s TWAP stream near round open.
+    OfficialTwap,
+    /// Provisional fallback captured from raw CEX spot before the boundary TWAP arrived.
+    FallbackRaw,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct StrikeRecord {
+    price: f64,
+    provenance: StrikeProvenance,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FairValueEstimate {
-    /// Analytical fair win probability in `[0.005, 0.995]`.
+    /// Analytical fat-tailed fair win probability in `[0.005, 0.995]`.
     pub fair_prob: Decimal,
     /// Expected terminal 60s TWAP at round settlement.
     pub expected_twap: f64,
@@ -66,6 +101,8 @@ pub struct FairValueEstimate {
     pub sigma_sec: f64,
     /// Fraction of the terminal 60s settlement TWAP already locked in `[0.0, 1.0]`.
     pub locked_fraction: f64,
+    /// True when the strike `K` came from the authoritative TWAP boundary feed.
+    pub strike_official: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -77,12 +114,13 @@ struct AssetFairState {
     /// Latest 60s settlement TWAP reading.
     last_twap_price: Option<f64>,
     last_twap_ts_ms: i64,
-    /// Captured strike `K` for the current 5m round slot (`ts_ms / 300_000`).
-    strike_slot: i64,
-    strike_price: Option<f64>,
-    /// 1s-sampled `(ts_ms, price)` points over the last 65s for exact elapsed TWAP integral.
+    /// Smoothed relative basis `(twap - raw) / raw` clamped to `[-25bp, +25bp]`.
+    basis_ewma: f64,
+    /// Captured strikes keyed by `(round_duration_sec, slot_index)`.
+    strikes: BTreeMap<(i64, i64), StrikeRecord>,
+    /// Time-stamped `(ts_ms, price)` points over the last 65s for time-weighted integral.
     integral_ring: VecDeque<(i64, f64)>,
-    /// EWMA variance per second (`sigma_sec^2`).
+    /// Continuous-time EWMA variance per second (`sigma_sec^2`).
     ewma_var_per_sec: f64,
     vol_samples: u32,
     last_vol_ts_ms: i64,
@@ -97,8 +135,8 @@ impl Default for AssetFairState {
             last_raw_ts_ms: 0,
             last_twap_price: None,
             last_twap_ts_ms: 0,
-            strike_slot: 0,
-            strike_price: None,
+            basis_ewma: 0.0,
+            strikes: BTreeMap::new(),
             integral_ring: VecDeque::with_capacity(70),
             ewma_var_per_sec: DEFAULT_SIGMA_PER_SQRT_SEC * DEFAULT_SIGMA_PER_SQRT_SEC,
             vol_samples: 0,
@@ -118,12 +156,13 @@ impl AssetFairState {
             if (1_000..=30_000).contains(&dt_ms) {
                 let dt_sec = (dt_ms as f64) / 1_000.0;
                 let log_ret = (price / self.last_vol_price).ln();
-                let inst_var_per_sec = (log_ret * log_ret) / dt_sec;
-                let min_v = MIN_SIGMA_PER_SQRT_SEC * MIN_SIGMA_PER_SQRT_SEC;
+                // Do not floor zero-return ticks upward before EWMA accumulation;
+                // cap only the upper outlier bound and clamp `sigma_sec()` at read time.
                 let max_v = MAX_SIGMA_PER_SQRT_SEC * MAX_SIGMA_PER_SQRT_SEC;
-                let clamped = inst_var_per_sec.clamp(min_v, max_v);
+                let inst_var_per_sec = ((log_ret * log_ret) / dt_sec).min(max_v);
+                let decay = (-dt_sec * std::f64::consts::LN_2 / VOL_HALF_LIFE_SECS).exp();
                 self.ewma_var_per_sec =
-                    EWMA_LAMBDA * self.ewma_var_per_sec + (1.0 - EWMA_LAMBDA) * clamped;
+                    decay * self.ewma_var_per_sec + (1.0 - decay) * inst_var_per_sec;
                 self.vol_samples = self.vol_samples.saturating_add(1);
                 self.last_vol_ts_ms = now_ms;
                 self.last_vol_price = price;
@@ -137,6 +176,88 @@ impl AssetFairState {
         }
     }
 
+    fn update_basis(&mut self, now_ms: i64) {
+        if let (Some(raw), Some(twap)) = (self.last_raw_price, self.last_twap_price)
+            && raw > 0.0
+            && twap > 0.0
+            && now_ms.saturating_sub(self.last_raw_ts_ms) <= RAW_SPOT_FRESH_MS
+            && now_ms.saturating_sub(self.last_twap_ts_ms) <= TWAP_BASIS_FRESH_MS
+        {
+            let raw_basis = ((twap - raw) / raw).clamp(-MAX_BASIS_RATIO, MAX_BASIS_RATIO);
+            self.basis_ewma =
+                (1.0 - BASIS_EWMA_ALPHA) * self.basis_ewma + BASIS_EWMA_ALPHA * raw_basis;
+        }
+    }
+
+    fn record_strike_if_near_open(
+        &mut self,
+        price: f64,
+        now_ms: i64,
+        provenance: StrikeProvenance,
+    ) {
+        if price <= 0.0 || now_ms <= 0 {
+            return;
+        }
+        for dur_sec in TRACKED_ROUND_DURATIONS_SEC {
+            let dur_ms = dur_sec * 1_000;
+            let slot = now_ms / dur_ms;
+            let slot_open_ms = slot * dur_ms;
+            let elapsed_ms = now_ms.saturating_sub(slot_open_ms);
+            if elapsed_ms > MAX_STRIKE_CAPTURE_GRACE_MS {
+                continue;
+            }
+            let key = (dur_sec, slot);
+            match self.strikes.get(&key).copied() {
+                None => {
+                    self.strikes.insert(key, StrikeRecord { price, provenance });
+                }
+                Some(existing)
+                    if existing.provenance == StrikeProvenance::FallbackRaw
+                        && provenance == StrikeProvenance::OfficialTwap =>
+                {
+                    // Authoritative boundary TWAP overwrites provisional raw fallback.
+                    self.strikes.insert(key, StrikeRecord { price, provenance });
+                }
+                Some(_) => {}
+            }
+        }
+        while self.strikes.len() > MAX_STRIKES_PER_ASSET {
+            if let Some(oldest_key) = self
+                .strikes
+                .keys()
+                .min_by_key(|(dur, slot)| dur.saturating_mul(*slot))
+                .copied()
+            {
+                self.strikes.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn lookup_strike(
+        &self,
+        round_duration_sec: i64,
+        round_slot: i64,
+        now_ms: i64,
+    ) -> Option<StrikeRecord> {
+        let dur_sec = if round_duration_sec > 0 {
+            round_duration_sec
+        } else {
+            DEFAULT_ROUND_SEC
+        };
+        let dur_ms = dur_sec.saturating_mul(1_000);
+        let slot_idx = if round_slot <= 0 {
+            now_ms / dur_ms
+        } else if round_slot >= 1_000_000_000 {
+            // Unix-seconds start timestamp -> convert to integer slot index.
+            round_slot / dur_sec
+        } else {
+            round_slot
+        };
+        self.strikes.get(&(dur_sec, slot_idx)).copied()
+    }
+
     fn push_integral_sample(&mut self, price: f64, now_ms: i64) {
         if price <= 0.0 || now_ms <= 0 {
             return;
@@ -148,6 +269,7 @@ impl AssetFairState {
         {
             self.integral_ring.push_back((now_ms, price));
         } else if let Some(last) = self.integral_ring.back_mut() {
+            last.0 = now_ms;
             last.1 = price;
         }
         let cutoff = now_ms.saturating_sub(65_000);
@@ -156,16 +278,53 @@ impl AssetFairState {
         }
     }
 
-    fn mean_since(&self, since_ms: i64) -> Option<f64> {
-        let mut sum = 0.0;
-        let mut count = 0u32;
+    /// Time-weighted trapezoidal mean over `[since_ms, now_ms]` so irregular tick
+    /// spacing or brief WS pauses cannot skew the elapsed 60s TWAP integral.
+    fn time_weighted_mean(&self, since_ms: i64, now_ms: i64) -> Option<f64> {
+        if now_ms <= since_ms {
+            return None;
+        }
+        let mut pts: Vec<(i64, f64)> = Vec::new();
+        let mut prior: Option<(i64, f64)> = None;
         for &(t, p) in &self.integral_ring {
-            if t >= since_ms && p > 0.0 {
-                sum += p;
-                count += 1;
+            if p <= 0.0 {
+                continue;
+            }
+            if t < since_ms {
+                prior = Some((t, p));
+            } else if t <= now_ms {
+                pts.push((t, p));
             }
         }
-        (count > 0).then(|| sum / f64::from(count))
+        if pts.is_empty() {
+            return prior.map(|(_, p)| p);
+        }
+        let mut weighted_sum = 0.0;
+        let mut total_dt = 0.0;
+        // Anchor left edge at `since_ms` using prior sample (or first in-window sample).
+        let (mut prev_t, mut prev_p) = match prior {
+            Some((_, p)) => (since_ms, p),
+            None => (since_ms, pts[0].1),
+        };
+        for (t, p) in pts {
+            let dt = (t - prev_t).max(0) as f64;
+            if dt > 0.0 {
+                weighted_sum += 0.5 * (prev_p + p) * dt;
+                total_dt += dt;
+            }
+            prev_t = t;
+            prev_p = p;
+        }
+        let tail_dt = (now_ms - prev_t).max(0) as f64;
+        if tail_dt > 0.0 {
+            weighted_sum += prev_p * tail_dt;
+            total_dt += tail_dt;
+        }
+        if total_dt > 0.0 {
+            Some(weighted_sum / total_dt)
+        } else {
+            Some(prev_p)
+        }
     }
 
     fn sigma_sec(&self) -> f64 {
@@ -178,7 +337,7 @@ impl AssetFairState {
     }
 }
 
-/// Online Fast-Slow Spot Plane & Asian TWAP Binary Fair Value Engine.
+/// Online Fast-Slow Spot Plane & Fat-Tailed Asian TWAP Binary Fair Value Engine.
 #[derive(Debug, Clone)]
 pub struct AsianFairValueEngine {
     quote_fade_bps: f64,
@@ -203,6 +362,40 @@ impl AsianFairValueEngine {
         self.quote_fade_bps
     }
 
+    /// Explicitly seed an authoritative round-open strike `K` (e.g. fetched from
+    /// Chainlink / PolyBolt round history on boot).
+    pub fn seed_official_strike(
+        &mut self,
+        asset: &str,
+        round_duration_sec: i64,
+        round_slot: i64,
+        strike: Decimal,
+    ) {
+        let Some(px) = strike.to_f64() else {
+            return;
+        };
+        if !px.is_finite() || px <= 0.0 || round_duration_sec <= 0 || round_slot <= 0 {
+            return;
+        }
+        let key = asset.trim().to_ascii_uppercase();
+        if key.is_empty() {
+            return;
+        }
+        let slot_idx = if round_slot >= 1_000_000_000 {
+            round_slot / round_duration_sec
+        } else {
+            round_slot
+        };
+        let st = self.assets.entry(key).or_default();
+        st.strikes.insert(
+            (round_duration_sec, slot_idx),
+            StrikeRecord {
+                price: px,
+                provenance: StrikeProvenance::OfficialTwap,
+            },
+        );
+    }
+
     /// Ingest a zero-lag raw CEX spot tick (`{ASSET}:RAW`).
     /// Returns `(drop_2s_bps, rise_2s_bps)` over the trailing 2-second window so
     /// the host can immediately trigger Quote Fade cancellation on resting Makers.
@@ -221,14 +414,12 @@ impl AsianFairValueEngine {
         st.last_raw_price = Some(px);
         st.last_raw_ts_ms = now_ms;
         st.update_ewma_vol(px, now_ms);
-        st.push_integral_sample(px, now_ms);
+        st.update_basis(now_ms);
+        let adj_px = px * (1.0 + st.basis_ewma);
+        st.push_integral_sample(adj_px, now_ms);
 
-        // Capture fallback round strike if TWAP hasn't seeded it yet for this slot.
-        let slot = now_ms / (ROUND_SEC * 1_000);
-        if st.strike_slot != slot {
-            st.strike_slot = slot;
-            st.strike_price = Some(st.last_twap_price.unwrap_or(px));
-        }
+        // Provisional fallback strike near round open; overwritten once boundary TWAP arrives.
+        st.record_strike_if_near_open(adj_px, now_ms, StrikeProvenance::FallbackRaw);
 
         let push_new = st
             .fast_ring
@@ -291,17 +482,12 @@ impl AsianFairValueEngine {
         let st = self.assets.entry(key).or_default();
         st.last_twap_price = Some(px);
         st.last_twap_ts_ms = now_ms;
+        st.update_basis(now_ms);
         if st.last_raw_ts_ms == 0 || now_ms.saturating_sub(st.last_raw_ts_ms) > RAW_SPOT_FRESH_MS {
             st.update_ewma_vol(px, now_ms);
             st.push_integral_sample(px, now_ms);
         }
-        let slot = now_ms / (ROUND_SEC * 1_000);
-        if st.strike_slot != slot {
-            st.strike_slot = slot;
-            st.strike_price = Some(px);
-        } else if st.strike_price.is_none() {
-            st.strike_price = Some(px);
-        }
+        st.record_strike_if_near_open(px, now_ms, StrikeProvenance::OfficialTwap);
     }
 
     /// True if a zero-lag raw CEX tick arrived for `asset` within `5s`.
@@ -313,7 +499,7 @@ impl AsianFairValueEngine {
     }
 
     /// Returns whether Quote Fade should immediately cancel a resting passive
-    /// Maker BUY on `(asset, is_up)` given trailing 2s adverse raw spot move.
+    /// Maker quote on `(asset, is_up)` given trailing 2s adverse raw spot move.
     pub fn quote_fade_adverse_bps(&self, asset: &str, is_up: bool, now_ms: i64) -> Option<f64> {
         if self.quote_fade_bps <= 0.0 {
             return None;
@@ -347,8 +533,8 @@ impl AsianFairValueEngine {
         (adverse >= self.quote_fade_bps).then_some(adverse)
     }
 
-    /// Analytical fair win probability for a 5m binary Up/Down contract settling
-    /// on the terminal 60-second TWAP (`TWAP_T > K` for Up, `TWAP_T <= K` for Down).
+    /// Analytical fat-tailed fair win probability for a default 5m binary Up/Down
+    /// contract settling on the terminal 60-second TWAP.
     pub fn estimate_fair_prob(
         &self,
         asset: &str,
@@ -357,22 +543,47 @@ impl AsianFairValueEngine {
         time_left_sec: i64,
         now_ms: i64,
     ) -> Option<FairValueEstimate> {
-        if time_left_sec <= 0 || time_left_sec > ROUND_SEC {
+        self.estimate_fair_prob_for_duration(
+            asset,
+            is_up,
+            round_slot,
+            DEFAULT_ROUND_SEC,
+            time_left_sec,
+            now_ms,
+        )
+    }
+
+    /// Analytical fat-tailed fair win probability parameterized by `round_duration_sec`
+    /// (`300` for 5m, `900` for 15m, `3600` for 1h). Fails closed (`None`) if no
+    /// valid round-open strike was observed for that `(asset, duration, slot)`.
+    pub fn estimate_fair_prob_for_duration(
+        &self,
+        asset: &str,
+        is_up: bool,
+        round_slot: i64,
+        round_duration_sec: i64,
+        time_left_sec: i64,
+        now_ms: i64,
+    ) -> Option<FairValueEstimate> {
+        let dur_sec = if round_duration_sec > 0 {
+            round_duration_sec
+        } else {
+            DEFAULT_ROUND_SEC
+        };
+        if time_left_sec <= 0 || time_left_sec > dur_sec {
             return None;
         }
         let key = asset.trim().to_ascii_uppercase();
         let st = self.assets.get(&key)?;
-        if round_slot > 0 && st.strike_slot != round_slot {
-            return None;
-        }
-        let strike = st.strike_price?;
+        let strike_rec = st.lookup_strike(dur_sec, round_slot, now_ms)?;
+        let strike = strike_rec.price;
         if strike <= 0.0 {
             return None;
         }
         let spot_now = if st.last_raw_ts_ms > 0
             && now_ms.saturating_sub(st.last_raw_ts_ms) <= RAW_SPOT_FRESH_MS
         {
-            st.last_raw_price?
+            st.last_raw_price? * (1.0 + st.basis_ewma)
         } else {
             st.last_twap_price?
         };
@@ -395,8 +606,9 @@ impl AsianFairValueEngine {
             let w = (tau / TWAP_WINDOW_SECS).clamp(0.0, 1.0);
             let locked = 1.0 - w;
             let elapsed_ms = ((TWAP_WINDOW_SECS - tau) * 1_000.0) as i64;
+            let since_ms = now_ms.saturating_sub(elapsed_ms.max(1_000));
             let past_mean = st
-                .mean_since(now_ms.saturating_sub(elapsed_ms.max(1_000)))
+                .time_weighted_mean(since_ms, now_ms)
                 .or(st.last_twap_price)
                 .unwrap_or(spot_now);
             let mu = locked * past_mean + w * spot_now;
@@ -408,7 +620,7 @@ impl AsianFairValueEngine {
             if expected_twap > strike { 0.995 } else { 0.005 }
         } else {
             let z = (expected_twap - strike) / sd_twap;
-            normal_cdf(z).clamp(0.005, 0.995)
+            student_t4_cdf(z / STUDENT_T4_TAIL_SCALE).clamp(0.005, 0.995)
         };
         let p_dir = if is_up { p_up } else { 1.0 - p_up };
         let fair_prob = Decimal::from_f64(p_dir)?.round_dp(4);
@@ -418,6 +630,7 @@ impl AsianFairValueEngine {
             strike,
             sigma_sec: sigma,
             locked_fraction,
+            strike_official: strike_rec.provenance == StrikeProvenance::OfficialTwap,
         })
     }
 }
@@ -448,9 +661,8 @@ pub fn binary_fractional_kelly(
 }
 
 /// Convert true binary edge (`p_fair - eff_px`) into a bounded position-size
-/// multiplier in `[0.40, 1.35]` (or `0.00` when edge is strictly negative below
-/// `-neg_ev_tolerance`). Preserves base risk caps while tilting capital toward
-/// higher-edge setups (Quarter-Kelly convexity).
+/// multiplier in `[0.40, 1.35]` when edge is positive, or `0.00` when edge is
+/// non-positive (`edge <= 0`), eliminating negative-EV sizing leakage.
 pub fn kelly_edge_size_scale(
     fair_prob: Decimal,
     entry_price: Decimal,
@@ -462,7 +674,7 @@ pub fn kelly_edge_size_scale(
     }
     let edge = fair_prob - eff_px;
     if edge <= Decimal::ZERO {
-        return dec!(0.40);
+        return Decimal::ZERO;
     }
     let denom = Decimal::ONE - eff_px;
     let q_kelly = (edge / denom) * dec!(0.25);
@@ -472,7 +684,7 @@ pub fn kelly_edge_size_scale(
 }
 
 /// Continuous drawdown-adaptive risk throttle: smoothly scales down new entry
-/// sizing as account equity draws down from its session high-water mark,
+/// sizing as total account equity draws down from its session high-water mark,
 /// softening tail variance before hard daily-loss breakers trip.
 pub fn drawdown_size_scale(peak_equity: Decimal, current_equity: Decimal) -> Decimal {
     if peak_equity <= Decimal::ZERO || current_equity >= peak_equity {
@@ -490,17 +702,14 @@ pub fn drawdown_size_scale(peak_equity: Decimal, current_equity: Decimal) -> Dec
     }
 }
 
-/// Standard normal CDF `Phi(x)` via Abramowitz & Stegun 7.1.26 (`|err| < 1.5e-7`).
-fn normal_cdf(x: f64) -> f64 {
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
-    let z = x.abs() / std::f64::consts::SQRT_2;
-    let t = 1.0 / (1.0 + 0.327_591_1 * z);
-    let y = 1.0
-        - (((((1.061_405_429 * t - 1.453_152_027) * t) + 1.421_413_741) * t - 0.284_496_736) * t
-            + 0.254_829_592)
-            * t
-            * (-z * z).exp();
-    0.5 * (1.0 + sign * y)
+/// Closed-form Student-t CDF with `df = 4` degrees of freedom:
+/// `F_4(x) = 0.5 + (x / (2 * sqrt(x^2 + 4))) * (1 + 2 / (x^2 + 4))`.
+/// Exact to machine precision, strictly symmetric (`F(-x) = 1 - F(x)`), and
+/// properly captures leptokurtic tail risk in short-horizon crypto returns.
+fn student_t4_cdf(x: f64) -> f64 {
+    let denom = x * x + 4.0;
+    let term = (x / (2.0 * denom.sqrt())) * (1.0 + 2.0 / denom);
+    (0.5 + term).clamp(0.0, 1.0)
 }
 
 #[cfg(test)]
@@ -545,6 +754,7 @@ mod tests {
         let est = fv
             .estimate_fair_prob("BTC", true, slot, 20, t_open + 280_000)
             .expect("fair value available");
+        assert!(est.strike_official);
         assert!(est.locked_fraction > 0.65);
         assert!(
             est.fair_prob > dec!(0.90),
@@ -558,8 +768,62 @@ mod tests {
     }
 
     #[test]
+    fn official_twap_overwrites_raw_fallback_strike_and_midround_boot_fails_closed() {
+        let mut fv = AsianFairValueEngine::default();
+        let slot = 5_700_000i64;
+        let t_open = slot * 300_000;
+        // 10Hz raw spot arrives first at +100ms with a displaced price.
+        fv.on_raw_spot("BTC", dec!(60050), t_open + 100);
+        let prov = fv
+            .estimate_fair_prob("BTC", true, slot, 298, t_open + 2_000)
+            .expect("provisional strike available");
+        assert!(!prov.strike_official);
+        assert!((prov.strike - 60_050.0).abs() < 1e-6);
+
+        // Authoritative boundary TWAP arrives at +2s -> overwrites provisional strike.
+        fv.on_twap_spot("BTC", dec!(60000), t_open + 2_000);
+        let official = fv
+            .estimate_fair_prob("BTC", true, slot, 297, t_open + 3_000)
+            .expect("official strike available");
+        assert!(official.strike_official);
+        assert!((official.strike - 60_000.0).abs() < 1e-6);
+
+        // Booting mid-round (+90s past open) for an unseen asset fails closed (`None`).
+        fv.on_twap_spot("ETH", dec!(3000), t_open + 90_000);
+        assert!(
+            fv.estimate_fair_prob("ETH", true, slot, 210, t_open + 90_000)
+                .is_none(),
+            "mid-round boot must not fabricate an open strike"
+        );
+    }
+
+    #[test]
+    fn multi_horizon_15m_round_pricing_works_and_student_t4_has_fatter_tails() {
+        let mut fv = AsianFairValueEngine::default();
+        let slot_15m = 1_900_000i64;
+        let t_open = slot_15m * 900_000;
+        fv.on_twap_spot("BTC", dec!(60000), t_open + 1_000);
+        fv.on_raw_spot("BTC", dec!(60120), t_open + 300_000);
+        let est = fv
+            .estimate_fair_prob_for_duration("BTC", true, slot_15m, 900, 600, t_open + 300_000)
+            .expect("15m fair value should be priced");
+        assert!(est.strike_official);
+        assert!(est.fair_prob > dec!(0.50) && est.fair_prob < dec!(0.99));
+
+        // Verify Student-t4 fat-tail discipline: at z=2.5, Gaussian would be ~0.9938,
+        // whereas scaled Student-t4 stays conservatively below 0.975.
+        let p_t4 = student_t4_cdf(2.5 / STUDENT_T4_TAIL_SCALE);
+        assert!(
+            p_t4 < 0.975 && p_t4 > 0.93,
+            "expected fat-tailed probability in (0.93, 0.975), got {p_t4}"
+        );
+        assert!((student_t4_cdf(0.0) - 0.5).abs() < 1e-12);
+        assert!((student_t4_cdf(2.0) + student_t4_cdf(-2.0) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
     fn fractional_kelly_and_drawdown_scaling_behave_monotonically() {
-        // Negative edge -> 0 Kelly
+        // Negative or zero edge -> 0 Kelly and 0 Kelly size scale (no negative-EV leakage)
         assert_eq!(
             binary_fractional_kelly(
                 dec!(0.80),
@@ -568,6 +832,14 @@ mod tests {
                 dec!(0.25),
                 dec!(0.05)
             ),
+            Decimal::ZERO
+        );
+        assert_eq!(
+            kelly_edge_size_scale(dec!(0.84), dec!(0.85), Decimal::ZERO),
+            Decimal::ZERO
+        );
+        assert_eq!(
+            kelly_edge_size_scale(dec!(0.85), dec!(0.85), Decimal::ZERO),
             Decimal::ZERO
         );
         // Positive edge: fair 0.94 vs price 0.85 -> edge 0.09 / 0.15 = 0.60 * 0.25 = 0.15 -> capped 0.05
@@ -581,9 +853,11 @@ mod tests {
             ),
             dec!(0.05)
         );
-        // Stronger edge gets higher size multiplier than thin edge
+        // Stronger edge gets higher size multiplier than thin edge, and exceeds 1.0x up to 1.35x
         let thin = kelly_edge_size_scale(dec!(0.86), dec!(0.85), Decimal::ZERO);
         let strong = kelly_edge_size_scale(dec!(0.93), dec!(0.85), Decimal::ZERO);
+        assert!(thin >= dec!(0.40));
+        assert!(strong > Decimal::ONE && strong <= dec!(1.35));
         assert!(strong > thin);
 
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(1000)), Decimal::ONE);

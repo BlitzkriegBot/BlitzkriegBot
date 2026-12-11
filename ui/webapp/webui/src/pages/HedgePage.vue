@@ -389,21 +389,25 @@ function formatCents(v: string | number | null | undefined): string {
 
       <StatTile label="对冲已用预算" :value="money(totalUsedUsd)" tone="gold">
         <template #sub>
-          {{
-            effectiveBudgetUsd > 0
-              ? `独立上限 ${money(effectiveBudgetUsd)} (${budgetPctLabel}) · 挂单 ${money(restingBuyUsd)}`
-              : `继承全局上限 · 挂单占用 ${money(restingBuyUsd)}`
-          }}
+          <span class="figures">
+            {{
+              effectiveBudgetUsd > 0
+                ? `独立上限 ${money(effectiveBudgetUsd)} (${budgetPctLabel}) · 挂单 ${money(restingBuyUsd)}`
+                : `继承全局上限 · 挂单占用 ${money(restingBuyUsd)}`
+            }}
+          </span>
         </template>
       </StatTile>
 
       <StatTile label="活跃对冲持仓" :value="num(status?.openPositionsCount ?? 0)">
         <template #sub>
-          {{
-            cfg.maxPositions > 0
-              ? `并发上限 ${cfg.maxPositions} 笔 · 最低腿价 ${cfg.minLegPrice}`
-              : `继承全局上限 · 最低腿价 ${cfg.minLegPrice}`
-          }}
+          <span class="figures">
+            {{
+              cfg.maxPositions > 0
+                ? `并发上限 ${cfg.maxPositions} 笔 · 最低腿价 ${cfg.minLegPrice}`
+                : `继承全局上限 · 最低腿价 ${cfg.minLegPrice}`
+            }}
+          </span>
         </template>
       </StatTile>
 
@@ -413,13 +417,15 @@ function formatCents(v: string | number | null | undefined): string {
         :tone="nearForceHedgeCount > 0 ? 'down' : unpairedLegs.length > 0 ? 'gold' : 'up'"
       >
         <template #sub>
-          {{
-            nearForceHedgeCount > 0
-              ? `${nearForceHedgeCount} 笔接近强对冲线 (${cfg.forceHedgeLegPrice})`
-              : unpairedLegs.length > 0
-                ? '实时监控中，等待对称腿配对'
-                : '所有对冲仓位均已双腿配对'
-          }}
+          <span class="figures">
+            {{
+              nearForceHedgeCount > 0
+                ? `${nearForceHedgeCount} 笔接近强对冲线 (${cfg.forceHedgeLegPrice})`
+                : unpairedLegs.length > 0
+                  ? '实时监控中，等待对称腿配对'
+                  : '所有对冲仓位均已双腿配对'
+            }}
+          </span>
         </template>
       </StatTile>
     </div>

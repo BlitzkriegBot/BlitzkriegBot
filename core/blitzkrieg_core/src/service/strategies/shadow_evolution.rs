@@ -159,6 +159,16 @@ impl Core {
         self.shadow_evolution.on_spot(asset, price);
     }
 
+    /// Feed a timestamped spot price update into the evolution engine and all active twins.
+    pub fn shadow_evolution_on_spot_at(
+        &mut self,
+        asset: &str,
+        price: rust_decimal::Decimal,
+        now_ms: i64,
+    ) {
+        self.shadow_evolution.on_spot_at(asset, price, now_ms);
+    }
+
     /// Feed a closed kline bar into all active shadow twins.
     pub fn shadow_evolution_on_kline(&mut self, kline: &crate::kline::Kline) {
         self.shadow_evolution.on_kline(kline);

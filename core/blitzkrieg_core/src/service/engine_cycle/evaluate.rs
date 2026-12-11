@@ -828,6 +828,22 @@ impl Core {
                     }
                 }
             }
+            // Multi-modal capital & drawdown bulkhead isolation (30% Directional /
+            // 30% MarketMaking / 40% Arbitrage): prevents one category's toxic-flow
+            // blowout from spilling into sibling categories' principal.
+            if !is_hedge_taker_rescue
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && let Err(e) = self.check_risk_bulkhead(&req)
+            {
+                tracing::warn!(target: "strategy",
+                    strategy = %name,
+                    account = %req.account_id,
+                    reason = %e.message,
+                    "entry refused by risk bulkhead isolation");
+                self.stats.note_place_rejected(req.account_id.as_str());
+                continue;
+            }
             let intent = crate::arbitration::StrategyIntent::from_request(req);
             let outcome = {
                 // issue #983: systemic limits are per-account only — no
@@ -1418,6 +1434,19 @@ impl Core {
                     }
                 }
             }
+            if !is_hedge_taker_rescue
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && let Err(e) = self.check_risk_bulkhead(&req)
+            {
+                tracing::warn!(target: "strategy",
+                    strategy = %name,
+                    account = %req.account_id,
+                    reason = %e.message,
+                    "replay entry refused by risk bulkhead isolation");
+                self.stats.note_place_rejected(req.account_id.as_str());
+                continue;
+            }
             let intent = crate::arbitration::StrategyIntent::from_request(req);
             let outcome = {
                 let round_tokens = self
@@ -1790,6 +1819,133 @@ impl Core {
             }
         }
         true
+    }
+
+    /// Enable or configure the multi-modal risk bulkhead (default 30% Directional /
+    /// 30% MarketMaking / 40% Arbitrage).
+    pub fn set_risk_bulkhead(
+        &mut self,
+        cfg: crate::risk::bulkhead::BulkheadConfig,
+    ) -> Result<(), String> {
+        cfg.validate()?;
+        self.risk.config_mut().bulkhead = cfg;
+        Ok(())
+    }
+
+    /// Compute total account equity (available + reserved + open position cost basis)
+    /// along with per-category open notional and realized PnL for `account_id`.
+    fn bulkhead_category_metrics(
+        &self,
+        account_id: &crate::model::AccountId,
+        cat: crate::risk::bulkhead::StrategyCategory,
+    ) -> (Decimal, Decimal, Decimal) {
+        let open_pos_total: Decimal = self
+            .positions
+            .open_positions()
+            .iter()
+            .filter(|p| p.account_id == *account_id)
+            .map(|p| p.entry_price * p.shares)
+            .sum();
+        let total_equity = self
+            .accounts
+            .ledger_of(account_id)
+            .map(|l| (l.available() + l.reserved() + open_pos_total).max(Decimal::ZERO))
+            .unwrap_or(Decimal::ZERO);
+        let cat_open_positions: Decimal = self
+            .positions
+            .open_positions()
+            .iter()
+            .filter(|p| {
+                p.account_id == *account_id
+                    && crate::risk::bulkhead::StrategyCategory::classify(&p.strategy) == cat
+            })
+            .map(|p| p.entry_price * p.shares)
+            .sum();
+        let cat_open_orders: Decimal = self
+            .ome
+            .live_orders()
+            .into_iter()
+            .filter(|o| {
+                o.account_id == *account_id
+                    && o.side == Side::Buy
+                    && o.status.is_live()
+                    && !crate::risk::is_close_intent(&o.internal_key)
+                    && crate::risk::bulkhead::StrategyCategory::classify(&o.strategy) == cat
+            })
+            .map(|o| o.price * (o.size - o.filled_size).max(Decimal::ZERO))
+            .sum();
+        let acct_suffix = format!("\u{1}{}", account_id.as_str());
+        let cat_realized_pnl: Decimal = self
+            .strategy_accounting
+            .iter()
+            .filter(|(k, _)| {
+                k.strip_suffix(&acct_suffix).is_some_and(|strat| {
+                    crate::risk::bulkhead::StrategyCategory::classify(strat) == cat
+                })
+            })
+            .map(|(_, acc)| acc.net_pnl_usd)
+            .sum();
+        (
+            total_equity,
+            cat_open_positions + cat_open_orders,
+            cat_realized_pnl,
+        )
+    }
+
+    /// Enforce category bulkhead capital & drawdown isolation for a candidate opening BUY.
+    pub fn check_risk_bulkhead(&self, req: &OrderRequest) -> CoreResult<()> {
+        let cfg = &self.risk.config().bulkhead;
+        if !cfg.enabled || req.side != Side::Buy || crate::risk::is_close_intent(&req.internal_key)
+        {
+            return Ok(());
+        }
+        let cat = crate::risk::bulkhead::StrategyCategory::classify(&req.strategy);
+        let (total_equity, cat_open_notional, cat_realized_pnl) =
+            self.bulkhead_category_metrics(&req.account_id, cat);
+        crate::risk::bulkhead::check_bulkhead_admission(
+            cfg,
+            req.account_id.as_str(),
+            &req.strategy,
+            req.price * req.size,
+            cat_open_notional,
+            cat_realized_pnl,
+            total_equity,
+        )
+    }
+
+    /// Structured per-category bulkhead status snapshot for observability & audits.
+    pub fn bulkhead_exposure_summary(
+        &self,
+        account_id: &str,
+    ) -> crate::risk::bulkhead::BulkheadSummary {
+        let cfg = &self.risk.config().bulkhead;
+        let acct = crate::model::AccountId::from(account_id);
+        let mut total_equity = Decimal::ZERO;
+        let mut buckets = Vec::with_capacity(3);
+        for cat in crate::risk::bulkhead::StrategyCategory::ALL {
+            let (eq, open_notional, realized_pnl) = self.bulkhead_category_metrics(&acct, cat);
+            total_equity = eq;
+            let pct = cfg.pct_for(cat);
+            let cap_usd = (eq * pct).max(Decimal::ZERO);
+            let max_loss_usd = cap_usd * cfg.category_max_drawdown_pct;
+            let halted =
+                cfg.enabled && max_loss_usd > Decimal::ZERO && realized_pnl <= -max_loss_usd;
+            buckets.push(crate::risk::bulkhead::BulkheadBucketStatus {
+                category: cat,
+                allocation_pct: pct,
+                cap_usd,
+                open_notional_usd: open_notional,
+                realized_pnl_usd: realized_pnl,
+                max_loss_usd,
+                halted,
+            });
+        }
+        crate::risk::bulkhead::BulkheadSummary {
+            account_id: account_id.to_string(),
+            enabled: cfg.enabled,
+            total_equity_usd: total_equity,
+            buckets,
+        }
     }
 }
 

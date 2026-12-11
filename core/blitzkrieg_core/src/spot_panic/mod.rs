@@ -35,6 +35,12 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+pub mod high_conviction;
+pub use high_conviction::{
+    HighConvictionConfig, HighConvictionInput, HighConvictionVerdict, LiquidityCliffGuard,
+    evaluate_high_conviction,
+};
+
 pub const DEFAULT_ANCHOR_ASSET: &str = "BTC";
 pub const DEFAULT_PANIC_1M_DROP_PCT: Decimal = dec!(2.0);
 pub const DEFAULT_PANIC_15M_DROP_PCT: Decimal = dec!(3.0);
@@ -162,6 +168,8 @@ pub struct SpotPanicConfig {
     /// entries (>0.65) so one tail loss cannot wipe out 5+ wins.
     pub payoff_sizing_enabled: bool,
     pub exempt_strategies: HashSet<String>,
+    /// High-Conviction Gate & instantaneous 50% liquidity-cliff 10s route sleep.
+    pub high_conviction: HighConvictionConfig,
 }
 
 impl Default for SpotPanicConfig {
@@ -202,11 +210,20 @@ impl Default for SpotPanicConfig {
             early_entry_size_scale: DEFAULT_EARLY_ENTRY_SIZE_SCALE,
             payoff_sizing_enabled: true,
             exempt_strategies,
+            high_conviction: HighConvictionConfig::default(),
         }
     }
 }
 
 impl SpotPanicConfig {
+    /// Strict production configuration with High-Conviction (>90% win-prob,
+    /// thick L2 depth, calm 5s spot) enabled alongside 10s liquidity-cliff sleep.
+    pub fn strict_high_conviction() -> Self {
+        Self {
+            high_conviction: HighConvictionConfig::strict(),
+            ..Self::default()
+        }
+    }
     pub fn disabled() -> Self {
         Self {
             enabled: false,
@@ -358,6 +375,7 @@ pub struct SpotPanicGuard {
     elevated_until_ms: i64,
     drain_pending: bool,
     pending_transitions: VecDeque<SpotPanicTransition>,
+    liquidity_cliff: LiquidityCliffGuard,
 }
 
 impl Default for SpotPanicGuard {
@@ -386,6 +404,7 @@ impl SpotPanicGuard {
             elevated_until_ms: 0,
             drain_pending: false,
             pending_transitions: VecDeque::new(),
+            liquidity_cliff: LiquidityCliffGuard::default(),
         }
     }
 
@@ -441,6 +460,47 @@ impl SpotPanicGuard {
 
     pub fn is_unsure(&self) -> bool {
         self.level() == SpotPanicLevel::Unsure
+    }
+
+    pub fn high_conviction_config(&self) -> &HighConvictionConfig {
+        &self.cfg.high_conviction
+    }
+
+    pub fn set_high_conviction_config(&mut self, cfg: HighConvictionConfig) {
+        self.cfg.high_conviction = cfg;
+    }
+
+    /// Returns `Some(reason)` when an instantaneous >=50% book liquidity cliff
+    /// has put full-network opening routing into its 10-second fail-closed sleep.
+    pub fn is_liquidity_cliff_sleeping(&self, now_ms: i64) -> Option<String> {
+        if !self.cfg.enabled || !self.auto_route {
+            return None;
+        }
+        self.liquidity_cliff.sleeping_reason(now_ms)
+    }
+
+    /// Short-window (5s) spot move range in basis points for `asset` (falling
+    /// back to anchor spot samples if per-asset samples are absent).
+    pub fn short_window_spot_move_bps(&self, asset: &str, now_ms: i64) -> Decimal {
+        let cutoff = now_ms.saturating_sub(5_000);
+        let key = asset.trim().to_ascii_uppercase();
+        let ring = self
+            .asset_fast_samples
+            .get(&key)
+            .filter(|r| !r.is_empty())
+            .unwrap_or(&self.fast_samples);
+        let mut min_p: Option<Decimal> = None;
+        let mut max_p: Option<Decimal> = None;
+        for (t, lo, hi) in ring {
+            if *t >= cutoff && *lo > Decimal::ZERO && *hi > Decimal::ZERO {
+                min_p = Some(min_p.map_or(*lo, |m| m.min(*lo)));
+                max_p = Some(max_p.map_or(*hi, |m| m.max(*hi)));
+            }
+        }
+        match (min_p, max_p) {
+            (Some(lo), Some(hi)) if lo > Decimal::ZERO && hi > lo => ((hi - lo) / lo) * dec!(10000),
+            _ => Decimal::ZERO,
+        }
     }
 
     pub fn regime_wire_name(&self) -> &'static str {
@@ -927,6 +987,16 @@ impl SpotPanicGuard {
             return;
         }
 
+        // Instantaneous >=50% top-3 bid depth cliff within 3s puts full-network
+        // opening routing to sleep for 10s and drains resting vulnerable buys.
+        if let Some(cliff_reason) =
+            self.liquidity_cliff
+                .on_depth(&self.cfg.high_conviction, token_id, depth, now_ms, false)
+        {
+            self.last_reason = cliff_reason;
+            self.drain_pending = true;
+        }
+
         if entry.peak_depth >= min_baseline && depth <= entry.peak_depth * drain_ratio_floor {
             entry.drained_at_ms = Some(now_ms);
         } else if entry.peak_depth > Decimal::ZERO && depth >= entry.peak_depth * dec!(0.60) {
@@ -1160,6 +1230,9 @@ impl SpotPanicGuard {
     pub fn blocks_new_entry(&self, strategy: &str, now_ms: i64) -> Option<String> {
         if !self.cfg.enabled || !self.auto_route {
             return None;
+        }
+        if let Some(cliff_reason) = self.liquidity_cliff.sleeping_reason(now_ms) {
+            return Some(cliff_reason);
         }
         if self.level == SpotPanicLevel::Unsure {
             return Some(format!(

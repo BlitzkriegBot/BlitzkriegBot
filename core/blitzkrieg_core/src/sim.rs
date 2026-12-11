@@ -352,7 +352,7 @@ impl Default for FillModel {
 /// applies it over whatever the per-dial flags built, so an operator cannot
 /// end up with a half-#862 chimera. `identity` is the historic behaviour and
 /// the default when the flag is absent.
-pub const FILL_MODEL_PRESET_NAMES: &[&str] = &["identity", "l2-delay"];
+pub const FILL_MODEL_PRESET_NAMES: &[&str] = &["identity", "l2-delay", "l2-strict"];
 
 /// The named fill model for `--fill-model <name>`; `None` = unknown name.
 pub fn fill_model_preset(name: &str) -> Option<FillModel> {
@@ -374,6 +374,15 @@ pub fn fill_model_preset(name: &str) -> Option<FillModel> {
             // applied to the same economics.
             taker_slippage_ticks: 0,
             // A maker fills only when the market trades through its price.
+            maker_fill_rule: MakerFillRule::TradeThrough,
+            ..FillModel::default()
+        }),
+        "l2-strict" => Some(FillModel {
+            taker_latency_ms: 150,
+            taker_rtt_ms: 150,
+            taker_slippage_ticks: 0,
+            maker_latency_ms: 150,
+            maker_depth_share_bps: 3_500,
             maker_fill_rule: MakerFillRule::TradeThrough,
             ..FillModel::default()
         }),

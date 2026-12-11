@@ -464,6 +464,11 @@ pub mod method {
     pub const HEDGE_CONFIG_SET: &str = "hedge.config.set";
     pub const HEDGE_STATUS: &str = "hedge.status";
 
+    // ── Slow-MM (200ms-1000ms latency-tolerant passive market making) ───────
+    pub const SLOW_MM_STATUS: &str = "slow_mm.status";
+    pub const SLOW_MM_CONFIG_SET: &str = "slow_mm.config.set";
+    pub const SLOW_MM_RESET: &str = "slow_mm.reset";
+
     // ── Smart Money Reverse-to-Strategy (RFC #249) ──────────────────────────
     pub const SMART_MONEY_SCAN: &str = "smart_money.scan";
     pub const SMART_MONEY_ANALYZE: &str = "smart_money.analyze";

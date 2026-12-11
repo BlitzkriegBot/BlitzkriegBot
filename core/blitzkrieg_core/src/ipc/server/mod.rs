@@ -715,6 +715,9 @@ async fn handle_line(
         method::HEDGE_CONFIG_GET => handlers::hedge::handle_hedge(method, core, params).await,
         method::HEDGE_CONFIG_SET => handlers::hedge::handle_hedge(method, core, params).await,
         method::HEDGE_STATUS => handlers::hedge::handle_hedge(method, core, params).await,
+        method::SLOW_MM_STATUS => handlers::slow_mm::handle_slow_mm(method, core, params).await,
+        method::SLOW_MM_CONFIG_SET => handlers::slow_mm::handle_slow_mm(method, core, params).await,
+        method::SLOW_MM_RESET => handlers::slow_mm::handle_slow_mm(method, core, params).await,
         method::EXTENSION_LIST => {
             let now = now_ms();
             if let Some(cached) = session.read_cache.get(CacheSlot::ExtensionList, now) {

@@ -1076,6 +1076,7 @@ impl Core {
             arb_leg_config,
             hedge_config,
             hedge_regime_guard,
+            slow_mm: crate::slow_mm::SlowMmShadowManager::new(now_ms()),
             // RFC 568 阶段一：配对簿随进程启动为空账（不持久化 —— 事实事件
             // 重放经同一事件流重建，#559 3c 的口径见 pair 模块注释）。
             pair_book: crate::pair::PairBook::default(),
@@ -1085,6 +1086,7 @@ impl Core {
             risk_state,
             maintenance_guard,
             spot_panic_guard,
+            last_auto_route_rebalance_ms: 0,
         };
         // 操作者裁决 2026-11-14（#1199 第六轮）：库在装配里打开即安装——
         // 风控行、退出纪律、账户设置与进化开关句柄全部来自同一连接。

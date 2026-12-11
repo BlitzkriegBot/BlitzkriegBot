@@ -62,25 +62,26 @@ fn elevated_does_not_flap_to_normal_while_1h_surge_is_active() {
     let mut g = SpotPanicGuard::default();
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
-    // +4.63% 1h surge triggers Elevated (150s default elevated cooldown)
-    g.on_spot("BTC", dec!(62778), t0 + 120_000);
+    // +2.50% 2m/1h surge (>= 2.0% Elevated, < 3.0% 15m Panic) triggers Elevated
+    g.on_spot("BTC", dec!(61500), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     let _ = g.take_transitions();
 
-    // After 150s elevated cooldown, 1h surge is still active: tick() must extend
-    // cooldown and stay Elevated (zero Normal->Elevated flapping on next spot tick).
+    // After 150s elevated cooldown with live spot, 1h surge is still active: tick()
+    // must extend cooldown and stay Elevated (zero Normal->Elevated flapping).
     let t_cd = t0 + 120_000 + 150_000;
+    g.on_spot("BTC", dec!(61500), t_cd);
     g.tick(t_cd);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert!(g.take_transitions().is_empty());
 
-    g.on_spot("BTC", dec!(62778), t_cd + 165);
+    g.on_spot("BTC", dec!(61500), t_cd + 165);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert!(g.take_transitions().is_empty());
 
     // Once the initial 60000 sample ages past the 1h window, recovers cleanly to Normal
     let t_cool = t0 + 3_720_000;
-    g.on_spot("BTC", dec!(62778), t_cool);
+    g.on_spot("BTC", dec!(61500), t_cool);
     g.tick(t_cool);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     let transitions = g.take_transitions();
@@ -296,71 +297,78 @@ fn managed_strategies_pool_reaches_15_without_duplicates() {
 }
 
 #[test]
-fn us_session_floor_holds_elevated_during_ny_hours_and_releases_after() {
+fn us_session_tightens_elevated_threshold_without_starving_calm_hours() {
     let mut g = SpotPanicGuard::default();
     // 2026-12-04T15:00:00Z = Friday 10:00 EST (inside 09:00-17:00 America/New_York)
     let fri_10am_est = 1_796_396_400_000i64;
     assert!(SpotPanicGuard::is_us_session_active(fri_10am_est));
-    g.tick(fri_10am_est);
-    assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert!(g.last_reason().contains("us_session_elevated_floor"));
-
-    // 2026-12-04T22:30:00Z = Friday 17:30 EST (outside US active session)
-    let fri_1730_est = 1_796_423_400_000i64;
-    assert!(!SpotPanicGuard::is_us_session_active(fri_1730_est));
-    g.tick(fri_1730_est);
+    // Flat spot during NY hours stays Normal so calm strategies are not starved.
+    g.on_spot("BTC", dec!(60000), fri_10am_est);
+    g.tick(fri_10am_est + 5_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
 
-    // 2026-12-05T15:00:00Z = Saturday 10:00 EST (weekend, not active)
+    // A -0.75% 1m move (< 1.0% off-hours threshold, >= 0.70% tightened NY threshold)
+    // escalates early to Elevated during NY active session.
+    g.on_spot("BTC", dec!(59550), fri_10am_est + 10_000);
+    assert_eq!(g.level(), SpotPanicLevel::Elevated);
+
+    // Outside NY hours (Saturday 10:00 EST), the same -0.75% 1m move stays Normal.
     let sat_10am_est = 1_796_482_800_000i64;
     assert!(!SpotPanicGuard::is_us_session_active(sat_10am_est));
-    g.tick(sat_10am_est);
-    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    let mut g_wknd = SpotPanicGuard::default();
+    g_wknd.on_spot("BTC", dec!(60000), sat_10am_est);
+    g_wknd.on_spot("BTC", dec!(59550), sat_10am_est + 10_000);
+    assert_eq!(g_wknd.level(), SpotPanicLevel::Normal);
 
-    // Operator can disable US session floor via config/env
+    // Operator can disable US session tightening via config/env.
     let mut g_off = SpotPanicGuard::from_env_lookup(|k| match k {
         "BK_SPOT_PANIC_US_SESSION_FLOOR_ELEVATED" => Some("false".into()),
         _ => None,
     });
-    g_off.tick(fri_10am_est);
+    g_off.on_spot("BTC", dec!(60000), fri_10am_est);
+    g_off.on_spot("BTC", dec!(59550), fri_10am_est + 10_000);
     assert_eq!(g_off.level(), SpotPanicLevel::Normal);
 }
 
 #[test]
-fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
+fn high_vol_entry_price_cap_blocks_above_092_in_elevated_and_panic_only() {
     let mut g = SpotPanicGuard::default();
     let t0 = 1_700_000_000_000i64;
 
-    // Normal regime: 0.90 is allowed
+    // Normal regime: 0.95 is allowed
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.90), "calm_agree_5m_maker")
+        g.blocks_high_vol_entry_price(dec!(0.95), "calm_agree_5m_maker")
             .is_none()
     );
 
-    // Elevated regime: > 0.85 blocked, <= 0.85 allowed
+    // Elevated regime: > 0.92 blocked, <= 0.92 allowed (preserves high-vol strategy band)
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(59280), t0 + 10_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.85), "elevated_mom_5m_maker")
+        g.blocks_high_vol_entry_price(dec!(0.88), "elevated_mom_5m_maker")
             .is_none()
     );
-    let blocked = g.blocks_high_vol_entry_price(dec!(0.86), "elevated_mom_5m_maker");
+    assert!(
+        g.blocks_high_vol_entry_price(dec!(0.92), "elevated_mom_5m_maker")
+            .is_none()
+    );
+    let blocked = g.blocks_high_vol_entry_price(dec!(0.93), "elevated_mom_5m_maker");
     assert!(
         blocked
             .as_deref()
             .is_some_and(|m| m.contains("high_vol_entry_price_cap"))
     );
 
-    // Panic regime: > 0.85 also blocked even for panic-exempt strategies
+    // Panic regime: > 0.92 also blocked even for panic-exempt strategies
     g.on_spot("BTC", dec!(58000), t0 + 11_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.85), "panic_dual_5m_maker")
+        g.blocks_high_vol_entry_price(dec!(0.92), "panic_dual_5m_maker")
             .is_none()
     );
     assert!(
-        g.blocks_high_vol_entry_price(dec!(0.88), "panic_dual_5m_maker")
+        g.blocks_high_vol_entry_price(dec!(0.94), "panic_dual_5m_maker")
             .is_some()
     );
 
@@ -375,7 +383,7 @@ fn high_vol_entry_price_cap_blocks_above_085_in_elevated_and_panic_only() {
     assert_eq!(g_off.level(), SpotPanicLevel::Panic);
     assert!(
         g_off
-            .blocks_high_vol_entry_price(dec!(0.92), "panic_dual_5m_maker")
+            .blocks_high_vol_entry_price(dec!(0.95), "panic_dual_5m_maker")
             .is_none()
     );
 }
@@ -460,4 +468,75 @@ fn pair_collector_strategies_exempt_from_asymmetric_sizing_and_high_vol_price_ca
     g.on_spot("BTC", dec!(58000), t0 + 1_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert!(g.blocks_high_vol_entry_price(dec!(0.94), pair).is_none());
+}
+
+#[test]
+fn bidirectional_1m_surge_triggers_elevated_and_panic() {
+    let mut g = SpotPanicGuard::default();
+    let t0 = 1_700_000_000_000i64;
+    g.on_spot("BTC", dec!(60000), t0);
+    // +1.2% 1m flash pump -> Elevated
+    g.on_spot("BTC", dec!(60720), t0 + 5_000);
+    assert_eq!(g.level(), SpotPanicLevel::Elevated);
+    // +2.2% 1m flash pump -> Panic
+    g.on_spot("BTC", dec!(61320), t0 + 10_000);
+    assert_eq!(g.level(), SpotPanicLevel::Panic);
+    assert!(g.last_reason().contains("1m spike"));
+}
+
+#[test]
+fn per_asset_1m_spike_halts_shocked_asset_and_multi_asset_escalates_panic() {
+    let mut g = SpotPanicGuard::default();
+    let t0 = 1_700_000_000_000i64;
+    g.on_spot("BTC", dec!(60000), t0);
+    g.on_spot("SOL", dec!(150), t0);
+    g.on_spot("XRP", dec!(2.00), t0);
+
+    // SOL-only -3.0% 1m crash: blocks calm strategies on SOL, leaves BTC open and regime Normal.
+    g.on_spot("SOL", dec!(145.5), t0 + 5_000);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    assert!(
+        g.blocks_asset_entry("SOL", "calm_agree_5m_maker", t0 + 6_000)
+            .is_some()
+    );
+    assert!(
+        g.blocks_asset_entry("BTC", "calm_agree_5m_maker", t0 + 6_000)
+            .is_none()
+    );
+    assert!(
+        g.blocks_asset_entry("SOL", "panic_crush_5m_maker", t0 + 6_000)
+            .is_none()
+    );
+
+    // Second asset (XRP) spikes +3.0% within the same window -> global Panic!
+    g.on_spot("XRP", dec!(2.06), t0 + 10_000);
+    assert_eq!(g.level(), SpotPanicLevel::Panic);
+    assert!(g.last_reason().contains("multi_asset_1m_shock"));
+}
+
+#[test]
+fn stale_anchor_spot_enters_fail_closed_unsure_and_recovers_on_fresh_tick() {
+    let mut g = SpotPanicGuard::default();
+    let t0 = 1_700_000_000_000i64;
+    g.on_spot("BTC", dec!(60000), t0);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+
+    // 65s of anchor spot silence -> fail-closed Unsure + one-shot drain.
+    g.tick(t0 + 65_000);
+    assert_eq!(g.level(), SpotPanicLevel::Unsure);
+    assert!(g.take_due_drain().is_some());
+    assert!(
+        g.blocks_new_entry("calm_agree_5m_maker", t0 + 65_000)
+            .is_some()
+    );
+    assert!(
+        g.blocks_new_entry("panic_dual_5m_maker", t0 + 65_000)
+            .is_some()
+    );
+    assert_eq!(g.size_scale_for("calm_agree_5m_maker"), Decimal::ZERO);
+
+    // Fresh flat BTC tick restores Normal cleanly.
+    g.on_spot("BTC", dec!(60000), t0 + 70_000);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    assert_eq!(g.size_scale_for("calm_agree_5m_maker"), Decimal::ONE);
 }

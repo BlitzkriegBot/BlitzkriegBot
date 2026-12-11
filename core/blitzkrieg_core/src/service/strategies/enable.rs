@@ -517,76 +517,88 @@ impl Core {
             .map(|s| s.to_string())
             .collect();
 
-        // Shadow Evolution 2.0 EV refinement: promote proven +EV strategies
-        // eligible for this regime, and demote proven -EV strategies (while
-        // keeping at least 1 strategy when candidates exist).
-        let variants = self.shadow_evolution_variants(now_ms);
-        let eligible_pool: std::collections::HashSet<&str> = self
-            .spot_panic_guard
-            .eligible_pool_for_regime()
-            .into_iter()
-            .collect();
-        let mut best_by_strategy: std::collections::HashMap<
-            String,
-            (u32, rust_decimal::Decimal, rust_decimal::Decimal),
-        > = std::collections::HashMap::new();
-        for v in &variants {
-            let entry = best_by_strategy.entry(v.strategy.clone()).or_insert((
-                v.sample_count,
-                v.profit_factor,
-                v.total_pnl_usd,
-            ));
-            if v.profit_factor > entry.1
-                || (v.profit_factor == entry.1 && v.total_pnl_usd > entry.2)
-            {
-                *entry = (v.sample_count, v.profit_factor, v.total_pnl_usd);
-            }
-        }
-        let in_panic = self.spot_panic_guard.is_panic();
-        for (strat, &(samples, pf, pnl)) in &best_by_strategy {
-            // In Normal/Elevated regimes, allow any installed compatible +EV
-            // strategy (including all `*_maker` and mined `sm_*` strategies,
-            // excluding panic-only strategies) to be dynamically promoted once
-            // it clears `samples >= 5`, `pnl > 0`, `pf > 1.05`. In Panic mode,
-            // only panic-exempt / panic-pool strategies may be promoted.
-            let regime_allowed = if in_panic {
-                self.spot_panic_guard.is_strategy_exempt(strat)
-                    || eligible_pool.contains(strat.as_str())
-            } else {
-                !strat.starts_with("panic_") || eligible_pool.contains(strat.as_str())
-            };
-            if samples >= 5
-                && pnl > rust_decimal::Decimal::ZERO
-                && pf > rust_decimal_macros::dec!(1.05)
-                && regime_allowed
-                && installed.contains(strat)
-                && self.compatibility_refusal(strat).is_none()
-                && !target.iter().any(|t| t == strat)
-            {
-                target.push(strat.clone());
-            }
-        }
-        if target.len() > 1 {
-            let mut filtered: Vec<String> = target
-                .iter()
-                .filter(|strat| {
-                    if let Some(&(samples, pf, pnl)) = best_by_strategy.get(*strat) {
-                        !(samples >= 8
-                            && pnl < rust_decimal::Decimal::ZERO
-                            && pf < rust_decimal_macros::dec!(0.85))
-                    } else {
-                        true
-                    }
-                })
-                .cloned()
+        // Shadow Evolution 2.0 EV refinement (24h baseline-only window):
+        // - Only evaluates `is_baseline` variants so un-adopted shadow mutants
+        //   cannot mask a bleeding production baseline.
+        // - Requires statistical confidence (`samples >= 20`, `pf >= 1.25`,
+        //   Wilson 90% win-rate lower bound >= 0.55) before promoting an
+        //   out-of-pool strategy, preventing small-sample noise promotions.
+        // - Demotes proven `-EV` strategies (`samples >= 12 && pf < 0.85` or
+        //   `samples >= 20 && pf < 0.95`, with `pnl < 0`), and allows an empty
+        //   target (sit flat) rather than forcing a known `-EV` strategy to bet.
+        let is_unsure = self.spot_panic_guard.is_unsure();
+        let mut all_demoted_negative_ev = false;
+        if !is_unsure {
+            const ROUTING_EV_WINDOW_SECS: i64 = 86_400;
+            let variants = self.shadow_evolution_variants_window(ROUTING_EV_WINDOW_SECS, now_ms);
+            let eligible_pool: std::collections::HashSet<&str> = self
+                .spot_panic_guard
+                .eligible_pool_for_regime()
+                .into_iter()
                 .collect();
-            if filtered.is_empty() {
-                filtered.push(target[0].clone());
+            let mut baseline_by_strategy: std::collections::HashMap<
+                String,
+                (
+                    u32,
+                    rust_decimal::Decimal,
+                    rust_decimal::Decimal,
+                    rust_decimal::Decimal,
+                ),
+            > = std::collections::HashMap::new();
+            for v in variants.iter().filter(|v| v.is_baseline) {
+                baseline_by_strategy.insert(
+                    v.strategy.clone(),
+                    (v.sample_count, v.profit_factor, v.total_pnl_usd, v.win_rate),
+                );
             }
-            target = filtered;
+            let in_panic = self.spot_panic_guard.is_panic();
+            for (strat, &(samples, pf, pnl, win_rate)) in &baseline_by_strategy {
+                let regime_allowed = if in_panic {
+                    self.spot_panic_guard.is_strategy_exempt(strat)
+                        || eligible_pool.contains(strat.as_str())
+                } else {
+                    !strat.starts_with("panic_") || eligible_pool.contains(strat.as_str())
+                };
+                let wr_lcb = wilson_lower_bound_90(win_rate, samples);
+                if samples >= 20
+                    && pnl > rust_decimal::Decimal::ZERO
+                    && pf >= rust_decimal_macros::dec!(1.25)
+                    && wr_lcb >= rust_decimal_macros::dec!(0.55)
+                    && regime_allowed
+                    && installed.contains(strat)
+                    && self.compatibility_refusal(strat).is_none()
+                    && !target.iter().any(|t| t == strat)
+                {
+                    target.push(strat.clone());
+                }
+            }
+            if !target.is_empty() {
+                let pre_count = target.len();
+                let filtered: Vec<String> = target
+                    .iter()
+                    .filter(|strat| {
+                        if let Some(&(samples, pf, pnl, _)) = baseline_by_strategy.get(*strat) {
+                            let hard_demote = samples >= 12
+                                && pnl < rust_decimal::Decimal::ZERO
+                                && pf < rust_decimal_macros::dec!(0.85);
+                            let soft_demote = samples >= 20
+                                && pnl < rust_decimal::Decimal::ZERO
+                                && pf < rust_decimal_macros::dec!(0.95);
+                            !(hard_demote || soft_demote)
+                        } else {
+                            true
+                        }
+                    })
+                    .cloned()
+                    .collect();
+                if filtered.is_empty() && pre_count > 0 {
+                    all_demoted_negative_ev = true;
+                }
+                target = filtered;
+            }
         }
 
-        if target.is_empty() {
+        if target.is_empty() && !is_unsure && !all_demoted_negative_ev {
             return AutoRouteSyncReport {
                 regime,
                 applied: false,
@@ -735,6 +747,28 @@ pub struct AutoRouteSyncReport {
     pub kept_exits_only: Vec<String>,
 }
 
+/// Wilson score 90% one-sided/two-sided lower confidence bound (`z = 1.645`)
+/// for a binomial win-rate estimate, preventing small-sample streaks from
+/// being promoted as proven +EV strategies.
+pub(crate) fn wilson_lower_bound_90(
+    win_rate: rust_decimal::Decimal,
+    samples: u32,
+) -> rust_decimal::Decimal {
+    use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
+    if samples == 0 {
+        return rust_decimal::Decimal::ZERO;
+    }
+    let p = win_rate.to_f64().unwrap_or(0.0).clamp(0.0, 1.0);
+    let n = f64::from(samples);
+    let z = 1.645_f64;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = p + z2 / (2.0 * n);
+    let margin = z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt();
+    let lcb = ((center - margin) / denom).clamp(0.0, 1.0);
+    rust_decimal::Decimal::from_f64(lcb).unwrap_or(rust_decimal::Decimal::ZERO)
+}
+
 #[cfg(test)]
 mod auto_route_tests {
     use super::*;
@@ -819,7 +853,10 @@ mod auto_route_tests {
         assert!(en2.contains(&"pair_tight_5m_maker".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
-        // At +1800s (30m), Panic steps down to Elevated while the -2.5% 1h drawdown is still inside the 1h window.
+        // At +1800s (30m), feed a fresh flat spot tick so the anchor feed is live:
+        // Panic steps down to Elevated while the -2.5% 1h drawdown is still inside the 1h window.
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(58500), t0 + 1_802_000);
         core.tick(t0 + 1_802_000).expect("tick");
         assert_eq!(
             core.spot_panic_guard.regime_wire_name(),
@@ -827,7 +864,9 @@ mod auto_route_tests {
             "should hold Elevated while 1h drawdown remains >= 2%"
         );
 
-        // Once the 1h window cools (>3600s), tick recovers back to Normal -> re-enables normal makers!
+        // Once the 1h window cools (>3600s), feed a fresh flat spot tick and tick -> recovers back to Normal!
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(58500), t0 + 3_662_000);
         core.tick(t0 + 3_662_000).expect("tick");
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"calm_agree_5m_maker".to_string()));
@@ -837,6 +876,24 @@ mod auto_route_tests {
         assert!(!en3.contains(&"panic_swarm_5m_maker".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
+
+        // Stale anchor spot (>60s silence) -> enters Unsure and disables all non-exempt strategies fail-closed!
+        core.tick(t0 + 3_730_000).expect("tick stale -> unsure");
+        assert_eq!(core.spot_panic_guard.regime_wire_name(), "unsure");
+        let en4 = core.enabled_strategy_names();
+        assert!(!en4.contains(&"calm_agree_5m_maker".to_string()));
+        assert!(!en4.contains(&"calm_snr_5m_maker".to_string()));
+        assert!(!en4.contains(&"pair_tight_5m_maker".to_string()));
+        assert!(en4.contains(&"cross_venue_arb".to_string()));
+    }
+
+    #[test]
+    fn wilson_lower_bound_filters_small_sample_noise() {
+        // 5/5 (100% WR on tiny sample) has LCB ~0.65; 4/5 (80% WR) has LCB ~0.43 < 0.55.
+        assert!(wilson_lower_bound_90(dec!(0.80), 5) < dec!(0.55));
+        // 18/20 (90% WR on 20 trades) has LCB > 0.72 >= 0.55.
+        assert!(wilson_lower_bound_90(dec!(0.90), 20) > dec!(0.70));
+        assert_eq!(wilson_lower_bound_90(dec!(0.90), 0), dec!(0));
     }
 
     #[test]

@@ -89,6 +89,7 @@ const pages = {
   strategies: defineAsyncComponent(() => import('./pages/Strategies.vue')),
   hedge: defineAsyncComponent(() => import('./pages/HedgePage.vue')),
   arbitrage: defineAsyncComponent(() => import('./pages/ArbitragePage.vue')),
+  market_making: defineAsyncComponent(() => import('./pages/MarketMakingPage.vue')),
   decisions: defineAsyncComponent(() => import('./pages/Decisions.vue')),
   evolution: defineAsyncComponent(() => import('./pages/EvolutionPage.vue')),
   plugins: defineAsyncComponent(() => import('./pages/Plugins.vue')),

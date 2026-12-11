@@ -727,20 +727,25 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
-            // Tiered early-entry light sizing (live/dry only; offline replay
-            // baselines stay byte-identical): opening BUY entries with > 120s
-            // left are scaled down (default 0.50x) to limit mid-round V-reversal
-            // drawdown while keeping <= 120s tail entries at full 1.0x size.
-            if !replay_sched
+            // Tiered early-entry, payoff-asymmetry, and regime light sizing
+            // (live/dry, plus replay when `auto_route` is enabled): opening BUY
+            // entries with > 120s left, high negative-odds prices, or Elevated
+            // volatility are scaled down; Unsure (scale 0) refuses new opens.
+            if (!replay_sched || self.spot_panic_guard.auto_route_enabled())
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
                 && !req_is_hedge
             {
+                let regime_scale = self.spot_panic_guard.size_scale_for(&name);
+                if regime_scale <= Decimal::ZERO {
+                    self.stats.note_place_rejected(req.account_id.as_str());
+                    continue;
+                }
                 let early_scale = self
                     .spot_panic_guard
                     .early_entry_size_scale(&name, time_left_sec);
                 let payoff_scale = self.spot_panic_guard.payoff_size_scale(&name, req.price);
-                let combined_scale = early_scale.min(payoff_scale);
+                let combined_scale = early_scale.min(payoff_scale).min(regime_scale);
                 if combined_scale > Decimal::ZERO && combined_scale < Decimal::ONE {
                     let scaled = ((req.size * combined_scale) * Decimal::from(100)).trunc()
                         / Decimal::from(100);
@@ -754,6 +759,7 @@ impl Core {
                             price = %req.price,
                             early_scale = %early_scale,
                             payoff_scale = %payoff_scale,
+                            regime_scale = %regime_scale,
                             scale = %combined_scale,
                             "tiered entry light sizing: {} -> {} shares",
                             req.size,
@@ -1341,17 +1347,23 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
-            // Tiered early-entry light sizing (live event-driven cycle parity).
-            if live
+            // Tiered early-entry, payoff-asymmetry, and regime light sizing
+            // (live event-driven cycle parity).
+            if (live || self.spot_panic_guard.auto_route_enabled())
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
                 && !req_is_hedge
             {
+                let regime_scale = self.spot_panic_guard.size_scale_for(&name);
+                if regime_scale <= Decimal::ZERO {
+                    self.stats.note_place_rejected(req.account_id.as_str());
+                    continue;
+                }
                 let early_scale = self
                     .spot_panic_guard
                     .early_entry_size_scale(&name, policy_time_left_sec);
                 let payoff_scale = self.spot_panic_guard.payoff_size_scale(&name, req.price);
-                let combined_scale = early_scale.min(payoff_scale);
+                let combined_scale = early_scale.min(payoff_scale).min(regime_scale);
                 if combined_scale > Decimal::ZERO && combined_scale < Decimal::ONE {
                     let scaled = ((req.size * combined_scale) * Decimal::from(100)).trunc()
                         / Decimal::from(100);
@@ -1365,6 +1377,7 @@ impl Core {
                             price = %req.price,
                             early_scale = %early_scale,
                             payoff_scale = %payoff_scale,
+                            regime_scale = %regime_scale,
                             scale = %combined_scale,
                             "tiered entry light sizing: {} -> {} shares",
                             req.size,

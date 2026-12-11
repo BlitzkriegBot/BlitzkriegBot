@@ -1049,16 +1049,30 @@ impl Core {
                     ));
                 }
             }
-            // High-volatility regime entry price cap (Elevated / Panic):
-            // refuses poor risk/reward 0.86–0.92 entries during high-vol
-            // whipsaw while keeping Normal regime and exits untouched.
-            if !self.replay_sched()
-                && !is_pair_or_arb
-                && let Some(reason) = self
+            // Spot-panic fail-closed entry gate (Unsure / Panic), per-asset 1m
+            // shock gate, and high-volatility regime entry price cap (Elevated /
+            // Panic). Runs live/dry and in backtest replay when `auto_route` is on.
+            if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
+                if let Some(reason) = self
                     .spot_panic_guard
-                    .blocks_high_vol_entry_price(req.price, &req.strategy)
-            {
-                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                    .blocks_new_entry(&req.strategy, now_ms)
+                {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
+                if !is_pair_or_arb
+                    && let Some(reason) =
+                        self.spot_panic_guard
+                            .blocks_asset_entry(&req.asset, &req.strategy, now_ms)
+                {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
+                if !is_pair_or_arb
+                    && let Some(reason) = self
+                        .spot_panic_guard
+                        .blocks_high_vol_entry_price(req.price, &req.strategy)
+                {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
             }
         }
 

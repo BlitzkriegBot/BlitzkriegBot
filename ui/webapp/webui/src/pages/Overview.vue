@@ -18,7 +18,7 @@ import { useAccountBalance } from '@/lib/account-balance'
 import { equityHeadline } from '@/lib/balance'
 import type { BalanceView } from '@/lib/balance'
 import { filterByAccount, filterByVenue } from '@/lib/account-filter'
-import { isKnownPnl, winLossFlat } from '@/lib/trades'
+import { isKnownPnl, winLossFlat, collapsePairTrades } from '@/lib/trades'
 import StatTile from '@/components/ui/stat/StatTile.vue'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
@@ -115,14 +115,17 @@ const accountFilteredRows = computed(() => filterByAccount(tradeRows.value, stor
 // （filterByVenue：显示账户绑定的所；未绑定 = 全域）。无显示账户时全量行
 // 即进程级一拍（老行为）。
 const equityCurveRows = computed(() => {
-  if (!store.activeAccount) return tradeRows.value
-  return filterByVenue(accountFilteredRows.value, store.activeAccountVenue).rows
+  if (!store.activeAccount) return collapsePairTrades(tradeRows.value)
+  return collapsePairTrades(filterByVenue(accountFilteredRows.value, store.activeAccountVenue).rows)
 })
 const trades = computed(() => {
-  // 切片在场且报了成交数即用（内核已按账户过滤，与 HftPage cumStats 同型）；
-  // 切片报 0 笔时也回落行兜底——老内核切片字段可能缺席，行求和仍按账户过滤。
+  const rawRows = store.activeAccount ? accountFilteredRows.value : tradeRows.value
+  const rows = collapsePairTrades(rawRows)
+  const hasPairMerges = rows.length < rawRows.length
+  // 切片在场且报了成交数且无配对合并拆腿时用内核 summary（与 HftPage cumStats 同型）；
+  // 存在 pair `merge` 合并订单时按合并后的 rows 统计胜率与笔数，避免 $0.50 拆腿失真。
   const scoped = store.accountTradeSummary
-  if (scoped && (scoped.totalTrades ?? 0) > 0) {
+  if (scoped && (scoped.totalTrades ?? 0) > 0 && !hasPairMerges) {
     return {
       count: scoped.totalTrades ?? 0,
       net: scoped.attributedNetPnl ?? 0,
@@ -132,11 +135,6 @@ const trades = computed(() => {
       loss: scoped.losses ?? 0,
     }
   }
-  // 切片读数缺席时的兜底：账户过滤后的行求和。不能用全局行——有显示账户
-  // 而切片未到的一拍，宁可显示过滤行求和，也不能拿全局净利冒充本账户余额
-  // （真线实锤：default 自账 1 笔 −0.67，全局 17 笔含 kalshi −8.85，读全局
-  // 块瓦片显示 990.48 而非 999.33）。无显示账户时全量行即进程级一拍。
-  const rows = store.activeAccount ? accountFilteredRows.value : tradeRows.value
   // 现金真相红线：未知盈亏不折叠为 0，不进胜负分母、不算进盈亏汇总；
   // 未知行单独计数并在面板上披露，绝不被「硬塞」为输。
   const known = rows.filter(isKnownPnl)

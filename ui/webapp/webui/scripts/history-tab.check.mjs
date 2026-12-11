@@ -286,5 +286,20 @@ check('collapsePairTrades aggregates multi-tranche partial-fill merges on the sa
   assert.ok(Math.abs((out[0].feesUsd ?? 0) - 0.9706) < 1e-4)
 })
 
+check('PnLCurveCard, HftPage cumStats/tradeStats, and Overview trades all use pair-collapsed rows', () => {
+  const pnlCard = readFileSync(
+    join(here, '..', 'src', 'components', 'ui', 'pnl', 'PnLCurveCard.vue'),
+    'utf8',
+  )
+  const overview = readFileSync(
+    join(here, '..', 'src', 'pages', 'Overview.vue'),
+    'utf8',
+  )
+  assert.match(pnlCard, /collapsePairTrades\(/, 'PnLCurveCard must collapse pair legs for equity curve & count')
+  assert.match(page, /const hasPairMerges = rows\.length < historyRows\.value\.length/, 'HftPage cumStats must detect pair merges and fold collapsed win rate')
+  assert.match(page, /const tradeStats = computed\(\(\) => \{\s*const rows = displayHistoryRows\.value/, 'HftPage tradeStats must use displayHistoryRows')
+  assert.match(overview, /collapsePairTrades\(/, 'Overview trades must collapse pair legs for win rate & count')
+})
+
 console.log(`\nRESULT: ${failures === 0 ? 'PASS' : `FAIL (${failures})`}`)
 process.exit(failures === 0 ? 0 : 1)

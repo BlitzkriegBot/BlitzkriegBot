@@ -380,6 +380,8 @@ pub struct Core {
     /// Scheduled venue maintenance-window guard (pre-drain + entry block + post-cooldown).
     pub(crate) maintenance_guard: crate::maintenance::MaintenanceGuard,
     pub(crate) spot_panic_guard: crate::spot_panic::SpotPanicGuard,
+    /// Last timestamp (ms) at which periodic Smart Routing EV rebalance ran.
+    pub(crate) last_auto_route_rebalance_ms: i64,
     /// Last error of any kind recorded this session (venue refusal, failed
     /// self-check or reconcile sweep, kill switch, kernel-side order refusal),
     /// surfaced to the panel as `engine.stats.lastError`. Session-scoped: a

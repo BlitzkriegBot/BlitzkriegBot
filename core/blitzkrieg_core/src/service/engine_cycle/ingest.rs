@@ -82,8 +82,10 @@ impl Core {
             }
             crate::engine::DataEvent::Spot { asset, price, .. } => {
                 self.stats.spots += 1;
-                if !self.replay_sched() {
+                if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
                     self.spot_panic_guard.on_spot(asset, *price, now_ms);
+                }
+                if !self.replay_sched() {
                     self.hedge_regime_guard.on_spot(asset, *price, now_ms);
                 }
                 // 探针：spot 源仍在更新（信号失效监控的"活着"信号）；
@@ -165,7 +167,7 @@ impl Core {
             }
             crate::engine::DataEvent::RoundMarkets { markets, .. } => {
                 self.note_family_feed_markets(markets, now_ms);
-                if !self.replay_sched() {
+                if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
                     for m in markets {
                         if m.expires_at_ms > 0 {
                             self.spot_panic_guard
@@ -353,14 +355,16 @@ impl Core {
                 asks,
                 now_ms: event_ms,
             } => {
-                if !self.replay_sched() {
+                if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
                     self.spot_panic_guard
                         .on_book_bids(token_id, bids, *event_ms);
-                    if let Some(mid) = book_mid_from_levels(bids, asks) {
-                        let asset = self.books_asset(token_id).unwrap_or_default();
-                        self.hedge_regime_guard
-                            .on_book_mid(&asset, token_id, mid, *event_ms);
-                    }
+                }
+                if !self.replay_sched()
+                    && let Some(mid) = book_mid_from_levels(bids, asks)
+                {
+                    let asset = self.books_asset(token_id).unwrap_or_default();
+                    self.hedge_regime_guard
+                        .on_book_mid(&asset, token_id, mid, *event_ms);
                 }
                 if let Some(book) = self.books.get_mut(token_id) {
                     book.prev_best_ask_size = book.best_ask_size();
@@ -394,14 +398,16 @@ impl Core {
                 now_ms: event_ms,
             } => {
                 for (token_id, bids, asks) in books {
-                    if !self.replay_sched() {
+                    if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
                         self.spot_panic_guard
                             .on_book_bids(token_id, bids, *event_ms);
-                        if let Some(mid) = book_mid_from_levels(bids, asks) {
-                            let asset = self.books_asset(token_id).unwrap_or_default();
-                            self.hedge_regime_guard
-                                .on_book_mid(&asset, token_id, mid, *event_ms);
-                        }
+                    }
+                    if !self.replay_sched()
+                        && let Some(mid) = book_mid_from_levels(bids, asks)
+                    {
+                        let asset = self.books_asset(token_id).unwrap_or_default();
+                        self.hedge_regime_guard
+                            .on_book_mid(&asset, token_id, mid, *event_ms);
                     }
                     if let Some(book) = self.books.get_mut(token_id) {
                         book.prev_best_ask_size = book.best_ask_size();

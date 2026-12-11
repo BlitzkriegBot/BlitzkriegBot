@@ -67,6 +67,9 @@ pub struct RiskConfig {
     /// Gate 4 projection. Empty = the shipped projection stays in charge,
     /// which is every existing deployment's behavior.
     pub explicit_ladder: Vec<crate::risk::physics::LadderStep>,
+    /// Multi-modal category capital & drawdown bulkhead (30% Directional /
+    /// 30% MarketMaking / 40% Arbitrage). Factory-silent by default.
+    pub bulkhead: crate::risk::bulkhead::BulkheadConfig,
 }
 
 impl Default for RiskConfig {
@@ -83,6 +86,7 @@ impl Default for RiskConfig {
             // explicit ladder. An unconfigured kernel enforces nothing new.
             systemic: Default::default(),
             explicit_ladder: Vec::new(),
+            bulkhead: Default::default(),
         }
     }
 }
@@ -967,6 +971,7 @@ mod tests {
 /// issue #1189: the per-account risk/exit rows' durable store (`account_risk`
 /// / `account_exit_policy`). `None` = the env fallback the tests run under.
 pub mod account_store;
+pub mod bulkhead;
 pub mod limits;
 pub mod physics;
 pub mod trading_window;

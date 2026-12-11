@@ -10,7 +10,7 @@ use blitzkrieg_market_api::{
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
@@ -254,6 +254,7 @@ pub struct NotifyDispatcher {
     reloader: Option<NotifyReloader>,
     bot_poller_started: AtomicBool,
     recent_alerts: Arc<RwLock<VecDeque<SystemAlertEvent>>>,
+    dropped_alerts: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for NotifyDispatcher {
@@ -281,6 +282,7 @@ impl NotifyDispatcher {
             reloader: None,
             bot_poller_started: AtomicBool::new(false),
             recent_alerts: Arc::new(RwLock::new(VecDeque::with_capacity(RECENT_ALERTS_CAP))),
+            dropped_alerts: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -308,6 +310,7 @@ impl NotifyDispatcher {
             reloader: None,
             bot_poller_started: AtomicBool::new(false),
             recent_alerts: Arc::new(RwLock::new(VecDeque::with_capacity(RECENT_ALERTS_CAP))),
+            dropped_alerts: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -327,6 +330,7 @@ impl NotifyDispatcher {
             reloader: Some(reloader),
             bot_poller_started: AtomicBool::new(false),
             recent_alerts: Arc::new(RwLock::new(VecDeque::with_capacity(RECENT_ALERTS_CAP))),
+            dropped_alerts: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -357,6 +361,8 @@ impl NotifyDispatcher {
                         .as_u64()
                         .unwrap_or(0)
                 };
+                let mut idle_intervals: u64 = 0;
+                const HEARTBEAT_IDLE_INTERVALS: u64 = 6;
                 loop {
                     tokio::time::sleep(interval).await;
                     let has_plugins = summary_plugins
@@ -379,15 +385,31 @@ impl NotifyDispatcher {
                             guard.notify_dispatcher(),
                         )
                     };
-                    if total <= last_total_trades {
-                        continue;
-                    }
-                    let delta = total.saturating_sub(last_total_trades);
-                    last_total_trades = total;
                     let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_millis() as i64)
                         .unwrap_or(0);
+                    if total <= last_total_trades {
+                        idle_intervals = idle_intervals.saturating_add(1);
+                        if idle_intervals >= HEARTBEAT_IDLE_INTERVALS {
+                            idle_intervals = 0;
+                            let dropped = disp.dropped_alerts();
+                            disp.emit(SystemAlertEvent {
+                                level: AlertLevel::Info,
+                                event_type: AlertEventType::Custom("Heartbeat".into()),
+                                account_id: None,
+                                venue: None,
+                                message: format!(
+                                    "运行心跳：连续 {HEARTBEAT_IDLE_INTERVALS} 个汇总周期无新增平仓，内核正常运行，当前余额 ${balance}，在途持仓 {open_cnt} 笔，累计丢弃告警 {dropped} 条。"
+                                ),
+                                timestamp_ms: now_ms,
+                            });
+                        }
+                        continue;
+                    }
+                    idle_intervals = 0;
+                    let delta = total.saturating_sub(last_total_trades);
+                    last_total_trades = total;
                     disp.emit(SystemAlertEvent {
                         level: AlertLevel::Warn,
                         event_type: AlertEventType::Custom("PeriodicSummary".into()),
@@ -501,15 +523,22 @@ impl NotifyDispatcher {
         match tx.try_send(event) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(ev)) => {
+                let dropped = self.dropped_alerts.fetch_add(1, Ordering::Relaxed) + 1;
                 tracing::warn!(
                     event_type = ?ev.event_type,
                     level = ?ev.level,
+                    dropped_total = dropped,
                     "notify dispatcher queue full; dropping alert to protect trading hot path"
                 );
                 false
             }
             Err(mpsc::error::TrySendError::Closed(_)) => false,
         }
+    }
+
+    /// Total alerts dropped due to bounded-queue backpressure since startup.
+    pub fn dropped_alerts(&self) -> u64 {
+        self.dropped_alerts.load(Ordering::Relaxed)
     }
 
     /// Return up to `limit` most recent alerts in newest-first order for `/logs`.
@@ -761,6 +790,7 @@ mod tests {
             reloader: None,
             bot_poller_started: AtomicBool::new(false),
             recent_alerts: Arc::new(RwLock::new(VecDeque::with_capacity(RECENT_ALERTS_CAP))),
+            dropped_alerts: Arc::new(AtomicU64::new(0)),
         };
         let ev = SystemAlertEvent {
             level: AlertLevel::Critical,
@@ -772,6 +802,7 @@ mod tests {
         };
         assert!(disp.emit(ev.clone()));
         assert!(!disp.emit(ev));
+        assert_eq!(disp.dropped_alerts(), 1);
     }
 
     #[tokio::test]

@@ -252,21 +252,37 @@ local function record_spot(asset, now_ms)
 end
 
 local function held_any()
-    local pos = bk.positions()
-    if pos == nil then return false end
-    for _ in pairs(pos) do
+    local hs = bk.holdings()
+    if hs == nil then return false end
+    for _ in pairs(hs) do
         return true
     end
     return false
+end
+
+local function resolve_holding_asset(h)
+    if h == nil then return nil end
+    if h.asset ~= nil and h.asset ~= "" then return h.asset end
+    local markets = bk.markets()
+    if markets == nil then return nil end
+    for _, m in ipairs(markets) do
+        if (h.token_id ~= nil and (m.up_token == h.token_id or m.down_token == h.token_id))
+            or (h.condition_id ~= nil and m.condition_id == h.condition_id)
+        then
+            return m.asset
+        end
+    end
+    return nil
 end
 
 -- THESIS DEATH DECLARATION:
 -- The dislocation entry thesis dies immediately if zero-lag raw CEX spot reverses
 -- >= 10 bps back through the 60s settlement TWAP against the held direction.
 function bk_thesis_death(h)
-    if h == nil or h.asset == nil then return false end
-    local raw = read_spot_num(h.asset .. ":RAW")
-    local twap = read_spot_num(h.asset)
+    local asset = resolve_holding_asset(h)
+    if asset == nil then return false end
+    local raw = read_spot_num(asset .. ":RAW")
+    local twap = read_spot_num(asset)
     if raw == nil or twap == nil or twap <= 0 then return false end
     local is_up = (string.upper(tostring(h.direction or "UP")) == "UP")
     local dir_sign = is_up and 1.0 or -1.0
@@ -356,9 +372,16 @@ function bk_evaluate()
                                     local disloc_bps = ((raw - twap) / twap) * 10000.0 * dir_sign
                                     local open_bps = ((raw - op) / op) * 10000.0 * dir_sign
                                     if disloc_bps >= min_disloc_bps and open_bps >= min_open_bps then
-                                        local score = disloc_bps * 2.0 + open_bps + (0.65 - bid) * 40.0
+                                        -- Step one tick inside wide spreads (strictly post-only < ask)
+                                        -- to capture genuine repricings rather than only adverse reversals
+                                        -- sitting at the back of the best_bid queue.
+                                        local quote_px = bid
+                                        if spread >= 0.02 and (bid + 0.01) < ask and (bid + 0.01) <= max_px then
+                                            quote_px = bid + 0.01
+                                        end
+                                        local score = disloc_bps * 2.0 + open_bps + (0.65 - quote_px) * 40.0
                                         if best_cand == nil or score > best_cand.score then
-                                            best_cand = { token = tok, price = fmt_px(bid), score = score }
+                                            best_cand = { token = tok, price = fmt_px(quote_px), score = score }
                                         end
                                     end
                                 end

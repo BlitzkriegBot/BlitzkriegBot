@@ -230,24 +230,24 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_15_without_duplicates() {
+fn managed_strategies_pool_reaches_16_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        15,
-        "managed_strategies should contain 15 canonical asset-agnostic hold-to-settlement + pair strategies"
+        16,
+        "managed_strategies should contain 16 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        15,
+        16,
         "managed_strategies must not contain duplicates"
     );
 
-    // Normal regime: 4 Calm + 3 Pair = 7
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
+    // Normal regime: 4 Calm + 1 Dislocation + 3 Pair = 8
+    assert_eq!(g.recommended_strategies().len(), 8);
+    assert_eq!(g.eligible_pool_for_regime().len(), 8);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -259,13 +259,13 @@ fn managed_strategies_pool_reaches_15_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 3 Pair = 7
+    // Elevated regime (> 2.5% 1h move without panic drop): 4 Elevated + 1 Dislocation + 3 Pair = 8
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
+    assert_eq!(g.recommended_strategies().len(), 8);
+    assert_eq!(g.eligible_pool_for_regime().len(), 8);
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -539,4 +539,47 @@ fn stale_anchor_spot_enters_fail_closed_unsure_and_recovers_on_fresh_tick() {
     g.on_spot("BTC", dec!(60000), t0 + 70_000);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     assert_eq!(g.size_scale_for("calm_agree_5m_maker"), Decimal::ONE);
+}
+
+#[test]
+fn low_confidence_unsure_does_not_oscillate_on_fresh_ticks_and_1h_rally_triggers_panic() {
+    let mut g = SpotPanicGuard::default();
+    let t0 = 1_700_000_000_000i64;
+    let toks = ["tok-c1", "tok-c2"];
+    for tok in toks {
+        g.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t0);
+    }
+    let t1 = t0 + 25_000;
+    g.on_spot("BTC", dec!(60000), t1);
+    for tok in toks {
+        g.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t1);
+    }
+    // Drain 2 tokens (-30 conf) + 0.6% 1m move (-9 conf) => 95 - 39 = 56 < 60 -> Unsure
+    for tok in toks {
+        g.on_book_bids(tok, &[(dec!(0.48), dec!(20))], t1 + 500);
+    }
+    g.on_spot("BTC", dec!(59640), t1 + 1_000);
+    g.tick(t1 + 1_500);
+    assert_eq!(g.level(), SpotPanicLevel::Unsure);
+    let _ = g.take_transitions();
+
+    // Fresh tick while confidence is still < 60 must remain Unsure (no drain storm)
+    g.on_spot("BTC", dec!(59640), t1 + 2_000);
+    assert_eq!(g.level(), SpotPanicLevel::Unsure);
+    assert!(g.take_transitions().is_empty());
+
+    // Once drained depth recovers -> next fresh tick exits Unsure cleanly
+    for tok in toks {
+        g.on_book_bids(tok, &[(dec!(0.50), dec!(250))], t1 + 3_000);
+    }
+    g.on_spot("BTC", dec!(59640), t1 + 3_500);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+
+    // Bidirectional 1h squeeze (+3.67% >= 3.5% spread across 35m so 15m move stays < 3%) escalates directly to Panic
+    let mut g2 = SpotPanicGuard::default();
+    g2.on_spot("BTC", dec!(60000), t0);
+    g2.on_spot("BTC", dec!(61200), t0 + 1_000_000);
+    g2.on_spot("BTC", dec!(62200), t0 + 2_100_000);
+    assert_eq!(g2.level(), SpotPanicLevel::Panic);
+    assert!(g2.last_reason().contains("1h surge"));
 }

@@ -1005,18 +1005,60 @@ impl Core {
                 } else {
                     self.books_round_slot(&req.token_id).unwrap_or(0)
                 };
+                let req_dur_sec =
+                    self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+                let req_dur_ms = req_dur_sec.max(1).saturating_mul(1_000);
+                let slot_window_ms = |slot: i64, dur_ms: i64| -> (i64, i64) {
+                    if slot >= 1_000_000_000 {
+                        let start = slot.saturating_mul(1_000);
+                        (start, start.saturating_add(dur_ms))
+                    } else {
+                        let start = slot.saturating_mul(dur_ms);
+                        (start, start.saturating_add(dur_ms))
+                    }
+                };
+                let (req_start_ms, req_end_ms) = if target_slot > 0 {
+                    slot_window_ms(target_slot, req_dur_ms)
+                } else {
+                    (now_ms, now_ms.saturating_add(req_dur_ms))
+                };
+                // Count same-slot AND strictly time-overlapping cross-horizon
+                // exposure (e.g. concurrent 5m + 15m + 1h same-direction crypto
+                // bets) while allowing consecutive non-overlapping next rounds.
+                let windows_overlap =
+                    |other_slot: i64, other_end_ms: i64, other_dur_ms: i64| -> bool {
+                        if target_slot == 0 || other_slot == 0 || other_slot == target_slot {
+                            return true;
+                        }
+                        let (other_start, other_end) = if other_end_ms > 0 {
+                            let start = if other_slot >= 1_000_000_000 {
+                                other_slot.saturating_mul(1_000)
+                            } else {
+                                other_end_ms.saturating_sub(other_dur_ms)
+                            };
+                            (start, other_end_ms)
+                        } else {
+                            slot_window_ms(other_slot, other_dur_ms)
+                        };
+                        other_start < req_end_ms && req_start_ms < other_end
+                    };
                 let open_same_dir = self
                     .positions
                     .open_positions()
                     .iter()
                     .filter(|p| {
+                        let p_dur_ms = p
+                            .effective_round_duration_sec(
+                                None,
+                                self.config.default_round_duration_sec,
+                            )
+                            .max(1)
+                            .saturating_mul(1_000);
                         p.expires_at_ms > now_ms
                             && p.account_id == req.account_id
                             && p.direction == direction
                             && !is_pair_collector(&p.strategy)
-                            && (target_slot == 0
-                                || p.round_slot == 0
-                                || p.round_slot == target_slot)
+                            && windows_overlap(p.round_slot, p.expires_at_ms, p_dur_ms)
                     })
                     .count();
                 let resting_same_dir = self
@@ -1024,6 +1066,10 @@ impl Core {
                     .live_orders()
                     .into_iter()
                     .filter(|o| {
+                        let o_dur_ms = self
+                            .round_family_of_token(o.account_id.as_str(), &o.token_id)
+                            .max(1)
+                            .saturating_mul(1_000);
                         o.side == Side::Buy
                             && o.status.is_live()
                             && !crate::risk::is_close_intent(&o.internal_key)
@@ -1031,9 +1077,7 @@ impl Core {
                             && o.account_id == req.account_id
                             && parse_direction(&o.direction) == direction
                             && !is_pair_collector(&o.strategy)
-                            && (target_slot == 0
-                                || o.round_slot == 0
-                                || o.round_slot == target_slot)
+                            && windows_overlap(o.round_slot, 0, o_dur_ms)
                     })
                     .count();
                 let total_same_dir = open_same_dir + resting_same_dir;
@@ -1041,7 +1085,7 @@ impl Core {
                     return Err(CoreError::new(
                         CoreErrorCode::RiskRejected,
                         format!(
-                            "same_direction_round_cap: account `{}` already has {total_same_dir}/{same_dir_cap} live {} positions/orders in round {target_slot} — refusing correlated stack (strategy {})",
+                            "same_direction_round_cap: account `{}` already has {total_same_dir}/{same_dir_cap} live {} positions/orders overlapping round {target_slot} — refusing correlated stack (strategy {})",
                             req.account_id,
                             direction.as_str(),
                             req.strategy
@@ -1100,6 +1144,9 @@ impl Core {
                         ),
                     ));
                 }
+                let round_dur_sec =
+                    self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+                let round_dur_ms = round_dur_sec.max(1).saturating_mul(1_000);
                 let tl_sec = self
                     .engine
                     .as_ref()
@@ -1107,7 +1154,13 @@ impl Core {
                     .filter(|&tl| tl > 0)
                     .unwrap_or_else(|| {
                         if req.round_slot > 0 {
-                            let round_end_ms = (req.round_slot + 1).saturating_mul(300_000);
+                            let round_end_ms = if req.round_slot >= 1_000_000_000 {
+                                req.round_slot
+                                    .saturating_mul(1_000)
+                                    .saturating_add(round_dur_ms)
+                            } else {
+                                (req.round_slot + 1).saturating_mul(round_dur_ms)
+                            };
                             round_end_ms.saturating_sub(now_ms) / 1_000
                         } else {
                             0
@@ -1115,10 +1168,11 @@ impl Core {
                     });
                 let is_up = matches!(direction, crate::model::SignalDirection::Up);
                 if tl_sec > 0
-                    && let Some(est) = self.fair_value_engine.estimate_fair_prob(
+                    && let Some(est) = self.fair_value_engine.estimate_fair_prob_for_duration(
                         &req.asset,
                         is_up,
                         req.round_slot,
+                        round_dur_sec,
                         tl_sec,
                         now_ms,
                     )
@@ -1129,11 +1183,18 @@ impl Core {
                         crate::exit_policy::fee_schedule().fee_per_share(req.price)
                     };
                     let eff_px = req.price + fee_per_share;
-                    if eff_px - est.fair_prob > rust_decimal_macros::dec!(0.05) {
+                    // Tight negative-EV gate when anchored on the official round-open TWAP
+                    // strike (1c tick tolerance); wider 3c tolerance for provisional raw fallback.
+                    let max_neg_ev = if est.strike_official {
+                        rust_decimal_macros::dec!(0.01)
+                    } else {
+                        rust_decimal_macros::dec!(0.03)
+                    };
+                    if eff_px - est.fair_prob > max_neg_ev {
                         return Err(CoreError::new(
                             CoreErrorCode::RiskRejected,
                             format!(
-                                "fair_value_negative_ev: eff_px {eff_px:.4} exceeds Asian TWAP fair_prob {:.4} by > 0.05 (strategy `{}`)",
+                                "fair_value_negative_ev: eff_px {eff_px:.4} exceeds Asian TWAP fair_prob {:.4} by > {max_neg_ev} (strategy `{}`)",
                                 est.fair_prob, req.strategy
                             ),
                         ));

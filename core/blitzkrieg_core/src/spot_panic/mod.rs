@@ -539,28 +539,31 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Canonical 15-strategy asset-agnostic pool routed by regime:
+    /// Canonical 16-strategy asset-agnostic pool routed by regime:
     /// - 12 canonical 5m Makers (4 Calm / 4 Elevated / 4 Panic)
+    /// - 1 long-gamma fast-vs-TWAP dislocation maker (`fv_dislocation_5m_maker`)
     /// - 3 canonical directionless pair-discount merge collectors (`pair_*_5m_maker`)
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal => vec![
-                // 4 canonical Calm makers
+                // 4 canonical Calm makers + long-gamma dislocation maker
                 "calm_agree_5m_maker",
                 "calm_dual_5m_maker",
                 "calm_snr_5m_maker",
                 "calm_drift_5m_maker",
+                "fv_dislocation_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
                 "pair_passive_5m_maker",
             ],
             SpotPanicLevel::Elevated => vec![
-                // 4 canonical Elevated makers
+                // 4 canonical Elevated makers + long-gamma dislocation maker
                 "elevated_dual_5m_maker",
                 "elevated_mom_5m_maker",
                 "elevated_agree_5m_maker",
                 "elevated_snr_5m_maker",
+                "fv_dislocation_5m_maker",
                 // 3 canonical Pair-Discount merge collectors
                 "pair_tight_5m_maker",
                 "pair_mid_5m_maker",
@@ -582,7 +585,7 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Full universe of 15 canonical strategies managed by automatic regime routing.
+    /// Full universe of 16 canonical strategies managed by automatic regime routing.
     pub fn managed_strategies(&self) -> &'static [&'static str] {
         &[
             // 4 canonical Calm makers
@@ -600,6 +603,8 @@ impl SpotPanicGuard {
             "panic_dual_5m_maker",
             "panic_mom_5m_maker",
             "panic_swarm_5m_maker",
+            // 1 long-gamma fast-vs-TWAP dislocation maker
+            "fv_dislocation_5m_maker",
             // 3 canonical Pair-Discount merge collectors
             "pair_tight_5m_maker",
             "pair_mid_5m_maker",
@@ -607,17 +612,13 @@ impl SpotPanicGuard {
         ]
     }
 
-    /// Computes a 0..=100 Confidence Index from live spot drawdown & bid-depth drain.
-    pub fn confidence_index(&self, now_ms: i64) -> u8 {
+    /// Computes the projected `Normal` Confidence Index (`0..=100`) used to gate
+    /// `Unsure -> Normal` recovery so low-confidence conditions cannot oscillate.
+    fn confidence_index_for_base(&self, base: i32, now_ms: i64) -> u8 {
         if !self.cfg.enabled {
             return 100;
         }
-        let mut score: i32 = match self.level {
-            SpotPanicLevel::Normal => 95,
-            SpotPanicLevel::Elevated => 58,
-            SpotPanicLevel::Panic => 18,
-            SpotPanicLevel::Unsure => 25,
-        };
+        let mut score: i32 = base;
         if let Some(cur) = self.last_spot_price {
             let drop = self
                 .max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS)
@@ -642,6 +643,17 @@ impl SpotPanicGuard {
             .count() as i32;
         score -= (drained * 15).clamp(0, 30);
         score.clamp(0, 100) as u8
+    }
+
+    /// Computes a 0..=100 Confidence Index from live spot drawdown & bid-depth drain.
+    pub fn confidence_index(&self, now_ms: i64) -> u8 {
+        let base: i32 = match self.level {
+            SpotPanicLevel::Normal => 95,
+            SpotPanicLevel::Elevated => 58,
+            SpotPanicLevel::Panic => 18,
+            SpotPanicLevel::Unsure => 25,
+        };
+        self.confidence_index_for_base(base, now_ms)
     }
 
     /// Feed a live spot tick. Every traded asset feeds per-asset 1m shock
@@ -707,24 +719,31 @@ impl SpotPanicGuard {
         self.evaluate_spot_triggers(price, now_ms);
 
         // Recover cleanly from fail-closed `Unsure` once a fresh anchor tick
-        // arrives and confidence is back above the unsure floor.
+        // arrives AND projected Normal confidence is back at or above the floor
+        // (preventing `Unsure <-> Normal` drain-storm oscillation on every tick).
         if self.level == SpotPanicLevel::Unsure {
-            let next = if self.elevated_trigger_active(now_ms)
-                || !self.recent_15m_drawdown_cooled(now_ms)
-            {
-                SpotPanicLevel::Elevated
-            } else {
-                SpotPanicLevel::Normal
-            };
-            self.transition_to(
-                next,
-                format!(
-                    "anchor_spot_recovered_from_unsure: fresh {} tick -> {}",
-                    self.cfg.anchor_asset,
-                    next.as_str()
-                ),
-                now_ms,
-            );
+            let elevated =
+                self.elevated_trigger_active(now_ms) || !self.recent_15m_drawdown_cooled(now_ms);
+            let projected_normal_conf = self.confidence_index_for_base(95, now_ms);
+            if elevated {
+                self.transition_to(
+                    SpotPanicLevel::Elevated,
+                    format!(
+                        "anchor_spot_recovered_from_unsure: fresh {} tick -> elevated",
+                        self.cfg.anchor_asset
+                    ),
+                    now_ms,
+                );
+            } else if projected_normal_conf >= DEFAULT_UNSURE_CONFIDENCE_FLOOR {
+                self.transition_to(
+                    SpotPanicLevel::Normal,
+                    format!(
+                        "anchor_spot_recovered_from_unsure: fresh {} tick (conf {projected_normal_conf}%) -> normal",
+                        self.cfg.anchor_asset
+                    ),
+                    now_ms,
+                );
+            }
         }
     }
 
@@ -1362,6 +1381,16 @@ impl SpotPanicGuard {
         }
         if let Some(low_1h) = self.min_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS) {
             let rally_1h = pct_rise(low_1h, current_price);
+            if rally_1h >= self.cfg.panic_1h_drop_pct {
+                self.enter_panic(
+                    format!(
+                        "{} 1h surge +{rally_1h:.2}% >= +{}% (low {low_1h} -> {current_price})",
+                        self.cfg.anchor_asset, self.cfg.panic_1h_drop_pct
+                    ),
+                    now_ms,
+                );
+                return;
+            }
             if rally_1h >= eff_elev_1h {
                 self.enter_elevated(
                     format!(
@@ -1379,6 +1408,19 @@ impl SpotPanicGuard {
                 self.enter_panic(
                     format!(
                         "{} 24h crash -{drop_24h:.2}% >= -{}% (peak {peak_24h} -> {current_price})",
+                        self.cfg.anchor_asset, self.cfg.panic_24h_drop_pct
+                    ),
+                    now_ms,
+                );
+                return;
+            }
+        }
+        if let Some(low_24h) = self.min_price_since(&self.slow_samples, now_ms - WINDOW_24H_MS) {
+            let rally_24h = pct_rise(low_24h, current_price);
+            if rally_24h >= self.cfg.panic_24h_drop_pct {
+                self.enter_panic(
+                    format!(
+                        "{} 24h squeeze +{rally_24h:.2}% >= +{}% (low {low_24h} -> {current_price})",
                         self.cfg.anchor_asset, self.cfg.panic_24h_drop_pct
                     ),
                     now_ms,

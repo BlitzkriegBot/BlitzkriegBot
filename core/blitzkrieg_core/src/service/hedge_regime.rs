@@ -9,8 +9,8 @@
 //! unpaired-leg stress and gates ONLY fresh opening `pair_*` entries — never
 //! blocking gap-fill completions, taker rescues, merges, or exits.
 
-use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -303,7 +303,11 @@ impl HedgeRegimeGuard {
     }
 
     pub fn status_view(&self, now_ms: i64) -> HedgeRegimeView {
-        let ref_ms = if now_ms > 0 { now_ms } else { self.last_eval_ms };
+        let ref_ms = if now_ms > 0 {
+            now_ms
+        } else {
+            self.last_eval_ms
+        };
         let global_blocked = self.enabled && self.state == HedgeMarketRegime::TrendShock;
         let assets = self
             .metrics

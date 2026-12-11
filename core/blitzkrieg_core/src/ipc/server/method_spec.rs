@@ -222,6 +222,7 @@ pub const METHODS: &[MethodSpec] = &[
     read(method::ARB_STATUS),
     read(method::HEDGE_CONFIG_GET),
     read(method::HEDGE_STATUS),
+    read(method::SLOW_MM_STATUS),
     read(method::SMART_MONEY_SCAN),
     read(method::SMART_MONEY_ANALYZE),
     // ── Action: live execution / gate / dispatch state ─────────────────────
@@ -256,6 +257,8 @@ pub const METHODS: &[MethodSpec] = &[
     action(method::ACCOUNT_UNFREEZE),
     action(method::BACKTEST_ONCHAIN_PULL),
     action(method::BACKTEST_RUN),
+    action(method::SLOW_MM_CONFIG_SET),
+    action(method::SLOW_MM_RESET),
     // ── Write: persisted configuration ────────────────────────────────────
     write(method::RISK_SET_LIMITS),
     write(method::RISK_SET_SYSTEMIC),

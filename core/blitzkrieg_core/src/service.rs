@@ -202,6 +202,7 @@ pub struct Core {
     arb_leg_config: Option<crate::account::CrossVenueArbConfig>,
     hedge_config: HedgeConfig,
     pub(crate) hedge_regime_guard: HedgeRegimeGuard,
+    pub(crate) slow_mm: crate::slow_mm::SlowMmShadowManager,
     /// RFC 568 阶段一：内核侧配对状态簿（PairBook）。事实事件驱动的观察者
     /// 账本：engine 的提交管线在 arb_precheck 过闸后把带 pair 声明的腿
     /// declare 进来，OME 的成交/死亡事实经 on_order_event 吸收，sweep 在
@@ -856,6 +857,65 @@ pub(super) fn confirm_error_text(
 //
 // Booking is idempotent on two levels, because a settlement is real money:
 // an in-memory applied set (this process) and an append-only journal whose
+
+impl Core {
+    pub fn slow_mm_status(&self) -> crate::slow_mm::SlowMmStatusView {
+        self.slow_mm
+            .status_view(self.hedge_regime_guard.state(), now_ms())
+    }
+
+    pub fn slow_mm_set_config(
+        &mut self,
+        patch: crate::slow_mm::SlowMmConfigPatch,
+    ) -> crate::slow_mm::SlowMmStatusView {
+        let ts = now_ms();
+        self.slow_mm.set_config(patch, ts);
+        self.slow_mm
+            .status_view(self.hedge_regime_guard.state(), ts)
+    }
+
+    pub fn slow_mm_reset(&mut self) -> crate::slow_mm::SlowMmStatusView {
+        let ts = now_ms();
+        self.slow_mm.reset(ts);
+        self.slow_mm
+            .status_view(self.hedge_regime_guard.state(), ts)
+    }
+
+    pub(crate) fn feed_slow_mm_book(
+        &mut self,
+        asset: &str,
+        token_id: &str,
+        best_bid: Decimal,
+        best_ask: Decimal,
+        event_ms: i64,
+    ) {
+        if !self.slow_mm.is_enabled() {
+            return;
+        }
+        let time_left_sec = self
+            .engine
+            .as_ref()
+            .and_then(|e| e.market_for_token(token_id))
+            .map(|m| {
+                if m.expires_at_ms > 0 {
+                    m.expires_at_ms.saturating_sub(event_ms).max(0) / 1_000
+                } else {
+                    300
+                }
+            })
+            .unwrap_or(300);
+        let regime = self.hedge_regime_guard.state();
+        self.slow_mm.on_book(
+            asset,
+            token_id,
+            best_bid,
+            best_ask,
+            time_left_sec,
+            regime,
+            event_ms,
+        );
+    }
+}
 
 fn parse_direction(s: &str) -> SignalDirection {
     match s.to_ascii_lowercase().as_str() {

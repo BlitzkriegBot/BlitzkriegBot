@@ -803,13 +803,19 @@ impl Core {
                 return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
             }
             // Serial single-asset pair lock (live/dry only, tied to regime gate):
-            // at most one non-arb `pair_*` condition may be actively resting or
-            // unpaired per account at any time, preventing simultaneous multi-coin
-            // blowups from a single macro candle while still allowing both legs of
-            // the same condition (UP + DOWN) and gap-fill/rescue orders.
+            // at most one non-arb, non-atomic-batch `pair_*` condition may be
+            // actively resting or unpaired per account at any time, preventing
+            // simultaneous multi-coin blowups from a single macro candle while
+            // still allowing both legs of the same condition (UP + DOWN),
+            // gap-fill/rescue orders, and declared atomic_batch strategies.
+            let is_atomic_batch = self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_atomic_batch(&req.strategy));
             if !self.replay_sched()
                 && self.hedge_config.regime_gate_enabled
                 && is_hedge_req
+                && !is_atomic_batch
                 && req.strategy != crate::service::helpers::ARB_STRATEGY
                 && !is_hedge_taker_rescue
                 && !self.is_naked_leg_requote(&req)

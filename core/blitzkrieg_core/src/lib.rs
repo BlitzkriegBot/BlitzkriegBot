@@ -146,6 +146,8 @@ pub mod shadow;
 pub mod shadow_evolution;
 pub mod signal;
 pub mod sim;
+/// Phase 0 latency-tolerant passive market making (Slow-MM, 200ms–1000ms RTT).
+pub mod slow_mm;
 pub mod sre;
 /// #1199: the storage seam — business writes go through [`store::StoreApi`]
 /// instead of naming `.env` files and env keys. `.env` is read-only at

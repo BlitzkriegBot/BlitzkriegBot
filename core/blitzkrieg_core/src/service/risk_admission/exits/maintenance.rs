@@ -209,7 +209,8 @@ impl Core {
                             && crate::position::is_hedge_strategy(&o.strategy)
                             && !crate::risk::is_close_intent(&o.internal_key)
                             && !open_pos.iter().any(|p| {
-                                p.strategy == o.strategy
+                                p.account_id == o.account_id
+                                    && p.strategy == o.strategy
                                     && p.condition_id == o.condition_id
                                     && p.direction != parse_direction(&o.direction)
                                     && p.shares > Decimal::ZERO
@@ -231,16 +232,60 @@ impl Core {
                     "hedge_regime_trend_shock: cancelled fresh resting pair BUY orders"
                 );
             }
+            for (shock_asset, reason) in self.hedge_regime_guard.take_due_asset_drains() {
+                let open_pos = self.positions.open_positions();
+                let asset_fresh_buys: Vec<String> = self
+                    .ome
+                    .live_orders()
+                    .iter()
+                    .filter(|o| {
+                        o.status.is_live()
+                            && !o.cancel_requested
+                            && o.side == Side::Buy
+                            && o.asset.eq_ignore_ascii_case(&shock_asset)
+                            && crate::position::is_hedge_strategy(&o.strategy)
+                            && !crate::risk::is_close_intent(&o.internal_key)
+                            && !open_pos.iter().any(|p| {
+                                p.account_id == o.account_id
+                                    && p.strategy == o.strategy
+                                    && p.condition_id == o.condition_id
+                                    && p.direction != parse_direction(&o.direction)
+                                    && p.shares > Decimal::ZERO
+                            })
+                    })
+                    .map(|o| o.order_id.clone())
+                    .collect();
+                if !asset_fresh_buys.is_empty() {
+                    let mut cancelled = 0usize;
+                    for id in &asset_fresh_buys {
+                        if self.cancel(id, now_ms).is_ok() {
+                            cancelled += 1;
+                        }
+                    }
+                    self.hedge_regime_guard.note_cancelled_resting(cancelled);
+                    tracing::info!(
+                        asset = %shock_asset,
+                        cancelled,
+                        total = asset_fresh_buys.len(),
+                        %reason,
+                        "hedge_regime_asset_shock: cancelled fresh resting pair BUY orders for shocked asset"
+                    );
+                }
+            }
 
             // Regime-linked early Taker rescue: when a single pair_* leg has
-            // been unpaired for >= 10s AND moved adversely (>= 0.08 drop or
-            // pair cost >= 1.08) WHILE HedgeRegimeGuard is stressed (TrendShock
-            // or asset breakout), immediately retire any resting opposite Maker
-            // and cross as Taker instead of dragging to the 0.20/0.80 cliff.
+            // been unpaired for >= 10s AND moved adversely (both held bid drop
+            // >= 0.08 and pair cost >= 1.08, OR severe pair cost >= 1.12 on a
+            // fresh book) WHILE HedgeRegimeGuard confirms genuine directional
+            // market stress AGAINST this leg (never triggered by unpaired-only
+            // self-feedback or favorable moves), immediately retire any resting
+            // opposite Maker and cross as Taker instead of dragging to 0.20/0.80.
             if self.hedge_config.enabled && self.hedge_config.regime_gate_enabled {
                 const EARLY_RESCUE_MIN_AGE_MS: i64 = 10_000;
+                const EARLY_RESCUE_MAX_BOOK_AGE_MS: i64 = 5_000;
                 let adverse_threshold = rust_decimal_macros::dec!(0.08);
                 let pair_cost_threshold = rust_decimal_macros::dec!(1.08);
+                let severe_pair_cost_threshold = rust_decimal_macros::dec!(1.12);
                 let taker_slippage = rust_decimal_macros::dec!(0.03);
                 let max_taker_px = rust_decimal_macros::dec!(0.99);
 
@@ -260,7 +305,11 @@ impl Core {
                     if age_ms < EARLY_RESCUE_MIN_AGE_MS {
                         continue;
                     }
-                    if !self.hedge_regime_guard.is_regime_stressed(&p.asset) {
+                    let held_is_up = p.direction == SignalDirection::Up;
+                    if !self
+                        .hedge_regime_guard
+                        .is_asset_adversely_stressed(&p.asset, held_is_up, now_ms)
+                    {
                         continue;
                     }
                     let opp_shares: Decimal = open_pos
@@ -288,12 +337,18 @@ impl Core {
                         continue;
                     }
                     let entry_px = p.cost_usd / p.shares;
-                    let current_bid = self.books.get(&p.token_id).and_then(|b| b.best_bid());
-                    let Some(opp_ask) = self
-                        .books
-                        .get(&p.partner_token_id)
-                        .and_then(|b| b.best_ask())
-                    else {
+                    let current_bid = self.books.get(&p.token_id).and_then(|b| {
+                        (b.received_ms <= 0
+                            || now_ms.saturating_sub(b.received_ms) <= EARLY_RESCUE_MAX_BOOK_AGE_MS)
+                            .then(|| b.best_bid())
+                            .flatten()
+                    });
+                    let Some(opp_ask) = self.books.get(&p.partner_token_id).and_then(|b| {
+                        (b.received_ms <= 0
+                            || now_ms.saturating_sub(b.received_ms) <= EARLY_RESCUE_MAX_BOOK_AGE_MS)
+                            .then(|| b.best_ask())
+                            .flatten()
+                    }) else {
                         continue;
                     };
                     if opp_ask <= Decimal::ZERO {
@@ -301,8 +356,10 @@ impl Core {
                     }
                     let adverse_bid =
                         current_bid.is_some_and(|bid| entry_px - bid >= adverse_threshold);
-                    let adverse_pair = entry_px + opp_ask >= pair_cost_threshold;
-                    if !adverse_bid && !adverse_pair {
+                    let pair_cost = entry_px + opp_ask;
+                    let confirmed_adverse = (adverse_bid && pair_cost >= pair_cost_threshold)
+                        || pair_cost >= severe_pair_cost_threshold;
+                    if !confirmed_adverse {
                         continue;
                     }
                     let opp_dir = match p.direction {

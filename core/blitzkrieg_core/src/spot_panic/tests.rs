@@ -583,3 +583,154 @@ fn low_confidence_unsure_does_not_oscillate_on_fresh_ticks_and_1h_rally_triggers
     assert_eq!(g2.level(), SpotPanicLevel::Panic);
     assert!(g2.last_reason().contains("1h surge"));
 }
+
+#[test]
+fn liquidity_cliff_50pct_withdrawal_sleeps_full_network_routing_for_10s() {
+    let mut g = SpotPanicGuard::new(SpotPanicConfig::strict_high_conviction());
+    let t0 = 1_700_000_000_000i64;
+    // Warm up token past 20s round-open seeding window with healthy 200-share bid depth.
+    g.on_book_bids("tok-cliff", &[(dec!(0.50), dec!(200))], t0);
+    let t1 = t0 + 25_000;
+    g.on_book_bids("tok-cliff", &[(dec!(0.50), dec!(200))], t1);
+    assert!(g.is_liquidity_cliff_sleeping(t1).is_none());
+
+    // Sudden 55% withdrawal (200 -> 90 within 1s) trips 10s global route sleep
+    // AND fires resting-buy drain while NOT falsely tripping 300s Panic.
+    g.on_book_bids("tok-cliff", &[(dec!(0.49), dec!(90))], t1 + 1_000);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    assert!(
+        g.take_due_drain()
+            .as_deref()
+            .is_some_and(|r| r.contains("liquidity_cliff_route_sleep"))
+    );
+    assert!(g.is_liquidity_cliff_sleeping(t1 + 5_000).is_some());
+    assert!(
+        g.blocks_new_entry("calm_agree_5m_maker", t1 + 5_000)
+            .as_deref()
+            .is_some_and(|r| r.contains("liquidity_cliff_route_sleep"))
+    );
+    assert!(
+        g.blocks_new_entry("panic_dual_5m_maker", t1 + 5_000)
+            .as_deref()
+            .is_some_and(|r| r.contains("liquidity_cliff_route_sleep"))
+    );
+
+    // After 10s sleep elapses, routing automatically wakes back up.
+    assert!(g.is_liquidity_cliff_sleeping(t1 + 11_000).is_none());
+    assert!(
+        g.blocks_new_entry("calm_agree_5m_maker", t1 + 11_000)
+            .is_none()
+    );
+}
+
+#[test]
+fn core_high_conviction_gate_enforces_90pct_win_prob_l2_depth_and_10s_cliff_sleep() {
+    use crate::engine::DataEvent;
+    use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+    use crate::service::{Core, CoreConfig};
+
+    let mut core = Core::new(CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(500),
+        ..Default::default()
+    });
+    core.set_balance(dec!(500));
+    core.set_high_conviction_gate(HighConvictionConfig::strict());
+
+    let slot = 1_700_000_100i64; // exact 15m (900s) and 5m (300s) round boundary
+    let t_open = slot * 1_000;
+    let t_now = t_open + 240_000;
+
+    // Seed official round-open TWAP strike @ 60_000 and calm raw spot @ 60_500 (+0.83% ITM -> >95% fair prob for UP).
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(60000),
+            trade_time: Some(t_open),
+            now_ms: t_open,
+        },
+        t_open,
+    );
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(60500),
+            trade_time: Some(t_now - 2_000),
+            now_ms: t_now - 2_000,
+        },
+        t_now - 2_000,
+    );
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(60505),
+            trade_time: Some(t_now),
+            now_ms: t_now,
+        },
+        t_now,
+    );
+
+    let make_req = |dir: &str, px: Decimal, key: &str| OrderRequest {
+        token_id: format!("tok-{dir}"),
+        condition_id: "cond-hc".into(),
+        side: Side::Buy,
+        mode: FillPolicy::Maker,
+        price: px,
+        size: dec!(5),
+        internal_key: key.into(),
+        strategy: "calm_agree_5m_maker".into(),
+        asset: "BTC".into(),
+        direction: dir.into(),
+        round_slot: slot,
+        account_id: default_account_id(),
+    };
+
+    // 1. Thin L2 book ($5 depth < $25) must be rejected even with high win prob.
+    core.book_snapshot(
+        "tok-up",
+        vec![(dec!(0.90), dec!(5))],
+        vec![(dec!(0.95), dec!(100))],
+        t_now,
+    );
+    let err_thin = core
+        .place(make_req("up", dec!(0.92), "k-thin"), 0, t_now)
+        .unwrap_err();
+    assert!(
+        err_thin.message.contains("high_conviction_thin_l2_book"),
+        "expected thin L2 reject, got: {}",
+        err_thin.message
+    );
+
+    // 2. Thick L2 book ($90 depth) + calm spot + >90% fair_prob -> ADMITTED.
+    core.book_snapshot(
+        "tok-up",
+        vec![(dec!(0.90), dec!(100))],
+        vec![(dec!(0.95), dec!(100))],
+        t_now + 100,
+    );
+    let admit = core.place(make_req("up", dec!(0.92), "k-ok"), 0, t_now + 100);
+    assert!(
+        admit.is_ok(),
+        "expected high-conviction admit, got: {:?}",
+        admit.err()
+    );
+
+    // 3. Low-conviction opposite side (DOWN has < 10% win prob) -> REJECTED.
+    core.book_snapshot(
+        "tok-down",
+        vec![(dec!(0.04), dec!(1000))],
+        vec![(dec!(0.08), dec!(1000))],
+        t_now + 200,
+    );
+    let err_low = core
+        .place(make_req("down", dec!(0.05), "k-low"), 0, t_now + 200)
+        .unwrap_err();
+    assert!(
+        err_low
+            .message
+            .contains("high_conviction_win_prob_below_floor")
+            || err_low.message.contains("fair_value_negative_ev"),
+        "expected low-conviction reject, got: {}",
+        err_low.message
+    );
+}

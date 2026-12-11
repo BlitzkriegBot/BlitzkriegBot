@@ -1167,8 +1167,8 @@ impl Core {
                         }
                     });
                 let is_up = matches!(direction, crate::model::SignalDirection::Up);
-                if tl_sec > 0
-                    && let Some(est) = self.fair_value_engine.estimate_fair_prob_for_duration(
+                let fv_est = if tl_sec > 0 {
+                    self.fair_value_engine.estimate_fair_prob_for_duration(
                         &req.asset,
                         is_up,
                         req.round_slot,
@@ -1176,7 +1176,10 @@ impl Core {
                         tl_sec,
                         now_ms,
                     )
-                {
+                } else {
+                    None
+                };
+                if let Some(ref est) = fv_est {
                     let fee_per_share = if req.mode == FillPolicy::Maker {
                         Decimal::ZERO
                     } else {
@@ -1197,6 +1200,52 @@ impl Core {
                                 "fair_value_negative_ev: eff_px {eff_px:.4} exceeds Asian TWAP fair_prob {:.4} by > {max_neg_ev} (strategy `{}`)",
                                 est.fair_prob, req.strategy
                             ),
+                        ));
+                    }
+                }
+                // High-Conviction Gate: when strict mode is enabled, refuse marginal
+                // directional opportunities unless L2 bid depth is thick, 5s underlying
+                // spot is calm, and predicted win probability strictly exceeds 90%.
+                let hc_cfg = self.spot_panic_guard.high_conviction_config();
+                if hc_cfg.enabled {
+                    let l2_bid_depth_usd: Decimal = self
+                        .books
+                        .get(&req.token_id)
+                        .map(|b| b.bids.iter().map(|(p, s)| *p * *s).sum())
+                        .unwrap_or(Decimal::ZERO);
+                    let spot_move_5s_bps = self
+                        .spot_panic_guard
+                        .short_window_spot_move_bps(&req.asset, now_ms);
+                    let empirical_win_prob = self
+                        .recent_verified_trades
+                        .get(&req.strategy)
+                        .filter(|h| h.len() >= 20)
+                        .map(|h| {
+                            let wins =
+                                h.iter().filter(|t| t.net_pnl_usd > Decimal::ZERO).count() as u64;
+                            Decimal::from(wins) / Decimal::from(h.len() as u64)
+                        });
+                    let predicted_win_prob =
+                        fv_est.as_ref().map(|e| e.fair_prob).or(empirical_win_prob);
+                    let is_mm = req.strategy.contains("market_maker")
+                        || req.strategy.starts_with("slow_mm");
+                    let verdict = crate::spot_panic::evaluate_high_conviction(
+                        hc_cfg,
+                        &crate::spot_panic::HighConvictionInput {
+                            strategy: &req.strategy,
+                            l2_bid_depth_usd,
+                            spot_move_5s_bps,
+                            predicted_win_prob,
+                            liquidity_cliff_reason: self
+                                .spot_panic_guard
+                                .is_liquidity_cliff_sleeping(now_ms),
+                            is_exempt_delta_neutral: is_pair_or_arb || is_mm,
+                        },
+                    );
+                    if let Some(reason) = verdict.reject_reason() {
+                        return Err(CoreError::new(
+                            CoreErrorCode::RiskRejected,
+                            reason.to_string(),
                         ));
                     }
                 }
@@ -1451,6 +1500,12 @@ impl Core {
             self.settle_intent_ordered(key, &outcome, now_ms);
         }
         Ok(outcome)
+    }
+
+    /// Configure the High-Conviction directional routing gate & instantaneous
+    /// liquidity-cliff route sleep parameters at runtime.
+    pub fn set_high_conviction_gate(&mut self, cfg: crate::spot_panic::HighConvictionConfig) {
+        self.spot_panic_guard.set_high_conviction_config(cfg);
     }
 }
 

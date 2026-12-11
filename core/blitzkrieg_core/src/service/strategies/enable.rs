@@ -509,13 +509,22 @@ impl Core {
         let is_exempt = |name: &str| AUTO_ROUTE_EXEMPT.contains(&name);
 
         // Base target set from current Regime, filtered to installed + compatible.
-        let mut target: Vec<String> = self
+        // When an instantaneous >=50% liquidity cliff puts routing into its 10s
+        // sleep window, hold the entire managed pool flat until liquidity stabilizes.
+        let cliff_sleeping = self
             .spot_panic_guard
-            .recommended_strategies()
-            .into_iter()
-            .filter(|s| installed.contains(*s) && self.compatibility_refusal(s).is_none())
-            .map(|s| s.to_string())
-            .collect();
+            .is_liquidity_cliff_sleeping(now_ms)
+            .is_some();
+        let mut target: Vec<String> = if cliff_sleeping {
+            Vec::new()
+        } else {
+            self.spot_panic_guard
+                .recommended_strategies()
+                .into_iter()
+                .filter(|s| installed.contains(*s) && self.compatibility_refusal(s).is_none())
+                .map(|s| s.to_string())
+                .collect()
+        };
 
         // Statistical EV refinement (24h window):
         // - Prefers `is_baseline` shadow evolution variants when Shadow Evolution
@@ -531,7 +540,7 @@ impl Core {
         //   target (sit flat) rather than forcing a known `-EV` strategy to bet.
         let is_unsure = self.spot_panic_guard.is_unsure();
         let mut all_demoted_negative_ev = false;
-        if !is_unsure {
+        if !is_unsure && !cliff_sleeping {
             const ROUTING_EV_WINDOW_SECS: i64 = 86_400;
             let variants = self.shadow_evolution_variants_window(ROUTING_EV_WINDOW_SECS, now_ms);
             let eligible_pool: std::collections::HashSet<&str> = self

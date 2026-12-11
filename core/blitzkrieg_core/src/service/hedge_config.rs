@@ -494,4 +494,295 @@ mod tests {
         );
         assert!(core.hedge_status().regime.blocked_entries >= 1);
     }
+
+    #[test]
+    fn core_serial_pair_lock_allows_same_condition_and_blocks_second_coin() {
+        let mut core = Core::new(crate::service::CoreConfig {
+            mode: crate::model::Mode::Dry,
+            dry_seed_balance: dec!(1000),
+            positions: crate::position::PositionConfig {
+                max_positions: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let t0 = 1_700_000_000_000i64;
+        let slot = t0 / 300_000;
+        for tok in ["eth_up", "eth_down", "xrp_down"] {
+            core.engine_on_data(
+                crate::engine::DataEvent::Book {
+                    token_id: tok.to_string(),
+                    bids: vec![(dec!(0.47), dec!(100))],
+                    asks: vec![(dec!(0.49), dec!(100))],
+                    now_ms: t0,
+                },
+                t0,
+            );
+        }
+
+        // 1) ETH UP resting BUY succeeds
+        let eth_up_req = crate::model::OrderRequest {
+            token_id: "eth_up".to_string(),
+            condition_id: "cond_eth_serial".to_string(),
+            side: crate::model::Side::Buy,
+            mode: crate::model::FillPolicy::Maker,
+            price: dec!(0.48),
+            size: dec!(10),
+            internal_key: format!("pair_mid_5m_maker:ETH:up:{slot}"),
+            strategy: "pair_mid_5m_maker".to_string(),
+            asset: "ETH".to_string(),
+            direction: "up".to_string(),
+            round_slot: slot,
+            account_id: crate::model::default_account_id(),
+        };
+        core.place(eth_up_req, -1, t0)
+            .expect("first ETH UP leg must succeed");
+
+        // 2) ETH DOWN on the SAME condition_id also succeeds
+        let eth_down_req = crate::model::OrderRequest {
+            token_id: "eth_down".to_string(),
+            condition_id: "cond_eth_serial".to_string(),
+            side: crate::model::Side::Buy,
+            mode: crate::model::FillPolicy::Maker,
+            price: dec!(0.48),
+            size: dec!(10),
+            internal_key: format!("pair_mid_5m_maker:ETH:down:{slot}"),
+            strategy: "pair_mid_5m_maker".to_string(),
+            asset: "ETH".to_string(),
+            direction: "down".to_string(),
+            round_slot: slot,
+            account_id: crate::model::default_account_id(),
+        };
+        let (eth_down_id, _) = core
+            .place(eth_down_req, -1, t0)
+            .expect("second leg on same condition must succeed");
+
+        // 3) Concurrent XRP fresh opening on a DIFFERENT condition is blocked
+        let xrp_req = crate::model::OrderRequest {
+            token_id: "xrp_down".to_string(),
+            condition_id: "cond_xrp_serial".to_string(),
+            side: crate::model::Side::Buy,
+            mode: crate::model::FillPolicy::Maker,
+            price: dec!(0.48),
+            size: dec!(10),
+            internal_key: format!("pair_mid_5m_maker:XRP:down:{slot}"),
+            strategy: "pair_mid_5m_maker".to_string(),
+            asset: "XRP".to_string(),
+            direction: "down".to_string(),
+            round_slot: slot,
+            account_id: crate::model::default_account_id(),
+        };
+        let err = core
+            .place(xrp_req.clone(), -1, t0 + 100)
+            .expect_err("second coin must be blocked while ETH pair is resting");
+        assert!(
+            err.message.contains("hedge_serial_pair_lock"),
+            "unexpected error: {}",
+            err.message
+        );
+
+        // 4) ETH UP fills while ETH DOWN is cancelled -> unpaired ETH leg still blocks XRP
+        let t1 = t0 + 1_000;
+        core.cancel(&eth_down_id, t1).expect("cancel ETH DOWN");
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "eth_up".to_string(),
+                bids: vec![(dec!(0.46), dec!(100))],
+                asks: vec![(dec!(0.47), dec!(100))],
+                now_ms: t1,
+            },
+            t1,
+        );
+        let err2 = core
+            .place(xrp_req.clone(), -1, t1 + 100)
+            .expect_err("second coin must remain blocked while ETH has unpaired leg");
+        assert!(
+            err2.message.contains("hedge_serial_pair_lock"),
+            "unexpected error: {}",
+            err2.message
+        );
+
+        // 5) Once ETH DOWN completes (balanced pair), XRP is immediately allowed
+        let t2 = t1 + 2_000;
+        let eth_down_fill = crate::model::OrderRequest {
+            token_id: "eth_down".to_string(),
+            condition_id: "cond_eth_serial".to_string(),
+            side: crate::model::Side::Buy,
+            mode: crate::model::FillPolicy::Taker,
+            price: dec!(0.50),
+            size: dec!(10),
+            internal_key: format!("pair_mid_5m_maker:ETH:down:{slot}:complete"),
+            strategy: "pair_mid_5m_maker".to_string(),
+            asset: "ETH".to_string(),
+            direction: "down".to_string(),
+            round_slot: slot,
+            account_id: crate::model::default_account_id(),
+        };
+        core.place(eth_down_fill, 0, t2)
+            .expect("completing ETH DOWN must succeed");
+        core.place(xrp_req, -1, t2 + 100)
+            .expect("XRP must be allowed once ETH pair is balanced");
+    }
+
+    #[test]
+    fn core_book_mid_jump_and_early_taker_rescue_cuts_loss_at_ten_seconds() {
+        let cfg = crate::service::CoreConfig {
+            mode: crate::model::Mode::Dry,
+            dry_seed_balance: dec!(1000),
+            auto_exits_enabled: false,
+            engine_enabled: true,
+            round_duration_sec: 300,
+            ..Default::default()
+        };
+        let mut core = Core::new(cfg.clone());
+        let engine = crate::engine::Engine::new(cfg.engine_config());
+        core.enable_engine(engine);
+
+        let slot = 5_666_700i64;
+        let t0 = slot * 300_000 + 40_000;
+        core.engine_on_data(
+            crate::engine::DataEvent::RoundMarkets {
+                markets: vec![CryptoMarket {
+                    asset: "ETH".into(),
+                    condition_id: "cond_eth_early_rescue".into(),
+                    question_id: "q_eth_early_rescue".into(),
+                    up_token_id: "eth_up_er".into(),
+                    down_token_id: "eth_down_er".into(),
+                    up_price: dec!(0.49),
+                    down_price: dec!(0.49),
+                    expires_at_ms: slot * 300_000 + 300_000,
+                    round_slot: slot,
+                    round_duration_sec: 300,
+                    archive_verdict: false,
+                    venue: "polymarket".into(),
+                    neg_risk: false,
+                    question: "ETH 5m early rescue".into(),
+                }],
+                now_ms: t0,
+            },
+            t0,
+        );
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "eth_down_er".into(),
+                bids: vec![(dec!(0.47), dec!(100))],
+                asks: vec![(dec!(0.49), dec!(100))],
+                now_ms: t0,
+            },
+            t0,
+        );
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "eth_up_er".into(),
+                bids: vec![(dec!(0.47), dec!(100))],
+                asks: vec![(dec!(0.49), dec!(100))],
+                now_ms: t0,
+            },
+            t0,
+        );
+
+        // Place both Maker legs @ 0.48
+        let down_req = crate::model::OrderRequest {
+            token_id: "eth_down_er".into(),
+            condition_id: "cond_eth_early_rescue".into(),
+            side: crate::model::Side::Buy,
+            mode: crate::model::FillPolicy::Maker,
+            price: dec!(0.48),
+            size: dec!(50),
+            internal_key: format!("pair_mid_5m_maker:ETH:down:{slot}"),
+            strategy: "pair_mid_5m_maker".into(),
+            asset: "ETH".into(),
+            direction: "down".into(),
+            round_slot: slot,
+            account_id: crate::model::default_account_id(),
+        };
+        let up_req = crate::model::OrderRequest {
+            token_id: "eth_up_er".into(),
+            condition_id: "cond_eth_early_rescue".into(),
+            side: crate::model::Side::Buy,
+            mode: crate::model::FillPolicy::Maker,
+            price: dec!(0.48),
+            size: dec!(50),
+            internal_key: format!("pair_mid_5m_maker:ETH:up:{slot}"),
+            strategy: "pair_mid_5m_maker".into(),
+            asset: "ETH".into(),
+            direction: "up".into(),
+            round_slot: slot,
+            account_id: crate::model::default_account_id(),
+        };
+        core.place(down_req, -1, t0).expect("ETH DOWN rests");
+        let (up_maker_id, _) = core.place(up_req, -1, t0).expect("ETH UP rests");
+
+        // T+1s: ETH DOWN fills @ 0.48 (unpaired single leg)
+        let t1 = t0 + 1_000;
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "eth_down_er".into(),
+                bids: vec![(dec!(0.47), dec!(200))],
+                asks: vec![(dec!(0.48), dec!(200))],
+                now_ms: t1,
+            },
+            t1,
+        );
+        assert_eq!(core.positions.open_positions().len(), 1);
+        assert_eq!(
+            core.positions.open_positions()[0].partner_token_id,
+            "eth_up_er"
+        );
+
+        // T+12s (unpaired age = 11s >= 10s): sharp book mid jump >= 0.06 in 2s
+        // triggers TrendShock AND moves ETH DOWN bid to 0.39 (0.48 - 0.39 = 0.09 >= 0.08)
+        // with ETH UP ask at 0.61 (0.48 + 0.61 = 1.09 >= 1.08).
+        let t2 = t1 + 9_000;
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "eth_down_er".into(),
+                bids: vec![(dec!(0.46), dec!(200))],
+                asks: vec![(dec!(0.48), dec!(200))],
+                now_ms: t2,
+            },
+            t2,
+        );
+        let t3 = t2 + 2_000;
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "eth_down_er".into(),
+                bids: vec![(dec!(0.39), dec!(200))],
+                asks: vec![(dec!(0.41), dec!(200))],
+                now_ms: t3,
+            },
+            t3,
+        );
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "eth_up_er".into(),
+                bids: vec![(dec!(0.59), dec!(200))],
+                asks: vec![(dec!(0.61), dec!(200))],
+                now_ms: t3,
+            },
+            t3,
+        );
+        assert_eq!(
+            core.hedge_regime_guard.state(),
+            crate::service::HedgeMarketRegime::TrendShock,
+            "5s book mid jump >= 0.06 must trigger TrendShock immediately"
+        );
+
+        // tick() must retire resting ETH UP maker and fill Taker rescue @ 0.61
+        core.tick(t3).expect("tick executes early taker rescue");
+        assert_eq!(
+            core.ome.get(&up_maker_id).unwrap().status,
+            crate::model::OrderStatus::Cancelled,
+            "resting opposite Maker must be cancelled before Taker rescue"
+        );
+        let up_pos = core
+            .positions
+            .open_positions()
+            .iter()
+            .find(|p| p.token_id == "eth_up_er")
+            .expect("ETH UP early Taker rescue position must fill");
+        assert_eq!(up_pos.shares, dec!(50));
+        // Rescue filled at 0.61 (loss = 50 * (0.48 + 0.61 - 1.00) = $4.50 instead of $30+!)
+        assert_eq!(up_pos.cost_usd / up_pos.shares, dec!(0.61));
+    }
 }

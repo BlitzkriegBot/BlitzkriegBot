@@ -802,6 +802,74 @@ impl Core {
             {
                 return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
             }
+            // Serial single-asset pair lock (live/dry only, tied to regime gate):
+            // at most one non-arb `pair_*` condition may be actively resting or
+            // unpaired per account at any time, preventing simultaneous multi-coin
+            // blowups from a single macro candle while still allowing both legs of
+            // the same condition (UP + DOWN) and gap-fill/rescue orders.
+            if !self.replay_sched()
+                && self.hedge_config.regime_gate_enabled
+                && is_hedge_req
+                && req.strategy != crate::service::helpers::ARB_STRATEGY
+                && !is_hedge_taker_rescue
+                && !self.is_naked_leg_requote(&req)
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && !req.condition_id.is_empty()
+            {
+                let busy_order_asset = self.ome.live_orders().into_iter().find_map(|o| {
+                    (o.status.is_live()
+                        && !o.cancel_requested
+                        && o.side == Side::Buy
+                        && o.account_id == req.account_id
+                        && crate::position::is_hedge_strategy(&o.strategy)
+                        && o.strategy != crate::service::helpers::ARB_STRATEGY
+                        && !crate::risk::is_close_intent(&o.internal_key)
+                        && !o.condition_id.is_empty()
+                        && o.condition_id != req.condition_id)
+                        .then(|| o.asset.clone())
+                });
+                if let Some(other_asset) = busy_order_asset {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "hedge_serial_pair_lock: {other_asset} 对冲挂单尚未配对完成，暂缓并发开仓 {}",
+                            req.asset
+                        ),
+                    ));
+                }
+                let open_pos = self.positions.open_positions();
+                let busy_unpaired_asset = open_pos.iter().find_map(|p| {
+                    if (p.expires_at_ms > 0 && p.expires_at_ms <= now_ms)
+                        || p.account_id != req.account_id
+                        || !crate::position::is_hedge_strategy(&p.strategy)
+                        || p.strategy == crate::service::helpers::ARB_STRATEGY
+                        || p.condition_id.is_empty()
+                        || p.condition_id == req.condition_id
+                        || p.shares <= Decimal::ZERO
+                    {
+                        return None;
+                    }
+                    let opp_shares: Decimal = open_pos
+                        .iter()
+                        .filter(|other| {
+                            other.account_id == p.account_id
+                                && other.condition_id == p.condition_id
+                                && other.direction != p.direction
+                        })
+                        .map(|other| other.shares)
+                        .sum();
+                    (p.shares != opp_shares).then(|| p.asset.clone())
+                });
+                if let Some(other_asset) = busy_unpaired_asset {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "hedge_serial_pair_lock: {other_asset} 存在未配平单腿，暂缓并发开仓 {}",
+                            req.asset
+                        ),
+                    ));
+                }
+            }
             if is_hedge_req
                 && !is_hedge_taker_rescue
                 && req.strategy != crate::service::helpers::ARB_STRATEGY

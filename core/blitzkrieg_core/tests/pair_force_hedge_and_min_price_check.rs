@@ -133,8 +133,7 @@ fn single_leg_above_threshold_does_not_force_hedge_outside_final_window() {
 }
 
 #[test]
-fn panic_pair_cost_triggers_immediate_taker_stop_loss_outside_final_window() {
-    let mut a = adapter();
+fn panic_pair_cost_disabled_by_default_and_triggers_when_configured() {
     let markets = vec![market()];
     let up_book = token_book(UP, dec!(0.32), dec!(0.33), NOW);
     let down_book = token_book(DOWN, dec!(0.65), dec!(0.67), NOW);
@@ -144,16 +143,35 @@ fn panic_pair_cost_triggers_immediate_taker_stop_loss_outside_final_window() {
         _ => None,
     };
     let held = held_up("0.54", "10.00");
-    // 0.54 + 0.67 = 1.21 >= 1.20 panic_taker_pair_cost -> immediate gap-fill-taker with +0.03 buffer.
     let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 200, NOW, &fresh)
         .with_positions(&held);
-    let cands = a.find_candidates(&ctx);
+
+    // Default panic_taker_pair_cost = 0.000 (disabled): 0.54 + 0.67 = 1.21 with UP @ 0.32 (> 0.20)
+    // must NOT trigger gap-fill-taker, staying passive Maker capped at 0.43.
+    let mut default_adapter = adapter();
+    let default_cands = default_adapter.find_candidates(&ctx);
+    assert_eq!(default_cands.len(), 1);
+    assert_eq!(default_cands[0].token_id, DOWN);
+    assert_eq!(default_cands[0].price, dec!(0.43));
+    assert!(
+        default_cands[0].reason.starts_with("gap-fill")
+            && !default_cands[0].reason.starts_with("gap-fill-taker"),
+        "default panic_taker_pair_cost=0 must not trigger taker stop-loss: {default_cands:?}"
+    );
+
+    // When user enables panic_taker_pair_cost = 1.200 (e.g. via HedgePage UI):
+    // 0.54 + 0.67 = 1.21 >= 1.200 triggers immediate gap-fill-taker with +0.03 buffer (0.70).
+    let loaded = load_lua_package(&package_dir()).expect("pair_mid_5m_maker must load");
+    let mut tunables = loaded.tunables;
+    tunables.insert("panic_taker_pair_cost".into(), "1.200".into());
+    let mut configured = LuaEngineAdapter::new(loaded.strategy, tunables);
+    let cands = configured.find_candidates(&ctx);
     assert_eq!(cands.len(), 1, "expected panic taker rescue: {cands:?}");
     assert_eq!(cands[0].token_id, DOWN);
     assert_eq!(cands[0].price, dec!(0.70));
     assert!(
         cands[0].reason.starts_with("gap-fill-taker"),
-        "expected gap-fill-taker on panic pair cost >= 1.20, got: {}",
+        "expected gap-fill-taker on configured panic pair cost >= 1.20, got: {}",
         cands[0].reason
     );
 }

@@ -53,6 +53,7 @@ const draft = ref<HedgeConfigDoc>({
   forceHedgeLegPrice: '0.20',
   forceHedgeSec: 90,
   maxPairCost: '0.975',
+  panicTakerPairCost: '0',
   profiles: [
     { name: 'pair_tight_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
     { name: 'pair_mid_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
@@ -78,6 +79,7 @@ async function refresh() {
         minLegPrice: String(doc.config.minLegPrice ?? '0.40'),
         forceHedgeLegPrice: String(doc.config.forceHedgeLegPrice ?? '0.20'),
         maxPairCost: String(doc.config.maxPairCost ?? '0.975'),
+        panicTakerPairCost: String(doc.config.panicTakerPairCost ?? '0'),
         profiles: doc.config.profiles.map((p) => ({ ...p })),
       }
     }
@@ -123,6 +125,7 @@ async function toggleMasterSwitch(next: boolean) {
           minLegPrice: String(base.minLegPrice ?? '0.40'),
           forceHedgeLegPrice: String(base.forceHedgeLegPrice ?? '0.20'),
           maxPairCost: String(base.maxPairCost ?? '0.975'),
+          panicTakerPairCost: String(base.panicTakerPairCost ?? '0'),
           profiles: base.profiles.map((p) => ({ ...p })),
           enabled: next,
         }
@@ -317,6 +320,14 @@ onMounted(() => {
             <span class="text-muted block">双腿最大配对成本 (A+B)</span>
             <input
               v-model="draft.maxPairCost"
+              type="text"
+              class="w-full rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono tabular-nums"
+            />
+          </label>
+          <label class="space-y-1 col-span-2">
+            <span class="text-muted block">盘中合成成本强止损 (panic_taker_pair_cost, 0=关闭, 如 1.20)</span>
+            <input
+              v-model="draft.panicTakerPairCost"
               type="text"
               class="w-full rounded-md border border-border bg-bg px-2.5 py-1.5 font-mono tabular-nums"
             />

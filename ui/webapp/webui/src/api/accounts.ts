@@ -240,6 +240,7 @@ export interface HedgeConfigDoc {
   forceHedgeLegPrice: string
   forceHedgeSec: number
   maxPairCost: string
+  panicTakerPairCost?: string
   profiles: HedgeProfileConfig[]
   error?: string
 }

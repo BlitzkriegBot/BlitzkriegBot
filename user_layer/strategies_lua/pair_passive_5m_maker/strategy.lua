@@ -278,7 +278,7 @@ local function read_config()
     max_pair_cost = dec_param(p, "max_pair_cost", { m = 980, s = 3 }),
     force_hedge_sec = int_param(p, "force_hedge_sec", 90),
     force_hedge_leg_price = dec_param(p, "force_hedge_leg_price", { m = 20, s = 2 }),
-    panic_taker_pair_cost = dec_param(p, "panic_taker_pair_cost", { m = 1200, s = 3 }),
+    panic_taker_pair_cost = dec_param(p, "panic_taker_pair_cost", { m = 0, s = 3 }),
     taker_slippage_buffer = dec_param(p, "taker_slippage_buffer", { m = 3, s = 2 }),
     min_leg_price = dec_param(p, "min_leg_price", { m = 30, s = 2 }),
     max_leg_price = dec_param(p, "max_leg_price", { m = 99, s = 2 }),

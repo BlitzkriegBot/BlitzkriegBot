@@ -33,6 +33,8 @@ pub struct HedgeConfig {
     pub force_hedge_leg_price: Decimal,
     pub force_hedge_sec: i64,
     pub max_pair_cost: Decimal,
+    #[serde(default)]
+    pub panic_taker_pair_cost: Decimal,
     pub profiles: Vec<HedgeProfileConfig>,
 }
 
@@ -49,6 +51,7 @@ impl Default for HedgeConfig {
             force_hedge_leg_price: dec!(0.20),
             force_hedge_sec: 90,
             max_pair_cost: dec!(0.975),
+            panic_taker_pair_cost: Decimal::ZERO,
             profiles: STANDARD_HEDGE_PROFILES
                 .iter()
                 .map(|name| HedgeProfileConfig {
@@ -140,6 +143,11 @@ fn validate_hedge_config(cfg: &HedgeConfig) -> CoreResult<()> {
             "hedge.config.set: maxPairCost must be in [0.50, 0.999]".to_string(),
         ));
     }
+    if cfg.panic_taker_pair_cost < Decimal::ZERO || cfg.panic_taker_pair_cost > dec!(1.500) {
+        return Err(err(
+            "hedge.config.set: panicTakerPairCost must be in [0.000, 1.500]".to_string(),
+        ));
+    }
     Ok(())
 }
 
@@ -165,6 +173,10 @@ impl Core {
                 cfg.force_hedge_sec.to_string(),
             ),
             ("max_pair_cost".to_string(), cfg.max_pair_cost.to_string()),
+            (
+                "panic_taker_pair_cost".to_string(),
+                cfg.panic_taker_pair_cost.to_string(),
+            ),
         ];
         for prof in &cfg.profiles {
             let mut overrides = shared.to_vec();
@@ -266,6 +278,7 @@ mod tests {
         assert_eq!(cfg.force_hedge_leg_price, dec!(0.20));
         assert_eq!(cfg.force_hedge_sec, 90);
         assert_eq!(cfg.max_pair_cost, dec!(0.975));
+        assert_eq!(cfg.panic_taker_pair_cost, Decimal::ZERO);
         assert_eq!(cfg.profiles.len(), 3);
         let names: Vec<&str> = cfg.profiles.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(
@@ -294,6 +307,12 @@ mod tests {
 
         let cfg = HedgeConfig {
             budget_usd: dec!(-1),
+            ..Default::default()
+        };
+        assert!(validate_hedge_config(&cfg).is_err());
+
+        let cfg = HedgeConfig {
+            panic_taker_pair_cost: dec!(1.80),
             ..Default::default()
         };
         assert!(validate_hedge_config(&cfg).is_err());

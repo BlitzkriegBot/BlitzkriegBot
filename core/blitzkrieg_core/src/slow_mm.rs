@@ -21,7 +21,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 const MIN_PRICE: f64 = 0.01;
 const MAX_PRICE: f64 = 0.99;
@@ -30,6 +30,10 @@ const MARKOUT_SHORT_MS: i64 = 5_000;
 const MARKOUT_LONG_MS: i64 = 30_000;
 const MAX_RTT_SAMPLES: usize = 128;
 const MAX_MARKOUT_HISTORY: usize = 64;
+const MAX_SHADOW_MARKETS: usize = 32;
+const SIGMA_WINDOW_MS: i64 = 30_000;
+const DEFAULT_SIGMA_1S: f64 = 0.012;
+const DEFAULT_SIMULATED_RTT_MS: u64 = 450;
 
 /// Built-in Slow-MM presets aligned with `docs/SLOW_MARKET_MAKING_RFC.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -836,6 +840,426 @@ fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
+/// Operator-supplied runtime configuration patch for Phase 0 Slow-MM shadow mode.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SlowMmConfigPatch {
+    pub enabled: Option<bool>,
+    pub preset: Option<SlowMmPreset>,
+    pub simulated_rtt_ms: Option<u64>,
+    pub min_half_spread: Option<f64>,
+    pub latency_cushion_k: Option<f64>,
+    pub requote_deadband: Option<f64>,
+    pub base_order_shares: Option<f64>,
+    pub max_inventory_shares: Option<f64>,
+    pub expiry_cutoff_sec: Option<i64>,
+    pub dead_man_rtt_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlowMmMarketView {
+    pub asset: String,
+    pub token_id: String,
+    pub last_ts_ms: i64,
+    pub market_bid: f64,
+    pub market_ask: f64,
+    pub quote_bid: Option<f64>,
+    pub quote_ask: Option<f64>,
+    pub half_spread: f64,
+    pub sigma_1s: f64,
+    pub pull_reason: Option<QuotePullReason>,
+    pub inventory_shares: f64,
+    pub total_ticks: u64,
+    pub quotes_submitted: u64,
+    pub quotes_cancelled: u64,
+    pub post_only_rejects: u64,
+    pub total_fills: u64,
+    pub in_flight_adverse_fills: u64,
+    pub realized_and_mtm_pnl_usd: f64,
+    pub est_maker_rebate_usd: f64,
+    pub net_ev_with_rebate_usd: f64,
+    pub mean_markout_5s_cents: f64,
+    pub mean_markout_30s_cents: f64,
+    pub toxicity_multiplier: f64,
+    pub go_no_go_passed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlowMmStatusView {
+    pub phase: String,
+    pub enabled: bool,
+    pub simulated_rtt_ms: u64,
+    pub started_at_ms: i64,
+    pub elapsed_sec: i64,
+    pub regime: String,
+    pub config: SlowMmConfig,
+    pub active_markets: usize,
+    pub total_ticks: u64,
+    pub quotes_submitted: u64,
+    pub quotes_cancelled: u64,
+    pub post_only_rejects: u64,
+    pub total_fills: u64,
+    pub in_flight_adverse_fills: u64,
+    pub net_inventory_shares: f64,
+    pub gross_inventory_shares: f64,
+    pub realized_and_mtm_pnl_usd: f64,
+    pub est_maker_rebate_usd: f64,
+    pub net_ev_with_rebate_usd: f64,
+    pub mean_markout_5s_cents: f64,
+    pub mean_markout_30s_cents: f64,
+    pub rtt_p50_ms: u64,
+    pub rtt_p95_ms: u64,
+    pub go_no_go_passed: bool,
+    pub go_no_go_summary: String,
+    pub markets: Vec<SlowMmMarketView>,
+}
+
+#[derive(Debug, Clone)]
+struct MarketShadowSlot {
+    asset: String,
+    token_id: String,
+    last_ts_ms: i64,
+    last_bid: f64,
+    last_ask: f64,
+    last_sigma_1s: f64,
+    last_plan: Option<QuotePlan>,
+    mid_ring: VecDeque<(i64, f64)>,
+    sim: ShadowMmSimulator,
+}
+
+impl MarketShadowSlot {
+    fn new(asset: String, token_id: String, cfg: SlowMmConfig, now_ms: i64) -> Self {
+        Self {
+            asset,
+            token_id,
+            last_ts_ms: now_ms,
+            last_bid: 0.0,
+            last_ask: 0.0,
+            last_sigma_1s: DEFAULT_SIGMA_1S,
+            last_plan: None,
+            mid_ring: VecDeque::with_capacity(64),
+            sim: ShadowMmSimulator::new(cfg),
+        }
+    }
+
+    fn update_sigma_1s(&mut self, now_ms: i64, mid: f64) -> f64 {
+        if let Some(last) = self.mid_ring.back_mut() {
+            if now_ms < last.0 {
+                return self.last_sigma_1s;
+            }
+            if now_ms - last.0 < 500 {
+                last.0 = now_ms;
+                last.1 = mid;
+            } else {
+                self.mid_ring.push_back((now_ms, mid));
+            }
+        } else {
+            self.mid_ring.push_back((now_ms, mid));
+        }
+        let cutoff = now_ms.saturating_sub(SIGMA_WINDOW_MS);
+        while self.mid_ring.front().is_some_and(|(ts, _)| *ts < cutoff) {
+            self.mid_ring.pop_front();
+        }
+        if self.mid_ring.len() < 3 {
+            self.last_sigma_1s = DEFAULT_SIGMA_1S;
+            return self.last_sigma_1s;
+        }
+        let mut sum_var_per_sec = 0.0;
+        let mut count = 0usize;
+        for i in 1..self.mid_ring.len() {
+            let (t0, p0) = self.mid_ring[i - 1];
+            let (t1, p1) = self.mid_ring[i];
+            let dt_sec = ((t1 - t0).max(500) as f64) / 1_000.0;
+            let dp = p1 - p0;
+            sum_var_per_sec += (dp * dp) / dt_sec;
+            count += 1;
+        }
+        let sigma = if count > 0 {
+            (sum_var_per_sec / (count as f64)).sqrt()
+        } else {
+            DEFAULT_SIGMA_1S
+        };
+        self.last_sigma_1s = sigma.clamp(0.002, 0.08);
+        self.last_sigma_1s
+    }
+}
+
+/// Multi-market live-orderbook Phase 0 shadow manager embedded inside `Core`.
+#[derive(Debug, Clone)]
+pub struct SlowMmShadowManager {
+    enabled: bool,
+    config: SlowMmConfig,
+    simulated_rtt_ms: u64,
+    started_at_ms: i64,
+    markets: BTreeMap<String, MarketShadowSlot>,
+}
+
+impl SlowMmShadowManager {
+    pub fn new(now_ms: i64) -> Self {
+        Self {
+            enabled: true,
+            config: SlowMmConfig::default(),
+            simulated_rtt_ms: DEFAULT_SIMULATED_RTT_MS,
+            started_at_ms: now_ms,
+            markets: BTreeMap::new(),
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_book(
+        &mut self,
+        asset: &str,
+        token_id: &str,
+        best_bid: Decimal,
+        best_ask: Decimal,
+        time_left_sec: i64,
+        regime: HedgeMarketRegime,
+        now_ms: i64,
+    ) {
+        if !self.enabled || token_id.is_empty() || now_ms <= 0 {
+            return;
+        }
+        let (Some(b), Some(a)) = (best_bid.to_f64(), best_ask.to_f64()) else {
+            return;
+        };
+        if !b.is_finite() || !a.is_finite() || b <= 0.0 || a <= 0.0 || a < b {
+            return;
+        }
+        if !self.markets.contains_key(token_id)
+            && self.markets.len() >= MAX_SHADOW_MARKETS
+            && let Some(oldest_key) = self
+                .markets
+                .iter()
+                .min_by_key(|(_, s)| s.last_ts_ms)
+                .map(|(k, _)| k.clone())
+        {
+            self.markets.remove(&oldest_key);
+        }
+        let cfg = self.config.clone();
+        let label = if asset.trim().is_empty() {
+            token_id.to_string()
+        } else {
+            asset.trim().to_ascii_uppercase()
+        };
+        let slot = self.markets.entry(token_id.to_string()).or_insert_with(|| {
+            MarketShadowSlot::new(label.clone(), token_id.to_string(), cfg, now_ms)
+        });
+        if !asset.trim().is_empty() {
+            slot.asset = label;
+        }
+        slot.last_ts_ms = now_ms;
+        slot.last_bid = b;
+        slot.last_ask = a;
+        let mid = (b + a) * 0.5;
+        let sigma_1s = slot.update_sigma_1s(now_ms, mid);
+        let tick = MarketTick {
+            ts_ms: now_ms,
+            best_bid,
+            best_ask,
+            sigma_1s,
+            time_left_sec,
+            regime,
+            rtt_ms: self.simulated_rtt_ms,
+        };
+        let plan = slot.sim.on_tick(&tick);
+        slot.last_plan = Some(plan);
+    }
+
+    pub fn set_config(&mut self, patch: SlowMmConfigPatch, now_ms: i64) {
+        let mut rebuild_sims = false;
+        if let Some(enabled) = patch.enabled {
+            self.enabled = enabled;
+        }
+        if let Some(preset) = patch.preset {
+            self.config = SlowMmConfig::from_preset(preset);
+            rebuild_sims = true;
+        }
+        if let Some(rtt) = patch.simulated_rtt_ms {
+            self.simulated_rtt_ms = rtt.clamp(50, 3_000);
+        }
+        if let Some(v) = patch.min_half_spread {
+            self.config.min_half_spread = v.clamp(0.005, 0.25);
+            rebuild_sims = true;
+        }
+        if let Some(v) = patch.latency_cushion_k {
+            self.config.latency_cushion_k = v.clamp(0.2, 6.0);
+            rebuild_sims = true;
+        }
+        if let Some(v) = patch.requote_deadband {
+            self.config.requote_deadband = v.clamp(0.005, 0.10);
+            rebuild_sims = true;
+        }
+        if let Some(v) = patch.base_order_shares {
+            self.config.base_order_shares = v.clamp(1.0, 500.0);
+            rebuild_sims = true;
+        }
+        if let Some(v) = patch.max_inventory_shares {
+            self.config.max_inventory_shares = v.clamp(5.0, 5_000.0);
+            rebuild_sims = true;
+        }
+        if let Some(v) = patch.expiry_cutoff_sec {
+            self.config.expiry_cutoff_sec = v.clamp(10, 300);
+            rebuild_sims = true;
+        }
+        if let Some(v) = patch.dead_man_rtt_ms {
+            self.config.dead_man_rtt_ms = v.clamp(200, 5_000);
+            rebuild_sims = true;
+        }
+        if rebuild_sims {
+            self.reset(now_ms);
+        }
+    }
+
+    pub fn reset(&mut self, now_ms: i64) {
+        self.started_at_ms = now_ms;
+        self.markets.clear();
+    }
+
+    pub fn status_view(&self, regime: HedgeMarketRegime, now_ms: i64) -> SlowMmStatusView {
+        let mut total_ticks = 0u64;
+        let mut quotes_submitted = 0u64;
+        let mut quotes_cancelled = 0u64;
+        let mut post_only_rejects = 0u64;
+        let mut total_fills = 0u64;
+        let mut in_flight_adverse_fills = 0u64;
+        let mut net_inventory_shares = 0.0f64;
+        let mut gross_inventory_shares = 0.0f64;
+        let mut realized_and_mtm_pnl_usd = 0.0f64;
+        let mut est_maker_rebate_usd = 0.0f64;
+        let mut weighted_m5_num = 0.0f64;
+        let mut weighted_m30_num = 0.0f64;
+        let mut fill_weight_den = 0.0f64;
+        let mut rtt_p50_ms = self.simulated_rtt_ms;
+        let mut rtt_p95_ms = self.simulated_rtt_ms;
+
+        let mut rows: Vec<SlowMmMarketView> = Vec::with_capacity(self.markets.len());
+        for slot in self.markets.values() {
+            let rep = slot.sim.report();
+            total_ticks = total_ticks.saturating_add(rep.total_ticks);
+            quotes_submitted = quotes_submitted.saturating_add(rep.quotes_submitted);
+            quotes_cancelled = quotes_cancelled.saturating_add(rep.quotes_cancelled);
+            post_only_rejects = post_only_rejects.saturating_add(rep.post_only_rejects);
+            total_fills = total_fills.saturating_add(rep.total_fills);
+            in_flight_adverse_fills =
+                in_flight_adverse_fills.saturating_add(rep.in_flight_adverse_fills);
+            net_inventory_shares += rep.final_inventory_shares;
+            gross_inventory_shares += rep.final_inventory_shares.abs();
+            realized_and_mtm_pnl_usd += rep.realized_and_mtm_pnl_usd;
+            est_maker_rebate_usd += rep.est_maker_rebate_usd;
+            if rep.total_fills > 0 {
+                let w = rep.total_fills as f64;
+                weighted_m5_num += rep.mean_markout_5s_cents * w;
+                weighted_m30_num += rep.mean_markout_30s_cents * w;
+                fill_weight_den += w;
+            }
+            if rep.rtt_p50_ms > 0 {
+                rtt_p50_ms = rep.rtt_p50_ms;
+            }
+            if rep.rtt_p95_ms > 0 {
+                rtt_p95_ms = rep.rtt_p95_ms;
+            }
+            let (quote_bid, quote_ask, half_spread, pull_reason) = match &slot.last_plan {
+                Some(p) => (
+                    p.bid_price.and_then(|d| d.to_f64()),
+                    p.ask_price.and_then(|d| d.to_f64()),
+                    p.half_spread.to_f64().unwrap_or(0.0),
+                    p.pull_reason,
+                ),
+                None => (None, None, 0.0, None),
+            };
+            rows.push(SlowMmMarketView {
+                asset: slot.asset.clone(),
+                token_id: slot.token_id.clone(),
+                last_ts_ms: slot.last_ts_ms,
+                market_bid: round4(slot.last_bid),
+                market_ask: round4(slot.last_ask),
+                quote_bid,
+                quote_ask,
+                half_spread: round4(half_spread),
+                sigma_1s: round4(slot.last_sigma_1s),
+                pull_reason,
+                inventory_shares: rep.final_inventory_shares,
+                total_ticks: rep.total_ticks,
+                quotes_submitted: rep.quotes_submitted,
+                quotes_cancelled: rep.quotes_cancelled,
+                post_only_rejects: rep.post_only_rejects,
+                total_fills: rep.total_fills,
+                in_flight_adverse_fills: rep.in_flight_adverse_fills,
+                realized_and_mtm_pnl_usd: rep.realized_and_mtm_pnl_usd,
+                est_maker_rebate_usd: rep.est_maker_rebate_usd,
+                net_ev_with_rebate_usd: rep.net_ev_with_rebate_usd,
+                mean_markout_5s_cents: rep.mean_markout_5s_cents,
+                mean_markout_30s_cents: rep.mean_markout_30s_cents,
+                toxicity_multiplier: rep.toxicity_multiplier,
+                go_no_go_passed: rep.go_no_go_passed,
+            });
+        }
+        rows.sort_by_key(|b| std::cmp::Reverse(b.last_ts_ms));
+
+        let net_ev = realized_and_mtm_pnl_usd + est_maker_rebate_usd;
+        let m5 = if fill_weight_den > 0.0 {
+            weighted_m5_num / fill_weight_den
+        } else {
+            0.0
+        };
+        let m30 = if fill_weight_den > 0.0 {
+            weighted_m30_num / fill_weight_den
+        } else {
+            0.0
+        };
+        let go_no_go_passed = total_fills > 0 && net_ev > 0.0 && m30 >= -0.5;
+        let go_no_go_summary = if total_fills == 0 {
+            "影子采集观测中，尚无模拟成交样本".to_string()
+        } else if go_no_go_passed {
+            format!(
+                "Phase 0 达标：净 EV {:+.4} USD，+30s Markout {:+.2}¢",
+                net_ev, m30
+            )
+        } else {
+            format!(
+                "Phase 0 未达标：净 EV {:+.4} USD，+30s Markout {:+.2}¢（建议加宽最小半价差或安全垫）",
+                net_ev, m30
+            )
+        };
+        let elapsed_sec = now_ms.saturating_sub(self.started_at_ms).max(0) / 1_000;
+
+        SlowMmStatusView {
+            phase: "phase0_shadow".to_string(),
+            enabled: self.enabled,
+            simulated_rtt_ms: self.simulated_rtt_ms,
+            started_at_ms: self.started_at_ms,
+            elapsed_sec,
+            regime: regime.as_str().to_string(),
+            config: self.config.clone(),
+            active_markets: rows.len(),
+            total_ticks,
+            quotes_submitted,
+            quotes_cancelled,
+            post_only_rejects,
+            total_fills,
+            in_flight_adverse_fills,
+            net_inventory_shares: round4(net_inventory_shares),
+            gross_inventory_shares: round4(gross_inventory_shares),
+            realized_and_mtm_pnl_usd: round4(realized_and_mtm_pnl_usd),
+            est_maker_rebate_usd: round4(est_maker_rebate_usd),
+            net_ev_with_rebate_usd: round4(net_ev),
+            mean_markout_5s_cents: round4(m5),
+            mean_markout_30s_cents: round4(m30),
+            rtt_p50_ms,
+            rtt_p95_ms,
+            go_no_go_passed,
+            go_no_go_summary,
+            markets: rows,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -975,5 +1399,49 @@ mod tests {
         assert!(rep.realized_and_mtm_pnl_usd > 0.0);
         assert!(rep.mean_markout_30s_cents > 0.0);
         assert!(rep.go_no_go_passed);
+    }
+
+    #[test]
+    fn shadow_manager_aggregates_markets_applies_preset_patch_and_resets() {
+        let mut mgr = SlowMmShadowManager::new(1_000);
+        mgr.on_book(
+            "BTC",
+            "tok_btc_up",
+            dec!(0.49),
+            dec!(0.51),
+            300,
+            HedgeMarketRegime::Chop,
+            2_000,
+        );
+        mgr.on_book(
+            "ETH",
+            "tok_eth_up",
+            dec!(0.48),
+            dec!(0.52),
+            300,
+            HedgeMarketRegime::Chop,
+            2_500,
+        );
+        let view = mgr.status_view(HedgeMarketRegime::Chop, 3_000);
+        assert_eq!(view.active_markets, 2);
+        assert_eq!(view.total_ticks, 2);
+        assert_eq!(view.config.preset, SlowMmPreset::BalancedMidLatency);
+
+        mgr.set_config(
+            SlowMmConfigPatch {
+                preset: Some(SlowMmPreset::ConservativeHighLatency),
+                simulated_rtt_ms: Some(750),
+                ..Default::default()
+            },
+            4_000,
+        );
+        let after_patch = mgr.status_view(HedgeMarketRegime::Transition, 5_000);
+        assert_eq!(after_patch.active_markets, 0);
+        assert_eq!(after_patch.simulated_rtt_ms, 750);
+        assert_eq!(
+            after_patch.config.preset,
+            SlowMmPreset::ConservativeHighLatency
+        );
+        assert_eq!(after_patch.regime, "transition");
     }
 }

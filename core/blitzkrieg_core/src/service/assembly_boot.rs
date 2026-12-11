@@ -1076,6 +1076,7 @@ impl Core {
             arb_leg_config,
             hedge_config,
             hedge_regime_guard,
+            slow_mm: crate::slow_mm::SlowMmShadowManager::new(now_ms()),
             // RFC 568 阶段一：配对簿随进程启动为空账（不持久化 —— 事实事件
             // 重放经同一事件流重建，#559 3c 的口径见 pair 模块注释）。
             pair_book: crate::pair::PairBook::default(),

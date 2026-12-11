@@ -704,6 +704,13 @@ impl WebServer {
                 self.proxy_backtest_body("hedge.config.set", &req.body)
             }
             ("GET", "/api/hedge-status") => self.proxy_read("hedge.status", serde_json::json!({})),
+            ("GET", "/api/slow-mm/status") => {
+                self.proxy_read("slow_mm.status", serde_json::json!({}))
+            }
+            ("POST", "/api/slow-mm/config") => {
+                self.proxy_backtest_body("slow_mm.config.set", &req.body)
+            }
+            ("POST", "/api/slow-mm/reset") => self.proxy_backtest_body("slow_mm.reset", &req.body),
             ("POST", "/api/account-trading/set") => {
                 // 多账户扇出（PR B of #518）：交易开关写 —— body 即
                 // `account.trading.set` 的 params 对象

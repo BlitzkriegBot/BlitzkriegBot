@@ -218,6 +218,152 @@ impl Core {
                     "hedge_regime_trend_shock: cancelled fresh resting pair BUY orders"
                 );
             }
+
+            // Regime-linked early Taker rescue: when a single pair_* leg has
+            // been unpaired for >= 10s AND moved adversely (>= 0.08 drop or
+            // pair cost >= 1.08) WHILE HedgeRegimeGuard is stressed (TrendShock
+            // or asset breakout), immediately retire any resting opposite Maker
+            // and cross as Taker instead of dragging to the 0.20/0.80 cliff.
+            if self.hedge_config.enabled && self.hedge_config.regime_gate_enabled {
+                const EARLY_RESCUE_MIN_AGE_MS: i64 = 10_000;
+                let adverse_threshold = rust_decimal_macros::dec!(0.08);
+                let pair_cost_threshold = rust_decimal_macros::dec!(1.08);
+                let taker_slippage = rust_decimal_macros::dec!(0.03);
+                let max_taker_px = rust_decimal_macros::dec!(0.99);
+
+                let open_pos = self.positions.open_positions();
+                let live_orders = self.ome.live_orders();
+                let mut rescues: Vec<(OrderRequest, Decimal, Decimal, i64)> = Vec::new();
+                for p in open_pos {
+                    if !crate::position::is_hedge_strategy(&p.strategy)
+                        || p.strategy == crate::service::helpers::ARB_STRATEGY
+                        || p.shares <= Decimal::ZERO
+                        || p.partner_token_id.is_empty()
+                        || (p.expires_at_ms > 0 && p.expires_at_ms <= now_ms)
+                    {
+                        continue;
+                    }
+                    let age_ms = now_ms.saturating_sub(p.entered_at_ms);
+                    if age_ms < EARLY_RESCUE_MIN_AGE_MS {
+                        continue;
+                    }
+                    if !self.hedge_regime_guard.is_regime_stressed(&p.asset) {
+                        continue;
+                    }
+                    let opp_shares: Decimal = open_pos
+                        .iter()
+                        .filter(|other| {
+                            other.account_id == p.account_id
+                                && other.condition_id == p.condition_id
+                                && other.direction != p.direction
+                        })
+                        .map(|other| other.shares)
+                        .sum();
+                    let unpaired = (p.shares - opp_shares).max(Decimal::ZERO);
+                    if unpaired <= Decimal::ZERO {
+                        continue;
+                    }
+                    let has_live_taker = live_orders.iter().any(|o| {
+                        o.status.is_live()
+                            && !o.cancel_requested
+                            && o.side == Side::Buy
+                            && o.mode == FillPolicy::Taker
+                            && o.account_id == p.account_id
+                            && o.token_id == p.partner_token_id
+                    });
+                    if has_live_taker {
+                        continue;
+                    }
+                    let entry_px = p.cost_usd / p.shares;
+                    let current_bid = self.books.get(&p.token_id).and_then(|b| b.best_bid());
+                    let Some(opp_ask) = self
+                        .books
+                        .get(&p.partner_token_id)
+                        .and_then(|b| b.best_ask())
+                    else {
+                        continue;
+                    };
+                    if opp_ask <= Decimal::ZERO {
+                        continue;
+                    }
+                    let adverse_bid =
+                        current_bid.is_some_and(|bid| entry_px - bid >= adverse_threshold);
+                    let adverse_pair = entry_px + opp_ask >= pair_cost_threshold;
+                    if !adverse_bid && !adverse_pair {
+                        continue;
+                    }
+                    let opp_dir = match p.direction {
+                        SignalDirection::Up => "down",
+                        SignalDirection::Down => "up",
+                    };
+                    let round_slot = self.books_round_slot(&p.partner_token_id).unwrap_or(0);
+                    let limit_px = (opp_ask + taker_slippage).min(max_taker_px);
+                    let req = OrderRequest {
+                        token_id: p.partner_token_id.clone(),
+                        condition_id: p.condition_id.clone(),
+                        side: Side::Buy,
+                        mode: FillPolicy::Taker,
+                        price: limit_px,
+                        size: unpaired,
+                        internal_key: format!(
+                            "{}:{}:{}:{}:regime_rescue",
+                            p.strategy, p.asset, opp_dir, round_slot
+                        ),
+                        strategy: p.strategy.clone(),
+                        asset: p.asset.clone(),
+                        direction: opp_dir.to_string(),
+                        round_slot,
+                        account_id: p.account_id.clone(),
+                    };
+                    rescues.push((req, entry_px, opp_ask, age_ms));
+                }
+
+                for (req, entry_px, opp_ask, age_ms) in rescues {
+                    self.retire_resting_maker_for_hedge_rescue(&req, now_ms);
+                    match self.place(req.clone(), 0, now_ms) {
+                        Ok((order_id, status)) => {
+                            let msg = format!(
+                                "状态机联动提前强对冲：{} 单腿滞留 {}s (开仓价 {:.3}，对侧卖一 {:.3})，已撤对侧挂单并提交 Taker 锁损 {} 股 (order {}, status {:?})",
+                                req.asset,
+                                age_ms / 1_000,
+                                entry_px,
+                                opp_ask,
+                                req.size,
+                                order_id,
+                                status
+                            );
+                            tracing::warn!(
+                                asset = %req.asset,
+                                strategy = %req.strategy,
+                                order_id = %order_id,
+                                size = %req.size,
+                                opp_ask = %opp_ask,
+                                age_sec = age_ms / 1_000,
+                                "hedge_regime_early_rescue: submitted early taker rescue"
+                            );
+                            self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                                level: blitzkrieg_market_api::AlertLevel::Warn,
+                                event_type: blitzkrieg_market_api::AlertEventType::Custom(
+                                    "hedge_regime_early_rescue".to_string(),
+                                ),
+                                account_id: Some(req.account_id.as_str().to_string()),
+                                venue: None,
+                                message: msg,
+                                timestamp_ms: now_ms,
+                            });
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                asset = %req.asset,
+                                strategy = %req.strategy,
+                                token = %req.token_id,
+                                error = %err.message,
+                                "hedge_regime_early_rescue: taker rescue placement refused"
+                            );
+                        }
+                    }
+                }
+            }
         }
         // A folded run of identical rejections lands once its window closes.
         self.intent_audit.flush_due(now_ms);

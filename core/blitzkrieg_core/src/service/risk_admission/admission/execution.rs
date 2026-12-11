@@ -36,9 +36,11 @@ impl Core {
             SignalDirection::Up => held_shares(SignalDirection::Down),
             SignalDirection::Down => held_shares(SignalDirection::Up),
         };
-        self.engine
-            .as_ref()
-            .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy))
+        (crate::position::is_hedge_strategy(&req.strategy)
+            || self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy)))
             && opp_shares > my_shares
     }
 

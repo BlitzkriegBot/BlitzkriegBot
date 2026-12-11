@@ -278,7 +278,7 @@ local function read_config()
     max_pair_cost = dec_param(p, "max_pair_cost", { m = 980, s = 3 }),
     force_hedge_sec = int_param(p, "force_hedge_sec", 90),
     force_hedge_leg_price = dec_param(p, "force_hedge_leg_price", { m = 20, s = 2 }),
-    panic_taker_pair_cost = dec_param(p, "panic_taker_pair_cost", { m = 1050, s = 3 }),
+    panic_taker_pair_cost = dec_param(p, "panic_taker_pair_cost", { m = 1200, s = 3 }),
     taker_slippage_buffer = dec_param(p, "taker_slippage_buffer", { m = 3, s = 2 }),
     min_leg_price = dec_param(p, "min_leg_price", { m = 30, s = 2 }),
     max_leg_price = dec_param(p, "max_leg_price", { m = 99, s = 2 }),
@@ -588,26 +588,35 @@ function bk_evaluate()
                     }
                   end
                 elseif can_enter and leg.other_entry ~= nil then
-                  local leg_bid = dec_parse(leg.book.best_bid)
-                  local quote = maker_quote(leg_bid, a, cfg)
-                  if quote
-                    and dec_cmp(quote, cfg.min_leg_price) >= 0
-                    and (cfg.entry_quote_mode == 0 or dec_cmp(quote, a) < 0) then
-                    local total = dec_add(leg.other_entry, quote)
-                    entries[#entries + 1] = {
-                      token = leg.side == "up" and m.up_token or m.down_token,
-                      price = dec_fmt(quote),
-                      shares = dec_fmt(dec_floor2(gap)),
-                      reason = string.format(
-                        "gap-fill %s leg: %.2f held vs %.2f counterpart (basis %s), top up %s at %s (pair %s)",
-                        leg.side,
-                        leg.held.m / POW10[leg.held.s],
-                        leg.other.m / POW10[leg.other.s],
-                        dec_fmt(leg.other_entry),
-                        quote_label(cfg),
-                        dec_fmt(quote), dec_fmt(total)
-                      ),
-                    }
+                  -- Non-crisis passive Maker gap-fill: cap limit price at
+                  -- floor2(max_pair_cost - held_entry) so normal intraround
+                  -- oscillation never chases into losing (> 1.00) Maker orders.
+                  local profit_cap = dec_floor2(dec_sub(cfg.max_pair_cost, leg.other_entry))
+                  if dec_cmp(profit_cap, GRID_FLOOR) >= 0 then
+                    local leg_bid = dec_parse(leg.book.best_bid)
+                    local quote = maker_quote(leg_bid, a, cfg)
+                    if quote and dec_cmp(quote, profit_cap) > 0 then
+                      quote = profit_cap
+                    end
+                    if quote
+                      and dec_cmp(quote, GRID_FLOOR) >= 0
+                      and (cfg.entry_quote_mode == 0 or dec_cmp(quote, a) < 0) then
+                      local total = dec_add(leg.other_entry, quote)
+                      entries[#entries + 1] = {
+                        token = leg.side == "up" and m.up_token or m.down_token,
+                        price = dec_fmt(quote),
+                        shares = dec_fmt(dec_floor2(gap)),
+                        reason = string.format(
+                          "gap-fill %s leg: %.2f held vs %.2f counterpart (basis %s), top up %s at %s (pair %s)",
+                          leg.side,
+                          leg.held.m / POW10[leg.held.s],
+                          leg.other.m / POW10[leg.other.s],
+                          dec_fmt(leg.other_entry),
+                          quote_label(cfg),
+                          dec_fmt(quote), dec_fmt(total)
+                        ),
+                      }
+                    end
                   end
                 end
               end

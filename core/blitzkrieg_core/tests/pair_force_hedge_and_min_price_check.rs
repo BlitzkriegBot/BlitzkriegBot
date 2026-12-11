@@ -100,27 +100,35 @@ fn low_price_single_leg_triggers_force_hedge_outside_final_window() {
 fn single_leg_above_threshold_does_not_force_hedge_outside_final_window() {
     let mut a = adapter();
     let markets = vec![market()];
-    let up_book = token_book(UP, dec!(0.43), dec!(0.44), NOW);
-    let down_book = token_book(DOWN, dec!(0.56), dec!(0.57), NOW);
+    // Reproduces normal 5m spread right after fill: UP filled @ 0.54, DOWN bid=0.49 ask=0.51
+    // (pair_ask = 1.05 < 1.20 panic_taker_pair_cost, held leg > 0.20).
+    // Must NOT panic-taker, and passive Maker gap-fill MUST clamp at floor2(0.975 - 0.54) = 0.43
+    // rather than chasing to 0.49 (which would lock in a > 1.00 losing pair).
+    let up_book = token_book(UP, dec!(0.49), dec!(0.50), NOW);
+    let down_book = token_book(DOWN, dec!(0.49), dec!(0.51), NOW);
     let fresh = move |t: &str| match t {
         UP => Some(up_book.clone()),
         DOWN => Some(down_book.clone()),
         _ => None,
     };
-    let held = held_up("0.45", "10.00");
-    // Held leg price 0.43 > 0.20 and pair cost 0.45 + 0.57 = 1.02 < 1.05 panic_taker_pair_cost:
-    // must stay passive gap-fill (NOT blocked by removed a+b<=1.00 cap) and NOT emit gap-fill-taker.
-    let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 200, NOW, &fresh)
+    let held = held_up("0.54", "10.00");
+    let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 280, NOW, &fresh)
         .with_positions(&held);
     let cands = a.find_candidates(&ctx);
     assert_eq!(
         cands.len(),
         1,
-        "expected passive gap-fill above 1.00: {cands:?}"
+        "expected passive profitable gap-fill on normal 1.05 spread: {cands:?}"
+    );
+    assert_eq!(cands[0].token_id, DOWN);
+    assert_eq!(
+        cands[0].price,
+        dec!(0.43),
+        "passive Maker gap-fill must clamp at max_pair_cost - held_entry (0.975 - 0.54 -> 0.43)"
     );
     assert!(
         cands[0].reason.starts_with("gap-fill") && !cands[0].reason.starts_with("gap-fill-taker"),
-        "expected passive gap-fill when held leg > 0.20 and pair cost < 1.05: {cands:?}"
+        "must stay passive gap-fill on normal 1.05 spread (< 1.20): {cands:?}"
     );
 }
 
@@ -128,24 +136,24 @@ fn single_leg_above_threshold_does_not_force_hedge_outside_final_window() {
 fn panic_pair_cost_triggers_immediate_taker_stop_loss_outside_final_window() {
     let mut a = adapter();
     let markets = vec![market()];
-    let up_book = token_book(UP, dec!(0.38), dec!(0.39), NOW);
-    let down_book = token_book(DOWN, dec!(0.60), dec!(0.61), NOW);
+    let up_book = token_book(UP, dec!(0.32), dec!(0.33), NOW);
+    let down_book = token_book(DOWN, dec!(0.65), dec!(0.67), NOW);
     let fresh = move |t: &str| match t {
         UP => Some(up_book.clone()),
         DOWN => Some(down_book.clone()),
         _ => None,
     };
-    let held = held_up("0.45", "10.00");
-    // 0.45 + 0.61 = 1.06 >= 1.05 panic_taker_pair_cost -> immediate gap-fill-taker with +0.03 buffer.
+    let held = held_up("0.54", "10.00");
+    // 0.54 + 0.67 = 1.21 >= 1.20 panic_taker_pair_cost -> immediate gap-fill-taker with +0.03 buffer.
     let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 200, NOW, &fresh)
         .with_positions(&held);
     let cands = a.find_candidates(&ctx);
     assert_eq!(cands.len(), 1, "expected panic taker rescue: {cands:?}");
     assert_eq!(cands[0].token_id, DOWN);
-    assert_eq!(cands[0].price, dec!(0.64));
+    assert_eq!(cands[0].price, dec!(0.70));
     assert!(
         cands[0].reason.starts_with("gap-fill-taker"),
-        "expected gap-fill-taker on panic pair cost >= 1.05, got: {}",
+        "expected gap-fill-taker on panic pair cost >= 1.20, got: {}",
         cands[0].reason
     );
 }

@@ -19,6 +19,11 @@ impl Core {
                 ..Default::default()
             },
         );
+        let seq = self
+            .book_snapshot_seq
+            .entry(token_id.to_string())
+            .or_insert(0);
+        *seq = seq.saturating_add(1);
         let ids: Vec<String> = self
             .ome
             .live_orders()

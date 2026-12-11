@@ -406,6 +406,18 @@ pub struct Core {
         HashMap<String, std::collections::VecDeque<crate::trade::TradeRecord>>,
     /// Session high-water equity per account for continuous drawdown-adaptive risk scaling.
     pub(crate) account_peak_equity: HashMap<String, Decimal>,
+    /// Always-on per-strategy post-fill toxicity trackers (independent of
+    /// `shadow_evolution` so low-spec deployments keep 5s toxic-fill pause guards).
+    pub(crate) live_toxicity_trackers:
+        HashMap<String, crate::shadow_evolution::latency::CalibrationTracker>,
+    /// Monotonic per-token book update sequence counter distinguishing distinct
+    /// snapshots (even within the same millisecond) from unchanged books on ticks.
+    pub(crate) book_snapshot_seq: HashMap<TokenId, u64>,
+    /// Per-order last-filled book sequence number preventing dry/backtest makers
+    /// from double-filling unchanged book depth across repeated ticks.
+    pub(crate) maker_last_fill_book_seq: HashMap<OrderId, u64>,
+    /// Maker orders whose arrival-time post-only check (after `maker_latency_ms`) passed.
+    pub(crate) maker_arrival_checked: HashSet<OrderId>,
     /// Last error of any kind recorded this session (venue refusal, failed
     /// self-check or reconcile sweep, kill switch, kernel-side order refusal),
     /// surfaced to the panel as `engine.stats.lastError`. Session-scoped: a
@@ -915,20 +927,37 @@ impl Core {
         if !self.slow_mm.is_enabled() {
             return;
         }
-        let time_left_sec = self
+        let market_info = self
             .engine
             .as_ref()
             .and_then(|e| e.market_for_token(token_id))
             .map(|m| {
-                if m.expires_at_ms > 0 {
+                let is_up = m.up_token_id == token_id;
+                let dur = if m.round_duration_sec > 0 {
+                    m.round_duration_sec
+                } else {
+                    self.config.default_round_duration_sec
+                };
+                let tl = if m.expires_at_ms > 0 {
                     m.expires_at_ms.saturating_sub(event_ms).max(0) / 1_000
                 } else {
-                    300
-                }
-            })
-            .unwrap_or(300);
+                    dur.max(300)
+                };
+                (is_up, m.round_slot, dur, tl)
+            });
+        let (is_up, round_slot, round_duration_sec, time_left_sec) =
+            market_info.unwrap_or((true, 0, 300, 300));
+        // Slow-MM RFC market-selection discipline: skip ultra-tight 1c spread 5m
+        // markets where non-colocated makers suffer structural adverse selection.
+        if round_duration_sec <= 300 && best_ask - best_bid <= rust_decimal_macros::dec!(0.01) {
+            return;
+        }
+        let fair_prob = self
+            .fair_value_engine
+            .estimate_fair_prob(asset, is_up, round_slot, time_left_sec, event_ms)
+            .and_then(|fv| rust_decimal::prelude::ToPrimitive::to_f64(&fv.fair_prob));
         let regime = self.hedge_regime_guard.state();
-        self.slow_mm.on_book(
+        self.slow_mm.on_book_with_fair_prob(
             asset,
             token_id,
             best_bid,
@@ -936,6 +965,7 @@ impl Core {
             time_left_sec,
             regime,
             event_ms,
+            fair_prob,
         );
     }
 }

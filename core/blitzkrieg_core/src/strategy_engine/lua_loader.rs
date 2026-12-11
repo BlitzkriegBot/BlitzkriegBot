@@ -1231,6 +1231,7 @@ impl EngineStrategy for LuaEngineAdapter {
             specs: self.specs.clone(),
             source,
             holds_to_settlement: self.holds_to_settlement,
+            entry_maker: self.entry_maker,
             atomic_batch: self.atomic_batch,
             gate_exemptions: self.gate_exemptions,
             fee_cell: Arc::clone(&self.fee_cell),
@@ -1319,6 +1320,7 @@ struct LuaShadowFactory {
     specs: Vec<KnobSpec>,
     source: PackageSource,
     holds_to_settlement: bool,
+    entry_maker: bool,
     atomic_batch: bool,
     gate_exemptions: GateExemptions,
     fee_cell: Arc<Mutex<Option<FeeScheduleView>>>,
@@ -1351,6 +1353,7 @@ impl ShadowFactory for LuaShadowFactory {
         }
         let twin = LuaEngineAdapter::new_with_fee(twin, bag, Arc::clone(&self.fee_cell))
             .declare(self.holds_to_settlement, self.gate_exemptions)
+            .declare_entry_maker(self.entry_maker)
             .declare_atomic_batch(self.atomic_batch);
         Some(Box::new(twin))
     }

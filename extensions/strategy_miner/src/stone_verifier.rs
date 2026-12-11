@@ -12,6 +12,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+fn default_min_t_stat() -> f64 {
+    1.96
+}
+
 /// Acceptance criteria for promoting a mined strategy from candidate to verified `+EV`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcceptanceGate {
@@ -20,16 +24,20 @@ pub struct AcceptanceGate {
     pub min_ev_per_trade_usd: f64,
     pub min_profit_factor: f64,
     pub max_drawdown_usd: f64,
+    /// Minimum per-trade PnL t-statistic (`mean / (std / sqrt(N))`); 1.96 = 95% two-sided CI.
+    #[serde(default = "default_min_t_stat")]
+    pub min_t_stat: f64,
 }
 
 impl Default for AcceptanceGate {
     fn default() -> Self {
         Self {
-            min_trades: 3,
+            min_trades: 30,
             min_net_pnl_usd: 0.01,
             min_ev_per_trade_usd: 0.005,
             min_profit_factor: 1.05,
             max_drawdown_usd: 50.0,
+            min_t_stat: default_min_t_stat(),
         }
     }
 }
@@ -46,6 +54,8 @@ pub struct StoneMetrics {
     pub ev_per_trade_usd: f64,
     pub profit_factor: f64,
     pub max_drawdown_usd: f64,
+    #[serde(default)]
+    pub t_stat: f64,
     pub fees_usd: f64,
     pub orders_rejected: usize,
     pub passed_gate: bool,
@@ -125,6 +135,22 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
                 }
             }
 
+            let t_stat = if pnls.len() >= 2 {
+                let n = pnls.len() as f64;
+                let mean = pnls.iter().sum::<f64>() / n;
+                let var = pnls.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n - 1.0);
+                let std = var.sqrt();
+                if std > 1e-12 {
+                    mean / (std / n.sqrt())
+                } else if mean > 0.0 {
+                    99.0
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+
             let reject_reason = if closed < gate.min_trades {
                 Some(format!("trades {closed} < min {}", gate.min_trades))
             } else if net < gate.min_net_pnl_usd {
@@ -141,6 +167,8 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
                 Some(format!("pf {pf:.2} < min {:.2}", gate.min_profit_factor))
             } else if dd > gate.max_drawdown_usd {
                 Some(format!("max_dd {dd:.3} > max {:.3}", gate.max_drawdown_usd))
+            } else if gate.min_t_stat > 0.0 && t_stat < gate.min_t_stat {
+                Some(format!("t_stat {t_stat:.2} < min {:.2}", gate.min_t_stat))
             } else {
                 None
             };
@@ -155,6 +183,7 @@ pub fn parse_stone_report(report_path: &Path, gate: &AcceptanceGate) -> Result<V
                 ev_per_trade_usd: ev,
                 profit_factor: pf,
                 max_drawdown_usd: dd,
+                t_stat,
                 fees_usd: fees,
                 orders_rejected: rej,
                 passed_gate: reject_reason.is_none(),
@@ -204,9 +233,7 @@ pub async fn verify_candidates_with_stone(job: &StoneVerifyJob<'_>) -> Result<Ve
                 .arg("--backtest-tick-ms")
                 .arg(tick_ms.to_string())
                 .arg("--fill-model")
-                .arg("l2-delay")
-                .arg("--maker-depth-share-bps")
-                .arg("3500")
+                .arg("l2-strict")
                 .arg("--max-positions")
                 .arg("40")
                 .arg("--max-positions-per-asset")

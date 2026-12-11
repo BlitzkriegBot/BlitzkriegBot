@@ -50,6 +50,10 @@ const store = usePanelStore()
 // `isAccountEnabled` / `toggle`。
 const rows = computed<StrategyStatsRow[]>(() => store.strategyRows)
 
+/** 跨所套利已迁至独立「套利」页签（ArbitragePage.vue），对冲 pair_* 已迁至「对冲」页签；本页只统计与展示传统单所策略。 */
+const ARB_STRATEGY = 'cross_venue_arb' // 平台化时换成配置驱动
+const singleRows = computed<StrategyStatsRow[]>(() => rows.value.filter((r) => r.name !== ARB_STRATEGY && !r.name.startsWith('pair_') && r.arbActivePairs === undefined))
+
 const busy = ref<string | null>(null)
 
 /**
@@ -93,7 +97,7 @@ function isConfiguredButUnarmed(r: StrategyStatsRow): boolean {
   return isAccountEnabled(r) === true && !r.enabled
 }
 const unarmedStrategies = computed<StrategyStatsRow[]>(() =>
-  rows.value.filter(isConfiguredButUnarmed),
+  singleRows.value.filter(isConfiguredButUnarmed),
 )
 
 async function toggle(r: StrategyStatsRow, next: boolean): Promise<void> {
@@ -122,7 +126,7 @@ async function toggle(r: StrategyStatsRow, next: boolean): Promise<void> {
 }
 
 const totals = computed(() => {
-  const rs = rows.value
+  const rs = singleRows.value
   return {
     count: rs.length,
     enabled: rs.filter((r) => (isAccountEnabled(r) ?? r.enabled)).length,
@@ -185,9 +189,7 @@ function isAbnormal(r: StrategyStatsRow): boolean {
 
 const query = ref('')
 
-/** 跨所套利已迁至独立「套利」页签（ArbitragePage.vue）；本页只展示传统单所策略。 */
-const ARB_STRATEGY = 'cross_venue_arb' // 平台化时换成配置驱动
-const singleRows = computed<StrategyStatsRow[]>(() => rows.value.filter((r) => r.name !== ARB_STRATEGY && !r.name.startsWith('pair_')))
+
 
 const filteredRows = computed(() => {
   const base = singleRows.value
@@ -284,6 +286,9 @@ const attrOpen = ref(false)
 const attrBusy = ref(false)
 const attrErr = ref<string | null>(null)
 const attrDoc = ref<StrategyAttributionDoc | null>(null)
+const attrStrategies = computed(() =>
+  (attrDoc.value?.strategies ?? []).filter((a) => a.strategy !== ARB_STRATEGY && !a.strategy.startsWith('pair_')),
+)
 
 async function loadAttribution(): Promise<void> {
   if (attrBusy.value) return
@@ -307,7 +312,7 @@ function toggleAttribution(): void {
 </script>
 
 <template>
-  <div v-if="rows.length" class="rise-in">
+  <div v-if="singleRows.length" class="rise-in">
     <AutoStrategyRouterCard />
     <!-- fleet KPIs — 3 tiles（重设计：拦截三计数本就是表格三列，胜负并进净 PnL sub） -->
     <div class="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-2">
@@ -394,7 +399,7 @@ function toggleAttribution(): void {
           </Button>
         </div>
         <AlertBanner v-if="attrErr" tone="error" class="mb-2">{{ attrErr }}</AlertBanner>
-        <div v-else-if="attrDoc?.strategies?.length" class="overflow-x-auto">
+        <div v-else-if="attrStrategies.length" class="overflow-x-auto">
           <div class="min-w-[520px] text-[12px]">
             <div class="grid grid-cols-[minmax(0,2fr)_4.5rem_5rem_6rem_6.5rem] items-center gap-2 pb-1.5 text-faint-fg">
               <span class="label-micro">策略</span>
@@ -404,7 +409,7 @@ function toggleAttribution(): void {
               <span class="label-micro text-right">累计净 PnL</span>
             </div>
             <div
-              v-for="a in attrDoc.strategies"
+              v-for="a in attrStrategies"
               :key="a.strategy"
               class="grid grid-cols-[minmax(0,2fr)_4.5rem_5rem_6rem_6.5rem] items-center gap-2 border-t border-line py-1.5"
             >

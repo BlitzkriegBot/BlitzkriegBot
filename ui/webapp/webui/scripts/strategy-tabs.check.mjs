@@ -44,6 +44,10 @@ check('策略页过滤掉 cross_venue_arb（专注单交易所策略）', () => 
   const m = page.match(/const singleRows = computed[\s\S]*?\n/)
   assert.ok(m, '缺 singleRows computed')
   assert.match(m[0], /ARB_STRATEGY/, 'singleRows 未过滤 ARB_STRATEGY')
+  const totalsBlock = page.match(/const totals = computed\(\(\) => \{[\s\S]*?\n\}\)/)
+  assert.ok(totalsBlock, '缺 totals computed')
+  assert.match(totalsBlock[0], /singleRows\.value/, 'totals 必须基于 singleRows.value 统计，避免计入套利/对冲策略')
+  assert.doesNotMatch(totalsBlock[0], /\brows\.value\b/, 'totals 不得直接统计未过滤的 rows.value')
 })
 
 check('独立套利页面 ArbitragePage.vue 与策略和智能交易平级注册在导航中', () => {

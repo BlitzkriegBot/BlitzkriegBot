@@ -344,10 +344,14 @@ impl ShadowEvolution {
     /// Per-variant snapshots, each tagged with the strategy it belongs to.
     pub fn variant_views(&mut self, now_ms: i64) -> Vec<VariantView> {
         let window = self.cfg.evaluation_window_secs;
+        self.variant_views_over_window(window, now_ms)
+    }
+
+    pub fn variant_views_over_window(&mut self, window_secs: i64, now_ms: i64) -> Vec<VariantView> {
         let mut out = Vec::new();
         for u in self.units.iter_mut() {
             for v in u.set.variants.iter_mut() {
-                let m = v.metrics(window, now_ms);
+                let m = v.metrics(window_secs, now_ms);
                 out.push(VariantView {
                     id: v.id.clone(),
                     label: v.label.clone(),

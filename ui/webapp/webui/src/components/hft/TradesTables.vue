@@ -92,9 +92,12 @@ function orderStatusTone(s: string): 'up' | 'down' | 'default' | 'gold' {
   if (s === 'FORCE_CLOSED' || s === 'CANCELLED') return 'down'
   return 'default'
 }
-function exitReasonTone(reason?: string): 'up' | 'down' | 'default' | 'gold' {
+function exitReasonTone(reason?: string, netPnlUsd?: number): 'up' | 'down' | 'default' | 'gold' {
   if (!reason) return 'default'
   const r = reason.toLowerCase()
+  if (r === 'merge' && typeof netPnlUsd === 'number' && Number.isFinite(netPnlUsd)) {
+    return netPnlUsd >= 0 ? 'up' : 'down'
+  }
   if (r.includes('take') || r.includes('profit')) return 'up'
   if (r.includes('stop') || r.includes('loss')) return 'down'
   return 'gold'
@@ -293,11 +296,14 @@ const activePositions = computed(() => props.positions)
           >
             <td class="px-2 py-2.5 font-semibold">{{ t.asset }}</td>
             <td class="px-2 py-2.5">
-              <Badge :variant="t.direction === 'up' ? 'up' : 'down'">{{ t.direction.toUpperCase() }}</Badge>
+              <Badge
+                :variant="t.direction === 'pair' ? 'gold' : (t.direction === 'up' ? 'up' : 'down')"
+                :title="t.pairBreakdown || undefined"
+              >{{ t.direction === 'pair' ? 'PAIR' : t.direction.toUpperCase() }}</Badge>
             </td>
             <td class="px-2 py-2.5 text-[12px] text-muted-fg">{{ t.venue || '—' }}</td>
             <td class="px-2 py-2.5 text-[12px] text-muted-fg">{{ t.strategy ?? '—' }}</td>
-            <td class="px-2 py-2.5 text-right num text-muted-fg"><RollingNumber :value="Number(t.entryPrice).toFixed(3)" /></td>
+            <td class="px-2 py-2.5 text-right num text-muted-fg" :title="t.pairBreakdown || undefined"><RollingNumber :value="Number(t.entryPrice).toFixed(3)" /></td>
             <td class="px-2 py-2.5 text-right num text-muted-fg">
               <!-- 死单合成行从未成交，出场没有值 —— 占位而不是 0.000
                    （0 会冒充「以零价出场」）。 -->
@@ -346,7 +352,11 @@ const activePositions = computed(() => props.positions)
                 >{{ t.orderRejectedReason }}</span>
               </template>
               <Badge v-else-if="t.exitReason === 'unverifiable_expiry'" variant="gold">到期结算</Badge>
-              <Badge v-else-if="t.exitReason" :variant="exitReasonTone(t.exitReason)">{{ t.exitReason }}</Badge>
+              <Badge
+                v-else-if="t.exitReason"
+                :variant="exitReasonTone(t.exitReason, Number(t.netPnlUsd))"
+                :title="t.pairBreakdown || undefined"
+              >{{ t.exitReason === 'merge' && t.pairLegCount ? `配对合并 (${t.pairLegCount}腿)` : t.exitReason }}</Badge>
               <span v-else class="text-faint-fg">—</span>
             </td>
           </tr>

@@ -1166,3 +1166,428 @@ fn end_to_end_crisis_taker_rescue_bypasses_per_order_cap_and_missing_crash_book(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn post_merge_cancels_leftover_partial_fill_pair_opening_order() {
+    use blitzkrieg_core::engine::{DataEvent, Engine};
+    use blitzkrieg_core::model::{Mode, OrderStatus};
+    use blitzkrieg_core::risk::RiskConfig;
+    use blitzkrieg_core::service::{Core, CoreConfig};
+
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(10000),
+        auto_exits_enabled: false,
+        engine_enabled: true,
+        round_duration_sec: 300,
+        min_shares: dec!(1),
+        max_shares: dec!(10000),
+        assets: vec!["SOL".into()],
+        order_log_path: None,
+        trade_log_path: None,
+        position_log_path: None,
+        execution_policy_path: None,
+        risk: RiskConfig {
+            max_order_notional: dec!(1000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut core = Core::new(cfg.clone());
+    core.set_balance(dec!(10000));
+    let mut engine = Engine::new(cfg.engine_config());
+    engine
+        .register_user_strategy(
+            Box::new(mid_adapter()),
+            format!("lua:{}", mid_package_dir().display()),
+        )
+        .expect("register pair_mid_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_mid_5m_maker", true));
+    core.enable_engine(engine);
+
+    let slot = 5_666_671i64;
+    let slot_start_ms = slot * ROUND_SEC * 1_000;
+    let t0 = slot_start_ms + 70_000;
+    let sol_up = "sol_up_partial_merge";
+    let sol_down = "sol_down_partial_merge";
+
+    core.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![CryptoMarket {
+                asset: "SOL".into(),
+                condition_id: "cond_sol_partial_merge".into(),
+                question_id: "q_sol_partial_merge".into(),
+                up_token_id: sol_up.into(),
+                down_token_id: sol_down.into(),
+                up_price: dec!(0.47),
+                down_price: dec!(0.46),
+                expires_at_ms: slot_start_ms + ROUND_SEC * 1_000,
+                round_slot: slot,
+                round_duration_sec: ROUND_SEC,
+                archive_verdict: false,
+                venue: "polymarket".into(),
+                neg_risk: false,
+                question: "SOL 5m partial merge".into(),
+            }],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: sol_up.into(),
+            bids: vec![(dec!(0.46), dec!(50))],
+            asks: vec![(dec!(0.47), dec!(50))],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: sol_down.into(),
+            bids: vec![(dec!(0.45), dec!(50))],
+            asks: vec![(dec!(0.46), dec!(50))],
+            now_ms: t0,
+        },
+        t0,
+    );
+
+    assert_eq!(core.engine_evaluate(t0), 2);
+    let up_order_id = core
+        .ome()
+        .live_orders()
+        .into_iter()
+        .find(|o| o.token_id == sol_up)
+        .expect("resting UP order")
+        .order_id
+        .clone();
+
+    // Partial fill: 10 shares of UP fill, 40 remain resting; 10 shares of DOWN fill.
+    let t1 = t0 + 1_000;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: sol_up.into(),
+            bids: vec![(dec!(0.44), dec!(10))],
+            asks: vec![(dec!(0.45), dec!(10))],
+            now_ms: t1,
+        },
+        t1,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: sol_down.into(),
+            bids: vec![(dec!(0.43), dec!(10))],
+            asks: vec![(dec!(0.44), dec!(10))],
+            now_ms: t1,
+        },
+        t1,
+    );
+    assert_eq!(
+        core.ome().get(&up_order_id).unwrap().status,
+        OrderStatus::PartiallyFilled
+    );
+    assert_eq!(core.positions().open_positions().len(), 2);
+
+    // Strategy emits "merge" intent; tick() merges the 10 pairs AND must cancel
+    // the leftover 40-share resting UP/DOWN opening orders immediately.
+    let t2 = t1 + 500;
+    core.engine_evaluate(t2);
+    core.tick(t2).expect("tick processes merge");
+
+    assert!(
+        core.positions().open_positions().is_empty(),
+        "10 pairs must be merged"
+    );
+    assert_eq!(
+        core.ome().get(&up_order_id).unwrap().status,
+        OrderStatus::Cancelled,
+        "leftover partially-filled pair opening order must be cancelled immediately after merge"
+    );
+    assert!(
+        core.ome().live_orders().is_empty(),
+        "no stale resting pair opening orders should remain after merge: {:?}",
+        core.ome().live_orders()
+    );
+}
+
+#[test]
+fn profitable_merge_with_over_50c_leg_does_not_trip_consecutive_loss_breaker() {
+    use blitzkrieg_core::engine::{DataEvent, Engine};
+    use blitzkrieg_core::model::Mode;
+    use blitzkrieg_core::risk::RiskConfig;
+    use blitzkrieg_core::service::{Core, CoreConfig};
+
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(10000),
+        auto_exits_enabled: false,
+        engine_enabled: true,
+        round_duration_sec: 300,
+        min_shares: dec!(1),
+        max_shares: dec!(10000),
+        max_consecutive_losses: 2,
+        breaker_cooldown_sec: 300,
+        assets: vec!["BTC".into()],
+        order_log_path: None,
+        trade_log_path: None,
+        position_log_path: None,
+        execution_policy_path: None,
+        risk: RiskConfig {
+            max_order_notional: dec!(1000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut core = Core::new(cfg.clone());
+    core.set_balance(dec!(10000));
+    let mut engine = Engine::new(cfg.engine_config());
+    engine
+        .register_user_strategy(
+            Box::new(mid_adapter()),
+            format!("lua:{}", mid_package_dir().display()),
+        )
+        .expect("register pair_mid_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_mid_5m_maker", true));
+    core.enable_engine(engine);
+
+    // Run 3 consecutive profitable merges where UP = 0.55 (> 0.50, artificial -$2.50 leg)
+    // and DOWN = 0.42 (artificial +$4.00 leg), net pair PnL = +$1.50 > 0.
+    // Even with breaker_max_losses = 2, the breaker must NEVER trip.
+    for i in 0..3i64 {
+        let slot = 5_666_680 + i;
+        let slot_start_ms = slot * ROUND_SEC * 1_000;
+        let t0 = slot_start_ms + 70_000;
+        let up_tok = format!("btc_up_brk_{i}");
+        let down_tok = format!("btc_down_brk_{i}");
+        core.engine_on_data(
+            DataEvent::RoundMarkets {
+                markets: vec![CryptoMarket {
+                    asset: "BTC".into(),
+                    condition_id: format!("cond_btc_brk_{i}"),
+                    question_id: format!("q_btc_brk_{i}"),
+                    up_token_id: up_tok.clone(),
+                    down_token_id: down_tok.clone(),
+                    up_price: dec!(0.56),
+                    down_price: dec!(0.43),
+                    expires_at_ms: slot_start_ms + ROUND_SEC * 1_000,
+                    round_slot: slot,
+                    round_duration_sec: ROUND_SEC,
+                    archive_verdict: false,
+                    venue: "polymarket".into(),
+                    neg_risk: false,
+                    question: "BTC 5m breaker test".into(),
+                }],
+                now_ms: t0,
+            },
+            t0,
+        );
+        core.engine_on_data(
+            DataEvent::Book {
+                token_id: up_tok.clone(),
+                bids: vec![(dec!(0.55), dec!(100))],
+                asks: vec![(dec!(0.56), dec!(100))],
+                now_ms: t0,
+            },
+            t0,
+        );
+        core.engine_on_data(
+            DataEvent::Book {
+                token_id: down_tok.clone(),
+                bids: vec![(dec!(0.42), dec!(100))],
+                asks: vec![(dec!(0.43), dec!(100))],
+                now_ms: t0,
+            },
+            t0,
+        );
+        let placed = core.engine_evaluate(t0);
+        assert_eq!(
+            placed, 2,
+            "round {i}: profitable merges must never trip consecutive-loss breaker"
+        );
+        let t1 = t0 + 1_000;
+        core.engine_on_data(
+            DataEvent::Book {
+                token_id: up_tok,
+                bids: vec![(dec!(0.54), dec!(200))],
+                asks: vec![(dec!(0.55), dec!(200))],
+                now_ms: t1,
+            },
+            t1,
+        );
+        core.engine_on_data(
+            DataEvent::Book {
+                token_id: down_tok,
+                bids: vec![(dec!(0.41), dec!(200))],
+                asks: vec![(dec!(0.42), dec!(200))],
+                now_ms: t1,
+            },
+            t1,
+        );
+        let t2 = t1 + 500;
+        core.engine_evaluate(t2);
+        core.tick(t2).expect("merge tick");
+        assert!(core.positions().open_positions().is_empty());
+    }
+}
+
+#[test]
+fn passive_maker_gap_fill_debounces_jitter_within_2s_while_taker_rescue_replaces_immediately() {
+    use blitzkrieg_core::engine::{DataEvent, Engine};
+    use blitzkrieg_core::model::{FillPolicy, Mode, OrderStatus};
+    use blitzkrieg_core::risk::RiskConfig;
+    use blitzkrieg_core::service::{Core, CoreConfig};
+
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(10000),
+        auto_exits_enabled: false,
+        engine_enabled: true,
+        round_duration_sec: 300,
+        min_shares: dec!(1),
+        max_shares: dec!(10000),
+        assets: vec!["ETH".into()],
+        order_log_path: None,
+        trade_log_path: None,
+        position_log_path: None,
+        execution_policy_path: None,
+        risk: RiskConfig {
+            max_order_notional: dec!(1000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut core = Core::new(cfg.clone());
+    core.set_balance(dec!(10000));
+    let mut engine = Engine::new(cfg.engine_config());
+    engine
+        .register_user_strategy(
+            Box::new(mid_adapter()),
+            format!("lua:{}", mid_package_dir().display()),
+        )
+        .expect("register pair_mid_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_mid_5m_maker", true));
+    core.enable_engine(engine);
+
+    let slot = 5_666_690i64;
+    let slot_start_ms = slot * ROUND_SEC * 1_000;
+    let t0 = slot_start_ms + 70_000;
+    let eth_up = "eth_up_debounce";
+    let eth_down = "eth_down_debounce";
+
+    core.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![CryptoMarket {
+                asset: "ETH".into(),
+                condition_id: "cond_eth_debounce".into(),
+                question_id: "q_eth_debounce".into(),
+                up_token_id: eth_up.into(),
+                down_token_id: eth_down.into(),
+                up_price: dec!(0.47),
+                down_price: dec!(0.46),
+                expires_at_ms: slot_start_ms + ROUND_SEC * 1_000,
+                round_slot: slot,
+                round_duration_sec: ROUND_SEC,
+                archive_verdict: false,
+                venue: "polymarket".into(),
+                neg_risk: false,
+                question: "ETH 5m debounce test".into(),
+            }],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.46), dec!(50))],
+            asks: vec![(dec!(0.47), dec!(50))],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.45), dec!(50))],
+            asks: vec![(dec!(0.46), dec!(50))],
+            now_ms: t0,
+        },
+        t0,
+    );
+    assert_eq!(core.engine_evaluate(t0), 2);
+    let initial_down_id = core
+        .ome()
+        .live_orders()
+        .into_iter()
+        .find(|o| o.token_id == eth_down)
+        .expect("resting DOWN maker")
+        .order_id
+        .clone();
+
+    // UP fills @ 0.46; DOWN remains resting @ 0.45.
+    let t1 = t0 + 300;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.44), dec!(200))],
+            asks: vec![(dec!(0.45), dec!(200))],
+            now_ms: t1,
+        },
+        t1,
+    );
+    // 500ms after initial submit (< 2000ms debounce): DOWN book jitters up by 1 tick
+    // (bid 0.46 / ask 0.47). Passive Maker gap-fill MUST debounce and keep the resting order.
+    let t_jitter = t0 + 500;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.46), dec!(200))],
+            asks: vec![(dec!(0.47), dec!(200))],
+            now_ms: t_jitter,
+        },
+        t_jitter,
+    );
+    core.engine_evaluate(t_jitter);
+    assert_eq!(
+        core.ome().get(&initial_down_id).unwrap().status,
+        OrderStatus::Live,
+        "passive Maker gap-fill must not cancel/replace within 2s debounce window"
+    );
+
+    // 800ms after initial submit (still < 2000ms debounce): UP crashes to 0.19 (<= 0.20),
+    // triggering crisis gap-fill-taker. Taker rescue MUST bypass debounce and fill immediately!
+    let t_crisis = t0 + 800;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.19), dec!(500))],
+            asks: vec![(dec!(0.20), dec!(500))],
+            now_ms: t_crisis,
+        },
+        t_crisis,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.80), dec!(500))],
+            asks: vec![(dec!(0.81), dec!(500))],
+            now_ms: t_crisis,
+        },
+        t_crisis,
+    );
+    core.engine_evaluate(t_crisis);
+    assert_eq!(
+        core.ome().get(&initial_down_id).unwrap().status,
+        OrderStatus::Cancelled,
+        "crisis Taker rescue must bypass 2s debounce and cancel resting Maker immediately"
+    );
+    assert!(
+        core.ome().all().into_iter().any(|o| o.token_id == eth_down
+            && o.mode == FillPolicy::Taker
+            && o.status == OrderStatus::Filled),
+        "crisis Taker rescue must fill immediately"
+    );
+}

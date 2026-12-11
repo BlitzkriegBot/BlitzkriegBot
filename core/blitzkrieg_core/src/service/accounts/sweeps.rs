@@ -116,8 +116,14 @@ impl Core {
         let mut to_cancel: Vec<(String, &'static str, i64, Option<Decimal>)> = Vec::new();
         for o in &live_orders {
             let is_pair_strategy = o.strategy.starts_with("pair_");
-            let status_eligible = o.status == OrderStatus::Live
-                || (is_pair_strategy && o.status == OrderStatus::PartiallyFilled);
+            let status_eligible = if is_pair_strategy {
+                // Unfilled `Live` pair_* passive bids keep their full-round
+                // resting semantics; only orphaned `PartiallyFilled` remainders
+                // (with no counterpart order or open position) are swept.
+                o.status == OrderStatus::PartiallyFilled
+            } else {
+                o.status == OrderStatus::Live
+            };
             if !status_eligible
                 || o.cancel_requested
                 || o.side != Side::Buy

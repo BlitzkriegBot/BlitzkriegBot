@@ -203,6 +203,20 @@ impl CalibrationTracker {
         Some((win_rate_of(&self.live_pnls) - win_rate_of(&self.baseline_pnls)).abs())
     }
 
+    /// Independent adverse-selection alert check that cannot be shadowed by
+    /// Sim-to-Real win-rate drift.
+    pub fn toxic_fill_alert(&self, min_samples: usize, max_toxic_rate: Decimal) -> Option<String> {
+        if self.toxic_fills.len() >= min_samples
+            && let Some(rate) = self.toxic_fill_rate()
+            && rate > max_toxic_rate
+        {
+            return Some(format!(
+                "toxic_fill_rate_high: adverse-selection fill rate {rate} > {max_toxic_rate}"
+            ));
+        }
+        None
+    }
+
     /// Returns a human-readable alert reason if Sim-to-Real win-rate drift,
     /// toxic-fill rate, or fill-rate collapse breaches safety thresholds.
     pub fn drift_alert_reason(
@@ -218,13 +232,8 @@ impl CalibrationTracker {
                 "sim_to_real_wr_drift: live vs shadow win-rate gap {gap} > {max_wr_gap}"
             ));
         }
-        if self.toxic_fills.len() >= min_samples
-            && let Some(rate) = self.toxic_fill_rate()
-            && rate > max_toxic_rate
-        {
-            return Some(format!(
-                "toxic_fill_rate_high: adverse-selection fill rate {rate} > {max_toxic_rate}"
-            ));
+        if let Some(reason) = self.toxic_fill_alert(min_samples, max_toxic_rate) {
+            return Some(reason);
         }
         if self.live_fills.len() >= min_samples
             && let Some(rate) = self.live_fill_rate()
@@ -349,6 +358,27 @@ mod tests {
                 .as_deref()
                 .is_some_and(|r| r.starts_with("fill_rate_collapse")),
             "expected fill rate collapse alert, got {reason2:?}"
+        );
+    }
+
+    #[test]
+    fn toxic_fill_alert_is_not_shadowed_by_wr_drift() {
+        let mut ct = CalibrationTracker::new();
+        for _ in 0..10 {
+            ct.record_baseline(dec!(1.0));
+            ct.record_live(dec!(-1.0));
+            ct.record_live_fill_outcome(true, true);
+        }
+        assert!(
+            ct.drift_alert_reason(10, dec!(0.25), dec!(0.40), dec!(0.20))
+                .as_deref()
+                .is_some_and(|r| r.starts_with("sim_to_real_wr_drift"))
+        );
+        assert!(
+            ct.toxic_fill_alert(10, dec!(0.40))
+                .as_deref()
+                .is_some_and(|r| r.starts_with("toxic_fill_rate_high")),
+            "toxic_fill_alert must fire independently even when wr drift is also active"
         );
     }
 }

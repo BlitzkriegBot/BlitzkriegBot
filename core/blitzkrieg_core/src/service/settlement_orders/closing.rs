@@ -591,6 +591,36 @@ impl Core {
                 });
             }
         }
+        // Persist updated per-account high-water equity to SQLite kernel_meta
+        // via StoreApi so drawdown-adaptive sizing survives process restarts.
+        let acct = closed.account_id.as_str().to_string();
+        if let Ok(ledger) = self.accounts.ledger_of(&closed.account_id) {
+            let open_basis: Decimal = self
+                .positions
+                .open_positions()
+                .iter()
+                .filter(|p| p.account_id == closed.account_id)
+                .map(|p| p.entry_price * p.shares)
+                .sum();
+            let total_equity =
+                (ledger.available() + ledger.reserved() + open_basis).max(Decimal::ZERO);
+            let prev_peak = self
+                .account_peak_equity
+                .get(&acct)
+                .copied()
+                .unwrap_or(Decimal::ZERO);
+            if total_equity > prev_peak {
+                self.account_peak_equity.insert(acct, total_equity);
+                if let Some(store) = self.store.as_deref() {
+                    let scope = crate::store::AccountScope::new(&closed.account_id);
+                    let _ = store.put_setting(
+                        scope,
+                        "quant.peak_equity_usd",
+                        Some(&total_equity.to_string()),
+                    );
+                }
+            }
+        }
     }
 }
 

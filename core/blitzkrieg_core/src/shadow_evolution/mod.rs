@@ -640,8 +640,18 @@ impl ShadowEvolution {
     }
 
     pub fn on_spot(&mut self, asset: &str, price: Decimal) {
+        self.on_spot_at(asset, price, 0);
+    }
+
+    pub fn on_spot_at(&mut self, asset: &str, price: Decimal, now_ms: i64) {
         if let Some(prev) = self.last_spot.insert(asset.to_string(), price) {
             self.prev_spot.insert(asset.to_string(), prev);
+        }
+        if !self.enabled {
+            return;
+        }
+        for u in self.units.iter_mut() {
+            u.set.on_spot(asset, price, now_ms);
         }
     }
 
@@ -714,6 +724,13 @@ impl ShadowEvolution {
             rust_decimal_macros::dec!(0.40),
             rust_decimal_macros::dec!(0.20),
         )
+    }
+
+    /// Independent toxic-fill alert query that cannot be masked by win-rate drift.
+    pub fn toxic_fill_alert_for(&self, strategy: &str) -> Option<String> {
+        let u = self.units.iter().find(|u| u.strategy == strategy)?;
+        u.calibration
+            .toxic_fill_alert(10, rust_decimal_macros::dec!(0.40))
     }
 
     /// Record a realized live trade for Sim-to-Real calibration & canary watch.
@@ -985,12 +1002,35 @@ impl ShadowEvolution {
                     u.last_evolution_ms,
                 ) else {
                     // Stagnation auto-rotation via UCB1 bandit so search never
-                    // stalls indefinitely on an unproductive knob.
+                    // stalls indefinitely on an unproductive knob. Record a small
+                    // negative outcome for each evaluated non-winning arm so
+                    // untried arms take precedence instead of re-selecting the
+                    // same +inf arms forever.
                     let stagnate_secs = (cfg.evaluation_window_secs * 2).max(3600);
                     if u.last_scaffold_ms > 0
                         && (now_ms - u.last_scaffold_ms) / 1000 >= stagnate_secs
                         && u.specs.len() > 1
                     {
+                        let base_params: StrategyParams = (**u.cell.load()).clone();
+                        let mut stagnated_arms: Vec<(String, bool)> = Vec::new();
+                        for v in &u.set.variants {
+                            if v.is_baseline {
+                                continue;
+                            }
+                            for (k, nv) in v.params.iter() {
+                                if let Some(ov) = base_params.get(k)
+                                    && nv != ov
+                                {
+                                    let arm = (k.to_string(), nv > ov);
+                                    if !stagnated_arms.contains(&arm) {
+                                        stagnated_arms.push(arm);
+                                    }
+                                }
+                            }
+                        }
+                        for (knob, up) in stagnated_arms {
+                            u.bandit.record_outcome(regime, &knob, up, -0.1);
+                        }
                         u.scaffold_bandit(&cfg, regime, exec_delay_ms, now_ms);
                     }
                     return None;

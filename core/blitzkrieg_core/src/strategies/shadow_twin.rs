@@ -499,15 +499,24 @@ impl TwinReplay {
     /// rest as `(exit_ms, net_pnl)`, oldest first. The caller (the evolution
     /// evaluator) owns the metric definitions so they live in exactly one place.
     pub fn windowed_trades(&mut self, window_secs: i64, now_ms: i64) -> Vec<(i64, Decimal)> {
-        let cutoff = now_ms - window_secs * 1000;
+        // Retain at least 24h of closed twin trades so short-window shadow
+        // evolution checks do not discard the longer horizon needed by
+        // Smart Routing EV promotion/demotion.
+        let retain_secs = window_secs.max(86_400);
+        let prune_cutoff = now_ms - retain_secs * 1000;
         while let Some((t, _)) = self.trades.front() {
-            if *t < cutoff {
+            if *t < prune_cutoff {
                 self.trades.pop_front();
             } else {
                 break;
             }
         }
-        self.trades.iter().copied().collect()
+        let cutoff = now_ms - window_secs * 1000;
+        self.trades
+            .iter()
+            .copied()
+            .filter(|(t, _)| *t >= cutoff)
+            .collect()
     }
 
     /// Total closed virtual trades ever (not windowed) — observability only.

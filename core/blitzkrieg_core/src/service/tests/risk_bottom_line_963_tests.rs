@@ -856,7 +856,7 @@ fn same_direction_round_cap_blocks_third_stack_but_allows_opposite_and_next_roun
 }
 
 #[test]
-fn high_vol_entry_price_cap_blocks_over_085_buy_in_elevated_regime() {
+fn high_vol_entry_price_cap_blocks_over_092_buy_in_elevated_regime() {
     let mut c = Core::new(CoreConfig {
         risk: RiskConfig {
             max_order_notional: dec!(100),
@@ -876,9 +876,9 @@ fn high_vol_entry_price_cap_blocks_over_085_buy_in_elevated_regime() {
         crate::spot_panic::SpotPanicLevel::Elevated
     );
 
-    // 0.88 BUY rejected by high_vol_entry_price_cap
-    c.book_snapshot("tok-hi", vec![], vec![(dec!(0.88), dec!(500))], t0 + 5_000);
-    let mut req_hi = fault_order_on("tok-hi", "BTC", "up", dec!(0.88), dec!(5), "hi");
+    // 0.94 BUY rejected by high_vol_entry_price_cap (> 0.92)
+    c.book_snapshot("tok-hi", vec![], vec![(dec!(0.94), dec!(500))], t0 + 5_000);
+    let mut req_hi = fault_order_on("tok-hi", "BTC", "up", dec!(0.94), dec!(5), "hi");
     req_hi.strategy = "elevated_dual_5m_maker".into();
     let err = c.place(req_hi, 0, t0 + 5_000).unwrap_err();
     assert!(
@@ -886,12 +886,54 @@ fn high_vol_entry_price_cap_blocks_over_085_buy_in_elevated_regime() {
         "expected high_vol_entry_price_cap rejection, got: {err}"
     );
 
-    // 0.82 BUY allowed
-    c.book_snapshot("tok-ok", vec![], vec![(dec!(0.82), dec!(500))], t0 + 5_000);
-    let mut req_ok = fault_order_on("tok-ok", "BTC", "up", dec!(0.82), dec!(5), "ok");
+    // 0.88 BUY allowed (inside the 0.80–0.92 high-vol band)
+    c.book_snapshot("tok-ok", vec![], vec![(dec!(0.88), dec!(500))], t0 + 5_000);
+    let mut req_ok = fault_order_on("tok-ok", "BTC", "up", dec!(0.88), dec!(5), "ok");
     req_ok.strategy = "elevated_dual_5m_maker".into();
     c.place(req_ok, 0, t0 + 5_000)
-        .expect("0.82 BUY should pass high_vol_entry_price_cap");
+        .expect("0.88 BUY should pass high_vol_entry_price_cap");
+}
+
+#[test]
+fn spot_panic_unsure_and_per_asset_shock_block_opening_buys_in_admission() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        ..Default::default()
+    });
+    c.set_balance(dec!(1000));
+    let t0 = 1_700_000_000_000i64;
+    c.spot_panic_guard.on_spot("BTC", dec!(60000), t0);
+    c.spot_panic_guard.on_spot("SOL", dec!(150), t0);
+    // SOL-only -3% 1m crash blocks calm entry on SOL, leaves BTC open.
+    c.spot_panic_guard.on_spot("SOL", dec!(145.5), t0 + 5_000);
+    c.book_snapshot("tok-sol", vec![], vec![(dec!(0.85), dec!(500))], t0 + 5_000);
+    let mut req_sol = fault_order_on("tok-sol", "SOL", "up", dec!(0.85), dec!(5), "sol");
+    req_sol.strategy = "calm_agree_5m_maker".into();
+    let err_sol = c.place(req_sol, 0, t0 + 5_000).unwrap_err();
+    assert!(
+        err_sol.message.contains("asset_spot_spike_halt"),
+        "expected asset_spot_spike_halt, got: {err_sol}"
+    );
+
+    // Anchor spot silent for >60s -> Unsure blocks all opening BUYs fail-closed.
+    c.spot_panic_guard.tick(t0 + 70_000);
+    c.book_snapshot(
+        "tok-btc",
+        vec![],
+        vec![(dec!(0.85), dec!(500))],
+        t0 + 70_000,
+    );
+    let mut req_btc = fault_order_on("tok-btc", "BTC", "up", dec!(0.85), dec!(5), "btc");
+    req_btc.strategy = "calm_agree_5m_maker".into();
+    let err_unsure = c.place(req_btc, 0, t0 + 70_000).unwrap_err();
+    assert!(
+        err_unsure.message.contains("spot_regime_unsure"),
+        "expected spot_regime_unsure, got: {err_unsure}"
+    );
 }
 
 #[test]

@@ -51,9 +51,10 @@ impl Core {
             });
         }
         // Spot Panic & Liquidity Vacuum Guard: advance cooldown clock, emit
-        // state transitions, and one-shot cancel resting opening BUY orders for
-        // non-exempt strategies upon entering Panic Mode.
-        if !self.replay_sched() {
+        // state transitions, rebalance EV routing periodically, and one-shot
+        // cancel resting opening BUY orders upon entering Panic / Unsure.
+        // Enabled during backtest replay when `auto_route` is explicitly on.
+        if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
             self.spot_panic_guard.tick(now_ms);
             let transitions = self.spot_panic_guard.take_transitions();
             let had_transition = !transitions.is_empty();
@@ -89,9 +90,18 @@ impl Core {
                 });
             }
             if had_transition && self.spot_panic_guard.auto_route_enabled() {
+                self.last_auto_route_rebalance_ms = now_ms;
                 let _ = self.apply_auto_strategy_routing("regime_transition", now_ms);
+            } else if !self.replay_sched()
+                && self.spot_panic_guard.auto_route_enabled()
+                && now_ms > 0
+                && now_ms.saturating_sub(self.last_auto_route_rebalance_ms) >= 900_000
+            {
+                self.last_auto_route_rebalance_ms = now_ms;
+                let _ = self.apply_auto_strategy_routing("ev_rebalance", now_ms);
             }
             if let Some(reason) = self.spot_panic_guard.take_due_drain() {
+                let drain_all_non_close = self.spot_panic_guard.is_unsure();
                 let buy_ids: Vec<String> = self
                     .ome
                     .live_orders()
@@ -100,7 +110,8 @@ impl Core {
                         o.status.is_live()
                             && o.side == Side::Buy
                             && !crate::risk::is_close_intent(&o.internal_key)
-                            && !self.spot_panic_guard.is_strategy_exempt(&o.strategy)
+                            && (drain_all_non_close
+                                || !self.spot_panic_guard.is_strategy_exempt(&o.strategy))
                     })
                     .map(|o| o.order_id.clone())
                     .collect();
@@ -117,7 +128,8 @@ impl Core {
                     "spot_panic_halt: cancelled resting opening BUY orders"
                 );
             }
-
+        }
+        if !self.replay_sched() {
             // Hedge Market Regime Guard: monitor unpaired-leg cascade stress,
             // advance cooldown hysteresis, emit regime transitions, and
             // one-shot cancel resting FRESH opening pair_* BUY orders upon

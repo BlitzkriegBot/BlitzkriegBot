@@ -1086,6 +1086,7 @@ impl Core {
             risk_state,
             maintenance_guard,
             spot_panic_guard,
+            last_auto_route_rebalance_ms: 0,
         };
         // 操作者裁决 2026-11-14（#1199 第六轮）：库在装配里打开即安装——
         // 风控行、退出纪律、账户设置与进化开关句柄全部来自同一连接。

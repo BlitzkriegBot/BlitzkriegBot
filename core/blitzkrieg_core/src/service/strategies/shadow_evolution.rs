@@ -70,6 +70,15 @@ impl Core {
         self.shadow_evolution.variant_views(now_ms)
     }
 
+    pub fn shadow_evolution_variants_window(
+        &mut self,
+        window_secs: i64,
+        now_ms: i64,
+    ) -> Vec<crate::shadow_evolution::VariantView> {
+        self.shadow_evolution
+            .variant_views_over_window(window_secs, now_ms)
+    }
+
     /// Audit history. `None` = every strategy; `Some(name)` = that strategy's file.
     pub fn shadow_evolution_history(
         &self,

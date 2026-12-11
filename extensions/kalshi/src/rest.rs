@@ -147,6 +147,10 @@ struct PlaceOrderPayload<'a> {
     no_price_dollars: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     expiration_ts: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    post_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_in_force: Option<&'a str>,
 }
 
 /// Kalshi API credentials: key id + RSA private key body, both sourced from
@@ -368,6 +372,35 @@ impl KalshiRest {
         client_order_id: &str,
         expiration_ts: Option<i64>,
     ) -> Result<KalshiOrder, KalshiError> {
+        self.place_limit_order_with_policy(
+            ticker,
+            side_yes,
+            action_buy,
+            count,
+            price_cents,
+            client_order_id,
+            expiration_ts,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Place a limit order carrying explicit Kalshi `post_only` and `time_in_force`
+    /// execution policy attributes so Maker/Taker intent semantics are honored on-venue.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn place_limit_order_with_policy(
+        &self,
+        ticker: &str,
+        side_yes: bool,
+        action_buy: bool,
+        count: u64,
+        price_cents: u64,
+        client_order_id: &str,
+        expiration_ts: Option<i64>,
+        post_only: Option<bool>,
+        time_in_force: Option<&str>,
+    ) -> Result<KalshiOrder, KalshiError> {
         self.require_auth()?;
         let dollars = format!("{:.4}", Decimal::new(price_cents as i64, 2));
         let payload = PlaceOrderPayload {
@@ -386,6 +419,8 @@ impl KalshiRest {
             },
             no_price_dollars: if side_yes { None } else { Some(dollars) },
             expiration_ts,
+            post_only,
+            time_in_force,
         };
         let ack: PlaceAck = self
             .post_json(Class::Write, "/trade-api/v2/portfolio/orders", &payload)

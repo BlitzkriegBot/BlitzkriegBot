@@ -639,6 +639,7 @@ impl MarketHost for CoreHost {
                 );
                 return;
             }
+            let before_fp = c.engine().as_ref().map(|e| e.inputs_fingerprint());
             c.engine_on_data(
                 crate::engine::DataEvent::Spot {
                     asset: update.asset,
@@ -648,7 +649,10 @@ impl MarketHost for CoreHost {
                 },
                 now,
             );
-            c.notify_eval();
+            let after_fp = c.engine().as_ref().map(|e| e.inputs_fingerprint());
+            if before_fp != after_fp || before_fp.is_none() {
+                c.notify_eval();
+            }
         })
     }
 

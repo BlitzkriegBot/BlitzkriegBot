@@ -99,6 +99,15 @@ impl Core {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn venue_sweep_failure_streak(&self, venue: &str) -> u32 {
+        self.freeze_book
+            .consecutive_sweep_failures_by_venue
+            .get(venue)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// E31-b: the executor's reconciliation sweep failed three times in a row.
     /// The sweep is the safety net that repairs missed fills, retires ghosts
     /// and cancels orphans; a blind sweep lets the book drift silently, so
@@ -373,13 +382,17 @@ impl Core {
             let skip = self.other_venue_orders(venue);
             crate::reconcile::reconcile_scoped(self, &snap, &skip)?
         };
-        // The sweep channel just proved itself alive — a failed-sweep streak
-        // only counts failures in a row (E31-b). The per-venue table clears
-        // with it (the snapshot does not carry the reporting venue; one
-        // successful sweep anywhere is evidence the transport fabric is
-        // alive, and a fresh failure just rebuilds its own streak).
+        // The sweep channel for this venue just proved itself alive — reset only
+        // this venue's failure streak so a healthy sibling venue cannot mask an
+        // unhealthy venue's consecutive sweep failures.
         self.freeze_book.consecutive_sweep_failures = 0;
-        self.freeze_book.consecutive_sweep_failures_by_venue.clear();
+        if venue.is_empty() {
+            self.freeze_book.consecutive_sweep_failures_by_venue.clear();
+        } else {
+            self.freeze_book
+                .consecutive_sweep_failures_by_venue
+                .remove(venue);
+        }
         // #1045: 冻结自愈只解 `VenueRejection` 闸门（带 FREEZE_AUTO_LIFT_MIN_MS
         // debounce），`Manual`/`DailyLoss` 闸门对此无感。auto_lift_if_venue_healthy
         // 内部已按 reason_kind 过滤，这里只需遍历全部闸门。

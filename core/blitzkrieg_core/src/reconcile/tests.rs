@@ -207,6 +207,63 @@ fn leaves_open_orders_untouched_and_is_idempotent() {
 }
 
 #[test]
+fn single_live_order_in_live_mode_survives_transient_empty_rest_within_15s() {
+    let cfg = CoreConfig {
+        mode: Mode::Live,
+        ..Default::default()
+    };
+    let mut core = Core::new(cfg);
+    live_order(&mut core, "k-live-1", "c-live-1", "v-live-1", 1_000);
+    // Transient empty snapshot at +10s (< 15s single-order live grace) must NOT force-close.
+    let empty_10s = VenueSnapshot {
+        open_order_ids: vec![],
+        trades: vec![],
+        now_ms: 11_000,
+    };
+    let r1 = reconcile(&mut core, &empty_10s).unwrap();
+    assert!(r1.actions.is_empty());
+    assert_eq!(core.ome.get("c-live-1").unwrap().status, OrderStatus::Live);
+
+    // Past 15s grace without appearing -> force-closed cleanly.
+    let empty_18s = VenueSnapshot {
+        open_order_ids: vec![],
+        trades: vec![],
+        now_ms: 19_000,
+    };
+    let r2 = reconcile(&mut core, &empty_18s).unwrap();
+    assert_eq!(
+        core.ome.get("c-live-1").unwrap().status,
+        OrderStatus::ForceClosed
+    );
+    assert_eq!(r2.suspect_ghost_ids, vec!["c-live-1".to_string()]);
+}
+
+#[test]
+fn healthy_venue_sweep_does_not_clear_sibling_venue_failure_streak() {
+    let mut core = new_core();
+    core.on_venue_reconcile_failed(
+        "kalshi",
+        CoreError::new(CoreErrorCode::VenueError, "kalshi down"),
+        1_000,
+    );
+    assert_eq!(core.venue_sweep_failure_streak("kalshi"), 1);
+    let snap = VenueSnapshot {
+        open_order_ids: vec![],
+        trades: vec![],
+        now_ms: 2_000,
+    };
+    core.reconcile_for_venue(snap.clone(), "polymarket")
+        .unwrap();
+    assert_eq!(
+        core.venue_sweep_failure_streak("kalshi"),
+        1,
+        "healthy polymarket sweep must not clear kalshi's consecutive failure streak"
+    );
+    core.reconcile_for_venue(snap, "kalshi").unwrap();
+    assert_eq!(core.venue_sweep_failure_streak("kalshi"), 0);
+}
+
+#[test]
 fn dry_orders_without_venue_id_are_ignored() {
     let mut core = new_core();
     core.ome

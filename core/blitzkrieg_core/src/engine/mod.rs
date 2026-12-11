@@ -599,6 +599,10 @@ pub struct Engine {
     venue_min_shares: HashMap<String, Decimal>,
     /// Per-account & per-strategy trading-hours risk windows (blocks new entries only).
     trading_windows: HashMap<String, crate::risk::trading_window::AccountTradingWindows>,
+    /// Coalescing gate for 10Hz raw CEX spot ticks (`{ASSET}:RAW`): tracks
+    /// `(last_eval_ms, last_eval_price)` so quiet sub-5bps ticks update the spot
+    /// buffer and Quote Fade without triggering 40Hz full Lua evaluations.
+    raw_spot_eval_gate: HashMap<String, (i64, Decimal)>,
 }
 
 /// RFC 568 阶段一：一条过了 scope 门的配对声明（engine → Core 的提交伴生

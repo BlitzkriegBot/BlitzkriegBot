@@ -1197,8 +1197,10 @@ fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
         },
         positions: PositionConfig {
             max_positions: 10,
+            max_positions_per_asset: 2,
             ..Default::default()
         },
+        execution_policy_path: None,
         dry_seed_balance: dec!(1000),
         ..Default::default()
     });
@@ -1238,7 +1240,8 @@ fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
         .expect("pair_* completion at A + B >= 1.00 must be allowed as a stop-loss hedge");
     assert_eq!(st2, OrderStatus::Filled);
 
-    // Control: non-pair strategy (spread_arb) still enforces total <= 1.00.
+    // Non-pair strategies are also no longer blocked by a kernel pair-cost cap;
+    // pair economics are delegated to strategies.
     c.book_snapshot("tok-sa-up", vec![], vec![(dec!(0.60), dec!(100))], t);
     let mut sa1 = fault_order_on("tok-sa-up", "ETH", "up", dec!(0.60), dec!(5), "sa-up");
     sa1.condition_id = "cond-sa".into();
@@ -1249,11 +1252,8 @@ fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
     let mut sa2 = fault_order_on("tok-sa-dn", "ETH", "down", dec!(0.45), dec!(5), "sa-dn");
     sa2.condition_id = "cond-sa".into();
     sa2.strategy = "spread_arb".into();
-    let err = c
+    let (_, sa_st2) = c
         .place(sa2, 0, t)
-        .expect_err("non-pair strategy still rejects A + B > 1.00");
-    assert!(
-        err.message.contains("pair-cost cap"),
-        "expected pair-cost cap rejection, got: {err}"
-    );
+        .expect("kernel no longer enforces pair-cost cap");
+    assert_eq!(sa_st2, OrderStatus::Filled);
 }

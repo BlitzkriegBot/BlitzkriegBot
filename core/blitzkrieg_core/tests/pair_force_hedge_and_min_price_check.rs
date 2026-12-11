@@ -87,7 +87,8 @@ fn low_price_single_leg_triggers_force_hedge_outside_final_window() {
         "expected forced hedge on DOWN leg: {cands:?}"
     );
     assert_eq!(cands[0].token_id, DOWN);
-    assert_eq!(cands[0].price, dec!(0.82));
+    // Best ask 0.82 + default taker_slippage_buffer 0.03 = 0.85.
+    assert_eq!(cands[0].price, dec!(0.85));
     assert!(
         cands[0].reason.starts_with("gap-fill-taker"),
         "expected gap-fill-taker reason, got: {}",
@@ -99,24 +100,53 @@ fn low_price_single_leg_triggers_force_hedge_outside_final_window() {
 fn single_leg_above_threshold_does_not_force_hedge_outside_final_window() {
     let mut a = adapter();
     let markets = vec![market()];
-    let up_book = token_book(UP, dec!(0.25), dec!(0.26), NOW);
-    let down_book = token_book(DOWN, dec!(0.74), dec!(0.76), NOW);
+    let up_book = token_book(UP, dec!(0.43), dec!(0.44), NOW);
+    let down_book = token_book(DOWN, dec!(0.56), dec!(0.57), NOW);
     let fresh = move |t: &str| match t {
         UP => Some(up_book.clone()),
         DOWN => Some(down_book.clone()),
         _ => None,
     };
     let held = held_up("0.45", "10.00");
-    // Held leg price 0.25 >= 0.20 outside final window -> must NOT emit gap-fill-taker
-    // (passive maker gap-fill capped at top_up_cap - basis is still allowed).
+    // Held leg price 0.43 > 0.20 and pair cost 0.45 + 0.57 = 1.02 < 1.05 panic_taker_pair_cost:
+    // must stay passive gap-fill (NOT blocked by removed a+b<=1.00 cap) and NOT emit gap-fill-taker.
     let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 200, NOW, &fresh)
         .with_positions(&held);
     let cands = a.find_candidates(&ctx);
+    assert_eq!(
+        cands.len(),
+        1,
+        "expected passive gap-fill above 1.00: {cands:?}"
+    );
     assert!(
-        cands
-            .iter()
-            .all(|c| !c.reason.starts_with("gap-fill-taker")),
-        "must not force hedge when held leg price >= 0.20 outside final window: {cands:?}"
+        cands[0].reason.starts_with("gap-fill") && !cands[0].reason.starts_with("gap-fill-taker"),
+        "expected passive gap-fill when held leg > 0.20 and pair cost < 1.05: {cands:?}"
+    );
+}
+
+#[test]
+fn panic_pair_cost_triggers_immediate_taker_stop_loss_outside_final_window() {
+    let mut a = adapter();
+    let markets = vec![market()];
+    let up_book = token_book(UP, dec!(0.38), dec!(0.39), NOW);
+    let down_book = token_book(DOWN, dec!(0.60), dec!(0.61), NOW);
+    let fresh = move |t: &str| match t {
+        UP => Some(up_book.clone()),
+        DOWN => Some(down_book.clone()),
+        _ => None,
+    };
+    let held = held_up("0.45", "10.00");
+    // 0.45 + 0.61 = 1.06 >= 1.05 panic_taker_pair_cost -> immediate gap-fill-taker with +0.03 buffer.
+    let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 200, NOW, &fresh)
+        .with_positions(&held);
+    let cands = a.find_candidates(&ctx);
+    assert_eq!(cands.len(), 1, "expected panic taker rescue: {cands:?}");
+    assert_eq!(cands[0].token_id, DOWN);
+    assert_eq!(cands[0].price, dec!(0.64));
+    assert!(
+        cands[0].reason.starts_with("gap-fill-taker"),
+        "expected gap-fill-taker on panic pair cost >= 1.05, got: {}",
+        cands[0].reason
     );
 }
 
@@ -560,7 +590,8 @@ fn single_leg_at_exact_0_20_triggers_immediate_taker_force_hedge() {
     let cands = a.find_candidates(&ctx);
     assert_eq!(cands.len(), 1, "expected forced hedge at 0.20: {cands:?}");
     assert_eq!(cands[0].token_id, DOWN);
-    assert_eq!(cands[0].price, dec!(0.81));
+    // Best ask 0.81 + default taker_slippage_buffer 0.03 = 0.84.
+    assert_eq!(cands[0].price, dec!(0.84));
     assert!(
         cands[0].reason.starts_with("gap-fill-taker"),
         "exact 0.20 threshold must trigger gap-fill-taker immediately, got: {}",
@@ -906,6 +937,206 @@ fn end_to_end_hedge_max_order_notional_shrinks_both_legs_symmetrically_instead_o
             "leg notional must respect $25 hedge cap: {o:?}"
         );
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pair_passive_quotes_at_best_bid_and_emits_in_early_round() {
+    let passive_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../user_layer/strategies_lua/pair_passive_5m_maker");
+    let loaded = load_lua_package(&passive_dir).expect("pair_passive_5m_maker must load");
+    let mut a = LuaEngineAdapter::new(loaded.strategy, loaded.tunables)
+        .declare(loaded.holds_to_settlement, loaded.gate_exemptions)
+        .declare_atomic_batch(loaded.atomic_batch)
+        .declare_trailing_exit(loaded.trailing_exit)
+        .declare_entry_maker(loaded.entry_maker);
+
+    let markets = vec![market()];
+    // 2c-spread book where ask sum = 1.01, mid sum = 0.99, but best_bid sum = 0.97 <= 0.975.
+    let up_book = token_book(UP, dec!(0.49), dec!(0.51), NOW);
+    let down_book = token_book(DOWN, dec!(0.48), dec!(0.50), NOW);
+    let fresh = move |t: &str| match t {
+        UP => Some(up_book.clone()),
+        DOWN => Some(down_book.clone()),
+        _ => None,
+    };
+    // Early round (280s left): must NOT be starved by the removed 0.90 decay cap.
+    let ctx = StrategyCtx::new(&markets, NOW / (ROUND_SEC * 1000), 280, NOW, &fresh);
+    let cands = a.find_candidates(&ctx);
+    assert_eq!(
+        cands.len(),
+        2,
+        "pair_passive_5m_maker must emit both legs at best_bid in early round: {cands:?}"
+    );
+    let up_px = cands.iter().find(|c| c.token_id == UP).unwrap().price;
+    let down_px = cands.iter().find(|c| c.token_id == DOWN).unwrap().price;
+    assert_eq!(up_px, dec!(0.49));
+    assert_eq!(down_px, dec!(0.48));
+}
+
+#[test]
+fn end_to_end_crisis_taker_rescue_bypasses_per_order_cap_and_missing_crash_book() {
+    use blitzkrieg_core::engine::{DataEvent, Engine};
+    use blitzkrieg_core::model::{FillPolicy, Mode, OrderStatus};
+    use blitzkrieg_core::risk::RiskConfig;
+    use blitzkrieg_core::service::{Core, CoreConfig};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "bk-pair-crisis-exempt-e2e-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+
+    // Tight per-order cap ($25): fresh entry of 27 shares @ 0.46+0.45 = $24.57 fits,
+    // but crisis taker rescue of 27 shares @ 0.97 (0.94 ask + 0.03 buffer) = $26.19 > $25.
+    // Because gap-fill-taker is exposure-reducing, it MUST bypass per_order_cap
+    // (neither clamped nor rejected) and fill all 27 shares even when the crashing
+    // UP book is stale/missing (triggered via 1 - opposite_ask = 0.06 <= 0.20).
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(10000),
+        auto_exits_enabled: false,
+        engine_enabled: true,
+        round_duration_sec: 300,
+        min_shares: dec!(1),
+        max_shares: dec!(10000),
+        assets: vec!["ETH".into()],
+        db_path: Some(dir.join("store.sqlite")),
+        risk: RiskConfig {
+            max_order_notional: dec!(25),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut core = Core::new(cfg.clone());
+    core.set_balance(dec!(10000));
+    let mut engine = Engine::new(cfg.engine_config());
+    engine
+        .register_user_strategy(
+            Box::new(mid_adapter()),
+            format!("lua:{}", mid_package_dir().display()),
+        )
+        .expect("register pair_mid_5m_maker");
+    assert!(engine.set_strategy_enabled("pair_mid_5m_maker", true));
+    core.enable_engine(engine);
+
+    let slot = 5_666_670i64;
+    let slot_start_ms = slot * ROUND_SEC * 1_000;
+    let t0 = slot_start_ms + 70_000;
+    let eth_up = "eth_up_crisis";
+    let eth_down = "eth_down_crisis";
+
+    core.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![CryptoMarket {
+                asset: "ETH".into(),
+                condition_id: "cond_eth_crisis_5m".into(),
+                question_id: "q_eth_crisis_5m".into(),
+                up_token_id: eth_up.into(),
+                down_token_id: eth_down.into(),
+                up_price: dec!(0.47),
+                down_price: dec!(0.46),
+                expires_at_ms: slot_start_ms + ROUND_SEC * 1_000,
+                round_slot: slot,
+                round_duration_sec: ROUND_SEC,
+                archive_verdict: false,
+                venue: "polymarket".into(),
+                neg_risk: false,
+                question: "ETH 5m crisis up or down".into(),
+            }],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.46), dec!(50))],
+            asks: vec![(dec!(0.47), dec!(50))],
+            now_ms: t0,
+        },
+        t0,
+    );
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.45), dec!(50))],
+            asks: vec![(dec!(0.46), dec!(50))],
+            now_ms: t0,
+        },
+        t0,
+    );
+
+    assert_eq!(core.engine_evaluate(t0), 2);
+
+    // UP fills 50 @ 0.46; DOWN remains resting.
+    let t1 = t0 + 5_000;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_up.into(),
+            bids: vec![(dec!(0.44), dec!(200))],
+            asks: vec![(dec!(0.45), dec!(200))],
+            now_ms: t1,
+        },
+        t1,
+    );
+    assert_eq!(core.positions().open_positions().len(), 1);
+    let initial_shares = core.positions().open_positions()[0].shares;
+    assert!(
+        initial_shares >= dec!(26),
+        "expected initial leg >= 26 shares, got {initial_shares}"
+    );
+    assert!(
+        initial_shares * dec!(0.97) > dec!(25),
+        "rescue notional must exceed $25 per_order_cap"
+    );
+
+    // 60s later (165s left, outside final 90s): UP book is completely stale (never updated),
+    // while DOWN ask jumps to 0.94 (1 - 0.94 = 0.06 <= 0.20) with rescue notional > $25 cap.
+    let t2 = t1 + 60_000;
+    core.engine_on_data(
+        DataEvent::Book {
+            token_id: eth_down.into(),
+            bids: vec![(dec!(0.92), dec!(500))],
+            asks: vec![(dec!(0.94), dec!(500))],
+            now_ms: t2,
+        },
+        t2,
+    );
+
+    let rescue_placed = core.engine_evaluate(t2);
+    assert!(rescue_placed >= 1, "expected crisis taker rescue to place");
+
+    let down_pos = core
+        .positions()
+        .open_positions()
+        .iter()
+        .find(|p| p.token_id == eth_down)
+        .expect("DOWN rescue position must fill");
+    assert_eq!(
+        down_pos.shares, initial_shares,
+        "all {initial_shares} shares must be hedged despite rescue notional > $25 per_order_cap"
+    );
+    let taker_order = core
+        .ome()
+        .all()
+        .into_iter()
+        .find(|o| o.token_id == eth_down && o.mode == FillPolicy::Taker)
+        .expect("DOWN taker order must exist");
+    assert_eq!(
+        taker_order.price,
+        dec!(0.97),
+        "expected 0.94 + 0.03 slippage buffer"
+    );
+    assert_eq!(taker_order.status, OrderStatus::Filled);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

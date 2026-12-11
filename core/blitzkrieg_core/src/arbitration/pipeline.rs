@@ -91,6 +91,9 @@ pub struct IntentCtx<'a> {
     /// settlement is proven. `false` = the ordinary projection,
     /// byte-identical to history.
     pub strategy_holds_to_settlement: bool,
+    /// True when this intent is an exposure-reducing Taker stop-loss hedge
+    /// buying the counterpart leg of a naked pair position.
+    pub is_hedge_taker_rescue: bool,
 }
 
 /// The pipeline's full product: the decision AND the traces the audit needs
@@ -167,11 +170,16 @@ pub fn process_intent(intent: &StrategyIntent, ctx: &mut IntentCtx<'_>) -> Outco
     // reduced entry is a MODIFIED one). A close keeps its size; closing is
     // never shrunk.
     let mut shrink: Option<(Decimal, &'static str)> = None;
-    if intent.is_close() {
+    let exempt_risk = intent.is_close() || ctx.is_hedge_taker_rescue;
+    if exempt_risk {
         gates.push(GateTrace {
             gate: GateId::Risk,
             outcome: GateOutcome::Pass,
-            detail: "close intent exempt — closing intents always pass (existing rule)".into(),
+            detail: if intent.is_close() {
+                "close intent exempt — closing intents always pass (existing rule)".into()
+            } else {
+                "hedge taker stop-loss exempt — exposure-reducing rescue always passes".into()
+            },
         });
     } else {
         if let Err(e) = ctx.risk.check_with_equity(&intent.request, ctx.equity) {
@@ -361,11 +369,15 @@ pub fn process_intent(intent: &StrategyIntent, ctx: &mut IntentCtx<'_>) -> Outco
     }
 
     // ── Gate 4: survival binding (projection of the existing exit policy) ───
-    let physics = if intent.is_close() {
+    let physics = if exempt_risk {
         gates.push(GateTrace {
             gate: GateId::Physics,
             outcome: GateOutcome::Pass,
-            detail: "close intent: no survival binding".into(),
+            detail: if intent.is_close() {
+                "close intent: no survival binding".into()
+            } else {
+                "hedge taker stop-loss: no survival binding".into()
+            },
         });
         PhysicsBinding {
             stop_price: Decimal::ZERO,
@@ -502,6 +514,7 @@ mod tests {
             now_ms: 1_000,
             equity: dec!(1000),
             strategy_holds_to_settlement: false,
+            is_hedge_taker_rescue: false,
         }
     }
 

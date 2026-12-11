@@ -7,42 +7,6 @@ impl Core {
     /// Portfolio-level exposure cap (E16/#98): the sum of open notional across
     /// ALL strategies plus the incoming entry stays under
     /// `risk.max_open_notional_usd` (0 = disabled).
-    /// #461 Fix 2: the worst per-share basis ALREADY PAID on the counterpart
-    /// leg of this condition (None when no counterpart is held). One UP share
-    /// plus one DOWN share redeems exactly $1.00, so the pair economics are
-    /// per-share: `counterpart_basis/share + this leg's price ≤ 1.00`. The
-    /// WORST (highest-basis) leg prices the cap — a blend would let one
-    /// expensive leg hide behind a cheap one.
-    ///
-    /// 跨账户双腿裁决（多账户解耦收口，docs/acceptance-account-decouple.md
-    /// 披露 1）：pair 的经济单位 = (账户, 条件, 资产) —— 一个 UP share +
-    /// 一个 DOWN share 在**同一账户的账本里**赎回 $1；每账户独立账本独立
-    /// 赎回，跨账户的对手腿在结算时永不合并。所以分母只看本账户的对手腿：
-    /// A 的 0.90 持仓不得把 B 的 0.05 新腿顶过 $1。
-    pub(crate) fn counterpart_pair_basis(
-        &self,
-        condition_id: &str,
-        asset: &str,
-        direction: &SignalDirection,
-        account_id: &AccountId,
-        strategy: &str,
-    ) -> Option<Decimal> {
-        let req_is_hedge = crate::position::is_hedge_strategy(strategy);
-        self.positions
-            .open_positions()
-            .iter()
-            .filter(|p| {
-                p.condition_id == condition_id
-                    && p.asset == asset
-                    && p.direction != *direction
-                    && p.shares > Decimal::ZERO
-                    && &p.account_id == account_id
-                    && crate::position::is_hedge_strategy(&p.strategy) == req_is_hedge
-            })
-            .map(|p| p.cost_usd / p.shares)
-            .max()
-    }
-
     pub(super) fn portfolio_limit_ok(
         &self,
         req: &crate::model::OrderRequest,

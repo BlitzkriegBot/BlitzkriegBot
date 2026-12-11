@@ -3,7 +3,7 @@
   "version": "1.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "75022a5b6fc4f4213fd413bd7a59f2187fef5ef2499c9a06ef79981f5eae4655",
+  "sha256": "c503c2a561a184056413d2c34a99438dddf9e9a4240aca2cbf53b0d56a64bbe1",
   "author": "BlitzkriegBot",
   "description": "Unified multi-asset mid-quote 5m pair-discount collector (entry_quote_mode=2, configurable assets).",
   "holds_to_settlement": true,
@@ -44,11 +44,17 @@
       "min": "0",
       "max": "300"
     },
-    "max_top_up_cost": {
+    "panic_taker_pair_cost": {
       "type": "decimal",
-      "default": "1.000",
-      "min": "0.50",
+      "default": "1.050",
+      "min": "1.000",
       "max": "1.500"
+    },
+    "taker_slippage_buffer": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.00",
+      "max": "0.10"
     },
     "entry_window": {
       "type": "decimal",

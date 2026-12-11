@@ -979,11 +979,11 @@ fn pair_cost_cap_ignores_counterpart_legs_held_by_other_accounts() {
     );
 }
 
-/// 牙 7 的另一面（防矫枉过正）：同一账户内，对手腿基准仍然定价 cap。
-/// default 持 0.90/share 的 DOWN 对手腿后，同账户再追 UP @0.42
-/// （0.90 + 0.42 = 1.32 > 1.00）必须被拒，错误点名 pair-cost cap。
+/// 同一账户内，内核不再强行以 a + b <= 1.00 拒绝对手腿（由策略自行决定
+/// 组合成本与危机止损对冲）：default 持 0.90/share 的 DOWN 对手腿后，同账户
+/// 再买 UP @0.42（0.90 + 0.42 = 1.32 > 1.00）正常放行成交。
 #[test]
-fn pair_cost_cap_still_blocks_the_counterpart_leg_within_one_account() {
+fn kernel_allows_same_account_counterpart_above_one_dollar_for_strategy_control() {
     let path = accounts_toml_path("pair-cap-same", None);
     let mut c = decouple_core(Some(&path), Some(dec!(1000)), false);
     let now = NOW;
@@ -1007,7 +1007,7 @@ fn pair_cost_cap_still_blocks_the_counterpart_leg_within_one_account() {
     let (_id, st) = c.place(down, 0, now).unwrap();
     assert_eq!(st, OrderStatus::Filled, "the DOWN counterpart fills");
 
-    // 同账户再买 UP @0.42：0.90 + 0.42 = 1.32 > 1.00 ⇒ pair-cost cap 拒绝。
+    // 同账户再买 UP @0.42：0.90 + 0.42 = 1.32 > 1.00 ⇒ 内核放行，由策略自行核算。
     c.book_snapshot("kx-up", vec![], vec![(dec!(0.42), dec!(600))], now + 1_000);
     let up = OrderRequest {
         token_id: "kx-up".into(),
@@ -1023,18 +1023,11 @@ fn pair_cost_cap_still_blocks_the_counterpart_leg_within_one_account() {
         round_slot: now / 1000 / 900,
         account_id: default_account_id(),
     };
-    let err = c.place(up, 0, now + 1_000).unwrap_err();
-    assert_eq!(err.code, CoreErrorCode::RiskRejected);
-    assert!(
-        err.message.contains("pair-cost cap"),
-        "the same-account counterpart still prices the cap: {}",
-        err.message
-    );
-    assert_eq!(
-        count_positions(&c, "default"),
-        1,
-        "the over-$1 merge never lands on A's own ledger"
-    );
+    let (_id2, st2) = c
+        .place(up, 0, now + 1_000)
+        .expect("kernel no longer blocks a + b > 1.00");
+    assert_eq!(st2, OrderStatus::Filled);
+    assert_eq!(count_positions(&c, "default"), 2);
 }
 
 // ── 账户删除语义（绑定只在建户时绑定 —— 删户重建是绑定变更的唯一出口）────────

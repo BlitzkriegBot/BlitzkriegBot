@@ -6,7 +6,11 @@ use rust_decimal_macros::dec;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-pub const STANDARD_HEDGE_PROFILES: &[&str] = &["pair_tight_5m_maker", "pair_mid_5m_maker"];
+pub const STANDARD_HEDGE_PROFILES: &[&str] = &[
+    "pair_tight_5m_maker",
+    "pair_mid_5m_maker",
+    "pair_passive_5m_maker",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -254,7 +258,7 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn default_hedge_config_has_two_standard_profiles_and_ev_floors() {
+    fn default_hedge_config_has_three_standard_profiles_and_ev_floors() {
         let cfg = HedgeConfig::default();
         assert!(cfg.enabled);
         assert_eq!(cfg.max_order_notional_usd, dec!(25));
@@ -262,9 +266,16 @@ mod tests {
         assert_eq!(cfg.force_hedge_leg_price, dec!(0.20));
         assert_eq!(cfg.force_hedge_sec, 90);
         assert_eq!(cfg.max_pair_cost, dec!(0.975));
-        assert_eq!(cfg.profiles.len(), 2);
+        assert_eq!(cfg.profiles.len(), 3);
         let names: Vec<&str> = cfg.profiles.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, vec!["pair_tight_5m_maker", "pair_mid_5m_maker",]);
+        assert_eq!(
+            names,
+            vec![
+                "pair_tight_5m_maker",
+                "pair_mid_5m_maker",
+                "pair_passive_5m_maker",
+            ]
+        );
     }
 
     #[test]

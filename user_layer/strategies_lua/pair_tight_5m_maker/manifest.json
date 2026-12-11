@@ -3,7 +3,7 @@
   "version": "1.4.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "2f1fa2f56ed59bdac97e20d22fc65a3f573ab8cb0ef6a4fe3280616eb98f0c2a",
+  "sha256": "7a01290a5e1896df1ba6e83f089ff1a818d424dd941efedd7a98e0f118dcb149",
   "author": "BlitzkriegBot",
   "description": "Unified multi-asset tight 5m pair-discount collector (entry_quote_mode=1, ask-1t, configurable assets).",
   "holds_to_settlement": true,
@@ -46,7 +46,7 @@
     },
     "panic_taker_pair_cost": {
       "type": "decimal",
-      "default": "1.200",
+      "default": "0.000",
       "min": "0.000",
       "max": "1.500"
     },

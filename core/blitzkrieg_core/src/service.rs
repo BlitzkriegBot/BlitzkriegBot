@@ -35,8 +35,12 @@ mod extensions;
 mod family_feed_sync;
 mod feed_cadence;
 mod hedge_config;
+mod hedge_regime;
 pub use hedge_config::{
     HedgeConfig, HedgeProfileConfig, HedgeStatusView, HedgeUnpairedLegView, STANDARD_HEDGE_PROFILES,
+};
+pub use hedge_regime::{
+    HedgeAssetRegimeView, HedgeMarketRegime, HedgeRegimeGuard, HedgeRegimeView,
 };
 mod helpers;
 pub(crate) mod intent_gate;
@@ -197,6 +201,7 @@ pub struct Core {
     /// stamp + the strategy's `bk.params()` leg entries).
     arb_leg_config: Option<crate::account::CrossVenueArbConfig>,
     hedge_config: HedgeConfig,
+    pub(crate) hedge_regime_guard: HedgeRegimeGuard,
     /// RFC 568 阶段一：内核侧配对状态簿（PairBook）。事实事件驱动的观察者
     /// 账本：engine 的提交管线在 arb_precheck 过闸后把带 pair 声明的腿
     /// declare 进来，OME 的成交/死亡事实经 on_order_event 吸收，sweep 在

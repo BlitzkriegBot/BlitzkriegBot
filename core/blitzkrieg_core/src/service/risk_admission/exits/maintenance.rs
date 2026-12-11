@@ -117,6 +117,107 @@ impl Core {
                     "spot_panic_halt: cancelled resting opening BUY orders"
                 );
             }
+
+            // Hedge Market Regime Guard: monitor unpaired-leg cascade stress,
+            // advance cooldown hysteresis, emit regime transitions, and
+            // one-shot cancel resting FRESH opening pair_* BUY orders upon
+            // entering TrendShock (never cancelling gap-fill completion legs).
+            let hedge_open: Vec<_> = self
+                .positions
+                .open_positions()
+                .iter()
+                .filter(|p| crate::position::is_hedge_strategy(&p.strategy))
+                .collect();
+            let mut aged_unpaired = 0usize;
+            let mut near_force_hedge = 0usize;
+            for p in &hedge_open {
+                let has_counterpart = hedge_open.iter().any(|other| {
+                    other.account_id == p.account_id
+                        && other.condition_id == p.condition_id
+                        && other.direction != p.direction
+                        && other.shares > Decimal::ZERO
+                });
+                if !has_counterpart && p.shares > Decimal::ZERO {
+                    if now_ms.saturating_sub(p.entered_at_ms) >= 15_000 {
+                        aged_unpaired += 1;
+                    }
+                    let near = self
+                        .books
+                        .get(&p.token_id)
+                        .and_then(|b| b.best_bid())
+                        .is_some_and(|px| {
+                            px <= self.hedge_config.force_hedge_leg_price
+                                + rust_decimal_macros::dec!(0.08)
+                        });
+                    if near {
+                        near_force_hedge += 1;
+                    }
+                }
+            }
+            self.hedge_regime_guard
+                .on_unpaired_stress(aged_unpaired, near_force_hedge, now_ms);
+            self.hedge_regime_guard.tick(now_ms);
+            for tr in self.hedge_regime_guard.take_transitions() {
+                let tag = match tr.to {
+                    crate::service::HedgeMarketRegime::TrendShock => "hedge_regime_trend_shock",
+                    crate::service::HedgeMarketRegime::Transition => "hedge_regime_transition",
+                    crate::service::HedgeMarketRegime::Chop => "hedge_regime_recovered",
+                };
+                let level = if tr.to == crate::service::HedgeMarketRegime::TrendShock {
+                    blitzkrieg_market_api::AlertLevel::Warn
+                } else {
+                    blitzkrieg_market_api::AlertLevel::Info
+                };
+                tracing::info!(
+                    from = tr.from.as_str(),
+                    to = tr.to.as_str(),
+                    reason = %tr.reason,
+                    "hedge market regime transition"
+                );
+                self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                    level,
+                    event_type: blitzkrieg_market_api::AlertEventType::Custom(tag.to_string()),
+                    account_id: None,
+                    venue: None,
+                    message: tr.reason,
+                    timestamp_ms: tr.at_ms,
+                });
+            }
+            if let Some(reason) = self.hedge_regime_guard.take_due_drain() {
+                let open_pos = self.positions.open_positions();
+                let fresh_pair_buys: Vec<String> = self
+                    .ome
+                    .live_orders()
+                    .iter()
+                    .filter(|o| {
+                        o.status.is_live()
+                            && !o.cancel_requested
+                            && o.side == Side::Buy
+                            && crate::position::is_hedge_strategy(&o.strategy)
+                            && !crate::risk::is_close_intent(&o.internal_key)
+                            && !open_pos.iter().any(|p| {
+                                p.strategy == o.strategy
+                                    && p.condition_id == o.condition_id
+                                    && p.direction != parse_direction(&o.direction)
+                                    && p.shares > Decimal::ZERO
+                            })
+                    })
+                    .map(|o| o.order_id.clone())
+                    .collect();
+                let mut cancelled = 0usize;
+                for id in &fresh_pair_buys {
+                    if self.cancel(id, now_ms).is_ok() {
+                        cancelled += 1;
+                    }
+                }
+                self.hedge_regime_guard.note_cancelled_resting(cancelled);
+                tracing::info!(
+                    cancelled,
+                    total = fresh_pair_buys.len(),
+                    %reason,
+                    "hedge_regime_trend_shock: cancelled fresh resting pair BUY orders"
+                );
+            }
         }
         // A folded run of identical rejections lands once its window closes.
         self.intent_audit.flush_due(now_ms);

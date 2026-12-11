@@ -6,10 +6,13 @@
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Layers,
   RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   XCircle,
 } from 'lucide-vue-next'
@@ -68,6 +71,8 @@ const DEFAULT_CONFIG: HedgeConfigDoc = {
   forceHedgeSec: 90,
   maxPairCost: '0.975',
   panicTakerPairCost: '0',
+  regimeGateEnabled: true,
+  regimeCooldownSec: 90,
   profiles: [
     { name: 'pair_tight_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
     { name: 'pair_mid_5m_maker', enabled: true, assets: 'BTC,ETH,SOL,XRP' },
@@ -97,6 +102,8 @@ function normalizeConfig(raw: HedgeConfigDoc | null | undefined): HedgeConfigDoc
     forceHedgeLegPrice: String(base.forceHedgeLegPrice ?? '0.20'),
     maxPairCost: String(base.maxPairCost ?? '0.975'),
     panicTakerPairCost: String(base.panicTakerPairCost ?? '0'),
+    regimeGateEnabled: base.regimeGateEnabled ?? true,
+    regimeCooldownSec: Number(base.regimeCooldownSec ?? 90) || 90,
     profiles: (base.profiles ?? DEFAULT_CONFIG.profiles).map((p) => ({ ...p })),
   }
 }
@@ -156,12 +163,34 @@ const activeAssets = computed<string[]>(() => {
 
 const unpairedLegs = computed(() => status.value?.unpairedLegs ?? [])
 const nearForceHedgeCount = computed(() => unpairedLegs.value.filter((l) => l.nearForceHedge).length)
+const regime = computed(() => status.value?.regime ?? null)
+
+const regimeBadge = computed<{ label: string; variant: 'up' | 'gold' | 'down' | 'outline' }>(() => {
+  if (!(cfg.value.regimeGateEnabled ?? true)) return { label: '门禁已关闭', variant: 'outline' }
+  const st = regime.value?.state ?? 'chop'
+  if (st === 'trend_shock') return { label: '单边休眠 · TREND SHOCK', variant: 'down' }
+  if (st === 'transition') return { label: '趋势预警 · TRANSITION', variant: 'gold' }
+  return { label: '震荡可做 · CHOP', variant: 'up' }
+})
+
+const syncDirectionLabel = computed(() => {
+  const d = regime.value?.syncDirection ?? 'neutral'
+  if (d === 'up') return '同向上冲'
+  if (d === 'down') return '同向下杀'
+  return '无单边共振'
+})
 
 const stateBadge = computed<{ label: string; variant: 'up' | 'gold' | 'outline' | 'down' }>(() => {
   if (!status.value) return { label: '读取中', variant: 'outline' }
   if (!cfg.value.enabled) return { label: '已暂停', variant: 'outline' }
   if (enabledProfileCount.value === 0) return { label: '无启用档位', variant: 'gold' }
+  if ((cfg.value.regimeGateEnabled ?? true) && regime.value?.state === 'trend_shock') {
+    return { label: '单边休眠', variant: 'down' }
+  }
   if (nearForceHedgeCount.value > 0) return { label: '接近强对冲', variant: 'gold' }
+  if ((cfg.value.regimeGateEnabled ?? true) && regime.value?.state === 'transition') {
+    return { label: '趋势预警', variant: 'gold' }
+  }
   return { label: '对冲运行中', variant: 'up' }
 })
 
@@ -249,6 +278,15 @@ async function toggleMasterSwitch(next: boolean): Promise<void> {
   const payload = normalizeConfig(cfg.value)
   payload.enabled = next
   await commitConfig(payload, next ? '已开启对冲总开关并热推送到引擎。' : '已暂停对冲总开关。')
+}
+
+async function toggleRegimeGate(next: boolean): Promise<void> {
+  const payload = normalizeConfig(cfg.value)
+  payload.regimeGateEnabled = next
+  await commitConfig(
+    payload,
+    next ? '已开启对冲市场形态门禁（单边趋势自动休眠）。' : '已关闭对冲市场形态门禁。',
+  )
 }
 
 async function toggleProfileEnabled(profileName: string, next: boolean): Promise<void> {
@@ -429,6 +467,94 @@ function formatCents(v: string | number | null | undefined): string {
         </template>
       </StatTile>
     </div>
+
+    <!-- 市场形态与趋势门禁（与智能路由同构：震荡开仓 / 单边休眠） -->
+    <Card dense>
+      <CardHeader label="市场形态门禁 (Market Regime)">
+        <template #action>
+          <div class="flex flex-wrap items-center gap-2">
+            <Badge :variant="regimeBadge.variant" dot>
+              {{ regimeBadge.label }}
+            </Badge>
+            <div class="flex items-center gap-2 rounded-md border border-line bg-panel-2 px-2.5 py-1">
+              <span class="text-[12px] text-muted-fg">自动形态过滤</span>
+              <Switch
+                :model-value="cfg.regimeGateEnabled ?? true"
+                :disabled="loading || mutating"
+                aria-label="切换对冲市场形态门禁"
+                @update:model-value="toggleRegimeGate"
+              />
+            </div>
+          </div>
+        </template>
+      </CardHeader>
+
+      <div class="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-line bg-panel-2 px-3 py-2 text-[12.5px]">
+        <div class="flex items-center gap-1.5">
+          <ShieldAlert v-if="regime?.state === 'trend_shock'" class="size-3.5 text-down" />
+          <Activity v-else-if="regime?.state === 'transition'" class="size-3.5 text-primary" />
+          <ShieldCheck v-else class="size-3.5 text-up" />
+          <span class="font-medium">{{ regime?.reason || '等待现货行情流建仓建模…' }}</span>
+        </div>
+        <div class="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted-fg">
+          <span class="figures">
+            跨币共振
+            <strong class="text-fg">{{ regime?.syncCount ?? 0 }}/{{ regime?.trackedAssets ?? 0 }}</strong>
+            ({{ syncDirectionLabel }})
+          </span>
+          <span v-if="(regime?.cooldownRemainingSec ?? 0) > 0" class="figures text-down">
+            休眠剩余 <strong>{{ regime?.cooldownRemainingSec }}s</strong>
+          </span>
+          <span v-else class="figures">
+            冷却窗口 <strong class="text-fg">{{ cfg.regimeCooldownSec ?? 90 }}s</strong>
+          </span>
+          <span class="figures">
+            已拦截开仓 <strong class="text-fg"><RollingNumber :value="regime?.blockedEntries ?? 0" /></strong>
+          </span>
+          <span class="figures">
+            趋势撤单 <strong class="text-fg"><RollingNumber :value="regime?.cancelledResting ?? 0" /></strong>
+          </span>
+        </div>
+      </div>
+
+      <div v-if="regime?.assets?.length" class="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        <div
+          v-for="a in regime.assets"
+          :key="a.asset"
+          class="flex items-center justify-between rounded-lg border px-2.5 py-2 text-[12px]"
+          :class="
+            a.blocked
+              ? 'border-down/40 bg-down/5'
+              : a.caution
+                ? 'border-primary/40 bg-primary/5'
+                : 'border-line bg-panel-2'
+          "
+        >
+          <div>
+            <div class="flex items-center gap-1.5">
+              <span class="font-semibold">{{ a.asset }}</span>
+              <Badge :variant="a.blocked ? 'down' : a.caution ? 'gold' : 'up'">
+                {{ a.blocked ? '拦截' : a.caution ? '预警' : '震荡' }}
+              </Badge>
+            </div>
+            <div class="mt-1 text-[11px] text-muted-fg figures">
+              ER30 {{ a.er30s.toFixed(2) }} · ER60 {{ a.er60s.toFixed(2) }}
+            </div>
+          </div>
+          <div class="text-right figures">
+            <div
+              class="font-semibold"
+              :class="a.ret30sBps > 0 ? 'text-up' : a.ret30sBps < 0 ? 'text-down' : 'text-muted-fg'"
+            >
+              {{ a.ret30sBps >= 0 ? '+' : '' }}{{ a.ret30sBps.toFixed(1) }}bp
+            </div>
+            <div class="text-[11px] text-faint-fg">
+              60s {{ a.ret60sBps >= 0 ? '+' : '' }}{{ a.ret60sBps.toFixed(1) }}bp
+            </div>
+          </div>
+        </div>
+      </div>
+    </Card>
 
     <!-- 标准对冲档位与运行状态（3 列卡片） -->
     <Card dense>

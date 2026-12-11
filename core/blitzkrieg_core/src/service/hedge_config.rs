@@ -20,6 +20,14 @@ pub struct HedgeProfileConfig {
     pub assets: String,
 }
 
+fn default_regime_gate_enabled() -> bool {
+    true
+}
+
+fn default_regime_cooldown_sec() -> i64 {
+    90
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct HedgeConfig {
@@ -35,6 +43,10 @@ pub struct HedgeConfig {
     pub max_pair_cost: Decimal,
     #[serde(default)]
     pub panic_taker_pair_cost: Decimal,
+    #[serde(default = "default_regime_gate_enabled")]
+    pub regime_gate_enabled: bool,
+    #[serde(default = "default_regime_cooldown_sec")]
+    pub regime_cooldown_sec: i64,
     pub profiles: Vec<HedgeProfileConfig>,
 }
 
@@ -52,6 +64,8 @@ impl Default for HedgeConfig {
             force_hedge_sec: 90,
             max_pair_cost: dec!(0.975),
             panic_taker_pair_cost: Decimal::ZERO,
+            regime_gate_enabled: default_regime_gate_enabled(),
+            regime_cooldown_sec: default_regime_cooldown_sec(),
             profiles: STANDARD_HEDGE_PROFILES
                 .iter()
                 .map(|name| HedgeProfileConfig {
@@ -87,6 +101,7 @@ pub struct HedgeStatusView {
     pub resting_buy_notional_usd: Decimal,
     pub effective_budget_usd: Decimal,
     pub unpaired_legs: Vec<HedgeUnpairedLegView>,
+    pub regime: HedgeRegimeView,
 }
 
 pub(crate) fn hedge_config_path_from_core_cfg(
@@ -148,6 +163,11 @@ fn validate_hedge_config(cfg: &HedgeConfig) -> CoreResult<()> {
             "hedge.config.set: panicTakerPairCost must be in [0.000, 1.500]".to_string(),
         ));
     }
+    if cfg.regime_cooldown_sec < 15 || cfg.regime_cooldown_sec > 600 {
+        return Err(err(
+            "hedge.config.set: regimeCooldownSec must be in [15, 600]".to_string(),
+        ));
+    }
     Ok(())
 }
 
@@ -199,6 +219,8 @@ impl Core {
         if let Some(path) = hedge_config_path_from_core_cfg(&self.config) {
             save_hedge_config(&path, &cfg)?;
         }
+        self.hedge_regime_guard
+            .set_config(cfg.regime_gate_enabled, cfg.regime_cooldown_sec);
         self.hedge_config = cfg;
         self.apply_hedge_config_to_engine();
         Ok(())
@@ -257,6 +279,7 @@ impl Core {
             resting_buy_notional_usd,
             effective_budget_usd,
             unpaired_legs,
+            regime: self.hedge_regime_guard.status_view(now_ms()),
         }
     }
 }
@@ -369,5 +392,106 @@ mod tests {
             cands.is_empty(),
             "ETH must be skipped when assets=BTC: {cands:?}"
         );
+    }
+
+    #[test]
+    fn core_regime_gate_blocks_fresh_pair_entry_and_cancels_fresh_resting() {
+        let mut core = Core::new(crate::service::CoreConfig {
+            mode: crate::model::Mode::Dry,
+            dry_seed_balance: dec!(1000),
+            ..Default::default()
+        });
+        let t0 = 1_700_000_000_000i64;
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "eth_up".to_string(),
+                bids: vec![(dec!(0.47), dec!(100))],
+                asks: vec![(dec!(0.49), dec!(100))],
+                now_ms: t0,
+            },
+            t0,
+        );
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "eth_down".to_string(),
+                bids: vec![(dec!(0.47), dec!(100))],
+                asks: vec![(dec!(0.49), dec!(100))],
+                now_ms: t0,
+            },
+            t0,
+        );
+
+        let fresh_req = crate::model::OrderRequest {
+            token_id: "eth_up".to_string(),
+            condition_id: "cond_eth_1".to_string(),
+            side: crate::model::Side::Buy,
+            mode: crate::model::FillPolicy::Maker,
+            price: dec!(0.48),
+            size: dec!(10),
+            internal_key: "pair_mid_5m_maker:ETH:up:100".to_string(),
+            strategy: "pair_mid_5m_maker".to_string(),
+            asset: "ETH".to_string(),
+            direction: "up".to_string(),
+            round_slot: 100,
+            account_id: crate::model::default_account_id(),
+        };
+        let (resting_id, _) = core
+            .place(fresh_req, -1, t0)
+            .expect("fresh pair entry in Chop must succeed");
+        assert!(
+            core.ome
+                .get(&resting_id)
+                .is_some_and(|o| o.status.is_live())
+        );
+
+        for i in 0..11 {
+            let ts = t0 + i * 2_000;
+            core.engine_on_data(
+                crate::engine::DataEvent::Spot {
+                    asset: "BTC".to_string(),
+                    price: dec!(60000) + Decimal::from(i * 15),
+                    trade_time: Some(ts),
+                    now_ms: ts,
+                },
+                ts,
+            );
+        }
+        assert_eq!(
+            core.hedge_regime_guard.state(),
+            crate::service::HedgeMarketRegime::TrendShock
+        );
+
+        core.tick(t0 + 21_000).expect("tick ok");
+        assert!(
+            core.ome
+                .get(&resting_id)
+                .is_some_and(|o| !o.status.is_live()),
+            "fresh resting pair BUY must be cancelled on TrendShock"
+        );
+        assert_eq!(core.hedge_status().regime.cancelled_resting, 1);
+
+        let blocked_req = crate::model::OrderRequest {
+            token_id: "eth_down".to_string(),
+            condition_id: "cond_eth_2".to_string(),
+            side: crate::model::Side::Buy,
+            mode: crate::model::FillPolicy::Maker,
+            price: dec!(0.48),
+            size: dec!(10),
+            internal_key: "pair_mid_5m_maker:ETH:down:101".to_string(),
+            strategy: "pair_mid_5m_maker".to_string(),
+            asset: "ETH".to_string(),
+            direction: "down".to_string(),
+            round_slot: 101,
+            account_id: crate::model::default_account_id(),
+        };
+        let err = core
+            .place(blocked_req, -1, t0 + 22_000)
+            .expect_err("fresh pair entry must be blocked during TrendShock");
+        assert!(
+            err.message.contains("hedge_regime_trend_shock"),
+            "unexpected error: {}",
+            err.message
+        );
+        assert!(core.hedge_status().regime.blocked_entries >= 1);
     }
 }

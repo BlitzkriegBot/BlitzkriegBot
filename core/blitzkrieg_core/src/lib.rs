@@ -75,6 +75,7 @@ pub mod execution_policy;
 pub mod exit_fees;
 pub mod exit_policy;
 pub mod extension;
+pub mod fair_value;
 pub mod fee_audit;
 /// #426: cross-venue hedge execution — the atomic two-leg state machine,
 /// the fully-fee-loaded feasibility gate, and the hedge audit trail. The

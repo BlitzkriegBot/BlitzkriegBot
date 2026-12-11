@@ -1087,6 +1087,12 @@ impl Core {
             maintenance_guard,
             spot_panic_guard,
             last_auto_route_rebalance_ms: 0,
+            fair_value_engine: crate::fair_value::AsianFairValueEngine::default(),
+            pending_toxicity_checks: std::collections::VecDeque::with_capacity(64),
+            toxic_paused_until_ms: HashMap::new(),
+            lifecycle_registry: crate::lifecycle_gate::StrategyLifecycleRegistry::default(),
+            recent_verified_trades: HashMap::new(),
+            account_peak_equity: HashMap::new(),
         };
         // 操作者裁决 2026-11-14（#1199 第六轮）：库在装配里打开即安装——
         // 风控行、退出纪律、账户设置与进化开关句柄全部来自同一连接。

@@ -395,6 +395,39 @@ impl Core {
         if tokens.is_empty() {
             return 0;
         }
+        // EV-ranked signal arbitration (live/dry): sort non-hedge opening BUY
+        // candidates by descending Asian Fair Value edge (`fair_prob - price`)
+        // so scarce `max_same_direction_per_round` slots always go to the
+        // highest-EV setup rather than registration order.
+        if !replay_sched && tokens.len() > 1 {
+            let tl_sort = self
+                .engine
+                .as_ref()
+                .map(|e| e.last_time_left_sec())
+                .unwrap_or(0);
+            let fv = &self.fair_value_engine;
+            tokens.sort_by(|(_, a), (_, b)| {
+                let a_hedge = crate::position::is_hedge_strategy(&a.strategy);
+                let b_hedge = crate::position::is_hedge_strategy(&b.strategy);
+                if a_hedge || b_hedge {
+                    return std::cmp::Ordering::Equal;
+                }
+                let edge_of = |req: &crate::model::OrderRequest| -> Decimal {
+                    if req.side != crate::model::Side::Buy
+                        || crate::risk::is_close_intent(&req.internal_key)
+                    {
+                        return Decimal::ZERO;
+                    }
+                    let is_up = matches!(
+                        crate::service::parse_direction(&req.direction),
+                        crate::model::SignalDirection::Up
+                    );
+                    fv.estimate_fair_prob(&req.asset, is_up, req.round_slot, tl_sort, now_ms)
+                        .map_or(Decimal::ZERO, |est| est.fair_prob - req.price)
+                };
+                edge_of(b).cmp(&edge_of(a))
+            });
+        }
         let mut placed = 0;
         // Precompute per-intent execution policy verdicts indexed by token slot
         // (avoids per-intent HashMap String key formatting and hashing).
@@ -745,7 +778,55 @@ impl Core {
                     .spot_panic_guard
                     .early_entry_size_scale(&name, time_left_sec);
                 let payoff_scale = self.spot_panic_guard.payoff_size_scale(&name, req.price);
-                let combined_scale = early_scale.min(payoff_scale).min(regime_scale);
+                // Drawdown-adaptive risk throttle + Fractional Kelly edge sizing (live/dry).
+                let mut dd_scale = Decimal::ONE;
+                let mut kelly_scale = Decimal::ONE;
+                if !replay_sched {
+                    let cur_eq = self
+                        .accounts
+                        .ledger_of(&req.account_id)
+                        .map(|l| l.balance())
+                        .unwrap_or_default();
+                    if cur_eq > Decimal::ZERO {
+                        let peak = self
+                            .account_peak_equity
+                            .entry(req.account_id.as_str().to_string())
+                            .and_modify(|p| {
+                                if cur_eq > *p {
+                                    *p = cur_eq;
+                                }
+                            })
+                            .or_insert(cur_eq);
+                        dd_scale = crate::fair_value::drawdown_size_scale(*peak, cur_eq);
+                    }
+                    let is_up = matches!(
+                        crate::service::parse_direction(&req.direction),
+                        crate::model::SignalDirection::Up
+                    );
+                    if let Some(est) = self.fair_value_engine.estimate_fair_prob(
+                        &req.asset,
+                        is_up,
+                        req.round_slot,
+                        time_left_sec,
+                        now_ms,
+                    ) {
+                        let fee_per_share = if req.mode == crate::model::FillPolicy::Maker {
+                            Decimal::ZERO
+                        } else {
+                            crate::exit_policy::fee_schedule().fee_per_share(req.price)
+                        };
+                        kelly_scale = crate::fair_value::kelly_edge_size_scale(
+                            est.fair_prob,
+                            req.price,
+                            fee_per_share,
+                        );
+                    }
+                }
+                let combined_scale = early_scale
+                    .min(payoff_scale)
+                    .min(regime_scale)
+                    .min(dd_scale)
+                    .min(kelly_scale);
                 if combined_scale > Decimal::ZERO && combined_scale < Decimal::ONE {
                     let scaled = ((req.size * combined_scale) * Decimal::from(100)).trunc()
                         / Decimal::from(100);
@@ -1363,7 +1444,54 @@ impl Core {
                     .spot_panic_guard
                     .early_entry_size_scale(&name, policy_time_left_sec);
                 let payoff_scale = self.spot_panic_guard.payoff_size_scale(&name, req.price);
-                let combined_scale = early_scale.min(payoff_scale).min(regime_scale);
+                let mut dd_scale = Decimal::ONE;
+                let mut kelly_scale = Decimal::ONE;
+                if live {
+                    let cur_eq = self
+                        .accounts
+                        .ledger_of(&req.account_id)
+                        .map(|l| l.balance())
+                        .unwrap_or_default();
+                    if cur_eq > Decimal::ZERO {
+                        let peak = self
+                            .account_peak_equity
+                            .entry(req.account_id.as_str().to_string())
+                            .and_modify(|p| {
+                                if cur_eq > *p {
+                                    *p = cur_eq;
+                                }
+                            })
+                            .or_insert(cur_eq);
+                        dd_scale = crate::fair_value::drawdown_size_scale(*peak, cur_eq);
+                    }
+                    let is_up = matches!(
+                        crate::service::parse_direction(&req.direction),
+                        crate::model::SignalDirection::Up
+                    );
+                    if let Some(est) = self.fair_value_engine.estimate_fair_prob(
+                        &req.asset,
+                        is_up,
+                        req.round_slot,
+                        policy_time_left_sec,
+                        now_ms,
+                    ) {
+                        let fee_per_share = if req.mode == crate::model::FillPolicy::Maker {
+                            Decimal::ZERO
+                        } else {
+                            crate::exit_policy::fee_schedule().fee_per_share(req.price)
+                        };
+                        kelly_scale = crate::fair_value::kelly_edge_size_scale(
+                            est.fair_prob,
+                            req.price,
+                            fee_per_share,
+                        );
+                    }
+                }
+                let combined_scale = early_scale
+                    .min(payoff_scale)
+                    .min(regime_scale)
+                    .min(dd_scale)
+                    .min(kelly_scale);
                 if combined_scale > Decimal::ZERO && combined_scale < Decimal::ONE {
                     let scaled = ((req.size * combined_scale) * Decimal::from(100)).trunc()
                         / Decimal::from(100);

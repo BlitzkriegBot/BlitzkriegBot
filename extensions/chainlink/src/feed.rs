@@ -35,6 +35,10 @@ pub const RTDS_WS_URL: &str = "wss://ws-live-data.polymarket.com";
 pub const BINANCE_PUBLIC_WS_BASE: &str = "wss://data-stream.binance.vision/stream";
 /// Credential-free Coinbase Exchange public ticker WebSocket fallback.
 pub const COINBASE_PUBLIC_WS_URL: &str = "wss://ws-feed.exchange.coinbase.com";
+/// Suffix distinguishing zero-lag raw CEX spot ticks from 60s settlement TWAP.
+pub const RAW_SPOT_SUFFIX: &str = ":RAW";
+/// Minimum per-asset emit interval for zero-lag raw CEX spot ticks (100 ms = up to 10 Hz).
+const RAW_SPOT_EMIT_MIN_MS: i64 = 100;
 /// Minimum per-asset emit interval for high-frequency public spot feeds (250 ms = up to 4 Hz).
 const PUBLIC_SPOT_EMIT_MIN_MS: i64 = 250;
 /// Settlement TWAP window in seconds.
@@ -663,7 +667,27 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or_else(|| POLYBOLT_WS_URL.to_string());
-            run_polybolt_session(&host, &url, &assets, c).await
+            let raw_cex_enabled = std::env::var("BK_RAW_CEX_SPOT")
+                .ok()
+                .map(|v| {
+                    !matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "0" | "false" | "off" | "no"
+                    )
+                })
+                .unwrap_or(true);
+            let companion = raw_cex_enabled.then(|| {
+                let h = std::sync::Arc::clone(&host);
+                let a = assets.clone();
+                tokio::spawn(async move {
+                    run_raw_cex_companion_loop(h, a).await;
+                })
+            });
+            let res = run_polybolt_session(&host, &url, &assets, c).await;
+            if let Some(handle) = companion {
+                handle.abort();
+            }
+            res
         } else if let Some(rtds_url) = std::env::var("CHAINLINK_RTDS_URL")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -809,6 +833,7 @@ async fn run_public_spot_session(
     let allowed_assets = rtds_allowed_assets(assets);
     let mut twap_windows: HashMap<String, TwapWindow> = HashMap::new();
     let mut last_emit_ms: HashMap<String, i64> = HashMap::new();
+    let mut last_raw_emit_ms: HashMap<String, i64> = HashMap::new();
 
     loop {
         let idle = watchdog.remaining_idle();
@@ -858,6 +883,22 @@ async fn run_public_spot_session(
                             if !allowed_assets.is_empty() && !allowed_assets.contains(&tick.asset) {
                                 continue;
                             }
+                            // Fast microstructure plane: emit zero-lag raw CEX tick
+                            // (`{ASSET}:RAW`) so regime guards, Quote Fade, and Asian
+                            // Fair Value see live spot without 30s TWAP group delay.
+                            let should_emit_raw = last_raw_emit_ms
+                                .get(&tick.asset)
+                                .is_none_or(|&prev| now.saturating_sub(prev) >= RAW_SPOT_EMIT_MIN_MS);
+                            if should_emit_raw {
+                                last_raw_emit_ms.insert(tick.asset.clone(), now);
+                                host.on_spot(SpotUpdate {
+                                    asset: format!("{}{RAW_SPOT_SUFFIX}", tick.asset),
+                                    price: tick.price,
+                                    ts_ms: now,
+                                    trade_time: Some(tick.trade_time),
+                                })
+                                .await;
+                            }
                             let win = twap_windows.entry(tick.asset.clone()).or_default();
                             win.push(tick.trade_time, tick.price);
                             let should_emit = last_emit_ms
@@ -891,6 +932,120 @@ async fn run_public_spot_session(
     } else {
         SessionEnd::Error
     }
+}
+
+/// Companion raw-spot loop spawned alongside PolyBolt in Live mode so the
+/// kernel receives BOTH official PolyBolt Chainlink 60s TWAP AND zero-lag raw
+/// CEX spot (`{ASSET}:RAW`) simultaneously.
+async fn run_raw_cex_companion_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec<String>) {
+    let mut source_idx: u64 = 0;
+    let mut backoff = RECONNECT_MIN_SEC;
+    loop {
+        let source = if source_idx.is_multiple_of(2) {
+            PublicSpotSource::Binance
+        } else {
+            PublicSpotSource::Coinbase
+        };
+        let healthy = run_raw_cex_session(&host, source, &assets).await;
+        if healthy {
+            backoff = RECONNECT_MIN_SEC;
+        } else {
+            source_idx = source_idx.wrapping_add(1);
+            tokio::time::sleep(Duration::from_secs(backoff)).await;
+            backoff = (backoff * 2).min(RECONNECT_MAX_SEC);
+        }
+    }
+}
+
+async fn run_raw_cex_session(
+    host: &std::sync::Arc<dyn MarketHost>,
+    source: PublicSpotSource,
+    assets: &[String],
+) -> bool {
+    let url = match source {
+        PublicSpotSource::Binance => {
+            let base = std::env::var("CHAINLINK_PUBLIC_SPOT_URL")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| BINANCE_PUBLIC_WS_BASE.to_string());
+            build_binance_public_url(&base, assets)
+        }
+        PublicSpotSource::Coinbase => COINBASE_PUBLIC_WS_URL.to_string(),
+    };
+    let (ws, _) = match crate::proxy::connect(&url).await {
+        Ok(pair) => pair,
+        Err(e) => {
+            tracing::debug!(
+                target: "chainlink",
+                "raw CEX companion ({source:?}) connect failed: {e}"
+            );
+            return false;
+        }
+    };
+    let (mut write, mut read) = ws.split();
+    if matches!(source, PublicSpotSource::Coinbase) {
+        let sub = build_coinbase_subscribe(assets);
+        if write.send(Message::text(sub)).await.is_err() {
+            return false;
+        }
+    }
+    let allowed_assets: HashSet<String> = assets.iter().map(|a| a.to_uppercase()).collect();
+    let mut last_raw_emit_ms: HashMap<String, i64> = HashMap::new();
+    let mut watchdog = SpotDataWatchdog::new(
+        RTDS_DATA_IDLE_TIMEOUT_SEC,
+        match source {
+            PublicSpotSource::Binance => "binance-raw",
+            PublicSpotSource::Coinbase => "coinbase-raw",
+        },
+    );
+    let started = Instant::now();
+    loop {
+        let idle = watchdog.remaining_idle();
+        tokio::select! {
+            _ = tokio::time::sleep(idle) => {
+                break;
+            }
+            next = read.next() => {
+                match next {
+                    Some(Ok(Message::Text(txt))) => {
+                        let now = blitzkrieg_bk_contract::net::now_ms();
+                        let parsed = match source {
+                            PublicSpotSource::Binance => parse_binance_public_frame(&txt, now),
+                            PublicSpotSource::Coinbase => parse_coinbase_public_frame(&txt, now),
+                        };
+                        if let Some(tick) = parsed {
+                            if !watchdog.accept_tick(tick.trade_time, now, &tick.asset) {
+                                continue;
+                            }
+                            if !allowed_assets.is_empty() && !allowed_assets.contains(&tick.asset) {
+                                continue;
+                            }
+                            let should_emit_raw = last_raw_emit_ms
+                                .get(&tick.asset)
+                                .is_none_or(|&prev| now.saturating_sub(prev) >= RAW_SPOT_EMIT_MIN_MS);
+                            if should_emit_raw {
+                                last_raw_emit_ms.insert(tick.asset.clone(), now);
+                                host.on_spot(SpotUpdate {
+                                    asset: format!("{}{RAW_SPOT_SUFFIX}", tick.asset),
+                                    price: tick.price,
+                                    ts_ms: now,
+                                    trade_time: Some(tick.trade_time),
+                                })
+                                .await;
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = write.send(Message::Pong(p)).await;
+                    }
+                    Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+    }
+    started.elapsed() > Duration::from_secs(60) && watchdog.saw_tick()
 }
 
 enum SessionEnd {

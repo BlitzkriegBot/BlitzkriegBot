@@ -130,6 +130,7 @@ impl Core {
             }
         }
         if !self.replay_sched() {
+            self.run_post_fill_toxicity_watch(now_ms);
             // Hedge Market Regime Guard: monitor unpaired-leg cascade stress,
             // advance cooldown hysteresis, emit regime transitions, and
             // one-shot cancel resting FRESH opening pair_* BUY orders upon

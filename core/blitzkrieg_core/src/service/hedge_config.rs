@@ -730,8 +730,8 @@ mod tests {
             "eth_up_er"
         );
 
-        // T+12s (unpaired age = 11s >= 10s): sharp book mid jump >= 0.06 in 2s
-        // triggers TrendShock AND moves ETH DOWN bid to 0.39 (0.48 - 0.39 = 0.09 >= 0.08)
+        // T+12s (unpaired age = 11s >= 10s): sharp book mid jump >= 0.08 in 2s
+        // isolates ETH in Transition AND moves ETH DOWN bid to 0.38 (0.48 - 0.38 = 0.10 >= 0.08)
         // with ETH UP ask at 0.61 (0.48 + 0.61 = 1.09 >= 1.08).
         let t2 = t1 + 9_000;
         core.engine_on_data(
@@ -747,8 +747,8 @@ mod tests {
         core.engine_on_data(
             crate::engine::DataEvent::Book {
                 token_id: "eth_down_er".into(),
-                bids: vec![(dec!(0.39), dec!(200))],
-                asks: vec![(dec!(0.41), dec!(200))],
+                bids: vec![(dec!(0.38), dec!(200))],
+                asks: vec![(dec!(0.40), dec!(200))],
                 now_ms: t3,
             },
             t3,
@@ -764,8 +764,13 @@ mod tests {
         );
         assert_eq!(
             core.hedge_regime_guard.state(),
-            crate::service::HedgeMarketRegime::TrendShock,
-            "5s book mid jump >= 0.06 must trigger TrendShock immediately"
+            crate::service::HedgeMarketRegime::Transition,
+            "single-asset 5s book mid jump >= 0.08 must isolate ETH in Transition"
+        );
+        assert!(
+            core.hedge_regime_guard
+                .is_asset_adversely_stressed("ETH", false, t3),
+            "ETH DOWN leg must be flagged adversely stressed by ETH book jump"
         );
 
         // tick() must retire resting ETH UP maker and fill Taker rescue @ 0.61

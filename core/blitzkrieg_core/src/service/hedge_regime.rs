@@ -20,18 +20,24 @@ const SHORT_WINDOW_MS: i64 = 30_000;
 const MEDIUM_WINDOW_MS: i64 = 60_000;
 const SAMPLE_BUCKET_MS: i64 = 1_000;
 
-// Fast micro-impulse thresholds (5s-6s spot spike)
-const ASSET_6S_BPS_IMPULSE: f64 = 10.0;
-const BTC_6S_BPS_LEAD: f64 = 9.0;
-const FAST_SYNC_6S_BPS: f64 = 7.0;
+// Fast micro-impulse thresholds (5s-6s spot spike; filtered out of 1-tick chop noise)
+const ASSET_6S_BPS_IMPULSE: f64 = 14.0;
+const BTC_6S_BPS_LEAD: f64 = 12.0;
+const FAST_SYNC_6S_BPS: f64 = 10.0;
+const FAST_6S_ER_MIN: f64 = 0.70;
 const FAST_SYNC_SHOCK_MIN_ASSETS: usize = 2;
 
 // Polymarket orderbook mid-price jump shock thresholds (5s window)
 const BOOK_WINDOW_MS: i64 = 5_000;
-const BOOK_MID_JUMP_SHOCK: f64 = 0.06;
-const BOOK_MID_ACTIVE_MIN: f64 = 0.15;
-const BOOK_MID_ACTIVE_MAX: f64 = 0.85;
+const BOOK_MID_JUMP_SHOCK: f64 = 0.08;
+const BOOK_MID_ACTIVE_MIN: f64 = 0.18;
+const BOOK_MID_ACTIVE_MAX: f64 = 0.82;
+const ASSET_BOOK_SHOCK_COOLDOWN_MS: i64 = 30_000;
 const MAX_TRACKED_BOOK_TOKENS: usize = 64;
+
+// State-machine hysteresis and fail-closed spot freshness
+const MIN_TRANSITION_DWELL_MS: i64 = 15_000;
+const SPOT_STALE_BLOCK_MS: i64 = 30_000;
 
 // Single-asset directional breakout thresholds
 const ASSET_30S_BPS_TREND: f64 = 18.0;
@@ -114,6 +120,7 @@ pub struct HedgeRegimeView {
 #[derive(Debug, Clone, Default)]
 struct AssetWindowMetrics {
     ret_6s_bps: f64,
+    er_6s: f64,
     ret_30s_bps: f64,
     ret_60s_bps: f64,
     er_30s: f64,
@@ -131,6 +138,9 @@ pub struct HedgeRegimeGuard {
     state: HedgeMarketRegime,
     reason: String,
     cooldown_until_ms: i64,
+    transition_until_ms: i64,
+    market_shock_until_ms: i64,
+    last_spot_ms: i64,
     last_eval_ms: i64,
     sync_direction: &'static str,
     sync_count: usize,
@@ -138,9 +148,11 @@ pub struct HedgeRegimeGuard {
     cancelled_resting: u64,
     samples: BTreeMap<String, VecDeque<(i64, f64)>>,
     book_mids: BTreeMap<String, VecDeque<(i64, f64)>>,
+    asset_book_shock_until_ms: BTreeMap<String, i64>,
     metrics: BTreeMap<String, AssetWindowMetrics>,
     transitions: Vec<HedgeRegimeTransition>,
     pending_drain_reason: Option<String>,
+    pending_asset_drains: Vec<(String, String)>,
 }
 
 impl Default for HedgeRegimeGuard {
@@ -157,6 +169,9 @@ impl HedgeRegimeGuard {
             state: HedgeMarketRegime::Chop,
             reason: "震荡区间，允许双腿挂单".to_string(),
             cooldown_until_ms: 0,
+            transition_until_ms: 0,
+            market_shock_until_ms: 0,
+            last_spot_ms: 0,
             last_eval_ms: 0,
             sync_direction: "neutral",
             sync_count: 0,
@@ -164,9 +179,11 @@ impl HedgeRegimeGuard {
             cancelled_resting: 0,
             samples: BTreeMap::new(),
             book_mids: BTreeMap::new(),
+            asset_book_shock_until_ms: BTreeMap::new(),
             metrics: BTreeMap::new(),
             transitions: Vec::new(),
             pending_drain_reason: None,
+            pending_asset_drains: Vec::new(),
         }
     }
 
@@ -175,6 +192,7 @@ impl HedgeRegimeGuard {
         self.cooldown_sec = cooldown_sec.clamp(15, 600);
         if !enabled {
             self.pending_drain_reason = None;
+            self.pending_asset_drains.clear();
         }
     }
 
@@ -197,6 +215,7 @@ impl HedgeRegimeGuard {
         if key.is_empty() {
             return;
         }
+        self.last_spot_ms = self.last_spot_ms.max(now_ms);
         let ring = self.samples.entry(key.clone()).or_default();
         if let Some(last) = ring.back_mut() {
             if now_ms < last.0 {
@@ -215,15 +234,31 @@ impl HedgeRegimeGuard {
         while ring.front().is_some_and(|(ts, _)| *ts < cutoff) {
             ring.pop_front();
         }
+        let was_trending = self.metrics.get(&key).is_some_and(|m| m.trending);
         let m = compute_asset_metrics(ring, now_ms);
-        self.metrics.insert(key, m);
+        let now_trending = m.trending;
+        let reason_if_new = now_trending.then(|| {
+            format!(
+                "单币趋势突破：{key} (6s {:+.1}bps, 30s {:+.1}bps ER {:.2})",
+                m.ret_6s_bps, m.ret_30s_bps, m.er_30s
+            )
+        });
+        self.metrics.insert(key.clone(), m);
+        if self.enabled
+            && !was_trending
+            && let Some(reason) = reason_if_new
+            && !self.pending_asset_drains.iter().any(|(a, _)| a == &key)
+        {
+            self.pending_asset_drains.push((key, reason));
+        }
         self.recompute_global(now_ms, None);
     }
 
-    /// Observe a Polymarket orderbook mid-price update. A sudden >= 0.06 jump
-    /// within 5s inside the active trading band [0.15, 0.85] signals that the
-    /// binary option is already repricing violently even before slower spot
-    /// windows catch up.
+    /// Observe a Polymarket orderbook mid-price update. A sudden >= 0.08 jump
+    /// within 5s inside the active trading band [0.18, 0.82] sets a per-asset
+    /// book-shock cooldown (draining fresh orders on that asset without
+    /// polluting unrelated coins); >= 2 assets jumping simultaneously escalate
+    /// to global `TrendShock`.
     pub fn on_book_mid(&mut self, asset: &str, token_id: &str, mid: Decimal, now_ms: i64) {
         if !self.enabled || now_ms <= 0 || token_id.is_empty() {
             return;
@@ -272,17 +307,51 @@ impl HedgeRegimeGuard {
             max_px = max_px.max(v);
         }
         let jump = max_px - min_px;
-        if jump >= BOOK_MID_JUMP_SHOCK {
-            let label = if asset.trim().is_empty() {
-                token_id
+        if jump + 1e-9 >= BOOK_MID_JUMP_SHOCK {
+            let asset_key = asset.trim().to_ascii_uppercase();
+            let label = if asset_key.is_empty() {
+                token_id.to_string()
             } else {
-                asset.trim()
+                asset_key.clone()
             };
             let reason = format!(
-                "盘口瞬时跳变：{label} 5s 内盘口中价波动 {jump:.2} (>= {BOOK_MID_JUMP_SHOCK:.2})，暂停新开对冲"
+                "盘口瞬时跳变：{label} 5s 内盘口中价波动 {jump:.2} (>= {BOOK_MID_JUMP_SHOCK:.2})"
             );
-            let cd_ms = self.cooldown_sec.min(60) * 1_000;
-            self.recompute_global(now_ms, Some((reason, cd_ms)));
+            let until = now_ms.saturating_add(ASSET_BOOK_SHOCK_COOLDOWN_MS);
+            let was_shocked = self
+                .asset_book_shock_until_ms
+                .get(&label)
+                .is_some_and(|&u| now_ms < u);
+            self.asset_book_shock_until_ms
+                .entry(label.clone())
+                .and_modify(|u| *u = (*u).max(until))
+                .or_insert(until);
+            if !was_shocked
+                && !asset_key.is_empty()
+                && !self
+                    .pending_asset_drains
+                    .iter()
+                    .any(|(a, _)| a == &asset_key)
+            {
+                self.pending_asset_drains.push((asset_key, reason.clone()));
+            }
+            let active_book_shock_assets = self
+                .asset_book_shock_until_ms
+                .values()
+                .filter(|&&u| now_ms < u)
+                .count();
+            if active_book_shock_assets >= 2 {
+                let global_reason = format!(
+                    "多币种盘口跳变：{active_book_shock_assets} 个币种 5s 内盘口剧烈波动（最新 {label} {jump:.2}），暂停新开对冲"
+                );
+                let cd_ms = self.cooldown_sec.min(60) * 1_000;
+                self.recompute_global(now_ms, Some((global_reason, cd_ms, true)));
+            } else {
+                self.transition_until_ms = self
+                    .transition_until_ms
+                    .max(now_ms.saturating_add(MIN_TRANSITION_DWELL_MS));
+                self.recompute_global(now_ms, None);
+            }
         }
     }
 
@@ -291,15 +360,73 @@ impl HedgeRegimeGuard {
         self.metrics.get(&key).is_some_and(|m| m.trending)
     }
 
+    fn is_asset_book_shocked_at(&self, asset: &str, now_ms: i64) -> bool {
+        let key = asset.trim().to_ascii_uppercase();
+        self.asset_book_shock_until_ms
+            .get(&key)
+            .is_some_and(|&u| now_ms < u)
+    }
+
+    /// True when real market stress (not merely unpaired-leg self-feedback)
+    /// affects `asset` at `self.last_eval_ms`.
     pub fn is_regime_stressed(&self, asset: &str) -> bool {
+        let ref_ms = self.last_eval_ms;
         self.enabled
-            && (self.state == HedgeMarketRegime::TrendShock || self.is_asset_trending(asset))
+            && (self.market_shock_until_ms > ref_ms
+                || self.is_asset_trending(asset)
+                || self.is_asset_book_shocked_at(asset, ref_ms))
+    }
+
+    /// Direction-aware stress check for early Taker rescue: returns `true` only
+    /// when a genuine market shock (spot breakout or book jump — never purely
+    /// `on_unpaired_stress` circular feedback) is moving AGAINST the held leg's
+    /// direction. Prevents panic-dumping a leg when the market is moving in its
+    /// favor or when an unrelated coin wobbled.
+    pub fn is_asset_adversely_stressed(&self, asset: &str, held_is_up: bool, now_ms: i64) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        // Direct orderbook mid jump on this asset is immediate evidence of local repricing.
+        if self.is_asset_book_shocked_at(asset, now_ms) {
+            return true;
+        }
+        let adverse_sign = if held_is_up { -1.0 } else { 1.0 };
+        let key = asset.trim().to_ascii_uppercase();
+        if let Some(m) = self.metrics.get(&key)
+            && m.trending
+        {
+            let dir_ret = if m.ret_6s_bps.abs() >= ASSET_6S_BPS_IMPULSE {
+                m.ret_6s_bps
+            } else if m.ret_30s_bps.abs() >= ASSET_30S_BPS_TREND {
+                m.ret_30s_bps
+            } else {
+                m.ret_60s_bps
+            };
+            if dir_ret * adverse_sign > 0.0 {
+                return true;
+            }
+        }
+        if self.market_shock_until_ms > now_ms {
+            let sync_adverse = (held_is_up && self.sync_direction == "down")
+                || (!held_is_up && self.sync_direction == "up");
+            let btc_adverse = self.metrics.get("BTC").is_some_and(|btc| {
+                let r = if btc.ret_6s_bps.abs() >= BTC_6S_BPS_LEAD {
+                    btc.ret_6s_bps
+                } else {
+                    btc.ret_30s_bps
+                };
+                r * adverse_sign > 0.0
+            });
+            return sync_adverse || btc_adverse;
+        }
+        false
     }
 
     /// Live feedback from `Core`'s open hedge positions: if an active single-leg
     /// exposure is near force-hedge or multiple legs are simultaneously unpaired
     /// past grace, escalate to `TrendShock` so no additional fresh pairs open
-    /// into the same wave.
+    /// into the same wave — without marking `market_shock_until_ms`, so this
+    /// pause cannot self-trigger `early_rescue` on other open legs.
     pub fn on_unpaired_stress(
         &mut self,
         aged_unpaired_count: usize,
@@ -323,7 +450,7 @@ impl HedgeRegimeGuard {
         if let Some(reason) = stress_reason {
             // Shorter 45s cooldown for live unpaired stress so recovery is brisk once hedged.
             let stress_cd_ms = (self.cooldown_sec.min(45)) * 1_000;
-            self.recompute_global(now_ms, Some((reason, stress_cd_ms)));
+            self.recompute_global(now_ms, Some((reason, stress_cd_ms, false)));
         }
     }
 
@@ -361,6 +488,14 @@ impl HedgeRegimeGuard {
         self.pending_drain_reason.take()
     }
 
+    pub fn take_due_asset_drains(&mut self) -> Vec<(String, String)> {
+        if !self.enabled {
+            self.pending_asset_drains.clear();
+            return Vec::new();
+        }
+        std::mem::take(&mut self.pending_asset_drains)
+    }
+
     pub fn note_cancelled_resting(&mut self, count: usize) {
         self.cancelled_resting = self.cancelled_resting.saturating_add(count as u64);
     }
@@ -375,6 +510,16 @@ impl HedgeRegimeGuard {
         if now_ms > self.last_eval_ms {
             self.recompute_global(now_ms, None);
         }
+        // Fail-closed: if the live spot feed was active and has gone silent past
+        // `SPOT_STALE_BLOCK_MS`, refuse fresh pair openings until data resumes.
+        if self.last_spot_ms > 0 && now_ms.saturating_sub(self.last_spot_ms) > SPOT_STALE_BLOCK_MS {
+            self.blocked_entries = self.blocked_entries.saturating_add(1);
+            let age_s = now_ms.saturating_sub(self.last_spot_ms) / 1_000;
+            return Some(format!(
+                "hedge_regime_spot_stale: 现货源静默 {age_s}s (> {}s)，暂停新开对冲",
+                SPOT_STALE_BLOCK_MS / 1_000
+            ));
+        }
         if self.state == HedgeMarketRegime::TrendShock {
             self.blocked_entries = self.blocked_entries.saturating_add(1);
             let cd = self.cooldown_remaining_sec(now_ms);
@@ -384,6 +529,12 @@ impl HedgeRegimeGuard {
             ));
         }
         let key = asset.trim().to_ascii_uppercase();
+        if self.is_asset_book_shocked_at(&key, now_ms) {
+            self.blocked_entries = self.blocked_entries.saturating_add(1);
+            return Some(format!(
+                "hedge_regime_asset_book_shock: {key} 盘口瞬时剧烈波动冷却中，暂缓开仓"
+            ));
+        }
         if let Some(m) = self.metrics.get(&key)
             && m.trending
         {
@@ -392,6 +543,20 @@ impl HedgeRegimeGuard {
                 "hedge_regime_asset_trend: {key} 单币趋势突破 (6s {:+.1}bps, 30s {:+.1}bps ER {:.2}, 60s {:+.1}bps ER {:.2})",
                 m.ret_6s_bps, m.ret_30s_bps, m.er_30s, m.ret_60s_bps, m.er_60s
             ));
+        }
+        // Pre-emptive 2-coin sync protection in Transition: block syncing coins
+        // (and block globally if BTC is one of the syncing coins) before a 3rd
+        // coin turns it into a full TrendShock.
+        if self.state == HedgeMarketRegime::Transition && self.sync_count >= 2 {
+            let asset_syncing = self.metrics.get(&key).is_some_and(|m| m.sync_dir != 0);
+            let btc_syncing = self.metrics.get("BTC").is_some_and(|m| m.sync_dir != 0);
+            if asset_syncing || btc_syncing {
+                self.blocked_entries = self.blocked_entries.saturating_add(1);
+                return Some(format!(
+                    "hedge_regime_sync_transition: {} 个币种同向联动（{}），暂缓新开 {key}",
+                    self.sync_count, self.sync_direction
+                ));
+            }
         }
         None
     }
@@ -421,7 +586,9 @@ impl HedgeRegimeGuard {
                 er60s: round2(m.er_60s),
                 trending: m.trending,
                 caution: m.caution,
-                blocked: global_blocked || (self.enabled && m.trending),
+                blocked: global_blocked
+                    || (self.enabled
+                        && (m.trending || self.is_asset_book_shocked_at(asset, ref_ms))),
             })
             .collect();
         HedgeRegimeView {
@@ -438,8 +605,9 @@ impl HedgeRegimeGuard {
         }
     }
 
-    fn recompute_global(&mut self, now_ms: i64, stress_trigger: Option<(String, i64)>) {
+    fn recompute_global(&mut self, now_ms: i64, stress_trigger: Option<(String, i64, bool)>) {
         self.last_eval_ms = now_ms;
+        self.asset_book_shock_until_ms.retain(|_, u| now_ms < *u);
         let mut sync_up = 0usize;
         let mut sync_down = 0usize;
         let mut fast_sync_up = 0usize;
@@ -467,6 +635,7 @@ impl HedgeRegimeGuard {
                 any_caution = true;
             }
         }
+        let any_book_shock = !self.asset_book_shock_until_ms.is_empty();
 
         if sync_up > sync_down && sync_up > 0 {
             self.sync_direction = "up";
@@ -482,7 +651,7 @@ impl HedgeRegimeGuard {
             self.sync_count = 0;
         }
 
-        let mut shock_trigger: Option<(String, i64)> = stress_trigger;
+        let mut shock_trigger: Option<(String, i64, bool)> = stress_trigger;
         let full_cd_ms = self.cooldown_sec * 1_000;
 
         let fast_sync_count = fast_sync_up.max(fast_sync_down);
@@ -497,6 +666,7 @@ impl HedgeRegimeGuard {
                     "极速跨币共振：{fast_sync_count} 个币种 6s 内{dir_cn} (>={FAST_SYNC_6S_BPS:.0}bps)，立即暂停新开对冲"
                 ),
                 full_cd_ms,
+                true,
             ));
         }
 
@@ -512,13 +682,16 @@ impl HedgeRegimeGuard {
                     self.sync_count
                 ),
                 full_cd_ms,
+                true,
             ));
         }
 
         if shock_trigger.is_none()
             && let Some(btc) = self.metrics.get("BTC")
         {
-            let btc_lead = btc.ret_6s_bps.abs() >= BTC_6S_BPS_LEAD
+            let btc_6s_impulse = btc.ret_6s_bps.abs() >= BTC_6S_BPS_LEAD
+                && (btc.er_6s == 0.0 || btc.er_6s >= FAST_6S_ER_MIN);
+            let btc_lead = btc_6s_impulse
                 || (btc.ret_30s_bps.abs() >= BTC_30S_BPS_LEAD && btc.er_30s >= BTC_30S_ER_LEAD)
                 || (btc.ret_60s_bps.abs() >= BTC_60S_BPS_LEAD && btc.er_60s >= BTC_60S_ER_LEAD)
                 || btc.ret_30s_bps.abs() >= ASSET_30S_BPS_IMPULSE;
@@ -529,47 +702,84 @@ impl HedgeRegimeGuard {
                         btc.ret_6s_bps, btc.ret_30s_bps, btc.er_30s, btc.ret_60s_bps, btc.er_60s
                     ),
                     full_cd_ms,
+                    true,
                 ));
             }
         }
 
         let prev = self.state;
-        let (next_state, next_reason) = if let Some((reason, cd_ms)) = shock_trigger {
-            self.cooldown_until_ms = self.cooldown_until_ms.max(now_ms.saturating_add(cd_ms));
-            (HedgeMarketRegime::TrendShock, reason)
-        } else if prev == HedgeMarketRegime::TrendShock && now_ms < self.cooldown_until_ms {
-            (HedgeMarketRegime::TrendShock, self.reason.clone())
-        } else if self.sync_count >= 2 {
-            let dir_cn = if self.sync_direction == "up" {
-                "偏多"
-            } else if self.sync_direction == "down" {
-                "偏空"
+        let (next_state, next_reason) =
+            if let Some((reason, cd_ms, is_market_shock)) = shock_trigger {
+                self.cooldown_until_ms = self.cooldown_until_ms.max(now_ms.saturating_add(cd_ms));
+                if is_market_shock {
+                    self.market_shock_until_ms =
+                        self.market_shock_until_ms.max(now_ms.saturating_add(cd_ms));
+                }
+                self.transition_until_ms = self.transition_until_ms.max(
+                    self.cooldown_until_ms
+                        .saturating_add(MIN_TRANSITION_DWELL_MS),
+                );
+                (HedgeMarketRegime::TrendShock, reason)
+            } else if prev == HedgeMarketRegime::TrendShock && now_ms < self.cooldown_until_ms {
+                (HedgeMarketRegime::TrendShock, self.reason.clone())
+            } else if self.sync_count >= 2 {
+                self.transition_until_ms = self
+                    .transition_until_ms
+                    .max(now_ms.saturating_add(MIN_TRANSITION_DWELL_MS));
+                let dir_cn = if self.sync_direction == "up" {
+                    "偏多"
+                } else if self.sync_direction == "down" {
+                    "偏空"
+                } else {
+                    "分化"
+                };
+                (
+                    HedgeMarketRegime::Transition,
+                    format!("趋势预警：{} 个币种{dir_cn}联动，保持警惕", self.sync_count),
+                )
+            } else if any_trending {
+                self.transition_until_ms = self
+                    .transition_until_ms
+                    .max(now_ms.saturating_add(MIN_TRANSITION_DWELL_MS));
+                (
+                    HedgeMarketRegime::Transition,
+                    format!(
+                        "单币趋势过滤：{} 出现单边突破（仅暂停对应币种开仓）",
+                        trending_names.join("/")
+                    ),
+                )
+            } else if any_book_shock {
+                let names: Vec<String> = self.asset_book_shock_until_ms.keys().cloned().collect();
+                (
+                    HedgeMarketRegime::Transition,
+                    format!(
+                        "单币盘口跳变过滤：{} 盘口瞬时波动（仅暂停对应币种开仓）",
+                        names.join("/")
+                    ),
+                )
+            } else if any_caution {
+                self.transition_until_ms = self
+                    .transition_until_ms
+                    .max(now_ms.saturating_add(MIN_TRANSITION_DWELL_MS));
+                (
+                    HedgeMarketRegime::Transition,
+                    "短时斜率抬升，观察是否演化为趋势突破".to_string(),
+                )
+            } else if matches!(
+                prev,
+                HedgeMarketRegime::TrendShock | HedgeMarketRegime::Transition
+            ) && now_ms < self.transition_until_ms
+            {
+                (
+                    HedgeMarketRegime::Transition,
+                    "趋势冷却确认中，平稳后恢复震荡区间".to_string(),
+                )
             } else {
-                "分化"
+                (
+                    HedgeMarketRegime::Chop,
+                    "震荡区间，允许双腿挂单".to_string(),
+                )
             };
-            (
-                HedgeMarketRegime::Transition,
-                format!("趋势预警：{} 个币种{dir_cn}联动，保持警惕", self.sync_count),
-            )
-        } else if any_trending {
-            (
-                HedgeMarketRegime::Transition,
-                format!(
-                    "单币趋势过滤：{} 出现单边突破（仅暂停对应币种开仓）",
-                    trending_names.join("/")
-                ),
-            )
-        } else if any_caution {
-            (
-                HedgeMarketRegime::Transition,
-                "短时斜率抬升，观察是否演化为趋势突破".to_string(),
-            )
-        } else {
-            (
-                HedgeMarketRegime::Chop,
-                "震荡区间，允许双腿挂单".to_string(),
-            )
-        };
 
         self.state = next_state;
         self.reason = next_reason.clone();
@@ -592,11 +802,12 @@ fn compute_asset_metrics(ring: &VecDeque<(i64, f64)>, now_ms: i64) -> AssetWindo
     if ring.len() < 2 {
         return AssetWindowMetrics::default();
     }
-    let (ret_6s_bps, _) = window_ret_and_er(ring, now_ms, FAST_WINDOW_MS, 2);
+    let (ret_6s_bps, er_6s) = window_ret_and_er(ring, now_ms, FAST_WINDOW_MS, 2);
     let (ret_30s_bps, er_30s) = window_ret_and_er(ring, now_ms, SHORT_WINDOW_MS, 3);
     let (ret_60s_bps, er_60s) = window_ret_and_er(ring, now_ms, MEDIUM_WINDOW_MS, 3);
 
-    let trending = ret_6s_bps.abs() >= ASSET_6S_BPS_IMPULSE
+    let er_6s_ok = er_6s == 0.0 || er_6s >= FAST_6S_ER_MIN;
+    let trending = (ret_6s_bps.abs() >= ASSET_6S_BPS_IMPULSE && er_6s_ok)
         || (ret_30s_bps.abs() >= ASSET_30S_BPS_TREND && er_30s >= ASSET_30S_ER_TREND)
         || (ret_60s_bps.abs() >= ASSET_60S_BPS_TREND && er_60s >= ASSET_60S_ER_TREND)
         || ret_30s_bps.abs() >= ASSET_30S_BPS_IMPULSE;
@@ -613,9 +824,9 @@ fn compute_asset_metrics(ring: &VecDeque<(i64, f64)>, now_ms: i64) -> AssetWindo
         0
     };
 
-    let fast_sync_dir = if ret_6s_bps >= FAST_SYNC_6S_BPS {
+    let fast_sync_dir = if ret_6s_bps >= FAST_SYNC_6S_BPS && er_6s_ok {
         1
-    } else if ret_6s_bps <= -FAST_SYNC_6S_BPS {
+    } else if ret_6s_bps <= -FAST_SYNC_6S_BPS && er_6s_ok {
         -1
     } else {
         0
@@ -623,6 +834,7 @@ fn compute_asset_metrics(ring: &VecDeque<(i64, f64)>, now_ms: i64) -> AssetWindo
 
     AssetWindowMetrics {
         ret_6s_bps,
+        er_6s,
         ret_30s_bps,
         ret_60s_bps,
         er_30s,
@@ -787,37 +999,96 @@ mod tests {
     fn fast_6s_spot_impulse_and_two_coin_sync_trigger_immediately() {
         let mut guard = HedgeRegimeGuard::new(true, 90);
         let t0 = 1_700_000_000_000i64;
-        // 2-coin 6s sync >= 7bps (ETH +8bps, XRP +8bps in 3s)
+        // Small 6s chop wiggle (+7bps) stays in Chop instead of starving maker fills.
         guard.on_spot("ETH", dec!(3000), t0);
         guard.on_spot("XRP", dec!(2.000), t0);
-        guard.on_spot("ETH", dec!(3002.4), t0 + 3_000);
-        guard.on_spot("XRP", dec!(2.0016), t0 + 3_000);
+        guard.on_spot("ETH", dec!(3002.1), t0 + 2_000);
+        guard.on_spot("XRP", dec!(2.0014), t0 + 2_000);
+        assert_eq!(guard.state(), HedgeMarketRegime::Chop);
+
+        // 2-coin 6s sync >= 10bps (ETH +11bps, XRP +11bps in 3s) -> global TrendShock.
+        guard.on_spot("ETH", dec!(3003.3), t0 + 3_000);
+        guard.on_spot("XRP", dec!(2.0022), t0 + 3_000);
         assert_eq!(guard.state(), HedgeMarketRegime::TrendShock);
         assert!(guard.is_regime_stressed("ETH"));
         assert!(guard.blocks_fresh_entry("SOL", t0 + 3_500).is_some());
 
-        // BTC 6s lead >= 9bps triggers global TrendShock immediately
+        // BTC 6s lead >= 12bps triggers global TrendShock immediately.
         let mut btc_guard = HedgeRegimeGuard::new(true, 90);
         btc_guard.on_spot("BTC", dec!(60000), t0);
-        btc_guard.on_spot("BTC", dec!(60060), t0 + 4_000);
+        btc_guard.on_spot("BTC", dec!(60078), t0 + 4_000);
         assert_eq!(btc_guard.state(), HedgeMarketRegime::TrendShock);
         assert!(btc_guard.blocks_fresh_entry("ETH", t0 + 4_500).is_some());
     }
 
     #[test]
-    fn book_mid_jump_in_5s_triggers_trend_shock_and_ignores_extreme_wings() {
+    fn book_mid_jump_in_5s_isolates_single_asset_and_escalates_on_two_assets() {
         let mut guard = HedgeRegimeGuard::new(true, 90);
         let t0 = 1_700_000_000_000i64;
-        // Extreme wing prices outside [0.15, 0.85] are ignored
+        // Extreme wing prices outside [0.18, 0.82] are ignored.
         guard.on_book_mid("ETH", "tok_wing", dec!(0.05), t0);
-        guard.on_book_mid("ETH", "tok_wing", dec!(0.14), t0 + 2_000);
+        guard.on_book_mid("ETH", "tok_wing", dec!(0.15), t0 + 2_000);
         assert_eq!(guard.state(), HedgeMarketRegime::Chop);
 
-        // Active band mid jump >= 0.06 in 2s triggers TrendShock immediately
+        // Single-asset active band mid jump >= 0.08 isolates ETH (Transition) without
+        // blocking unrelated XRP, and queues a per-asset drain for ETH.
         guard.on_book_mid("ETH", "eth_down", dec!(0.48), t0);
-        guard.on_book_mid("ETH", "eth_down", dec!(0.41), t0 + 2_000);
-        assert_eq!(guard.state(), HedgeMarketRegime::TrendShock);
+        guard.on_book_mid("ETH", "eth_down", dec!(0.39), t0 + 2_000);
+        assert_eq!(guard.state(), HedgeMarketRegime::Transition);
         assert!(guard.is_regime_stressed("ETH"));
-        assert!(guard.blocks_fresh_entry("XRP", t0 + 2_500).is_some());
+        assert!(guard.blocks_fresh_entry("ETH", t0 + 2_500).is_some());
+        assert!(guard.blocks_fresh_entry("XRP", t0 + 2_500).is_none());
+        let asset_drains = guard.take_due_asset_drains();
+        assert_eq!(asset_drains.len(), 1);
+        assert_eq!(asset_drains[0].0, "ETH");
+
+        // Second asset jumping >= 0.08 within the same window escalates to global TrendShock.
+        guard.on_book_mid("SOL", "sol_down", dec!(0.50), t0);
+        guard.on_book_mid("SOL", "sol_down", dec!(0.41), t0 + 2_500);
+        assert_eq!(guard.state(), HedgeMarketRegime::TrendShock);
+        assert!(guard.blocks_fresh_entry("XRP", t0 + 3_000).is_some());
+    }
+
+    #[test]
+    fn unpaired_stress_does_not_self_trigger_early_rescue_and_directional_stress_filters_favorable_moves()
+     {
+        let mut guard = HedgeRegimeGuard::new(true, 90);
+        let t0 = 1_700_000_000_000i64;
+        // Unpaired stress pauses fresh entries (TrendShock) but MUST NOT arm early rescue.
+        guard.on_unpaired_stress(2, 1, t0);
+        assert_eq!(guard.state(), HedgeMarketRegime::TrendShock);
+        assert!(guard.blocks_fresh_entry("ETH", t0 + 1_000).is_some());
+        assert!(!guard.is_asset_adversely_stressed("ETH", true, t0 + 1_000));
+        assert!(!guard.is_asset_adversely_stressed("ETH", false, t0 + 1_000));
+
+        // Real BTC upward breakout (+13bps in 4s): adversely stresses DOWN legs, NOT UP legs.
+        guard.on_spot("BTC", dec!(60000), t0 + 2_000);
+        guard.on_spot("BTC", dec!(60078), t0 + 6_000);
+        assert!(guard.is_asset_adversely_stressed("ETH", false, t0 + 6_500));
+        assert!(!guard.is_asset_adversely_stressed("ETH", true, t0 + 6_500));
+    }
+
+    #[test]
+    fn stepped_hysteresis_and_stale_spot_fail_closed() {
+        let mut guard = HedgeRegimeGuard::new(true, 30);
+        let t0 = 1_700_000_000_000i64;
+        guard.on_spot("BTC", dec!(60000), t0);
+        guard.on_spot("BTC", dec!(60078), t0 + 3_000);
+        assert_eq!(guard.state(), HedgeMarketRegime::TrendShock);
+
+        // Keep spot flat past 30s cooldown: must step down to Transition first (15s dwell).
+        for step in 1..=18 {
+            let ts = t0 + 3_000 + step * 2_000;
+            guard.on_spot("BTC", dec!(60078), ts);
+        }
+        // At t0 + 39s (6s after 30s cooldown ended, inside 15s transition dwell): Transition!
+        assert_eq!(guard.state(), HedgeMarketRegime::Transition);
+
+        // Stale spot > 30s silence blocks fresh entries fail-closed.
+        let t_stale = t0 + 39_000 + 35_000;
+        let err = guard
+            .blocks_fresh_entry("ETH", t_stale)
+            .expect("stale spot must block fresh entries");
+        assert!(err.contains("hedge_regime_spot_stale"), "got: {err}");
     }
 }

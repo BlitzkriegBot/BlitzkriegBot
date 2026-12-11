@@ -193,6 +193,10 @@ impl Core {
                 Ok(()) => {
                     if let Some((strategy, token_id, price)) = meta {
                         if !strategy.starts_with("pair_") {
+                            self.live_toxicity_trackers
+                                .entry(strategy.clone())
+                                .or_default()
+                                .record_live_fill_outcome(false, false);
                             self.shadow_evolution
                                 .record_live_fill_outcome(&strategy, false, false);
                         }
@@ -222,8 +226,9 @@ impl Core {
 
     /// Zero-lag Quote Fade (Cancel-on-Adverse-Spot): whenever raw CEX spot for
     /// `asset` moves adversely past `quote_fade_bps` within 2s, immediately
-    /// cancel resting passive Maker opening BUY orders for that asset before
-    /// slower binary orderbooks get run over by toxic flow.
+    /// cancel resting passive Maker orders (both opening BUYs and resting passive
+    /// SELLs with opposite directional polarity) for that asset before slower
+    /// binary orderbooks get run over by toxic flow.
     pub(crate) fn cancel_adverse_spot_makers(&mut self, asset: &str, now_ms: i64) {
         if self.replay_sched() {
             return;
@@ -237,18 +242,17 @@ impl Core {
         if fade_up.is_none() && fade_dn.is_none() {
             return;
         }
-        let to_cancel: Vec<(String, String, f64)> = self
+        let to_cancel: Vec<(String, String, Side, f64)> = self
             .ome
             .live_orders()
             .into_iter()
             .filter_map(|o| {
                 if !o.status.is_live()
                     || o.cancel_requested
-                    || o.side != Side::Buy
                     || o.mode != FillPolicy::Maker
                     || !o.asset.eq_ignore_ascii_case(asset)
                     || o.strategy.starts_with("pair_")
-                    || crate::risk::is_close_intent(&o.internal_key)
+                    || (o.side == Side::Buy && crate::risk::is_close_intent(&o.internal_key))
                 {
                     return None;
                 }
@@ -256,24 +260,29 @@ impl Core {
                     crate::service::parse_direction(&o.direction),
                     crate::model::SignalDirection::Up
                 );
-                let bps = if is_up { fade_up } else { fade_dn }?;
-                Some((o.order_id.clone(), o.strategy.clone(), bps))
+                // UP Buy / DOWN Sell suffer adverse selection when spot dumps (`fade_up`);
+                // DOWN Buy / UP Sell suffer adverse selection when spot pumps (`fade_dn`).
+                let long_spot_exposure =
+                    (is_up && o.side == Side::Buy) || (!is_up && o.side == Side::Sell);
+                let bps = if long_spot_exposure { fade_up } else { fade_dn }?;
+                Some((o.order_id.clone(), o.strategy.clone(), o.side, bps))
             })
             .collect();
-        for (id, strategy, bps) in to_cancel {
+        for (id, strategy, side, bps) in to_cancel {
             if self.cancel(&id, now_ms).is_ok() {
                 tracing::info!(
                     order = %id,
                     strategy = %strategy,
+                    side = ?side,
                     asset = %asset,
                     adverse_bps = bps,
-                    "quote_fade_adverse_spot: cancelled resting maker BUY ahead of toxic flow"
+                    "quote_fade_adverse_spot: cancelled resting maker order ahead of toxic flow"
                 );
             }
         }
     }
 
-    /// Enqueue a filled opening BUY for 5s post-fill adverse-selection monitoring.
+    /// Enqueue a filled opening Maker BUY for 5s post-fill adverse-selection monitoring.
     pub(crate) fn note_buy_fill_for_toxicity(&mut self, d: &crate::ome::FillDelta, now_ms: i64) {
         if self.replay_sched() || d.side != Side::Buy || d.delta <= Decimal::ZERO {
             return;
@@ -281,7 +290,16 @@ impl Core {
         let Some(order) = self.ome.get(&d.order_id) else {
             return;
         };
-        if order.strategy.starts_with("pair_") || crate::risk::is_close_intent(&order.internal_key)
+        // Restrict adverse-selection toxicity accounting strictly to passive
+        // Maker fills so intentional Taker entries never contaminate Maker stats.
+        let is_maker_fill = match d.role {
+            crate::model::OrderRole::Maker => true,
+            crate::model::OrderRole::Taker | crate::model::OrderRole::MakerThenTaker => false,
+            crate::model::OrderRole::Pending => order.mode == FillPolicy::Maker,
+        };
+        if !is_maker_fill
+            || order.strategy.starts_with("pair_")
+            || crate::risk::is_close_intent(&order.internal_key)
         {
             return;
         }
@@ -300,10 +318,12 @@ impl Core {
 
     /// Post-fill 5s adverse-selection (toxic fill) monitor: checks whether
     /// recently filled Maker opening BUYs immediately dropped >= 0.05 in bid
-    /// within 5s, feeds `shadow_evolution.record_live_fill_outcome`, and pauses
-    /// strategies whose live toxic-fill rate breaches the safety ceiling.
+    /// within 5s on a fresh book, feeds both always-on live trackers and
+    /// `shadow_evolution`, and pauses strategies whose live toxic-fill rate
+    /// breaches the safety ceiling.
     pub(crate) fn run_post_fill_toxicity_watch(&mut self, now_ms: i64) {
         const TOXIC_WATCH_DELAY_MS: i64 = 5_000;
+        const TOXIC_BOOK_FRESH_MS: i64 = 15_000;
         const TOXIC_PAUSE_MS: i64 = 1_800_000;
         let toxic_drop = rust_decimal_macros::dec!(0.05);
 
@@ -316,14 +336,27 @@ impl Core {
             let Some(item) = self.pending_toxicity_checks.pop_front() else {
                 break;
             };
-            let current_bid = self.books.get(&item.token_id).and_then(|b| b.best_bid());
-            let toxic = current_bid.is_some_and(|bid| item.fill_price - bid >= toxic_drop);
+            let Some(bid) = self.books.get(&item.token_id).and_then(|b| {
+                let fresh = b.received_ms <= 0
+                    || now_ms.saturating_sub(b.received_ms) <= TOXIC_BOOK_FRESH_MS;
+                fresh.then(|| b.best_bid()).flatten()
+            }) else {
+                continue;
+            };
+            let toxic = item.fill_price - bid >= toxic_drop;
+            let live_alert = {
+                let tracker = self
+                    .live_toxicity_trackers
+                    .entry(item.strategy.clone())
+                    .or_default();
+                tracker.record_live_fill_outcome(true, toxic);
+                tracker.toxic_fill_alert(10, rust_decimal_macros::dec!(0.40))
+            };
             self.shadow_evolution
                 .record_live_fill_outcome(&item.strategy, true, toxic);
             if toxic
-                && let Some(alert_reason) =
-                    self.shadow_evolution.calibration_alert_for(&item.strategy)
-                && alert_reason.starts_with("toxic_fill_rate_high")
+                && let Some(alert_reason) = live_alert
+                    .or_else(|| self.shadow_evolution.toxic_fill_alert_for(&item.strategy))
             {
                 let until = now_ms.saturating_add(TOXIC_PAUSE_MS);
                 let prev = self

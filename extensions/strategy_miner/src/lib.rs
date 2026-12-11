@@ -147,30 +147,52 @@ mod tests {
         let dir = temp_dir("stone_prune");
         let lua_dir = dir.join("strategies_lua");
         fs::create_dir_all(lua_dir.join("winner_strat")).unwrap();
+        fs::create_dir_all(lua_dir.join("lucky_small_strat")).unwrap();
         fs::create_dir_all(lua_dir.join("loser_strat")).unwrap();
+
+        let mut trade_lines = Vec::new();
+        // 30 trades for winner_strat: 22 wins (+0.80), 8 losses (-0.30) => net +15.2, high t-stat
+        for i in 0..30 {
+            let pnl = if i % 4 == 0 && i < 32 { -0.30 } else { 0.80 };
+            trade_lines.push(serde_json::json!({ "strategy": "winner_strat", "netPnlUsd": pnl }));
+        }
+        // Only 5 trades for lucky_small_strat: must be rejected by default min_trades=30
+        for _ in 0..5 {
+            trade_lines
+                .push(serde_json::json!({ "strategy": "lucky_small_strat", "netPnlUsd": 1.0 }));
+        }
+        trade_lines.push(serde_json::json!({ "strategy": "loser_strat", "netPnlUsd": -3.1 }));
 
         let report_path = dir.join("report.json");
         let report = serde_json::json!({
             "strategies": [
-                { "name": "winner_strat", "enabled": true, "closedTrades": 5, "wins": 4, "losses": 1, "netPnlUsd": 4.2, "feesUsd": 0.0, "ordersRejected": 0 },
-                { "name": "loser_strat", "enabled": true, "closedTrades": 5, "wins": 1, "losses": 4, "netPnlUsd": -3.1, "feesUsd": 0.0, "ordersRejected": 0 }
+                { "name": "winner_strat", "enabled": true, "closedTrades": 30, "wins": 22, "losses": 8, "netPnlUsd": 15.2, "feesUsd": 0.0, "ordersRejected": 0 },
+                { "name": "lucky_small_strat", "enabled": true, "closedTrades": 5, "wins": 5, "losses": 0, "netPnlUsd": 5.0, "feesUsd": 0.0, "ordersRejected": 0 },
+                { "name": "loser_strat", "enabled": true, "closedTrades": 30, "wins": 10, "losses": 20, "netPnlUsd": -3.1, "feesUsd": 0.0, "ordersRejected": 0 }
             ],
-            "tradeLines": [
-                { "strategy": "winner_strat", "netPnlUsd": 1.5 },
-                { "strategy": "winner_strat", "netPnlUsd": -0.5 },
-                { "strategy": "winner_strat", "netPnlUsd": 3.2 },
-                { "strategy": "loser_strat", "netPnlUsd": -3.1 }
-            ]
+            "tradeLines": trade_lines
         });
         fs::write(&report_path, serde_json::to_string(&report).unwrap()).unwrap();
 
         let gate = AcceptanceGate::default();
+        assert_eq!(gate.min_trades, 30);
+        assert!(gate.min_t_stat >= 1.96);
         let metrics = parse_stone_report(&report_path, &gate).unwrap();
-        assert_eq!(metrics.len(), 2);
+        assert_eq!(metrics.len(), 3);
+        let win_m = metrics
+            .iter()
+            .find(|m| m.strategy == "winner_strat")
+            .unwrap();
         assert!(
-            metrics
+            win_m.passed_gate,
+            "winner rejected: {:?}",
+            win_m.reject_reason
+        );
+        assert!(win_m.t_stat >= 1.96);
+        assert!(
+            !metrics
                 .iter()
-                .find(|m| m.strategy == "winner_strat")
+                .find(|m| m.strategy == "lucky_small_strat")
                 .unwrap()
                 .passed_gate
         );
@@ -183,9 +205,48 @@ mod tests {
         );
 
         let pruned = prune_failed_candidates(&lua_dir, &metrics).unwrap();
-        assert_eq!(pruned, vec!["loser_strat".to_string()]);
+        assert!(pruned.contains(&"lucky_small_strat".to_string()));
+        assert!(pruned.contains(&"loser_strat".to_string()));
         assert!(lua_dir.join("winner_strat").exists());
+        assert!(!lua_dir.join("lucky_small_strat").exists());
         assert!(!lua_dir.join("loser_strat").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chronological_oos_split_separates_train_and_holdout_rounds() {
+        let dir = temp_dir("oos_split");
+        let corpus = dir.join("corpus.jsonl");
+        let train = dir.join("train.jsonl");
+        let oos = dir.join("oos.jsonl");
+        let mut content = String::new();
+        for r in 0..10 {
+            content.push_str(&format!(
+                "{{\"k\":\"round\",\"ts\":{},\"m\":[]}}\n",
+                r * 300_000
+            ));
+            content.push_str(&format!(
+                "{{\"k\":\"spot\",\"ts\":{},\"a\":\"BTC\",\"p\":60000}}\n",
+                r * 300_000 + 1000
+            ));
+        }
+        fs::write(&corpus, content).unwrap();
+        assert!(pipeline::split_corpus_train_oos(&corpus, &train, &oos).unwrap());
+        let train_lines: Vec<String> = fs::read_to_string(&train)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        let oos_lines: Vec<String> = fs::read_to_string(&oos)
+            .unwrap()
+            .lines()
+            .map(String::from)
+            .collect();
+        // 70% of 10 rounds = 7 rounds (14 lines) in Train, 3 rounds (6 lines) in OOS
+        assert_eq!(train_lines.len(), 14);
+        assert_eq!(oos_lines.len(), 6);
+        assert!(train_lines.last().unwrap().contains("1801000"));
+        assert!(oos_lines.first().unwrap().contains("2100000"));
         let _ = fs::remove_dir_all(&dir);
     }
 

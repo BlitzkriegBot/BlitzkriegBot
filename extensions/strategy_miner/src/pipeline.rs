@@ -25,8 +25,9 @@ use crate::stone_verifier::{
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Configuration for a Strategy Mining Engine run or continuous self-iterating daemon.
@@ -135,6 +136,57 @@ fn resolve_corpus_path(cfg: &MiningConfig) -> Result<PathBuf> {
     anyhow::bail!("either --corpus or --archive-dir must be provided")
 }
 
+/// Chronologically partition a JSONL corpus into 70% Train (pre-screening) and
+/// 30% Out-Of-Sample holdout (authoritative Stone verification) along round
+/// boundaries so mined candidates are never validated on the same rounds they
+/// were selected on. Returns `Ok(false)` when fewer than 4 rounds exist.
+pub fn split_corpus_train_oos(
+    corpus_path: &Path,
+    train_out: &Path,
+    oos_out: &Path,
+) -> Result<bool> {
+    let f = File::open(corpus_path)
+        .with_context(|| format!("open corpus for OOS split {}", corpus_path.display()))?;
+    let lines: Vec<String> = BufReader::new(f)
+        .lines()
+        .map_while(Result::ok)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let round_indices: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            (v.get("k").and_then(|k| k.as_str()) == Some("round")).then_some(idx)
+        })
+        .collect();
+    if round_indices.len() < 4 {
+        return Ok(false);
+    }
+    let split_round = ((round_indices.len() * 70) / 100)
+        .max(2)
+        .min(round_indices.len() - 1);
+    let split_line = round_indices[split_round];
+    if let Some(p) = train_out.parent() {
+        fs::create_dir_all(p)?;
+    }
+    if let Some(p) = oos_out.parent() {
+        fs::create_dir_all(p)?;
+    }
+    let mut train_w = BufWriter::new(File::create(train_out)?);
+    let mut oos_w = BufWriter::new(File::create(oos_out)?);
+    for (idx, line) in lines.iter().enumerate() {
+        if idx < split_line {
+            writeln!(train_w, "{line}")?;
+        } else {
+            writeln!(oos_w, "{line}")?;
+        }
+    }
+    train_w.flush()?;
+    oos_w.flush()?;
+    Ok(true)
+}
+
 /// Execute one full self-mining, verification, and closed-loop registration cycle.
 pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     fs::create_dir_all(&cfg.state_dir)?;
@@ -152,9 +204,22 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         None
     };
 
-    // 2. Corpus ingestion & regime profiling
+    // 2. Corpus ingestion & chronological 70/30 Train/OOS split
     let corpus_path = resolve_corpus_path(cfg)?;
-    let parsed = parse_corpus(&corpus_path, cfg.round_sec)?;
+    let train_corpus_path = cfg.state_dir.join(format!("cycle-{cycle_seq}-train.jsonl"));
+    let oos_corpus_path = cfg.state_dir.join(format!("cycle-{cycle_seq}-oos.jsonl"));
+    let has_oos_split = split_corpus_train_oos(&corpus_path, &train_corpus_path, &oos_corpus_path)?;
+    let screen_corpus = if has_oos_split {
+        &train_corpus_path
+    } else {
+        &corpus_path
+    };
+    let verify_corpus = if has_oos_split {
+        &oos_corpus_path
+    } else {
+        &corpus_path
+    };
+    let parsed = parse_corpus(screen_corpus, cfg.round_sec)?;
 
     // 3. Evolutionary candidate pool: seed library + mutated champions
     let mut pool: Vec<StrategyGenome> = seed_genomes();
@@ -212,7 +277,7 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         let batch_report_dir = cfg.state_dir.join(format!("cycle-{cycle_seq}-stone"));
         let metrics = verify_candidates_with_stone(&StoneVerifyJob {
             blitzkrieg_bin: &cfg.blitzkrieg_bin,
-            corpus_path: &corpus_path,
+            corpus_path: verify_corpus,
             lua_strategy_dir: &cfg.lua_strategy_dir,
             candidate_names: &candidate_names,
             round_sec: cfg.round_sec,

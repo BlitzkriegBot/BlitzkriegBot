@@ -90,6 +90,18 @@ impl Core {
         for (account_id, keys) in &settings {
             let account_id_owned = account_id.clone();
             let id = blitzkrieg_market_api::AccountId::from(account_id.as_str());
+            if let Some(raw) = keys.get("quant.peak_equity_usd")
+                && let Ok(peak) = raw.trim().parse::<Decimal>()
+                && peak > Decimal::ZERO
+            {
+                let entry = self
+                    .account_peak_equity
+                    .entry(account_id_owned.clone())
+                    .or_insert(Decimal::ZERO);
+                if peak > *entry {
+                    *entry = peak;
+                }
+            }
             if let Some(raw) = keys.get(TRADING_WINDOWS_SETTING) {
                 match serde_json::from_str::<crate::risk::trading_window::AccountTradingWindows>(
                     raw,

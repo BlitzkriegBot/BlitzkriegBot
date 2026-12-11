@@ -197,7 +197,7 @@ impl Core {
     pub fn confirm_live(&mut self, id: &str, now_ms: i64) -> CoreResult<()> {
         if let Some(o) = self.ome.get(id).cloned() {
             self.ome.mark_live(id, now_ms)?;
-            // Release reservation only on fill/cancel; keep it while resting.
+            self.record_live_confirm_rtt(o.submitted_at_ms, now_ms);
             self.emit_order(id);
             // The venue just accepted an order from us: capability proven for
             // this instant, so the failure streak and this intent's cooldown
@@ -1389,6 +1389,19 @@ impl Core {
                     None => {}
                 }
             }
+        }
+    }
+
+    /// Measure real live venue placement round-trip latency and feed both
+    /// Shadow Evolution twin delay calibration and Slow-MM RTT tracking.
+    fn record_live_confirm_rtt(&mut self, submitted_at_ms: i64, now_ms: i64) {
+        if self.replay_sched() || submitted_at_ms <= 0 || now_ms <= submitted_at_ms {
+            return;
+        }
+        let rtt_ms = now_ms.saturating_sub(submitted_at_ms);
+        if rtt_ms <= 15_000 {
+            self.shadow_evolution.record_order_rtt(rtt_ms);
+            self.slow_mm.record_measured_rtt_ms(rtt_ms as u64);
         }
     }
 }

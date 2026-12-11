@@ -150,6 +150,10 @@ impl Variant {
         self.replay.on_kline(kline);
     }
 
+    pub fn on_spot(&mut self, asset: &str, price: Decimal, now_ms: i64) {
+        self.replay.on_spot(asset, price, now_ms);
+    }
+
     pub fn on_tick(&mut self, ctx: &ShadowTickCtx<'_>) -> bool {
         self.replay.on_tick(ctx)
     }
@@ -214,6 +218,14 @@ impl VariantSet {
         for v in self.variants.iter_mut() {
             if !v.crashed {
                 v.on_kline(kline);
+            }
+        }
+    }
+
+    pub fn on_spot(&mut self, asset: &str, price: Decimal, now_ms: i64) {
+        for v in self.variants.iter_mut() {
+            if !v.crashed {
+                v.on_spot(asset, price, now_ms);
             }
         }
     }

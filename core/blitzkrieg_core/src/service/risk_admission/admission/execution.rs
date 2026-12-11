@@ -712,15 +712,70 @@ impl Core {
             .ok();
             return;
         }
+        let model = self.config.fill_model;
+        let book_seq = self
+            .book_snapshot_seq
+            .get(&order.token_id)
+            .copied()
+            .unwrap_or(0);
+        // Under strict TradeThrough + maker_latency_ms > 0, reject post-only
+        // entries that arrive at the venue crossing the book after wire delay
+        // (matching Polymarket/Kalshi post-only arrival physics).
+        if model.maker_fill_rule == crate::sim::MakerFillRule::TradeThrough
+            && model.maker_latency_ms > 0
+            && order.filled_size <= Decimal::ZERO
+            && !is_close_intent(&order.internal_key)
+        {
+            if now_ms < model.maker_eligible_at_ms(order.submitted_at_ms) {
+                return;
+            }
+            if !self.maker_arrival_checked.contains(&order.order_id) {
+                if self.maker_arrival_checked.len() > 512 {
+                    self.maker_arrival_checked
+                        .retain(|oid| self.ome.get(oid).is_some_and(|o| o.status.is_live()));
+                }
+                self.maker_arrival_checked.insert(order.order_id.clone());
+                if book.crosses(&order) {
+                    let side_word = if order.side == Side::Buy {
+                        "buy"
+                    } else {
+                        "sell"
+                    };
+                    self.reject_live_result(
+                        id,
+                        Some(CoreError::new(
+                            CoreErrorCode::WouldCross,
+                            format!(
+                                "post-only order would cross on arrival after {}ms maker latency: {side_word} {} @ {}",
+                                model.maker_latency_ms, order.size, order.price
+                            ),
+                        )),
+                        now_ms,
+                    )
+                    .ok();
+                    return;
+                }
+                // Just arrived and rested passively; wait for a subsequent book
+                // tick to trade through our resting quote.
+                return;
+            }
+        }
         // #862: the maker crossing rule is the fill model's, judged HERE and
         // nowhere else — `Touch` is the historic reach-the-limit fill,
         // `TradeThrough` waits for the market to go strictly through the
         // resting price (a touch says nothing about queue position).
-        let crossed = match self.config.fill_model.maker_fill_rule {
+        let crossed = match model.maker_fill_rule {
             crate::sim::MakerFillRule::Touch => book.crosses(&order),
             crate::sim::MakerFillRule::TradeThrough => book.trades_through(&order),
         };
         if !crossed {
+            return;
+        }
+        // Prevent a resting maker from double-filling the exact same unchanged
+        // book snapshot across multiple ticks before a fresh L2 update arrives.
+        if book_seq > 0
+            && self.maker_last_fill_book_seq.get(&order.order_id).copied() == Some(book_seq)
+        {
             return;
         }
         // The size cap reads the same book through the same rule the fill
@@ -732,7 +787,7 @@ impl Core {
         // the pierced volume (the acceptance saw 50 shares fill against a
         // strictly-pierced depth of 1). Touch keeps the at-or-through depth
         // (`crosses` fills on the touch).
-        let depth = match self.config.fill_model.maker_fill_rule {
+        let depth = match model.maker_fill_rule {
             crate::sim::MakerFillRule::Touch => book.marketable_depth(order.side, order.price),
             crate::sim::MakerFillRule::TradeThrough => {
                 book.strict_trade_through_depth(order.side, order.price)
@@ -742,7 +797,6 @@ impl Core {
         //  - latency: the order cannot be hit before the venue could have it;
         //  - fill probability: a crossing does not guarantee a fill (queue
         //    position) — a deterministic per-order draw keeps replays exact.
-        let model = self.config.fill_model;
         if now_ms < model.maker_eligible_at_ms(order.submitted_at_ms) {
             return;
         }
@@ -765,6 +819,13 @@ impl Core {
             // (#180/#184 rather than a bare Event::Error).
             tracing::error!(order = id, error = %e, "maker fill could not be applied");
             self.emit_error_at(e, now_ms);
+        } else if book_seq > 0 {
+            if self.maker_last_fill_book_seq.len() > 512 {
+                self.maker_last_fill_book_seq
+                    .retain(|oid, _| self.ome.get(oid).is_some_and(|o| o.status.is_live()));
+            }
+            self.maker_last_fill_book_seq
+                .insert(order.order_id, book_seq);
         }
     }
 }

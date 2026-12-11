@@ -864,6 +864,64 @@ impl Core {
             hedge_config.regime_gate_enabled,
             hedge_config.regime_cooldown_sec,
         );
+        let mut boot_strategy_accounting: HashMap<String, StrategyAccounting> = HashMap::new();
+        let mut boot_recent_verified_trades: HashMap<
+            String,
+            std::collections::VecDeque<crate::trade::TradeRecord>,
+        > = HashMap::new();
+        let mut boot_lifecycle_registry =
+            crate::lifecycle_gate::StrategyLifecycleRegistry::default();
+        let boot_hydrate_ms = now_ms();
+        if let Some(log) = trade_log.as_ref() {
+            use crate::contracts::trades::{TradeRead, TradeScope};
+            if let Some(page_size) = std::num::NonZeroU32::new(500) {
+                let mut offset: u64 = 0;
+                loop {
+                    match log.load_trades(TradeScope::AllAccounts, offset, page_size) {
+                        Ok(rows) if !rows.is_empty() => {
+                            let count = rows.len() as u64;
+                            for rec in rows {
+                                let acc = boot_strategy_accounting
+                                    .entry(strategy_acc_key(&rec.strategy, rec.account_id.as_str()))
+                                    .or_default();
+                                acc.closed_trades += 1;
+                                if rec.net_pnl_usd >= Decimal::ZERO {
+                                    acc.wins += 1;
+                                } else {
+                                    acc.losses += 1;
+                                }
+                                acc.fees_usd += rec.fees_usd;
+                                acc.net_pnl_usd += rec.net_pnl_usd;
+                                let hist = boot_recent_verified_trades
+                                    .entry(rec.strategy.clone())
+                                    .or_default();
+                                if hist.len() < 200 {
+                                    hist.push_front(rec);
+                                }
+                            }
+                            offset += count;
+                            if count < u64::from(page_size.get()) {
+                                break;
+                            }
+                        }
+                        Ok(_) => break,
+                        Err(e) => {
+                            tracing::warn!(
+                                error = ?e,
+                                "boot strategy_accounting hydration skipped due to trade log read error"
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+            for (strategy, hist) in &boot_recent_verified_trades {
+                let slice: Vec<crate::trade::TradeRecord> = hist.iter().cloned().collect();
+                let _ =
+                    boot_lifecycle_registry.evaluate_and_apply(strategy, &slice, boot_hydrate_ms);
+            }
+        }
+
         let mut core = Self {
             intent_ledger,
             risk: RiskGate::new(config.risk.clone()),
@@ -960,51 +1018,7 @@ impl Core {
             started_at_ms: now_ms(),
             notify,
             event_archive,
-            strategy_accounting: {
-                let mut map: HashMap<String, StrategyAccounting> = HashMap::new();
-                if let Some(log) = trade_log.as_ref() {
-                    use crate::contracts::trades::{TradeRead, TradeScope};
-                    if let Some(page_size) = std::num::NonZeroU32::new(500) {
-                        let mut offset: u64 = 0;
-                        loop {
-                            match log.load_trades(TradeScope::AllAccounts, offset, page_size) {
-                                Ok(rows) if !rows.is_empty() => {
-                                    let count = rows.len() as u64;
-                                    for rec in rows {
-                                        let acc = map
-                                            .entry(strategy_acc_key(
-                                                &rec.strategy,
-                                                rec.account_id.as_str(),
-                                            ))
-                                            .or_default();
-                                        acc.closed_trades += 1;
-                                        if rec.net_pnl_usd >= Decimal::ZERO {
-                                            acc.wins += 1;
-                                        } else {
-                                            acc.losses += 1;
-                                        }
-                                        acc.fees_usd += rec.fees_usd;
-                                        acc.net_pnl_usd += rec.net_pnl_usd;
-                                    }
-                                    offset += count;
-                                    if count < u64::from(page_size.get()) {
-                                        break;
-                                    }
-                                }
-                                Ok(_) => break,
-                                Err(e) => {
-                                    tracing::warn!(
-                                        error = ?e,
-                                        "boot strategy_accounting hydration skipped due to trade log read error"
-                                    );
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                map
-            },
+            strategy_accounting: boot_strategy_accounting,
             virtual_accounts,
             place_cooldowns: HashMap::new(),
             escalation_skips: HashSet::new(),
@@ -1090,9 +1104,13 @@ impl Core {
             fair_value_engine: crate::fair_value::AsianFairValueEngine::default(),
             pending_toxicity_checks: std::collections::VecDeque::with_capacity(64),
             toxic_paused_until_ms: HashMap::new(),
-            lifecycle_registry: crate::lifecycle_gate::StrategyLifecycleRegistry::default(),
-            recent_verified_trades: HashMap::new(),
+            lifecycle_registry: boot_lifecycle_registry,
+            recent_verified_trades: boot_recent_verified_trades,
             account_peak_equity: HashMap::new(),
+            live_toxicity_trackers: HashMap::new(),
+            book_snapshot_seq: HashMap::new(),
+            maker_last_fill_book_seq: HashMap::new(),
+            maker_arrival_checked: HashSet::new(),
         };
         // 操作者裁决 2026-11-14（#1199 第六轮）：库在装配里打开即安装——
         // 风控行、退出纪律、账户设置与进化开关句柄全部来自同一连接。

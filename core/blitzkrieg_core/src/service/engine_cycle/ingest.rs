@@ -41,8 +41,18 @@ impl Core {
             a.record_at(at, &ev);
         }
         match &ev {
-            crate::engine::DataEvent::Book { token_id, .. } => {
+            crate::engine::DataEvent::Book {
+                token_id,
+                now_ms: event_ts,
+                ..
+            } => {
                 self.stats.books += 1;
+                if !self.replay_sched() && *event_ts > 0 && now_ms > *event_ts {
+                    let lag_ms = now_ms.saturating_sub(*event_ts);
+                    if lag_ms <= 5_000 {
+                        self.shadow_evolution.record_ws_lag(lag_ms);
+                    }
+                }
                 // 探针（任务二 1-3）：一次行情 tick。venue 拿得到就带，
                 // 拿不到记空标签（untagged）。纯内存 insert——回放性能
                 // 影响可忽略，且不改变任何既有语义。
@@ -56,8 +66,17 @@ impl Core {
             }
             // 盘口批次原子化：批次是 N 本书的合体 —— 每本各计一次 books（与
             // 逐事件路径同口径），一次唤醒（引擎在批次后只应评估一次）。
-            crate::engine::DataEvent::Books { books, .. } => {
+            crate::engine::DataEvent::Books {
+                books,
+                now_ms: event_ts,
+            } => {
                 self.stats.books += books.len() as u64;
+                if !self.replay_sched() && *event_ts > 0 && now_ms > *event_ts {
+                    let lag_ms = now_ms.saturating_sub(*event_ts);
+                    if lag_ms <= 5_000 {
+                        self.shadow_evolution.record_ws_lag(lag_ms);
+                    }
+                }
                 // 探针（任务二 1-3）：批内每本都是一次行情 tick（与逐事件
                 // 路径同口径）。
                 for (token, _, _) in books {
@@ -70,8 +89,18 @@ impl Core {
                     self.fast_path.fast_eval_wake = true;
                 }
             }
-            crate::engine::DataEvent::TopOfBook { token_id, .. } => {
+            crate::engine::DataEvent::TopOfBook {
+                token_id,
+                now_ms: event_ts,
+                ..
+            } => {
                 self.stats.tops += 1;
+                if !self.replay_sched() && *event_ts > 0 && now_ms > *event_ts {
+                    let lag_ms = now_ms.saturating_sub(*event_ts);
+                    if lag_ms <= 5_000 {
+                        self.shadow_evolution.record_ws_lag(lag_ms);
+                    }
+                }
                 let venue = self.venue_of_token(token_id);
                 self.probe_health
                     .probe_ticks
@@ -409,6 +438,8 @@ impl Core {
                         },
                     );
                 }
+                let seq = self.book_snapshot_seq.entry(token_id.clone()).or_insert(0);
+                *seq = seq.saturating_add(1);
                 MirroredTokens::One(token_id.as_str())
             }
             // 盘口批次原子化：整批按事件顺序逐本镜像（每本自己的批次时间戳
@@ -451,6 +482,8 @@ impl Core {
                             },
                         );
                     }
+                    let seq = self.book_snapshot_seq.entry(token_id.clone()).or_insert(0);
+                    *seq = seq.saturating_add(1);
                 }
                 MirroredTokens::Many(books.iter().map(|(t, _, _)| t.as_str()).collect())
             }
@@ -507,6 +540,8 @@ impl Core {
                             },
                         );
                     }
+                    let seq = self.book_snapshot_seq.entry(token_id.clone()).or_insert(0);
+                    *seq = seq.saturating_add(1);
                     MirroredTokens::One(token_id.as_str())
                 } else {
                     MirroredTokens::None
@@ -608,8 +643,14 @@ impl Core {
                 crate::engine::DataEvent::RoundMarkets { markets, now_ms: t } => {
                     Some(ShadowFeed::Round(markets.clone(), *t))
                 }
-                crate::engine::DataEvent::Spot { asset, price, .. } => {
-                    self.shadow_evolution_on_spot(asset, *price);
+                crate::engine::DataEvent::Spot {
+                    asset,
+                    price,
+                    now_ms: t,
+                    ..
+                } => {
+                    let spot_ts = if *t > 0 { *t } else { now_ms };
+                    self.shadow_evolution_on_spot_at(asset, *price, spot_ts);
                     None
                 }
                 _ => None,
@@ -773,6 +814,8 @@ impl Core {
                     },
                 );
             }
+            let seq = self.book_snapshot_seq.entry(token_id.clone()).or_insert(0);
+            *seq = seq.saturating_add(1);
         }
         for (token_id, _, _) in &books {
             if !self.fast_path.fast_dirty_tokens.contains(token_id) {

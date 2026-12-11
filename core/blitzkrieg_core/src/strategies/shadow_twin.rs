@@ -88,6 +88,13 @@ impl EngineStrategyShadow {
         self.inner.on_kline(kline);
     }
 
+    /// Forward a live/replay spot price update into the twin strategy so
+    /// spot-driven Lua strategies (e.g. fair-value dislocation) receive the
+    /// exact same underlying price stream as live execution.
+    pub fn on_spot(&mut self, asset: &str, price: Decimal, now_ms: i64) {
+        self.inner.on_spot(asset, price, now_ms);
+    }
+
     /// A new round: reset the twin's per-round state and seed multi-token books.
     pub fn on_round(
         &mut self,
@@ -255,6 +262,8 @@ struct RestingMakerEntry {
     placed_at_ms: i64,
     execute_at_ms: i64,
     expires_at_ms: i64,
+    activated: bool,
+    cancel_at_ms: Option<i64>,
 }
 
 /// One virtual variant: a strategy twin driven tick-by-tick with the shared exit
@@ -306,6 +315,10 @@ impl TwinReplay {
 
     pub fn on_kline(&mut self, kline: &crate::kline::Kline) {
         self.twin.on_kline(kline);
+    }
+
+    pub fn on_spot(&mut self, asset: &str, price: Decimal, now_ms: i64) {
+        self.twin.on_spot(asset, price, now_ms);
     }
 
     pub fn take_closed_details(&mut self) -> Vec<ClosedTwinTrade> {
@@ -389,35 +402,77 @@ impl TwinReplay {
         }
 
         // Advance any resting passive Maker order under strict TradeThrough
-        // physics (`best_ask < limit_price`, 0% maker fee, 15s stale TTL, and
-        // 0.04 runaway-drift cancellation matching live sweeps).
+        // physics (`best_ask < limit_price`, 0% maker fee, arrival-time post-only
+        // rejection, PendingCancel in-flight adverse fill race, 15s stale TTL,
+        // and 0.04 runaway-drift cancellation matching live sweeps).
         if !self.open.contains_key(token)
-            && let Some(maker) = self.resting_makers.get(token).cloned()
+            && let Some(mut maker) = self.resting_makers.get(token).cloned()
         {
-            let stale = ctx.now_ms.saturating_sub(maker.placed_at_ms) >= MAKER_RESTING_TTL_MS;
-            let runaway = ctx.book.best_bid > Decimal::ZERO
-                && ctx.book.best_bid >= maker.limit_price + MAKER_ADVERSE_DRIFT;
-            let expired = maker.expires_at_ms > 0 && ctx.now_ms >= maker.expires_at_ms;
-            if stale || runaway || expired {
+            if !maker.activated {
+                if ctx.now_ms >= maker.execute_at_ms {
+                    let expired = maker.expires_at_ms > 0 && ctx.now_ms >= maker.expires_at_ms;
+                    let would_cross_on_arrival =
+                        ctx.book.best_ask > Decimal::ZERO && maker.limit_price >= ctx.book.best_ask;
+                    if expired || would_cross_on_arrival {
+                        self.resting_makers.remove(token);
+                    } else {
+                        maker.activated = true;
+                        self.resting_makers.insert(token.to_string(), maker);
+                    }
+                }
+            } else if maker.cancel_at_ms.is_some_and(|t| ctx.now_ms >= t) {
                 self.resting_makers.remove(token);
-            } else if ctx.now_ms >= maker.execute_at_ms
-                && ctx.book.best_ask > Decimal::ZERO
-                && ctx.book.best_ask < maker.limit_price
-            {
-                self.resting_makers.remove(token);
-                self.open.insert(
-                    token.to_string(),
-                    TwinPosition {
-                        entry_price: maker.limit_price,
-                        entry_fee_usd: Decimal::ZERO,
-                        shares: TWIN_SHARES,
-                        entered_at_ms: ctx.now_ms,
-                        expires_at_ms: maker.expires_at_ms,
-                        mfe: Decimal::ZERO,
-                        mae: Decimal::ZERO,
-                        state: ExitState::new(maker.limit_price, ctx.now_ms),
-                    },
-                );
+            } else {
+                let stale = ctx.now_ms.saturating_sub(maker.placed_at_ms) >= MAKER_RESTING_TTL_MS;
+                let runaway = ctx.book.best_bid > Decimal::ZERO
+                    && ctx.book.best_bid >= maker.limit_price + MAKER_ADVERSE_DRIFT;
+                let expired = maker.expires_at_ms > 0 && ctx.now_ms >= maker.expires_at_ms;
+                let mut cancelled_immediately = false;
+                if maker.cancel_at_ms.is_none() && (stale || runaway || expired) {
+                    if self.exec_delay_ms > 0 {
+                        maker.cancel_at_ms = Some(ctx.now_ms.saturating_add(self.exec_delay_ms));
+                        self.resting_makers.insert(token.to_string(), maker.clone());
+                    } else {
+                        self.resting_makers.remove(token);
+                        cancelled_immediately = true;
+                    }
+                }
+                if !cancelled_immediately
+                    && ctx.now_ms >= maker.execute_at_ms
+                    && ctx.book.best_ask > Decimal::ZERO
+                    && ctx.book.best_ask < maker.limit_price
+                {
+                    let fillable_shares = if ctx.book.asks.is_empty() {
+                        TWIN_SHARES
+                    } else {
+                        let strict_depth: Decimal = ctx
+                            .book
+                            .asks
+                            .iter()
+                            .filter(|(p, s)| {
+                                *p > Decimal::ZERO && *p < maker.limit_price && *s > Decimal::ZERO
+                            })
+                            .map(|(_, s)| *s)
+                            .sum();
+                        TWIN_SHARES.min(strict_depth)
+                    };
+                    if fillable_shares > Decimal::ZERO {
+                        self.resting_makers.remove(token);
+                        self.open.insert(
+                            token.to_string(),
+                            TwinPosition {
+                                entry_price: maker.limit_price,
+                                entry_fee_usd: Decimal::ZERO,
+                                shares: fillable_shares,
+                                entered_at_ms: ctx.now_ms,
+                                expires_at_ms: maker.expires_at_ms,
+                                mfe: Decimal::ZERO,
+                                mae: Decimal::ZERO,
+                                state: ExitState::new(maker.limit_price, ctx.now_ms),
+                            },
+                        );
+                    }
+                }
             }
         }
 
@@ -541,6 +596,8 @@ impl TwinReplay {
                             placed_at_ms: ctx.now_ms,
                             execute_at_ms: ctx.now_ms + self.exec_delay_ms,
                             expires_at_ms,
+                            activated: self.exec_delay_ms == 0,
+                            cancel_at_ms: None,
                         });
                 }
             } else if self.exec_delay_ms > 0 {
@@ -1107,5 +1164,83 @@ mod tests {
         let trades = rp.windowed_trades(300_000, 91_000);
         assert_eq!(trades.len(), 1);
         assert_eq!(trades[0].1, (Decimal::ONE - dec!(0.85)) * TWIN_SHARES);
+    }
+
+    #[test]
+    fn maker_arrival_post_only_rejects_crossed_book_and_spot_reaches_twin() {
+        use std::sync::{Arc, Mutex};
+        struct SpotCaptureMaker {
+            token: String,
+            bid: Decimal,
+            spots: Arc<Mutex<Vec<(String, Decimal, i64)>>>,
+        }
+        impl EngineStrategy for SpotCaptureMaker {
+            fn name(&self) -> &str {
+                "spot_maker"
+            }
+            fn entry_maker(&self) -> bool {
+                true
+            }
+            fn on_book(&mut self, _: &str, _: &OrderbookSnapshot, _: i64) {}
+            fn on_round(&mut self, _: i64, _: i64, _: i64) {}
+            fn on_spot(&mut self, asset: &str, price: Decimal, now_ms: i64) {
+                self.spots
+                    .lock()
+                    .unwrap()
+                    .push((asset.to_string(), price, now_ms));
+            }
+            fn find_candidates(&mut self, _: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+                vec![TradeSignal {
+                    strategy: self.name().into(),
+                    account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.into(),
+                    asset: "BTC".into(),
+                    direction: SignalDirection::Up,
+                    token_id: self.token.clone(),
+                    condition_id: "c1".into(),
+                    price: self.bid,
+                    shares: None,
+                    reason: "spot-maker".into(),
+                    pair: None,
+                }]
+            }
+        }
+        let spots = Arc::new(Mutex::new(Vec::new()));
+        let m = market("t", "t-dn");
+        let mut rp = TwinReplay::new(
+            Box::new(SpotCaptureMaker {
+                token: "t".to_string(),
+                bid: dec!(0.50),
+                spots: Arc::clone(&spots),
+            }),
+            &ExitConfig::default(),
+        );
+        rp.set_exec_delay_ms(200);
+        rp.on_spot("BTC", dec!(65000), 1_000);
+        assert_eq!(spots.lock().unwrap().len(), 1);
+        assert_eq!(spots.lock().unwrap()[0], ("BTC".into(), dec!(65000), 1_000));
+
+        // Submit post-only bid 0.50 while ask = 0.52 (rests in flight, activates at 1_200).
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.49, 100)], &[(0.52, 100)]),
+            1,
+            280,
+            1_000,
+        ));
+        // By arrival time (1_250), ask already dropped to 0.49 <= 0.50 -> post-only REJECTED, no phantom fill.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.48, 100)], &[(0.49, 100)]),
+            1,
+            279,
+            1_250,
+        ));
+        assert_eq!(
+            rp.open_positions(),
+            0,
+            "post-only maker crossing on arrival must be rejected rather than granted a 0-fee fill"
+        );
     }
 }

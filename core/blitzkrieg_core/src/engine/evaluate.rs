@@ -55,6 +55,7 @@ impl Engine {
             pair_refusals: Vec::new(),
             venue_min_shares: HashMap::new(),
             trading_windows: HashMap::new(),
+            raw_spot_eval_gate: HashMap::new(),
         }
     }
 
@@ -616,7 +617,13 @@ impl Engine {
     /// Feed one market-data event. Returns tokens whose confirmed trend broke so
     /// the caller can cancel their resting bids.
     pub fn on_data(&mut self, ev: DataEvent) -> Vec<(String, Decimal)> {
-        self.bump_inputs();
+        let is_raw_spot = matches!(
+            &ev,
+            DataEvent::Spot { asset, .. } if crate::fair_value::split_raw_spot_asset(asset).1
+        );
+        if !is_raw_spot {
+            self.bump_inputs();
+        }
         match ev {
             DataEvent::Book {
                 token_id,
@@ -683,8 +690,32 @@ impl Engine {
                     .or_insert_with(|| PriceBuffer::new(180))
                     .push(price, at);
                 self.spot_last_trade_time.insert(asset.clone(), at);
-                for s in &mut self.strategies {
-                    s.strategy.on_spot(&asset, price, at);
+                let should_wake = if is_raw_spot {
+                    const RAW_EVAL_MIN_INTERVAL_MS: i64 = 500;
+                    let material = match self.raw_spot_eval_gate.get(&asset).copied() {
+                        None => true,
+                        Some((last_ts, last_px)) => {
+                            let elapsed =
+                                now_ms.saturating_sub(last_ts) >= RAW_EVAL_MIN_INTERVAL_MS;
+                            let moved_5bps = last_px > Decimal::ZERO
+                                && (price - last_px).abs() * Decimal::from(10_000)
+                                    >= last_px * Decimal::from(5);
+                            elapsed || moved_5bps
+                        }
+                    };
+                    if material {
+                        self.raw_spot_eval_gate
+                            .insert(asset.clone(), (now_ms, price));
+                        self.bump_inputs();
+                    }
+                    material
+                } else {
+                    true
+                };
+                if should_wake {
+                    for s in &mut self.strategies {
+                        s.strategy.on_spot(&asset, price, at);
+                    }
                 }
                 self.feed_kline_price(&asset, price, now_ms);
                 return Vec::new();

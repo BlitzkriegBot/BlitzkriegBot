@@ -395,38 +395,60 @@ impl Core {
         if tokens.is_empty() {
             return 0;
         }
-        // EV-ranked signal arbitration (live/dry): sort non-hedge opening BUY
-        // candidates by descending Asian Fair Value edge (`fair_prob - price`)
-        // so scarce `max_same_direction_per_round` slots always go to the
-        // highest-EV setup rather than registration order.
+        // EV-ranked signal arbitration (live/dry): partition hedge legs first
+        // (preserving exact relative order), then sort non-hedge opening BUY
+        // candidates by descending fee-adjusted Asian Fair Value edge using a
+        // strict-weak-ordering total key so scarce correlation slots go to the
+        // highest-EV setup without violating sort transitivity.
         if !replay_sched && tokens.len() > 1 {
             let tl_sort = self
                 .engine
                 .as_ref()
                 .map(|e| e.last_time_left_sec())
                 .unwrap_or(0);
-            let fv = &self.fair_value_engine;
-            tokens.sort_by(|(_, a), (_, b)| {
-                let a_hedge = crate::position::is_hedge_strategy(&a.strategy);
-                let b_hedge = crate::position::is_hedge_strategy(&b.strategy);
-                if a_hedge || b_hedge {
-                    return std::cmp::Ordering::Equal;
-                }
-                let edge_of = |req: &crate::model::OrderRequest| -> Decimal {
-                    if req.side != crate::model::Side::Buy
+            let mut hedge_tokens = Vec::new();
+            let mut ranked_non_hedge: Vec<(Decimal, usize, (String, crate::model::OrderRequest))> =
+                Vec::new();
+            for (idx, item) in tokens.into_iter().enumerate() {
+                if crate::position::is_hedge_strategy(&item.1.strategy) {
+                    hedge_tokens.push(item);
+                } else {
+                    let req = &item.1;
+                    let edge = if req.side != crate::model::Side::Buy
                         || crate::risk::is_close_intent(&req.internal_key)
                     {
-                        return Decimal::ZERO;
-                    }
-                    let is_up = matches!(
-                        crate::service::parse_direction(&req.direction),
-                        crate::model::SignalDirection::Up
-                    );
-                    fv.estimate_fair_prob(&req.asset, is_up, req.round_slot, tl_sort, now_ms)
-                        .map_or(Decimal::ZERO, |est| est.fair_prob - req.price)
-                };
-                edge_of(b).cmp(&edge_of(a))
-            });
+                        Decimal::ZERO
+                    } else {
+                        let is_up = matches!(
+                            crate::service::parse_direction(&req.direction),
+                            crate::model::SignalDirection::Up
+                        );
+                        let dur_sec =
+                            self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+                        let fee_per_share = if req.mode == crate::model::FillPolicy::Maker {
+                            Decimal::ZERO
+                        } else {
+                            crate::exit_policy::fee_schedule().fee_per_share(req.price)
+                        };
+                        self.fair_value_engine
+                            .estimate_fair_prob_for_duration(
+                                &req.asset,
+                                is_up,
+                                req.round_slot,
+                                dur_sec,
+                                tl_sort,
+                                now_ms,
+                            )
+                            .map_or(Decimal::ZERO, |est| {
+                                est.fair_prob - (req.price + fee_per_share)
+                            })
+                    };
+                    ranked_non_hedge.push((edge, idx, item));
+                }
+            }
+            ranked_non_hedge.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            tokens = hedge_tokens;
+            tokens.extend(ranked_non_hedge.into_iter().map(|(_, _, item)| item));
         }
         let mut placed = 0;
         // Precompute per-intent execution policy verdicts indexed by token slot
@@ -760,95 +782,22 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
-            // Tiered early-entry, payoff-asymmetry, and regime light sizing
-            // (live/dry, plus replay when `auto_route` is enabled): opening BUY
-            // entries with > 120s left, high negative-odds prices, or Elevated
-            // volatility are scaled down; Unsure (scale 0) refuses new opens.
+            // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
+            // lifecycle probation, and Fractional Kelly edge sizing.
             if (!replay_sched || self.spot_panic_guard.auto_route_enabled())
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
                 && !req_is_hedge
+                && !self.apply_tiered_quant_sizing(
+                    &mut req,
+                    &name,
+                    time_left_sec,
+                    !replay_sched,
+                    now_ms,
+                )
             {
-                let regime_scale = self.spot_panic_guard.size_scale_for(&name);
-                if regime_scale <= Decimal::ZERO {
-                    self.stats.note_place_rejected(req.account_id.as_str());
-                    continue;
-                }
-                let early_scale = self
-                    .spot_panic_guard
-                    .early_entry_size_scale(&name, time_left_sec);
-                let payoff_scale = self.spot_panic_guard.payoff_size_scale(&name, req.price);
-                // Drawdown-adaptive risk throttle + Fractional Kelly edge sizing (live/dry).
-                let mut dd_scale = Decimal::ONE;
-                let mut kelly_scale = Decimal::ONE;
-                if !replay_sched {
-                    let cur_eq = self
-                        .accounts
-                        .ledger_of(&req.account_id)
-                        .map(|l| l.balance())
-                        .unwrap_or_default();
-                    if cur_eq > Decimal::ZERO {
-                        let peak = self
-                            .account_peak_equity
-                            .entry(req.account_id.as_str().to_string())
-                            .and_modify(|p| {
-                                if cur_eq > *p {
-                                    *p = cur_eq;
-                                }
-                            })
-                            .or_insert(cur_eq);
-                        dd_scale = crate::fair_value::drawdown_size_scale(*peak, cur_eq);
-                    }
-                    let is_up = matches!(
-                        crate::service::parse_direction(&req.direction),
-                        crate::model::SignalDirection::Up
-                    );
-                    if let Some(est) = self.fair_value_engine.estimate_fair_prob(
-                        &req.asset,
-                        is_up,
-                        req.round_slot,
-                        time_left_sec,
-                        now_ms,
-                    ) {
-                        let fee_per_share = if req.mode == crate::model::FillPolicy::Maker {
-                            Decimal::ZERO
-                        } else {
-                            crate::exit_policy::fee_schedule().fee_per_share(req.price)
-                        };
-                        kelly_scale = crate::fair_value::kelly_edge_size_scale(
-                            est.fair_prob,
-                            req.price,
-                            fee_per_share,
-                        );
-                    }
-                }
-                let combined_scale = early_scale
-                    .min(payoff_scale)
-                    .min(regime_scale)
-                    .min(dd_scale)
-                    .min(kelly_scale);
-                if combined_scale > Decimal::ZERO && combined_scale < Decimal::ONE {
-                    let scaled = ((req.size * combined_scale) * Decimal::from(100)).trunc()
-                        / Decimal::from(100);
-                    let floor = self.config.min_shares.max(Decimal::ONE);
-                    let adjusted = scaled.max(floor).min(req.size);
-                    if adjusted > Decimal::ZERO && adjusted < req.size {
-                        tracing::info!(
-                            target: "strategy",
-                            strategy = %name,
-                            time_left_sec,
-                            price = %req.price,
-                            early_scale = %early_scale,
-                            payoff_scale = %payoff_scale,
-                            regime_scale = %regime_scale,
-                            scale = %combined_scale,
-                            "tiered entry light sizing: {} -> {} shares",
-                            req.size,
-                            adjusted
-                        );
-                        req.size = adjusted;
-                    }
-                }
+                self.stats.note_place_rejected(req.account_id.as_str());
+                continue;
             }
             // #1199: silent clamp to the account's per-order notional cap —
             // an over-cap ticket is SIZED DOWN to the cap instead of refused.
@@ -1428,92 +1377,22 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
-            // Tiered early-entry, payoff-asymmetry, and regime light sizing
-            // (live event-driven cycle parity).
+            // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
+            // lifecycle probation, and Fractional Kelly edge sizing (event-driven parity).
             if (live || self.spot_panic_guard.auto_route_enabled())
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
                 && !req_is_hedge
+                && !self.apply_tiered_quant_sizing(
+                    &mut req,
+                    &name,
+                    policy_time_left_sec,
+                    live,
+                    now_ms,
+                )
             {
-                let regime_scale = self.spot_panic_guard.size_scale_for(&name);
-                if regime_scale <= Decimal::ZERO {
-                    self.stats.note_place_rejected(req.account_id.as_str());
-                    continue;
-                }
-                let early_scale = self
-                    .spot_panic_guard
-                    .early_entry_size_scale(&name, policy_time_left_sec);
-                let payoff_scale = self.spot_panic_guard.payoff_size_scale(&name, req.price);
-                let mut dd_scale = Decimal::ONE;
-                let mut kelly_scale = Decimal::ONE;
-                if live {
-                    let cur_eq = self
-                        .accounts
-                        .ledger_of(&req.account_id)
-                        .map(|l| l.balance())
-                        .unwrap_or_default();
-                    if cur_eq > Decimal::ZERO {
-                        let peak = self
-                            .account_peak_equity
-                            .entry(req.account_id.as_str().to_string())
-                            .and_modify(|p| {
-                                if cur_eq > *p {
-                                    *p = cur_eq;
-                                }
-                            })
-                            .or_insert(cur_eq);
-                        dd_scale = crate::fair_value::drawdown_size_scale(*peak, cur_eq);
-                    }
-                    let is_up = matches!(
-                        crate::service::parse_direction(&req.direction),
-                        crate::model::SignalDirection::Up
-                    );
-                    if let Some(est) = self.fair_value_engine.estimate_fair_prob(
-                        &req.asset,
-                        is_up,
-                        req.round_slot,
-                        policy_time_left_sec,
-                        now_ms,
-                    ) {
-                        let fee_per_share = if req.mode == crate::model::FillPolicy::Maker {
-                            Decimal::ZERO
-                        } else {
-                            crate::exit_policy::fee_schedule().fee_per_share(req.price)
-                        };
-                        kelly_scale = crate::fair_value::kelly_edge_size_scale(
-                            est.fair_prob,
-                            req.price,
-                            fee_per_share,
-                        );
-                    }
-                }
-                let combined_scale = early_scale
-                    .min(payoff_scale)
-                    .min(regime_scale)
-                    .min(dd_scale)
-                    .min(kelly_scale);
-                if combined_scale > Decimal::ZERO && combined_scale < Decimal::ONE {
-                    let scaled = ((req.size * combined_scale) * Decimal::from(100)).trunc()
-                        / Decimal::from(100);
-                    let floor = self.config.min_shares.max(Decimal::ONE);
-                    let adjusted = scaled.max(floor).min(req.size);
-                    if adjusted > Decimal::ZERO && adjusted < req.size {
-                        tracing::info!(
-                            target: "strategy",
-                            strategy = %name,
-                            time_left_sec = policy_time_left_sec,
-                            price = %req.price,
-                            early_scale = %early_scale,
-                            payoff_scale = %payoff_scale,
-                            regime_scale = %regime_scale,
-                            scale = %combined_scale,
-                            "tiered entry light sizing: {} -> {} shares",
-                            req.size,
-                            adjusted
-                        );
-                        req.size = adjusted;
-                    }
-                }
+                self.stats.note_place_rejected(req.account_id.as_str());
+                continue;
             }
             // #1199: silent clamp to the per-order notional cap — the SAME
             // seam as the real cycle above, for the same reason: it must run
@@ -1775,6 +1654,142 @@ impl Core {
             }
         }
         Some(placed)
+    }
+
+    /// Multiplicative risk & Fractional-Kelly sizing pipeline shared by both
+    /// synchronous and event-driven evaluation cycles:
+    /// - Uses total account equity (`cash + open_cost`) for drawdown scaling so
+    ///   deploying cash into open positions never triggers false drawdown throttling.
+    /// - Multiplies `early_scale * payoff_scale * regime_scale * dd_scale * probation_scale * kelly_scale`
+    ///   (clamped to `[0.15, 1.35]`), allowing strong positive Kelly edge (`> 1.0x`)
+    ///   to tilt size upward within downstream notional caps.
+    /// - Floors downsizing at the venue minimum (`5` shares on Live Polymarket,
+    ///   `1` share otherwise) rather than global `config.min_shares` (which
+    ///   previously clobbered all light sizing when `min_shares == req.size`).
+    pub(in crate::service) fn apply_tiered_quant_sizing(
+        &mut self,
+        req: &mut crate::model::OrderRequest,
+        strategy_name: &str,
+        time_left_sec: i64,
+        live_quant: bool,
+        now_ms: i64,
+    ) -> bool {
+        let regime_scale = self.spot_panic_guard.size_scale_for(strategy_name);
+        if regime_scale <= Decimal::ZERO {
+            return false;
+        }
+        let probation_scale = if live_quant {
+            self.lifecycle_registry.active_size_scale(strategy_name)
+        } else {
+            Decimal::ONE
+        };
+        if probation_scale <= Decimal::ZERO {
+            return false;
+        }
+        let early_scale = self
+            .spot_panic_guard
+            .early_entry_size_scale(strategy_name, time_left_sec);
+        let payoff_scale = self
+            .spot_panic_guard
+            .payoff_size_scale(strategy_name, req.price);
+        let mut dd_scale = Decimal::ONE;
+        let mut kelly_scale = Decimal::ONE;
+        if live_quant {
+            let cur_eq = self.account_total_equity(&req.account_id);
+            if cur_eq > Decimal::ZERO {
+                let peak = self
+                    .account_peak_equity
+                    .entry(req.account_id.as_str().to_string())
+                    .and_modify(|p| {
+                        if cur_eq > *p {
+                            *p = cur_eq;
+                        }
+                    })
+                    .or_insert(cur_eq);
+                dd_scale = crate::fair_value::drawdown_size_scale(*peak, cur_eq);
+            }
+            let is_up = matches!(
+                crate::service::parse_direction(&req.direction),
+                crate::model::SignalDirection::Up
+            );
+            let round_dur_sec = self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+            if let Some(est) = self.fair_value_engine.estimate_fair_prob_for_duration(
+                &req.asset,
+                is_up,
+                req.round_slot,
+                round_dur_sec,
+                time_left_sec,
+                now_ms,
+            ) {
+                let fee_per_share = if req.mode == crate::model::FillPolicy::Maker {
+                    Decimal::ZERO
+                } else {
+                    crate::exit_policy::fee_schedule().fee_per_share(req.price)
+                };
+                let raw_kelly = crate::fair_value::kelly_edge_size_scale(
+                    est.fair_prob,
+                    req.price,
+                    fee_per_share,
+                );
+                // When edge is non-positive, throttle to 0.40x here and let
+                // `admission::place` emit the explicit `fair_value_negative_ev`
+                // rejection when outside tick tolerance.
+                kelly_scale = if raw_kelly <= Decimal::ZERO {
+                    rust_decimal_macros::dec!(0.40)
+                } else {
+                    raw_kelly
+                };
+            }
+        }
+        let downside_scale = early_scale * payoff_scale * regime_scale * dd_scale * probation_scale;
+        let combined_scale = (downside_scale * kelly_scale)
+            .clamp(
+                rust_decimal_macros::dec!(0.15),
+                rust_decimal_macros::dec!(1.35),
+            )
+            .round_dp(4);
+        if combined_scale != Decimal::ONE {
+            let scaled =
+                ((req.size * combined_scale) * Decimal::from(100)).trunc() / Decimal::from(100);
+            let is_live_poly = self.config.mode == crate::model::Mode::Live
+                && self
+                    .accounts
+                    .account(&req.account_id)
+                    .is_some_and(|a| a.venue.eq_ignore_ascii_case("polymarket"));
+            let venue_floor = if is_live_poly {
+                Decimal::from(5).min(req.size)
+            } else {
+                Decimal::ONE.min(req.size)
+            };
+            let adjusted = if combined_scale < Decimal::ONE {
+                scaled.max(venue_floor).min(req.size)
+            } else {
+                let upside_cap =
+                    ((req.size * rust_decimal_macros::dec!(1.35)) * Decimal::from(100)).trunc()
+                        / Decimal::from(100);
+                scaled.max(req.size).min(upside_cap)
+            };
+            if adjusted > Decimal::ZERO && adjusted != req.size {
+                tracing::info!(
+                    target: "strategy",
+                    strategy = %strategy_name,
+                    time_left_sec,
+                    price = %req.price,
+                    early_scale = %early_scale,
+                    payoff_scale = %payoff_scale,
+                    regime_scale = %regime_scale,
+                    dd_scale = %dd_scale,
+                    probation_scale = %probation_scale,
+                    kelly_scale = %kelly_scale,
+                    scale = %combined_scale,
+                    "tiered quant entry sizing: {} -> {} shares",
+                    req.size,
+                    adjusted
+                );
+                req.size = adjusted;
+            }
+        }
+        true
     }
 }
 

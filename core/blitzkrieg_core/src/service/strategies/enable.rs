@@ -517,12 +517,15 @@ impl Core {
             .map(|s| s.to_string())
             .collect();
 
-        // Shadow Evolution 2.0 EV refinement (24h baseline-only window):
-        // - Only evaluates `is_baseline` variants so un-adopted shadow mutants
-        //   cannot mask a bleeding production baseline.
-        // - Requires statistical confidence (`samples >= 20`, `pf >= 1.25`,
-        //   Wilson 90% win-rate lower bound >= 0.55) before promoting an
-        //   out-of-pool strategy, preventing small-sample noise promotions.
+        // Statistical EV refinement (24h window):
+        // - Prefers `is_baseline` shadow evolution variants when Shadow Evolution
+        //   is enabled and has active samples; automatically falls back to live
+        //   verified closed trades (SQLite `trade_log` / in-memory closed book)
+        //   so low-spec VPS hosts with `shadow_engine=false` retain EV routing.
+        // - Uses payoff-aware expectancy confidence (`pf >= 1.25`, `pnl > 0`, and
+        //   either 90% one-sided mean-PnL LCB > 0 from trade variance or `pf >= 1.35`
+        //   from shadow aggregates) instead of a payoff-blind win-rate floor that
+        //   would block profitable <55% WR long-gamma strategies.
         // - Demotes proven `-EV` strategies (`samples >= 12 && pf < 0.85` or
         //   `samples >= 20 && pf < 0.95`, with `pnl < 0`), and allows an empty
         //   target (sit flat) rather than forcing a known `-EV` strategy to bet.
@@ -536,34 +539,110 @@ impl Core {
                 .eligible_pool_for_regime()
                 .into_iter()
                 .collect();
+            // `(samples, pf, total_pnl_usd, expectancy_lcb_positive)`
             let mut baseline_by_strategy: std::collections::HashMap<
                 String,
-                (
-                    u32,
-                    rust_decimal::Decimal,
-                    rust_decimal::Decimal,
-                    rust_decimal::Decimal,
-                ),
+                (u32, rust_decimal::Decimal, rust_decimal::Decimal, bool),
             > = std::collections::HashMap::new();
-            for v in variants.iter().filter(|v| v.is_baseline) {
+            for v in variants
+                .iter()
+                .filter(|v| v.is_baseline && v.sample_count > 0)
+            {
+                let ev_confident = v.total_pnl_usd > rust_decimal::Decimal::ZERO
+                    && v.profit_factor >= rust_decimal_macros::dec!(1.35);
                 baseline_by_strategy.insert(
                     v.strategy.clone(),
-                    (v.sample_count, v.profit_factor, v.total_pnl_usd, v.win_rate),
+                    (
+                        v.sample_count,
+                        v.profit_factor,
+                        v.total_pnl_usd,
+                        ev_confident,
+                    ),
                 );
             }
+            // Fallback to live verified trades over trailing 24h whenever shadow
+            // baseline has no data for a strategy (e.g. LowSpec VPS or shadow off).
+            let cutoff_ms = now_ms.saturating_sub(ROUTING_EV_WINDOW_SECS * 1_000);
+            let live_trades: Vec<crate::trade::TradeRecord> = if let Some(log) =
+                self.trade_log.as_ref()
+            {
+                use crate::contracts::trades::TradeRead;
+                std::num::NonZeroU32::new(1_000)
+                    .and_then(|lim| {
+                        log.load_trades(crate::contracts::trades::TradeScope::AllAccounts, 0, lim)
+                            .ok()
+                    })
+                    .unwrap_or_default()
+            } else {
+                self.positions
+                    .closed_positions()
+                    .iter()
+                    .map(crate::trade::TradeRecord::from_closed)
+                    .collect()
+            };
+            let mut live_pnls: std::collections::HashMap<String, Vec<f64>> =
+                std::collections::HashMap::new();
+            for tr in live_trades {
+                if tr.exit_time < cutoff_ms
+                    || tr.source.eq_ignore_ascii_case("fallback")
+                    || tr.price_source.eq_ignore_ascii_case("fallback")
+                {
+                    continue;
+                }
+                if let Some(pnl_f) = rust_decimal::prelude::ToPrimitive::to_f64(&tr.net_pnl_usd)
+                    && pnl_f.is_finite()
+                {
+                    live_pnls.entry(tr.strategy).or_default().push(pnl_f);
+                }
+            }
+            for (strat, pnls) in live_pnls {
+                if baseline_by_strategy.contains_key(&strat) || pnls.is_empty() {
+                    continue;
+                }
+                let n = pnls.len() as u32;
+                let n_f = f64::from(n);
+                let total: f64 = pnls.iter().sum();
+                let gross_win: f64 = pnls.iter().copied().filter(|&x| x > 0.0).sum();
+                let gross_loss: f64 = pnls
+                    .iter()
+                    .copied()
+                    .filter(|&x| x < 0.0)
+                    .map(f64::abs)
+                    .sum();
+                let pf_f = if gross_loss > 1e-9 {
+                    (gross_win / gross_loss).min(999.0)
+                } else if gross_win > 0.0 {
+                    999.0
+                } else {
+                    0.0
+                };
+                let mean = total / n_f;
+                let var = if n > 1 {
+                    pnls.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (n_f - 1.0)
+                } else {
+                    0.0
+                };
+                let se = (var / n_f).sqrt();
+                // 90% one-sided positive expectancy lower confidence bound (`z = 1.2816`).
+                let ev_lcb_pos = mean - 1.2816 * se > 0.0;
+                let pf_dec = rust_decimal::prelude::FromPrimitive::from_f64(pf_f)
+                    .unwrap_or(rust_decimal::Decimal::ZERO);
+                let pnl_dec = rust_decimal::prelude::FromPrimitive::from_f64(total)
+                    .unwrap_or(rust_decimal::Decimal::ZERO);
+                baseline_by_strategy.insert(strat, (n, pf_dec, pnl_dec, ev_lcb_pos));
+            }
             let in_panic = self.spot_panic_guard.is_panic();
-            for (strat, &(samples, pf, pnl, win_rate)) in &baseline_by_strategy {
+            for (strat, &(samples, pf, pnl, ev_confident)) in &baseline_by_strategy {
                 let regime_allowed = if in_panic {
                     self.spot_panic_guard.is_strategy_exempt(strat)
                         || eligible_pool.contains(strat.as_str())
                 } else {
                     !strat.starts_with("panic_") || eligible_pool.contains(strat.as_str())
                 };
-                let wr_lcb = wilson_lower_bound_90(win_rate, samples);
                 if samples >= 20
                     && pnl > rust_decimal::Decimal::ZERO
                     && pf >= rust_decimal_macros::dec!(1.25)
-                    && wr_lcb >= rust_decimal_macros::dec!(0.55)
+                    && ev_confident
                     && regime_allowed
                     && installed.contains(strat)
                     && self.compatibility_refusal(strat).is_none()
@@ -756,9 +835,7 @@ pub struct AutoRouteSyncReport {
     pub kept_exits_only: Vec<String>,
 }
 
-/// Wilson score 90% one-sided/two-sided lower confidence bound (`z = 1.645`)
-/// for a binomial win-rate estimate, preventing small-sample streaks from
-/// being promoted as proven +EV strategies.
+#[cfg(test)]
 pub(crate) fn wilson_lower_bound_90(
     win_rate: rust_decimal::Decimal,
     samples: u32,

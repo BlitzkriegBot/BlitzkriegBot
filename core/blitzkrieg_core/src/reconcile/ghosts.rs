@@ -33,18 +33,34 @@ pub(super) fn detect_ghosts(
         .map(|o| (o.order_id.clone(), o.venue_order_id.clone()))
         .collect();
 
-    // Guard against degraded/truncated empty venue snapshots: when multiple
-    // venue-backed live orders exist locally yet the snapshot reports zero open
-    // orders AND zero trades, skip mass ghost-cancellation for this sweep so a
-    // transient empty REST response cannot prematurely release reservations.
+    // Guard against degraded/truncated empty venue snapshots:
+    // - When >= 2 venue-backed live orders exist locally yet the snapshot reports
+    //   zero open orders AND zero trades, skip mass ghost-cancellation.
+    // - In Live mode, also protect a single newly-submitted unfilled resting order
+    //   (common on small/serial accounts) against transient post-submit REST
+    //   indexing lag returning an empty snapshot within 15s of submission.
     let live_venue_orders = candidates
         .iter()
         .filter(|(cid, vid)| !skip.contains(cid) && vid.is_some())
         .count();
-    if open.is_empty() && snap.trades.is_empty() && live_venue_orders >= 2 {
+    let single_live_order_in_grace = core.config().mode == Mode::Live
+        && live_venue_orders == 1
+        && candidates
+            .iter()
+            .filter(|(cid, vid)| !skip.contains(cid) && vid.is_some())
+            .all(|(cid, _)| {
+                core.ome.get(cid).is_some_and(|o| {
+                    o.filled_size <= Decimal::ZERO
+                        && snap.now_ms.saturating_sub(o.submitted_at_ms) < 15_000
+                })
+            });
+    if open.is_empty()
+        && snap.trades.is_empty()
+        && (live_venue_orders >= 2 || single_live_order_in_grace)
+    {
         tracing::warn!(
             live_venue_orders,
-            "reconcile ghost sweep skipped: venue returned empty open_order_ids and trades while multiple live venue orders exist"
+            "reconcile ghost sweep skipped: venue returned empty open_order_ids and trades while live venue order(s) exist"
         );
         return Ok(());
     }

@@ -531,10 +531,11 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     // when its owner names our API key OR our funder, and a stranger's leg
     // names neither. Compared case-insensitively.
     let funder_checksum = funder.to_checksum(None);
-    // User-WS stream with exponential-backoff reconnect (skip when no markets are provided).
-    if !markets.is_empty() {
-        start_user_ws(funder, ws_url, ws_credentials.clone(), events.clone());
-    }
+    // User-WS stream with exponential-backoff reconnect: always start when live
+    // credentials exist, even under Rust-native discovery where `markets` starts
+    // empty (the authenticated user channel subscribes account-wide with `Vec::new()`).
+    let _ = &markets;
+    start_user_ws(funder, ws_url, ws_credentials.clone(), events.clone());
 
     // Sweep log discipline: a 5s loop must not flood the run log — print the
     // sweep summary only when the counts actually change (failures always
@@ -1206,6 +1207,8 @@ fn sweep_url(host_url: &str, path: &str) -> String {
 }
 
 /// One L2-signed GET against the CLOB, returning the raw JSON body.
+/// Uses the calibrated local clock via `CLOCK_GUARD` when within skew bounds,
+/// falling back to `GET /time` only when server-time signing is required.
 async fn l2_get_json(
     http: &reqwest::Client,
     host_url: &str,
@@ -1213,16 +1216,21 @@ async fn l2_get_json(
     signer_checksum: &str,
     path: &str,
 ) -> CoreResult<serde_json::Value> {
-    let ts = http
-        .get(sweep_url(host_url, "/time"))
-        .send()
-        .await
-        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time fetch: {e}")))?
-        .json::<serde_json::Value>()
-        .await
-        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time body: {e}")))?
-        .as_i64()
-        .ok_or_else(|| CoreError::new(CoreErrorCode::VenueError, "/time: not a number"))?;
+    let ts = if !crate::clock_guard::CLOCK_GUARD.use_server_time()
+        && let Some(offset_ms) = crate::clock_guard::CLOCK_GUARD.last_offset_ms()
+    {
+        local_now_ms().saturating_sub(offset_ms) / 1_000
+    } else {
+        http.get(sweep_url(host_url, "/time"))
+            .send()
+            .await
+            .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time fetch: {e}")))?
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time body: {e}")))?
+            .as_i64()
+            .ok_or_else(|| CoreError::new(CoreErrorCode::VenueError, "/time: not a number"))?
+    };
 
     let decoded_secret = URL_SAFE
         .decode(creds.secret().expose_secret())
@@ -1372,7 +1380,7 @@ fn start_user_ws(
                 }
             };
 
-            const USER_WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+            const USER_WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
             let mut stream = Box::pin(stream);
             loop {
                 let item = match tokio::time::timeout(USER_WS_IDLE_TIMEOUT, stream.next()).await {

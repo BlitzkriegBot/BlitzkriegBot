@@ -460,6 +460,27 @@ impl StrategyLifecycleRegistry {
             .unwrap_or(LifecycleState::Probation)
     }
 
+    /// Position-size multiplier for an explicitly tracked strategy:
+    /// - `Active` -> `1.0`
+    /// - `Probation` -> effective `probation_size_scale` (default `0.25`, respecting tighten-only override)
+    /// - `Retired` -> `0.0`
+    /// - Unregistered strategy (no lifecycle record yet) -> `1.0` so synthetic/legacy
+    ///   fixtures outside lifecycle admission are unaffected until admitted.
+    pub fn active_size_scale(&self, strategy: &str) -> Decimal {
+        match self.states.get(strategy).copied() {
+            None | Some(LifecycleState::Active) => Decimal::ONE,
+            Some(LifecycleState::Retired) => Decimal::ZERO,
+            Some(LifecycleState::Probation) => self
+                .overrides
+                .get(strategy)
+                .map_or_else(
+                    || self.config.probation_size_scale,
+                    |ov| ov.apply_tighten_only(&self.config).probation_size_scale,
+                )
+                .clamp(Decimal::ZERO, Decimal::ONE),
+        }
+    }
+
     pub fn set_operator_override(&mut self, strategy: &str, ov: OperatorGateOverride) {
         self.overrides.insert(strategy.to_string(), ov);
     }

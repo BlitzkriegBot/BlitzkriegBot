@@ -26,9 +26,9 @@ use crate::feed::cents_to_prob;
 use crate::into_core_error;
 use crate::rest::{Credentials, KalshiRest, RestConfig};
 use blitzkrieg_bk_contract::{
-    CoreError, CoreErrorCode, CoreResult, ExecutorConfig, FillStatus, MarketFill, MarketHost,
-    PendingOrder, ReconcileSnapshot, SelfCheckItem, SelfCheckReport, Side, VenueTradeInfo,
-    net::now_ms,
+    CoreError, CoreErrorCode, CoreResult, ExecutorConfig, FillPolicy, FillStatus, MarketFill,
+    MarketHost, PendingOrder, ReconcileSnapshot, SelfCheckItem, SelfCheckReport, Side,
+    VenueTradeInfo, net::now_ms,
 };
 use rust_decimal::Decimal;
 use std::sync::Arc;
@@ -135,6 +135,16 @@ fn created_to_ms(raw: &Option<String>) -> i64 {
         .unwrap_or_else(now_ms)
 }
 
+/// Kalshi's published cent-rounded taker fee: `ceil(0.07 * count * p * (1 - p) * 100) / 100` USD.
+fn kalshi_taker_fee_usd(price: Decimal, count: Decimal) -> Decimal {
+    if price <= Decimal::ZERO || price >= Decimal::ONE || count <= Decimal::ZERO {
+        return Decimal::ZERO;
+    }
+    let raw_cents =
+        Decimal::new(7, 2) * count * price * (Decimal::ONE - price) * Decimal::ONE_HUNDRED;
+    raw_cents.ceil() / Decimal::ONE_HUNDRED
+}
+
 /// Map one fill row onto the seam type. A row whose price or shape cannot be
 /// read is skipped by the caller with a log line — never forwarded as garbage.
 fn to_venue_trade(fill: &crate::rest::KalshiFill) -> Option<VenueTradeInfo> {
@@ -144,20 +154,25 @@ fn to_venue_trade(fill: &crate::rest::KalshiFill) -> Option<VenueTradeInfo> {
     if size <= Decimal::ZERO {
         return None;
     }
+    let side = if fill.action.eq_ignore_ascii_case("sell") {
+        Side::Sell
+    } else {
+        Side::Buy
+    };
     Some(VenueTradeInfo {
         venue_order_id: fill.order_id.clone(),
         trade_id: fill.trade_id.clone(),
         token_id: fill_token_id(&fill.ticker, side_yes),
-        side: Side::Buy,
+        side,
         size,
         price: prob,
         ts_ms: created_to_ms(&fill.created_time),
         tx_hash: None,
         maker: None,
-        // #175: the fill row cannot name an account; the kernel attributes it
+        // The fill row cannot name an account; the kernel attributes it
         // by the venue's cash owner or parks it for reconciliation.
         account: None,
-        venue_fee_usd: None,
+        venue_fee_usd: Some(kalshi_taker_fee_usd(prob, size)),
     })
 }
 
@@ -411,8 +426,10 @@ async fn place(client: &KalshiRest, order: &PendingOrder) -> CoreResult<String> 
         ));
     }
     let action_buy = order.side == Side::Buy;
+    let post_only = (order.fill_policy == FillPolicy::Maker).then_some(true);
+    let time_in_force = (order.fill_policy == FillPolicy::Taker).then_some("immediate_or_cancel");
     let ack = client
-        .place_limit_order(
+        .place_limit_order_with_policy(
             &ticker,
             side_yes,
             action_buy,
@@ -420,6 +437,8 @@ async fn place(client: &KalshiRest, order: &PendingOrder) -> CoreResult<String> 
             cents,
             &order.core_order_id,
             None,
+            post_only,
+            time_in_force,
         )
         .await
         .map_err(|e| into_core_error(&e))?;
@@ -601,6 +620,30 @@ mod tests {
             created_time: None,
         };
         let trade = to_venue_trade(&no_fill).expect("no fill maps");
+        assert_eq!(trade.token_id, "KXBTC-26-OCT05:no");
+        assert_eq!(trade.side, Side::Buy);
+        assert_eq!(
+            trade.venue_fee_usd,
+            Some(kalshi_taker_fee_usd(Decimal::new(57, 2), Decimal::from(3)))
+        );
+
+        let sell_fill = crate::rest::KalshiFill {
+            trade_id: "t3".into(),
+            order_id: "o3".into(),
+            ticker: "KXBTC-26-OCT05".into(),
+            side: "yes".into(),
+            action: "sell".into(),
+            count: Decimal::from(10),
+            yes_price_dollars: Some(Decimal::new(50, 2)),
+            no_price_dollars: None,
+            yes_price: None,
+            no_price: None,
+            created_time: None,
+        };
+        let sell_trade = to_venue_trade(&sell_fill).expect("sell fill maps");
+        assert_eq!(sell_trade.side, Side::Sell);
+        // ceil(0.07 * 10 * 0.5 * 0.5 * 100) / 100 = ceil(17.5) / 100 = 0.18
+        assert_eq!(sell_trade.venue_fee_usd, Some(Decimal::new(18, 2)));
         assert_eq!(trade.token_id, "KXBTC-26-OCT05:no");
         assert_eq!(trade.price, Decimal::new(57, 2));
     }

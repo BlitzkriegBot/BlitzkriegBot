@@ -144,6 +144,7 @@ pub mod schema;
 pub mod service;
 pub mod settlement;
 pub mod shadow;
+pub mod shadow_daily_report;
 pub mod shadow_evolution;
 pub mod signal;
 pub mod sim;

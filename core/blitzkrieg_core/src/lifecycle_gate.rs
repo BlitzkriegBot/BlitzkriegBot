@@ -54,6 +54,12 @@ impl LifecycleState {
     }
 }
 
+pub const DEFAULT_GRAVEYARD_STALE_HOURS: i64 = 48;
+
+fn default_graveyard_stale_hours() -> i64 {
+    DEFAULT_GRAVEYARD_STALE_HOURS
+}
+
 /// Baseline statistical promotion & retirement gate parameters.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +78,10 @@ pub struct LifecycleGateConfig {
     pub drawdown_penalty_lambda: Decimal,
     #[serde(with = "crate::decimal")]
     pub probation_size_scale: Decimal,
+    /// Continuous hours a strategy may remain degraded (negative net EV) before
+    /// automatic burial into the Strategy Graveyard (default 48h).
+    #[serde(default = "default_graveyard_stale_hours")]
+    pub graveyard_stale_hours: i64,
 }
 
 impl Default for LifecycleGateConfig {
@@ -86,6 +96,7 @@ impl Default for LifecycleGateConfig {
             retirement_ev_floor_usd: dec!(-0.50),
             drawdown_penalty_lambda: dec!(0.10),
             probation_size_scale: dec!(0.25),
+            graveyard_stale_hours: DEFAULT_GRAVEYARD_STALE_HOURS,
         }
     }
 }
@@ -433,6 +444,9 @@ pub struct StrategyLifecycleRegistry {
     states: BTreeMap<String, LifecycleState>,
     overrides: BTreeMap<String, OperatorGateOverride>,
     archived: Vec<ArchivedStrategyRecord>,
+    /// First timestamp (ms) at which each non-retired strategy entered sustained
+    /// negative-EV degradation; cleared on recovery, triggers 48h Graveyard burial.
+    degraded_since_ms: BTreeMap<String, i64>,
 }
 
 impl StrategyLifecycleRegistry {
@@ -442,6 +456,7 @@ impl StrategyLifecycleRegistry {
             states: BTreeMap::new(),
             overrides: BTreeMap::new(),
             archived: Vec::new(),
+            degraded_since_ms: BTreeMap::new(),
         }
     }
 
@@ -489,6 +504,59 @@ impl StrategyLifecycleRegistry {
         &self.archived
     }
 
+    pub fn strategies_in_state(&self, state: LifecycleState) -> Vec<String> {
+        self.states
+            .iter()
+            .filter(|&(_, &v)| v == state)
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    pub fn degraded_since(&self, strategy: &str) -> Option<i64> {
+        self.degraded_since_ms.get(strategy).copied()
+    }
+
+    /// Sweep all degraded strategies that have remained failing past
+    /// `graveyard_stale_hours` (default 48h) into the immutable Strategy Graveyard,
+    /// even if the strategy stopped emitting fresh trades.
+    pub fn sweep_graveyard(&mut self, now_ms: i64) -> Vec<ArchivedStrategyRecord> {
+        let stale_ms = self
+            .config
+            .graveyard_stale_hours
+            .max(1)
+            .saturating_mul(3_600_000);
+        let due: Vec<(String, i64)> = self
+            .degraded_since_ms
+            .iter()
+            .filter_map(|(strat, &since_ms)| {
+                let not_retired = self.state_of(strat) != LifecycleState::Retired;
+                (not_retired && now_ms.saturating_sub(since_ms) >= stale_ms)
+                    .then(|| (strat.clone(), since_ms))
+            })
+            .collect();
+        let mut newly_buried = Vec::new();
+        for (strat, since_ms) in due {
+            let prev = self.state_of(&strat);
+            let hours = now_ms.saturating_sub(since_ms) / 3_600_000;
+            let rec = ArchivedStrategyRecord {
+                strategy: strat.clone(),
+                retired_at_ms: now_ms,
+                previous_state: prev,
+                reason: format!(
+                    "graveyard_48h_sustained_failure: degraded continuously for {hours}h >= {}h",
+                    self.config.graveyard_stale_hours
+                ),
+                ev_report: empty_ev_report(&strat),
+                rolling_bootstrap_ci: None,
+            };
+            self.states.insert(strat.clone(), LifecycleState::Retired);
+            self.degraded_since_ms.remove(&strat);
+            self.archived.push(rec.clone());
+            newly_buried.push(rec);
+        }
+        newly_buried
+    }
+
     pub fn evaluate_and_apply(
         &mut self,
         strategy: &str,
@@ -497,7 +565,45 @@ impl StrategyLifecycleRegistry {
     ) -> LifecycleDecision {
         let cur = self.admit(strategy);
         let ov = self.overrides.get(strategy);
-        let dec = evaluate_lifecycle_gate(strategy, cur, trades, &self.config, ov, now_ms);
+        let mut dec = evaluate_lifecycle_gate(strategy, cur, trades, &self.config, ov, now_ms);
+        if dec.next_state == LifecycleState::Retired {
+            self.degraded_since_ms.remove(strategy);
+        } else if dec.ev_report.verified_trades >= 3
+            && dec.ev_report.verified_net_pnl_usd < Decimal::ZERO
+        {
+            let since_ms = *self
+                .degraded_since_ms
+                .entry(strategy.to_string())
+                .or_insert(now_ms);
+            let stale_ms = self
+                .config
+                .graveyard_stale_hours
+                .max(1)
+                .saturating_mul(3_600_000);
+            if now_ms.saturating_sub(since_ms) >= stale_ms {
+                let hours = now_ms.saturating_sub(since_ms) / 3_600_000;
+                let reason = format!(
+                    "graveyard_48h_sustained_failure: negative verified PnL ${} sustained for {hours}h >= {}h",
+                    dec.ev_report.verified_net_pnl_usd, self.config.graveyard_stale_hours
+                );
+                let archived = ArchivedStrategyRecord {
+                    strategy: strategy.to_string(),
+                    retired_at_ms: now_ms,
+                    previous_state: cur,
+                    reason: reason.clone(),
+                    ev_report: dec.ev_report.clone(),
+                    rolling_bootstrap_ci: dec.rolling_bootstrap_ci.clone(),
+                };
+                dec.next_state = LifecycleState::Retired;
+                dec.transitioned = true;
+                dec.size_scale = Decimal::ZERO;
+                dec.reason = reason;
+                dec.archived_record = Some(archived);
+                self.degraded_since_ms.remove(strategy);
+            }
+        } else if dec.ev_report.verified_net_pnl_usd > Decimal::ZERO {
+            self.degraded_since_ms.remove(strategy);
+        }
         self.states.insert(strategy.to_string(), dec.next_state);
         if let Some(ref rec) = dec.archived_record {
             self.archived.push(rec.clone());
@@ -650,5 +756,31 @@ mod tests {
         assert_eq!(eff2.max_retirement_drawdown_usd, dec!(40));
         assert_eq!(eff2.retirement_ev_floor_usd, dec!(-0.10));
         assert_eq!(eff2.probation_size_scale, dec!(0.10));
+    }
+
+    #[test]
+    fn strategy_degraded_over_48h_is_automatically_buried_in_graveyard() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        let t0 = 1_700_000_000_000i64;
+        // 5 small losing trades: not enough to trip 30-trade CI retirement yet,
+        // but marks the strategy degraded starting at t0.
+        let losing: Vec<_> = (0..5)
+            .map(|i| make_trade("stale_loser", i, dec!(-0.40), false))
+            .collect();
+        let d0 = reg.evaluate_and_apply("stale_loser", &losing, t0);
+        assert_eq!(d0.next_state, LifecycleState::Probation);
+        assert_eq!(reg.degraded_since("stale_loser"), Some(t0));
+
+        // At +24h: still degraded, not yet buried.
+        assert!(reg.sweep_graveyard(t0 + 24 * 3_600_000).is_empty());
+        assert_eq!(reg.state_of("stale_loser"), LifecycleState::Probation);
+
+        // At +48h: automatically swept into the Strategy Graveyard and disabled.
+        let buried = reg.sweep_graveyard(t0 + 48 * 3_600_000);
+        assert_eq!(buried.len(), 1);
+        assert_eq!(buried[0].strategy, "stale_loser");
+        assert!(buried[0].reason.contains("graveyard_48h_sustained_failure"));
+        assert_eq!(reg.state_of("stale_loser"), LifecycleState::Retired);
+        assert_eq!(reg.active_size_scale("stale_loser"), Decimal::ZERO);
     }
 }

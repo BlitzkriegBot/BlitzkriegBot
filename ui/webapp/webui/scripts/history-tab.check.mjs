@@ -39,7 +39,7 @@ const check = (label, fn) => {
   }
 }
 
-const { dedupeTrades, tradeIdentity, newestFirst } = await import('../src/lib/trades.ts')
+const { dedupeTrades, tradeIdentity, newestFirst, collapsePairTrades } = await import('../src/lib/trades.ts')
 
 const here = dirname(fileURLToPath(import.meta.url))
 const page = readFileSync(join(here, '..', 'src', 'pages', 'HftPage.vue'), 'utf8')
@@ -211,6 +211,79 @@ check('unfilled terminal orders (REJECTED/CANCELLED/FAILED/FORCE_CLOSED) are exc
     /o\.status\s*===\s*['"](REJECTED|CANCELLED|FAILED|FORCE_CLOSED)['"]/,
     'unfilled terminal orders must not be merged into historical orders',
   )
+})
+
+check('collapsePairTrades auto-merges UP+DOWN merge legs into a single PAIR row with true combined PnL', () => {
+  const rows = [
+    {
+      id: 'hft-1', strategy: 'pair_passive_5m_maker', asset: 'ETH', direction: 'up',
+      conditionId: 'cond-eth-1', accountId: 'default',
+      entryPrice: 0.55, exitPrice: 0.50, shares: 106, feesUsd: 0,
+      netPnlUsd: -5.30, netPnlPct: -9.09, exitReason: 'merge',
+      entryTime: 1000, exitTime: 5000,
+    },
+    {
+      id: 'hft-2', strategy: 'pair_passive_5m_maker', asset: 'ETH', direction: 'down',
+      conditionId: 'cond-eth-1', accountId: 'default',
+      entryPrice: 0.42, exitPrice: 0.50, shares: 106, feesUsd: 0,
+      netPnlUsd: 8.48, netPnlPct: 19.05, exitReason: 'merge',
+      entryTime: 2000, exitTime: 5000,
+    },
+    {
+      id: 'hft-3', strategy: 'panic_mom_5m_maker', asset: 'BTC', direction: 'up',
+      conditionId: 'cond-btc-1', accountId: 'default',
+      entryPrice: 0.45, exitPrice: 0.55, shares: 10, feesUsd: 0,
+      netPnlUsd: 1.0, netPnlPct: 22.22, exitReason: 'take_profit',
+      entryTime: 6000, exitTime: 9000,
+    },
+  ]
+  const out = collapsePairTrades(rows)
+  assert.equal(out.length, 2, 'two merge legs collapse into one PAIR row + one untouched non-merge row')
+  const pair = out[0]
+  assert.equal(pair.direction, 'pair')
+  assert.ok(Math.abs(pair.entryPrice - 0.97) < 1e-6, `combined pair cost = 0.97, got ${pair.entryPrice}`)
+  assert.equal(pair.exitPrice, 1)
+  assert.equal(pair.shares, 106)
+  assert.ok(Math.abs(pair.netPnlUsd - 3.18) < 1e-6, `combined net PnL = +3.18, got ${pair.netPnlUsd}`)
+  assert.equal(pair.pairLegCount, 2)
+  assert.ok(pair.pairBreakdown && pair.pairBreakdown.includes('0.970'))
+  assert.equal(out[1].id, 'hft-3')
+})
+
+check('collapsePairTrades aggregates multi-tranche partial-fill merges on the same condition', () => {
+  const rows = [
+    {
+      id: 'hft-10', strategy: 'pair_passive_5m_maker', asset: 'SOL', direction: 'up',
+      conditionId: 'cond-sol-1', accountId: 'default',
+      entryPrice: 0.40, exitPrice: 0.50, shares: 10, feesUsd: 0,
+      netPnlUsd: 1.00, exitReason: 'merge', entryTime: 1000, exitTime: 4000,
+    },
+    {
+      id: 'hft-11', strategy: 'pair_passive_5m_maker', asset: 'SOL', direction: 'down',
+      conditionId: 'cond-sol-1', accountId: 'default',
+      entryPrice: 0.57, exitPrice: 0.50, shares: 10, feesUsd: 0,
+      netPnlUsd: -0.70, exitReason: 'merge', entryTime: 2000, exitTime: 4000,
+    },
+    {
+      id: 'hft-12', strategy: 'pair_passive_5m_maker', asset: 'SOL', direction: 'up',
+      conditionId: 'cond-sol-1', accountId: 'default',
+      entryPrice: 0.40, exitPrice: 0.50, shares: 96, feesUsd: 0,
+      netPnlUsd: 9.60, exitReason: 'merge', entryTime: 50000, exitTime: 55000,
+    },
+    {
+      id: 'hft-13', strategy: 'pair_passive_5m_maker', asset: 'SOL', direction: 'down',
+      conditionId: 'cond-sol-1', accountId: 'default',
+      entryPrice: 0.8242, exitPrice: 0.50, shares: 96, feesUsd: 0.9706,
+      netPnlUsd: -32.0938, exitReason: 'merge', entryTime: 52000, exitTime: 55000,
+    },
+  ]
+  const out = collapsePairTrades(rows)
+  assert.equal(out.length, 1)
+  assert.equal(out[0].direction, 'pair')
+  assert.equal(out[0].shares, 106)
+  assert.equal(out[0].pairLegCount, 4)
+  assert.ok(Math.abs(out[0].netPnlUsd - (-22.1938)) < 1e-4, `got ${out[0].netPnlUsd}`)
+  assert.ok(Math.abs((out[0].feesUsd ?? 0) - 0.9706) < 1e-4)
 })
 
 console.log(`\nRESULT: ${failures === 0 ? 'PASS' : `FAIL (${failures})`}`)

@@ -706,6 +706,8 @@ pub struct TradeView {
     /// omit it → empty string = the panel shows the row unfiltered).
     #[serde(default)]
     pub account_id: String,
+    #[serde(default)]
+    pub condition_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1415,6 +1417,7 @@ mod tests {
             exit_time: 0,
             venue: String::new(),
             account_id: String::new(),
+            condition_id: String::new(),
         }
     }
 

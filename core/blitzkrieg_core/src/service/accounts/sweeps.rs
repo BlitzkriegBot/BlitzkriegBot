@@ -115,7 +115,16 @@ impl Core {
         let live_orders = self.ome.live_orders();
         let mut to_cancel: Vec<(String, &'static str, i64, Option<Decimal>)> = Vec::new();
         for o in &live_orders {
-            if o.status != OrderStatus::Live
+            let is_pair_strategy = o.strategy.starts_with("pair_");
+            let status_eligible = if is_pair_strategy {
+                // Unfilled `Live` pair_* passive bids keep their full-round
+                // resting semantics; only orphaned `PartiallyFilled` remainders
+                // (with no counterpart order or open position) are swept.
+                o.status == OrderStatus::PartiallyFilled
+            } else {
+                o.status == OrderStatus::Live
+            };
+            if !status_eligible
                 || o.cancel_requested
                 || o.side != Side::Buy
                 || o.mode != FillPolicy::Maker
@@ -125,16 +134,18 @@ impl Core {
             {
                 continue;
             }
-            if o.strategy.starts_with("pair_")
-                || self
-                    .engine
-                    .as_ref()
-                    .is_some_and(|e| e.strategy_atomic_batch(&o.strategy))
+            if self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_atomic_batch(&o.strategy))
             {
                 continue;
             }
-            // Exempt pair-arb legs (e.g. pair_discount_arb) that have a
-            // counterpart resting BUY or open position on the same condition.
+            // Exempt pair-arb legs that have a counterpart resting BUY or open
+            // position on the same condition. Orphaned single-sided pair_*
+            // orders (e.g. a partial-fill remainder after merge, or a lone
+            // resting leg whose partner never placed/cancelled) fall through
+            // to the stale TTL / adverse-drift guard.
             if !o.condition_id.is_empty() {
                 let has_counterpart_order = live_orders.iter().any(|other| {
                     other.order_id != o.order_id

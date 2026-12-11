@@ -800,8 +800,68 @@ impl Core {
                 );
             }
             self.persist_positions();
+            // Record each merged leg in trade_log / accounting / events, but
+            // defer breaker recording until all legs of the merge are summed so
+            // the artificial $0.50 per-leg split never trips the consecutive-loss
+            // breaker on a net-profitable pair merge.
+            let mut merged_pnl_by_strategy: std::collections::BTreeMap<String, Decimal> =
+                std::collections::BTreeMap::new();
             for closed in &outcome.closed {
-                self.on_position_closed(closed, now_ms);
+                *merged_pnl_by_strategy
+                    .entry(closed.strategy.clone())
+                    .or_insert(Decimal::ZERO) += closed.net_pnl_usd;
+                self.on_position_closed_with_breaker(closed, now_ms, false);
+            }
+            for (strategy, net_pair_pnl) in merged_pnl_by_strategy {
+                self.record_breaker_outcome(&strategy, &outcome.account_id, net_pair_pnl, now_ms);
+            }
+            // Cancel stale leftover resting BUY opening orders for pair_* on
+            // this condition after a merge so partial-fill remainders do not
+            // linger on the book and get picked off by a later directional dump.
+            // If unpaired shares remain on one token, only cancel resting orders
+            // on that same token (never cancel a hedge order on the opposite leg).
+            if outcome.pairs_merged > Decimal::ZERO && !self.replay_sched() {
+                let open_tokens: HashSet<String> = self
+                    .positions
+                    .open_positions()
+                    .iter()
+                    .filter(|p| {
+                        p.account_id == outcome.account_id && p.condition_id == outcome.condition_id
+                    })
+                    .map(|p| p.token_id.clone())
+                    .collect();
+                let stale_ids: Vec<String> = self
+                    .ome
+                    .live_orders()
+                    .into_iter()
+                    .filter(|o| {
+                        o.status.is_live()
+                            && !o.cancel_requested
+                            && o.side == Side::Buy
+                            && o.strategy.starts_with("pair_")
+                            && o.account_id == outcome.account_id
+                            && o.condition_id == outcome.condition_id
+                            && !crate::risk::is_close_intent(&o.internal_key)
+                            && (open_tokens.is_empty() || open_tokens.contains(&o.token_id))
+                    })
+                    .map(|o| o.order_id.clone())
+                    .collect();
+                for id in stale_ids {
+                    if let Err(e) = self.cancel(&id, now_ms) {
+                        tracing::warn!(
+                            order = %id,
+                            condition = %outcome.condition_id,
+                            error = %e.message,
+                            "post-merge cancel of leftover pair opening order failed"
+                        );
+                    } else {
+                        tracing::info!(
+                            order = %id,
+                            condition = %outcome.condition_id,
+                            "cancelled leftover pair opening order after merge"
+                        );
+                    }
+                }
             }
             tracing::info!(
                 condition = %outcome.condition_id,

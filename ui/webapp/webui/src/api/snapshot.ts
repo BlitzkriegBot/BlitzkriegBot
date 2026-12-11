@@ -380,6 +380,12 @@ export interface TradeRow {
    * record/core — unattributed, shown regardless of the active account.
    */
   accountId?: string
+  /** Market condition id (used to auto-merge UP+DOWN legs of a pair merge). */
+  conditionId?: string
+  /** Frontend-derived leg count when multiple `merge` legs are collapsed into one PAIR row. */
+  pairLegCount?: number
+  /** Frontend-derived per-leg cost breakdown tooltip for collapsed PAIR rows. */
+  pairBreakdown?: string
   /**
    * 挂单页签的终态死单分流进历史页签时（面板合成行，从未成交、无对应
    * trades 行）由前端写入的来源标记：原内核订单的 status（REJECTED/

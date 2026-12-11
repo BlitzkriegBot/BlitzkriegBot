@@ -1049,6 +1049,31 @@ impl Core {
                     .unwrap_or(true);
                 if self.is_naked_leg_requote(&req) {
                     if differs {
+                        // Debounce passive Maker gap-fill price-jitter churn:
+                        // keep the resting Maker order (and its queue priority)
+                        // for at least 2s when only the price moved and the
+                        // remaining size is unchanged. Crisis Taker rescues
+                        // (`FillPolicy::Taker`) and size changes always replace
+                        // immediately.
+                        const GAP_FILL_REPRICE_DEBOUNCE_MS: i64 = 2_000;
+                        let is_passive_price_jitter = !self.replay_sched()
+                            && resting.is_some_and(|o| {
+                                o.mode == FillPolicy::Maker
+                                    && req.mode == FillPolicy::Maker
+                                    && (o.size - o.filled_size) == req.size
+                                    && now_ms.saturating_sub(o.submitted_at_ms)
+                                        < GAP_FILL_REPRICE_DEBOUNCE_MS
+                            });
+                        if is_passive_price_jitter {
+                            let (id, status) = resting
+                                .map(|o| (o.order_id.clone(), o.status))
+                                .expect("looked up above");
+                            return Ok(PlaceOutcome {
+                                order_id: id,
+                                status,
+                                rejection: None,
+                            });
+                        }
                         tracing::info!(
                             strategy = %req.strategy,
                             token = %req.token_id,

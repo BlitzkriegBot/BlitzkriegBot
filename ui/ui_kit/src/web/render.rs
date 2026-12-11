@@ -524,6 +524,7 @@ pub fn render_json_full(
             // E28 (§9.2): the account the trade settled in (empty = pre-E28
             // record/core; the panel leaves unattributed rows visible).
             "accountId": t.account_id,
+            "conditionId": t.condition_id,
             "entryTime": t.entry_time, "exitTime": t.exit_time })).collect::<Vec<_>>(),
         // E9-g: per-strategy accounting rows for the plugins/strategies page.
         "strategyStats": s.strategy_stats.iter().map(|r| serde_json::json!({

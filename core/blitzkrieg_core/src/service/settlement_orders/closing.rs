@@ -7,6 +7,19 @@ impl Core {
         closed: &crate::position::ClosedPosition,
         now_ms: i64,
     ) {
+        self.on_position_closed_with_breaker(closed, now_ms, true);
+    }
+
+    /// Close accounting with optional breaker recording. Pair `merge` closes
+    /// pass `record_breaker = false` per leg and record the combined net pair
+    /// PnL once per merged condition so the artificial $0.50 per-leg split
+    /// never triggers false consecutive-loss breaker halts on profitable pairs.
+    pub(crate) fn on_position_closed_with_breaker(
+        &mut self,
+        closed: &crate::position::ClosedPosition,
+        now_ms: i64,
+        record_breaker: bool,
+    ) {
         // Replay fast path: the position set changed (merge/settlement/exit
         // close all funnel here) — the settlement watch and audit input must
         // resync on the next tick.
@@ -68,12 +81,6 @@ impl Core {
             acc.fees_usd += entry_fee + exit_fee;
             acc.net_pnl_usd += closed.net_pnl_usd;
         }
-        // KI-10 / D-18 A: the streak is attributed to the position's own
-        // strategy, so only that leg freezes. `PositionClosed` already carries
-        // the strategy name, so no new data is needed for attribution.
-        let tripped = self
-            .breaker
-            .record(&closed.strategy, closed.net_pnl_usd, now_ms);
         self.emit(Event::PositionClosed {
             id: closed.id.clone(),
             asset: closed.asset.clone(),
@@ -88,13 +95,40 @@ impl Core {
             net_pnl_pct: closed.net_pnl_pct,
             daily_pnl_usd: self.positions.daily_pnl_for(closed.account_id.as_str()),
         });
+        if record_breaker {
+            self.record_breaker_outcome(
+                &closed.strategy,
+                &closed.account_id,
+                closed.net_pnl_usd,
+                now_ms,
+            );
+        }
+        // #173: the daily budget freezes entries the moment its cap is reached —
+        // reported here (not only on the next tick) so the freeze and the loss
+        // land in the same audit window.
+        self.emit_daily_trip();
+        self.record_shadow_live_close(closed, now_ms);
+    }
+
+    /// Record a realized trade outcome into both the per-strategy and optional
+    /// per-account consecutive-loss breakers, emitting alerts/gates on trip.
+    pub(crate) fn record_breaker_outcome(
+        &mut self,
+        strategy: &str,
+        account_id: &AccountId,
+        net_pnl_usd: Decimal,
+        now_ms: i64,
+    ) {
+        // KI-10 / D-18 A: the streak is attributed to the position's own
+        // strategy, so only that leg freezes.
+        let tripped = self.breaker.record(strategy, net_pnl_usd, now_ms);
         if tripped {
             self.emit(Event::RiskAlert {
                 code: CoreErrorCode::RiskRejected,
                 message: format!(
                     "consecutive-loss breaker tripped for strategy {}: {} losses, halting its new entries {}s",
-                    closed.strategy,
-                    self.breaker.consecutive_losses(&closed.strategy),
+                    strategy,
+                    self.breaker.consecutive_losses(strategy),
                     self.config.breaker_cooldown_sec
                 ),
             });
@@ -105,68 +139,58 @@ impl Core {
         // cooldown the matrix does not name falls back to the shipped
         // `breaker_cooldown_sec`). Off at the factory: nothing is recorded
         // unless the operator armed the bound.
-        {
-            let account_limits = self.risk.account_limits(closed.account_id.as_str());
-            let max_losses =
-                u32::try_from(account_limits.max_consecutive_losses.value().floor()).unwrap_or(0);
-            if max_losses >= 1 {
-                let cooldown_sec = if account_limits.cooldown_minutes.is_enabled() {
-                    i64::try_from(account_limits.cooldown_minutes.value() * Decimal::from(60))
-                        .unwrap_or(self.config.breaker_cooldown_sec)
-                } else {
-                    self.config.breaker_cooldown_sec
-                };
-                let account_key =
-                    crate::risk::limits::account_breaker_key(closed.account_id.as_str());
-                let account_tripped = self.breaker.record_with(
-                    &account_key,
-                    max_losses,
-                    cooldown_sec,
-                    closed.net_pnl_usd,
+        let account_limits = self.risk.account_limits(account_id.as_str());
+        let max_losses =
+            u32::try_from(account_limits.max_consecutive_losses.value().floor()).unwrap_or(0);
+        if max_losses >= 1 {
+            let cooldown_sec = if account_limits.cooldown_minutes.is_enabled() {
+                i64::try_from(account_limits.cooldown_minutes.value() * Decimal::from(60))
+                    .unwrap_or(self.config.breaker_cooldown_sec)
+            } else {
+                self.config.breaker_cooldown_sec
+            };
+            let account_key = crate::risk::limits::account_breaker_key(account_id.as_str());
+            let account_tripped = self.breaker.record_with(
+                &account_key,
+                max_losses,
+                cooldown_sec,
+                net_pnl_usd,
+                now_ms,
+            );
+            if account_tripped {
+                let losses = self.breaker.consecutive_losses(&account_key);
+                let until = self.breaker.halted_until_ms(&account_key);
+                // 禁止幽灵冻结：账户级连亏熔断必须挂入账户冻结门并附带自动过期时间。
+                let _ = self.set_account_gate(
+                    account_id.as_str(),
+                    format!("consecutive-loss breaker: {losses} losses ({cooldown_sec}s cooldown)"),
+                    crate::service::GateReason::AccountBreaker,
+                    Some(until),
+                    "breaker",
                     now_ms,
+                    None,
                 );
-                if account_tripped {
-                    let losses = self.breaker.consecutive_losses(&account_key);
-                    let until = self.breaker.halted_until_ms(&account_key);
-                    // 禁止幽灵冻结：账户级连亏熔断必须挂入账户冻结门并附带自动过期时间。
-                    let _ = self.set_account_gate(
-                        closed.account_id.as_str(),
-                        format!(
-                            "consecutive-loss breaker: {losses} losses ({cooldown_sec}s cooldown)"
-                        ),
-                        crate::service::GateReason::AccountBreaker,
-                        Some(until),
-                        "breaker",
-                        now_ms,
-                        None,
-                    );
-                    self.emit(Event::RiskAlert {
-                        code: CoreErrorCode::RiskRejected,
-                        message: format!(
-                            "consecutive-loss breaker tripped for account {}: {} losses, halting its new entries {}s",
-                            closed.account_id.as_str(),
-                            losses,
-                            cooldown_sec
-                        ),
-                    });
-                    self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
-                        level: blitzkrieg_market_api::AlertLevel::Critical,
-                        event_type: blitzkrieg_market_api::AlertEventType::LossBreaker,
-                        account_id: Some(closed.account_id.as_str().to_string()),
-                        venue: None,
-                        message: format!(
-                            "consecutive-loss breaker tripped: {losses} losses, halting new entries {cooldown_sec}s"
-                        ),
-                        timestamp_ms: now_ms,
-                    });
-                }
+                self.emit(Event::RiskAlert {
+                    code: CoreErrorCode::RiskRejected,
+                    message: format!(
+                        "consecutive-loss breaker tripped for account {}: {} losses, halting its new entries {}s",
+                        account_id.as_str(),
+                        losses,
+                        cooldown_sec
+                    ),
+                });
+                self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                    level: blitzkrieg_market_api::AlertLevel::Critical,
+                    event_type: blitzkrieg_market_api::AlertEventType::LossBreaker,
+                    account_id: Some(account_id.as_str().to_string()),
+                    venue: None,
+                    message: format!(
+                        "consecutive-loss breaker tripped: {losses} losses, halting new entries {cooldown_sec}s"
+                    ),
+                    timestamp_ms: now_ms,
+                });
             }
         }
-        // #173: the daily budget freezes entries the moment its cap is reached —
-        // reported here (not only on the next tick) so the freeze and the loss
-        // land in the same audit window.
-        self.emit_daily_trip();
-        self.record_shadow_live_close(closed, now_ms);
     }
 
     /// Record the reason an in-flight close of `token` was submitted with.

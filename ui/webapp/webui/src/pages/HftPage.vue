@@ -26,7 +26,7 @@ import {
 } from '@/lib/format'
 import { useAccountBalance } from '@/lib/account-balance'
 import { filterByAccount, filterByVenue } from '@/lib/account-filter'
-import { newestFirst, positionExpired, isKnownPnl, winLossFlat } from '@/lib/trades'
+import { newestFirst, positionExpired, isKnownPnl, winLossFlat, collapsePairTrades } from '@/lib/trades'
 import { roundEndSec, exchangeUpdownUrl } from '@/lib/round-id'
 import { selectCurrentRound, currentRoundBarFraction, currentRoundSpanSec, currentRoundLeftSec } from '@/lib/current-round'
 import { stepCountdownSelfHeal, emptyHealState } from '@/lib/countdown-self-heal'
@@ -545,6 +545,8 @@ const accountFilter = computed(() => filterByAccount(store.fullHistoryRows, stor
 const historyRows = computed<TradeRow[]>(() =>
   filterByVenue(accountFilter.value.rows, activeVenue.value).rows,
 )
+/** Pair `merge` legs auto-collapsed into one PAIR row per condition for display & win/loss filtering. */
+const displayHistoryRows = computed<TradeRow[]>(() => collapsePairTrades(historyRows.value))
 const cumStats = computed(() => {
   // PR H (账户筛选修复): the kernel's per-account summary
   // (`/api/trades-summary` with the display account, issue 561) is the FIRST
@@ -668,9 +670,9 @@ const filteredRows = computed<TradeRow[]>(() => {
   const now = Date.now()
   const dayStart = new Date(new Date().setHours(0, 0, 0, 0)).getTime()
   const week = now - 7 * 86_400_000
-  // 显示集 = 成交行 + 终态死单合成行（上方 terminalOrderRows）：口径与
-  // 统计全部只认 historyRows，这里只是历史页签的行列表多了一路来源。
-  const kept = [...historyRows.value, ...terminalOrderRows.value].filter((t) => {
+  // 显示集 = 自动合并配对后的成交行 + 终态死单合成行（上方 terminalOrderRows）：
+  // 先合并配对再按盈亏筛选，避免 $0.50 拆腿把盈利配对误判成一盈一亏。
+  const kept = [...displayHistoryRows.value, ...terminalOrderRows.value].filter((t) => {
     const ts = t.exitTime ?? t.entryTime ?? 0
     if (fTime.value === 'today' && ts < dayStart) return false
     if (fTime.value === '7d' && ts < week) return false
@@ -725,7 +727,7 @@ useIntersectionObserver(sentinel, ([entry]) => {
 
 // ── win-rate band distribution ──────────────────────────────────────────────
 const winBands = computed(() => {
-  const rows = historyRows.value
+  const rows = displayHistoryRows.value
   const bands = [
     { label: '≥ +$1.00', tone: 'up' as const, test: (v: number) => v >= 1 },
     { label: '$0 – $1', tone: 'up' as const, test: (v: number) => v >= 0.01 && v < 1 },

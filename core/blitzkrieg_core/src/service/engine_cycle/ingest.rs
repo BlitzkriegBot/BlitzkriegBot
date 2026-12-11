@@ -67,6 +67,7 @@ impl Core {
                 self.stats.spots += 1;
                 if !self.replay_sched() {
                     self.spot_panic_guard.on_spot(asset, *price, now_ms);
+                    self.hedge_regime_guard.on_spot(asset, *price, now_ms);
                 }
                 // 探针：spot 源仍在更新（信号失效监控的"活着"信号）；
                 // spot 也算数据——spot-only 部署的停更监控才有起点。

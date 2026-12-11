@@ -241,8 +241,34 @@ export interface HedgeConfigDoc {
   forceHedgeSec: number
   maxPairCost: string
   panicTakerPairCost?: string
+  regimeGateEnabled?: boolean
+  regimeCooldownSec?: number
   profiles: HedgeProfileConfig[]
   error?: string
+}
+
+export interface HedgeAssetRegimeDoc {
+  asset: string
+  ret30sBps: number
+  ret60sBps: number
+  er30s: number
+  er60s: number
+  trending: boolean
+  caution: boolean
+  blocked: boolean
+}
+
+export interface HedgeRegimeDoc {
+  enabled: boolean
+  state: 'chop' | 'transition' | 'trend_shock' | string
+  reason: string
+  cooldownRemainingSec: number
+  syncDirection: 'up' | 'down' | 'neutral' | string
+  syncCount: number
+  trackedAssets: number
+  blockedEntries: number
+  cancelledResting: number
+  assets: HedgeAssetRegimeDoc[]
 }
 
 export interface HedgeUnpairedLegDoc {
@@ -264,6 +290,7 @@ export interface HedgeStatusDoc {
   restingBuyNotionalUsd: string
   effectiveBudgetUsd: string
   unpairedLegs: HedgeUnpairedLegDoc[]
+  regime?: HedgeRegimeDoc
   error?: string
 }
 

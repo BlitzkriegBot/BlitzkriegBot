@@ -787,6 +787,21 @@ impl Core {
                     "hedge cockpit disabled",
                 ));
             }
+            // Hedge Market Regime Gate (live/dry only): blocks FRESH opening
+            // `pair_*` entries during TrendShock or single-asset breakout, while
+            // NEVER blocking gap-fill completion (`is_naked_leg_requote`),
+            // taker rescues (`is_hedge_taker_rescue`), merges, or exits.
+            if !self.replay_sched()
+                && is_hedge_req
+                && !is_hedge_taker_rescue
+                && !self.is_naked_leg_requote(&req)
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && let Some(reason) = self
+                    .hedge_regime_guard
+                    .blocks_fresh_entry(&req.asset, now_ms)
+            {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+            }
             if is_hedge_req
                 && !is_hedge_taker_rescue
                 && req.strategy != crate::service::helpers::ARB_STRATEGY

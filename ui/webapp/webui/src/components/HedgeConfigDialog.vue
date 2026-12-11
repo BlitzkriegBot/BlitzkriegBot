@@ -31,6 +31,7 @@ interface NumericFieldDraft {
   forceHedgeSec: string
   maxPairCost: string
   panicTakerPairCost: string
+  regimeCooldownSec: string
 }
 
 const form = ref<NumericFieldDraft>({
@@ -43,6 +44,7 @@ const form = ref<NumericFieldDraft>({
   forceHedgeSec: '90',
   maxPairCost: '0.975',
   panicTakerPairCost: '0',
+  regimeCooldownSec: '90',
 })
 
 const saving = ref(false)
@@ -59,6 +61,7 @@ function syncFromConfig(cfg: HedgeConfigDoc): void {
     forceHedgeSec: String(cfg.forceHedgeSec ?? 90),
     maxPairCost: String(cfg.maxPairCost ?? '0.975'),
     panicTakerPairCost: String(cfg.panicTakerPairCost ?? '0'),
+    regimeCooldownSec: String(cfg.regimeCooldownSec ?? 90),
   }
   error.value = null
 }
@@ -109,6 +112,8 @@ async function save(): Promise<void> {
       forceHedgeSec: parseIntField(form.value.forceHedgeSec, '尾盘强对冲窗口', 0, 300),
       maxPairCost: parseDecimalStr(form.value.maxPairCost, '双腿最大配对成本'),
       panicTakerPairCost: parseDecimalStr(form.value.panicTakerPairCost, '盘中合成成本强止损'),
+      regimeGateEnabled: props.config.regimeGateEnabled ?? true,
+      regimeCooldownSec: parseIntField(form.value.regimeCooldownSec, '趋势休眠冷却时间', 15, 600),
       profiles: props.config.profiles.map((p) => ({ ...p })),
     }
     const res = await api.hedgeConfigSet(payload)
@@ -192,10 +197,15 @@ async function save(): Promise<void> {
                 <Input v-model="form.maxPairCost" size="sm" class="num text-right" autocomplete="off" />
                 <span class="text-[11px] text-faint-fg">例 0.975 表示锁定 ≥ 2.5¢ 边际</span>
               </label>
-              <label class="col-span-2 grid gap-1 text-[12px]">
-                <span class="text-muted-fg">盘中合成成本强止损 (panic_taker_pair_cost)</span>
+              <label class="grid gap-1 text-[12px]">
+                <span class="text-muted-fg">盘中合成成本强止损</span>
                 <Input v-model="form.panicTakerPairCost" size="sm" class="num text-right" autocomplete="off" />
-                <span class="text-[11px] text-faint-fg">0 = 关闭；非 0（如 1.20）时单腿合成成本触及即 Taker 强平</span>
+                <span class="text-[11px] text-faint-fg">0 = 关闭；如 1.20 触及即强平</span>
+              </label>
+              <label class="grid gap-1 text-[12px]">
+                <span class="text-muted-fg">趋势休眠冷却 (秒)</span>
+                <Input v-model="form.regimeCooldownSec" size="sm" class="num text-right" autocomplete="off" />
+                <span class="text-[11px] text-faint-fg">单边突破后暂停新开对冲的冷却时长</span>
               </label>
             </div>
           </div>

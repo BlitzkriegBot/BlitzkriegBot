@@ -577,6 +577,15 @@ impl Core {
                 let filtered: Vec<String> = target
                     .iter()
                     .filter(|strat| {
+                        let lifecycle_retired = self.lifecycle_registry.state_of(strat)
+                            == crate::lifecycle_gate::LifecycleState::Retired;
+                        let toxic_paused = self
+                            .toxic_paused_until_ms
+                            .get(strat.as_str())
+                            .is_some_and(|&until| now_ms < until);
+                        if lifecycle_retired || toxic_paused {
+                            return false;
+                        }
                         if let Some(&(samples, pf, pnl, _)) = baseline_by_strategy.get(*strat) {
                             let hard_demote = samples >= 12
                                 && pnl < rust_decimal::Decimal::ZERO

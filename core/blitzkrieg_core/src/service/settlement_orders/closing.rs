@@ -552,6 +552,45 @@ impl Core {
                 timestamp_ms: now_ms,
             });
         }
+        // Autonomous statistical lifecycle gate (Probation -> Active -> Retired
+        // via 95% Bootstrap CI over verified closed trades).
+        let rec = crate::trade::TradeRecord::from_closed(closed);
+        let hist = self
+            .recent_verified_trades
+            .entry(closed.strategy.clone())
+            .or_default();
+        if hist.len() >= 200 {
+            hist.pop_front();
+        }
+        hist.push_back(rec);
+        let slice: Vec<crate::trade::TradeRecord> = hist.iter().cloned().collect();
+        let prev_state = self.lifecycle_registry.state_of(&closed.strategy);
+        let decision = self
+            .lifecycle_registry
+            .evaluate_and_apply(&closed.strategy, &slice, now_ms);
+        if decision.next_state != prev_state {
+            let msg = format!(
+                "lifecycle_gate [{}]: {:?} -> {:?} ({})",
+                closed.strategy, prev_state, decision.next_state, decision.reason
+            );
+            tracing::warn!("{msg}");
+            if decision.next_state == crate::lifecycle_gate::LifecycleState::Retired {
+                self.emit(Event::RiskAlert {
+                    code: CoreErrorCode::RiskRejected,
+                    message: msg.clone(),
+                });
+                self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                    level: blitzkrieg_market_api::AlertLevel::Warn,
+                    event_type: blitzkrieg_market_api::AlertEventType::Custom(
+                        "lifecycle_strategy_retired".to_string(),
+                    ),
+                    account_id: Some(closed.account_id.as_str().to_string()),
+                    venue: None,
+                    message: msg,
+                    timestamp_ms: now_ms,
+                });
+            }
+        }
     }
 }
 

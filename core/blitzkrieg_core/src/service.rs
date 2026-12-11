@@ -96,6 +96,16 @@ pub(crate) use pricing::marketable_exit_price;
 /// one dropped, and [`Core::queue_venue_cancel`] warns when it happens (#1291).
 pub(crate) const MAX_PENDING_VENUE_CANCELS: usize = 256;
 
+/// Pending post-fill toxicity observation (checked 5s after a Maker BUY fill).
+#[derive(Debug, Clone)]
+pub(crate) struct PendingToxicityCheck {
+    pub strategy: String,
+    pub token_id: String,
+    pub account_id: String,
+    pub fill_price: Decimal,
+    pub filled_at_ms: i64,
+}
+
 pub struct Core {
     pub(crate) config: CoreConfig,
     // issue #55: `reconcile` (crate::reconcile) routes ghost terminal
@@ -383,6 +393,19 @@ pub struct Core {
     pub(crate) spot_panic_guard: crate::spot_panic::SpotPanicGuard,
     /// Last timestamp (ms) at which periodic Smart Routing EV rebalance ran.
     pub(crate) last_auto_route_rebalance_ms: i64,
+    /// Zero-lag raw spot plane, Quote Fade detector, and Asian TWAP Fair Value engine.
+    pub(crate) fair_value_engine: crate::fair_value::AsianFairValueEngine,
+    /// Bounded 5s post-fill adverse-selection (toxic fill) watch queue.
+    pub(crate) pending_toxicity_checks: std::collections::VecDeque<PendingToxicityCheck>,
+    /// Strategies temporarily paused due to high live toxic-fill rate (`until_ms`).
+    pub(crate) toxic_paused_until_ms: HashMap<String, i64>,
+    /// Statistical strategy lifecycle registry (Probation -> Active -> Retired via 95% Bootstrap CI).
+    pub(crate) lifecycle_registry: crate::lifecycle_gate::StrategyLifecycleRegistry,
+    /// Rolling verified closed trades per strategy (bounded) feeding `lifecycle_registry`.
+    pub(crate) recent_verified_trades:
+        HashMap<String, std::collections::VecDeque<crate::trade::TradeRecord>>,
+    /// Session high-water equity per account for continuous drawdown-adaptive risk scaling.
+    pub(crate) account_peak_equity: HashMap<String, Decimal>,
     /// Last error of any kind recorded this session (venue refusal, failed
     /// self-check or reconcile sweep, kill switch, kernel-side order refusal),
     /// surfaced to the panel as `engine.stats.lastError`. Session-scoped: a

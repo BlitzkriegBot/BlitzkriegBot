@@ -1074,6 +1074,72 @@ impl Core {
                     return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                 }
             }
+            // Autonomous toxic-fill pause, Bootstrap-CI lifecycle retirement,
+            // and analytical Asian TWAP Fair Value negative-EV veto (live/dry).
+            if !self.replay_sched() && !is_pair_or_arb {
+                if let Some(&until_ms) = self.toxic_paused_until_ms.get(&req.strategy)
+                    && now_ms < until_ms
+                {
+                    let rem = (until_ms - now_ms + 999) / 1_000;
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "toxic_fill_rate_pause: strategy `{}` paused for adverse-selection ({rem}s remaining)",
+                            req.strategy
+                        ),
+                    ));
+                }
+                if self.lifecycle_registry.state_of(&req.strategy)
+                    == crate::lifecycle_gate::LifecycleState::Retired
+                {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "lifecycle_strategy_retired: strategy `{}` retired by statistical lifecycle gate",
+                            req.strategy
+                        ),
+                    ));
+                }
+                let tl_sec = self
+                    .engine
+                    .as_ref()
+                    .map(|e| e.last_time_left_sec())
+                    .filter(|&tl| tl > 0)
+                    .unwrap_or_else(|| {
+                        if req.round_slot > 0 {
+                            let round_end_ms = (req.round_slot + 1).saturating_mul(300_000);
+                            round_end_ms.saturating_sub(now_ms) / 1_000
+                        } else {
+                            0
+                        }
+                    });
+                let is_up = matches!(direction, crate::model::SignalDirection::Up);
+                if tl_sec > 0
+                    && let Some(est) = self.fair_value_engine.estimate_fair_prob(
+                        &req.asset,
+                        is_up,
+                        req.round_slot,
+                        tl_sec,
+                        now_ms,
+                    )
+                {
+                    let fee_per_share = if req.mode == FillPolicy::Maker {
+                        Decimal::ZERO
+                    } else {
+                        crate::exit_policy::fee_schedule().fee_per_share(req.price)
+                    };
+                    let eff_px = req.price + fee_per_share;
+                    if eff_px - est.fair_prob > rust_decimal_macros::dec!(0.05) {
+                        return Err(CoreError::new(
+                            CoreErrorCode::RiskRejected,
+                            format!(
+                                "fair_value_negative_ev: eff_px {eff_px:.4} exceeds Asian TWAP fair_prob {:.4} by > 0.05 (strategy `{}`)",
+                                est.fair_prob, req.strategy
+                            ),
+                        ));
+                    }
+                }
+            }
         }
 
         // LIVE pre-flight bid-liquidity guard for Taker SELL (including exits):

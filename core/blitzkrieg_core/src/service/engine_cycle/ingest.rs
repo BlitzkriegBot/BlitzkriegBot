@@ -82,11 +82,31 @@ impl Core {
             }
             crate::engine::DataEvent::Spot { asset, price, .. } => {
                 self.stats.spots += 1;
-                if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
-                    self.spot_panic_guard.on_spot(asset, *price, now_ms);
-                }
-                if !self.replay_sched() {
-                    self.hedge_regime_guard.on_spot(asset, *price, now_ms);
+                let (base_asset, is_raw) = crate::fair_value::split_raw_spot_asset(asset);
+                if is_raw {
+                    self.fair_value_engine
+                        .on_raw_spot(base_asset, *price, now_ms);
+                    if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
+                        self.spot_panic_guard.on_spot(base_asset, *price, now_ms);
+                    }
+                    if !self.replay_sched() {
+                        self.hedge_regime_guard.on_spot(base_asset, *price, now_ms);
+                        self.cancel_adverse_spot_makers(base_asset, now_ms);
+                    }
+                } else {
+                    self.fair_value_engine
+                        .on_twap_spot(base_asset, *price, now_ms);
+                    if !self
+                        .fair_value_engine
+                        .has_fresh_raw_spot(base_asset, now_ms)
+                    {
+                        if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
+                            self.spot_panic_guard.on_spot(base_asset, *price, now_ms);
+                        }
+                        if !self.replay_sched() {
+                            self.hedge_regime_guard.on_spot(base_asset, *price, now_ms);
+                        }
+                    }
                 }
                 // 探针：spot 源仍在更新（信号失效监控的"活着"信号）；
                 // spot 也算数据——spot-only 部署的停更监控才有起点。

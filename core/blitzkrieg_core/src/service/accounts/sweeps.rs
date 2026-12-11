@@ -192,6 +192,10 @@ impl Core {
             match self.cancel(&id, now_ms) {
                 Ok(()) => {
                     if let Some((strategy, token_id, price)) = meta {
+                        if !strategy.starts_with("pair_") {
+                            self.shadow_evolution
+                                .record_live_fill_outcome(&strategy, false, false);
+                        }
                         tracing::info!(
                             order = %id,
                             strategy = %strategy,
@@ -211,6 +215,140 @@ impl Core {
                         error = %e.message,
                         "stale/runaway single-leg maker entry cancel failed"
                     );
+                }
+            }
+        }
+    }
+
+    /// Zero-lag Quote Fade (Cancel-on-Adverse-Spot): whenever raw CEX spot for
+    /// `asset` moves adversely past `quote_fade_bps` within 2s, immediately
+    /// cancel resting passive Maker opening BUY orders for that asset before
+    /// slower binary orderbooks get run over by toxic flow.
+    pub(crate) fn cancel_adverse_spot_makers(&mut self, asset: &str, now_ms: i64) {
+        if self.replay_sched() {
+            return;
+        }
+        let fade_up = self
+            .fair_value_engine
+            .quote_fade_adverse_bps(asset, true, now_ms);
+        let fade_dn = self
+            .fair_value_engine
+            .quote_fade_adverse_bps(asset, false, now_ms);
+        if fade_up.is_none() && fade_dn.is_none() {
+            return;
+        }
+        let to_cancel: Vec<(String, String, f64)> = self
+            .ome
+            .live_orders()
+            .into_iter()
+            .filter_map(|o| {
+                if !o.status.is_live()
+                    || o.cancel_requested
+                    || o.side != Side::Buy
+                    || o.mode != FillPolicy::Maker
+                    || !o.asset.eq_ignore_ascii_case(asset)
+                    || o.strategy.starts_with("pair_")
+                    || crate::risk::is_close_intent(&o.internal_key)
+                {
+                    return None;
+                }
+                let is_up = matches!(
+                    crate::service::parse_direction(&o.direction),
+                    crate::model::SignalDirection::Up
+                );
+                let bps = if is_up { fade_up } else { fade_dn }?;
+                Some((o.order_id.clone(), o.strategy.clone(), bps))
+            })
+            .collect();
+        for (id, strategy, bps) in to_cancel {
+            if self.cancel(&id, now_ms).is_ok() {
+                tracing::info!(
+                    order = %id,
+                    strategy = %strategy,
+                    asset = %asset,
+                    adverse_bps = bps,
+                    "quote_fade_adverse_spot: cancelled resting maker BUY ahead of toxic flow"
+                );
+            }
+        }
+    }
+
+    /// Enqueue a filled opening BUY for 5s post-fill adverse-selection monitoring.
+    pub(crate) fn note_buy_fill_for_toxicity(&mut self, d: &crate::ome::FillDelta, now_ms: i64) {
+        if self.replay_sched() || d.side != Side::Buy || d.delta <= Decimal::ZERO {
+            return;
+        }
+        let Some(order) = self.ome.get(&d.order_id) else {
+            return;
+        };
+        if order.strategy.starts_with("pair_") || crate::risk::is_close_intent(&order.internal_key)
+        {
+            return;
+        }
+        if self.pending_toxicity_checks.len() >= 256 {
+            self.pending_toxicity_checks.pop_front();
+        }
+        self.pending_toxicity_checks
+            .push_back(crate::service::PendingToxicityCheck {
+                strategy: order.strategy.clone(),
+                token_id: order.token_id.clone(),
+                account_id: order.account_id.as_str().to_string(),
+                fill_price: d.price,
+                filled_at_ms: now_ms,
+            });
+    }
+
+    /// Post-fill 5s adverse-selection (toxic fill) monitor: checks whether
+    /// recently filled Maker opening BUYs immediately dropped >= 0.05 in bid
+    /// within 5s, feeds `shadow_evolution.record_live_fill_outcome`, and pauses
+    /// strategies whose live toxic-fill rate breaches the safety ceiling.
+    pub(crate) fn run_post_fill_toxicity_watch(&mut self, now_ms: i64) {
+        const TOXIC_WATCH_DELAY_MS: i64 = 5_000;
+        const TOXIC_PAUSE_MS: i64 = 1_800_000;
+        let toxic_drop = rust_decimal_macros::dec!(0.05);
+
+        self.toxic_paused_until_ms
+            .retain(|_, until| now_ms < *until);
+        while let Some(front) = self.pending_toxicity_checks.front() {
+            if now_ms.saturating_sub(front.filled_at_ms) < TOXIC_WATCH_DELAY_MS {
+                break;
+            }
+            let Some(item) = self.pending_toxicity_checks.pop_front() else {
+                break;
+            };
+            let current_bid = self.books.get(&item.token_id).and_then(|b| b.best_bid());
+            let toxic = current_bid.is_some_and(|bid| item.fill_price - bid >= toxic_drop);
+            self.shadow_evolution
+                .record_live_fill_outcome(&item.strategy, true, toxic);
+            if toxic
+                && let Some(alert_reason) =
+                    self.shadow_evolution.calibration_alert_for(&item.strategy)
+                && alert_reason.starts_with("toxic_fill_rate_high")
+            {
+                let until = now_ms.saturating_add(TOXIC_PAUSE_MS);
+                let prev = self
+                    .toxic_paused_until_ms
+                    .insert(item.strategy.clone(), until);
+                if prev.is_none_or(|p| p <= now_ms) {
+                    let msg = format!(
+                        "toxic_fill_rate_pause [{}]: {alert_reason} — pausing new entries for 30m",
+                        item.strategy
+                    );
+                    tracing::warn!("{msg}");
+                    self.emit(crate::schema::Event::RiskAlert {
+                        code: CoreErrorCode::RiskRejected,
+                        message: msg.clone(),
+                    });
+                    self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                        level: blitzkrieg_market_api::AlertLevel::Warn,
+                        event_type: blitzkrieg_market_api::AlertEventType::Custom(
+                            "toxic_fill_rate_pause".to_string(),
+                        ),
+                        account_id: Some(item.account_id),
+                        venue: None,
+                        message: msg,
+                        timestamp_ms: now_ms,
+                    });
                 }
             }
         }

@@ -246,11 +246,24 @@ fn executable_bid_for_size(book: &OrderbookSnapshot, shares: Decimal) -> Option<
     Some(notional / shares)
 }
 
+const MAKER_RESTING_TTL_MS: i64 = 15_000;
+const MAKER_ADVERSE_DRIFT: Decimal = dec!(0.04);
+
+#[derive(Debug, Clone)]
+struct RestingMakerEntry {
+    limit_price: Decimal,
+    placed_at_ms: i64,
+    execute_at_ms: i64,
+    expires_at_ms: i64,
+}
+
 /// One virtual variant: a strategy twin driven tick-by-tick with the shared exit
 /// policy managing its virtual positions. Observation-only — it holds no
 /// ledger, OME or venue handle, so it cannot reach real money.
 pub struct TwinReplay {
     twin: EngineStrategyShadow,
+    entry_maker: bool,
+    holds_to_settlement: bool,
     exit_cfg: ExitConfig,
     open: HashMap<String, TwinPosition>,
     /// (exit_ms, net_pnl) of closed virtual trades, oldest first.
@@ -263,13 +276,18 @@ pub struct TwinReplay {
     /// Host-calibrated execution delay (ms) injected into virtual order flight.
     exec_delay_ms: i64,
     pending_entries: HashMap<String, InflightEntry>,
+    resting_makers: HashMap<String, RestingMakerEntry>,
     pending_exits: HashMap<String, i64>,
 }
 
 impl TwinReplay {
     pub fn new(twin: Box<dyn EngineStrategy>, exit_cfg: &ExitConfig) -> Self {
+        let entry_maker = twin.entry_maker();
+        let holds_to_settlement = twin.holds_to_settlement();
         Self {
             twin: EngineStrategyShadow::new(twin),
+            entry_maker,
+            holds_to_settlement,
             exit_cfg: exit_cfg.clone(),
             open: HashMap::new(),
             trades: VecDeque::new(),
@@ -277,6 +295,7 @@ impl TwinReplay {
             last_bids: HashMap::new(),
             exec_delay_ms: 0,
             pending_entries: HashMap::new(),
+            resting_makers: HashMap::new(),
             pending_exits: HashMap::new(),
         }
     }
@@ -314,6 +333,8 @@ impl TwinReplay {
             .collect();
         self.pending_entries
             .retain(|t, _| valid.contains(t.as_str()));
+        self.resting_makers
+            .retain(|t, _| valid.contains(t.as_str()));
         self.pending_exits.retain(|t, _| valid.contains(t.as_str()));
         let dropped: Vec<(String, TwinPosition)> = self
             .open
@@ -323,6 +344,15 @@ impl TwinReplay {
             .collect();
         for (token, pos) in dropped {
             let (exit_price, pnl) = match self.last_bids.get(&token).copied() {
+                Some(bid) if bid > Decimal::ZERO && self.holds_to_settlement => {
+                    let settle_px = if bid > dec!(0.50) {
+                        Decimal::ONE
+                    } else {
+                        Decimal::ZERO
+                    };
+                    let gross = (settle_px - pos.entry_price) * pos.shares;
+                    (settle_px, gross - pos.entry_fee_usd)
+                }
                 Some(bid) if bid > Decimal::ZERO => {
                     let gross = (bid - pos.entry_price) * pos.shares;
                     let exit_fee = taker_fee_pct(bid) / Decimal::ONE_HUNDRED * bid * pos.shares;
@@ -356,6 +386,39 @@ impl TwinReplay {
 
         if let Some(bid) = executable_bid_for_size(ctx.book, TWIN_SHARES) {
             self.last_bids.insert(token.to_string(), bid);
+        }
+
+        // Advance any resting passive Maker order under strict TradeThrough
+        // physics (`best_ask < limit_price`, 0% maker fee, 15s stale TTL, and
+        // 0.04 runaway-drift cancellation matching live sweeps).
+        if !self.open.contains_key(token)
+            && let Some(maker) = self.resting_makers.get(token).cloned()
+        {
+            let stale = ctx.now_ms.saturating_sub(maker.placed_at_ms) >= MAKER_RESTING_TTL_MS;
+            let runaway = ctx.book.best_bid > Decimal::ZERO
+                && ctx.book.best_bid >= maker.limit_price + MAKER_ADVERSE_DRIFT;
+            let expired = maker.expires_at_ms > 0 && ctx.now_ms >= maker.expires_at_ms;
+            if stale || runaway || expired {
+                self.resting_makers.remove(token);
+            } else if ctx.now_ms >= maker.execute_at_ms
+                && ctx.book.best_ask > Decimal::ZERO
+                && ctx.book.best_ask < maker.limit_price
+            {
+                self.resting_makers.remove(token);
+                self.open.insert(
+                    token.to_string(),
+                    TwinPosition {
+                        entry_price: maker.limit_price,
+                        entry_fee_usd: Decimal::ZERO,
+                        shares: TWIN_SHARES,
+                        entered_at_ms: ctx.now_ms,
+                        expires_at_ms: maker.expires_at_ms,
+                        mfe: Decimal::ZERO,
+                        mae: Decimal::ZERO,
+                        state: ExitState::new(maker.limit_price, ctx.now_ms),
+                    },
+                );
+            }
         }
 
         // Advance any delayed in-flight entry whose flight time has elapsed.
@@ -466,7 +529,21 @@ impl TwinReplay {
         let (res, panicked) = catch(&mut self.twin, ctx);
         if let Some(entry) = res.entry {
             let expires_at_ms = ctx.now_ms + ctx.time_left_sec.max(0) * 1000;
-            if self.exec_delay_ms > 0 {
+            if self.entry_maker {
+                // Post-only passive Maker: only rest strictly below best_ask
+                // (crossing bids would be rejected WouldCross on Polymarket).
+                let post_only_ok = ctx.book.best_ask <= Decimal::ZERO || entry < ctx.book.best_ask;
+                if post_only_ok && entry > Decimal::ZERO {
+                    self.resting_makers
+                        .entry(token.to_string())
+                        .or_insert(RestingMakerEntry {
+                            limit_price: entry,
+                            placed_at_ms: ctx.now_ms,
+                            execute_at_ms: ctx.now_ms + self.exec_delay_ms,
+                            expires_at_ms,
+                        });
+                }
+            } else if self.exec_delay_ms > 0 {
                 self.pending_entries
                     .entry(token.to_string())
                     .or_insert(InflightEntry {
@@ -942,5 +1019,93 @@ mod tests {
             trades[0].1,
             (dec!(0.50) - vwap) * TWIN_SHARES - entry_fee - exit_fee
         );
+    }
+
+    struct MakerStubStrategy {
+        token: String,
+        bid: Decimal,
+    }
+
+    impl EngineStrategy for MakerStubStrategy {
+        fn name(&self) -> &str {
+            "stub_maker"
+        }
+        fn entry_maker(&self) -> bool {
+            true
+        }
+        fn holds_to_settlement(&self) -> bool {
+            true
+        }
+        fn on_book(&mut self, _: &str, _: &OrderbookSnapshot, _: i64) {}
+        fn on_round(&mut self, _: i64, _: i64, _: i64) {}
+        fn find_candidates(&mut self, _: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+            vec![TradeSignal {
+                strategy: self.name().into(),
+                account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: self.token.clone(),
+                condition_id: "c1".into(),
+                price: self.bid,
+                shares: None,
+                reason: "maker-stub".into(),
+                pair: None,
+            }]
+        }
+    }
+
+    #[test]
+    fn entry_maker_twin_rests_and_fills_strict_trade_through_with_zero_fee() {
+        let m = market("t", "t-dn");
+        let mut rp = TwinReplay::new(
+            Box::new(MakerStubStrategy {
+                token: "t".to_string(),
+                bid: dec!(0.85),
+            }),
+            &ExitConfig::default(),
+        );
+        // 1. Place resting maker at 0.85 while ask = 0.86 (no immediate fill).
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.85, 100)], &[(0.86, 100)]),
+            1,
+            90,
+            1_000,
+        ));
+        assert_eq!(rp.open_positions(), 0);
+        // 2. Touch at ask = 0.85 does NOT fill under strict TradeThrough.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.84, 100)], &[(0.85, 100)]),
+            1,
+            88,
+            3_000,
+        ));
+        assert_eq!(rp.open_positions(), 0);
+        // 3. Trade-through ask = 0.84 < 0.85 fills at limit 0.85 with 0% maker fee.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.83, 100)], &[(0.84, 100)]),
+            1,
+            85,
+            5_000,
+        ));
+        assert_eq!(rp.open_positions(), 1);
+        // 4. Round settles above 0.50 -> holds_to_settlement resolves at 1.00 with 0 exit fee.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.96, 100)], &[(0.98, 100)]),
+            1,
+            10,
+            80_000,
+        ));
+        rp.on_round(&[], &[], 90_000);
+        let trades = rp.windowed_trades(300_000, 91_000);
+        assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0].1, (Decimal::ONE - dec!(0.85)) * TWIN_SHARES);
     }
 }

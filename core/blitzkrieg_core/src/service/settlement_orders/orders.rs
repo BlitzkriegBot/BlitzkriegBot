@@ -857,16 +857,16 @@ impl Core {
             return;
         }
         let px = d.price;
-        // RFC 568 阶段一：配对簿的成交事实喂入（观察者、非判定输入）。
-        // FillDelta 不携带 internal_key —— 经 ome.get 取 TrackedOrder 的
-        // internal_key；BUY 入腿的正 delta 才入账（SELL 是退出，回滚不
-        // 改成交事实的正累计）。未命中声明腿的事件是空操作。
+        // Feed PairBook with opening BUY fills and enqueue post-fill toxicity
+        // monitoring (observer-only hooks; no ledger mutation).
+        // BUY deltas only (SELL exits never add positive entry fills).
         if d.side == Side::Buy
             && d.delta > Decimal::ZERO
             && let Some(order) = self.ome.get(&d.order_id)
         {
             let key = order.internal_key.clone();
             self.pair_on_order_event(&key, d.delta, false);
+            self.note_buy_fill_for_toxicity(&d, now_ms);
         }
         // Replay fast path: a fill advances (or retires) a live order and
         // moves the position book — the escalation floor and the settlement

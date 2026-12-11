@@ -1299,3 +1299,162 @@ fn pair_strategy_completion_allows_one_dollar_or_above_for_stop_loss_hedge() {
         .expect("kernel no longer enforces pair-cost cap");
     assert_eq!(sa_st2, OrderStatus::Filled);
 }
+
+#[test]
+fn raw_spot_quote_fade_cancels_resting_maker_buy_ahead_of_toxic_flow() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    let t0 = 1_700_000_000_000i64;
+
+    // Rest a passive Maker UP BUY at 0.85 (best_ask = 0.87) and a Maker DOWN BUY at 0.14 (best_ask = 0.16).
+    c.book_snapshot(
+        "tok-qf-up",
+        vec![(dec!(0.85), dec!(100))],
+        vec![(dec!(0.87), dec!(100))],
+        t0,
+    );
+    c.book_snapshot(
+        "tok-qf-dn",
+        vec![(dec!(0.14), dec!(100))],
+        vec![(dec!(0.16), dec!(100))],
+        t0,
+    );
+    let mut up_req = fault_order_on("tok-qf-up", "BTC", "up", dec!(0.85), dec!(10), "qf-up");
+    up_req.mode = FillPolicy::Maker;
+    up_req.strategy = "calm_agree_5m_maker".into();
+    let (up_id, st_up) = c.place(up_req, -1, t0).expect("up maker rests");
+    assert_eq!(st_up, OrderStatus::Live);
+
+    let mut dn_req = fault_order_on("tok-qf-dn", "BTC", "down", dec!(0.14), dec!(10), "qf-dn");
+    dn_req.mode = FillPolicy::Maker;
+    dn_req.strategy = "calm_drift_5m_maker".into();
+    let (dn_id, st_dn) = c.place(dn_req, -1, t0).expect("down maker rests");
+    assert_eq!(st_dn, OrderStatus::Live);
+
+    // Feed zero-lag BTC:RAW dropping -16 bps in 1s -> cancels resting UP Maker immediately,
+    // while leaving favorable DOWN Maker resting.
+    c.engine_on_data(
+        crate::engine::DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(60000),
+            now_ms: t0,
+            trade_time: Some(t0),
+        },
+        t0,
+    );
+    c.engine_on_data(
+        crate::engine::DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(59904),
+            now_ms: t0 + 1_000,
+            trade_time: Some(t0 + 1_000),
+        },
+        t0 + 1_000,
+    );
+    assert_eq!(
+        c.ome.get(&up_id).unwrap().status,
+        OrderStatus::Cancelled,
+        "adverse raw spot drop must cancel resting UP maker via Quote Fade"
+    );
+    assert_eq!(
+        c.ome.get(&dn_id).unwrap().status,
+        OrderStatus::Live,
+        "favorable raw spot drop must not cancel resting DOWN maker"
+    );
+}
+
+#[test]
+fn fair_value_veto_and_toxic_pause_block_negative_ev_entries() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        engine_enabled: true,
+        dry_seed_balance: dec!(1000),
+        ..Default::default()
+    });
+    let cfg_clone = c.config.clone();
+    cfg_clone.install_engine(&mut c).expect("engine");
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+
+    let slot = 5_700_000i64;
+    let t_open = slot * 300_000;
+    // Seed strike K = 60000 at round open, then BTC trades well below strike (59800) with 20s left.
+    c.engine_on_data(
+        crate::engine::DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(60000),
+            now_ms: t_open + 1_000,
+            trade_time: Some(t_open + 1_000),
+        },
+        t_open + 1_000,
+    );
+    for sec in 240..=280 {
+        let ts = t_open + sec * 1_000;
+        c.engine_on_data(
+            crate::engine::DataEvent::Spot {
+                asset: "BTC:RAW".into(),
+                price: dec!(59800),
+                now_ms: ts,
+                trade_time: Some(ts),
+            },
+            ts,
+        );
+    }
+    let t_now = t_open + 280_000;
+    // Tell engine time_left_sec = 20 via a round market feed.
+    c.engine_on_data(
+        crate::engine::DataEvent::RoundMarkets {
+            markets: vec![crate::model::CryptoMarket {
+                asset: "BTC".into(),
+                condition_id: "cond-fv".into(),
+                question_id: "q-fv".into(),
+                up_token_id: "tok-fv-up".into(),
+                down_token_id: "tok-fv-dn".into(),
+                up_price: dec!(0.50),
+                down_price: dec!(0.50),
+                expires_at_ms: t_open + 300_000,
+                round_slot: slot,
+                round_duration_sec: 300,
+                archive_verdict: false,
+                venue: "polymarket".into(),
+                neg_risk: false,
+                question: "BTC 5m".into(),
+            }],
+            now_ms: t_now,
+        },
+        t_now,
+    );
+    c.book_snapshot("tok-fv-up", vec![], vec![(dec!(0.85), dec!(100))], t_now);
+    let mut bad_up = fault_order_on("tok-fv-up", "BTC", "up", dec!(0.85), dec!(5), "fv-bad");
+    bad_up.round_slot = slot;
+    bad_up.strategy = "calm_agree_5m_maker".into();
+    let err = c.place(bad_up, 0, t_now).unwrap_err();
+    assert!(
+        err.message.contains("fair_value_negative_ev"),
+        "overpriced UP entry well above Asian fair prob must be vetoed, got: {err}"
+    );
+
+    // Toxic-fill pause blocks strategy immediately until expiry.
+    c.toxic_paused_until_ms
+        .insert("calm_drift_5m_maker".into(), t_now + 60_000);
+    c.book_snapshot("tok-fv-dn", vec![], vec![(dec!(0.85), dec!(100))], t_now);
+    let mut paused = fault_order_on("tok-fv-dn", "BTC", "down", dec!(0.85), dec!(5), "tox-p");
+    paused.round_slot = slot;
+    paused.strategy = "calm_drift_5m_maker".into();
+    let err_tox = c.place(paused, 0, t_now).unwrap_err();
+    assert!(
+        err_tox.message.contains("toxic_fill_rate_pause"),
+        "toxic-paused strategy must be blocked, got: {err_tox}"
+    );
+}

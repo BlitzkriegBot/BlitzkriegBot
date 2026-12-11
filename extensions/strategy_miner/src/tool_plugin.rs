@@ -236,7 +236,7 @@ impl ToolPlugin for StrategyMinerToolPlugin {
                             .and_then(Value::as_u64)
                             .unwrap_or(2) as usize,
                         gate: AcceptanceGate {
-                            min_trades: p.get("minTrades").and_then(Value::as_u64).unwrap_or(3)
+                            min_trades: p.get("minTrades").and_then(Value::as_u64).unwrap_or(30)
                                 as usize,
                             min_net_pnl_usd: p
                                 .get("minNetPnl")
@@ -254,6 +254,7 @@ impl ToolPlugin for StrategyMinerToolPlugin {
                                 .get("maxDd")
                                 .and_then(Value::as_f64)
                                 .unwrap_or(50.0),
+                            min_t_stat: p.get("minTStat").and_then(Value::as_f64).unwrap_or(1.96),
                         },
                         auto_enable_in_kernel: p
                             .get("autoEnable")

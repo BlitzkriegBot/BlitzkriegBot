@@ -77,6 +77,10 @@ pub struct SlowMmConfig {
     pub toxicity_markout_floor: f64,
     /// Cooldown duration (ms) when toxicity escalates severely.
     pub toxicity_cooldown_ms: i64,
+    /// When true, clamp Ask quote shares to positive on-hand inventory (`inventory_shares.max(0)`)
+    /// so single-token long-only venues never quote unbacked short sells.
+    #[serde(default)]
+    pub long_only_inventory: bool,
 }
 
 impl SlowMmConfig {
@@ -97,6 +101,7 @@ impl SlowMmConfig {
                 est_maker_rebate_per_share_usd: 0.001,
                 toxicity_markout_floor: -0.010,
                 toxicity_cooldown_ms: 60_000,
+                long_only_inventory: false,
             },
             SlowMmPreset::BalancedMidLatency => Self {
                 preset,
@@ -113,6 +118,7 @@ impl SlowMmConfig {
                 est_maker_rebate_per_share_usd: 0.001,
                 toxicity_markout_floor: -0.008,
                 toxicity_cooldown_ms: 60_000,
+                long_only_inventory: false,
             },
             SlowMmPreset::RewardHarvester => Self {
                 preset,
@@ -129,6 +135,7 @@ impl SlowMmConfig {
                 est_maker_rebate_per_share_usd: 0.002,
                 toxicity_markout_floor: -0.006,
                 toxicity_cooldown_ms: 90_000,
+                long_only_inventory: false,
             },
         }
     }
@@ -222,6 +229,9 @@ pub struct MarketTick {
     pub regime: HedgeMarketRegime,
     /// Measured API RTT at this tick (ms).
     pub rtt_ms: u64,
+    /// Optional external fair-value anchor (e.g. Asian TWAP model probability)
+    /// overriding raw orderbook midpoint for reservation pricing.
+    pub fair_prob: Option<f64>,
 }
 
 impl MarketTick {
@@ -282,18 +292,26 @@ pub fn compute_quote_plan(
     let Some(mid) = tick.mid_f64() else {
         return empty(QuotePullReason::InvalidBook);
     };
+    let anchor = tick
+        .fair_prob
+        .filter(|p| p.is_finite() && *p >= MIN_PRICE && *p <= MAX_PRICE)
+        .unwrap_or(mid);
     let best_bid = tick.best_bid.to_f64().unwrap_or(mid);
     let best_ask = tick.best_ask.to_f64().unwrap_or(mid);
 
     let sigma = tick.sigma_1s.max(0.001);
+    // Binary-option variance scaling: probability variance scales with 4*p*(1-p)
+    // (1.0 at p=0.50, compressing smoothly toward 0/1 bounds).
+    let binary_var_scale = (4.0 * anchor * (1.0 - anchor)).clamp(0.05, 1.0);
     // Variance over remaining horizon (capped at 600s so multi-day events stay bounded).
-    let horizon_var = sigma * sigma * (tick.time_left_sec.max(1) as f64).min(600.0);
+    let horizon_var =
+        sigma * sigma * binary_var_scale * (tick.time_left_sec.max(1) as f64).min(600.0);
     let max_inv = cfg.max_inventory_shares.max(1.0);
     let inv_ratio = (inventory_shares / max_inv).clamp(-1.5, 1.5);
 
-    // Avellaneda-Stoikov inventory skew: positive inventory lowers reservation price to encourage sells.
+    // Avellaneda-Stoikov inventory skew anchored to external fair value when available.
     let skew = inv_ratio * cfg.gamma * horizon_var;
-    let reservation = (mid - skew).clamp(MIN_PRICE, MAX_PRICE);
+    let reservation = (anchor - skew).clamp(MIN_PRICE, MAX_PRICE);
 
     let rtt_sec = (rtt_p95_ms.max(1) as f64) / 1_000.0;
     let latency_cushion = cfg.latency_cushion_k * sigma * rtt_sec.sqrt();
@@ -342,6 +360,10 @@ pub fn compute_quote_plan(
             ask_shares *= 0.5;
             ask_extra_offset = TICK_SIZE;
         }
+    }
+
+    if cfg.long_only_inventory {
+        ask_shares = ask_shares.min(inventory_shares.max(0.0));
     }
 
     // Post-only clamping: bid strictly below best_ask, ask strictly above best_bid.
@@ -443,6 +465,7 @@ pub struct ShadowMmSimulator {
     quotes_cancelled: u64,
     post_only_rejects: u64,
     total_fills: u64,
+    total_filled_shares: f64,
     in_flight_adverse_fills: u64,
     pending_markouts: VecDeque<PendingMarkout>,
     markout_5s_history: VecDeque<f64>,
@@ -466,6 +489,7 @@ impl ShadowMmSimulator {
             quotes_cancelled: 0,
             post_only_rejects: 0,
             total_fills: 0,
+            total_filled_shares: 0.0,
             in_flight_adverse_fills: 0,
             pending_markouts: VecDeque::new(),
             markout_5s_history: VecDeque::with_capacity(MAX_MARKOUT_HISTORY),
@@ -528,9 +552,7 @@ impl ShadowMmSimulator {
 
     pub fn report(&self) -> SlowMmReport {
         let mtm_pnl = self.cash_usd + self.inventory_shares * self.last_mid;
-        let rebate = (self.total_fills as f64)
-            * self.cfg.base_order_shares
-            * self.cfg.est_maker_rebate_per_share_usd;
+        let rebate = self.total_filled_shares * self.cfg.est_maker_rebate_per_share_usd;
         let net_ev = mtm_pnl + rebate;
         let m5 = mean(&self.markout_5s_history) * 100.0;
         let m30 = mean(&self.markout_30s_history) * 100.0;
@@ -714,6 +736,7 @@ impl ShadowMmSimulator {
     ) {
         let px = price.to_f64().unwrap_or(0.50);
         self.total_fills = self.total_fills.saturating_add(1);
+        self.total_filled_shares += shares.max(0.0);
         if was_in_flight_cancel {
             self.in_flight_adverse_fills = self.in_flight_adverse_fills.saturating_add(1);
         }
@@ -797,10 +820,11 @@ fn book_crosses_resting(
     best_ask: Decimal,
 ) -> bool {
     match side {
-        // Our resting bid gets filled when market ask drops to/through our bid.
-        QuoteSide::Bid => best_ask <= resting_price,
-        // Our resting ask gets filled when market bid rises to/through our ask.
-        QuoteSide::Ask => best_bid >= resting_price,
+        // Strict TradeThrough physics: our resting bid fills only when market
+        // ask trades strictly below our bid (a mere touch does not clear queue).
+        QuoteSide::Bid => best_ask < resting_price,
+        // Our resting ask fills only when market bid trades strictly above our ask.
+        QuoteSide::Ask => best_bid > resting_price,
     }
 }
 
@@ -854,6 +878,7 @@ pub struct SlowMmConfigPatch {
     pub max_inventory_shares: Option<f64>,
     pub expiry_cutoff_sec: Option<i64>,
     pub dead_man_rtt_ms: Option<u64>,
+    pub long_only_inventory: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -992,6 +1017,7 @@ pub struct SlowMmShadowManager {
     enabled: bool,
     config: SlowMmConfig,
     simulated_rtt_ms: u64,
+    measured_rtt: RttTracker,
     started_at_ms: i64,
     markets: BTreeMap<String, MarketShadowSlot>,
 }
@@ -1002,6 +1028,7 @@ impl SlowMmShadowManager {
             enabled: true,
             config: SlowMmConfig::default(),
             simulated_rtt_ms: DEFAULT_SIMULATED_RTT_MS,
+            measured_rtt: RttTracker::new(),
             started_at_ms: now_ms,
             markets: BTreeMap::new(),
         }
@@ -1009,6 +1036,12 @@ impl SlowMmShadowManager {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Record real live venue order round-trip latency (ms) so Slow-MM shadow
+    /// quoting tracks actual network RTT instead of relying purely on a static value.
+    pub fn record_measured_rtt_ms(&mut self, rtt_ms: u64) {
+        self.measured_rtt.record(rtt_ms.clamp(1, 15_000));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1021,6 +1054,30 @@ impl SlowMmShadowManager {
         time_left_sec: i64,
         regime: HedgeMarketRegime,
         now_ms: i64,
+    ) {
+        self.on_book_with_fair_prob(
+            asset,
+            token_id,
+            best_bid,
+            best_ask,
+            time_left_sec,
+            regime,
+            now_ms,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_book_with_fair_prob(
+        &mut self,
+        asset: &str,
+        token_id: &str,
+        best_bid: Decimal,
+        best_ask: Decimal,
+        time_left_sec: i64,
+        regime: HedgeMarketRegime,
+        now_ms: i64,
+        fair_prob: Option<f64>,
     ) {
         if !self.enabled || token_id.is_empty() || now_ms <= 0 {
             return;
@@ -1058,6 +1115,11 @@ impl SlowMmShadowManager {
         slot.last_ask = a;
         let mid = (b + a) * 0.5;
         let sigma_1s = slot.update_sigma_1s(now_ms, mid);
+        let effective_rtt_ms = if !self.measured_rtt.is_empty() {
+            self.measured_rtt.p95_ms().max(1)
+        } else {
+            self.simulated_rtt_ms
+        };
         let tick = MarketTick {
             ts_ms: now_ms,
             best_bid,
@@ -1065,7 +1127,8 @@ impl SlowMmShadowManager {
             sigma_1s,
             time_left_sec,
             regime,
-            rtt_ms: self.simulated_rtt_ms,
+            rtt_ms: effective_rtt_ms,
+            fair_prob,
         };
         let plan = slot.sim.on_tick(&tick);
         slot.last_plan = Some(plan);
@@ -1109,6 +1172,10 @@ impl SlowMmShadowManager {
         }
         if let Some(v) = patch.dead_man_rtt_ms {
             self.config.dead_man_rtt_ms = v.clamp(200, 5_000);
+            rebuild_sims = true;
+        }
+        if let Some(v) = patch.long_only_inventory {
+            self.config.long_only_inventory = v;
             rebuild_sims = true;
         }
         if rebuild_sims {
@@ -1273,6 +1340,7 @@ mod tests {
             time_left_sec: 300,
             regime: HedgeMarketRegime::Chop,
             rtt_ms,
+            fair_prob: None,
         }
     }
 
@@ -1382,13 +1450,13 @@ mod tests {
         sim.on_tick(&sample_tick(0, dec!(0.49), dec!(0.51), 500));
         sim.on_tick(&sample_tick(400, dec!(0.49), dec!(0.51), 500));
 
-        // Market dips briefly to 0.45/0.47 (fills our bid ~0.48) then reverts to 0.50
-        sim.on_tick(&sample_tick(1_000, dec!(0.45), dec!(0.47), 500));
+        // Market dips briefly to 0.44/0.46 (trades strictly through our bid ~0.47) then reverts to 0.50
+        sim.on_tick(&sample_tick(1_000, dec!(0.44), dec!(0.46), 500));
         sim.on_tick(&sample_tick(6_500, dec!(0.49), dec!(0.51), 500));
         // Allow replacement ask quote (one-way 250ms) to activate before bounce
         sim.on_tick(&sample_tick(7_000, dec!(0.49), dec!(0.51), 500));
-        // Market bounces to 0.53/0.55 (fills our ask ~0.52) then reverts to 0.50
-        sim.on_tick(&sample_tick(8_000, dec!(0.53), dec!(0.55), 500));
+        // Market bounces to 0.54/0.56 (trades strictly through our ask ~0.53) then reverts to 0.50
+        sim.on_tick(&sample_tick(8_000, dec!(0.54), dec!(0.56), 500));
         sim.on_tick(&sample_tick(14_000, dec!(0.49), dec!(0.51), 500));
         // Advance past +30s markout window at stable 0.50 mid
         sim.on_tick(&sample_tick(45_000, dec!(0.49), dec!(0.51), 500));
@@ -1443,5 +1511,46 @@ mod tests {
             SlowMmPreset::ConservativeHighLatency
         );
         assert_eq!(after_patch.regime, "transition");
+    }
+
+    #[test]
+    fn fair_prob_anchor_long_only_strict_trade_through_and_actual_shares_rebate() {
+        let mut cfg = SlowMmConfig::from_preset(SlowMmPreset::BalancedMidLatency);
+        cfg.long_only_inventory = true;
+        // 1. Fair-value anchor shifts reservation away from stale mid; long_only_inventory
+        //    suppresses unbacked ask when inventory == 0.
+        let mut tick = sample_tick(1_000, dec!(0.49), dec!(0.51), 300);
+        tick.fair_prob = Some(0.62);
+        let q = compute_quote_plan(&cfg, &tick, 0.0, 300, 1.0, false);
+        assert!(q.reservation_price > dec!(0.55));
+        assert!(q.ask_price.is_none());
+        assert_eq!(q.ask_shares, 0.0);
+
+        // 2. Strict TradeThrough: mere touch at resting bid does NOT fill.
+        let mut sim_cfg = SlowMmConfig::from_preset(SlowMmPreset::BalancedMidLatency);
+        sim_cfg.requote_deadband = 0.05;
+        let mut sim = ShadowMmSimulator::new(sim_cfg);
+        let p0 = sim.on_tick(&sample_tick(0, dec!(0.49), dec!(0.51), 400));
+        let resting_bid = p0.bid_price.expect("bid quoted");
+        sim.on_tick(&sample_tick(300, dec!(0.49), dec!(0.51), 400));
+        // Exact touch at resting_bid must NOT fill under strict TradeThrough.
+        sim.on_tick(&sample_tick(
+            500,
+            resting_bid - dec!(0.01),
+            resting_bid,
+            400,
+        ));
+        assert_eq!(sim.report().total_fills, 0);
+        // Transition regime halves size (0.5x base_order_shares); rebate must track actual filled shares.
+        let mut trans_fill = sample_tick(
+            1_000,
+            resting_bid - dec!(0.03),
+            resting_bid - dec!(0.02),
+            400,
+        );
+        trans_fill.regime = HedgeMarketRegime::Chop;
+        sim.on_tick(&trans_fill);
+        assert_eq!(sim.report().total_fills, 1);
+        assert!(sim.report().est_maker_rebate_usd > 0.0);
     }
 }

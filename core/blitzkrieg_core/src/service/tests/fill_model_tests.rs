@@ -727,3 +727,86 @@ fn l2_delay_preset_delays_the_taker_and_gates_the_maker() {
     c.book_snapshot("tok2", vec![], vec![(dec!(0.41), dec!(100))], 1_600);
     assert_eq!(c.ome().get(&maker).unwrap().status, OrderStatus::Filled);
 }
+
+#[test]
+fn l2_strict_prevents_double_fill_on_unchanged_book_and_rejects_crossing_arrival() {
+    // 1. Partial maker fill on book snapshot ts=2_000 must NOT double-fill on a
+    //    repeated tick while book.received_ms is still 2_000.
+    let mut c = core_with(FillModel {
+        maker_fill_rule: crate::sim::MakerFillRule::TradeThrough,
+        ..FillModel::default()
+    });
+    c.book_snapshot("tok", vec![], vec![(dec!(0.45), dec!(100))], 1_000);
+    let (id, _) = c
+        .place(buy(FillPolicy::Maker, dec!(0.42), dec!(10)), 0, 1_100)
+        .unwrap();
+    // Only 3 shares trade strictly through 0.42 on snapshot ts=2_000.
+    c.book_snapshot("tok", vec![], vec![(dec!(0.41), dec!(3))], 2_000);
+    assert_eq!(c.ome().get(&id).unwrap().filled_size, dec!(3));
+    // Re-running tick at 2_050 without a new book snapshot must NOT consume those 3 shares again.
+    c.tick(2_050).unwrap();
+    assert_eq!(
+        c.ome().get(&id).unwrap().filled_size,
+        dec!(3),
+        "unchanged book snapshot must not double-fill resting maker depth"
+    );
+    // A genuinely new book snapshot at ts=2_500 with 4 fresh shares advances the fill to 7.
+    c.book_snapshot("tok", vec![], vec![(dec!(0.41), dec!(4))], 2_500);
+    assert_eq!(c.ome().get(&id).unwrap().filled_size, dec!(7));
+
+    // 2. Under l2-strict (maker_latency_ms=150 + TradeThrough), a maker bid whose
+    //    price crosses best_ask upon arrival is rejected WouldCross.
+    let mut strict = core_with(crate::sim::fill_model_preset("l2-strict").unwrap());
+    strict.book_snapshot("tok_s", vec![], vec![(dec!(0.52), dec!(100))], 1_000);
+    let mut ord = buy(FillPolicy::Maker, dec!(0.50), dec!(10));
+    ord.token_id = "tok_s".into();
+    ord.internal_key = "k_strict".into();
+    let (sid, st) = strict.place(ord, 0, 1_000).unwrap();
+    assert!(st.is_live());
+    // At arrival (1_200 >= 1_150), ask has already crossed down to 0.49 <= 0.50.
+    strict.book_snapshot("tok_s", vec![], vec![(dec!(0.49), dec!(100))], 1_200);
+    assert_eq!(
+        strict.ome().get(&sid).unwrap().status,
+        OrderStatus::Rejected,
+        "l2-strict must reject post-only maker that crosses the book upon arrival"
+    );
+}
+
+#[test]
+fn always_on_live_toxicity_pauses_strategy_even_when_shadow_evolution_disabled() {
+    let mut c = Core::new(CoreConfig {
+        shadow_evolution_enabled: false,
+        ..Default::default()
+    });
+    assert!(!c.shadow_evolution.is_enabled());
+    c.book_snapshot(
+        "tok_tox",
+        vec![(dec!(0.50), dec!(100))],
+        vec![(dec!(0.52), dec!(100))],
+        1_000,
+    );
+    // Feed 10 toxic maker fills where bid crashes -0.10 within 5s.
+    for i in 0..10 {
+        let fill_t = 2_000 + i * 10_000;
+        c.pending_toxicity_checks
+            .push_back(crate::service::PendingToxicityCheck {
+                strategy: "fv_dislocation_5m_maker".to_string(),
+                token_id: "tok_tox".to_string(),
+                account_id: "default".to_string(),
+                fill_price: dec!(0.50),
+                filled_at_ms: fill_t,
+            });
+        c.book_snapshot(
+            "tok_tox",
+            vec![(dec!(0.40), dec!(100))],
+            vec![(dec!(0.42), dec!(100))],
+            fill_t + 5_000,
+        );
+        c.run_post_fill_toxicity_watch(fill_t + 5_000);
+    }
+    assert!(
+        c.toxic_paused_until_ms
+            .contains_key("fv_dislocation_5m_maker"),
+        "always-on toxicity monitor must pause strategy even when shadow_evolution is off"
+    );
+}

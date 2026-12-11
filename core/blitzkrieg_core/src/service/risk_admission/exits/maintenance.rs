@@ -488,35 +488,6 @@ impl Core {
                 return Err(detail);
             }
         }
-        // 3. The pair-cost cap. Only entries (BUY) chase; a condition with no
-        //    counterpart position has nothing to sum against (a fresh pair is
-        //    the strategy's own <1.00 decision). Per-share: one UP share plus
-        //    one DOWN share redeems exactly $1.00. 跨账户双腿：分母只看本
-        //    账户的对手腿（同一账本内赎回 $1）。
-        let is_pair_strategy = req.strategy.starts_with("pair_")
-            || self
-                .engine
-                .as_ref()
-                .is_some_and(|e| e.strategy_atomic_batch(&req.strategy));
-        if req.side == Side::Buy
-            && !is_pair_strategy
-            && let Some(paid) = self.counterpart_pair_basis(
-                &req.condition_id,
-                &req.asset,
-                &parse_direction(&req.direction),
-                &req.account_id,
-                &req.strategy,
-            )
-        {
-            let total = paid + chase_price;
-            if total > Decimal::ONE {
-                return Err(format!(
-                    "pair-cost cap: counterpart leg basis {paid}/share + chasing at \
-                     {chase_price} = {total} > $1.00 a pair redeems — the merge would \
-                     lock in a loss"
-                ));
-            }
-        }
         Ok(())
     }
 

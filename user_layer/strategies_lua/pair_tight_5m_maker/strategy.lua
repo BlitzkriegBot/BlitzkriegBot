@@ -276,13 +276,10 @@ local function read_config()
   local p = bk.params()
   return {
     max_pair_cost = dec_param(p, "max_pair_cost", { m = 980, s = 3 }),
-    -- A top-up share merges against a sunk-cost counterpart share, so its
-    -- ceiling is per-$1 economics, not the fresh-pair test. Default leaves
-    -- a 0.5¢ margin under $1; raising it past 1.00 would buy guaranteed
-    -- losses and is rejected by the same `<` test.
-    max_top_up_cost = dec_param(p, "max_top_up_cost", { m = 1000, s = 3 }),
     force_hedge_sec = int_param(p, "force_hedge_sec", 90),
     force_hedge_leg_price = dec_param(p, "force_hedge_leg_price", { m = 20, s = 2 }),
+    panic_taker_pair_cost = dec_param(p, "panic_taker_pair_cost", { m = 1050, s = 3 }),
+    taker_slippage_buffer = dec_param(p, "taker_slippage_buffer", { m = 3, s = 2 }),
     min_leg_price = dec_param(p, "min_leg_price", { m = 30, s = 2 }),
     max_leg_price = dec_param(p, "max_leg_price", { m = 99, s = 2 }),
     min_pair_shares = dec_param(p, "min_pair_shares", { m = 1, s = 0 }),
@@ -338,28 +335,7 @@ local function read_config()
   }
 end
 
--- ── time-decay pair cost ceiling (0.90 -> 0.95 -> 0.98 -> 1.00 / force hedge) ─
-
-local DEC_090 = { m = 900, s = 3 }
-local DEC_095 = { m = 950, s = 3 }
-local DEC_098 = { m = 980, s = 3 }
-local DEC_100 = { m = 1000, s = 3 }
-
-local function time_decay_ceiling(time_left_sec, cfg)
-  if cfg.force_hedge_sec > 0 and time_left_sec <= cfg.force_hedge_sec then
-    return DEC_100
-  end
-  local dur = math.max(cfg.round_sec, 1)
-  local elapsed = math.max(0, dur - time_left_sec)
-  local elapsed_pct = (elapsed * 100) // dur
-  if elapsed_pct < 20 then
-    return DEC_090
-  elseif elapsed_pct < 50 then
-    return DEC_095
-  else
-    return DEC_098
-  end
-end
+local DEC_099 = { m = 99, s = 2 }
 
 -- ── the maker quote (the fill path) ─────────────────────────────────────────
 
@@ -524,11 +500,12 @@ function bk_evaluate()
   local window_open = cfg.entry_window_pct <= 0
     or round.time_left_sec * 100 >= (100 - cfg.entry_window_pct) * cfg.round_sec
   local fresh_pair_cap = cfg.max_pair_cost
-  local top_up_cap = cfg.max_top_up_cost
   local in_force_hedge = cfg.force_hedge_sec > 0
     and round.time_left_sec <= cfg.force_hedge_sec
     and round.time_left_sec >= 5
   local can_force_hedge_price = cfg.force_hedge_leg_price.m > 0
+    and round.time_left_sec >= 5
+  local can_panic_taker = cfg.panic_taker_pair_cost.m > 0
     and round.time_left_sec >= 5
 
   for _, m in ipairs(bk.markets()) do
@@ -540,13 +517,14 @@ function bk_evaluate()
     if is_armed then
       exits[#exits + 1] = { token = m.up_token, reason = "merge" }
       exits[#exits + 1] = { token = m.down_token, reason = "merge" }
-      -- GAP FILL / FINAL-90s FORCE HEDGE:
-      --   * While time_left > force_hedge_sec: passive maker top-up bounded by
-      --     time-decay A+B ceiling (0.90 -> 0.95 -> 0.98).
-      --   * In the final force_hedge_sec (<= 90s): if still unpaired, force-buy
-      --     the opposite leg as a Taker (`gap-fill-taker`) at live best_ask
-      --     even when A + B >= 1.00 (stop-loss symmetry hedge).
-      if in_force_hedge or can_enter or can_force_hedge_price then
+      -- GAP FILL / CRISIS TAKER STOP-LOSS:
+      --   * No A+B <= 1.00 cap anywhere in gap-fill: passive maker top-up
+      --     always quotes on the missing leg, and crisis Taker stop-loss
+      --     (`gap-fill-taker`) fires immediately with a slippage buffer when:
+      --     (1) time_left <= force_hedge_sec,
+      --     (2) held leg price OR implied (1 - opposite_ask) <= force_hedge_leg_price, or
+      --     (3) held entry + opposite_ask >= panic_taker_pair_cost.
+      if in_force_hedge or can_enter or can_force_hedge_price or can_panic_taker then
         local bu = bk.book(m.up_token)
         local bd = bk.book(m.down_token)
         if bu or bd then
@@ -568,66 +546,68 @@ function bk_evaluate()
                     other_px = dec_parse(leg.other_book.best_ask)
                   end
                 end
+                local implied_other = dec_sub(DEC_1, a)
                 local low_price_force_hedge = can_force_hedge_price
-                  and other_px ~= nil
-                  and other_px.m > 0
-                  and dec_cmp(other_px, cfg.force_hedge_leg_price) <= 0
-                if in_force_hedge or low_price_force_hedge then
+                  and (
+                    (other_px ~= nil and other_px.m > 0 and dec_cmp(other_px, cfg.force_hedge_leg_price) <= 0)
+                    or (implied_other.m > 0 and dec_cmp(implied_other, cfg.force_hedge_leg_price) <= 0)
+                  )
+                local pair_ask_cost = leg.other_entry and dec_add(leg.other_entry, a) or nil
+                local panic_cost_force_hedge = can_panic_taker
+                  and pair_ask_cost ~= nil
+                  and dec_cmp(pair_ask_cost, cfg.panic_taker_pair_cost) >= 0
+                if in_force_hedge or low_price_force_hedge or panic_cost_force_hedge then
                   if a.m > 0 and dec_cmp(a, DEC_1) < 0 then
-                    local total = leg.other_entry and dec_add(leg.other_entry, a) or a
-                    local trigger_label = low_price_force_hedge
-                      and string.format("low-price %s <= %s force hedge", dec_fmt(other_px), dec_fmt(cfg.force_hedge_leg_price))
-                      or string.format("final %ds force hedge", round.time_left_sec)
+                    local taker_px = dec_add(a, cfg.taker_slippage_buffer)
+                    if dec_cmp(taker_px, DEC_099) > 0 then taker_px = DEC_099 end
+                    local total = pair_ask_cost or a
+                    local trigger_label
+                    if low_price_force_hedge then
+                      local shown_px = (other_px ~= nil and other_px.m > 0) and other_px or implied_other
+                      trigger_label = string.format("low-price %s <= %s force hedge", dec_fmt(shown_px), dec_fmt(cfg.force_hedge_leg_price))
+                    elseif panic_cost_force_hedge then
+                      trigger_label = string.format("panic pair %s >= %s force hedge", dec_fmt(total), dec_fmt(cfg.panic_taker_pair_cost))
+                    else
+                      trigger_label = string.format("final %ds force hedge", round.time_left_sec)
+                    end
                     entries[#entries + 1] = {
                       token = leg.side == "up" and m.up_token or m.down_token,
-                      price = dec_fmt(a),
+                      price = dec_fmt(taker_px),
                       shares = dec_fmt(dec_floor2(gap)),
                       reason = string.format(
-                        "gap-fill-taker %s leg (%s): %.2f held vs %.2f counterpart (basis %s), cross ask %s (pair %s vs $1)",
+                        "gap-fill-taker %s leg (%s): %.2f held vs %.2f counterpart (basis %s), cross ask %s limit %s (pair %s vs $1)",
                         leg.side,
                         trigger_label,
                         leg.held.m / POW10[leg.held.s],
                         leg.other.m / POW10[leg.other.s],
                         leg.other_entry and dec_fmt(leg.other_entry) or "?",
                         dec_fmt(a),
+                        dec_fmt(taker_px),
                         dec_fmt(total)
                       ),
                     }
                   end
-                elseif can_enter and leg.other_book ~= nil and leg.other_book.fresh == true and leg.other_entry ~= nil then
+                elseif can_enter and leg.other_entry ~= nil then
                   local leg_bid = dec_parse(leg.book.best_bid)
                   local quote = maker_quote(leg_bid, a, cfg)
-                  if quote then
-                    local max_q = dec_floor2(dec_sub(top_up_cap, leg.other_entry))
-                    if cfg.entry_quote_mode ~= 0 and dec_cmp(max_q, quote) < 0 then
-                      quote = max_q
-                    end
-                    if dec_cmp(quote, cfg.min_leg_price) >= 0
-                      and (cfg.entry_quote_mode == 0 or dec_cmp(quote, a) < 0) then
-                      local total
-                      if cfg.entry_quote_mode == 0 then
-                        local f = fee_per_share(a, rate, exponent)
-                        if f then total = dec_add(dec_add(leg.other_entry, a), f) end
-                      else
-                        total = dec_add(leg.other_entry, quote)
-                      end
-                      if total and dec_cmp(total, top_up_cap) <= 0 then
-                        entries[#entries + 1] = {
-                          token = leg.side == "up" and m.up_token or m.down_token,
-                          price = dec_fmt(quote),
-                          shares = dec_fmt(dec_floor2(gap)),
-                          reason = string.format(
-                            "gap-fill %s leg: %.2f held vs %.2f counterpart (basis %s), top up %s at %s (pair %s <= %s)",
-                            leg.side,
-                            leg.held.m / POW10[leg.held.s],
-                            leg.other.m / POW10[leg.other.s],
-                            dec_fmt(leg.other_entry),
-                            quote_label(cfg),
-                            dec_fmt(quote), dec_fmt(total), dec_fmt(top_up_cap)
-                          ),
-                        }
-                      end
-                    end
+                  if quote
+                    and dec_cmp(quote, cfg.min_leg_price) >= 0
+                    and (cfg.entry_quote_mode == 0 or dec_cmp(quote, a) < 0) then
+                    local total = dec_add(leg.other_entry, quote)
+                    entries[#entries + 1] = {
+                      token = leg.side == "up" and m.up_token or m.down_token,
+                      price = dec_fmt(quote),
+                      shares = dec_fmt(dec_floor2(gap)),
+                      reason = string.format(
+                        "gap-fill %s leg: %.2f held vs %.2f counterpart (basis %s), top up %s at %s (pair %s)",
+                        leg.side,
+                        leg.held.m / POW10[leg.held.s],
+                        leg.other.m / POW10[leg.other.s],
+                        dec_fmt(leg.other_entry),
+                        quote_label(cfg),
+                        dec_fmt(quote), dec_fmt(total)
+                      ),
+                    }
                   end
                 end
               end
@@ -789,7 +769,7 @@ function bk_thesis_death(h)
       end
     end
     local combined = dec_add(dec_add(entry_px, other_ask), other_fee)
-    return dec_cmp(combined, cfg.max_top_up_cost) >= 0
+    return dec_cmp(combined, DEC_1) >= 0
   end
 
   -- Post-only Maker collector (holds_to_settlement = true): never taker-dump

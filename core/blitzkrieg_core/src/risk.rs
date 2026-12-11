@@ -524,15 +524,31 @@ impl RiskGate {
     /// the wrong failure); the wiring test in `service` is what keeps the live
     /// path from silently losing the cap.
     pub fn check_with_equity(&self, req: &OrderRequest, equity_usd: Decimal) -> CoreResult<()> {
+        self.check_with_equity_exempt(req, equity_usd, false)
+    }
+
+    /// Same as [`Self::check_with_equity`], with an explicit
+    /// `exempt_exposure_reducing` flag for BUY orders that reduce directional
+    /// exposure (e.g. `gap-fill-taker` hedge stop-loss buying the counterpart
+    /// leg of a naked pair). Like `closes_exposure`, an exposure-reducing
+    /// hedge bypasses the kill switch, per-order notional cap, and
+    /// equity-relative cap while still enforcing price-band and positive-size
+    /// invariants.
+    pub fn check_with_equity_exempt(
+        &self,
+        req: &OrderRequest,
+        equity_usd: Decimal,
+        exempt_exposure_reducing: bool,
+    ) -> CoreResult<()> {
+        let exposure_reducing = closes_exposure(req) || exempt_exposure_reducing;
         // The kill switch freezes NEW exposure, never the way OUT of it. A kill
         // is raised exactly when the book is most dangerous (venue refusals,
-        // failed self-check, blind sweeps), so vetoing the closing SELL would
-        // stretch the stop-limited risk into a total one: the escape hatch has
-        // to stay open by construction (P0 #174). A genuine global stop of
-        // trading is a process-level action (`service` stop path), not an order
-        // rejection — subtracting the ability to close is not what "stopped"
-        // means here.
-        if self.killed && !closes_exposure(req) {
+        // failed self-check, blind sweeps), so vetoing the closing SELL or
+        // exposure-reducing hedge BUY would stretch the stop-limited risk into
+        // a total one: the escape hatch has to stay open by construction
+        // (P0 #174). A genuine global stop of trading is a process-level action
+        // (`service` stop path), not an order rejection.
+        if self.killed && !exposure_reducing {
             return Err(CoreError::new(
                 CoreErrorCode::KillSwitchActive,
                 self.kill_reason
@@ -555,14 +571,10 @@ impl RiskGate {
                 "size must be positive",
             ));
         }
-        // Notional cap applies to BUY commitment; SELL is bounded by position (P2).
-        // The cap is read from the per-account systemic matrix (account-level,
-        // persisted through the store seam, hot-reloaded) — not from the
-        // process-level CLI flag.
-        // The CLI flag (`--max-order-notional`) still works as a fallback for
-        // scripts that set it at boot; the two are OR'd: whichever is non-zero
-        // binds, the tighter one wins if both are armed.
-        if req.side == Side::Buy {
+        // Notional cap applies to new BUY commitment; SELL and exposure-reducing
+        // hedge rescue BUYs are exempt so a naked pair leg is never trapped or
+        // partially clipped.
+        if req.side == Side::Buy && !exposure_reducing {
             let account_cap = &self
                 .account_limits(req.account_id.as_str())
                 .max_order_notional_usd;
@@ -586,19 +598,9 @@ impl RiskGate {
                 }
             }
         }
-        // P0 #202 — the equity-relative cap. It bounds ANY order that is not
-        // the way OUT of a position, and only over-cap orders: it REJECTS, it
-        // never truncates, because a truncated entry is a different trade than
-        // the one the strategy asked for and the sizing decision belongs to
-        // the sizing knobs (see `EngineConfig::size_pct`), not to a silent
-        // clamp in the risk layer.
-        //
-        // `closes_exposure` is the same single judgment the kill switch uses,
-        // and it is load-bearing here rather than decorative: a 10-share close
-        // at 0.60 on a 4.8 USDC book is 6.00 USD, five times a 20% cap. If the
-        // cap applied to it, the position could not be exited at all — the
-        // #174 hole reopened through a different door.
-        if !closes_exposure(req)
+        // P0 #202 — the equity-relative cap. Bounds new exposure only;
+        // closes and exposure-reducing hedge rescues are exempt (#174).
+        if !exposure_reducing
             && self.config.max_order_notional_pct > Decimal::ZERO
             && equity_usd > Decimal::ZERO
         {

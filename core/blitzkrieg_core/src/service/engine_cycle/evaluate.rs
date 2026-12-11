@@ -720,7 +720,10 @@ impl Core {
                         && g.reason_kind == crate::service::GateReason::AccountBreaker
                         && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
                 });
-            if !is_account_breaker_only && self.account_gate_permits(&req, now_ms).is_err() {
+            if !is_hedge_taker_rescue
+                && !is_account_breaker_only
+                && self.account_gate_permits(&req, now_ms).is_err()
+            {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
@@ -769,7 +772,9 @@ impl Core {
             // clamped request and never fires on it (#1258 — the clamp used
             // to sit after the Rejected `continue`, where Gate 2's own
             // refusal made it unreachable dead code).
-            if let Some(cap) = self.risk.per_order_cap(req.account_id.as_str()) {
+            if !is_hedge_taker_rescue
+                && let Some(cap) = self.risk.per_order_cap(req.account_id.as_str())
+            {
                 let notional = req.price * req.size;
                 if notional > cap {
                     // Floor to the venue's 2-dp share grid: truncation past
@@ -837,6 +842,7 @@ impl Core {
                             now_ms,
                             equity,
                             strategy_holds_to_settlement,
+                            is_hedge_taker_rescue,
                         };
                         crate::arbitration::process_intent(&intent, &mut ctx)
                     }
@@ -1325,7 +1331,10 @@ impl Core {
                         && g.reason_kind == crate::service::GateReason::AccountBreaker
                         && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
                 });
-            if !is_account_breaker_only && let Err(e) = self.account_gate_permits(&req, now_ms) {
+            if !is_hedge_taker_rescue
+                && !is_account_breaker_only
+                && let Err(e) = self.account_gate_permits(&req, now_ms)
+            {
                 tracing::warn!(target: "strategy",
                     "entry refused: account={} gate refusal: {}",
                     account_id, e.message);
@@ -1369,7 +1378,9 @@ impl Core {
             // seam as the real cycle above, for the same reason: it must run
             // BEFORE `from_request` so Gate 2 sees the clamped request
             // (#1258 — dead code where it sat after the Rejected `continue`).
-            if let Some(cap) = self.risk.per_order_cap(req.account_id.as_str()) {
+            if !is_hedge_taker_rescue
+                && let Some(cap) = self.risk.per_order_cap(req.account_id.as_str())
+            {
                 let notional = req.price * req.size;
                 if notional > cap {
                     // Floor to the venue's 2-dp share grid: truncation past
@@ -1435,6 +1446,7 @@ impl Core {
                             now_ms,
                             equity,
                             strategy_holds_to_settlement,
+                            is_hedge_taker_rescue,
                         };
                         crate::arbitration::process_intent(&intent, &mut ctx)
                     }

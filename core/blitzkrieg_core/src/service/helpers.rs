@@ -523,8 +523,6 @@ pub(super) fn classify_rejection(err: &crate::model::CoreError) -> String {
         "risk.slippageGuard".to_string()
     } else if msg.starts_with("same_direction_round_cap") {
         "risk.sameDirCap".to_string()
-    } else if msg.starts_with("pair-cost cap") {
-        "risk.pairCostCap".to_string()
     } else if msg.starts_with("high_vol_entry_price_cap") {
         "risk.highVolPriceCap".to_string()
     } else if msg.starts_with("latency_decay_negative_edge") {

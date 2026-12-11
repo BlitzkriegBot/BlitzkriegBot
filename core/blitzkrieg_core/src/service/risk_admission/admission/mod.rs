@@ -370,10 +370,11 @@ impl Core {
                  simulated fill is booked and no position is opened",
             ));
         }
+        let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req);
         // Scheduled venue maintenance-window guard: block new opening BUY
         // entries during PreDrain / InWindow / PostCooldown; exits (SELL /
-        // close intents) are never blocked.
-        if entry_gates {
+        // close intents) and hedge taker rescues are never blocked.
+        if entry_gates && !is_hedge_taker_rescue {
             self.refuse_maintenance_entry(&req, now_ms)?;
         }
         // Microstructure Toxicity Guard & Latency Decay Penalty (Dec 14 CLOB
@@ -440,7 +441,6 @@ impl Core {
         // inside or behind the spread are favorable pricing, not adverse
         // slippage. Exits and risk stop-losses are NEVER blocked here. In live
         // mode, a missing or empty opposite side of the book also fails closed.
-        let is_hedge_taker_rescue = entry_gates && self.is_hedge_taker_rescue(&req);
         if entry_gates
             && !is_hedge_taker_rescue
             && !crate::risk::is_close_intent(&req.internal_key)
@@ -518,7 +518,9 @@ impl Core {
         // into AccountGates at boot and on every config write
         // (`reconcile_config_gate_for`); `account_gate_permits` is the sole
         // entry enforcement.
-        self.account_gate_permits(&req, now_ms)?;
+        if !is_hedge_taker_rescue {
+            self.account_gate_permits(&req, now_ms)?;
+        }
         // G5: a close settles into the book that PAID for the shares — a
         // close order naming another account is refused, never re-routed.
         self.refuse_cross_account_close(&req)?;
@@ -544,22 +546,16 @@ impl Core {
         // AT SUBMISSION, so the gate is handed the live balance rather than a
         // remembered copy of it. E28: the account is the one the request names —
         // an unknown account is refused, never implicitly created.
-        self.risk
-            .check_with_equity(&req, self.accounts.ledger_of(&req.account_id)?.balance())?;
-        // #461 Fix 2/4: the systemic nine and the pair-cost cap judge EVERY
-        // entry here — manual `orders.place` included, so there is no
-        // bypass (the arbitration pipeline runs the same verdict earlier for
-        // strategy intents; this is the submission-path enforcement point).
-        // `judge_entry`'s Reduce arm shrinks the order in place, exactly as
-        // the pipeline's Modification::SizeReduced does for strategy entries;
-        // its Reject arm refuses with the gate's own vocabulary.
+        self.risk.check_with_equity_exempt(
+            &req,
+            self.accounts.ledger_of(&req.account_id)?.balance(),
+            is_hedge_taker_rescue,
+        )?;
+        // #461 Fix 2/4: the systemic nine judge EVERY opening entry here —
+        // manual `orders.place` included (hedge taker rescues are exempt).
         if req.side == Side::Buy {
-            // issue #983: systemic limits are per-account only — resolve the
-            // REQUEST'S OWN row (SQLite `account_risk`, or the env fallback)
-            // rather than a process-wide matrix. A missing row falls back to
-            // the default/global matrix.
             let account_limits = self.risk.account_limits(req.account_id.as_str());
-            if account_limits.any_armed() {
+            if !is_hedge_taker_rescue && account_limits.any_armed() {
                 // issue #983: systemic limits are per-account only — no
                 // process-wide facts needed.
                 // The bound stop is the discipline that will ACTUALLY fire:
@@ -683,40 +679,6 @@ impl Core {
                     ));
                 }
             }
-            // The pair-cost cap: a BUY whose condition already has a
-            // counterpart position may not push the pair's PER-SHARE cost
-            // past the $1.00 a share-pair redeems (a fresh pair is the
-            // strategy's own sub-$1.00 decision; this gate covers the
-            // top-up/chase paths). The worst held leg prices the pair: a
-            // position's per-share basis is `cost_usd / shares`, and one
-            // share of UP plus one share of DOWN redeems exactly $1.
-            // 跨账户双腿：分母只看本账户的对手腿（同一账本内赎回 $1，
-            // 见 counterpart_pair_basis 的裁决注释）。
-            // Pair strategies (`pair_*` / `atomic_batch`) enforce their own
-            // time-decay A+B ceiling and use A+B >= $1.00 symmetry completion
-            // in the final 90s as a stop-loss hedge to cap naked-leg risk, so
-            // the kernel must never reject their completion legs here.
-            if !is_pair_strategy
-                && let Some(paid) = self.counterpart_pair_basis(
-                    &req.condition_id,
-                    &req.asset,
-                    &parse_direction(&req.direction),
-                    &req.account_id,
-                    &req.strategy,
-                )
-            {
-                let total = paid + req.price;
-                if total > Decimal::ONE {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!(
-                            "pair-cost cap: counterpart leg basis {paid}/share + buying at {} = \
-                             {total} > $1.00 a pair redeems — the merge would lock in a loss",
-                            req.price
-                        ),
-                    ));
-                }
-            }
         }
 
         // Entry gates apply to opening BUY orders only; exits (SELL) are never
@@ -794,7 +756,9 @@ impl Core {
             }
             // KI-10: only the ORDER'S OWN strategy's streak can block it — a
             // losing leg no longer vetoes every other strategy's entries.
-            if self.breaker.is_halted(&req.strategy, now_ms) {
+            // Exposure-reducing hedge taker rescues are exempt so a tripped
+            // breaker never traps an already-open naked leg.
+            if !is_hedge_taker_rescue && self.breaker.is_halted(&req.strategy, now_ms) {
                 return Err(CoreError::new(
                     CoreErrorCode::RiskRejected,
                     format!(
@@ -804,17 +768,8 @@ impl Core {
                     ),
                 ));
             }
-            // E26 (§4.2) parity: the ACCOUNT-level consecutive-loss streak is
-            // recorded by `closing.rs` under the reserved `__account__:` key, but
-            // it used to be enforced ONLY by the arbitration pipeline — which
-            // `orders.place` never enters (`place_outcome` → `place_inner` →
-            // `place_gated`). So once an account's streak halted it, a manual
-            // IPC order still went through: the one channel that most needs the
-            // account brake (a human chasing a loss) was the one that skipped it.
-            // Same breaker map, same vocabulary as the strategy check above, so
-            // both halts show up in the audit as LossBreaker rejections.
             let account_breaker = crate::risk::limits::account_breaker_key(req.account_id.as_str());
-            if self.breaker.is_halted(&account_breaker, now_ms) {
+            if !is_hedge_taker_rescue && self.breaker.is_halted(&account_breaker, now_ms) {
                 return Err(CoreError::new(
                     CoreErrorCode::RiskRejected,
                     format!(
@@ -826,7 +781,7 @@ impl Core {
             }
             let direction = parse_direction(&req.direction);
             let is_hedge_req = crate::position::is_hedge_strategy(&req.strategy);
-            if is_hedge_req && !self.hedge_config.enabled {
+            if is_hedge_req && !is_hedge_taker_rescue && !self.hedge_config.enabled {
                 return Err(CoreError::new(
                     CoreErrorCode::RiskRejected,
                     "hedge cockpit disabled",
@@ -834,6 +789,7 @@ impl Core {
             }
             if is_hedge_req
                 && !is_hedge_taker_rescue
+                && req.strategy != crate::service::helpers::ARB_STRATEGY
                 && self.hedge_config.max_order_notional_usd > Decimal::ZERO
             {
                 let order_notional = req.price * req.size;

@@ -632,69 +632,6 @@ fn a_losing_streak_freezes_only_its_own_strategy() {
         .unwrap();
 }
 
-/// #461 Fix 2 reverse acceptance: the escalation chase may not push the
-/// pair's PER-SHARE cost past the $1.00 a share-pair redeems. A 0.60/share
-/// DOWN leg plus a 0.99 chase prices the pair at 1.59 — the merge would
-/// lock in a loss — so the guard refuses the chase, the maker stays
-/// resting, and the clock re-arms instead of destroying the entry. Every
-/// OTHER gate passes the chase (2 × 0.99 = 1.98 ≤ the 3.00 notional cap,
-/// equity is ample), so the pair-cost cap is the only thing that can have
-/// refused it.
-#[test]
-fn an_escalation_chase_that_would_price_the_pair_over_a_dollar_is_refused() {
-    let mut c = dry_core(dec!(10));
-    // The counterpart leg: 2 DOWN shares at 0.60 → basis 0.60/share.
-    c.book_snapshot("tok-down", vec![], vec![(dec!(0.60), dec!(100))], 1);
-    let down = OrderRequest {
-        token_id: "tok-down".into(),
-        condition_id: "cond".into(),
-        side: Side::Buy,
-        mode: FillPolicy::Taker,
-        price: dec!(0.60),
-        size: dec!(2),
-        internal_key: "k-down".into(),
-        strategy: "spread_arb".into(),
-        asset: "BTC".into(),
-        direction: "down".into(),
-        round_slot: 1,
-        account_id: crate::model::default_account_id(),
-    };
-    let (_id, st) = c.place(down, 0, 1).unwrap();
-    assert_eq!(st, OrderStatus::Filled);
-    let after_counterpart = c.ledger().balance();
-
-    // The maker leg prices the pair at exactly 0.60 + 0.40 = 1.00 — the
-    // boundary PASSES (a pair that redeems a dollar may cost the dollar).
-    let outcome = c
-        .place_inner(
-            order(FillPolicy::MakerThenTaker, dec!(0.40), dec!(2), "k-up"),
-            1000,
-            1,
-            false,
-        )
-        .unwrap();
-    assert_eq!(outcome.status, OrderStatus::Live);
-    let id = outcome.order_id;
-
-    // The only ask rests at 0.99: a naive escalation crosses it and
-    // prices the pair at 1.59.
-    c.book_snapshot("tok", vec![], vec![(dec!(0.99), dec!(100))], 2);
-    c.tick(1002).unwrap();
-    let o = c.ome().get(&id).cloned().unwrap();
-    assert_eq!(o.status, OrderStatus::Live, "the maker stays resting");
-    assert_eq!(o.escalate_at_ms, Some(2002), "the clock re-arms");
-    assert!(
-        c.ome()
-            .all()
-            .iter()
-            .all(|o| !o.internal_key.ends_with(":escalated")),
-        "no escalated leg may exist"
-    );
-    // Only the counterpart fill moved money; the chase bought nothing.
-    assert_eq!(c.ledger().balance(), after_counterpart);
-    assert_eq!(c.positions().open_positions().len(), 1);
-}
-
 /// #461 Fix 4, the Reduce arm at the submission gate: an armed
 /// `max_position_size` SHRINKS a manual entry in place, exactly as the
 /// pipeline shrinks a strategy entry — the order the venue sees is the

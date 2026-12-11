@@ -555,9 +555,13 @@ const cumStats = computed(() => {
   // kernel-filtered, so it agrees with the rows on screen; the row-sum
   // fallback stays for older cores.
   // issue 282: 只认当前显示账户切片，绝不回落到全进程全局 snap.value.tradeSummary。
+  // 当存在 pair `merge` 合并订单时，按合并后的 displayHistoryRows 统计胜率、
+  // 盈亏笔数与最佳/最差单笔，避免 $0.50 拆腿把盈利配对误算成一盈一亏（拉低胜率至 50%）。
   const s = store.accountTradeSummary
-  const rows = historyRows.value
-  if (s && (s.totalTrades ?? 0) > 0) {
+  const hasSummary = Boolean(s && (s.totalTrades ?? 0) > 0)
+  const rows = displayHistoryRows.value
+  const hasPairMerges = rows.length < historyRows.value.length
+  if (s && hasSummary && !hasPairMerges) {
     return {
       total: s.totalTrades ?? rows.length,
       gross: s.attributedGrossPnl ?? 0,
@@ -579,9 +583,9 @@ const cumStats = computed(() => {
       fromSummary: true,
     }
   }
-  // 行折叠口径（老内核无 summary）：未知盈亏（netPnlUsd 读数缺失/非法）
-  // 的行单独计数、不进分母 —— 折叠成 0 会稀释胜率与净额（issue 1199 P0-4
-  // 现金真相红线）。net/gross 只汇总已知行；胜负计数同分母。
+  // 行折叠口径（含 pair 合并口径与老内核无 summary 回落）：未知盈亏（netPnlUsd
+  // 读数缺失/非法）的行单独计数、不进分母 —— 折叠成 0 会稀释胜率与净额
+  // （issue 1199 P0-4 现金真相红线）。net/gross 只汇总已知行；胜负计数同分母。
   const known = rows.filter(isKnownPnl)
   const unknownPnlCount = rows.length - known.length
   const net = known.reduce((x, t) => x + Number(t.netPnlUsd), 0)
@@ -593,6 +597,10 @@ const cumStats = computed(() => {
   // 百分数与美元金额不是同一量纲，折叠口径混用会把「最佳单笔」读成百分数，
   // 与 trade_summary 的 bestTradePnl/worstTradePnl 对不上。
   const usds = known.map((t) => Number(t.netPnlUsd)).filter((v): v is number => Number.isFinite(v))
+  const holds = rows.map((t) => Number(t.holdTimeSec)).filter((v): v is number => Number.isFinite(v) && v > 0)
+  const avgHold = holds.length
+    ? holds.reduce((a, b) => a + b, 0) / holds.length
+    : s?.avgHoldTimeSec
   return {
     total: rows.length,
     // `netPnlUsd` is already after fees, so gross is net plus the fees back —
@@ -605,10 +613,10 @@ const cumStats = computed(() => {
     losses: split.losses,
     winRate: winRateOf(split.wins, split.losses),
     unknownPnlCount,
-    avgHold: undefined as number | undefined,
+    avgHold,
     bestTradePnl: usds.length ? Math.max(...usds) : undefined,
     worstTradePnl: usds.length ? Math.min(...usds) : undefined,
-    fromSummary: false,
+    fromSummary: hasSummary,
   }
 })
 
@@ -982,7 +990,7 @@ async function runForceClose(): Promise<void> {
 
 // ── trade volume / averages ─────────────────────────────────────────────────
 const tradeStats = computed(() => {
-  const rows = historyRows.value
+  const rows = displayHistoryRows.value
   const dayStart = new Date(new Date().setHours(0, 0, 0, 0)).getTime()
   const todays = rows.filter((t) => (t.exitTime ?? 0) >= dayStart)
   const totalVol = rows.reduce((x, t) => x + (Number(t.entryPrice) * Number(t.shares) || 0), 0)
@@ -1427,7 +1435,7 @@ async function downloadTradeAnalysis(): Promise<void> {
     <!-- 四张统计卡拆到 components/hft/StatsRow.vue（issue 717）；口径派生
          （cumStats/tradeStats/recon/winBands）留在页面 —— 单一来源。 -->
     <StatsRow
-      :history-rows="historyRows"
+      :history-rows="displayHistoryRows"
       :cum-stats="cumStats"
       :win-bands="winBands"
       :trade-stats="tradeStats"

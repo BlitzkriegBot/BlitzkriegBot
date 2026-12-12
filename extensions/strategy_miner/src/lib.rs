@@ -360,4 +360,102 @@ mod tests {
         assert!(status_resp.ok);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn multiple_testing_dsr_bh_fdr_and_holm_reject_spurious_lucky_survivor() {
+        use crate::stone_verifier::apply_multiple_testing_correction;
+
+        let dir = temp_dir("mtc");
+        let report_path = dir.join("mtc_report.json");
+        let mut trade_lines = Vec::new();
+
+        // 1. Marginally "significant" naive survivor (t_stat ~ 2.15, p ~ 0.032):
+        // passes single-test min_t_stat=1.96, MUST fail DSR/BH-FDR/Holm across 80 trials.
+        for i in 0..40 {
+            let pnl = if i % 4 == 0 { -0.52 } else { 0.34 };
+            trade_lines.push(serde_json::json!({ "strategy": "lucky_overfit", "netPnlUsd": pnl }));
+        }
+        // 2. Genuine high-conviction alpha (t_stat > 6.0, high Sharpe): MUST survive 80 trials.
+        for i in 0..40 {
+            let pnl = if i % 10 == 0 { -0.20 } else { 0.85 };
+            trade_lines.push(serde_json::json!({ "strategy": "true_alpha", "netPnlUsd": pnl }));
+        }
+
+        let lucky_net: f64 = (0..40).map(|i| if i % 4 == 0 { -0.52 } else { 0.34 }).sum();
+        let alpha_net: f64 = (0..40)
+            .map(|i| if i % 10 == 0 { -0.20 } else { 0.85 })
+            .sum();
+        let report = serde_json::json!({
+            "strategies": [
+                { "name": "lucky_overfit", "enabled": true, "closedTrades": 40, "wins": 30, "losses": 10, "netPnlUsd": lucky_net, "feesUsd": 0.0, "ordersRejected": 0 },
+                { "name": "true_alpha", "enabled": true, "closedTrades": 40, "wins": 36, "losses": 4, "netPnlUsd": alpha_net, "feesUsd": 0.0, "ordersRejected": 0 }
+            ],
+            "tradeLines": trade_lines
+        });
+        fs::write(&report_path, serde_json::to_string(&report).unwrap()).unwrap();
+
+        let gate = AcceptanceGate::default();
+        let mut metrics = parse_stone_report(&report_path, &gate).unwrap();
+        // Before multiple-testing control, BOTH pass naive single-test t >= 1.96.
+        assert!(metrics.iter().all(|m| m.passed_gate));
+
+        apply_multiple_testing_correction(&mut metrics, 80, &gate);
+        let lucky = metrics
+            .iter()
+            .find(|m| m.strategy == "lucky_overfit")
+            .unwrap();
+        let alpha = metrics.iter().find(|m| m.strategy == "true_alpha").unwrap();
+
+        assert!(
+            !lucky.passed_gate,
+            "lucky_overfit (t={:.2}, dsr={:.4}, q={:.4}) must be rejected under M=80 trials",
+            lucky.t_stat, lucky.dsr_prob, lucky.bh_fdr_q
+        );
+        assert!(
+            lucky
+                .reject_reason
+                .as_deref()
+                .is_some_and(|r| r.starts_with("multiple_testing_")),
+            "expected multiple_testing_* reject reason, got {:?}",
+            lucky.reject_reason
+        );
+        assert!(
+            alpha.passed_gate,
+            "true_alpha must survive multiple-testing control, got {:?}",
+            alpha.reject_reason
+        );
+        assert!(alpha.dsr_prob >= gate.min_dsr);
+        assert!(alpha.bh_fdr_q <= gate.fdr_q);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rolling_oos_split_advances_disjoint_folds_across_cycles() {
+        let dir = temp_dir("rolling_oos");
+        let corpus = dir.join("corpus.jsonl");
+        let mut content = String::new();
+        for r in 0..15 {
+            content.push_str(&format!(
+                "{{\"k\":\"round\",\"ts\":{},\"m\":[]}}\n",
+                r * 300_000
+            ));
+            content.push_str(&format!(
+                "{{\"k\":\"spot\",\"ts\":{},\"a\":\"BTC\",\"p\":60000}}\n",
+                r * 300_000 + 1000
+            ));
+        }
+        fs::write(&corpus, content).unwrap();
+
+        let mut folds = Vec::new();
+        for cycle in 1..=3 {
+            let train = dir.join(format!("train_{cycle}.jsonl"));
+            let oos = dir.join(format!("oos_{cycle}.jsonl"));
+            let fold = pipeline::split_corpus_rolling_oos(&corpus, &train, &oos, cycle)
+                .unwrap()
+                .expect("15-round corpus must yield rolling OOS fold");
+            folds.push(fold);
+        }
+        assert_eq!(folds, vec![(6, 9), (9, 12), (12, 15)]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

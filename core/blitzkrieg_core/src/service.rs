@@ -393,8 +393,22 @@ pub struct Core {
     pub(crate) spot_panic_guard: crate::spot_panic::SpotPanicGuard,
     /// Last timestamp (ms) at which periodic Smart Routing EV rebalance ran.
     pub(crate) last_auto_route_rebalance_ms: i64,
+    /// Last timestamp (ms) at which the hourly 48h strategy graveyard sweep ran.
+    pub(crate) last_graveyard_sweep_ms: i64,
+    /// Last UTC day index (`now_ms.div_euclid(86_400_000)`) for which the daily
+    /// Shadow Evolution report ran (initialized lazily on first non-replay tick).
+    pub(crate) last_daily_report_utc_day: i64,
+    /// Latest generated daily Shadow Evolution report for observability & audits.
+    pub(crate) last_daily_report: Option<crate::shadow_daily_report::DailyEvolutionReport>,
     /// Zero-lag raw spot plane, Quote Fade detector, and Asian TWAP Fair Value engine.
     pub(crate) fair_value_engine: crate::fair_value::AsianFairValueEngine,
+    /// Predicted fair win probabilities stamped at opening BUY admission, keyed by
+    /// `(account_id, token_id)`, consumed on verified binary settlement to drive
+    /// online Brier Score and Student-t tail recalibration.
+    pub(crate) pending_fv_predictions: HashMap<(String, String), Decimal>,
+    /// Cached pairwise positive return correlations (`r > 0.70`) refreshed from
+    /// verified trade history to discount correlated Kelly leverage.
+    pub(crate) strategy_corr_pairs: HashMap<(String, String), f64>,
     /// Bounded 5s post-fill adverse-selection (toxic fill) watch queue.
     pub(crate) pending_toxicity_checks: std::collections::VecDeque<PendingToxicityCheck>,
     /// Strategies temporarily paused due to high live toxic-fill rate (`until_ms`).

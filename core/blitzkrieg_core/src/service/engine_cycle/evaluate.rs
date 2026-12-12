@@ -1723,6 +1723,9 @@ impl Core {
             .payoff_size_scale(strategy_name, req.price);
         let mut dd_scale = Decimal::ONE;
         let mut kelly_scale = Decimal::ONE;
+        let mut corr_scale = Decimal::ONE;
+        let mut calib_scale = Decimal::ONE;
+        let mut cap_kelly_upside = false;
         if live_quant {
             let cur_eq = self.account_total_equity(&req.account_id);
             if cur_eq > Decimal::ZERO {
@@ -1737,10 +1740,8 @@ impl Core {
                     .or_insert(cur_eq);
                 dd_scale = crate::fair_value::drawdown_size_scale(*peak, cur_eq);
             }
-            let is_up = matches!(
-                crate::service::parse_direction(&req.direction),
-                crate::model::SignalDirection::Up
-            );
+            let req_dir = crate::service::parse_direction(&req.direction);
+            let is_up = matches!(req_dir, crate::model::SignalDirection::Up);
             let round_dur_sec = self.round_family_of_token(req.account_id.as_str(), &req.token_id);
             if let Some(est) = self.fair_value_engine.estimate_fair_prob_for_duration(
                 &req.asset,
@@ -1769,8 +1770,64 @@ impl Core {
                     raw_kelly
                 };
             }
+            // Portfolio correlation Kelly discount: inspect sibling strategies
+            // currently holding same-direction open positions or resting opening
+            // BUY orders on this account. Correlated peers (`r > 0.70`) shrink
+            // effective bet size by `1 / sqrt(N_eff)` and cap upward Kelly tilt
+            // at `<= 1.0x` so pseudo-diversified strategies never double-lever.
+            if !self.strategy_corr_pairs.is_empty() {
+                let mut same_dir_peers: Vec<String> = self
+                    .positions
+                    .open_positions()
+                    .iter()
+                    .filter(|p| {
+                        p.account_id == req.account_id
+                            && p.direction == req_dir
+                            && p.shares > Decimal::ZERO
+                            && p.strategy != strategy_name
+                    })
+                    .map(|p| p.strategy.clone())
+                    .collect();
+                for o in self.ome.live_orders() {
+                    if o.account_id == req.account_id
+                        && o.side == Side::Buy
+                        && o.status.is_live()
+                        && !crate::risk::is_close_intent(&o.internal_key)
+                        && crate::service::parse_direction(&o.direction) == req_dir
+                        && o.strategy != strategy_name
+                    {
+                        same_dir_peers.push(o.strategy.clone());
+                    }
+                }
+                let (c_scale, has_corr_peers) = crate::attribution::portfolio_correlation_scale(
+                    strategy_name,
+                    &same_dir_peers,
+                    &self.strategy_corr_pairs,
+                );
+                corr_scale = c_scale;
+                if has_corr_peers {
+                    cap_kelly_upside = true;
+                }
+            }
+            // Online Fair-Value probability calibration guard: throttle leverage
+            // automatically when high-probability tail (`p >= 0.80`) predictions
+            // systematically overestimate realized settlement win rates.
+            let (fv_c_scale, fv_cap_upside) = self.fair_value_engine.calibration_size_scale();
+            calib_scale = fv_c_scale;
+            if fv_cap_upside {
+                cap_kelly_upside = true;
+            }
+            if cap_kelly_upside {
+                kelly_scale = kelly_scale.min(Decimal::ONE);
+            }
         }
-        let downside_scale = early_scale * payoff_scale * regime_scale * dd_scale * probation_scale;
+        let downside_scale = early_scale
+            * payoff_scale
+            * regime_scale
+            * dd_scale
+            * probation_scale
+            * corr_scale
+            * calib_scale;
         let combined_scale = (downside_scale * kelly_scale)
             .clamp(
                 rust_decimal_macros::dec!(0.15),
@@ -1809,6 +1866,8 @@ impl Core {
                     regime_scale = %regime_scale,
                     dd_scale = %dd_scale,
                     probation_scale = %probation_scale,
+                    corr_scale = %corr_scale,
+                    calib_scale = %calib_scale,
                     kelly_scale = %kelly_scale,
                     scale = %combined_scale,
                     "tiered quant entry sizing: {} -> {} shares",

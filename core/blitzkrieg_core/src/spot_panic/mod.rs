@@ -330,6 +330,7 @@ impl SpotPanicConfig {
                 .filter(|s| !s.is_empty())
                 .collect();
         }
+        cfg.high_conviction = HighConvictionConfig::from_env_lookup(&lookup);
         cfg
     }
 }

@@ -431,6 +431,160 @@ pub fn compute_strategy_correlation_matrix(
     }
 }
 
+/// Canonical order-independent lookup key for a pair of strategies.
+pub fn canonical_strategy_pair(a: &str, b: &str) -> (String, String) {
+    if a <= b {
+        (a.to_string(), b.to_string())
+    } else {
+        (b.to_string(), a.to_string())
+    }
+}
+
+/// Minimum overlapping intraday buckets (hourly or 5m round slots) required before
+/// a live intraday correlation estimate can engage Kelly correlation discounting.
+pub const MIN_LIVE_CORRELATION_OVERLAP_BUCKETS: usize = 6;
+/// Minimum floor for the portfolio correlation sizing discount (`1 / sqrt(N_eff)`).
+pub const MIN_PORTFOLIO_CORRELATION_SCALE: Decimal = rust_decimal_macros::dec!(0.35);
+
+/// Compute live pairwise positive return correlations (`r > PSEUDO_DIVERSIFIED_THRESHOLD`)
+/// from each strategy's rolling verified closed trades.
+///
+/// Resolution hierarchy per pair:
+/// 1. UTC daily PnL buckets when both strategies have `>= 10` verified trades and
+///    at least `MIN_CORRELATION_OVERLAP_DAYS` (3) overlapping days.
+/// 2. UTC hourly PnL buckets when at least `MIN_LIVE_CORRELATION_OVERLAP_BUCKETS` (6)
+///    overlapping hours exist.
+/// 3. 5-minute round-slot PnL buckets when at least `MIN_LIVE_CORRELATION_OVERLAP_BUCKETS`
+///    overlapping 5m windows exist.
+///
+/// Only pairs exceeding `PSEUDO_DIVERSIFIED_THRESHOLD` (`0.70`) are returned so
+/// `apply_tiered_quant_sizing` performs an O(k) lookup over active same-direction peers.
+pub fn compute_strategy_live_correlation_pairs(
+    trades_by_strategy: &std::collections::HashMap<String, std::collections::VecDeque<TradeRecord>>,
+) -> std::collections::HashMap<(String, String), f64> {
+    struct StrategyBuckets {
+        verified_count: usize,
+        daily: BTreeMap<i64, f64>,
+        hourly: BTreeMap<i64, f64>,
+        slot5m: BTreeMap<i64, f64>,
+    }
+
+    let mut per_strat: BTreeMap<String, StrategyBuckets> = BTreeMap::new();
+    for (strat, hist) in trades_by_strategy {
+        let name = strat.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let mut sb = StrategyBuckets {
+            verified_count: 0,
+            daily: BTreeMap::new(),
+            hourly: BTreeMap::new(),
+            slot5m: BTreeMap::new(),
+        };
+        for t in hist {
+            if is_unverified_trade(t) {
+                continue;
+            }
+            let pnl = t.net_pnl_usd.to_f64().unwrap_or(0.0);
+            sb.verified_count += 1;
+            *sb.daily.entry(utc_day_index(t.exit_time)).or_insert(0.0) += pnl;
+            *sb.hourly
+                .entry(t.exit_time.div_euclid(3_600_000))
+                .or_insert(0.0) += pnl;
+            *sb.slot5m
+                .entry(t.exit_time.div_euclid(300_000))
+                .or_insert(0.0) += pnl;
+        }
+        if sb.verified_count >= MIN_LIVE_CORRELATION_OVERLAP_BUCKETS {
+            per_strat.insert(name.to_string(), sb);
+        }
+    }
+
+    let overlap_corr =
+        |a: &BTreeMap<i64, f64>, b: &BTreeMap<i64, f64>, min_overlap: usize| -> Option<f64> {
+            let mut xs = Vec::new();
+            let mut ys = Vec::new();
+            for (&bucket, &va) in a {
+                if let Some(&vb) = b.get(&bucket) {
+                    xs.push(va);
+                    ys.push(vb);
+                }
+            }
+            if xs.len() < min_overlap {
+                return None;
+            }
+            pearson_correlation(&xs, &ys)
+        };
+
+    let names: Vec<String> = per_strat.keys().cloned().collect();
+    let mut out = std::collections::HashMap::new();
+    for i in 0..names.len() {
+        for j in (i + 1)..names.len() {
+            let sa = &names[i];
+            let sb = &names[j];
+            let ba = &per_strat[sa];
+            let bb = &per_strat[sb];
+
+            let corr = if ba.verified_count >= 10 && bb.verified_count >= 10 {
+                overlap_corr(&ba.daily, &bb.daily, MIN_CORRELATION_OVERLAP_DAYS)
+            } else {
+                None
+            }
+            .or_else(|| overlap_corr(&ba.hourly, &bb.hourly, MIN_LIVE_CORRELATION_OVERLAP_BUCKETS))
+            .or_else(|| overlap_corr(&ba.slot5m, &bb.slot5m, MIN_LIVE_CORRELATION_OVERLAP_BUCKETS));
+
+            if let Some(r) = corr
+                && r > PSEUDO_DIVERSIFIED_THRESHOLD
+            {
+                let rounded = (r.clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0;
+                out.insert(canonical_strategy_pair(sa, sb), rounded);
+            }
+        }
+    }
+    out
+}
+
+/// Compute the portfolio correlation Kelly discount `(scale, has_correlated_peers)` for
+/// `candidate_strategy` given sibling strategies currently holding same-direction open
+/// exposure or resting opening BUY orders.
+///
+/// Using effective independent bet count `N_eff = 1 + sum_{j: r_{ij} > 0.70} r_{ij}`,
+/// scales size by `1 / sqrt(N_eff)` floored at `MIN_PORTFOLIO_CORRELATION_SCALE` (`0.35`)
+/// and signals callers to cap upward Kelly tilt at `<= 1.0x` so correlated strategies
+/// never stack duplicate leverage onto the same underlying directional risk.
+pub fn portfolio_correlation_scale(
+    candidate_strategy: &str,
+    active_same_dir_peers: &[String],
+    corr_pairs: &std::collections::HashMap<(String, String), f64>,
+) -> (Decimal, bool) {
+    if active_same_dir_peers.is_empty() || corr_pairs.is_empty() {
+        return (Decimal::ONE, false);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut sum_r = 0.0_f64;
+    for peer in active_same_dir_peers {
+        if peer == candidate_strategy || !seen.insert(peer.as_str()) {
+            continue;
+        }
+        let key = canonical_strategy_pair(candidate_strategy, peer);
+        if let Some(&r) = corr_pairs.get(&key)
+            && r > PSEUDO_DIVERSIFIED_THRESHOLD
+        {
+            sum_r += r.clamp(0.0, 1.0);
+        }
+    }
+    if sum_r <= 0.0 {
+        return (Decimal::ONE, false);
+    }
+    let n_eff = 1.0 + sum_r;
+    let raw = (1.0 / n_eff.sqrt()).clamp(0.35, 1.0);
+    let dec_scale = rust_decimal::prelude::FromPrimitive::from_f64(raw)
+        .map(|d: Decimal| d.round_dp(4))
+        .unwrap_or(MIN_PORTFOLIO_CORRELATION_SCALE)
+        .clamp(MIN_PORTFOLIO_CORRELATION_SCALE, Decimal::ONE);
+    (dec_scale, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,5 +766,76 @@ mod tests {
         assert_eq!(a_short.pearson_r, None);
         assert_eq!(a_short.status, "insufficient_sample");
         assert!(!a_short.pseudo_diversified);
+    }
+
+    #[test]
+    fn live_correlation_pairs_and_portfolio_kelly_discount() {
+        let mut by_strat: std::collections::HashMap<
+            String,
+            std::collections::VecDeque<TradeRecord>,
+        > = std::collections::HashMap::new();
+        let base_ts = 1_800_000_000_000_i64;
+        for i in 0..8 {
+            let ts = base_ts + i * 300_000;
+            let pnl = if i % 3 == 0 { dec!(-2.0) } else { dec!(1.0) };
+            by_strat
+                .entry("strat_a".into())
+                .or_default()
+                .push_back(mk_trade(
+                    &format!("la-{i}"),
+                    "strat_a",
+                    pnl,
+                    dec!(0),
+                    ts,
+                    "settlement",
+                    "venue",
+                ));
+            by_strat
+                .entry("strat_b".into())
+                .or_default()
+                .push_back(mk_trade(
+                    &format!("lb-{i}"),
+                    "strat_b",
+                    pnl * dec!(1.2),
+                    dec!(0),
+                    ts + 5_000,
+                    "settlement",
+                    "venue",
+                ));
+            by_strat
+                .entry("strat_c".into())
+                .or_default()
+                .push_back(mk_trade(
+                    &format!("lc-{i}"),
+                    "strat_c",
+                    -pnl,
+                    dec!(0),
+                    ts + 10_000,
+                    "settlement",
+                    "venue",
+                ));
+        }
+
+        let pairs = compute_strategy_live_correlation_pairs(&by_strat);
+        let r_ab = pairs
+            .get(&canonical_strategy_pair("strat_a", "strat_b"))
+            .copied()
+            .expect("highly correlated 5m peers must be detected");
+        assert!(r_ab > 0.99);
+        assert!(
+            !pairs.contains_key(&canonical_strategy_pair("strat_a", "strat_c")),
+            "negatively correlated peer must not be penalized"
+        );
+
+        let (scale_corr, has_corr) =
+            portfolio_correlation_scale("strat_a", &["strat_b".into(), "strat_b".into()], &pairs);
+        assert!(has_corr);
+        // 1 / sqrt(1 + 1.0) = 0.7071
+        assert!(scale_corr > dec!(0.70) && scale_corr < dec!(0.72));
+
+        let (scale_uncorr, has_uncorr) =
+            portfolio_correlation_scale("strat_a", &["strat_c".into()], &pairs);
+        assert!(!has_uncorr);
+        assert_eq!(scale_uncorr, Decimal::ONE);
     }
 }

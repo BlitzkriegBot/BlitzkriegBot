@@ -344,6 +344,39 @@ impl Core {
             );
         }
         let spot_panic_guard = crate::spot_panic::SpotPanicGuard::from_env_lookup(&env_lookup);
+        if spot_panic_guard.high_conviction_config().enabled {
+            let hc = spot_panic_guard.high_conviction_config();
+            tracing::info!(
+                min_l2_depth_usd = %hc.min_l2_bid_depth_usd,
+                max_5s_spot_bps = %hc.max_short_spot_move_bps,
+                min_win_prob = %hc.min_predicted_win_prob,
+                cliff_sleep_enabled = hc.liquidity_cliff_sleep_enabled,
+                "high-conviction routing gate armed from env"
+            );
+        }
+        let bulkhead_env_present = [
+            "BK_RISK_BULKHEAD_ENABLED",
+            "BK_RISK_BULKHEAD_DIRECTIONAL_PCT",
+            "BK_RISK_BULKHEAD_MARKET_MAKING_PCT",
+            "BK_RISK_BULKHEAD_ARBITRAGE_PCT",
+            "BK_RISK_BULKHEAD_CATEGORY_MAX_DD_PCT",
+        ]
+        .iter()
+        .any(|k| env_lookup(k).is_some());
+        if !config.risk.bulkhead.enabled && bulkhead_env_present {
+            config.risk.bulkhead =
+                crate::risk::bulkhead::BulkheadConfig::from_env_lookup(&env_lookup);
+        }
+        if config.risk.bulkhead.enabled {
+            let bh = &config.risk.bulkhead;
+            tracing::info!(
+                directional_pct = %bh.directional_pct,
+                market_making_pct = %bh.market_making_pct,
+                arbitrage_pct = %bh.arbitrage_pct,
+                category_max_dd_pct = %bh.category_max_drawdown_pct,
+                "multi-modal physical risk bulkhead armed"
+            );
+        }
         if let Some(raw) = env_lookup("BK_RISK_MAX_SAME_DIR_PER_ROUND")
             && let Ok(v) = raw.trim().parse::<usize>()
         {
@@ -921,6 +954,9 @@ impl Core {
                     boot_lifecycle_registry.evaluate_and_apply(strategy, &slice, boot_hydrate_ms);
             }
         }
+        let boot_strategy_corr_pairs = crate::attribution::compute_strategy_live_correlation_pairs(
+            &boot_recent_verified_trades,
+        );
 
         let mut core = Self {
             intent_ledger,
@@ -1101,7 +1137,12 @@ impl Core {
             maintenance_guard,
             spot_panic_guard,
             last_auto_route_rebalance_ms: 0,
+            last_graveyard_sweep_ms: 0,
+            last_daily_report_utc_day: 0,
+            last_daily_report: None,
             fair_value_engine: crate::fair_value::AsianFairValueEngine::default(),
+            pending_fv_predictions: HashMap::new(),
+            strategy_corr_pairs: boot_strategy_corr_pairs,
             pending_toxicity_checks: std::collections::VecDeque::with_capacity(64),
             toxic_paused_until_ms: HashMap::new(),
             lifecycle_registry: boot_lifecycle_registry,

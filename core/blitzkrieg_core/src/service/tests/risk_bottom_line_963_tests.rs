@@ -1902,3 +1902,176 @@ fn l2_depth_walk_impact_penalizes_ev_admission_and_obi_throttles_kelly_sizing() 
         obi_req.size
     );
 }
+
+#[test]
+fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
+    let mut cfg = CoreConfig {
+        mode: Mode::Live,
+        ..Default::default()
+    };
+    cfg.positions.max_positions = 20;
+    cfg.positions.max_same_direction_per_round = 20;
+    let mut c = Core::new(cfg);
+    c.accounts.seed_all(dec!(100));
+    c.spot_panic_guard.set_auto_route(true);
+
+    let slot = 1_700_000_100_i64;
+    let t_open = slot * 1_000;
+    let t_now = t_open + 180_000;
+    c.fair_value_engine
+        .seed_official_strike("BTC", 300, slot, dec!(100_000));
+    c.fair_value_engine.on_raw_spot("BTC", dec!(100_000), t_now);
+    c.engine_on_data(
+        crate::engine::DataEvent::RoundMarkets {
+            markets: vec![crate::model::CryptoMarket {
+                asset: "BTC".into(),
+                condition_id: "cond-strict-ev".into(),
+                question_id: "q-strict-ev".into(),
+                up_token_id: "tok-strict-ev".into(),
+                down_token_id: "tok-strict-ev-dn".into(),
+                up_price: dec!(0.50),
+                down_price: dec!(0.50),
+                expires_at_ms: t_open + 300_000,
+                round_slot: slot,
+                round_duration_sec: 300,
+                archive_verdict: false,
+                venue: "polymarket".into(),
+                neg_risk: false,
+                question: "BTC 5m".into(),
+            }],
+            now_ms: t_now,
+        },
+        t_now,
+    );
+    c.book_snapshot(
+        "tok-strict-ev",
+        vec![(dec!(0.50), dec!(100))],
+        vec![(dec!(0.51), dec!(100))],
+        t_now,
+    );
+
+    // 1. Official-strike strict EV gate rejects even a -0.5c negative-EV maker order
+    // (0.505 > ATM fair_prob 0.500), eliminating the prior 1c negative-EV leakage.
+    let mut neg_ev_req = fault_order_on(
+        "tok-strict-ev",
+        "BTC",
+        "up",
+        dec!(0.505),
+        dec!(5),
+        "k-negev",
+    );
+    neg_ev_req.mode = FillPolicy::Maker;
+    neg_ev_req.round_slot = slot;
+    neg_ev_req.strategy = "calm_agree_5m_maker".into();
+    let err = c.place(neg_ev_req, -1, t_now).unwrap_err();
+    assert!(
+        err.message.contains("fair_value_negative_ev"),
+        "half-cent negative EV on official strike must be rejected, got: {err}"
+    );
+
+    // 2. Active spot plane that becomes stale (no fresh estimate) must fail closed.
+    let stale_now = t_now + 60_000;
+    c.book_snapshot(
+        "tok-strict-ev",
+        vec![(dec!(0.45), dec!(100))],
+        vec![(dec!(0.47), dec!(100))],
+        stale_now,
+    );
+    let mut stale_req =
+        fault_order_on("tok-strict-ev", "BTC", "up", dec!(0.45), dec!(5), "k-stale");
+    stale_req.mode = FillPolicy::Maker;
+    stale_req.round_slot = slot;
+    stale_req.strategy = "calm_agree_5m_maker".into();
+    let err_stale = c.place(stale_req, -1, stale_now).unwrap_err();
+    assert!(
+        err_stale.message.contains("fair_value_unavailable"),
+        "stale active spot feed must fail closed rather than skipping EV check, got: {err_stale}"
+    );
+
+    // 3. Small-bankroll 5-share floor integrity: when drawdown + probation throttles
+    // compress a 5-share Live Polymarket order to <= 50%, sizing MUST return false
+    // (skip) instead of snapping back up to 5 full shares.
+    c.lifecycle_registry.admit("prob_small_maker");
+    c.account_peak_equity
+        .insert(default_account_id().to_string(), dec!(150));
+    let mut small_req =
+        fault_order_on("tok-strict-ev", "BTC", "up", dec!(0.45), dec!(5), "k-small");
+    small_req.mode = FillPolicy::Maker;
+    small_req.strategy = "prob_small_maker".into();
+    small_req.round_slot = slot;
+    let keep = c.apply_tiered_quant_sizing(&mut small_req, "prob_small_maker", 120, true, t_now);
+    assert!(
+        !keep,
+        "heavily throttled 5-share Live Polymarket order must skip rather than snap up to 5 shares"
+    );
+
+    // 4. Account-isolated dynamic bulkhead weights: verified wins in account B
+    // must not tilt capital allocation weights for account A.
+    let bh = crate::risk::bulkhead::BulkheadConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    c.set_risk_bulkhead(bh).unwrap();
+    let acct_a = crate::model::AccountId::from("acct_a");
+    let acct_b = crate::model::AccountId::from("acct_b");
+    let mut trades_b = std::collections::VecDeque::new();
+    for i in 0..25 {
+        let net = dec!(3.0) + Decimal::from(i % 3) * dec!(0.1);
+        trades_b.push_back(crate::trade::TradeRecord {
+            id: format!("t-b-{i}"),
+            strategy: "calm_agree_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok".into(),
+            condition_id: "cond".into(),
+            account_id: acct_b.clone(),
+            entry_price: dec!(0.50),
+            exit_price: dec!(0.80),
+            shares: dec!(10),
+            cost_usd: dec!(5.0),
+            gross_pnl_usd: net,
+            entry_fee_pct: Decimal::ZERO,
+            exit_fee_pct: Decimal::ZERO,
+            fees_usd: Decimal::ZERO,
+            net_pnl_usd: net,
+            net_pnl_pct: dec!(60.0),
+            hold_time_sec: 120,
+            entry_time: t_now + i - 120_000,
+            exit_time: t_now + i,
+            exit_reason: "settlement".into(),
+            was_maker_entry: true,
+            was_maker_exit: false,
+            market_price_at_entry: dec!(0.50),
+            market_price_at_exit: dec!(0.80),
+            high_pnl_pct: dec!(60.0),
+            low_pnl_pct: Decimal::ZERO,
+            venue: "polymarket".into(),
+            source: "venue".into(),
+            original_fallback_price: None,
+            price_source: String::new(),
+        });
+    }
+    c.recent_verified_trades
+        .insert("calm_agree_5m_maker".into(), trades_b);
+    let w_a = c.dynamic_bulkhead_weights_for_account(&acct_a);
+    let w_b = c.dynamic_bulkhead_weights_for_account(&acct_b);
+    let dir_a = w_a
+        .iter()
+        .find(|w| w.category == crate::risk::bulkhead::StrategyCategory::Directional)
+        .unwrap();
+    let dir_b = w_b
+        .iter()
+        .find(|w| w.category == crate::risk::bulkhead::StrategyCategory::Directional)
+        .unwrap();
+    assert_eq!(
+        dir_a.closed_trades, 0,
+        "account A must not see account B trades"
+    );
+    assert_eq!(dir_b.closed_trades, 25, "account B sees its own 25 trades");
+    assert!(
+        dir_b.effective_pct > dir_a.effective_pct,
+        "account B directional weight ({}) should tilt above cold account A ({})",
+        dir_b.effective_pct,
+        dir_a.effective_pct
+    );
+}

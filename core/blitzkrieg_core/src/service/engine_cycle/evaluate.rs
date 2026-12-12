@@ -2044,6 +2044,34 @@ impl Core {
             } else {
                 Decimal::ONE.min(req.size)
             };
+            // Small-bankroll integrity: on Live Polymarket (5-share minimum lot),
+            // if quantitative risk throttles cut the target to <= 50% of the
+            // minimum lot (or below half the floor under active drawdown /
+            // probation / overconfidence scaling), SKIP the trade rather than
+            // rounding back up to 5 full shares and violating risk budgets.
+            let severe_risk_throttle = dd_scale < Decimal::ONE
+                || probation_scale < Decimal::ONE
+                || calib_scale < Decimal::ONE;
+            if is_live_poly
+                && combined_scale < Decimal::ONE
+                && scaled < venue_floor
+                && (combined_scale <= rust_decimal_macros::dec!(0.50)
+                    || (severe_risk_throttle && scaled < venue_floor / Decimal::TWO))
+            {
+                tracing::info!(
+                    target: "strategy",
+                    strategy = %strategy_name,
+                    req_size = %req.size,
+                    scaled = %scaled,
+                    venue_floor = %venue_floor,
+                    dd_scale = %dd_scale,
+                    probation_scale = %probation_scale,
+                    calib_scale = %calib_scale,
+                    scale = %combined_scale,
+                    "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
+                );
+                return false;
+            }
             let adjusted = if combined_scale < Decimal::ONE {
                 scaled.max(venue_floor).min(req.size)
             } else {
@@ -2150,8 +2178,25 @@ impl Core {
 
     /// Compute bounded dynamic bulkhead allocation weights across the three
     /// orthogonal categories (`Directional` / `MarketMaking` / `Arbitrage`)
-    /// driven by verified trade Sharpe proxy with strict principal conservation.
+    /// driven by verified trade credibility-weighted Sharpe proxy with strict
+    /// principal conservation.
     pub fn dynamic_bulkhead_weights(&self) -> Vec<crate::risk::bulkhead::DynamicWeightSnapshot> {
+        self.dynamic_bulkhead_weights_filtered(None)
+    }
+
+    /// Account-isolated dynamic bulkhead allocation weights so one account's
+    /// verified trade history never distorts another account's capital budgets.
+    pub fn dynamic_bulkhead_weights_for_account(
+        &self,
+        account_id: &crate::model::AccountId,
+    ) -> Vec<crate::risk::bulkhead::DynamicWeightSnapshot> {
+        self.dynamic_bulkhead_weights_filtered(Some(account_id.as_str()))
+    }
+
+    fn dynamic_bulkhead_weights_filtered(
+        &self,
+        account_filter: Option<&str>,
+    ) -> Vec<crate::risk::bulkhead::DynamicWeightSnapshot> {
         use crate::risk::bulkhead::{
             CategoryPerformance, StrategyCategory, compute_dynamic_bulkhead_weights,
         };
@@ -2166,6 +2211,12 @@ impl Core {
                 StrategyCategory::Arbitrage => 2,
             };
             for t in trades {
+                if let Some(acct) = account_filter
+                    && !t.account_id.as_str().is_empty()
+                    && t.account_id.as_str() != acct
+                {
+                    continue;
+                }
                 net_pnl_by_cat[idx] += t.net_pnl_usd;
                 if let Some(v) = t.net_pnl_usd.to_f64()
                     && v.is_finite()
@@ -2191,7 +2242,7 @@ impl Core {
                         .sum::<f64>()
                         / ((n - 1) as f64);
                     let std = var.sqrt();
-                    if std > 1e-9 {
+                    let raw = if std > 1e-9 {
                         mean / std
                     } else if mean > 0.0 {
                         1.0
@@ -2199,7 +2250,11 @@ impl Core {
                         -1.0
                     } else {
                         0.0
-                    }
+                    };
+                    // Credibility shrinkage toward zero for small sample counts
+                    // (`sqrt(n / 30)`) so a tiny streak never hijacks capital.
+                    let credibility = ((n.min(30) as f64) / 30.0).sqrt();
+                    raw * credibility
                 } else {
                     0.0
                 };
@@ -2225,7 +2280,7 @@ impl Core {
         let (total_equity, cat_open_notional, cat_realized_pnl) =
             self.bulkhead_category_metrics(&req.account_id, cat);
         let effective_pct = self
-            .dynamic_bulkhead_weights()
+            .dynamic_bulkhead_weights_for_account(&req.account_id)
             .into_iter()
             .find(|w| w.category == cat)
             .map_or_else(|| cfg.pct_for(cat), |w| w.effective_pct);
@@ -2248,7 +2303,7 @@ impl Core {
     ) -> crate::risk::bulkhead::BulkheadSummary {
         let cfg = &self.risk.config().bulkhead;
         let acct = crate::model::AccountId::from(account_id);
-        let weights = self.dynamic_bulkhead_weights();
+        let weights = self.dynamic_bulkhead_weights_for_account(&acct);
         let mut total_equity = Decimal::ZERO;
         let mut buckets = Vec::with_capacity(3);
         for cat in crate::risk::bulkhead::StrategyCategory::ALL {

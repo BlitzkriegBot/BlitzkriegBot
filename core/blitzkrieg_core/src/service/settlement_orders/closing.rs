@@ -581,6 +581,7 @@ impl Core {
                 let snap = self
                     .fair_value_engine
                     .record_calibration_outcome(pred_prob, actual_won);
+                self.persist_fair_value_calibration();
                 if snap.tail_samples >= 15 && snap.tail_overconfidence_bias > 0.03 {
                     let msg = format!(
                         "fair_value_tail_overconfidence: pred={:.3} actual={:.3} bias={:+.3} brier={:.4} tail_scale={:.2} size_scale={}",
@@ -600,9 +601,16 @@ impl Core {
             }
         }
         let prev_state = self.lifecycle_registry.state_of(&closed.strategy);
+        let prev_degraded = self.lifecycle_registry.degraded_since(&closed.strategy);
+        let prev_archived_len = self.lifecycle_registry.archived_records().len();
         let decision = self
             .lifecycle_registry
             .evaluate_and_apply(&closed.strategy, &slice, now_ms);
+        if self.lifecycle_registry.degraded_since(&closed.strategy) != prev_degraded
+            || self.lifecycle_registry.archived_records().len() != prev_archived_len
+        {
+            self.persist_lifecycle_state();
+        }
         if decision.next_state != prev_state {
             let msg = format!(
                 "lifecycle_gate [{}]: {:?} -> {:?} ({})",
@@ -654,6 +662,48 @@ impl Core {
                         Some(&total_equity.to_string()),
                     );
                 }
+            }
+        }
+    }
+
+    pub(crate) fn persist_fair_value_calibration(&self) {
+        let Some(store) = self.store.as_deref() else {
+            return;
+        };
+        let state = self.fair_value_engine.export_calibration_state();
+        if let Ok(json) = serde_json::to_string(&state) {
+            let default_acct = blitzkrieg_market_api::default_account_id();
+            let scope = crate::store::AccountScope::new(&default_acct);
+            if let Err(e) = store.put_setting(
+                scope,
+                crate::fair_value::FAIR_VALUE_CALIBRATION_SETTING,
+                Some(&json),
+            ) {
+                tracing::warn!(
+                    error = ?e,
+                    "fair_value calibration persistence failed"
+                );
+            }
+        }
+    }
+
+    pub(crate) fn persist_lifecycle_state(&self) {
+        let Some(store) = self.store.as_deref() else {
+            return;
+        };
+        let state = self.lifecycle_registry.export_persistence_state();
+        if let Ok(json) = serde_json::to_string(&state) {
+            let default_acct = blitzkrieg_market_api::default_account_id();
+            let scope = crate::store::AccountScope::new(&default_acct);
+            if let Err(e) = store.put_setting(
+                scope,
+                crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING,
+                Some(&json),
+            ) {
+                tracing::warn!(
+                    error = ?e,
+                    "lifecycle graveyard persistence failed"
+                );
             }
         }
     }

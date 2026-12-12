@@ -436,6 +436,17 @@ pub fn evaluate_lifecycle_gate(
     }
 }
 
+/// StoreApi `account_settings` key for persisting 48h graveyard timers and archived records.
+pub const LIFECYCLE_PERSISTENCE_SETTING: &str = "quant.lifecycle_graveyard.v1";
+
+/// Serializable lifecycle degradation timers and immutable archive records.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LifecyclePersistenceState {
+    pub degraded_since_ms: BTreeMap<String, i64>,
+    pub archived: Vec<ArchivedStrategyRecord>,
+}
+
 /// In-memory lifecycle registry managing probation admission, statistical
 /// promotion/retirement, and immutable archived records.
 #[derive(Debug, Clone, Default)]
@@ -457,6 +468,44 @@ impl StrategyLifecycleRegistry {
             overrides: BTreeMap::new(),
             archived: Vec::new(),
             degraded_since_ms: BTreeMap::new(),
+        }
+    }
+
+    pub fn export_persistence_state(&self) -> LifecyclePersistenceState {
+        LifecyclePersistenceState {
+            degraded_since_ms: self.degraded_since_ms.clone(),
+            archived: self.archived.clone(),
+        }
+    }
+
+    /// Restore persisted degradation timers and archived graveyard records across
+    /// process restarts. Preserves the earliest non-zero degradation timestamp per
+    /// strategy and keeps every archived strategy in `Retired` state.
+    pub fn import_persistence_state(&mut self, state: LifecyclePersistenceState) {
+        for rec in state.archived {
+            self.states
+                .insert(rec.strategy.clone(), LifecycleState::Retired);
+            self.degraded_since_ms.remove(&rec.strategy);
+            let dup = self
+                .archived
+                .iter()
+                .any(|a| a.strategy == rec.strategy && a.retired_at_ms == rec.retired_at_ms);
+            if !dup {
+                self.archived.push(rec);
+            }
+        }
+        for (strat, ts) in state.degraded_since_ms {
+            if ts <= 0 || self.states.get(&strat).copied() == Some(LifecycleState::Retired) {
+                continue;
+            }
+            self.degraded_since_ms
+                .entry(strat)
+                .and_modify(|existing| {
+                    if ts < *existing {
+                        *existing = ts;
+                    }
+                })
+                .or_insert(ts);
         }
     }
 
@@ -782,5 +831,45 @@ mod tests {
         assert!(buried[0].reason.contains("graveyard_48h_sustained_failure"));
         assert_eq!(reg.state_of("stale_loser"), LifecycleState::Retired);
         assert_eq!(reg.active_size_scale("stale_loser"), Decimal::ZERO);
+    }
+
+    #[test]
+    fn persistence_state_preserves_graveyard_timer_and_retired_archive_across_restart() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        let t0 = 1_700_000_000_000i64;
+        let losing: Vec<_> = (0..5)
+            .map(|i| make_trade("persist_zombie", i, dec!(-0.40), false))
+            .collect();
+        reg.evaluate_and_apply("persist_zombie", &losing, t0);
+        assert_eq!(reg.degraded_since("persist_zombie"), Some(t0));
+
+        // Simulate restart at +30h before 48h burial completes.
+        let json = serde_json::to_string(&reg.export_persistence_state())
+            .expect("serialize lifecycle persistence state");
+        let restored: LifecyclePersistenceState =
+            serde_json::from_str(&json).expect("deserialize lifecycle persistence state");
+
+        let mut rebooted = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        rebooted.import_persistence_state(restored);
+        assert_eq!(rebooted.degraded_since("persist_zombie"), Some(t0));
+
+        // Sweeping at +48h from original t0 buries the strategy despite the restart.
+        let buried = rebooted.sweep_graveyard(t0 + 48 * 3_600_000);
+        assert_eq!(buried.len(), 1);
+        assert_eq!(rebooted.state_of("persist_zombie"), LifecycleState::Retired);
+
+        // Simulate a second restart after burial: retired state and archive remain intact.
+        let json2 = serde_json::to_string(&rebooted.export_persistence_state())
+            .expect("serialize post-burial state");
+        let restored2: LifecyclePersistenceState =
+            serde_json::from_str(&json2).expect("deserialize post-burial state");
+        let mut rebooted2 = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        rebooted2.import_persistence_state(restored2);
+        assert_eq!(
+            rebooted2.state_of("persist_zombie"),
+            LifecycleState::Retired
+        );
+        assert_eq!(rebooted2.active_size_scale("persist_zombie"), Decimal::ZERO);
+        assert_eq!(rebooted2.archived_records().len(), 1);
     }
 }

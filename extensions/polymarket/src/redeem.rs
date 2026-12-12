@@ -18,10 +18,12 @@
 //! and the retry schedule; this module only classifies whether a retry could
 //! ever help (`manual`).
 
+use alloy::primitives::Bytes;
 use alloy::providers::{Provider, ProviderBuilder};
 use alloy::rpc::types::Log;
 use alloy::signers::Signer as _;
 use alloy::signers::local::{LocalSigner, PrivateKeySigner};
+use alloy::sol_types::SolCall as _;
 use anyhow::Context as _;
 use blitzkrieg_bk_contract::{RedemptionFailure, RedemptionRequest, RedemptionResult};
 use polymarket_client_sdk_v2::ctf::Client as CtfClient;
@@ -31,19 +33,62 @@ use polymarket_client_sdk_v2::{ContractConfig, POLYGON, contract_config};
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
-alloy::sol! {
-    #[sol(rpc)]
-    interface IERC1155Positions {
-        /// The operator approval the NegRisk adapter needs before it can move
-        /// the holder's position tokens.
-        function isApprovedForAll(address owner, address operator) external view returns (bool);
-    }
+#[allow(clippy::too_many_arguments)]
+mod sol_bindings {
+    alloy::sol! {
+        #[sol(rpc)]
+        interface IERC1155Positions {
+            /// The operator approval the NegRisk adapter needs before it can move
+            /// the holder's position tokens.
+            function isApprovedForAll(address owner, address operator) external view returns (bool);
+        }
 
-    /// The collateral transfer a successful redemption emits. Decoded from the
-    /// receipt so "the transaction mined" can be told apart from "the wallet
-    /// was paid".
-    event Transfer(address indexed from, address indexed to, uint256 value);
+        #[sol(rpc)]
+        interface IGnosisSafe {
+            function isOwner(address owner) external view returns (bool);
+            function getThreshold() external view returns (uint256);
+            function execTransaction(
+                address to,
+                uint256 value,
+                bytes calldata data,
+                uint8 operation,
+                uint256 safeTxGas,
+                uint256 baseGas,
+                uint256 gasPrice,
+                address gasToken,
+                address refundReceiver,
+                bytes memory signatures
+            ) external payable returns (bool success);
+        }
+
+        interface IConditionalTokens {
+            function redeemPositions(
+                address collateralToken,
+                bytes32 parentCollectionId,
+                bytes32 conditionId,
+                uint256[] calldata indexSets
+            ) external;
+
+            function mergePositions(
+                address collateralToken,
+                bytes32 parentCollectionId,
+                bytes32 conditionId,
+                uint256[] calldata partition,
+                uint256 amount
+            ) external;
+        }
+
+        interface INegRiskAdapter {
+            function redeemPositions(bytes32 conditionId, uint256[] calldata amounts) external;
+        }
+
+        /// The collateral transfer a successful redemption emits. Decoded from the
+        /// receipt so "the transaction mined" can be told apart from "the wallet
+        /// was paid".
+        event Transfer(address indexed from, address indexed to, uint256 value);
+    }
 }
+use sol_bindings::{IConditionalTokens, IERC1155Positions, IGnosisSafe, INegRiskAdapter, Transfer};
 
 /// Redemption is an extra on-chain subsystem, so it is opt-out by environment:
 /// an operator on a shared RPC or one who redeems by hand can switch it off.
@@ -89,7 +134,71 @@ pub struct RedeemConfig {
     pub signer: Address,
 }
 
+/// How on-chain CTF redemption / merge calls are dispatched for this account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RedeemExecutionMode {
+    /// Holder equals signer: submit direct EOA transactions against CTF / NegRisk.
+    DirectEoa,
+    /// Holder is a Polymarket Gnosis Safe proxy (`funder != signer`): verify
+    /// 1-of-1 Safe ownership on-chain and execute atomically through
+    /// `Safe.execTransaction` using a pre-validated owner signature (`v = 1`).
+    GnosisSafeProxy { safe: Address, owner: Address },
+}
+
+/// Encode the 65-byte Gnosis Safe v=1 pre-validated signature (`msg.sender == owner`)
+/// (`r = 32-byte zero-padded owner`, `s = 0`, `v = 1`).
+pub fn encode_safe_prevalidated_signature(owner: Address) -> Bytes {
+    let mut sig = [0u8; 65];
+    sig[12..32].copy_from_slice(owner.as_slice());
+    sig[64] = 1u8;
+    Bytes::copy_from_slice(&sig)
+}
+
+/// ABI-encode a standard binary `IConditionalTokens::redeemPositions` call.
+pub fn encode_ctf_redeem_calldata(collateral: Address, condition_id: B256) -> Bytes {
+    let call = IConditionalTokens::redeemPositionsCall {
+        collateralToken: collateral,
+        parentCollectionId: B256::ZERO,
+        conditionId: condition_id,
+        indexSets: vec![U256::from(1u8), U256::from(2u8)],
+    };
+    Bytes::from(call.abi_encode())
+}
+
+/// ABI-encode a `INegRiskAdapter::redeemPositions` call.
+pub fn encode_negrisk_redeem_calldata(condition_id: B256, amounts: Vec<U256>) -> Bytes {
+    let call = INegRiskAdapter::redeemPositionsCall {
+        conditionId: condition_id,
+        amounts,
+    };
+    Bytes::from(call.abi_encode())
+}
+
+/// ABI-encode a standard binary `IConditionalTokens::mergePositions` call.
+pub fn encode_ctf_merge_calldata(collateral: Address, condition_id: B256, amount: U256) -> Bytes {
+    let call = IConditionalTokens::mergePositionsCall {
+        collateralToken: collateral,
+        parentCollectionId: B256::ZERO,
+        conditionId: condition_id,
+        partition: vec![U256::from(1u8), U256::from(2u8)],
+        amount,
+    };
+    Bytes::from(call.abi_encode())
+}
+
 impl RedeemConfig {
+    /// Classify whether this account redeems directly from its EOA or through
+    /// its Polymarket Gnosis Safe proxy wallet.
+    pub fn execution_mode(&self) -> RedeemExecutionMode {
+        if self.holder == self.signer {
+            RedeemExecutionMode::DirectEoa
+        } else {
+            RedeemExecutionMode::GnosisSafeProxy {
+                safe: self.holder,
+                owner: self.signer,
+            }
+        }
+    }
     /// Read the configuration from the process environment. An error here is
     /// always `manual`: redemption cannot run at all (feature switched off, or
     /// no RPC endpoint), and the caller must report the claim as
@@ -182,18 +291,112 @@ pub fn signer_from_env() -> anyhow::Result<PrivateKeySigner> {
     Ok(signer)
 }
 
+/// Execute a single Safe `CALL` transaction through a verified 1-of-1 Gnosis Safe
+/// proxy wallet owned by `owner`. Fails closed to `manual: true` before sending
+/// any gas if `safe` is not a Gnosis Safe, `threshold != 1`, or `owner` is not
+/// an owner of `safe`.
+async fn exec_safe_1of1_call<P: Provider + Clone>(
+    provider: P,
+    safe: Address,
+    owner: Address,
+    target: Address,
+    calldata: Bytes,
+) -> Result<(B256, u64), RedemptionFailure> {
+    let safe_contract = IGnosisSafe::new(safe, provider);
+    let threshold = match safe_contract.getThreshold().call().await {
+        Ok(t) => t,
+        Err(e) => {
+            let raw = e.to_string();
+            let is_revert = raw.to_ascii_lowercase().contains("revert")
+                || raw.to_ascii_lowercase().contains("empty");
+            return Err(RedemptionFailure {
+                manual: is_revert,
+                message: format!(
+                    "holder {safe} does not respond as a Gnosis Safe (getThreshold failed: {}); {}",
+                    classify_message(&raw),
+                    if is_revert {
+                        "redeem manually or use a Gnosis Safe / EOA wallet"
+                    } else {
+                        "transient RPC error — will retry"
+                    }
+                ),
+            });
+        }
+    };
+    if threshold != U256::from(1u8) {
+        return Err(manual(format!(
+            "Gnosis Safe {safe} requires {threshold} signatures (multi-sig); automated 1-of-1 execution is refused — redeem manually"
+        )));
+    }
+    let is_owner = match safe_contract.isOwner(owner).call().await {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(RedemptionFailure {
+                manual: false,
+                message: format!("Gnosis Safe isOwner check failed: {e}"),
+            });
+        }
+    };
+    if !is_owner {
+        return Err(manual(format!(
+            "signer {owner} is not an owner of Gnosis Safe {safe} — cannot execute automated redemption"
+        )));
+    }
+
+    let sig = encode_safe_prevalidated_signature(owner);
+    let pending = safe_contract
+        .execTransaction(
+            target,
+            U256::ZERO,
+            calldata,
+            0u8,
+            U256::ZERO,
+            U256::ZERO,
+            U256::ZERO,
+            Address::ZERO,
+            Address::ZERO,
+            sig,
+        )
+        .send()
+        .await
+        .map_err(|e| {
+            let raw = e.to_string();
+            RedemptionFailure {
+                manual: looks_permanent(&raw),
+                message: format!(
+                    "Safe execTransaction send failed: {}",
+                    classify_message(&raw)
+                ),
+            }
+        })?;
+    let receipt = pending.get_receipt().await.map_err(|e| RedemptionFailure {
+        manual: false,
+        message: format!("Safe execTransaction receipt wait failed: {e}"),
+    })?;
+    if !receipt.status() {
+        return Err(RedemptionFailure {
+            manual: true,
+            message: format!(
+                "Safe execTransaction {:#x} reverted on-chain",
+                receipt.transaction_hash
+            ),
+        });
+    }
+    Ok((receipt.transaction_hash, receipt.block_number.unwrap_or(0)))
+}
+
 /// Redeem one settled claim on-chain.
 ///
-/// Branches exactly as the venue does: NegRisk markets go through the NegRisk
-/// adapter with the share amounts held, ordinary markets through the CTF
-/// contract's `redeemPositions` with the binary index sets. Both wait for the
-/// receipt, and the receipt is then checked for the collateral transfer itself —
-/// a claim is only cash once the wallet was paid, not once a transaction mined.
+/// Branches cleanly by wallet architecture and market type:
+/// - Direct EOA (`holder == signer`): direct CTF / NegRisk call via SDK client.
+/// - Polymarket 1-of-1 Gnosis Safe proxy (`holder != signer`): pre-flight
+///   verifies `getThreshold() == 1` and `isOwner(signer) == true`, then
+///   executes the exact CTF / NegRisk calldata through `Safe.execTransaction`.
+///
+/// Both verify the receipt's collateral `Transfer` logs paid to `config.holder`.
 #[allow(clippy::too_many_lines)] // one linear chain: validate → sign → send → verify
 pub async fn redeem_claim(config: &RedeemConfig, request: &RedemptionRequest) -> RedeemOutcome {
-    if let Err(f) = config.holder_check() {
-        return failed(f);
-    }
+    let mode = config.execution_mode();
     let Some(rpc_url) = config.rpc_url.as_deref() else {
         return failed(manual(format!("{RPC_URL_VAR} is not set")));
     };
@@ -214,8 +417,6 @@ pub async fn redeem_claim(config: &RedeemConfig, request: &RedemptionRequest) ->
         Ok(c) => c,
         Err(f) => return failed(f),
     };
-    // The NegRisk adapter is only configured for the NegRisk chain table; a
-    // neg-risk claim on a chain without one could never be redeemed.
     if request.neg_risk && chain.neg_risk_adapter.is_none() {
         return failed(manual(format!(
             "neg-risk claim but the SDK has no NegRisk adapter for chain {POLYGON}"
@@ -227,13 +428,9 @@ pub async fn redeem_claim(config: &RedeemConfig, request: &RedemptionRequest) ->
         ));
     }
 
-    // Send through a wallet-backed provider: the transaction is signed locally
-    // and broadcast, and `redeem_positions` awaits the receipt.
     let provider = match ProviderBuilder::new().wallet(signer).connect(rpc_url).await {
         Ok(p) => p,
         Err(e) => {
-            // Transport-level: the endpoint is unreachable or refused. Nothing
-            // manual about it — retry on the core's backoff.
             return failed(RedemptionFailure {
                 message: format!("RPC connect failed: {e}"),
                 manual: false,
@@ -245,9 +442,6 @@ pub async fn redeem_claim(config: &RedeemConfig, request: &RedemptionRequest) ->
         Err(e) => return failed(manual(format!("CTF client init failed: {e}"))),
     };
 
-    // The adapter moves the holder's ERC1155 position tokens itself, so it needs
-    // that holder's operator approval first. Catching it here turns a bare
-    // revert into the one instruction an operator can act on.
     if request.neg_risk {
         let adapter = match chain.neg_risk_adapter {
             Some(a) => a,
@@ -268,7 +462,6 @@ pub async fn redeem_claim(config: &RedeemConfig, request: &RedemptionRequest) ->
                     config.holder, chain.conditional_tokens
                 )));
             }
-            // A view call that cannot run says nothing about approval: retry.
             Err(e) => {
                 return failed(RedemptionFailure {
                     message: format!("NegRisk approval check failed: {e}"),
@@ -283,43 +476,68 @@ pub async fn redeem_claim(config: &RedeemConfig, request: &RedemptionRequest) ->
         condition_id = %request.condition_id,
         neg_risk = request.neg_risk,
         expected = %request.expected_payout_usd,
+        mode = ?mode,
         "redeem: sending on-chain redemption"
     );
 
-    let sent = if request.neg_risk {
-        let amounts: Vec<U256> = request
-            .outcome_shares
-            .iter()
-            .map(|s| decimal_to_base_units(*s))
-            .collect();
-        let req = RedeemNegRiskRequest::builder()
-            .condition_id(condition_id)
-            .amounts(amounts)
-            .build();
-        client
-            .redeem_neg_risk(&req)
-            .await
-            .map(|r| (r.transaction_hash, r.block_number))
-    } else {
-        let req = RedeemPositionsRequest::for_binary_market(chain.collateral, condition_id);
-        client
-            .redeem_positions(&req)
-            .await
-            .map(|r| (r.transaction_hash, r.block_number))
-    };
-
-    let (tx_hash, block_number) = match sent {
-        Ok(v) => v,
-        Err(e) => {
-            let raw = e.to_string();
-            return failed(RedemptionFailure {
-                // A rejected call is either a temporary chain problem (gas
-                // price, nonce, RPC) or a permanent one (not resolved yet,
-                // nothing to redeem). Only the latter stops the retry loop, and
-                // only the venue's own revert text can tell them apart.
-                manual: looks_permanent(&raw),
-                message: classify_message(&raw),
-            });
+    let (tx_hash, block_number) = match mode {
+        RedeemExecutionMode::DirectEoa => {
+            let sent = if request.neg_risk {
+                let amounts: Vec<U256> = request
+                    .outcome_shares
+                    .iter()
+                    .map(|s| decimal_to_base_units(*s))
+                    .collect();
+                let req = RedeemNegRiskRequest::builder()
+                    .condition_id(condition_id)
+                    .amounts(amounts)
+                    .build();
+                client
+                    .redeem_neg_risk(&req)
+                    .await
+                    .map(|r| (r.transaction_hash, r.block_number))
+            } else {
+                let req = RedeemPositionsRequest::for_binary_market(chain.collateral, condition_id);
+                client
+                    .redeem_positions(&req)
+                    .await
+                    .map(|r| (r.transaction_hash, r.block_number))
+            };
+            match sent {
+                Ok(v) => v,
+                Err(e) => {
+                    let raw = e.to_string();
+                    return failed(RedemptionFailure {
+                        manual: looks_permanent(&raw),
+                        message: classify_message(&raw),
+                    });
+                }
+            }
+        }
+        RedeemExecutionMode::GnosisSafeProxy { safe, owner } => {
+            let (target, calldata) = if request.neg_risk {
+                let adapter = chain.neg_risk_adapter.expect("checked above");
+                let amounts: Vec<U256> = request
+                    .outcome_shares
+                    .iter()
+                    .map(|s| decimal_to_base_units(*s))
+                    .collect();
+                (
+                    adapter,
+                    encode_negrisk_redeem_calldata(condition_id, amounts),
+                )
+            } else {
+                (
+                    chain.conditional_tokens,
+                    encode_ctf_redeem_calldata(chain.collateral, condition_id),
+                )
+            };
+            match exec_safe_1of1_call(client.provider().clone(), safe, owner, target, calldata)
+                .await
+            {
+                Ok(v) => v,
+                Err(f) => return failed(f),
+            }
         }
     };
 
@@ -450,7 +668,7 @@ pub async fn merge_pairs(
     request: &blitzkrieg_bk_contract::MergeRequest,
 ) -> Result<MergeReceipt, RedemptionFailure> {
     let fail = |manual: bool, message: String| Err(RedemptionFailure { manual, message });
-    config.holder_check()?;
+    let mode = config.execution_mode();
     let Some(rpc_url) = config.rpc_url.as_deref() else {
         return fail(false, format!("{RPC_URL_VAR} is not set"));
     };
@@ -470,10 +688,6 @@ pub async fn merge_pairs(
             );
         }
     };
-    // An ordinary binary market merges through the CTF itself; the SDK's only
-    // merge surface is the plain CTF `mergePositions` — there is no
-    // `mergeNegRisk`. Refusing a neg-risk request as MANUAL (retryable never)
-    // beats mining a call into an adapter revert the retry loop would hammer.
     if request.neg_risk {
         return fail(
             true,
@@ -497,23 +711,39 @@ pub async fn merge_pairs(
     if amount.is_zero() {
         return fail(true, "merge request carries no complete pairs".to_string());
     }
-    let req = polymarket_client_sdk_v2::ctf::types::MergePositionsRequest::builder()
-        .collateral_token(chain.collateral)
-        .condition_id(condition_id)
-        .partition(vec![U256::from(1u8), U256::from(2u8)])
-        .amount(amount)
-        .build();
     tracing::info!(
         claim = %request.id,
         condition_id = %request.condition_id,
         pairs = %request.pairs_usd,
+        mode = ?mode,
         "merge: sending on-chain merge"
     );
-    let (tx_hash, block_number) = match client.merge_positions(&req).await {
-        Ok(r) => (r.transaction_hash, r.block_number),
-        Err(e) => {
-            let raw = e.to_string();
-            return fail(looks_permanent(&raw), classify_message(&raw));
+    let (tx_hash, block_number) = match mode {
+        RedeemExecutionMode::DirectEoa => {
+            let req = polymarket_client_sdk_v2::ctf::types::MergePositionsRequest::builder()
+                .collateral_token(chain.collateral)
+                .condition_id(condition_id)
+                .partition(vec![U256::from(1u8), U256::from(2u8)])
+                .amount(amount)
+                .build();
+            match client.merge_positions(&req).await {
+                Ok(r) => (r.transaction_hash, r.block_number),
+                Err(e) => {
+                    let raw = e.to_string();
+                    return fail(looks_permanent(&raw), classify_message(&raw));
+                }
+            }
+        }
+        RedeemExecutionMode::GnosisSafeProxy { safe, owner } => {
+            let calldata = encode_ctf_merge_calldata(chain.collateral, condition_id, amount);
+            exec_safe_1of1_call(
+                client.provider().clone(),
+                safe,
+                owner,
+                chain.conditional_tokens,
+                calldata,
+            )
+            .await?
         }
     };
     tracing::info!(
@@ -767,5 +997,68 @@ mod tests {
         );
         assert!(bad.tx_hash.is_none(), "never a hash without a transfer");
         assert!(!bad.failure.unwrap().manual);
+    }
+
+    #[test]
+    fn gnosis_safe_proxy_mode_and_prevalidated_signature_and_calldata_encode_correctly() {
+        let safe = addr(0xAA);
+        let owner = addr(0xBB);
+        let proxy_cfg = RedeemConfig {
+            enabled: true,
+            rpc_url: Some("http://127.0.0.1:1".to_string()),
+            holder: safe,
+            signer: owner,
+        };
+        assert_eq!(
+            proxy_cfg.execution_mode(),
+            RedeemExecutionMode::GnosisSafeProxy { safe, owner }
+        );
+        let eoa_cfg = RedeemConfig {
+            holder: owner,
+            ..proxy_cfg
+        };
+        assert_eq!(eoa_cfg.execution_mode(), RedeemExecutionMode::DirectEoa);
+
+        // Gnosis Safe v=1 pre-validated signature: 12 zero bytes + 20-byte owner + 32 zero bytes + 0x01.
+        let sig = encode_safe_prevalidated_signature(owner);
+        assert_eq!(sig.len(), 65);
+        assert!(sig[..12].iter().all(|&b| b == 0));
+        assert_eq!(&sig[12..32], owner.as_slice());
+        assert!(sig[32..64].iter().all(|&b| b == 0));
+        assert_eq!(sig[64], 1u8);
+
+        // Verify CTF redeem / merge and NegRisk redeem ABI selectors match Solidity signatures.
+        let cond = B256::from([0x33; 32]);
+        let collateral = addr(0x11);
+        let redeem_data = encode_ctf_redeem_calldata(collateral, cond);
+        assert_eq!(
+            &redeem_data[..4],
+            &IConditionalTokens::redeemPositionsCall::SELECTOR
+        );
+        let decoded_redeem =
+            IConditionalTokens::redeemPositionsCall::abi_decode(&redeem_data).unwrap();
+        assert_eq!(decoded_redeem.collateralToken, collateral);
+        assert_eq!(decoded_redeem.parentCollectionId, B256::ZERO);
+        assert_eq!(decoded_redeem.conditionId, cond);
+        assert_eq!(
+            decoded_redeem.indexSets,
+            vec![U256::from(1u8), U256::from(2u8)]
+        );
+
+        let merge_data = encode_ctf_merge_calldata(collateral, cond, U256::from(10_000_000u64));
+        assert_eq!(
+            &merge_data[..4],
+            &IConditionalTokens::mergePositionsCall::SELECTOR
+        );
+        let decoded_merge =
+            IConditionalTokens::mergePositionsCall::abi_decode(&merge_data).unwrap();
+        assert_eq!(decoded_merge.amount, U256::from(10_000_000u64));
+
+        let neg_data =
+            encode_negrisk_redeem_calldata(cond, vec![U256::from(5_000_000u64), U256::ZERO]);
+        assert_eq!(
+            &neg_data[..4],
+            &INegRiskAdapter::redeemPositionsCall::SELECTOR
+        );
     }
 }

@@ -1141,6 +1141,8 @@ impl Core {
             last_daily_report_utc_day: 0,
             last_daily_report: None,
             fair_value_engine: crate::fair_value::AsianFairValueEngine::default(),
+            realized_slippage: crate::sre::RealizedSlippageTracker::default(),
+            pending_arrival_ask: HashMap::new(),
             pending_fv_predictions: HashMap::new(),
             strategy_corr_pairs: boot_strategy_corr_pairs,
             pending_toxicity_checks: std::collections::VecDeque::with_capacity(64),

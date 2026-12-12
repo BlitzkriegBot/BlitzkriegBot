@@ -430,6 +430,12 @@ impl Core {
                         } else {
                             crate::exit_policy::fee_schedule().fee_per_share(req.price)
                         };
+                        let slip_per_share = if req.mode == crate::model::FillPolicy::Maker {
+                            Decimal::ZERO
+                        } else {
+                            self.realized_slippage
+                                .expected_taker_slippage(&req.strategy)
+                        };
                         self.fair_value_engine
                             .estimate_fair_prob_for_duration(
                                 &req.asset,
@@ -440,7 +446,7 @@ impl Core {
                                 now_ms,
                             )
                             .map_or(Decimal::ZERO, |est| {
-                                est.fair_prob - (req.price + fee_per_share)
+                                est.fair_prob - (req.price + fee_per_share + slip_per_share)
                             })
                     };
                     ranked_non_hedge.push((edge, idx, item));
@@ -1711,7 +1717,7 @@ impl Core {
     /// Eliminates passive-Maker adverse selection (where winners run away
     /// unfilled and 100% of reversing losers sweep through the resting bid),
     /// boosting both fill frequency and realized win rate at `0.08-0.40c` fee.
-    pub(in crate::service) fn apply_smart_route_execution_upgrade(
+    pub(crate) fn apply_smart_route_execution_upgrade(
         &self,
         req: &mut crate::model::OrderRequest,
         time_left_sec: i64,
@@ -1722,6 +1728,18 @@ impl Core {
             || req.strategy.starts_with("pair_")
             || req.strategy.contains("market_maker")
         {
+            return;
+        }
+        if self
+            .realized_slippage
+            .should_suppress_taker_upgrade(&req.strategy)
+        {
+            tracing::debug!(
+                target: "strategy",
+                strategy = %req.strategy,
+                expected_slip = %self.realized_slippage.expected_taker_slippage(&req.strategy),
+                "smart-route maker->taker upgrade suppressed due to elevated realized slippage"
+            );
             return;
         }
         let Some(book) = self.books.get(&req.token_id) else {
@@ -1817,10 +1835,16 @@ impl Core {
                 } else {
                     crate::exit_policy::fee_schedule().fee_per_share(req.price)
                 };
+                let slip_per_share = if req.mode == crate::model::FillPolicy::Maker {
+                    Decimal::ZERO
+                } else {
+                    self.realized_slippage
+                        .expected_taker_slippage(strategy_name)
+                };
                 let raw_kelly = crate::fair_value::kelly_edge_size_scale(
                     est.fair_prob,
                     req.price,
-                    fee_per_share,
+                    fee_per_share + slip_per_share,
                 );
                 // When edge is non-positive, throttle to 0.40x here and let
                 // `admission::place` emit the explicit `fair_value_negative_ev`

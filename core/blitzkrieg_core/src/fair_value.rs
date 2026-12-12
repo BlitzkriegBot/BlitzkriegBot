@@ -381,12 +381,35 @@ pub struct FairValueCalibrationSnapshot {
     pub bins: Vec<CalibrationBinSummary>,
 }
 
+/// StoreApi `account_settings` key for persisting rolling Fair-Value calibration samples.
+pub const FAIR_VALUE_CALIBRATION_SETTING: &str = "quant.fair_value_calibration.v1";
+
+/// Serializable rolling calibration window persisted via `StoreApi`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FairValueCalibrationState {
+    pub samples: Vec<(f64, bool)>,
+}
+
 #[derive(Debug, Clone, Default)]
 struct FairValueCalibrator {
     samples: VecDeque<(f64, bool)>,
 }
 
 impl FairValueCalibrator {
+    fn export_state(&self) -> FairValueCalibrationState {
+        FairValueCalibrationState {
+            samples: self.samples.iter().copied().collect(),
+        }
+    }
+
+    fn import_state(&mut self, state: FairValueCalibrationState) {
+        self.samples.clear();
+        for (p, won) in state.samples {
+            self.record(p, won);
+        }
+    }
+
     fn record(&mut self, predicted_prob: f64, actual_won: bool) {
         if !predicted_prob.is_finite() {
             return;
@@ -553,6 +576,16 @@ impl AsianFairValueEngine {
     /// Current rolling Brier Score, binned calibration diagnostics, and effective tail scale.
     pub fn calibration_snapshot(&self) -> FairValueCalibrationSnapshot {
         self.calibrator.snapshot()
+    }
+
+    /// Export rolling calibration samples for durable storage across restarts.
+    pub fn export_calibration_state(&self) -> FairValueCalibrationState {
+        self.calibrator.export_state()
+    }
+
+    /// Restore rolling calibration samples persisted in `StoreApi`.
+    pub fn import_calibration_state(&mut self, state: FairValueCalibrationState) {
+        self.calibrator.import_state(state);
     }
 
     /// Effective Student-t (`df = 4`) tail dispersion multiplier (baseline `1.15`,
@@ -1172,5 +1205,24 @@ mod tests {
             "20Hz raw move must preserve full live lead without basis overshooting, got {}",
             lead_est.expected_twap
         );
+    }
+
+    #[test]
+    fn calibration_state_export_import_round_trips_brier_and_tail_scale() {
+        let mut eng = AsianFairValueEngine::default();
+        for i in 0..20 {
+            eng.record_calibration_outcome(dec!(0.92), i < 15);
+        }
+        let before = eng.calibration_snapshot();
+        let exported = eng.export_calibration_state();
+        let json = serde_json::to_string(&exported).expect("serialize calibration state");
+
+        let restored_state: FairValueCalibrationState =
+            serde_json::from_str(&json).expect("deserialize calibration state");
+        let mut rebooted = AsianFairValueEngine::default();
+        rebooted.import_calibration_state(restored_state);
+
+        assert_eq!(rebooted.calibration_snapshot(), before);
+        assert_eq!(rebooted.calibration_size_scale(), (dec!(0.50), true));
     }
 }

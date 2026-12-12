@@ -231,3 +231,144 @@ fn portfolio_correlation_and_fair_value_calibration_feedback_tighten_exposure() 
         snap.brier_score
     );
 }
+
+#[test]
+fn fair_value_calibration_and_graveyard_lifecycle_survive_sqlite_restart() {
+    let db_path =
+        std::env::temp_dir().join(format!("bk-persist-feedback-{}.sqlite", std::process::id()));
+    let _ = std::fs::remove_file(&db_path);
+
+    let mk_cfg = || CoreConfig {
+        mode: Mode::Dry,
+        db_path: Some(db_path.clone()),
+        dry_seed_balance: dec!(500),
+        trade_log_path: None,
+        order_log_path: None,
+        position_log_path: None,
+        ..Default::default()
+    };
+
+    let base_slot = 1_700_000_100_i64; // exact 5m round boundary
+    let mut last_settle_ms = 0_i64;
+
+    // Session 1: settle 3 losing verified binary trades for `zombie_persist`.
+    // This feeds 3 samples into FairValueCalibrator and starts the 48h graveyard
+    // degradation timer in StrategyLifecycleRegistry (verified_trades >= 3, net_pnl < 0).
+    {
+        let mut core = Core::new(mk_cfg());
+        core.set_balance(dec!(500));
+
+        for idx in 0..3_i64 {
+            let slot = base_slot + idx * 300;
+            let open_ms = slot * 1_000;
+            let now_ms = open_ms + 240_000;
+            let settle_ms = open_ms + 305_000;
+            last_settle_ms = settle_ms;
+
+            core.engine_on_data(
+                DataEvent::Spot {
+                    asset: "BTC".into(),
+                    price: dec!(100_000),
+                    trade_time: Some(open_ms),
+                    now_ms: open_ms,
+                },
+                open_ms,
+            );
+            core.engine_on_data(
+                DataEvent::Spot {
+                    asset: "BTC:RAW".into(),
+                    price: dec!(100_180),
+                    trade_time: Some(now_ms),
+                    now_ms,
+                },
+                now_ms,
+            );
+            let tok_up = format!("tok-persist-up-{idx}");
+            let tok_dn = format!("tok-persist-dn-{idx}");
+            let cond = format!("cond-persist-{idx}");
+            core.book_snapshot(
+                &tok_up,
+                vec![(dec!(0.78), dec!(50))],
+                vec![(dec!(0.80), dec!(50))],
+                now_ms,
+            );
+
+            let (_oid, status) = core
+                .place(
+                    OrderRequest {
+                        strategy: "zombie_persist".into(),
+                        asset: "BTC".into(),
+                        direction: "up".into(),
+                        token_id: tok_up.clone(),
+                        condition_id: cond.clone(),
+                        side: Side::Buy,
+                        price: dec!(0.80),
+                        size: dec!(5),
+                        mode: FillPolicy::Taker,
+                        internal_key: format!("zombie-persist-{idx}"),
+                        round_slot: slot,
+                        account_id: default_account_id(),
+                    },
+                    0,
+                    now_ms,
+                )
+                .expect("dry taker buy should succeed");
+            assert_eq!(status, blitzkrieg_core::model::OrderStatus::Filled);
+
+            let _ = core.take_settlement_queries(settle_ms);
+            core.on_market_resolution(
+                blitzkrieg_market_api::MarketResolution {
+                    condition_id: cond,
+                    resolved: true,
+                    payouts: vec![(tok_up, Decimal::ZERO), (tok_dn, Decimal::ONE)],
+                    neg_risk: false,
+                    source: "gamma".into(),
+                },
+                settle_ms,
+            );
+        }
+
+        let snap = core.fair_value_calibration_snapshot();
+        assert_eq!(snap.total_samples, 3);
+        assert!(snap.brier_score > 0.50);
+    }
+
+    // Session 2: reboot Core against the same SQLite DB.
+    // Both FairValueCalibrator samples and the 48h degradation timer must hydrate.
+    {
+        let mut rebooted = Core::new(mk_cfg());
+        let snap = rebooted.fair_value_calibration_snapshot();
+        assert_eq!(
+            snap.total_samples, 3,
+            "fair-value calibration samples must survive process restart via SQLite"
+        );
+        assert!(snap.brier_score > 0.50);
+
+        let after_49h_ms = last_settle_ms + (DEFAULT_GRAVEYARD_STALE_HOURS + 1) * 3_600_000;
+        let buried = rebooted.run_graveyard_sweep(after_49h_ms);
+        assert_eq!(
+            buried.len(),
+            1,
+            "persisted degradation timer must trigger 48h graveyard burial after restart"
+        );
+        assert_eq!(buried[0].strategy, "zombie_persist");
+    }
+
+    // Session 3: reboot again after burial; archived record must persist and stay retired.
+    {
+        let mut rebooted2 = Core::new(mk_cfg());
+        let after_50h_ms = last_settle_ms + (DEFAULT_GRAVEYARD_STALE_HOURS + 2) * 3_600_000;
+        let report = rebooted2.run_daily_evolution_report(after_50h_ms);
+        assert_eq!(
+            report.total_graveyard_count, 1,
+            "archived graveyard record must survive subsequent restarts"
+        );
+        assert!(
+            rebooted2
+                .run_graveyard_sweep(after_50h_ms + 3_600_000)
+                .is_empty()
+        );
+    }
+
+    let _ = std::fs::remove_file(&db_path);
+}

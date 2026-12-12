@@ -5,6 +5,7 @@ use crate::notify::NotifyDispatcher;
 use blitzkrieg_market_api::{AlertEventType, AlertLevel, SystemAlertEvent};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -22,6 +23,24 @@ pub const MAX_SLIPPAGE_STRATEGIES: usize = 64;
 pub const MAX_SLIPPAGE_PENALTY: Decimal = dec!(0.05);
 /// Realized taker slippage threshold above which Smart-Route Maker->Taker upgrades are suppressed.
 pub const TAKER_UPGRADE_SUPPRESS_THRESHOLD: Decimal = dec!(0.02);
+/// StoreApi `account_settings` key for persisting rolling realized taker slippage.
+pub const REALIZED_SLIPPAGE_SETTING: &str = "quant.realized_slippage.v1";
+/// StoreApi `account_settings` key for persisting rolling 5s Maker markout adverse cost.
+pub const MAKER_MARKOUT_SETTING: &str = "quant.maker_markout.v1";
+/// Minimum 5s post-fill Maker markout observations before applying an adverse-selection penalty.
+pub const MIN_MAKER_MARKOUT_SAMPLES: usize = 5;
+/// Rolling window size of 5s Maker markout samples retained per strategy.
+pub const MAX_MAKER_MARKOUT_SAMPLES_PER_STRATEGY: usize = 32;
+/// Upper bound on distinct strategy keys tracked for Maker markout.
+pub const MAX_MAKER_MARKOUT_STRATEGIES: usize = 64;
+/// Cap on per-fill 5s Maker markout adverse cost (5c) so a single outlier cannot brick a strategy.
+pub const MAX_MAKER_MARKOUT_PENALTY: Decimal = dec!(0.05);
+/// Rolling Maker markout threshold (1.5c) at which Quote Fade tightens to 70% of base bps.
+pub const MAKER_MARKOUT_QUOTE_FADE_TRIGGER: Decimal = dec!(0.015);
+/// Rolling Maker markout threshold (3.0c) at which Quote Fade tightens to 50% of base bps.
+pub const MAKER_MARKOUT_QUOTE_FADE_SEVERE: Decimal = dec!(0.03);
+/// Hard floor (bps) below which adaptive Quote Fade never tightens.
+pub const QUOTE_FADE_MIN_FLOOR_BPS: f64 = 4.0;
 /// Default live reconciliation check interval in seconds (5 minutes).
 pub const DEFAULT_RECONCILE_INTERVAL_SECS: u64 = 300;
 /// Default live balance drift ratio threshold (1%).
@@ -192,6 +211,13 @@ impl MainLoopWatchdog {
     }
 }
 
+/// Serializable rolling per-strategy execution-friction samples persisted via `StoreApi`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionFrictionState {
+    pub samples: HashMap<String, Vec<Decimal>>,
+}
+
 /// Bounded per-strategy tracker of realized BUY implementation shortfall
 /// (`fill_price - arrival_ask`, floored at 0 and capped at [`MAX_SLIPPAGE_PENALTY`]).
 ///
@@ -250,6 +276,155 @@ impl RealizedSlippageTracker {
     /// Number of realized slippage samples currently retained for `strategy`.
     pub fn sample_count(&self, strategy: &str) -> usize {
         self.samples.get(strategy).map_or(0, VecDeque::len)
+    }
+
+    /// Export rolling realized slippage samples for durable persistence across restarts.
+    pub fn export_state(&self) -> ExecutionFrictionState {
+        ExecutionFrictionState {
+            samples: self
+                .samples
+                .iter()
+                .map(|(k, q)| (k.clone(), q.iter().copied().collect()))
+                .collect(),
+        }
+    }
+
+    /// Restore rolling realized slippage samples persisted in `StoreApi`,
+    /// re-enforcing strategy count, window length, and per-sample penalty bounds.
+    pub fn import_state(&mut self, state: ExecutionFrictionState) {
+        self.samples.clear();
+        let mut entries: Vec<(String, Vec<Decimal>)> = state.samples.into_iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (strategy, vals) in entries {
+            if strategy.is_empty() || self.samples.len() >= MAX_SLIPPAGE_STRATEGIES {
+                continue;
+            }
+            let mut q = VecDeque::with_capacity(MAX_SLIPPAGE_SAMPLES_PER_STRATEGY);
+            for v in vals {
+                let clamped = v.max(Decimal::ZERO).min(MAX_SLIPPAGE_PENALTY);
+                if q.len() >= MAX_SLIPPAGE_SAMPLES_PER_STRATEGY {
+                    q.pop_front();
+                }
+                q.push_back(clamped);
+            }
+            if !q.is_empty() {
+                self.samples.insert(strategy, q);
+            }
+        }
+    }
+}
+
+/// Bounded per-strategy tracker of 5-second post-fill Maker adverse selection
+/// (`(fill_price - bid_5s).max(0).min(MAX_MAKER_MARKOUT_PENALTY)`).
+///
+/// Closes the passive-Maker pricing gap by feeding realized adverse markout into:
+/// 1. Pre-trade EV admission (`fair_value_negative_ev` in `admission/mod.rs`),
+/// 2. EV-ranked signal arbitration and Fractional Kelly sizing (`evaluate.rs`), and
+/// 3. Adaptive Quote Fade threshold tightening (`cancel_adverse_spot_makers`).
+#[derive(Debug, Default, Clone)]
+pub struct MakerMarkoutTracker {
+    samples: HashMap<String, VecDeque<Decimal>>,
+}
+
+impl MakerMarkoutTracker {
+    /// Record one 5s post-fill Maker BUY markout observation.
+    pub fn record_maker_markout(
+        &mut self,
+        strategy: &str,
+        fill_price: Decimal,
+        markout_bid: Decimal,
+    ) {
+        if strategy.is_empty() || fill_price <= Decimal::ZERO || markout_bid < Decimal::ZERO {
+            return;
+        }
+        if !self.samples.contains_key(strategy)
+            && self.samples.len() >= MAX_MAKER_MARKOUT_STRATEGIES
+        {
+            return;
+        }
+        let adverse = (fill_price - markout_bid)
+            .max(Decimal::ZERO)
+            .min(MAX_MAKER_MARKOUT_PENALTY);
+        let q = self
+            .samples
+            .entry(strategy.to_string())
+            .or_insert_with(|| VecDeque::with_capacity(MAX_MAKER_MARKOUT_SAMPLES_PER_STRATEGY));
+        if q.len() >= MAX_MAKER_MARKOUT_SAMPLES_PER_STRATEGY {
+            q.pop_front();
+        }
+        q.push_back(adverse);
+    }
+
+    /// Rolling mean 5s Maker adverse markout cost (in price units, rounded to 4dp).
+    /// Returns `0` during cold start (`samples < MIN_MAKER_MARKOUT_SAMPLES`).
+    pub fn expected_maker_adverse_cost(&self, strategy: &str) -> Decimal {
+        let Some(q) = self.samples.get(strategy) else {
+            return Decimal::ZERO;
+        };
+        if q.len() < MIN_MAKER_MARKOUT_SAMPLES {
+            return Decimal::ZERO;
+        }
+        let sum: Decimal = q.iter().copied().sum();
+        (sum / Decimal::from(q.len() as u64)).round_dp(4)
+    }
+
+    /// Adaptive Quote Fade threshold (bps) for `strategy` given the engine's
+    /// baseline `base_bps`. Strategies experiencing elevated 5s adverse markout
+    /// automatically cancel resting passive quotes on smaller adverse spot moves.
+    pub fn quote_fade_threshold_bps(&self, strategy: &str, base_bps: f64) -> f64 {
+        if !base_bps.is_finite() || base_bps <= 0.0 {
+            return 0.0;
+        }
+        let cost = self.expected_maker_adverse_cost(strategy);
+        if cost >= MAKER_MARKOUT_QUOTE_FADE_SEVERE {
+            (base_bps * 0.50)
+                .max(QUOTE_FADE_MIN_FLOOR_BPS)
+                .min(base_bps)
+        } else if cost >= MAKER_MARKOUT_QUOTE_FADE_TRIGGER {
+            (base_bps * 0.70).max(5.0).min(base_bps)
+        } else {
+            base_bps
+        }
+    }
+
+    /// Number of 5s Maker markout samples currently retained for `strategy`.
+    pub fn sample_count(&self, strategy: &str) -> usize {
+        self.samples.get(strategy).map_or(0, VecDeque::len)
+    }
+
+    /// Export rolling Maker markout samples for durable persistence across restarts.
+    pub fn export_state(&self) -> ExecutionFrictionState {
+        ExecutionFrictionState {
+            samples: self
+                .samples
+                .iter()
+                .map(|(k, q)| (k.clone(), q.iter().copied().collect()))
+                .collect(),
+        }
+    }
+
+    /// Restore rolling Maker markout samples persisted in `StoreApi`,
+    /// re-enforcing strategy count, window length, and per-sample penalty bounds.
+    pub fn import_state(&mut self, state: ExecutionFrictionState) {
+        self.samples.clear();
+        let mut entries: Vec<(String, Vec<Decimal>)> = state.samples.into_iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (strategy, vals) in entries {
+            if strategy.is_empty() || self.samples.len() >= MAX_MAKER_MARKOUT_STRATEGIES {
+                continue;
+            }
+            let mut q = VecDeque::with_capacity(MAX_MAKER_MARKOUT_SAMPLES_PER_STRATEGY);
+            for v in vals {
+                let clamped = v.max(Decimal::ZERO).min(MAX_MAKER_MARKOUT_PENALTY);
+                if q.len() >= MAX_MAKER_MARKOUT_SAMPLES_PER_STRATEGY {
+                    q.pop_front();
+                }
+                q.push_back(clamped);
+            }
+            if !q.is_empty() {
+                self.samples.insert(strategy, q);
+            }
+        }
     }
 }
 
@@ -699,5 +874,326 @@ mod tests {
                 e.message
             );
         }
+    }
+
+    #[test]
+    fn maker_markout_tracker_respects_cold_start_cap_adaptive_fade_and_serde() {
+        let mut tracker = MakerMarkoutTracker::default();
+        // Cold start (< MIN_MAKER_MARKOUT_SAMPLES): returns 0 and keeps baseline 12 bps Quote Fade.
+        for _ in 0..(MIN_MAKER_MARKOUT_SAMPLES - 1) {
+            tracker.record_maker_markout("toxic_maker", dec!(0.60), dec!(0.56));
+        }
+        assert_eq!(
+            tracker.sample_count("toxic_maker"),
+            MIN_MAKER_MARKOUT_SAMPLES - 1
+        );
+        assert_eq!(
+            tracker.expected_maker_adverse_cost("toxic_maker"),
+            Decimal::ZERO
+        );
+        assert!((tracker.quote_fade_threshold_bps("toxic_maker", 12.0) - 12.0).abs() < 1e-9);
+
+        // 5th sample activates penalty: 4x 0.04 + 1x 0.05 (capped from 0.20 outlier) => mean 0.0420.
+        // Severe (>= 3c) tightens 12 bps Quote Fade to 6.0 bps (50%).
+        tracker.record_maker_markout("toxic_maker", dec!(0.60), dec!(0.40));
+        assert_eq!(
+            tracker.expected_maker_adverse_cost("toxic_maker"),
+            dec!(0.0420)
+        );
+        assert!((tracker.quote_fade_threshold_bps("toxic_maker", 12.0) - 6.0).abs() < 1e-9);
+
+        // Moderate tier (1.5c..3.0c) tightens 12 bps Quote Fade to 8.4 bps (70%).
+        let mut mod_tracker = MakerMarkoutTracker::default();
+        for _ in 0..MIN_MAKER_MARKOUT_SAMPLES {
+            mod_tracker.record_maker_markout("mod_maker", dec!(0.60), dec!(0.58));
+        }
+        assert_eq!(
+            mod_tracker.expected_maker_adverse_cost("mod_maker"),
+            dec!(0.0200)
+        );
+        assert!((mod_tracker.quote_fade_threshold_bps("mod_maker", 12.0) - 8.4).abs() < 1e-9);
+
+        // Export/import JSON round-trip preserves values and clamps out-of-range persisted samples.
+        let mut exported = tracker.export_state();
+        exported.samples.insert(
+            "clamped_strat".into(),
+            vec![
+                dec!(-0.10),
+                dec!(0.99),
+                dec!(-0.10),
+                dec!(0.99),
+                dec!(-0.10),
+                dec!(0.99),
+            ],
+        );
+        let json = serde_json::to_string(&exported).expect("serialize execution friction state");
+        let parsed: ExecutionFrictionState =
+            serde_json::from_str(&json).expect("deserialize execution friction state");
+
+        let mut restored_maker = MakerMarkoutTracker::default();
+        restored_maker.import_state(parsed.clone());
+        assert_eq!(
+            restored_maker.expected_maker_adverse_cost("toxic_maker"),
+            dec!(0.0420)
+        );
+        assert_eq!(
+            restored_maker.expected_maker_adverse_cost("clamped_strat"),
+            dec!(0.0250)
+        );
+
+        let mut restored_slip = RealizedSlippageTracker::default();
+        restored_slip.import_state(parsed);
+        assert_eq!(
+            restored_slip.expected_taker_slippage("toxic_maker"),
+            dec!(0.0420)
+        );
+        assert_eq!(
+            restored_slip.expected_taker_slippage("clamped_strat"),
+            dec!(0.0250)
+        );
+
+        // Favorable 5s markouts (bid >= fill) roll the window back to 0 and restore 12 bps Quote Fade.
+        for _ in 0..MAX_MAKER_MARKOUT_SAMPLES_PER_STRATEGY {
+            tracker.record_maker_markout("toxic_maker", dec!(0.60), dec!(0.63));
+        }
+        assert_eq!(
+            tracker.expected_maker_adverse_cost("toxic_maker"),
+            Decimal::ZERO
+        );
+        assert!((tracker.quote_fade_threshold_bps("toxic_maker", 12.0) - 12.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn maker_markout_feedback_penalizes_maker_ev_kelly_and_tightens_quote_fade() {
+        use crate::model::{Fill, FillStatus};
+
+        let mut cfg = CoreConfig {
+            mode: Mode::Live,
+            max_slippage_tolerance: dec!(0.05),
+            ..Default::default()
+        };
+        cfg.positions.max_positions = 10;
+        cfg.positions.max_same_direction_per_round = 10;
+        let mut core = Core::new(cfg);
+        core.accounts.seed_all(dec!(1_000));
+        let now = 1_796_000_000_000i64;
+        let slot = now / 300_000;
+
+        // Execute 5 passive Maker BUY fills for `toxic_maker` at 0.50, then drop live bid
+        // to 0.47 (-3c adverse markout) and trigger the 5s post-fill toxicity watch.
+        for i in 0..MIN_MAKER_MARKOUT_SAMPLES {
+            let tok = format!("tok-mk-{i}");
+            let t_fill = now + i as i64 * 100;
+            core.engine_on_data(
+                crate::engine::DataEvent::Book {
+                    token_id: tok.clone(),
+                    bids: vec![(dec!(0.50), dec!(100))],
+                    asks: vec![(dec!(0.52), dec!(100))],
+                    now_ms: t_fill,
+                },
+                t_fill,
+            );
+            let req = OrderRequest {
+                internal_key: format!("mk-entry-{i}"),
+                token_id: tok.clone(),
+                condition_id: format!("cond-mk-{i}"),
+                side: Side::Buy,
+                price: dec!(0.50),
+                size: dec!(5),
+                mode: FillPolicy::Maker,
+                strategy: "toxic_maker".into(),
+                asset: "BTC".into(),
+                direction: "UP".into(),
+                round_slot: slot,
+                account_id: blitzkrieg_market_api::default_account_id(),
+            };
+            let outcome = core
+                .place_gated(req, -1, t_fill, false)
+                .expect("place_gated maker");
+            core.ingest_fill(
+                Fill {
+                    order_id: outcome.order_id,
+                    trade_id: Some(format!("tr-mk-{i}")),
+                    token_id: tok.clone(),
+                    side: Side::Buy,
+                    price: dec!(0.50),
+                    size: dec!(5),
+                    status: FillStatus::Matched,
+                    ts_ms: t_fill + 1,
+                    tx_hash: None,
+                    maker: Some(true),
+                    account_id: blitzkrieg_market_api::default_account_id(),
+                    venue_fee_usd: None,
+                },
+                t_fill + 1,
+            )
+            .expect("ingest_fill maker");
+            // 5s later the bid has dropped by 3c to 0.47 (below the 5c hard toxic-pause cliff,
+            // yet continuous 3c adverse markout must still be priced into EV, Kelly & Quote Fade).
+            core.engine_on_data(
+                crate::engine::DataEvent::Book {
+                    token_id: tok,
+                    bids: vec![(dec!(0.47), dec!(100))],
+                    asks: vec![(dec!(0.49), dec!(100))],
+                    now_ms: t_fill + 6_000,
+                },
+                t_fill + 6_000,
+            );
+        }
+        core.run_post_fill_toxicity_watch(now + 10_000);
+        assert_eq!(
+            core.expected_maker_adverse_cost("toxic_maker"),
+            dec!(0.0300)
+        );
+
+        // Seed official round-open spot on ETH so ATM fair_prob = 0.50.
+        let round_start_ms = slot * 300_000;
+        let eval_now = round_start_ms + 150_000;
+        core.fair_value_engine
+            .seed_official_strike("ETH", 300, slot, dec!(3_000));
+        core.fair_value_engine
+            .on_raw_spot("ETH", dec!(3_000), eval_now);
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "tok-mk-ev".into(),
+                bids: vec![(dec!(0.49), dec!(100))],
+                asks: vec![(dec!(0.51), dec!(100))],
+                now_ms: eval_now,
+            },
+            eval_now,
+        );
+
+        // 1. Pre-trade EV admission: passive Maker BUY at 0.49 carries +0.03 adverse markout
+        // => eff_px = 0.52 > fair_prob 0.50 + 0.01 => rejected by fair_value_negative_ev.
+        let toxic_req = OrderRequest {
+            internal_key: "ev-toxic-maker".into(),
+            token_id: "tok-mk-ev".into(),
+            condition_id: "cond-mk-ev".into(),
+            side: Side::Buy,
+            price: dec!(0.49),
+            size: dec!(10),
+            mode: FillPolicy::Maker,
+            strategy: "toxic_maker".into(),
+            asset: "ETH".into(),
+            direction: "UP".into(),
+            round_slot: slot,
+            account_id: blitzkrieg_market_api::default_account_id(),
+        };
+        let err = core
+            .place_gated(toxic_req.clone(), -1, eval_now, true)
+            .expect_err("passive Maker with +3c adverse markout must fail fair_value_negative_ev");
+        assert!(
+            err.message.contains("fair_value_negative_ev"),
+            "expected fair_value_negative_ev, got: {}",
+            err.message
+        );
+
+        // Clean sibling Maker at the exact same price passes EV admission.
+        let mut clean_req = toxic_req.clone();
+        clean_req.internal_key = "ev-clean-maker".into();
+        clean_req.strategy = "clean_maker".into();
+        let clean_res = core.place_gated(clean_req.clone(), -1, eval_now, true);
+        if let Err(e) = &clean_res {
+            assert!(
+                !e.message.contains("fair_value_negative_ev"),
+                "clean Maker should not be rejected by fair_value_negative_ev: {}",
+                e.message
+            );
+        }
+
+        // 2. Kelly sizing: on a +EV setup (price 0.45 vs fair_prob 0.50), `toxic_maker`
+        // gets strictly smaller Kelly size than `clean_maker` due to its 3c markout cost.
+        // Use 100 base shares so neither leg clips on the 5-share Live Polymarket venue floor.
+        let mut toxic_sz = toxic_req.clone();
+        toxic_sz.price = dec!(0.45);
+        toxic_sz.size = dec!(100);
+        let mut clean_sz = clean_req.clone();
+        clean_sz.price = dec!(0.45);
+        clean_sz.size = dec!(100);
+        assert!(core.apply_tiered_quant_sizing(&mut toxic_sz, "toxic_maker", 150, true, eval_now));
+        assert!(core.apply_tiered_quant_sizing(&mut clean_sz, "clean_maker", 150, true, eval_now));
+        assert!(
+            toxic_sz.size < clean_sz.size,
+            "toxic_maker Kelly size ({}) must be strictly smaller than clean_maker ({})",
+            toxic_sz.size,
+            clean_sz.size
+        );
+
+        // 3. Adaptive Quote Fade: rest a Maker UP BUY for both `toxic_maker` (threshold 6 bps)
+        // and `clean_maker` (threshold 12 bps) on SOL, then inject a -7 bps raw spot drop.
+        let fade_t0 = eval_now + 10_000;
+        core.fair_value_engine
+            .on_raw_spot("SOL", dec!(100.00), fade_t0);
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "tok-sol-fade".into(),
+                bids: vec![(dec!(0.48), dec!(100))],
+                asks: vec![(dec!(0.50), dec!(100))],
+                now_ms: fade_t0,
+            },
+            fade_t0,
+        );
+        let toxic_rest = core
+            .place_gated(
+                OrderRequest {
+                    internal_key: "fade-toxic-sol".into(),
+                    token_id: "tok-sol-fade".into(),
+                    condition_id: "cond-sol-fade".into(),
+                    side: Side::Buy,
+                    price: dec!(0.48),
+                    size: dec!(5),
+                    mode: FillPolicy::Maker,
+                    strategy: "toxic_maker".into(),
+                    asset: "SOL".into(),
+                    direction: "UP".into(),
+                    round_slot: slot,
+                    account_id: blitzkrieg_market_api::default_account_id(),
+                },
+                -1,
+                fade_t0,
+                false,
+            )
+            .expect("rest toxic maker");
+        let clean_rest = core
+            .place_gated(
+                OrderRequest {
+                    internal_key: "fade-clean-sol".into(),
+                    token_id: "tok-sol-fade".into(),
+                    condition_id: "cond-sol-fade".into(),
+                    side: Side::Buy,
+                    price: dec!(0.48),
+                    size: dec!(5),
+                    mode: FillPolicy::Maker,
+                    strategy: "clean_maker".into(),
+                    asset: "SOL".into(),
+                    direction: "UP".into(),
+                    round_slot: slot,
+                    account_id: blitzkrieg_market_api::default_account_id(),
+                },
+                -1,
+                fade_t0,
+                false,
+            )
+            .expect("rest clean maker");
+
+        // -7 bps drop (100.00 -> 99.93) in 500ms: exceeds toxic_maker's 6 bps threshold,
+        // stays below clean_maker's 12 bps baseline.
+        let fade_t1 = fade_t0 + 500;
+        core.fair_value_engine
+            .on_raw_spot("SOL", dec!(99.93), fade_t1);
+        core.cancel_adverse_spot_makers("SOL", fade_t1);
+
+        let toxic_order = core.ome.get(&toxic_rest.order_id).expect("toxic order");
+        let clean_order = core.ome.get(&clean_rest.order_id).expect("clean order");
+        assert!(
+            toxic_order.cancel_requested || !toxic_order.status.is_live(),
+            "7bps adverse move must cancel toxic_maker resting order (status={:?})",
+            toxic_order.status
+        );
+        assert!(
+            clean_order.status.is_live() && !clean_order.cancel_requested,
+            "7bps adverse move must leave clean_maker resting order untouched (status={:?})",
+            clean_order.status
+        );
     }
 }

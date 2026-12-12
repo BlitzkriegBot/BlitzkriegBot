@@ -124,6 +124,24 @@ impl Core {
                         ),
                     }
                 }
+                if let Some(raw) = keys.get(crate::sre::REALIZED_SLIPPAGE_SETTING) {
+                    match serde_json::from_str::<crate::sre::ExecutionFrictionState>(raw) {
+                        Ok(state) => self.realized_slippage.import_state(state),
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "account_settings realized slippage JSON is invalid — starting empty"
+                        ),
+                    }
+                }
+                if let Some(raw) = keys.get(crate::sre::MAKER_MARKOUT_SETTING) {
+                    match serde_json::from_str::<crate::sre::ExecutionFrictionState>(raw) {
+                        Ok(state) => self.maker_markout.import_state(state),
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "account_settings maker markout JSON is invalid — starting empty"
+                        ),
+                    }
+                }
             }
             if let Some(raw) = keys.get(TRADING_WINDOWS_SETTING) {
                 match serde_json::from_str::<crate::risk::trading_window::AccountTradingWindows>(

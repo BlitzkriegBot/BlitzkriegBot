@@ -707,6 +707,43 @@ impl Core {
             }
         }
     }
+
+    pub(crate) fn persist_realized_slippage(&self) {
+        let Some(store) = self.store.as_deref() else {
+            return;
+        };
+        let state = self.realized_slippage.export_state();
+        if let Ok(json) = serde_json::to_string(&state) {
+            let default_acct = blitzkrieg_market_api::default_account_id();
+            let scope = crate::store::AccountScope::new(&default_acct);
+            if let Err(e) =
+                store.put_setting(scope, crate::sre::REALIZED_SLIPPAGE_SETTING, Some(&json))
+            {
+                tracing::warn!(
+                    error = ?e,
+                    "realized slippage persistence failed"
+                );
+            }
+        }
+    }
+
+    pub(crate) fn persist_maker_markout(&self) {
+        let Some(store) = self.store.as_deref() else {
+            return;
+        };
+        let state = self.maker_markout.export_state();
+        if let Ok(json) = serde_json::to_string(&state) {
+            let default_acct = blitzkrieg_market_api::default_account_id();
+            let scope = crate::store::AccountScope::new(&default_acct);
+            if let Err(e) = store.put_setting(scope, crate::sre::MAKER_MARKOUT_SETTING, Some(&json))
+            {
+                tracing::warn!(
+                    error = ?e,
+                    "maker markout persistence failed"
+                );
+            }
+        }
+    }
 }
 
 fn append_closed_trade_record(

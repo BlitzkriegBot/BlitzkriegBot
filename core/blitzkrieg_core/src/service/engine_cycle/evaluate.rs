@@ -439,7 +439,8 @@ impl Core {
                             crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
                         };
                         let slip_per_share = if req.mode == crate::model::FillPolicy::Maker {
-                            Decimal::ZERO
+                            self.maker_markout
+                                .expected_maker_adverse_cost(&req.strategy)
                         } else {
                             self.realized_slippage
                                 .expected_taker_slippage(&req.strategy)
@@ -1800,7 +1801,7 @@ impl Core {
     /// - Floors downsizing at the venue minimum (`5` shares on Live Polymarket,
     ///   `1` share otherwise) rather than global `config.min_shares` (which
     ///   previously clobbered all light sizing when `min_shares == req.size`).
-    pub(in crate::service) fn apply_tiered_quant_sizing(
+    pub(crate) fn apply_tiered_quant_sizing(
         &mut self,
         req: &mut crate::model::OrderRequest,
         strategy_name: &str,
@@ -1881,7 +1882,8 @@ impl Core {
                     crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
                 };
                 let slip_per_share = if req.mode == crate::model::FillPolicy::Maker {
-                    Decimal::ZERO
+                    self.maker_markout
+                        .expected_maker_adverse_cost(strategy_name)
                 } else {
                     self.realized_slippage
                         .expected_taker_slippage(strategy_name)

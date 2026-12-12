@@ -1307,7 +1307,8 @@ impl Core {
                         crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
                     };
                     let slip_per_share = if req.mode == FillPolicy::Maker {
-                        Decimal::ZERO
+                        self.maker_markout
+                            .expected_maker_adverse_cost(&req.strategy)
                     } else {
                         self.realized_slippage
                             .expected_taker_slippage(&req.strategy)

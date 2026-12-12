@@ -635,3 +635,168 @@ fn ev_optimal_exit_salvages_collapsed_fair_value_before_settlement() {
         "collapsed official-strike fair_prob with lagging bid must trigger FairValueSalvage exit"
     );
 }
+
+#[test]
+fn execution_friction_trackers_survive_sqlite_restart() {
+    use blitzkrieg_core::model::{Fill, FillStatus};
+
+    let db_path = std::env::temp_dir().join(format!(
+        "bk-persist-exec-friction-{}.sqlite",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&db_path);
+
+    let mk_cfg = || {
+        let mut cfg = CoreConfig {
+            mode: Mode::Live,
+            db_path: Some(db_path.clone()),
+            max_slippage_tolerance: dec!(0.05),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        };
+        cfg.positions.max_positions = 20;
+        cfg.positions.max_same_direction_per_round = 20;
+        cfg
+    };
+
+    let now = 1_796_000_000_000i64;
+    let slot = now / 300_000;
+
+    // Session 1: record 5 realized Taker BUY slippage fills (+3c) and 5 passive
+    // Maker BUY fills with 5s post-fill adverse markout (-2.5c), persisted via StoreApi.
+    {
+        let mut core = Core::new(mk_cfg());
+        core.set_balance(dec!(2_000));
+
+        for i in 0..5_i64 {
+            let t_tok = format!("tok-persist-taker-{i}");
+            core.book_snapshot(
+                &t_tok,
+                vec![(dec!(0.49), dec!(100))],
+                vec![(dec!(0.50), dec!(100))],
+                now + i * 10,
+            );
+            let (oid, _) = core
+                .place(
+                    OrderRequest {
+                        internal_key: format!("persist-taker-{i}"),
+                        token_id: t_tok.clone(),
+                        condition_id: format!("cond-pt-{i}"),
+                        side: Side::Buy,
+                        price: dec!(0.53),
+                        size: dec!(5),
+                        mode: FillPolicy::Taker,
+                        strategy: "slip_persist_strat".into(),
+                        asset: format!("TAKER{i}"),
+                        direction: "up".into(),
+                        round_slot: slot,
+                        account_id: default_account_id(),
+                    },
+                    0,
+                    now + i * 10,
+                )
+                .expect("place taker");
+            core.ingest_fill(
+                Fill {
+                    order_id: oid,
+                    trade_id: Some(format!("tr-pt-{i}")),
+                    token_id: t_tok,
+                    side: Side::Buy,
+                    price: dec!(0.53),
+                    size: dec!(5),
+                    status: FillStatus::Matched,
+                    ts_ms: now + i * 10 + 1,
+                    tx_hash: None,
+                    maker: Some(false),
+                    account_id: default_account_id(),
+                    venue_fee_usd: None,
+                },
+                now + i * 10 + 1,
+            )
+            .expect("ingest taker fill");
+
+            let m_tok = format!("tok-persist-maker-{i}");
+            let t_mk = now + 1_000 + i * 10;
+            core.book_snapshot(
+                &m_tok,
+                vec![(dec!(0.50), dec!(100))],
+                vec![(dec!(0.52), dec!(100))],
+                t_mk,
+            );
+            let (moid, _) = core
+                .place(
+                    OrderRequest {
+                        internal_key: format!("persist-maker-{i}"),
+                        token_id: m_tok.clone(),
+                        condition_id: format!("cond-pm-{i}"),
+                        side: Side::Buy,
+                        price: dec!(0.50),
+                        size: dec!(5),
+                        mode: FillPolicy::Maker,
+                        strategy: "markout_persist_strat".into(),
+                        asset: format!("MAKER{i}"),
+                        direction: "up".into(),
+                        round_slot: slot,
+                        account_id: default_account_id(),
+                    },
+                    -1,
+                    t_mk,
+                )
+                .expect("place maker");
+            core.ingest_fill(
+                Fill {
+                    order_id: moid,
+                    trade_id: Some(format!("tr-pm-{i}")),
+                    token_id: m_tok.clone(),
+                    side: Side::Buy,
+                    price: dec!(0.50),
+                    size: dec!(5),
+                    status: FillStatus::Matched,
+                    ts_ms: t_mk + 1,
+                    tx_hash: None,
+                    maker: Some(true),
+                    account_id: default_account_id(),
+                    venue_fee_usd: None,
+                },
+                t_mk + 1,
+            )
+            .expect("ingest maker fill");
+            core.book_snapshot(
+                &m_tok,
+                vec![(dec!(0.475), dec!(100))],
+                vec![(dec!(0.495), dec!(100))],
+                t_mk + 6_000,
+            );
+        }
+        core.tick(now + 12_000).unwrap();
+
+        assert_eq!(
+            core.expected_taker_slippage("slip_persist_strat"),
+            dec!(0.0300)
+        );
+        assert_eq!(
+            core.expected_maker_adverse_cost("markout_persist_strat"),
+            dec!(0.0250)
+        );
+    }
+
+    // Session 2: reboot Core against the same SQLite DB; both execution-friction
+    // trackers must hydrate their rolling windows with zero cold-start amnesia.
+    {
+        let rebooted = Core::new(mk_cfg());
+        assert_eq!(
+            rebooted.expected_taker_slippage("slip_persist_strat"),
+            dec!(0.0300),
+            "realized taker slippage must survive process restart via SQLite"
+        );
+        assert_eq!(
+            rebooted.expected_maker_adverse_cost("markout_persist_strat"),
+            dec!(0.0250),
+            "maker 5s adverse markout must survive process restart via SQLite"
+        );
+    }
+
+    let _ = std::fs::remove_file(&db_path);
+}

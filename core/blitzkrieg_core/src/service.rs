@@ -405,6 +405,9 @@ pub struct Core {
     /// Rolling realized implementation shortfall (`fill_price - arrival_ask`) per strategy,
     /// feeding back into EV admission, Kelly sizing, and Smart-Route Maker->Taker suppression.
     pub(crate) realized_slippage: crate::sre::RealizedSlippageTracker,
+    /// Rolling 5s post-fill Maker adverse-selection markout per strategy, feeding back
+    /// into passive Maker EV admission, Kelly sizing, and adaptive Quote Fade tightening.
+    pub(crate) maker_markout: crate::sre::MakerMarkoutTracker,
     /// Arrival-time live `best_ask` snapshots keyed by `OrderId` for opening BUY orders.
     pub(crate) pending_arrival_ask: HashMap<OrderId, Decimal>,
     /// Predicted fair win probabilities stamped at opening BUY admission, keyed by
@@ -913,6 +916,16 @@ pub(super) fn confirm_error_text(
 // an in-memory applied set (this process) and an append-only journal whose
 
 impl Core {
+    /// Current rolling realized Taker slippage penalty for `strategy`.
+    pub fn expected_taker_slippage(&self, strategy: &str) -> Decimal {
+        self.realized_slippage.expected_taker_slippage(strategy)
+    }
+
+    /// Current rolling 5s Maker adverse-selection markout penalty for `strategy`.
+    pub fn expected_maker_adverse_cost(&self, strategy: &str) -> Decimal {
+        self.maker_markout.expected_maker_adverse_cost(strategy)
+    }
+
     pub fn slow_mm_status(&self) -> crate::slow_mm::SlowMmStatusView {
         self.slow_mm
             .status_view(self.hedge_regime_guard.state(), now_ms())

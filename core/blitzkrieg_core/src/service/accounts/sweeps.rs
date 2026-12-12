@@ -233,17 +233,27 @@ impl Core {
         if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return;
         }
-        let fade_up = self
+        let base_bps = self.fair_value_engine.quote_fade_bps();
+        if !base_bps.is_finite() || base_bps <= 0.0 {
+            return;
+        }
+        // Fast-path guard at the tightest possible adaptive floor so calm ticks
+        // skip scanning live orders while toxic strategies with tightened
+        // thresholds still cancel on sub-12bps adverse moves.
+        let min_check_bps = base_bps.min(crate::sre::QUOTE_FADE_MIN_FLOOR_BPS);
+        let any_up = self
             .fair_value_engine
-            .quote_fade_adverse_bps(asset, true, now_ms);
-        let fade_dn = self
+            .quote_fade_adverse_bps_with_threshold(asset, true, min_check_bps, now_ms)
+            .is_some();
+        let any_dn = self
             .fair_value_engine
-            .quote_fade_adverse_bps(asset, false, now_ms);
-        if fade_up.is_none() && fade_dn.is_none() {
+            .quote_fade_adverse_bps_with_threshold(asset, false, min_check_bps, now_ms)
+            .is_some();
+        if !any_up && !any_dn {
             return;
         }
         let open_pos = self.positions.open_positions();
-        let to_cancel: Vec<(String, String, Side, f64)> = self
+        let to_cancel: Vec<(String, String, Side, f64, f64)> = self
             .ome
             .live_orders()
             .into_iter()
@@ -279,15 +289,31 @@ impl Core {
                     crate::service::parse_direction(&o.direction),
                     crate::model::SignalDirection::Up
                 );
-                // UP Buy / DOWN Sell suffer adverse selection when spot dumps (`fade_up`);
-                // DOWN Buy / UP Sell suffer adverse selection when spot pumps (`fade_dn`).
+                // UP Buy / DOWN Sell suffer adverse selection when spot dumps;
+                // DOWN Buy / UP Sell suffer adverse selection when spot pumps.
                 let long_spot_exposure =
                     (is_up && o.side == Side::Buy) || (!is_up && o.side == Side::Sell);
-                let bps = if long_spot_exposure { fade_up } else { fade_dn }?;
-                Some((o.order_id.clone(), o.strategy.clone(), o.side, bps))
+                let thresh_bps = self
+                    .maker_markout
+                    .quote_fade_threshold_bps(&o.strategy, base_bps);
+                let bps = self
+                    .fair_value_engine
+                    .quote_fade_adverse_bps_with_threshold(
+                        asset,
+                        long_spot_exposure,
+                        thresh_bps,
+                        now_ms,
+                    )?;
+                Some((
+                    o.order_id.clone(),
+                    o.strategy.clone(),
+                    o.side,
+                    bps,
+                    thresh_bps,
+                ))
             })
             .collect();
-        for (id, strategy, side, bps) in to_cancel {
+        for (id, strategy, side, bps, thresh_bps) in to_cancel {
             if self.cancel(&id, now_ms).is_ok() {
                 tracing::info!(
                     order = %id,
@@ -295,6 +321,7 @@ impl Core {
                     side = ?side,
                     asset = %asset,
                     adverse_bps = bps,
+                    threshold_bps = thresh_bps,
                     "quote_fade_adverse_spot: cancelled resting maker order ahead of toxic flow"
                 );
             }
@@ -326,8 +353,10 @@ impl Core {
         };
         if !is_maker_fill && !is_close && !crate::position::is_hedge_strategy(&order.strategy) {
             let arrival = arrival_ask.unwrap_or(d.limit_price);
+            let strategy = order.strategy.clone();
             self.realized_slippage
-                .record_buy_fill(&order.strategy, arrival, d.price);
+                .record_buy_fill(&strategy, arrival, d.price);
+            self.persist_realized_slippage();
         }
         if !is_maker_fill || order.strategy.starts_with("pair_") || is_close {
             return;
@@ -372,6 +401,9 @@ impl Core {
             }) else {
                 continue;
             };
+            self.maker_markout
+                .record_maker_markout(&item.strategy, item.fill_price, bid);
+            self.persist_maker_markout();
             let toxic = item.fill_price - bid >= toxic_drop;
             let live_alert = {
                 let tracker = self

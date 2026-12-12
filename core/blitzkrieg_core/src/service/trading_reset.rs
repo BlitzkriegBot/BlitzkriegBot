@@ -306,6 +306,10 @@ impl Core {
         let acct_suffix = format!("\u{1}{}", account_id.as_str());
         self.strategy_accounting
             .retain(|k, _| !k.ends_with(&acct_suffix));
+        for trades in self.recent_verified_trades.values_mut() {
+            trades.retain(|t| t.account_id != account_id);
+        }
+        self.recent_verified_trades.retain(|_, v| !v.is_empty());
         if let Some(l) = self.applied_log.as_ref() {
             l.compact(&[]);
         }

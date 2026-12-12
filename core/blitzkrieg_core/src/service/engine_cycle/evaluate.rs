@@ -305,6 +305,11 @@ impl Core {
         // exit pass to the tick, and the merged pass's output must stay
         // byte-identical.
         let drained_exits = engine.drain_strategy_exits();
+        let pending_breaks = if replay_sched {
+            Vec::new()
+        } else {
+            engine.drain_pending_breaks()
+        };
         engine.tally_blocked();
         // E2-b: an honoured gate exemption is always logged (and counted), so an
         // opt-out is auditable rather than a silent hole in the entry gates.
@@ -316,8 +321,10 @@ impl Core {
         // 借用结束后 —— 与 poison_alerts 的先收后发同一模式）。
         let pair_refusals = engine.take_pair_refusals();
         let pair_declarations = engine.take_pair_declarations();
-        self.fast_path.live_force_eval =
-            !drained_exits.is_empty() || !pair_refusals.is_empty() || !pair_declarations.is_empty();
+        self.fast_path.live_force_eval = !drained_exits.is_empty()
+            || !pending_breaks.is_empty()
+            || !pair_refusals.is_empty()
+            || !pair_declarations.is_empty();
         for (name, alert) in poison_alerts {
             self.emit(Event::RiskAlert {
                 code: CoreErrorCode::Internal,
@@ -331,6 +338,21 @@ impl Core {
             .into_iter()
             .map(|o| (o.token_id.clone(), o))
             .collect();
+        // Cancel toxic-flow / regime-break resting BUY quotes emitted during
+        // strategy evaluation on the SAME tick — ahead of exits and new entries.
+        if !replay_sched {
+            for (token, _price) in pending_breaks {
+                let ids: Vec<String> = self
+                    .ome
+                    .live_for(&token, Side::Buy)
+                    .into_iter()
+                    .map(|o| o.order_id.clone())
+                    .collect();
+                for id in ids {
+                    let _ = self.cancel(&id, now_ms);
+                }
+            }
+        }
         // issue #963 (see the drain above): the live kernel submits this
         // cycle's strategy close intents HERE — ahead of every entry this
         // loop is about to place. The engine borrow ended above, so the exit
@@ -2158,17 +2180,34 @@ impl Core {
             })
             .map(|o| o.price * (o.size - o.filled_size).max(Decimal::ZERO))
             .sum();
-        let acct_suffix = format!("\u{1}{}", account_id.as_str());
-        let cat_realized_pnl: Decimal = self
-            .strategy_accounting
-            .iter()
-            .filter(|(k, _)| {
-                k.strip_suffix(&acct_suffix).is_some_and(|strat| {
+        let active_day = self
+            .positions
+            .daily_state_for(account_id.as_str())
+            .day_index
+            .or_else(|| {
+                self.recent_verified_trades
+                    .values()
+                    .flat_map(|trades| trades.iter())
+                    .filter(|t| t.account_id == *account_id && t.exit_time > 0)
+                    .map(|t| crate::position::utc_day_index(t.exit_time))
+                    .max()
+            });
+        let cat_realized_pnl: Decimal = match active_day {
+            Some(day) => self
+                .recent_verified_trades
+                .iter()
+                .filter(|(strat, _)| {
                     crate::risk::bulkhead::StrategyCategory::classify(strat) == cat
                 })
-            })
-            .map(|(_, acc)| acc.net_pnl_usd)
-            .sum();
+                .flat_map(|(_, trades)| trades.iter())
+                .filter(|t| {
+                    t.account_id == *account_id
+                        && crate::position::utc_day_index(t.exit_time) == day
+                })
+                .map(|t| t.net_pnl_usd)
+                .sum(),
+            None => Decimal::ZERO,
+        };
         (
             total_equity,
             cat_open_positions + cat_open_orders,

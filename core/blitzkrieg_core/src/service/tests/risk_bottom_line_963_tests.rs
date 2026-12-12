@@ -2075,3 +2075,200 @@ fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
         dir_a.effective_pct
     );
 }
+
+#[test]
+fn bulkhead_category_drawdown_rolls_over_at_utc_midnight_and_clears_on_reset() {
+    use crate::model::{Fill, FillStatus};
+    use crate::risk::bulkhead::{BulkheadConfig, StrategyCategory};
+
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Live,
+        risk: RiskConfig {
+            max_order_notional: dec!(500),
+            ..Default::default()
+        },
+        positions: PositionConfig {
+            max_positions: 10,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    c.set_risk_bulkhead(BulkheadConfig::multi_modal_default())
+        .unwrap();
+
+    // Day 0: passive_market_maker buys 100 @ 0.80 ($80) and exits @ 0.30 ($30)
+    // => -$50 realized loss (> 15% of MarketMaking's $300 pot = -$45).
+    let mut buy = fault_order_on("tok-bh-mm", "BTC", "up", dec!(0.80), dec!(100), "k-bh-buy");
+    buy.mode = FillPolicy::Maker;
+    buy.strategy = "passive_market_maker".into();
+    let (buy_id, _) = c.place_pending(buy, 1_000).unwrap();
+    c.confirm_live(&buy_id, 1_000).unwrap();
+    c.ingest_fill(
+        Fill {
+            order_id: buy_id,
+            trade_id: Some("tr-bh-buy".into()),
+            token_id: "tok-bh-mm".into(),
+            side: Side::Buy,
+            price: dec!(0.80),
+            size: dec!(100),
+            status: FillStatus::Confirmed,
+            ts_ms: 1_100,
+            tx_hash: None,
+            maker: Some(true),
+            account_id: default_account_id(),
+            venue_fee_usd: None,
+        },
+        1_100,
+    )
+    .unwrap();
+
+    let mut sell = fault_order_on(
+        "tok-bh-mm",
+        "BTC",
+        "up",
+        dec!(0.30),
+        dec!(100),
+        "exit:tok-bh-mm",
+    );
+    sell.side = Side::Sell;
+    sell.mode = FillPolicy::Maker;
+    sell.strategy = "passive_market_maker".into();
+    let (sell_id, _) = c.place_pending(sell, 1_200).unwrap();
+    c.confirm_live(&sell_id, 1_200).unwrap();
+    c.ingest_fill(
+        Fill {
+            order_id: sell_id,
+            trade_id: Some("tr-bh-sell".into()),
+            token_id: "tok-bh-mm".into(),
+            side: Side::Sell,
+            price: dec!(0.30),
+            size: dec!(100),
+            status: FillStatus::Confirmed,
+            ts_ms: 1_300,
+            tx_hash: None,
+            maker: Some(true),
+            account_id: default_account_id(),
+            venue_fee_usd: None,
+        },
+        1_300,
+    )
+    .unwrap();
+
+    let day0 = c.bulkhead_exposure_summary("default");
+    let mm0 = day0
+        .buckets
+        .iter()
+        .find(|b| b.category == StrategyCategory::MarketMaking)
+        .unwrap();
+    assert!(mm0.halted, "MM bulkhead must halt on Day 0 drawdown breach");
+    assert_eq!(mm0.realized_pnl_usd, dec!(-50));
+
+    // Stamp Day 0 clock, then roll across UTC midnight to Day 1: yesterday's
+    // drawdown must clear cleanly so the category does not stay bricked.
+    let _ = c.tick(1_400);
+    let day0_after_tick = c.bulkhead_exposure_summary("default");
+    assert!(
+        day0_after_tick
+            .buckets
+            .iter()
+            .find(|b| b.category == StrategyCategory::MarketMaking)
+            .unwrap()
+            .halted
+    );
+    let day1_ts = crate::position::DAY_MS + 5_000;
+    let _ = c.tick(day1_ts);
+    let day1 = c.bulkhead_exposure_summary("default");
+    let mm1 = day1
+        .buckets
+        .iter()
+        .find(|b| b.category == StrategyCategory::MarketMaking)
+        .unwrap();
+    assert!(
+        !mm1.halted,
+        "MM bulkhead must reset cleanly on a new UTC day"
+    );
+    assert_eq!(mm1.realized_pnl_usd, Decimal::ZERO);
+}
+
+#[test]
+fn engine_evaluate_cancels_resting_buy_same_tick_on_strategy_break() {
+    use crate::engine::{Engine, EngineConfig};
+    use crate::model::OrderbookSnapshot;
+    use crate::signal::TradeSignal;
+    use crate::strategies::{EngineStrategy, StrategyCtx};
+
+    struct ToxicBreakStrategy {
+        token: String,
+        pending: Vec<(String, Decimal)>,
+    }
+    impl EngineStrategy for ToxicBreakStrategy {
+        fn name(&self) -> &str {
+            "passive_market_maker"
+        }
+        fn on_book(&mut self, _token_id: &str, _snap: &OrderbookSnapshot, _now_ms: i64) {}
+        fn on_round(&mut self, _slot: i64, _time_left_sec: i64, _now_ms: i64) {}
+        fn find_candidates(&mut self, _ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+            self.pending.push((self.token.clone(), dec!(0.50)));
+            Vec::new()
+        }
+        fn take_breaks(&mut self) -> Vec<(String, Decimal)> {
+            std::mem::take(&mut self.pending)
+        }
+    }
+
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        engine_enabled: true,
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .register_user_strategy(
+            Box::new(ToxicBreakStrategy {
+                token: "tok-mm-break".into(),
+                pending: Vec::new(),
+            }),
+            "test".into(),
+        )
+        .unwrap();
+    engine.set_strategy_enabled("passive_market_maker", true);
+    c.enable_engine(engine);
+
+    let t = 1_700_000_000_000i64;
+    c.book_snapshot(
+        "tok-mm-break",
+        vec![(dec!(0.48), dec!(200))],
+        vec![(dec!(0.52), dec!(200))],
+        t,
+    );
+    let mut resting = fault_order_on(
+        "tok-mm-break",
+        "BTC",
+        "up",
+        dec!(0.48),
+        dec!(10),
+        "k-mm-resting",
+    );
+    resting.mode = FillPolicy::Maker;
+    resting.strategy = "passive_market_maker".into();
+    let (oid, status) = c.place(resting, -1, t).unwrap();
+    assert_eq!(status, OrderStatus::Live);
+    assert_eq!(c.ome.live_for("tok-mm-break", Side::Buy).len(), 1);
+
+    // One engine_evaluate cycle emits `breaks` and must cancel the resting BUY
+    // on the exact same tick without waiting for a subsequent `on_data` arrival.
+    c.engine_evaluate(t + 100);
+    assert!(
+        c.ome.live_for("tok-mm-break", Side::Buy).is_empty(),
+        "resting BUY {oid} must be cancelled on the same tick strategy emits a break"
+    );
+}

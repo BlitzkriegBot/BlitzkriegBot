@@ -97,6 +97,9 @@ pub fn evaluate(
             if lcb <= Decimal::ZERO {
                 continue;
             }
+            if !chronological_oos_holdout_passes(&v_trades, &base_trades) {
+                continue;
+            }
         }
         // Rank qualifiers by risk-adjusted utility (PnL minus drawdown & tail penalty).
         let score = risk_adjusted_utility(&v_trades);
@@ -209,6 +212,70 @@ pub fn paired_bootstrap_lcb_95(
         crate::strategy_lifecycle::DEFAULT_BOOTSTRAP_RESAMPLES,
     )
     .unwrap_or(Decimal::ZERO)
+}
+
+/// Chronological Walk-Forward Out-of-Sample (OOS) holdout gate.
+///
+/// Pooled bootstrap destroys time ordering, allowing a variant whose edge
+/// already decayed (strong early burst, losing recent tail) or a back-loaded
+/// lucky streak (losing early regime, lucky recent tail) to pass full-window
+/// promotion checks. This gate sorts trades chronologically, splits the variant
+/// into an earlier in-sample regime (first 65%) and a recent OOS holdout tail
+/// (trailing 35%, minimum 3 trades), and requires ALL three invariants:
+/// 1. Earlier in-sample total PnL > 0 (rejects back-loaded lucky streaks).
+/// 2. Recent OOS holdout total PnL > 0 (rejects decayed / dying edge).
+/// 3. Variant OOS mean PnL strictly exceeds baseline OOS mean PnL over the same
+///    chronological tail (fallback: baseline's trailing 35% slice if fewer than
+///    3 baseline trades landed after `oos_start_ms`).
+pub fn chronological_oos_holdout_passes(
+    variant_trades: &[(i64, Decimal)],
+    baseline_trades: &[(i64, Decimal)],
+) -> bool {
+    if variant_trades.len() < 10 || baseline_trades.len() < 3 {
+        return false;
+    }
+    let mut v_sorted = variant_trades.to_vec();
+    v_sorted.sort_by_key(|(ts, _)| *ts);
+    let mut b_sorted = baseline_trades.to_vec();
+    b_sorted.sort_by_key(|(ts, _)| *ts);
+
+    let n = v_sorted.len();
+    let oos_len = ((n * 35) / 100).max(3);
+    let cut = n.saturating_sub(oos_len);
+    if cut < 3 {
+        return false;
+    }
+    let (v_is, v_oos) = v_sorted.split_at(cut);
+    let is_total: Decimal = v_is.iter().map(|(_, p)| *p).sum();
+    if is_total <= Decimal::ZERO {
+        return false;
+    }
+    let oos_total: Decimal = v_oos.iter().map(|(_, p)| *p).sum();
+    if oos_total <= Decimal::ZERO {
+        return false;
+    }
+    let v_oos_mean = oos_total / Decimal::from(v_oos.len() as u64);
+
+    let oos_start_ms = v_oos[0].0;
+    let b_aligned: Vec<Decimal> = b_sorted
+        .iter()
+        .filter(|(ts, _)| *ts >= oos_start_ms)
+        .map(|(_, p)| *p)
+        .collect();
+    let b_oos_pnls: Vec<Decimal> = if b_aligned.len() >= 3 {
+        b_aligned
+    } else {
+        let b_oos_len = ((b_sorted.len() * 35) / 100).max(3);
+        let b_cut = b_sorted.len().saturating_sub(b_oos_len);
+        b_sorted[b_cut..].iter().map(|(_, p)| *p).collect()
+    };
+    if b_oos_pnls.is_empty() {
+        return false;
+    }
+    let b_oos_total: Decimal = b_oos_pnls.iter().copied().sum();
+    let b_oos_mean = b_oos_total / Decimal::from(b_oos_pnls.len() as u64);
+
+    v_oos_mean > b_oos_mean
 }
 
 #[cfg(test)]
@@ -560,6 +627,202 @@ mod tests {
         assert!(
             evaluate(&prod_cfg, "cap", &mut vs, &synthetic_baseline, 100_000, 0).is_none(),
             "missing baseline trade stream must fail closed, never skip bootstrap"
+        );
+    }
+
+    #[test]
+    fn chronological_oos_gate_rejects_front_loaded_edge_decay() {
+        // 14 trades: first 9 (65% IS) are strong wins (+5.0 each = +45.0),
+        // trailing 5 (35% OOS) are steady losses (-0.5 each = -2.5).
+        // Pooled mean and bootstrap CI are strongly positive, yet the edge has died.
+        let mut variant = Vec::new();
+        let mut baseline = Vec::new();
+        for i in 0..14_i64 {
+            let ts = 1_000_000 + i * 10_000;
+            let v_pnl = if i < 9 { dec!(5.0) } else { dec!(-0.5) };
+            variant.push((ts, v_pnl));
+            baseline.push((ts, dec!(0.1)));
+        }
+        assert!(
+            paired_bootstrap_lcb_95(&variant, &baseline) > Decimal::ZERO,
+            "pooled bootstrap cannot see chronological decay"
+        );
+        assert!(
+            !chronological_oos_holdout_passes(&variant, &baseline),
+            "chronological OOS holdout must reject edge-decayed variant"
+        );
+    }
+
+    #[test]
+    fn chronological_oos_gate_rejects_back_loaded_lucky_streak() {
+        // First 9 trades lose (-0.5 each = -4.5), last 5 spike (+4.0 each = +20.0).
+        let mut variant = Vec::new();
+        let mut baseline = Vec::new();
+        for i in 0..14_i64 {
+            let ts = 1_000_000 + i * 10_000;
+            let v_pnl = if i < 9 { dec!(-0.5) } else { dec!(4.0) };
+            variant.push((ts, v_pnl));
+            baseline.push((ts, dec!(0.1)));
+        }
+        assert!(
+            !chronological_oos_holdout_passes(&variant, &baseline),
+            "negative in-sample regime must fail closed even with a lucky recent tail"
+        );
+    }
+
+    #[test]
+    fn chronological_oos_gate_rejects_oos_underperformance_vs_baseline() {
+        // Variant is positive in both IS and OOS, but baseline outperforms it in OOS.
+        let mut variant = Vec::new();
+        let mut baseline = Vec::new();
+        for i in 0..14_i64 {
+            let ts = 1_000_000 + i * 10_000;
+            let v_pnl = if i < 9 { dec!(3.0) } else { dec!(0.4) };
+            let b_pnl = if i < 9 { dec!(0.2) } else { dec!(0.8) };
+            variant.push((ts, v_pnl));
+            baseline.push((ts, b_pnl));
+        }
+        assert!(
+            !chronological_oos_holdout_passes(&variant, &baseline),
+            "variant that lags baseline in recent OOS tail must not promote"
+        );
+    }
+
+    #[test]
+    fn chronological_oos_gate_accepts_persistent_positive_edge() {
+        // Shuffled input order verifies chronological sorting before splitting.
+        let mut variant = Vec::new();
+        let mut baseline = Vec::new();
+        for i in (0..14_i64).rev() {
+            let ts = 1_000_000 + i * 10_000;
+            variant.push((ts, dec!(1.2)));
+            baseline.push((ts, dec!(0.3)));
+        }
+        assert!(chronological_oos_holdout_passes(&variant, &baseline));
+    }
+
+    #[test]
+    fn evaluate_rejects_decayed_variant_and_accepts_persistent_variant_under_prod_gate() {
+        let m = evo_market();
+        let mut prod_cfg = cfg();
+        prod_cfg.min_sample_count = 10;
+
+        // 1. Decayed variant: 8 early big wins, 4 trailing losses.
+        // Baseline: 12 mixed trades (6 ceiling-TP wins at 0.95, 6 stop-loss exits at 0.10).
+        let mut vs_decay = set_for(2);
+        vs_decay.on_round(std::slice::from_ref(&m), &[], 0);
+        let mut now = 10_000_i64;
+        for i in 0..12 {
+            // Baseline enters at mid 0.35 (<= 0.40) and closes at 0.95 (win) or 0.10 (loss).
+            now += 1_000;
+            vs_decay.variants[0].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(0.35, 0.35),
+                1,
+                880,
+                now,
+            ));
+            now += 1_000;
+            let base_exit = if i % 2 == 0 { 0.95 } else { 0.10 };
+            vs_decay.variants[0].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(base_exit, base_exit + 0.02),
+                1,
+                880,
+                now,
+            ));
+
+            // Variant enters at 0.41; first 8 win big (0.95), last 4 lose (0.10).
+            now += 1_000;
+            vs_decay.variants[1].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(0.41, 0.41),
+                1,
+                880,
+                now,
+            ));
+            now += 1_000;
+            let var_exit = if i < 8 { 0.95 } else { 0.10 };
+            vs_decay.variants[1].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(var_exit, var_exit + 0.02),
+                1,
+                880,
+                now,
+            ));
+        }
+        let base_m = vs_decay.baseline_metrics(prod_cfg.evaluation_window_secs, now + 1_000);
+        assert_eq!(base_m.sample_count, 12);
+        assert_eq!(
+            vs_decay.variants[1]
+                .metrics(prod_cfg.evaluation_window_secs, now + 1_000)
+                .sample_count,
+            12
+        );
+        assert!(
+            evaluate(&prod_cfg, "cap", &mut vs_decay, &base_m, now + 1_000, 0).is_none(),
+            "variant whose edge decayed in the trailing OOS slice must be rejected"
+        );
+
+        // 2. Persistent variant: wins consistently across both IS and OOS slices.
+        let mut vs_ok = set_for(2);
+        vs_ok.on_round(std::slice::from_ref(&m), &[], 0);
+        let mut now2 = 10_000_i64;
+        for i in 0..12 {
+            now2 += 1_000;
+            vs_ok.variants[0].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(0.35, 0.35),
+                1,
+                880,
+                now2,
+            ));
+            now2 += 1_000;
+            let base_exit = if i % 2 == 0 { 0.95 } else { 0.10 };
+            vs_ok.variants[0].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(base_exit, base_exit + 0.02),
+                1,
+                880,
+                now2,
+            ));
+
+            now2 += 1_000;
+            vs_ok.variants[1].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(0.41, 0.41),
+                1,
+                880,
+                now2,
+            ));
+            now2 += 1_000;
+            vs_ok.variants[1].on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &evo_book(0.95, 0.97),
+                1,
+                880,
+                now2,
+            ));
+        }
+        let base_m2 = vs_ok.baseline_metrics(prod_cfg.evaluation_window_secs, now2 + 1_000);
+        assert_eq!(base_m2.sample_count, 12);
+        assert_eq!(
+            vs_ok.variants[1]
+                .metrics(prod_cfg.evaluation_window_secs, now2 + 1_000)
+                .sample_count,
+            12
+        );
+        assert!(
+            evaluate(&prod_cfg, "cap", &mut vs_ok, &base_m2, now2 + 1_000, 0).is_some(),
+            "persistently outperforming variant must pass the OOS holdout gate"
         );
     }
 }

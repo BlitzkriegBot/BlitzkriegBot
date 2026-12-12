@@ -1409,6 +1409,146 @@ impl Core {
         // ladder jobs through `has_job`.
         jobs.extend(self.exit_jobs_from_strategy_intents(intents, &mut has_job, now_ms));
 
+        // Fair-Value EV-Optimal Exit Overlay: closes directional positions when
+        // net L2 bid-sweep liquidation (`sell_sweep_vwap - fee`) strictly
+        // dominates analytical Asian TWAP Fair Value (`OverpricedTakeProfit` or
+        // `FairValueSalvage`), while protecting pair-arb / atomic-batch / hedge
+        // positions and preserving offline backtest baselines unless auto_route
+        // is explicitly enabled.
+        if self.config.auto_exits_enabled
+            && !all_hold
+            && (!self.replay_sched() || self.spot_panic_guard.auto_route_enabled())
+        {
+            let open_snapshot = self.positions.open_positions().to_vec();
+            for pos in &open_snapshot {
+                if has_job.contains(&pos.id)
+                    || pos.shares <= Decimal::ZERO
+                    || pos.entry_price <= Decimal::ZERO
+                    || crate::position::is_hedge_strategy(&pos.strategy)
+                    || pos.strategy.starts_with("pair_")
+                    || self
+                        .engine
+                        .as_ref()
+                        .is_some_and(|e| e.strategy_atomic_batch(&pos.strategy))
+                {
+                    continue;
+                }
+                let is_pair_leg = open_snapshot.iter().any(|other| {
+                    other.id != pos.id
+                        && other.account_id == pos.account_id
+                        && other.condition_id == pos.condition_id
+                });
+                if is_pair_leg {
+                    continue;
+                }
+                let has_live_sell = self
+                    .ome
+                    .live_for(&pos.token_id, Side::Sell)
+                    .into_iter()
+                    .any(|o| o.status.is_live() && o.account_id == pos.account_id);
+                if has_live_sell {
+                    continue;
+                }
+                let max_book_age_sec = self.exit_config_for(&pos.account_id).max_book_age_sec;
+                let Some(book) = self.books.get(&pos.token_id) else {
+                    continue;
+                };
+                if book.received_ms > 0
+                    && now_ms.saturating_sub(book.received_ms)
+                        > max_book_age_sec.saturating_mul(1_000)
+                {
+                    continue;
+                }
+                let Some((bid_vwap, worst_bid)) = book.sell_sweep_vwap(pos.shares) else {
+                    continue;
+                };
+                let dur_sec = self.position_eff_round_sec(pos.account_id.as_str(), pos);
+                let eff_dur = if dur_sec > 0 {
+                    dur_sec
+                } else {
+                    crate::fair_value::DEFAULT_ROUND_SEC
+                };
+                let tl_sec = if pos.expires_at_ms > now_ms {
+                    (pos.expires_at_ms - now_ms) / 1_000
+                } else {
+                    let dur_ms = eff_dur.saturating_mul(1_000);
+                    let slot_idx = if pos.round_slot >= 1_000_000_000 {
+                        pos.round_slot / eff_dur
+                    } else if pos.round_slot > 0 {
+                        pos.round_slot
+                    } else {
+                        now_ms / dur_ms
+                    };
+                    let end_ms = (slot_idx + 1).saturating_mul(dur_ms);
+                    if end_ms > now_ms {
+                        (end_ms - now_ms) / 1_000
+                    } else {
+                        0
+                    }
+                };
+                let Some(est) = self.fair_value_engine.estimate_fair_prob_for_duration(
+                    &pos.asset,
+                    pos.direction == SignalDirection::Up,
+                    pos.round_slot,
+                    eff_dur,
+                    tl_sec,
+                    now_ms,
+                ) else {
+                    continue;
+                };
+                let fee_per_share = crate::exit_policy::fee_schedule().fee_per_share(bid_vwap);
+                let Some(sig) = crate::fair_value::evaluate_ev_exit_signal(
+                    pos.entry_price,
+                    est.fair_prob,
+                    est.strike_official,
+                    bid_vwap,
+                    fee_per_share,
+                    tl_sec,
+                ) else {
+                    continue;
+                };
+                let (reason, tag) = match sig.kind {
+                    crate::fair_value::EvExitKind::OverpricedTakeProfit => {
+                        (ExitReason::TakeProfit, "ev_overpriced_tp")
+                    }
+                    crate::fair_value::EvExitKind::FairValueSalvage => {
+                        (ExitReason::ThesisDeathExit, "ev_fv_salvage")
+                    }
+                };
+                tracing::info!(
+                    position_id = %pos.id,
+                    strategy = %pos.strategy,
+                    asset = %pos.asset,
+                    direction = pos.direction.as_str(),
+                    tag,
+                    entry_price = %pos.entry_price,
+                    fair_prob = %est.fair_prob,
+                    bid_vwap = %bid_vwap,
+                    worst_bid = %worst_bid,
+                    net_sell_px = %sig.net_sell_px,
+                    ev_surplus = %sig.ev_surplus,
+                    time_left_sec = tl_sec,
+                    "fair-value EV-optimal exit triggered"
+                );
+                has_job.insert(pos.id.clone());
+                jobs.push(ExitJob {
+                    position_id: pos.id.clone(),
+                    token: pos.token_id.clone(),
+                    condition_id: pos.condition_id.clone(),
+                    price: worst_bid,
+                    reason,
+                    use_maker: false,
+                    exit_price: None,
+                    internal_key: exit_intent_key("exit-ev", pos, tag),
+                    strategy: pos.strategy.clone(),
+                    asset: pos.asset.clone(),
+                    direction: pos.direction.as_str().to_string(),
+                    account_id: pos.account_id.clone(),
+                    close_shares: None,
+                });
+            }
+        }
+
         // E31-b residual backstop: a working exit can be outgrown by its
         // position (a late entry fill lands while the sell is resting), and
         // once the sell completes the residual has NO working sell and the

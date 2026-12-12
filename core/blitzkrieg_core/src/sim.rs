@@ -287,6 +287,43 @@ impl Book {
         let vwap = notional / size;
         Some((vwap, (vwap - best_ask).max(Decimal::ZERO)))
     }
+
+    /// Walk all resting bid levels best-first (highest price down) to estimate
+    /// the true L2 VWAP liquidation price and worst bid level touched for a
+    /// SELL of `size` shares. Returns `None` when `size <= 0`, the bid side is
+    /// empty, or total bid depth cannot cover `size` (fail-closed against
+    /// air-pocket liquidation).
+    pub fn sell_sweep_vwap(&self, size: Decimal) -> Option<(Decimal, Decimal)> {
+        if size <= Decimal::ZERO {
+            return None;
+        }
+        let mut bids: Vec<(Decimal, Decimal)> = self
+            .bids
+            .iter()
+            .copied()
+            .filter(|(p, s)| *p > Decimal::ZERO && *s > Decimal::ZERO)
+            .collect();
+        if bids.is_empty() {
+            return None;
+        }
+        bids.sort_by_key(|b| std::cmp::Reverse(b.0));
+        let mut remaining = size;
+        let mut notional = Decimal::ZERO;
+        let mut worst_bid = Decimal::ZERO;
+        for (price, level_size) in bids {
+            let take = level_size.min(remaining);
+            notional += price * take;
+            worst_bid = price;
+            remaining -= take;
+            if remaining <= Decimal::ZERO {
+                break;
+            }
+        }
+        if remaining > Decimal::ZERO || worst_bid <= Decimal::ZERO {
+            return None;
+        }
+        Some((notional / size, worst_bid))
+    }
 }
 
 pub fn rests_on_book(mode: FillPolicy) -> bool {
@@ -1124,5 +1161,32 @@ mod tests {
         // Request exceeding total book depth (25 > 24) returns None.
         assert_eq!(book.buy_sweep_vwap(dec!(25)), None);
         assert_eq!(book.buy_sweep_vwap(Decimal::ZERO), None);
+    }
+
+    #[test]
+    fn sell_sweep_vwap_walks_l2_bid_depth_and_rejects_insufficient_depth() {
+        let book = Book {
+            bids: vec![(dec!(0.78), dec!(20)), (dec!(0.82), dec!(4))],
+            asks: vec![(dec!(0.85), dec!(50))],
+            ..Default::default()
+        };
+        // 4 @ 0.82 + 6 @ 0.78 = 7.96 / 10 = 0.796; worst_bid touched = 0.78
+        let (vwap, worst) = book
+            .sell_sweep_vwap(dec!(10))
+            .expect("total bid depth 24 covers 10 shares");
+        assert_eq!(vwap, dec!(0.796));
+        assert_eq!(worst, dec!(0.78));
+
+        // Top bid covers 4 shares cleanly.
+        let (vwap_top, worst_top) = book
+            .sell_sweep_vwap(dec!(4))
+            .expect("top bid covers 4 shares");
+        assert_eq!(vwap_top, dec!(0.82));
+        assert_eq!(worst_top, dec!(0.82));
+
+        // Thin bid book (25 > 24) or non-positive size fails closed.
+        assert_eq!(book.sell_sweep_vwap(dec!(25)), None);
+        assert_eq!(book.sell_sweep_vwap(Decimal::ZERO), None);
+        assert_eq!(Book::default().sell_sweep_vwap(dec!(1)), None);
     }
 }

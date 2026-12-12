@@ -372,3 +372,266 @@ fn fair_value_calibration_and_graveyard_lifecycle_survive_sqlite_restart() {
 
     let _ = std::fs::remove_file(&db_path);
 }
+
+#[test]
+fn ev_optimal_exit_locks_in_overpriced_bid_and_respects_depth_and_pair_guards() {
+    let mut core = Core::new(CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(500),
+        auto_exits_enabled: true,
+        trade_log_path: None,
+        order_log_path: None,
+        position_log_path: None,
+        ..Default::default()
+    });
+    core.set_balance(dec!(500));
+
+    let slot = 1_700_000_100_i64; // exact 5m (300s) round boundary
+    let open_ms = slot * 1_000;
+    let now_ms = open_ms + 180_000; // 120s left
+
+    // Official strike = 100_000, spot moves slightly above strike (+60) -> UP fair_prob ~ 0.65-0.75.
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(100_000),
+            trade_time: Some(open_ms),
+            now_ms: open_ms,
+        },
+        open_ms,
+    );
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(100_060),
+            trade_time: Some(now_ms),
+            now_ms,
+        },
+        now_ms,
+    );
+
+    // 1. Directional position entered at 0.65 (10 shares).
+    core.book_snapshot(
+        "tok-ev-tp-up",
+        vec![(dec!(0.63), dec!(50))],
+        vec![(dec!(0.65), dec!(50))],
+        now_ms,
+    );
+    let (_oid, st) = core
+        .place(
+            OrderRequest {
+                strategy: "ev_dir_alpha".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                token_id: "tok-ev-tp-up".into(),
+                condition_id: "cond-ev-tp-1".into(),
+                side: Side::Buy,
+                price: dec!(0.65),
+                size: dec!(10),
+                mode: FillPolicy::Taker,
+                internal_key: "ev-tp-entry-1".into(),
+                round_slot: slot,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms,
+        )
+        .expect("entry buy should fill");
+    assert_eq!(st, blitzkrieg_core::model::OrderStatus::Filled);
+
+    // 2. Complete-set pair legs on ETH (with official strike seeded so FairValue
+    // is active): must NEVER be broken by EV exit even when one leg's bid spikes.
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "ETH".into(),
+            price: dec!(3_000),
+            trade_time: Some(open_ms),
+            now_ms: open_ms,
+        },
+        open_ms,
+    );
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "ETH:RAW".into(),
+            price: dec!(3_002),
+            trade_time: Some(now_ms),
+            now_ms,
+        },
+        now_ms,
+    );
+    core.book_snapshot(
+        "tok-pair-up",
+        vec![(dec!(0.47), dec!(50))],
+        vec![(dec!(0.48), dec!(50))],
+        now_ms,
+    );
+    core.book_snapshot(
+        "tok-pair-dn",
+        vec![(dec!(0.47), dec!(50))],
+        vec![(dec!(0.48), dec!(50))],
+        now_ms,
+    );
+    for (tok, dir, key) in [
+        ("tok-pair-up", "up", "ev-pair-up"),
+        ("tok-pair-dn", "down", "ev-pair-dn"),
+    ] {
+        let (_, pst) = core
+            .place(
+                OrderRequest {
+                    strategy: "pair_complete_set".into(),
+                    asset: "ETH".into(),
+                    direction: dir.into(),
+                    token_id: tok.into(),
+                    condition_id: "cond-ev-pair-1".into(),
+                    side: Side::Buy,
+                    price: dec!(0.48),
+                    size: dec!(10),
+                    mode: FillPolicy::Taker,
+                    internal_key: key.into(),
+                    round_slot: slot,
+                    account_id: default_account_id(),
+                },
+                0,
+                now_ms,
+            )
+            .expect("pair leg entry should fill");
+        assert_eq!(pst, blitzkrieg_core::model::OrderStatus::Filled);
+    }
+
+    // Thin overpriced bid (only 3 shares < 10 held) -> fail-closed, position stays open.
+    core.book_snapshot(
+        "tok-ev-tp-up",
+        vec![(dec!(0.92), dec!(3))],
+        vec![(dec!(0.94), dec!(50))],
+        now_ms + 1_000,
+    );
+    core.book_snapshot(
+        "tok-pair-up",
+        vec![(dec!(0.92), dec!(50))],
+        vec![(dec!(0.94), dec!(50))],
+        now_ms + 1_000,
+    );
+    core.tick(now_ms + 1_000).unwrap();
+    assert_eq!(
+        core.positions().open_positions().len(),
+        3,
+        "thin bid book must not fire EV exit and complete-set pair legs must remain untouched"
+    );
+
+    // Deep overpriced bid (25 shares @ 0.92) -> directional position closes via TakeProfit,
+    // while both complete-set pair legs stay open.
+    core.book_snapshot(
+        "tok-ev-tp-up",
+        vec![(dec!(0.92), dec!(25))],
+        vec![(dec!(0.94), dec!(50))],
+        now_ms + 2_000,
+    );
+    core.tick(now_ms + 2_000).unwrap();
+
+    let remaining: Vec<String> = core
+        .positions()
+        .open_positions()
+        .iter()
+        .map(|p| p.token_id.clone())
+        .collect();
+    assert!(
+        !remaining.contains(&"tok-ev-tp-up".to_string()),
+        "deep overpriced bid must trigger EV-optimal TakeProfit exit"
+    );
+    assert_eq!(
+        remaining.len(),
+        2,
+        "complete-set pair legs must remain protected"
+    );
+}
+
+#[test]
+fn ev_optimal_exit_salvages_collapsed_fair_value_before_settlement() {
+    let mut core = Core::new(CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(500),
+        auto_exits_enabled: true,
+        trade_log_path: None,
+        order_log_path: None,
+        position_log_path: None,
+        ..Default::default()
+    });
+    core.set_balance(dec!(500));
+
+    let slot = 1_700_000_100_i64; // exact 5m (300s) round boundary
+    let open_ms = slot * 1_000;
+    let entry_ms = open_ms + 120_000;
+    let crash_ms = open_ms + 240_000; // 60s left
+
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(100_000),
+            trade_time: Some(open_ms),
+            now_ms: open_ms,
+        },
+        open_ms,
+    );
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(100_050),
+            trade_time: Some(entry_ms),
+            now_ms: entry_ms,
+        },
+        entry_ms,
+    );
+    core.book_snapshot(
+        "tok-ev-salvage-up",
+        vec![(dec!(0.58), dec!(50))],
+        vec![(dec!(0.60), dec!(50))],
+        entry_ms,
+    );
+
+    let (_oid, st) = core
+        .place(
+            OrderRequest {
+                strategy: "ev_salvage_alpha".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                token_id: "tok-ev-salvage-up".into(),
+                condition_id: "cond-ev-salvage-1".into(),
+                side: Side::Buy,
+                price: dec!(0.60),
+                size: dec!(10),
+                mode: FillPolicy::Taker,
+                internal_key: "ev-salvage-entry-1".into(),
+                round_slot: slot,
+                account_id: default_account_id(),
+            },
+            0,
+            entry_ms,
+        )
+        .expect("entry buy should fill");
+    assert_eq!(st, blitzkrieg_core::model::OrderStatus::Filled);
+
+    // Spot dumps sharply below strike (-300 -> UP fair_prob collapses well below 0.35),
+    // while lagging L2 bid still offers 0.56 (tiny drawdown so ordinary stop-loss does not fire,
+    // yet EV salvage edge is huge: net ~0.54 vs fair_prob < 0.15).
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(99_700),
+            trade_time: Some(crash_ms),
+            now_ms: crash_ms,
+        },
+        crash_ms,
+    );
+    core.book_snapshot(
+        "tok-ev-salvage-up",
+        vec![(dec!(0.56), dec!(30))],
+        vec![(dec!(0.58), dec!(30))],
+        crash_ms,
+    );
+    core.tick(crash_ms).unwrap();
+
+    assert!(
+        core.positions().open_positions().is_empty(),
+        "collapsed official-strike fair_prob with lagging bid must trigger FairValueSalvage exit"
+    );
+}

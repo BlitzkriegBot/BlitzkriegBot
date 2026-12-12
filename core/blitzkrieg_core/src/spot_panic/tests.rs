@@ -235,19 +235,20 @@ fn managed_strategies_pool_reaches_16_without_duplicates() {
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        16,
-        "managed_strategies should contain 16 canonical asset-agnostic strategies"
+        17,
+        "managed_strategies should contain 17 canonical asset-agnostic strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        16,
+        17,
         "managed_strategies must not contain duplicates"
     );
+    assert!(unique.contains("passive_market_maker"));
 
-    // Normal regime: 4 Calm + 1 Dislocation + 3 Pair = 8
-    assert_eq!(g.recommended_strategies().len(), 8);
-    assert_eq!(g.eligible_pool_for_regime().len(), 8);
+    // Normal regime: 4 Calm + 1 Dislocation + 1 Passive MM + 3 Pair = 9
+    assert_eq!(g.recommended_strategies().len(), 9);
+    assert_eq!(g.eligible_pool_for_regime().len(), 9);
     for s in g
         .recommended_strategies()
         .into_iter()

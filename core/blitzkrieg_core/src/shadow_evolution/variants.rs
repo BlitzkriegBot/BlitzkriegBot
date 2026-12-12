@@ -151,6 +151,10 @@ impl Variant {
             .set_execution_friction(taker_slippage, maker_adverse_cost);
     }
 
+    pub fn set_smart_route_taker_upgrade(&mut self, enabled: bool) {
+        self.replay.set_smart_route_taker_upgrade(enabled);
+    }
+
     pub fn on_kline(&mut self, kline: &crate::kline::Kline) {
         self.replay.on_kline(kline);
     }
@@ -222,6 +226,12 @@ impl VariantSet {
     pub fn set_execution_friction(&mut self, taker_slippage: Decimal, maker_adverse_cost: Decimal) {
         for v in self.variants.iter_mut() {
             v.set_execution_friction(taker_slippage, maker_adverse_cost);
+        }
+    }
+
+    pub fn set_smart_route_taker_upgrade(&mut self, enabled: bool) {
+        for v in self.variants.iter_mut() {
+            v.set_smart_route_taker_upgrade(enabled);
         }
     }
 

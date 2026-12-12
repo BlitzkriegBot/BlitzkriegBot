@@ -254,6 +254,15 @@ pub fn chronological_oos_holdout_passes(
     if oos_total <= Decimal::ZERO {
         return false;
     }
+    // Outlier resilience for production-sized OOS tails (>= 6 trades): a single
+    // lucky jackpot trade must not mask an otherwise losing OOS regime.
+    if v_oos.len() >= 6 {
+        let oos_wins = v_oos.iter().filter(|(_, p)| *p > Decimal::ZERO).count();
+        let max_win = v_oos.iter().map(|(_, p)| *p).max().unwrap_or(Decimal::ZERO);
+        if oos_wins < 2 || (oos_total - max_win) < Decimal::ZERO {
+            return false;
+        }
+    }
     let v_oos_mean = oos_total / Decimal::from(v_oos.len() as u64);
 
     let oos_start_ms = v_oos[0].0;
@@ -823,6 +832,30 @@ mod tests {
         assert!(
             evaluate(&prod_cfg, "cap", &mut vs_ok, &base_m2, now2 + 1_000, 0).is_some(),
             "persistently outperforming variant must pass the OOS holdout gate"
+        );
+    }
+
+    #[test]
+    fn chronological_oos_gate_rejects_single_jackpot_outlier_in_production_tail() {
+        // 20 trades: 13 IS wins (+1.0), 7 OOS trades where 6 lose (-0.5) and
+        // 1 lucky jackpot (+10.0) pulls OOS total positive (+7.0).
+        let mut variant = Vec::new();
+        let mut baseline = Vec::new();
+        for i in 0..20_i64 {
+            let ts = 1_000_000 + i * 10_000;
+            let v_pnl = if i < 13 {
+                dec!(1.0)
+            } else if i == 19 {
+                dec!(10.0)
+            } else {
+                dec!(-0.5)
+            };
+            variant.push((ts, v_pnl));
+            baseline.push((ts, dec!(0.1)));
+        }
+        assert!(
+            !chronological_oos_holdout_passes(&variant, &baseline),
+            "single outlier trade masking 6 losing OOS trades must be rejected"
         );
     }
 }

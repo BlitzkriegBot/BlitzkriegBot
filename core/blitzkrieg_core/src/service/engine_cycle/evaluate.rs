@@ -782,6 +782,18 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
+            // Smart Routing anti-adverse-selection execution upgrade:
+            // on high-probability (>= 0.80) tight-spread (<= 0.02) directional
+            // favorites, Polymarket taker fee is 0.08-0.40c while passive Maker
+            // adverse selection costs 4-8c (-4.6% WR) and misses the strongest
+            // winners. Cross immediately at live best_ask (bounded by spread & tail cap).
+            if self.spot_panic_guard.auto_route_enabled()
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && !req_is_hedge
+            {
+                self.apply_smart_route_execution_upgrade(&mut req, time_left_sec);
+            }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
             // lifecycle probation, and Fractional Kelly edge sizing.
             if (!replay_sched || self.spot_panic_guard.auto_route_enabled())
@@ -792,7 +804,7 @@ impl Core {
                     &mut req,
                     &name,
                     time_left_sec,
-                    !replay_sched,
+                    !replay_sched || self.spot_panic_guard.auto_route_enabled(),
                     now_ms,
                 )
             {
@@ -1395,6 +1407,13 @@ impl Core {
             }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
             // lifecycle probation, and Fractional Kelly edge sizing (event-driven parity).
+            if self.spot_panic_guard.auto_route_enabled()
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && !req_is_hedge
+            {
+                self.apply_smart_route_execution_upgrade(&mut req, policy_time_left_sec);
+            }
             if (live || self.spot_panic_guard.auto_route_enabled())
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
@@ -1403,7 +1422,7 @@ impl Core {
                     &mut req,
                     &name,
                     policy_time_left_sec,
-                    live,
+                    live || self.spot_panic_guard.auto_route_enabled(),
                     now_ms,
                 )
             {
@@ -1685,6 +1704,48 @@ impl Core {
         Some(placed)
     }
 
+    /// Upgrade Smart-Routed high-probability (`>= 0.80`) directional Maker
+    /// favorites on tight books (`spread <= 0.02`) to immediate Taker execution
+    /// at live `best_ask` (capped at `req.price + 0.02`, max `0.97`).
+    ///
+    /// Eliminates passive-Maker adverse selection (where winners run away
+    /// unfilled and 100% of reversing losers sweep through the resting bid),
+    /// boosting both fill frequency and realized win rate at `0.08-0.40c` fee.
+    pub(in crate::service) fn apply_smart_route_execution_upgrade(
+        &self,
+        req: &mut crate::model::OrderRequest,
+        time_left_sec: i64,
+    ) {
+        if req.mode != crate::model::FillPolicy::Maker
+            || req.price < crate::spot_panic::SMART_ROUTE_HIGH_PROB_FLOOR
+            || !req.strategy.ends_with("_maker")
+            || req.strategy.starts_with("pair_")
+            || req.strategy.contains("market_maker")
+        {
+            return;
+        }
+        let Some(book) = self.books.get(&req.token_id) else {
+            return;
+        };
+        let (Some(bid), Some(ask)) = (book.best_bid(), book.best_ask()) else {
+            return;
+        };
+        if bid <= Decimal::ZERO || ask <= Decimal::ZERO {
+            return;
+        }
+        let spread = ask - bid;
+        let price_cap = if time_left_sec > crate::spot_panic::SMART_ROUTE_LATE_LOCKIN_SEC {
+            crate::spot_panic::SMART_ROUTE_EARLY_HIGH_PRICE_CAP
+        } else {
+            rust_decimal_macros::dec!(0.97)
+        };
+        let max_cross = (req.price + crate::spot_panic::SMART_ROUTE_MAX_SPREAD).min(price_cap);
+        if spread <= crate::spot_panic::SMART_ROUTE_MAX_SPREAD && ask <= max_cross {
+            req.mode = crate::model::FillPolicy::Taker;
+            req.price = ask;
+        }
+    }
+
     /// Multiplicative risk & Fractional-Kelly sizing pipeline shared by both
     /// synchronous and event-driven evaluation cycles:
     /// - Uses total account equity (`cash + open_cost`) for drawdown scaling so
@@ -1718,7 +1779,7 @@ impl Core {
         let early_scale = self
             .spot_panic_guard
             .early_entry_size_scale(strategy_name, time_left_sec);
-        let payoff_scale = self
+        let mut payoff_scale = self
             .spot_panic_guard
             .payoff_size_scale(strategy_name, req.price);
         let mut dd_scale = Decimal::ONE;
@@ -1819,6 +1880,17 @@ impl Core {
             }
             if cap_kelly_upside {
                 kelly_scale = kelly_scale.min(Decimal::ONE);
+            }
+            // Preserve per-trade profit on Smart-Routed trades with confirmed
+            // positive Kelly edge (`kelly_scale >= 1.0`): do not crush a healthy
+            // +EV ticket by 70% (`payoff_scale = 0.30`) down to dust shares.
+            if self.spot_panic_guard.auto_route_enabled() && kelly_scale >= Decimal::ONE {
+                let floor = if req.price <= crate::spot_panic::SMART_ROUTE_EARLY_HIGH_PRICE_CAP {
+                    rust_decimal_macros::dec!(0.85)
+                } else {
+                    rust_decimal_macros::dec!(0.65)
+                };
+                payoff_scale = payoff_scale.max(floor);
             }
         }
         let downside_scale = early_scale

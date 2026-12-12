@@ -1902,3 +1902,373 @@ fn l2_depth_walk_impact_penalizes_ev_admission_and_obi_throttles_kelly_sizing() 
         obi_req.size
     );
 }
+
+#[test]
+fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
+    let mut cfg = CoreConfig {
+        mode: Mode::Live,
+        ..Default::default()
+    };
+    cfg.positions.max_positions = 20;
+    cfg.positions.max_same_direction_per_round = 20;
+    let mut c = Core::new(cfg);
+    c.accounts.seed_all(dec!(100));
+    c.spot_panic_guard.set_auto_route(true);
+
+    let slot = 1_700_000_100_i64;
+    let t_open = slot * 1_000;
+    let t_now = t_open + 180_000;
+    c.fair_value_engine
+        .seed_official_strike("BTC", 300, slot, dec!(100_000));
+    c.fair_value_engine.on_raw_spot("BTC", dec!(100_000), t_now);
+    c.engine_on_data(
+        crate::engine::DataEvent::RoundMarkets {
+            markets: vec![crate::model::CryptoMarket {
+                asset: "BTC".into(),
+                condition_id: "cond-strict-ev".into(),
+                question_id: "q-strict-ev".into(),
+                up_token_id: "tok-strict-ev".into(),
+                down_token_id: "tok-strict-ev-dn".into(),
+                up_price: dec!(0.50),
+                down_price: dec!(0.50),
+                expires_at_ms: t_open + 300_000,
+                round_slot: slot,
+                round_duration_sec: 300,
+                archive_verdict: false,
+                venue: "polymarket".into(),
+                neg_risk: false,
+                question: "BTC 5m".into(),
+            }],
+            now_ms: t_now,
+        },
+        t_now,
+    );
+    c.book_snapshot(
+        "tok-strict-ev",
+        vec![(dec!(0.50), dec!(100))],
+        vec![(dec!(0.51), dec!(100))],
+        t_now,
+    );
+
+    // 1. Official-strike strict EV gate rejects even a -0.5c negative-EV maker order
+    // (0.505 > ATM fair_prob 0.500), eliminating the prior 1c negative-EV leakage.
+    let mut neg_ev_req = fault_order_on(
+        "tok-strict-ev",
+        "BTC",
+        "up",
+        dec!(0.505),
+        dec!(5),
+        "k-negev",
+    );
+    neg_ev_req.mode = FillPolicy::Maker;
+    neg_ev_req.round_slot = slot;
+    neg_ev_req.strategy = "calm_agree_5m_maker".into();
+    let err = c.place(neg_ev_req, -1, t_now).unwrap_err();
+    assert!(
+        err.message.contains("fair_value_negative_ev"),
+        "half-cent negative EV on official strike must be rejected, got: {err}"
+    );
+
+    // 2. Active spot plane that becomes stale (no fresh estimate) must fail closed.
+    let stale_now = t_now + 60_000;
+    c.book_snapshot(
+        "tok-strict-ev",
+        vec![(dec!(0.45), dec!(100))],
+        vec![(dec!(0.47), dec!(100))],
+        stale_now,
+    );
+    let mut stale_req =
+        fault_order_on("tok-strict-ev", "BTC", "up", dec!(0.45), dec!(5), "k-stale");
+    stale_req.mode = FillPolicy::Maker;
+    stale_req.round_slot = slot;
+    stale_req.strategy = "calm_agree_5m_maker".into();
+    let err_stale = c.place(stale_req, -1, stale_now).unwrap_err();
+    assert!(
+        err_stale.message.contains("fair_value_unavailable"),
+        "stale active spot feed must fail closed rather than skipping EV check, got: {err_stale}"
+    );
+
+    // 3. Small-bankroll 5-share floor integrity: when drawdown + probation throttles
+    // compress a 5-share Live Polymarket order to <= 50%, sizing MUST return false
+    // (skip) instead of snapping back up to 5 full shares.
+    c.lifecycle_registry.admit("prob_small_maker");
+    c.account_peak_equity
+        .insert(default_account_id().to_string(), dec!(150));
+    let mut small_req =
+        fault_order_on("tok-strict-ev", "BTC", "up", dec!(0.45), dec!(5), "k-small");
+    small_req.mode = FillPolicy::Maker;
+    small_req.strategy = "prob_small_maker".into();
+    small_req.round_slot = slot;
+    let keep = c.apply_tiered_quant_sizing(&mut small_req, "prob_small_maker", 120, true, t_now);
+    assert!(
+        !keep,
+        "heavily throttled 5-share Live Polymarket order must skip rather than snap up to 5 shares"
+    );
+
+    // 4. Account-isolated dynamic bulkhead weights: verified wins in account B
+    // must not tilt capital allocation weights for account A.
+    let bh = crate::risk::bulkhead::BulkheadConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    c.set_risk_bulkhead(bh).unwrap();
+    let acct_a = crate::model::AccountId::from("acct_a");
+    let acct_b = crate::model::AccountId::from("acct_b");
+    let mut trades_b = std::collections::VecDeque::new();
+    for i in 0..25 {
+        let net = dec!(3.0) + Decimal::from(i % 3) * dec!(0.1);
+        trades_b.push_back(crate::trade::TradeRecord {
+            id: format!("t-b-{i}"),
+            strategy: "calm_agree_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok".into(),
+            condition_id: "cond".into(),
+            account_id: acct_b.clone(),
+            entry_price: dec!(0.50),
+            exit_price: dec!(0.80),
+            shares: dec!(10),
+            cost_usd: dec!(5.0),
+            gross_pnl_usd: net,
+            entry_fee_pct: Decimal::ZERO,
+            exit_fee_pct: Decimal::ZERO,
+            fees_usd: Decimal::ZERO,
+            net_pnl_usd: net,
+            net_pnl_pct: dec!(60.0),
+            hold_time_sec: 120,
+            entry_time: t_now + i - 120_000,
+            exit_time: t_now + i,
+            exit_reason: "settlement".into(),
+            was_maker_entry: true,
+            was_maker_exit: false,
+            market_price_at_entry: dec!(0.50),
+            market_price_at_exit: dec!(0.80),
+            high_pnl_pct: dec!(60.0),
+            low_pnl_pct: Decimal::ZERO,
+            venue: "polymarket".into(),
+            source: "venue".into(),
+            original_fallback_price: None,
+            price_source: String::new(),
+        });
+    }
+    c.recent_verified_trades
+        .insert("calm_agree_5m_maker".into(), trades_b);
+    let w_a = c.dynamic_bulkhead_weights_for_account(&acct_a);
+    let w_b = c.dynamic_bulkhead_weights_for_account(&acct_b);
+    let dir_a = w_a
+        .iter()
+        .find(|w| w.category == crate::risk::bulkhead::StrategyCategory::Directional)
+        .unwrap();
+    let dir_b = w_b
+        .iter()
+        .find(|w| w.category == crate::risk::bulkhead::StrategyCategory::Directional)
+        .unwrap();
+    assert_eq!(
+        dir_a.closed_trades, 0,
+        "account A must not see account B trades"
+    );
+    assert_eq!(dir_b.closed_trades, 25, "account B sees its own 25 trades");
+    assert!(
+        dir_b.effective_pct > dir_a.effective_pct,
+        "account B directional weight ({}) should tilt above cold account A ({})",
+        dir_b.effective_pct,
+        dir_a.effective_pct
+    );
+}
+
+#[test]
+fn bulkhead_category_drawdown_rolls_over_at_utc_midnight_and_clears_on_reset() {
+    use crate::model::{Fill, FillStatus};
+    use crate::risk::bulkhead::{BulkheadConfig, StrategyCategory};
+
+    let mut c = Core::new(CoreConfig {
+        mode: Mode::Live,
+        risk: RiskConfig {
+            max_order_notional: dec!(500),
+            ..Default::default()
+        },
+        positions: PositionConfig {
+            max_positions: 10,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+    c.set_risk_bulkhead(BulkheadConfig::multi_modal_default())
+        .unwrap();
+
+    // Day 0: passive_market_maker buys 100 @ 0.80 ($80) and exits @ 0.30 ($30)
+    // => -$50 realized loss (> 15% of MarketMaking's $300 pot = -$45).
+    let mut buy = fault_order_on("tok-bh-mm", "BTC", "up", dec!(0.80), dec!(100), "k-bh-buy");
+    buy.mode = FillPolicy::Maker;
+    buy.strategy = "passive_market_maker".into();
+    let (buy_id, _) = c.place_pending(buy, 1_000).unwrap();
+    c.confirm_live(&buy_id, 1_000).unwrap();
+    c.ingest_fill(
+        Fill {
+            order_id: buy_id,
+            trade_id: Some("tr-bh-buy".into()),
+            token_id: "tok-bh-mm".into(),
+            side: Side::Buy,
+            price: dec!(0.80),
+            size: dec!(100),
+            status: FillStatus::Confirmed,
+            ts_ms: 1_100,
+            tx_hash: None,
+            maker: Some(true),
+            account_id: default_account_id(),
+            venue_fee_usd: None,
+        },
+        1_100,
+    )
+    .unwrap();
+
+    let mut sell = fault_order_on(
+        "tok-bh-mm",
+        "BTC",
+        "up",
+        dec!(0.30),
+        dec!(100),
+        "exit:tok-bh-mm",
+    );
+    sell.side = Side::Sell;
+    sell.mode = FillPolicy::Maker;
+    sell.strategy = "passive_market_maker".into();
+    let (sell_id, _) = c.place_pending(sell, 1_200).unwrap();
+    c.confirm_live(&sell_id, 1_200).unwrap();
+    c.ingest_fill(
+        Fill {
+            order_id: sell_id,
+            trade_id: Some("tr-bh-sell".into()),
+            token_id: "tok-bh-mm".into(),
+            side: Side::Sell,
+            price: dec!(0.30),
+            size: dec!(100),
+            status: FillStatus::Confirmed,
+            ts_ms: 1_300,
+            tx_hash: None,
+            maker: Some(true),
+            account_id: default_account_id(),
+            venue_fee_usd: None,
+        },
+        1_300,
+    )
+    .unwrap();
+
+    let day0 = c.bulkhead_exposure_summary("default");
+    let mm0 = day0
+        .buckets
+        .iter()
+        .find(|b| b.category == StrategyCategory::MarketMaking)
+        .unwrap();
+    assert!(mm0.halted, "MM bulkhead must halt on Day 0 drawdown breach");
+    assert_eq!(mm0.realized_pnl_usd, dec!(-50));
+
+    // Stamp Day 0 clock, then roll across UTC midnight to Day 1: yesterday's
+    // drawdown must clear cleanly so the category does not stay bricked.
+    let _ = c.tick(1_400);
+    let day0_after_tick = c.bulkhead_exposure_summary("default");
+    assert!(
+        day0_after_tick
+            .buckets
+            .iter()
+            .find(|b| b.category == StrategyCategory::MarketMaking)
+            .unwrap()
+            .halted
+    );
+    let day1_ts = crate::position::DAY_MS + 5_000;
+    let _ = c.tick(day1_ts);
+    let day1 = c.bulkhead_exposure_summary("default");
+    let mm1 = day1
+        .buckets
+        .iter()
+        .find(|b| b.category == StrategyCategory::MarketMaking)
+        .unwrap();
+    assert!(
+        !mm1.halted,
+        "MM bulkhead must reset cleanly on a new UTC day"
+    );
+    assert_eq!(mm1.realized_pnl_usd, Decimal::ZERO);
+}
+
+#[test]
+fn engine_evaluate_cancels_resting_buy_same_tick_on_strategy_break() {
+    use crate::engine::{Engine, EngineConfig};
+    use crate::model::OrderbookSnapshot;
+    use crate::signal::TradeSignal;
+    use crate::strategies::{EngineStrategy, StrategyCtx};
+
+    struct ToxicBreakStrategy {
+        token: String,
+        pending: Vec<(String, Decimal)>,
+    }
+    impl EngineStrategy for ToxicBreakStrategy {
+        fn name(&self) -> &str {
+            "passive_market_maker"
+        }
+        fn on_book(&mut self, _token_id: &str, _snap: &OrderbookSnapshot, _now_ms: i64) {}
+        fn on_round(&mut self, _slot: i64, _time_left_sec: i64, _now_ms: i64) {}
+        fn find_candidates(&mut self, _ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+            self.pending.push((self.token.clone(), dec!(0.50)));
+            Vec::new()
+        }
+        fn take_breaks(&mut self) -> Vec<(String, Decimal)> {
+            std::mem::take(&mut self.pending)
+        }
+    }
+
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        engine_enabled: true,
+        ..Default::default()
+    });
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+
+    let mut engine = Engine::new(EngineConfig::default());
+    engine
+        .register_user_strategy(
+            Box::new(ToxicBreakStrategy {
+                token: "tok-mm-break".into(),
+                pending: Vec::new(),
+            }),
+            "test".into(),
+        )
+        .unwrap();
+    engine.set_strategy_enabled("passive_market_maker", true);
+    c.enable_engine(engine);
+
+    let t = 1_700_000_000_000i64;
+    c.book_snapshot(
+        "tok-mm-break",
+        vec![(dec!(0.48), dec!(200))],
+        vec![(dec!(0.52), dec!(200))],
+        t,
+    );
+    let mut resting = fault_order_on(
+        "tok-mm-break",
+        "BTC",
+        "up",
+        dec!(0.48),
+        dec!(10),
+        "k-mm-resting",
+    );
+    resting.mode = FillPolicy::Maker;
+    resting.strategy = "passive_market_maker".into();
+    let (oid, status) = c.place(resting, -1, t).unwrap();
+    assert_eq!(status, OrderStatus::Live);
+    assert_eq!(c.ome.live_for("tok-mm-break", Side::Buy).len(), 1);
+
+    // One engine_evaluate cycle emits `breaks` and must cancel the resting BUY
+    // on the exact same tick without waiting for a subsequent `on_data` arrival.
+    c.engine_evaluate(t + 100);
+    assert!(
+        c.ome.live_for("tok-mm-break", Side::Buy).is_empty(),
+        "resting BUY {oid} must be cancelled on the same tick strategy emits a break"
+    );
+}

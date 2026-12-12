@@ -305,6 +305,11 @@ impl Core {
         // exit pass to the tick, and the merged pass's output must stay
         // byte-identical.
         let drained_exits = engine.drain_strategy_exits();
+        let pending_breaks = if replay_sched {
+            Vec::new()
+        } else {
+            engine.drain_pending_breaks()
+        };
         engine.tally_blocked();
         // E2-b: an honoured gate exemption is always logged (and counted), so an
         // opt-out is auditable rather than a silent hole in the entry gates.
@@ -316,8 +321,10 @@ impl Core {
         // 借用结束后 —— 与 poison_alerts 的先收后发同一模式）。
         let pair_refusals = engine.take_pair_refusals();
         let pair_declarations = engine.take_pair_declarations();
-        self.fast_path.live_force_eval =
-            !drained_exits.is_empty() || !pair_refusals.is_empty() || !pair_declarations.is_empty();
+        self.fast_path.live_force_eval = !drained_exits.is_empty()
+            || !pending_breaks.is_empty()
+            || !pair_refusals.is_empty()
+            || !pair_declarations.is_empty();
         for (name, alert) in poison_alerts {
             self.emit(Event::RiskAlert {
                 code: CoreErrorCode::Internal,
@@ -331,6 +338,21 @@ impl Core {
             .into_iter()
             .map(|o| (o.token_id.clone(), o))
             .collect();
+        // Cancel toxic-flow / regime-break resting BUY quotes emitted during
+        // strategy evaluation on the SAME tick — ahead of exits and new entries.
+        if !replay_sched {
+            for (token, _price) in pending_breaks {
+                let ids: Vec<String> = self
+                    .ome
+                    .live_for(&token, Side::Buy)
+                    .into_iter()
+                    .map(|o| o.order_id.clone())
+                    .collect();
+                for id in ids {
+                    let _ = self.cancel(&id, now_ms);
+                }
+            }
+        }
         // issue #963 (see the drain above): the live kernel submits this
         // cycle's strategy close intents HERE — ahead of every entry this
         // loop is about to place. The engine borrow ended above, so the exit
@@ -2044,6 +2066,34 @@ impl Core {
             } else {
                 Decimal::ONE.min(req.size)
             };
+            // Small-bankroll integrity: on Live Polymarket (5-share minimum lot),
+            // if quantitative risk throttles cut the target to <= 50% of the
+            // minimum lot (or below half the floor under active drawdown /
+            // probation / overconfidence scaling), SKIP the trade rather than
+            // rounding back up to 5 full shares and violating risk budgets.
+            let severe_risk_throttle = dd_scale < Decimal::ONE
+                || probation_scale < Decimal::ONE
+                || calib_scale < Decimal::ONE;
+            if is_live_poly
+                && combined_scale < Decimal::ONE
+                && scaled < venue_floor
+                && (combined_scale <= rust_decimal_macros::dec!(0.50)
+                    || (severe_risk_throttle && scaled < venue_floor / Decimal::TWO))
+            {
+                tracing::info!(
+                    target: "strategy",
+                    strategy = %strategy_name,
+                    req_size = %req.size,
+                    scaled = %scaled,
+                    venue_floor = %venue_floor,
+                    dd_scale = %dd_scale,
+                    probation_scale = %probation_scale,
+                    calib_scale = %calib_scale,
+                    scale = %combined_scale,
+                    "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
+                );
+                return false;
+            }
             let adjusted = if combined_scale < Decimal::ONE {
                 scaled.max(venue_floor).min(req.size)
             } else {
@@ -2130,17 +2180,34 @@ impl Core {
             })
             .map(|o| o.price * (o.size - o.filled_size).max(Decimal::ZERO))
             .sum();
-        let acct_suffix = format!("\u{1}{}", account_id.as_str());
-        let cat_realized_pnl: Decimal = self
-            .strategy_accounting
-            .iter()
-            .filter(|(k, _)| {
-                k.strip_suffix(&acct_suffix).is_some_and(|strat| {
+        let active_day = self
+            .positions
+            .daily_state_for(account_id.as_str())
+            .day_index
+            .or_else(|| {
+                self.recent_verified_trades
+                    .values()
+                    .flat_map(|trades| trades.iter())
+                    .filter(|t| t.account_id == *account_id && t.exit_time > 0)
+                    .map(|t| crate::position::utc_day_index(t.exit_time))
+                    .max()
+            });
+        let cat_realized_pnl: Decimal = match active_day {
+            Some(day) => self
+                .recent_verified_trades
+                .iter()
+                .filter(|(strat, _)| {
                     crate::risk::bulkhead::StrategyCategory::classify(strat) == cat
                 })
-            })
-            .map(|(_, acc)| acc.net_pnl_usd)
-            .sum();
+                .flat_map(|(_, trades)| trades.iter())
+                .filter(|t| {
+                    t.account_id == *account_id
+                        && crate::position::utc_day_index(t.exit_time) == day
+                })
+                .map(|t| t.net_pnl_usd)
+                .sum(),
+            None => Decimal::ZERO,
+        };
         (
             total_equity,
             cat_open_positions + cat_open_orders,
@@ -2150,8 +2217,25 @@ impl Core {
 
     /// Compute bounded dynamic bulkhead allocation weights across the three
     /// orthogonal categories (`Directional` / `MarketMaking` / `Arbitrage`)
-    /// driven by verified trade Sharpe proxy with strict principal conservation.
+    /// driven by verified trade credibility-weighted Sharpe proxy with strict
+    /// principal conservation.
     pub fn dynamic_bulkhead_weights(&self) -> Vec<crate::risk::bulkhead::DynamicWeightSnapshot> {
+        self.dynamic_bulkhead_weights_filtered(None)
+    }
+
+    /// Account-isolated dynamic bulkhead allocation weights so one account's
+    /// verified trade history never distorts another account's capital budgets.
+    pub fn dynamic_bulkhead_weights_for_account(
+        &self,
+        account_id: &crate::model::AccountId,
+    ) -> Vec<crate::risk::bulkhead::DynamicWeightSnapshot> {
+        self.dynamic_bulkhead_weights_filtered(Some(account_id.as_str()))
+    }
+
+    fn dynamic_bulkhead_weights_filtered(
+        &self,
+        account_filter: Option<&str>,
+    ) -> Vec<crate::risk::bulkhead::DynamicWeightSnapshot> {
         use crate::risk::bulkhead::{
             CategoryPerformance, StrategyCategory, compute_dynamic_bulkhead_weights,
         };
@@ -2166,6 +2250,12 @@ impl Core {
                 StrategyCategory::Arbitrage => 2,
             };
             for t in trades {
+                if let Some(acct) = account_filter
+                    && !t.account_id.as_str().is_empty()
+                    && t.account_id.as_str() != acct
+                {
+                    continue;
+                }
                 net_pnl_by_cat[idx] += t.net_pnl_usd;
                 if let Some(v) = t.net_pnl_usd.to_f64()
                     && v.is_finite()
@@ -2191,7 +2281,7 @@ impl Core {
                         .sum::<f64>()
                         / ((n - 1) as f64);
                     let std = var.sqrt();
-                    if std > 1e-9 {
+                    let raw = if std > 1e-9 {
                         mean / std
                     } else if mean > 0.0 {
                         1.0
@@ -2199,7 +2289,11 @@ impl Core {
                         -1.0
                     } else {
                         0.0
-                    }
+                    };
+                    // Credibility shrinkage toward zero for small sample counts
+                    // (`sqrt(n / 30)`) so a tiny streak never hijacks capital.
+                    let credibility = ((n.min(30) as f64) / 30.0).sqrt();
+                    raw * credibility
                 } else {
                     0.0
                 };
@@ -2225,7 +2319,7 @@ impl Core {
         let (total_equity, cat_open_notional, cat_realized_pnl) =
             self.bulkhead_category_metrics(&req.account_id, cat);
         let effective_pct = self
-            .dynamic_bulkhead_weights()
+            .dynamic_bulkhead_weights_for_account(&req.account_id)
             .into_iter()
             .find(|w| w.category == cat)
             .map_or_else(|| cfg.pct_for(cat), |w| w.effective_pct);
@@ -2248,7 +2342,7 @@ impl Core {
     ) -> crate::risk::bulkhead::BulkheadSummary {
         let cfg = &self.risk.config().bulkhead;
         let acct = crate::model::AccountId::from(account_id);
-        let weights = self.dynamic_bulkhead_weights();
+        let weights = self.dynamic_bulkhead_weights_for_account(&acct);
         let mut total_equity = Decimal::ZERO;
         let mut buckets = Vec::with_capacity(3);
         for cat in crate::risk::bulkhead::StrategyCategory::ALL {

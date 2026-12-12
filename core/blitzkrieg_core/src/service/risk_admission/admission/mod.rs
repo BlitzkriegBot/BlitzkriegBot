@@ -1314,12 +1314,13 @@ impl Core {
                             .expected_taker_slippage(&req.strategy)
                     };
                     let eff_px = l2_buy_px + fee_per_share + slip_per_share;
-                    // Tight negative-EV gate when anchored on the official round-open TWAP
-                    // strike (1c tick tolerance); wider 3c tolerance for provisional raw fallback.
+                    // Strict non-negative EV gate when anchored on the official
+                    // round-open TWAP strike (0c negative-EV leakage); narrow
+                    // half-cent buffer only for provisional raw fallback.
                     let max_neg_ev = if est.strike_official {
-                        rust_decimal_macros::dec!(0.01)
+                        Decimal::ZERO
                     } else {
-                        rust_decimal_macros::dec!(0.03)
+                        rust_decimal_macros::dec!(0.005)
                     };
                     if eff_px - est.fair_prob > max_neg_ev {
                         return Err(CoreError::new(
@@ -1331,6 +1332,20 @@ impl Core {
                         ));
                     }
                     fv_prob_for_calib = Some(est.fair_prob);
+                } else if self.spot_panic_guard.auto_route_enabled()
+                    && tl_sec > 0
+                    && self.fair_value_engine.has_raw_spot_for(&req.asset)
+                    && !self
+                        .fair_value_engine
+                        .has_fresh_raw_spot(&req.asset, now_ms)
+                {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "fair_value_unavailable: spot feed active for `{}` but fair_prob estimate is missing or stale (strategy `{}`)",
+                            req.asset, req.strategy
+                        ),
+                    ));
                 }
                 // High-Conviction Gate: when strict mode is enabled, refuse marginal
                 // directional opportunities unless L2 bid depth is thick, 5s underlying

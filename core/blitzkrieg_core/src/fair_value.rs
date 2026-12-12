@@ -734,6 +734,16 @@ impl AsianFairValueEngine {
         })
     }
 
+    /// True if the zero-lag raw CEX spot plane has ever streamed quotes for
+    /// `asset`, distinguishing a live deployment whose raw spot feed went
+    /// stale/dropped from synthetic unit fixtures that run without raw spot.
+    pub fn has_raw_spot_for(&self, asset: &str) -> bool {
+        let key = asset.trim().to_ascii_uppercase();
+        self.assets
+            .get(&key)
+            .is_some_and(|st| st.last_raw_ts_ms > 0)
+    }
+
     /// Returns whether Quote Fade should immediately cancel a resting passive
     /// Maker quote on `(asset, is_up)` given trailing 2s adverse raw spot move.
     pub fn quote_fade_adverse_bps(&self, asset: &str, is_up: bool, now_ms: i64) -> Option<f64> {

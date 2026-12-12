@@ -1533,8 +1533,11 @@ impl Core {
                 timestamp_ms: now_ms,
             });
         }
-        if !buried.is_empty() && self.spot_panic_guard.auto_route_enabled() {
-            let _ = self.apply_auto_strategy_routing("graveyard_sweep", now_ms);
+        if !buried.is_empty() {
+            self.persist_lifecycle_state();
+            if self.spot_panic_guard.auto_route_enabled() {
+                let _ = self.apply_auto_strategy_routing("graveyard_sweep", now_ms);
+            }
         }
         buried
     }
@@ -1567,8 +1570,11 @@ impl Core {
                 message: msg,
             });
         }
-        if !report.newly_buried_graveyard.is_empty() && self.spot_panic_guard.auto_route_enabled() {
-            let _ = self.apply_auto_strategy_routing("daily_graveyard_sweep", now_ms);
+        if !report.newly_buried_graveyard.is_empty() {
+            self.persist_lifecycle_state();
+            if self.spot_panic_guard.auto_route_enabled() {
+                let _ = self.apply_auto_strategy_routing("daily_graveyard_sweep", now_ms);
+            }
         }
         let persisted_store = if let Some(store) = self.store.as_deref() {
             let default_acct = blitzkrieg_market_api::default_account_id();

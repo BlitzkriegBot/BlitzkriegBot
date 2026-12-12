@@ -1035,7 +1035,6 @@ pub async fn run(
             // (`Core::next_live_maintenance_ms`) instead of taking the lock
             // every 10 ms for nothing.
             let tick = tick_ms.max(10);
-            let relief_threshold_ms: u64 = if low_spec_mode { 10 } else { 25 };
             let mut next_housekeeping = tokio::time::Instant::now();
             loop {
                 let run_housekeeping = tokio::select! {
@@ -1072,15 +1071,22 @@ pub async fn run(
                 // kernel's own deadline; after a data wake that left the
                 // kernel busy, never sleep past one plain cadence step.
                 let wake = c.next_live_maintenance_ms(now);
+                let urgent_fast_path = c.spot_panic_guard.level()
+                    == crate::spot_panic::SpotPanicLevel::Panic
+                    || c.pending_cancels_len()
+                        .load(std::sync::atomic::Ordering::Acquire)
+                        > 0;
                 drop(c);
-                // Adaptive lock-relief pacing: on fast hosts (<25ms eval) yield
-                // with zero delay; on LowSpec VPS (<=2 vCPU / <=4GB RAM) trigger
-                // lock relief at >=10ms so queued ingest/IPC tasks never starve
-                // `core.lock()` between back-to-back `eval_notify` wakes.
+                // Adaptive lock-relief pacing: never stall behind a sleep when
+                // Panic or pending venue cancels (Quote Fade / Stop Loss) are
+                // active; otherwise bound lock-relief yield to <= 40ms so
+                // queued ingest/IPC tasks acquire `core.lock()` without adding
+                // 150ms worst-case cancel tail latency.
                 let eval_elapsed_ms = eval_start.elapsed().as_millis() as u64;
-                if eval_elapsed_ms >= relief_threshold_ms {
-                    tokio::time::sleep(std::time::Duration::from_millis(eval_elapsed_ms.min(150)))
-                        .await;
+                let relief_ms =
+                    adaptive_lock_relief_ms(eval_elapsed_ms, low_spec_mode, urgent_fast_path);
+                if relief_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(relief_ms)).await;
                 } else {
                     tokio::task::yield_now().await;
                 }
@@ -1278,3 +1284,45 @@ pub(super) struct BroadcastFrame {
 mod transport;
 pub(crate) use transport::select_boot_feeds;
 pub(super) use transport::spawn_session;
+
+/// Compute lock-relief sleep duration (ms) after `engine_evaluate`:
+/// - Returns `0` immediately whenever `urgent_fast_path` is active (SpotPanic
+///   regime or pending Quote-Fade / Stop-Loss venue cancels) so defensive
+///   cancellations never incur artificial sleep latency.
+/// - Otherwise caps lock-relief sleep at `40ms` (down from `150ms`), giving
+///   queued ingest/IPC tasks fair mutex handoff without bloating tail latency.
+pub(crate) fn adaptive_lock_relief_ms(
+    eval_elapsed_ms: u64,
+    low_spec_mode: bool,
+    urgent_fast_path: bool,
+) -> u64 {
+    if urgent_fast_path {
+        return 0;
+    }
+    let threshold_ms: u64 = if low_spec_mode { 10 } else { 25 };
+    if eval_elapsed_ms >= threshold_ms {
+        eval_elapsed_ms.min(40)
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod lock_relief_tests {
+    use super::adaptive_lock_relief_ms;
+
+    #[test]
+    fn urgent_cancel_or_panic_always_bypasses_lock_relief_sleep() {
+        assert_eq!(adaptive_lock_relief_ms(120, true, true), 0);
+        assert_eq!(adaptive_lock_relief_ms(120, false, true), 0);
+    }
+
+    #[test]
+    fn normal_lock_relief_is_bounded_to_40ms_and_zero_below_threshold() {
+        assert_eq!(adaptive_lock_relief_ms(9, true, false), 0);
+        assert_eq!(adaptive_lock_relief_ms(15, true, false), 15);
+        assert_eq!(adaptive_lock_relief_ms(120, true, false), 40);
+        assert_eq!(adaptive_lock_relief_ms(24, false, false), 0);
+        assert_eq!(adaptive_lock_relief_ms(80, false, false), 40);
+    }
+}

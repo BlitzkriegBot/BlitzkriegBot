@@ -340,6 +340,12 @@ function bk_evaluate()
                 if m_tl >= min_tl and m_tl <= max_tl and up_tok ~= nil and dn_tok ~= nil then
                     local up_held = held[up_tok] or 0
                     local dn_held = held[dn_tok] or 0
+                    -- Recycle matched UP + DOWN inventory immediately via 0%-fee
+                    -- on-chain CTF complete-set merge back into USDC collateral.
+                    if up_held > 0 and dn_held > 0 then
+                        out.exits[#out.exits + 1] = { token = up_tok, reason = "merge" }
+                        out.exits[#out.exits + 1] = { token = dn_tok, reason = "merge" }
+                    end
                     local net_up = up_held - dn_held
                     local skew_ticks = math.floor(math.abs(net_up) / skew_unit)
                     if skew_ticks > 3 then skew_ticks = 3 end
@@ -358,7 +364,9 @@ function bk_evaluate()
                                 local ask = tonumber(book.best_ask)
                                 if bid ~= nil and ask ~= nil and bid > 0 and ask > bid then
                                     local spread = ask - bid
-                                    if spread <= max_spread then
+                                    local obi = tonumber(book.obi)
+                                    local obi_safe = (obi == nil) or (obi >= -0.70)
+                                    if spread <= max_spread and obi_safe then
                                         local mid = (bid + ask) * 0.5
                                         -- Base passive offset sits 2-3 ticks away from mid.
                                         -- Inventory skew widens the overweight leg and tightens

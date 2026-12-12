@@ -585,6 +585,51 @@ pub fn portfolio_correlation_scale(
     (dec_scale, true)
 }
 
+/// Conservative intraday spot-beta prior across correlated crypto up/down markets
+/// (BTC, ETH, SOL, XRP) used when stacking same-direction directional exposure
+/// across distinct assets on the same account.
+pub const CRYPTO_CROSS_ASSET_BETA: f64 = 0.75;
+/// Floor for the cross-asset same-direction concentration sizing discount.
+pub const MIN_CROSS_ASSET_DIRECTIONAL_SCALE: Decimal = rust_decimal_macros::dec!(0.45);
+
+/// Compute the cross-asset same-direction concentration Kelly discount
+/// `(scale, has_correlated_assets)` for `candidate_asset` given other assets
+/// currently holding same-direction directional open positions or resting
+/// opening BUY orders on the same account.
+///
+/// Using effective independent bet count `N_eff = 1 + CRYPTO_CROSS_ASSET_BETA * k`
+/// where `k` is the number of distinct other same-direction assets (case-insensitive),
+/// scales size by `1 / sqrt(N_eff)` floored at `MIN_CROSS_ASSET_DIRECTIONAL_SCALE` (`0.45`)
+/// and signals callers to cap upward Kelly tilt at `<= 1.0x`. Single-asset entries
+/// (`k == 0`) receive `(1.0, false)` with zero penalty.
+pub fn cross_asset_directional_scale(
+    candidate_asset: &str,
+    active_same_dir_assets: &[String],
+) -> (Decimal, bool) {
+    if active_same_dir_assets.is_empty() {
+        return (Decimal::ONE, false);
+    }
+    let cand = candidate_asset.trim().to_ascii_uppercase();
+    let mut distinct = std::collections::HashSet::new();
+    for asset in active_same_dir_assets {
+        let norm = asset.trim().to_ascii_uppercase();
+        if norm.is_empty() || norm == cand {
+            continue;
+        }
+        distinct.insert(norm);
+    }
+    if distinct.is_empty() {
+        return (Decimal::ONE, false);
+    }
+    let n_eff = 1.0 + CRYPTO_CROSS_ASSET_BETA * (distinct.len() as f64);
+    let raw = (1.0 / n_eff.sqrt()).clamp(0.45, 1.0);
+    let dec_scale = rust_decimal::prelude::FromPrimitive::from_f64(raw)
+        .map(|d: Decimal| d.round_dp(4))
+        .unwrap_or(MIN_CROSS_ASSET_DIRECTIONAL_SCALE)
+        .clamp(MIN_CROSS_ASSET_DIRECTIONAL_SCALE, Decimal::ONE);
+    (dec_scale, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -837,5 +882,38 @@ mod tests {
             portfolio_correlation_scale("strat_a", &["strat_c".into()], &pairs);
         assert!(!has_uncorr);
         assert_eq!(scale_uncorr, Decimal::ONE);
+    }
+
+    #[test]
+    fn cross_asset_directional_scale_discounts_stacked_same_dir_assets_and_deduplicates() {
+        // Single-asset entry (or same-asset duplicate) incurs zero discount.
+        assert_eq!(
+            cross_asset_directional_scale("BTC", &[]),
+            (Decimal::ONE, false)
+        );
+        assert_eq!(
+            cross_asset_directional_scale("BTC", &["btc".into(), "BTC".into()]),
+            (Decimal::ONE, false)
+        );
+
+        // 1 distinct other same-direction asset (BTC open, entering ETH):
+        // 1 / sqrt(1 + 0.75 * 1) = 1 / sqrt(1.75) ~= 0.7559
+        let (s1, active1) = cross_asset_directional_scale("ETH", &["BTC".into(), "btc".into()]);
+        assert!(active1);
+        assert!(s1 > dec!(0.75) && s1 < dec!(0.76));
+
+        // 3 distinct other same-direction assets (BTC + ETH + SOL open, entering XRP):
+        // 1 / sqrt(1 + 0.75 * 3) = 1 / sqrt(3.25) ~= 0.5547
+        let (s3, active3) =
+            cross_asset_directional_scale("XRP", &["BTC".into(), "ETH".into(), "SOL".into()]);
+        assert!(active3);
+        assert!(s3 > dec!(0.55) && s3 < dec!(0.56));
+        assert!(s3 < s1);
+
+        // Extreme stacking floors cleanly at MIN_CROSS_ASSET_DIRECTIONAL_SCALE (0.45).
+        let many: Vec<String> = (0..12).map(|i| format!("ASSET{i}")).collect();
+        let (s_many, active_many) = cross_asset_directional_scale("BTC", &many);
+        assert!(active_many);
+        assert_eq!(s_many, MIN_CROSS_ASSET_DIRECTIONAL_SCALE);
     }
 }

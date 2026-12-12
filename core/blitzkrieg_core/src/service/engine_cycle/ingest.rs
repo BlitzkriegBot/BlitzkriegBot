@@ -516,18 +516,25 @@ impl Core {
                         self.feed_slow_mm_book(&asset, token_id, b, a, *event_ms);
                     }
                 }
-                // Only overwrite when we actually have a side (don't clobber a
-                // full book with an empty top-of-book update).
+                // Only update when we actually have a side, and preserve cached
+                // L2 depth tiers so TopOfBook ticks never wipe multi-level OBI
+                // or sweep-VWAP liquidity down to a synthetic 1-share book.
                 if bid.is_some() || ask.is_some() {
                     if let Some(book) = self.books.get_mut(token_id) {
                         book.prev_best_ask_size = book.best_ask_size();
-                        book.bids.clear();
                         if let Some(b) = bid {
-                            book.bids.push((b, Decimal::ONE));
+                            // Drop stale levels strictly above the new best bid.
+                            book.bids.retain(|(p, _)| *p <= b);
+                            if !book.bids.iter().any(|(p, _)| *p == b) {
+                                book.bids.push((b, Decimal::ONE));
+                            }
                         }
-                        book.asks.clear();
                         if let Some(a) = ask {
-                            book.asks.push((a, Decimal::ONE));
+                            // Drop stale levels strictly below the new best ask.
+                            book.asks.retain(|(p, _)| *p >= a);
+                            if !book.asks.iter().any(|(p, _)| *p == a) {
+                                book.asks.push((a, Decimal::ONE));
+                            }
                         }
                         book.received_ms = *event_ms;
                     } else {

@@ -276,8 +276,9 @@ local function resolve_holding_asset(h)
 end
 
 -- THESIS DEATH DECLARATION:
--- The dislocation entry thesis dies immediately if zero-lag raw CEX spot reverses
--- >= 10 bps back through the 60s settlement TWAP against the held direction.
+-- The dislocation entry thesis dies when zero-lag raw CEX spot reverses
+-- decisively through both the 60s settlement TWAP (<= -15 bps) and the round
+-- open strike (<= -5 bps), preventing twitchy 1s noise dumps into thin bids.
 function bk_thesis_death(h)
     local asset = resolve_holding_asset(h)
     if asset == nil then return false end
@@ -287,10 +288,65 @@ function bk_thesis_death(h)
     local is_up = (string.upper(tostring(h.direction or "UP")) == "UP")
     local dir_sign = is_up and 1.0 or -1.0
     local disloc_bps = ((raw - twap) / twap) * 10000.0 * dir_sign
-    if disloc_bps <= -10.0 then
+    local op = open_twap[asset]
+    local open_bps = (op ~= nil and op > 0) and (((raw - op) / op) * 10000.0 * dir_sign) or disloc_bps
+    if disloc_bps <= -15.0 and open_bps <= -5.0 then
         return true, "dislocation_reversed_against_twap"
     end
     return false
+end
+
+-- Realized 1-second log-return volatility from rolling raw spot observations,
+-- bounded to [0.00010, 0.00300] (~1-30 bps/sqrt(s)) with conservative prior.
+local function estimate_sigma_1s(asset)
+    local h = spot_hist[asset]
+    if h == nil or #h < 4 then return 0.00018 end
+    local sum_sq = 0.0
+    local n = 0
+    for i = 2, #h do
+        local p0 = h[i - 1].p
+        local p1 = h[i].p
+        local dt = (h[i].t - h[i - 1].t) / 1000.0
+        if p0 ~= nil and p1 ~= nil and p0 > 0 and p1 > 0 and dt >= 0.25 and dt <= 30.0 then
+            local r = (p1 - p0) / p0
+            sum_sq = sum_sq + (r * r) / dt
+            n = n + 1
+        end
+    end
+    if n < 3 then return 0.00018 end
+    local sig = math.sqrt(sum_sq / n)
+    if sig < 0.00010 then sig = 0.00010 end
+    if sig > 0.00300 then sig = 0.00300 end
+    return sig
+end
+
+-- Analytical Asian TWAP binary fair probability using closed-form Student-t4 CDF
+-- (`F_4(z) = 0.5 + (z / (2 * sqrt(z^2 + 4))) * (1 + 2 / (z^2 + 4))`).
+local function estimate_fair_prob(raw, twap, op, time_left_sec, sigma_1s, is_up)
+    if raw == nil or twap == nil or op == nil or op <= 0 or time_left_sec <= 0 then
+        return nil
+    end
+    -- Blend 60s Asian settlement TWAP inertia when within the final 60s.
+    local twap_w = 0.0
+    if time_left_sec < 60.0 then
+        twap_w = (60.0 - time_left_sec) / 60.0
+    end
+    local expected_settle = twap_w * twap + (1.0 - twap_w) * raw
+    local eff_tau = time_left_sec
+    if eff_tau < 60.0 then
+        -- Asian averaging compresses remaining terminal variance near expiry.
+        eff_tau = eff_tau * (eff_tau / 60.0) / 3.0
+    end
+    if eff_tau < 1.0 then eff_tau = 1.0 end
+    local denom = sigma_1s * math.sqrt(eff_tau)
+    if denom <= 1e-9 then return nil end
+    local dir_sign = is_up and 1.0 or -1.0
+    local z = (((expected_settle - op) / op) * dir_sign) / denom
+    local d = z * z + 4.0
+    local prob = 0.5 + (z / (2.0 * math.sqrt(d))) * (1.0 + 2.0 / d)
+    if prob < 0.01 then prob = 0.01 end
+    if prob > 0.99 then prob = 0.99 end
+    return prob
 end
 
 function bk_on_round(round)
@@ -324,6 +380,7 @@ function bk_evaluate()
     local max_tl = int_param(params, "max_time_left", 180)
     local min_disloc_bps = num_param(params, "min_disloc_bps", 12.0)
     local min_open_bps = num_param(params, "min_open_bps", 8.0)
+    local min_ev_edge = num_param(params, "min_ev_edge", 0.04)
     local max_spread = num_param(params, "max_spread", 0.04)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")
@@ -371,7 +428,9 @@ function bk_evaluate()
                                     local dir_sign = is_up and 1.0 or -1.0
                                     local disloc_bps = ((raw - twap) / twap) * 10000.0 * dir_sign
                                     local open_bps = ((raw - op) / op) * 10000.0 * dir_sign
-                                    if disloc_bps >= min_disloc_bps and open_bps >= min_open_bps then
+                                    local obi = tonumber(book.obi)
+                                    local obi_ok = (obi == nil) or (obi >= -0.60)
+                                    if obi_ok and disloc_bps >= min_disloc_bps and open_bps >= min_open_bps then
                                         -- Step one tick inside wide spreads (strictly post-only < ask)
                                         -- to capture genuine repricings rather than only adverse reversals
                                         -- sitting at the back of the best_bid queue.
@@ -379,9 +438,14 @@ function bk_evaluate()
                                         if spread >= 0.02 and (bid + 0.01) < ask and (bid + 0.01) <= max_px then
                                             quote_px = bid + 0.01
                                         end
-                                        local score = disloc_bps * 2.0 + open_bps + (0.65 - quote_px) * 40.0
-                                        if best_cand == nil or score > best_cand.score then
-                                            best_cand = { token = tok, price = fmt_px(quote_px), score = score }
+                                        local sigma_1s = estimate_sigma_1s(asset)
+                                        local fair_prob = estimate_fair_prob(raw, twap, op, m_tl, sigma_1s, is_up)
+                                        local ev_edge = (fair_prob ~= nil) and (fair_prob - quote_px) or -1.0
+                                        if ev_edge >= min_ev_edge then
+                                            local score = ev_edge * 1000.0 + disloc_bps * 2.0 + open_bps
+                                            if best_cand == nil or score > best_cand.score then
+                                                best_cand = { token = tok, price = fmt_px(quote_px), score = score }
+                                            end
                                         end
                                     end
                                 end

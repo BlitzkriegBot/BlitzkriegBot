@@ -377,12 +377,14 @@ impl Core {
         if self.pending_toxicity_checks.len() >= 256 {
             self.pending_toxicity_checks.pop_front();
         }
+        let fill_mid = self.books.get(&token_id).and_then(|b| b.mid());
         self.pending_toxicity_checks
             .push_back(crate::service::PendingToxicityCheck {
                 strategy,
                 token_id,
                 account_id,
                 fill_price: d.price,
+                fill_mid,
                 filled_at_ms: now_ms,
             });
     }
@@ -407,15 +409,26 @@ impl Core {
             let Some(item) = self.pending_toxicity_checks.pop_front() else {
                 break;
             };
-            let Some(bid) = self.books.get(&item.token_id).and_then(|b| {
+            let Some((bid, mid_5s)) = self.books.get(&item.token_id).and_then(|b| {
                 let fresh = b.received_ms <= 0
                     || now_ms.saturating_sub(b.received_ms) <= TOXIC_BOOK_FRESH_MS;
-                fresh.then(|| b.best_bid()).flatten()
+                fresh
+                    .then(|| b.best_bid().map(|best_bid| (best_bid, b.mid())))
+                    .flatten()
             }) else {
                 continue;
             };
+            // Prefer spread-neutral mid-to-mid markout (`mid_at_fill - mid_5s`)
+            // whenever both two-sided mids are available so normal bid-ask
+            // spread or symmetric spread widening is never misclassified as
+            // adverse selection; fall back to `(fill_price, best_bid)` only on
+            // one-sided books.
+            let (markout_ref, markout_now) = match (item.fill_mid, mid_5s) {
+                (Some(m0), Some(m5)) if m0 > Decimal::ZERO && m5 > Decimal::ZERO => (m0, m5),
+                _ => (item.fill_price, bid),
+            };
             self.maker_markout
-                .record_maker_markout(&item.strategy, item.fill_price, bid);
+                .record_maker_markout(&item.strategy, markout_ref, markout_now);
             self.persist_maker_markout();
             self.sync_shadow_execution_friction(&item.strategy);
             let toxic = item.fill_price - bid >= toxic_drop;

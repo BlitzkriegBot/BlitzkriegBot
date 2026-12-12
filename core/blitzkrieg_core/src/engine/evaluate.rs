@@ -1319,6 +1319,13 @@ impl Engine {
     /// another strategy's fills (#302 — `trend_follow` registered-but-off still
     /// pulled `spread_arb`'s bids, so the fills depended on which libraries
     /// happened to sit in the strategy directory).
+    /// Public drain of strategy-emitted break cancellations accumulated during
+    /// evaluation so callers can cancel toxic quotes on the same tick without
+    /// waiting for the next `on_data` arrival.
+    pub fn drain_pending_breaks(&mut self) -> Vec<(String, Decimal)> {
+        self.drain_breaks()
+    }
+
     fn drain_breaks(&mut self) -> Vec<(String, Decimal)> {
         let mut out = Vec::new();
         for s in &mut self.strategies {

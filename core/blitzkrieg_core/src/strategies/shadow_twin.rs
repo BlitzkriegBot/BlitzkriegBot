@@ -56,9 +56,14 @@ pub struct ShadowTickCtx<'a> {
 /// What one shadow tick produced.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ShadowTickResult {
-    /// The twin would rest this entry bid (price only; the kernel sizes it).
+    /// The twin would rest this entry bid for the ticked token (price only;
+    /// the kernel sizes it).
     pub entry: Option<Decimal>,
-    /// The twin's own close reasons for this token, in order.
+    /// All candidate entries emitted during this evaluation across any token
+    /// in the active round (preserves multi-leg pair entries).
+    pub entries: Vec<(String, Decimal)>,
+    /// The twin's own close reasons for this token (or condition-wide merge
+    /// intents), in order.
     pub exit_reasons: Vec<String>,
 }
 
@@ -81,6 +86,12 @@ impl EngineStrategyShadow {
 
     pub fn name(&self) -> String {
         self.inner.name().to_string()
+    }
+
+    /// Look up the latest cached orderbook snapshot for a sibling token in the
+    /// active round.
+    pub fn book_for(&self, token_id: &str) -> Option<&OrderbookSnapshot> {
+        self.books.get(token_id)
     }
 
     /// Forward a closed kline bar into the twin strategy.
@@ -118,6 +129,17 @@ impl EngineStrategyShadow {
     /// Feed the tick and ask the twin what it would do, serving both the
     /// ticked token and any cached sibling/opposite token books in the round.
     pub fn on_tick(&mut self, ctx: &ShadowTickCtx<'_>) -> ShadowTickResult {
+        self.on_tick_with_positions(ctx, &[])
+    }
+
+    /// Feed the tick along with this twin's currently open virtual positions
+    /// so `bk.holdings()` (e.g. pair gap-fill and inventory-aware strategies)
+    /// matches live evaluation semantics.
+    pub fn on_tick_with_positions(
+        &mut self,
+        ctx: &ShadowTickCtx<'_>,
+        held: &[super::HeldPosition],
+    ) -> ShadowTickResult {
         self.books
             .insert(ctx.token_id.to_string(), ctx.book.clone());
         self.inner.on_book(ctx.token_id, ctx.book, ctx.now_ms);
@@ -138,15 +160,31 @@ impl EngineStrategyShadow {
             ctx.time_left_sec,
             ctx.now_ms,
             &fresh,
-        );
+        )
+        .with_positions(held);
         let mut out = ShadowTickResult::default();
         for sig in self.inner.find_candidates(&sctx) {
             if sig.token_id == token && out.entry.is_none() {
                 out.entry = Some(sig.price);
             }
+            if !out.entries.iter().any(|(t, _)| t == &sig.token_id) {
+                out.entries.push((sig.token_id, sig.price));
+            }
         }
+        let sibling_token: Option<&str> = ctx.markets.iter().find_map(|m| {
+            if m.up_token_id == token {
+                Some(m.down_token_id.as_str())
+            } else if m.down_token_id == token {
+                Some(m.up_token_id.as_str())
+            } else {
+                None
+            }
+        });
         for intent in self.inner.take_exit_intents() {
-            if intent.token_id == token {
+            let is_merge = intent.reason.eq_ignore_ascii_case("merge");
+            if intent.token_id == token
+                || (is_merge && sibling_token == Some(intent.token_id.as_str()))
+            {
                 out.exit_reasons.push(intent.reason);
             }
         }
@@ -163,9 +201,18 @@ const TWIN_SHARES: Decimal = dec!(10);
 /// A virtual position opened by a twin, priced by the shared exit policy.
 #[derive(Debug, Clone)]
 struct TwinPosition {
+    /// True execution fill price (never inflated by friction penalties so exit
+    /// stop thresholds and excursion telemetry remain distortion-free).
     entry_price: Decimal,
     entry_fee_usd: Decimal,
+    /// Calibrated microstructure friction cost (taker shortfall or maker 5s
+    /// adverse markout) deducted cleanly at PnL realization rather than
+    /// inflating `entry_price` into phantom stop-outs.
+    entry_friction_usd: Decimal,
     shares: Decimal,
+    condition_id: String,
+    direction: String,
+    round_slot: i64,
     entered_at_ms: i64,
     expires_at_ms: i64,
     mfe: Decimal,
@@ -273,6 +320,8 @@ pub struct TwinReplay {
     twin: EngineStrategyShadow,
     entry_maker: bool,
     holds_to_settlement: bool,
+    is_pair_strategy: bool,
+    smart_route_taker_upgrade: bool,
     exit_cfg: ExitConfig,
     open: HashMap<String, TwinPosition>,
     /// (exit_ms, net_pnl) of closed virtual trades, oldest first.
@@ -297,11 +346,19 @@ impl TwinReplay {
     pub fn new(twin: Box<dyn EngineStrategy>, exit_cfg: &ExitConfig) -> Self {
         let entry_maker = twin.entry_maker();
         let holds_to_settlement = twin.holds_to_settlement();
+        let is_pair_strategy = twin.name().starts_with("pair_") || twin.atomic_batch();
+        let effective_exit_cfg = if holds_to_settlement {
+            exit_cfg.holder_view()
+        } else {
+            exit_cfg.clone()
+        };
         Self {
             twin: EngineStrategyShadow::new(twin),
             entry_maker,
             holds_to_settlement,
-            exit_cfg: exit_cfg.clone(),
+            is_pair_strategy,
+            smart_route_taker_upgrade: false,
+            exit_cfg: effective_exit_cfg,
             open: HashMap::new(),
             trades: VecDeque::new(),
             closed_details: VecDeque::new(),
@@ -317,6 +374,12 @@ impl TwinReplay {
 
     pub fn set_exec_delay_ms(&mut self, delay_ms: i64) {
         self.exec_delay_ms = delay_ms.max(0);
+    }
+
+    /// Mirror live Smart-Route Maker-to-Taker execution upgrade for eligible
+    /// high-probability narrow-spread maker strategies when auto-route is on.
+    pub fn set_smart_route_taker_upgrade(&mut self, enabled: bool) {
+        self.smart_route_taker_upgrade = enabled;
     }
 
     /// Inject live-calibrated Taker implementation shortfall and passive Maker
@@ -350,6 +413,156 @@ impl TwinReplay {
         self.open.len()
     }
 
+    fn market_meta_for(
+        markets: &[CryptoMarket],
+        token_id: &str,
+        fallback_slot: i64,
+    ) -> (String, String, i64) {
+        for m in markets {
+            if m.up_token_id == token_id {
+                return (m.condition_id.clone(), "up".to_string(), m.round_slot);
+            }
+            if m.down_token_id == token_id {
+                return (m.condition_id.clone(), "down".to_string(), m.round_slot);
+            }
+        }
+        (String::new(), "up".to_string(), fallback_slot)
+    }
+
+    fn held_positions_view(&self) -> Vec<super::HeldPosition> {
+        let strat = self.twin.name();
+        self.open
+            .iter()
+            .map(|(token_id, pos)| super::HeldPosition {
+                strategy: strat.clone(),
+                account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.to_string(),
+                condition_id: pos.condition_id.clone(),
+                token_id: token_id.clone(),
+                direction: pos.direction.clone(),
+                shares: pos.shares.to_string(),
+                entry_price: pos.entry_price.to_string(),
+                round_slot: pos.round_slot,
+            })
+            .collect()
+    }
+
+    fn should_upgrade_maker_to_taker(
+        &self,
+        book: &OrderbookSnapshot,
+        limit_price: Decimal,
+        time_left_sec: i64,
+    ) -> Option<Decimal> {
+        if !self.smart_route_taker_upgrade
+            || !self.entry_maker
+            || self.is_pair_strategy
+            || limit_price < crate::spot_panic::SMART_ROUTE_HIGH_PROB_FLOOR
+        {
+            return None;
+        }
+        let name = self.twin.name();
+        if !name.ends_with("_maker") || name.contains("market_maker") {
+            return None;
+        }
+        if self.taker_slippage_penalty > crate::sre::TAKER_UPGRADE_SUPPRESS_THRESHOLD {
+            return None;
+        }
+        if book.best_bid <= Decimal::ZERO || book.best_ask <= Decimal::ZERO {
+            return None;
+        }
+        let spread = book.best_ask - book.best_bid;
+        let price_cap = if time_left_sec > crate::spot_panic::SMART_ROUTE_LATE_LOCKIN_SEC {
+            crate::spot_panic::SMART_ROUTE_EARLY_HIGH_PRICE_CAP
+        } else {
+            dec!(0.97)
+        };
+        let max_cross = (limit_price + crate::spot_panic::SMART_ROUTE_MAX_SPREAD).min(price_cap);
+        if spread > crate::spot_panic::SMART_ROUTE_MAX_SPREAD || book.best_ask > max_cross {
+            return None;
+        }
+        let vwap = executable_ask_for_size(book, max_cross, TWIN_SHARES)?;
+        if (vwap - book.best_ask).max(Decimal::ZERO) > crate::spot_panic::SMART_ROUTE_MAX_IMPACT {
+            return None;
+        }
+        Some(max_cross)
+    }
+
+    /// Complete-set pair merge: burns matched UP + DOWN shares of the same
+    /// condition into $1.00 collateral at 0% exit fee, leaving any unpaired
+    /// remainder open for settlement (never market-dumping a single leg).
+    fn try_merge_pair(&mut self, token: &str, now_ms: i64) -> bool {
+        let Some(cond_id) = self
+            .open
+            .get(token)
+            .map(|p| p.condition_id.clone())
+            .filter(|c| !c.is_empty())
+        else {
+            return false;
+        };
+        let Some(other_token) = self
+            .open
+            .iter()
+            .find(|(t, p)| {
+                t.as_str() != token && p.condition_id == cond_id && p.shares > Decimal::ZERO
+            })
+            .map(|(t, _)| t.clone())
+        else {
+            return false;
+        };
+        let (shares_a, shares_b) = match (self.open.get(token), self.open.get(&other_token)) {
+            (Some(a), Some(b)) => (a.shares, b.shares),
+            _ => return false,
+        };
+        let paired = shares_a.min(shares_b);
+        if paired <= Decimal::ZERO {
+            return false;
+        }
+        let pos_a = self.open.get(token).cloned().unwrap();
+        let pos_b = self.open.get(&other_token).cloned().unwrap();
+        // Conserve exact $1.00 complete-set collateral across both legs:
+        // exit_a + exit_b == 1.00, and combined gross == (1.00 - entry_a - entry_b) * paired.
+        let half_surplus = (Decimal::ONE - pos_a.entry_price - pos_b.entry_price) / Decimal::TWO;
+        let exit_a = (pos_a.entry_price + half_surplus).clamp(Decimal::ZERO, Decimal::ONE);
+        let exit_b = (Decimal::ONE - exit_a).clamp(Decimal::ZERO, Decimal::ONE);
+
+        for (tok, pos, exit_px) in [
+            (token.to_string(), pos_a, exit_a),
+            (other_token.clone(), pos_b, exit_b),
+        ] {
+            let ratio = if pos.shares > Decimal::ZERO {
+                paired / pos.shares
+            } else {
+                Decimal::ONE
+            };
+            let leg_fee = pos.entry_fee_usd * ratio;
+            let leg_friction = pos.entry_friction_usd * ratio;
+            let gross = (exit_px - pos.entry_price) * paired;
+            let net_pnl = gross - leg_fee - leg_friction;
+            self.trades.push_back((now_ms, net_pnl));
+            self.closed_details.push_back(ClosedTwinTrade {
+                exit_ms: now_ms,
+                token_id: tok.clone(),
+                entry_price: pos.entry_price,
+                exit_price: exit_px,
+                net_pnl,
+                hold_sec: (now_ms - pos.entered_at_ms).max(0) / 1000,
+                mfe: pos.mfe,
+                mae: pos.mae,
+            });
+            if let Some(live) = self.open.get_mut(&tok) {
+                if paired >= live.shares {
+                    self.open.remove(&tok);
+                    self.pending_exits.remove(&tok);
+                } else {
+                    let rem_ratio = (live.shares - paired) / live.shares;
+                    live.shares -= paired;
+                    live.entry_fee_usd *= rem_ratio;
+                    live.entry_friction_usd *= rem_ratio;
+                }
+            }
+        }
+        true
+    }
+
     pub fn on_round(
         &mut self,
         markets: &[CryptoMarket],
@@ -381,16 +594,22 @@ impl TwinReplay {
                         Decimal::ZERO
                     };
                     let gross = (settle_px - pos.entry_price) * pos.shares;
-                    (settle_px, gross - pos.entry_fee_usd)
+                    (
+                        settle_px,
+                        gross - pos.entry_fee_usd - pos.entry_friction_usd,
+                    )
                 }
                 Some(bid) if bid > Decimal::ZERO => {
                     let gross = (bid - pos.entry_price) * pos.shares;
                     let exit_fee = taker_fee_pct(bid) / Decimal::ONE_HUNDRED * bid * pos.shares;
-                    (bid, gross - pos.entry_fee_usd - exit_fee)
+                    (
+                        bid,
+                        gross - pos.entry_fee_usd - pos.entry_friction_usd - exit_fee,
+                    )
                 }
                 _ => (
                     Decimal::ZERO,
-                    -(pos.entry_price * pos.shares + pos.entry_fee_usd),
+                    -(pos.entry_price * pos.shares + pos.entry_fee_usd + pos.entry_friction_usd),
                 ),
             };
             self.trades.push_back((now_ms, pnl));
@@ -417,6 +636,8 @@ impl TwinReplay {
         if let Some(bid) = executable_bid_for_size(ctx.book, TWIN_SHARES) {
             self.last_bids.insert(token.to_string(), bid);
         }
+
+        let mut filled_this_tick = false;
 
         // Advance any resting passive Maker order under strict TradeThrough
         // physics (`best_ask < limit_price`, 0% maker fee, arrival-time post-only
@@ -475,21 +696,28 @@ impl TwinReplay {
                     };
                     if fillable_shares > Decimal::ZERO {
                         self.resting_makers.remove(token);
-                        let eff_entry = (maker.limit_price + self.maker_adverse_markout_penalty)
-                            .min(dec!(0.99));
+                        let (condition_id, direction, round_slot) =
+                            Self::market_meta_for(ctx.markets, token, ctx.round_slot);
+                        let entry_friction_usd =
+                            self.maker_adverse_markout_penalty * fillable_shares;
                         self.open.insert(
                             token.to_string(),
                             TwinPosition {
-                                entry_price: eff_entry,
+                                entry_price: maker.limit_price,
                                 entry_fee_usd: Decimal::ZERO,
+                                entry_friction_usd,
                                 shares: fillable_shares,
+                                condition_id,
+                                direction,
+                                round_slot,
                                 entered_at_ms: ctx.now_ms,
                                 expires_at_ms: maker.expires_at_ms,
                                 mfe: Decimal::ZERO,
                                 mae: Decimal::ZERO,
-                                state: ExitState::new(eff_entry, ctx.now_ms),
+                                state: ExitState::new(maker.limit_price, ctx.now_ms),
                             },
                         );
+                        filled_this_tick = true;
                     }
                 }
             }
@@ -507,58 +735,116 @@ impl TwinReplay {
                 let eff_fill = (fill_price + self.taker_slippage_penalty).min(dec!(0.99));
                 let entry_fee_usd =
                     taker_fee_pct(eff_fill) / Decimal::ONE_HUNDRED * eff_fill * TWIN_SHARES;
+                let entry_friction_usd = (eff_fill - fill_price).max(Decimal::ZERO) * TWIN_SHARES;
+                let (condition_id, direction, round_slot) =
+                    Self::market_meta_for(ctx.markets, token, ctx.round_slot);
                 self.open.insert(
                     token.to_string(),
                     TwinPosition {
-                        entry_price: eff_fill,
+                        entry_price: fill_price,
                         entry_fee_usd,
+                        entry_friction_usd,
                         shares: TWIN_SHARES,
+                        condition_id,
+                        direction,
+                        round_slot,
                         entered_at_ms: ctx.now_ms,
                         expires_at_ms: inflight.expires_at_ms,
                         mfe: Decimal::ZERO,
                         mae: Decimal::ZERO,
-                        state: ExitState::new(eff_fill, ctx.now_ms),
+                        state: ExitState::new(fill_price, ctx.now_ms),
                     },
                 );
+                filled_this_tick = true;
             }
         }
 
-        if let Some(pos) = self.open.get_mut(token) {
-            if ctx.book.best_bid > Decimal::ZERO {
-                let excursion = ctx.book.best_bid - pos.entry_price;
-                if excursion > pos.mfe {
-                    pos.mfe = excursion;
+        // Never fall straight through from an entry fill into exit evaluation
+        // on the exact same tick (eliminates impossible zero-millisecond
+        // entry-then-stop-out self-poisoning).
+        if filled_this_tick {
+            return false;
+        }
+
+        if self.open.contains_key(token) {
+            let pos_cond = self
+                .open
+                .get(token)
+                .map(|p| p.condition_id.clone())
+                .unwrap_or_default();
+            let has_opposite_leg = !pos_cond.is_empty()
+                && self
+                    .open
+                    .iter()
+                    .any(|(t, other)| t.as_str() != token && other.condition_id == pos_cond);
+            let is_pair_protected = self.is_pair_strategy || has_opposite_leg;
+
+            let policy_exit = if let Some(pos) = self.open.get_mut(token) {
+                if ctx.book.best_bid > Decimal::ZERO {
+                    let excursion = ctx.book.best_bid - pos.entry_price;
+                    if excursion > pos.mfe {
+                        pos.mfe = excursion;
+                    }
+                    if excursion < pos.mae {
+                        pos.mae = excursion;
+                    }
                 }
-                if excursion < pos.mae {
-                    pos.mae = excursion;
+                update_exit_state(
+                    &mut pos.state,
+                    pos.entry_price,
+                    Some(ctx.book),
+                    ctx.now_ms,
+                    &self.exit_cfg,
+                );
+                if is_pair_protected {
+                    false
+                } else {
+                    let time_left = (pos.expires_at_ms - ctx.now_ms) / 1000;
+                    let hold = (ctx.now_ms - pos.entered_at_ms).max(0) / 1000;
+                    decide_exit(ExitTickInput {
+                        entry_price: pos.entry_price,
+                        book: Some(ctx.book),
+                        fallback_price: Some(ctx.book.mid_price),
+                        time_left_sec: time_left,
+                        hold_sec: hold,
+                        state: &pos.state,
+                        now_ms: ctx.now_ms,
+                        cfg: &self.exit_cfg,
+                    })
+                    .is_some()
                 }
-            }
-            update_exit_state(
-                &mut pos.state,
-                pos.entry_price,
-                Some(ctx.book),
-                ctx.now_ms,
-                &self.exit_cfg,
-            );
-            let time_left = (pos.expires_at_ms - ctx.now_ms) / 1000;
-            let hold = (ctx.now_ms - pos.entered_at_ms).max(0) / 1000;
-            let policy_exit = decide_exit(ExitTickInput {
-                entry_price: pos.entry_price,
-                book: Some(ctx.book),
-                fallback_price: Some(ctx.book.mid_price),
-                time_left_sec: time_left,
-                hold_sec: hold,
-                state: &pos.state,
-                now_ms: ctx.now_ms,
-                cfg: &self.exit_cfg,
-            })
-            .is_some();
-            let (twin_res, twin_panicked) = catch(&mut self.twin, ctx);
-            let twin_exit = !twin_res.exit_reasons.is_empty();
+            } else {
+                false
+            };
+
+            let held_view = self.held_positions_view();
+            let (twin_res, twin_panicked) = catch_with_positions(&mut self.twin, ctx, &held_view);
             if twin_panicked {
                 return true;
             }
-            if policy_exit || twin_exit {
+            // Pair-collection strategies emit `reason = "merge"` on every tick
+            // once armed. Like the live kernel, intercept `"merge"` BEFORE the
+            // sell ladder: merge complete UP+DOWN pairs into $1.00 collateral,
+            // and leave single-leg remainders open instead of market-dumping.
+            let wants_merge = twin_res
+                .exit_reasons
+                .iter()
+                .any(|r| r.eq_ignore_ascii_case("merge"));
+            let twin_sell_exit = twin_res
+                .exit_reasons
+                .iter()
+                .any(|r| !r.eq_ignore_ascii_case("merge"));
+
+            if wants_merge {
+                self.try_merge_pair(token, ctx.now_ms);
+                if !self.open.contains_key(token) {
+                    return false;
+                }
+            }
+            // Register any sibling/gap-fill entry emitted while holding this leg.
+            self.enqueue_candidate_entries(ctx, &twin_res.entries);
+
+            if policy_exit || twin_sell_exit {
                 if self.exec_delay_ms > 0 {
                     self.pending_exits
                         .entry(token.to_string())
@@ -571,29 +857,24 @@ impl TwinReplay {
                 .pending_exits
                 .get(token)
                 .is_some_and(|t| ctx.now_ms >= *t);
-            if exit_due && let Some(exit_price) = executable_bid_for_size(ctx.book, pos.shares) {
-                let (entry, entry_fee, shares, entered_at, mfe, mae) = (
-                    pos.entry_price,
-                    pos.entry_fee_usd,
-                    pos.shares,
-                    pos.entered_at_ms,
-                    pos.mfe,
-                    pos.mae,
-                );
-                let gross = (exit_price - entry) * shares;
+            if exit_due
+                && let Some(pos) = self.open.get(token).cloned()
+                && let Some(exit_price) = executable_bid_for_size(ctx.book, pos.shares)
+            {
+                let gross = (exit_price - pos.entry_price) * pos.shares;
                 let exit_fee =
-                    taker_fee_pct(exit_price) / Decimal::ONE_HUNDRED * exit_price * shares;
-                let net_pnl = gross - entry_fee - exit_fee;
+                    taker_fee_pct(exit_price) / Decimal::ONE_HUNDRED * exit_price * pos.shares;
+                let net_pnl = gross - pos.entry_fee_usd - pos.entry_friction_usd - exit_fee;
                 self.trades.push_back((ctx.now_ms, net_pnl));
                 self.closed_details.push_back(ClosedTwinTrade {
                     exit_ms: ctx.now_ms,
                     token_id: token.to_string(),
-                    entry_price: entry,
+                    entry_price: pos.entry_price,
                     exit_price,
                     net_pnl,
-                    hold_sec: (ctx.now_ms - entered_at).max(0) / 1000,
-                    mfe,
-                    mae,
+                    hold_sec: (ctx.now_ms - pos.entered_at_ms).max(0) / 1000,
+                    mfe: pos.mfe,
+                    mae: pos.mae,
                 });
                 self.open.remove(token);
                 self.pending_exits.remove(token);
@@ -601,16 +882,42 @@ impl TwinReplay {
             return false;
         }
 
-        let (res, panicked) = catch(&mut self.twin, ctx);
-        if let Some(entry) = res.entry {
-            let expires_at_ms = ctx.now_ms + ctx.time_left_sec.max(0) * 1000;
-            if self.entry_maker {
+        let held_view = self.held_positions_view();
+        let (res, panicked) = catch_with_positions(&mut self.twin, ctx, &held_view);
+        self.enqueue_candidate_entries(ctx, &res.entries);
+        panicked
+    }
+
+    fn enqueue_candidate_entries(
+        &mut self,
+        ctx: &ShadowTickCtx<'_>,
+        entries: &[(String, Decimal)],
+    ) {
+        let expires_at_ms = ctx.now_ms + ctx.time_left_sec.max(0) * 1000;
+        for (sig_token, sig_price) in entries {
+            let entry = *sig_price;
+            if entry <= Decimal::ZERO || self.open.contains_key(sig_token) {
+                continue;
+            }
+            let book = if sig_token == ctx.token_id {
+                ctx.book
+            } else if let Some(cached) = self.twin.book_for(sig_token) {
+                cached
+            } else {
+                continue;
+            };
+            let upgraded_taker_cap =
+                self.should_upgrade_maker_to_taker(book, entry, ctx.time_left_sec);
+            let use_maker = self.entry_maker && upgraded_taker_cap.is_none();
+            let eff_limit = upgraded_taker_cap.unwrap_or(entry);
+
+            if use_maker {
                 // Post-only passive Maker: only rest strictly below best_ask
                 // (crossing bids would be rejected WouldCross on Polymarket).
-                let post_only_ok = ctx.book.best_ask <= Decimal::ZERO || entry < ctx.book.best_ask;
-                if post_only_ok && entry > Decimal::ZERO {
+                let post_only_ok = book.best_ask <= Decimal::ZERO || entry < book.best_ask;
+                if post_only_ok {
                     self.resting_makers
-                        .entry(token.to_string())
+                        .entry(sig_token.clone())
                         .or_insert(RestingMakerEntry {
                             limit_price: entry,
                             placed_at_ms: ctx.now_ms,
@@ -622,32 +929,38 @@ impl TwinReplay {
                 }
             } else if self.exec_delay_ms > 0 {
                 self.pending_entries
-                    .entry(token.to_string())
+                    .entry(sig_token.clone())
                     .or_insert(InflightEntry {
-                        limit_price: entry,
+                        limit_price: eff_limit,
                         execute_at_ms: ctx.now_ms + self.exec_delay_ms,
                         expires_at_ms,
                     });
-            } else if let Some(fill_price) = executable_ask_for_size(ctx.book, entry, TWIN_SHARES) {
+            } else if let Some(fill_price) = executable_ask_for_size(book, eff_limit, TWIN_SHARES) {
                 let eff_fill = (fill_price + self.taker_slippage_penalty).min(dec!(0.99));
                 let entry_fee_usd =
                     taker_fee_pct(eff_fill) / Decimal::ONE_HUNDRED * eff_fill * TWIN_SHARES;
+                let entry_friction_usd = (eff_fill - fill_price).max(Decimal::ZERO) * TWIN_SHARES;
+                let (condition_id, direction, round_slot) =
+                    Self::market_meta_for(ctx.markets, sig_token, ctx.round_slot);
                 self.open.insert(
-                    token.to_string(),
+                    sig_token.clone(),
                     TwinPosition {
-                        entry_price: eff_fill,
+                        entry_price: fill_price,
                         entry_fee_usd,
+                        entry_friction_usd,
                         shares: TWIN_SHARES,
+                        condition_id,
+                        direction,
+                        round_slot,
                         entered_at_ms: ctx.now_ms,
                         expires_at_ms,
                         mfe: Decimal::ZERO,
                         mae: Decimal::ZERO,
-                        state: ExitState::new(eff_fill, ctx.now_ms),
+                        state: ExitState::new(fill_price, ctx.now_ms),
                     },
                 );
             }
         }
-        panicked
     }
 
     /// Drop closed trades older than the window and return a snapshot of the
@@ -687,7 +1000,17 @@ impl TwinReplay {
 /// quarantine a permanently panicking twin (KI-23) instead of re-ticking it
 /// forever, silently.
 pub fn catch(twin: &mut EngineStrategyShadow, ctx: &ShadowTickCtx<'_>) -> (ShadowTickResult, bool) {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| twin.on_tick(ctx))) {
+    catch_with_positions(twin, ctx, &[])
+}
+
+pub fn catch_with_positions(
+    twin: &mut EngineStrategyShadow,
+    ctx: &ShadowTickCtx<'_>,
+    held: &[super::HeldPosition],
+) -> (ShadowTickResult, bool) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        twin.on_tick_with_positions(ctx, held)
+    })) {
         Ok(res) => (res, false),
         Err(_) => (ShadowTickResult::default(), true),
     }
@@ -1348,6 +1671,277 @@ mod tests {
             mk_clean - mk_adverse,
             dec!(0.30),
             "0.03 maker adverse markout on 10 shares must reduce shadow settlement PnL by exactly 0.30"
+        );
+    }
+
+    #[test]
+    fn holder_twin_uses_holder_view_and_friction_does_not_trigger_phantom_zero_second_stop() {
+        let m = market("t", "t-dn");
+        let mut rp = TwinReplay::new(
+            Box::new(MakerStubStrategy {
+                token: "t".to_string(),
+                bid: dec!(0.50),
+            }),
+            &ExitConfig::default(),
+        );
+        // Heavy calibrated adverse markout penalty (0.04) must reduce realized PnL
+        // cleanly without inflating entry_price or triggering a 12% non-holder stop.
+        rp.set_execution_friction(Decimal::ZERO, dec!(0.04));
+
+        // 1. Place resting maker bid at 0.50 while ask = 0.51.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.49, 100)], &[(0.51, 100)]),
+            1,
+            180,
+            1_000,
+        ));
+        assert_eq!(rp.open_positions(), 0);
+
+        // 2. Trade-through fills at 0.50 while bid is 0.43 (-14% below 0.50;
+        //    under non-holder 12% stop OR inflated entry 0.54 this used to
+        //    stop out immediately at holdSec = 0).
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.43, 100)], &[(0.49, 100)]),
+            1,
+            179,
+            2_000,
+        ));
+        assert_eq!(rp.open_positions(), 1, "must stay open on fill tick");
+        assert_eq!(rp.closed_trades(), 0, "must never 0s stop-out on fill tick");
+
+        // 3. Next tick at bid = 0.42 (-16% drawdown): still inside holder_view 60% stop.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.42, 100)], &[(0.44, 100)]),
+            1,
+            150,
+            10_000,
+        ));
+        assert_eq!(
+            rp.open_positions(),
+            1,
+            "holds_to_settlement twin must apply holder_view (60% stop), not 12% non-holder stop"
+        );
+
+        // 4. Rebounds and settles at $1.00; net PnL deducts exact 0.04 * 10 = 0.40 friction.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.95, 100)], &[(0.97, 100)]),
+            1,
+            10,
+            80_000,
+        ));
+        rp.on_round(&[], &[], 90_000);
+        let details = rp.take_closed_details();
+        assert_eq!(details.len(), 1);
+        assert_eq!(
+            details[0].entry_price,
+            dec!(0.50),
+            "authentic fill price preserved"
+        );
+        assert_eq!(details[0].exit_price, Decimal::ONE);
+        assert_eq!(
+            details[0].net_pnl,
+            (Decimal::ONE - dec!(0.50)) * TWIN_SHARES - dec!(0.40),
+            "friction deducted at PnL realization without distorting stop price"
+        );
+    }
+
+    #[test]
+    fn pair_strategy_merge_intent_never_dumps_single_leg_and_merges_complete_set() {
+        struct PairMergeStub {
+            armed: bool,
+        }
+        impl EngineStrategy for PairMergeStub {
+            fn name(&self) -> &str {
+                "pair_tight_5m_maker"
+            }
+            fn entry_maker(&self) -> bool {
+                true
+            }
+            fn holds_to_settlement(&self) -> bool {
+                true
+            }
+            fn atomic_batch(&self) -> bool {
+                true
+            }
+            fn on_book(&mut self, _: &str, _: &OrderbookSnapshot, _: i64) {}
+            fn on_round(&mut self, _: i64, _: i64, _: i64) {
+                self.armed = false;
+            }
+            fn find_candidates(&mut self, ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+                if self.armed {
+                    return Vec::new();
+                }
+                self.armed = true;
+                let m = &ctx.markets()[0];
+                vec![
+                    TradeSignal {
+                        strategy: self.name().into(),
+                        account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.into(),
+                        asset: "BTC".into(),
+                        direction: SignalDirection::Up,
+                        token_id: m.up_token_id.clone(),
+                        condition_id: m.condition_id.clone(),
+                        price: dec!(0.47),
+                        shares: None,
+                        reason: "pair-up".into(),
+                        pair: None,
+                    },
+                    TradeSignal {
+                        strategy: self.name().into(),
+                        account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.into(),
+                        asset: "BTC".into(),
+                        direction: SignalDirection::Down,
+                        token_id: m.down_token_id.clone(),
+                        condition_id: m.condition_id.clone(),
+                        price: dec!(0.48),
+                        shares: None,
+                        reason: "pair-dn".into(),
+                        pair: None,
+                    },
+                ]
+            }
+            fn take_exit_intents(&mut self) -> Vec<StrategyExitIntent> {
+                if !self.armed {
+                    return Vec::new();
+                }
+                vec![
+                    StrategyExitIntent {
+                        token_id: "t-up".into(),
+                        reason: "merge".into(),
+                        account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.into(),
+                        use_maker: false,
+                        exit_price: None,
+                    },
+                    StrategyExitIntent {
+                        token_id: "t-dn".into(),
+                        reason: "merge".into(),
+                        account_id: blitzkrieg_market_api::DEFAULT_ACCOUNT_ID.into(),
+                        use_maker: false,
+                        exit_price: None,
+                    },
+                ]
+            }
+        }
+
+        let m = market("t-up", "t-dn");
+        let mut rp = TwinReplay::new(
+            Box::new(PairMergeStub { armed: false }),
+            &ExitConfig::default(),
+        );
+        let seeds = vec![
+            ("t-up".to_string(), book(&[(0.46, 100)], &[(0.48, 100)])),
+            ("t-dn".to_string(), book(&[(0.47, 100)], &[(0.49, 100)])),
+        ];
+        rp.on_round(std::slice::from_ref(&m), &seeds, 0);
+
+        // 1. First tick arms BOTH UP (0.47) and DOWN (0.48) resting maker quotes.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t-up",
+            &book(&[(0.46, 100)], &[(0.48, 100)]),
+            1,
+            260,
+            1_000,
+        ));
+        assert_eq!(rp.open_positions(), 0);
+
+        // 2. UP leg fills via trade-through (ask 0.46 < 0.47); DOWN not filled yet.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t-up",
+            &book(&[(0.45, 100)], &[(0.46, 100)]),
+            1,
+            255,
+            2_000,
+        ));
+        assert_eq!(rp.open_positions(), 1);
+        assert_eq!(
+            rp.closed_trades(),
+            0,
+            "single leg must not dump on fill tick"
+        );
+
+        // 3. Subsequent UP tick emits `reason = "merge"` while only UP is open -> MUST NOT sell!
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t-up",
+            &book(&[(0.40, 100)], &[(0.42, 100)]),
+            1,
+            250,
+            5_000,
+        ));
+        assert_eq!(
+            rp.open_positions(),
+            1,
+            "merge intent with only one leg open must be a no-op, never a market sell"
+        );
+        assert_eq!(rp.closed_trades(), 0);
+
+        // 4. DOWN leg fills via trade-through (ask 0.47 < 0.48) -> now both legs open!
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t-dn",
+            &book(&[(0.46, 100)], &[(0.47, 100)]),
+            1,
+            245,
+            8_000,
+        ));
+        assert_eq!(rp.open_positions(), 2);
+
+        // 5. Next tick emits `reason = "merge"` -> merges complete set at $1.00 (0% exit fee)!
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t-up",
+            &book(&[(0.44, 100)], &[(0.46, 100)]),
+            1,
+            240,
+            10_000,
+        ));
+        assert_eq!(rp.open_positions(), 0, "both legs merged cleanly");
+        let details = rp.take_closed_details();
+        assert_eq!(details.len(), 2);
+        let total_pnl: Decimal = details.iter().map(|d| d.net_pnl).sum();
+        assert_eq!(
+            total_pnl,
+            (Decimal::ONE - dec!(0.47) - dec!(0.48)) * TWIN_SHARES,
+            "complete-set pair merge locks exact $1.00 - 0.95 = +$0.50 profit on 10 pairs"
+        );
+        assert!(details.iter().all(|d| d.net_pnl > Decimal::ZERO));
+    }
+
+    #[test]
+    fn smart_route_taker_upgrade_mirrors_live_cross_for_high_prob_maker_twin() {
+        let m = market("t", "t-dn");
+        let mut rp = TwinReplay::new(
+            Box::new(MakerStubStrategy {
+                token: "t".to_string(),
+                bid: dec!(0.85),
+            }),
+            &ExitConfig::default(),
+        );
+        rp.set_smart_route_taker_upgrade(true);
+
+        // Narrow spread (0.85/0.86) and price >= 0.80 -> mirrors live Smart-Route Taker fill immediately.
+        rp.on_tick(&tick_ctx(
+            std::slice::from_ref(&m),
+            "t",
+            &book(&[(0.85, 100)], &[(0.86, 100)]),
+            1,
+            90,
+            1_000,
+        ));
+        assert_eq!(
+            rp.open_positions(),
+            1,
+            "eligible high-prob narrow-spread maker twin must mirror live Smart-Route Taker fill"
         );
     }
 }

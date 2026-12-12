@@ -117,9 +117,12 @@ impl Core {
                         .on_raw_spot(base_asset, *price, now_ms);
                     if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
                         self.spot_panic_guard.on_spot(base_asset, *price, now_ms);
-                    }
-                    if !self.replay_sched() {
                         self.hedge_regime_guard.on_spot(base_asset, *price, now_ms);
+                        self.hedge_regime_guard.on_macro_stress(
+                            self.spot_panic_guard.level(),
+                            self.spot_panic_guard.last_reason(),
+                            now_ms,
+                        );
                         self.cancel_adverse_spot_makers(base_asset, now_ms);
                     }
                 } else {
@@ -128,13 +131,15 @@ impl Core {
                     if !self
                         .fair_value_engine
                         .has_fresh_raw_spot(base_asset, now_ms)
+                        && (!self.replay_sched() || self.spot_panic_guard.auto_route_enabled())
                     {
-                        if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
-                            self.spot_panic_guard.on_spot(base_asset, *price, now_ms);
-                        }
-                        if !self.replay_sched() {
-                            self.hedge_regime_guard.on_spot(base_asset, *price, now_ms);
-                        }
+                        self.spot_panic_guard.on_spot(base_asset, *price, now_ms);
+                        self.hedge_regime_guard.on_spot(base_asset, *price, now_ms);
+                        self.hedge_regime_guard.on_macro_stress(
+                            self.spot_panic_guard.level(),
+                            self.spot_panic_guard.last_reason(),
+                            now_ms,
+                        );
                     }
                 }
                 // 探针：spot 源仍在更新（信号失效监控的"活着"信号）；
@@ -407,15 +412,15 @@ impl Core {
                 if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
                     self.spot_panic_guard
                         .on_book_bids(token_id, bids, *event_ms);
-                }
-                if !self.replay_sched()
-                    && let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks)
-                {
-                    let asset = self.books_asset(token_id).unwrap_or_default();
-                    let mid = (best_bid + best_ask) / Decimal::TWO;
-                    self.hedge_regime_guard
-                        .on_book_mid(&asset, token_id, mid, *event_ms);
-                    self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
+                    if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
+                        let asset = self.books_asset(token_id).unwrap_or_default();
+                        let mid = (best_bid + best_ask) / Decimal::TWO;
+                        self.hedge_regime_guard
+                            .on_book_mid(&asset, token_id, mid, *event_ms);
+                        if !self.replay_sched() {
+                            self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
+                        }
+                    }
                 }
                 if let Some(book) = self.books.get_mut(token_id) {
                     book.prev_best_ask_size = book.best_ask_size();
@@ -454,15 +459,17 @@ impl Core {
                     if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
                         self.spot_panic_guard
                             .on_book_bids(token_id, bids, *event_ms);
-                    }
-                    if !self.replay_sched()
-                        && let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks)
-                    {
-                        let asset = self.books_asset(token_id).unwrap_or_default();
-                        let mid = (best_bid + best_ask) / Decimal::TWO;
-                        self.hedge_regime_guard
-                            .on_book_mid(&asset, token_id, mid, *event_ms);
-                        self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
+                        if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
+                            let asset = self.books_asset(token_id).unwrap_or_default();
+                            let mid = (best_bid + best_ask) / Decimal::TWO;
+                            self.hedge_regime_guard
+                                .on_book_mid(&asset, token_id, mid, *event_ms);
+                            if !self.replay_sched() {
+                                self.feed_slow_mm_book(
+                                    &asset, token_id, best_bid, best_ask, *event_ms,
+                                );
+                            }
+                        }
                     }
                     if let Some(book) = self.books.get_mut(token_id) {
                         book.prev_best_ask_size = book.best_ask_size();
@@ -495,7 +502,7 @@ impl Core {
             } => {
                 let bid = best_bid.filter(|b| *b > Decimal::ZERO);
                 let ask = best_ask.filter(|a| *a > Decimal::ZERO);
-                if !self.replay_sched()
+                if (!self.replay_sched() || self.spot_panic_guard.auto_route_enabled())
                     && let (Some(b), Some(a)) = (bid, ask)
                 {
                     let asset = self.books_asset(token_id).unwrap_or_default();
@@ -505,7 +512,9 @@ impl Core {
                         (b + a) / Decimal::TWO,
                         *event_ms,
                     );
-                    self.feed_slow_mm_book(&asset, token_id, b, a, *event_ms);
+                    if !self.replay_sched() {
+                        self.feed_slow_mm_book(&asset, token_id, b, a, *event_ms);
+                    }
                 }
                 // Only overwrite when we actually have a side (don't clobber a
                 // full book with an empty top-of-book update).

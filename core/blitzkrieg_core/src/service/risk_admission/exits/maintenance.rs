@@ -92,13 +92,12 @@ impl Core {
             if had_transition && self.spot_panic_guard.auto_route_enabled() {
                 self.last_auto_route_rebalance_ms = now_ms;
                 let _ = self.apply_auto_strategy_routing("regime_transition", now_ms);
-            } else if !self.replay_sched()
-                && self.spot_panic_guard.auto_route_enabled()
+            } else if self.spot_panic_guard.auto_route_enabled()
                 && now_ms > 0
-                && now_ms.saturating_sub(self.last_auto_route_rebalance_ms) >= 900_000
+                && now_ms.saturating_sub(self.last_auto_route_rebalance_ms) >= 30_000
             {
                 self.last_auto_route_rebalance_ms = now_ms;
-                let _ = self.apply_auto_strategy_routing("ev_rebalance", now_ms);
+                let _ = self.apply_auto_strategy_routing("micro_vol_rebalance", now_ms);
             }
             if let Some(reason) = self.spot_panic_guard.take_due_drain() {
                 let drain_all_non_close = self.spot_panic_guard.is_unsure();
@@ -150,10 +149,18 @@ impl Core {
                     let _ = self.run_daily_evolution_report(now_ms);
                 }
             }
-            // Hedge Market Regime Guard: monitor unpaired-leg cascade stress,
-            // advance cooldown hysteresis, emit regime transitions, and
-            // one-shot cancel resting FRESH opening pair_* BUY orders upon
-            // entering TrendShock (never cancelling gap-fill completion legs).
+        }
+        if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
+            // Hedge Market Regime Guard: couple macro SpotPanicGuard stress,
+            // monitor unpaired-leg cascade stress, advance cooldown hysteresis,
+            // emit regime transitions, and one-shot cancel resting FRESH
+            // opening pair_* BUY orders upon entering TrendShock or macro stress
+            // (never cancelling gap-fill completion legs).
+            self.hedge_regime_guard.on_macro_stress(
+                self.spot_panic_guard.level(),
+                self.spot_panic_guard.last_reason(),
+                now_ms,
+            );
             let hedge_open: Vec<_> = self
                 .positions
                 .open_positions()

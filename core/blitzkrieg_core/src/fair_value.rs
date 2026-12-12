@@ -169,9 +169,13 @@ impl AssetFairState {
                 let dt_sec = (dt_ms as f64) / 1_000.0;
                 let log_ret = (price / self.last_vol_price).ln();
                 // Do not floor zero-return ticks upward before EWMA accumulation;
-                // cap only the upper outlier bound and clamp `sigma_sec()` at read time.
+                // winsorize single-tick variance spikes at 4-sigma (16x current
+                // variance) so isolated raw-feed prints cannot blow up sigma_sec
+                // for minutes, while genuine volatility regimes ramp smoothly.
                 let max_v = MAX_SIGMA_PER_SQRT_SEC * MAX_SIGMA_PER_SQRT_SEC;
-                let inst_var_per_sec = ((log_ret * log_ret) / dt_sec).min(max_v);
+                let default_v = DEFAULT_SIGMA_PER_SQRT_SEC * DEFAULT_SIGMA_PER_SQRT_SEC;
+                let winsor_cap = (self.ewma_var_per_sec.max(default_v) * 16.0).min(max_v);
+                let inst_var_per_sec = ((log_ret * log_ret) / dt_sec).min(winsor_cap);
                 let decay = (-dt_sec * std::f64::consts::LN_2 / VOL_HALF_LIFE_SECS).exp();
                 self.ewma_var_per_sec =
                     decay * self.ewma_var_per_sec + (1.0 - decay) * inst_var_per_sec;
@@ -281,7 +285,6 @@ impl AssetFairState {
         {
             self.integral_ring.push_back((now_ms, price));
         } else if let Some(last) = self.integral_ring.back_mut() {
-            last.0 = now_ms;
             last.1 = price;
         }
         let cutoff = now_ms.saturating_sub(65_000);
@@ -616,7 +619,6 @@ impl AsianFairValueEngine {
         st.last_raw_price = Some(px);
         st.last_raw_ts_ms = now_ms;
         st.update_ewma_vol(px, now_ms);
-        st.update_basis(now_ms);
         let adj_px = px * (1.0 + st.basis_ewma);
         st.push_integral_sample(adj_px, now_ms);
 
@@ -633,7 +635,6 @@ impl AsianFairValueEngine {
             last.1 = last.1.min(px);
             last.2 = last.2.max(px);
             last.3 = px;
-            last.0 = now_ms;
         }
         let retain_cutoff = now_ms.saturating_sub(RAW_SPOT_FRESH_MS);
         while st
@@ -703,7 +704,20 @@ impl AsianFairValueEngine {
     /// Returns whether Quote Fade should immediately cancel a resting passive
     /// Maker quote on `(asset, is_up)` given trailing 2s adverse raw spot move.
     pub fn quote_fade_adverse_bps(&self, asset: &str, is_up: bool, now_ms: i64) -> Option<f64> {
-        if self.quote_fade_bps <= 0.0 {
+        self.quote_fade_adverse_bps_with_threshold(asset, is_up, self.quote_fade_bps, now_ms)
+    }
+
+    /// Evaluates 2-second adverse raw-spot move against a custom threshold (bps).
+    /// Allows tighter adverse-selection cancellation on high-price favorite makers
+    /// and fresh unpaired pair bids without changing the default `12 bps` threshold.
+    pub fn quote_fade_adverse_bps_with_threshold(
+        &self,
+        asset: &str,
+        is_up: bool,
+        threshold_bps: f64,
+        now_ms: i64,
+    ) -> Option<f64> {
+        if threshold_bps <= 0.0 {
             return None;
         }
         let key = asset.trim().to_ascii_uppercase();
@@ -732,7 +746,7 @@ impl AsianFairValueEngine {
         } else {
             0.0
         };
-        (adverse >= self.quote_fade_bps).then_some(adverse)
+        (adverse >= threshold_bps).then_some(adverse)
     }
 
     /// Analytical fat-tailed fair win probability for a default 5m binary Up/Down
@@ -1110,6 +1124,53 @@ mod tests {
             "tightened tail scale must produce a strictly more conservative high-prob estimate ({} vs {})",
             after.fair_prob,
             before.fair_prob
+        );
+    }
+
+    #[test]
+    fn raw_outlier_tick_is_winsorized_and_basis_tracks_at_twap_cadence() {
+        let mut fv = AsianFairValueEngine::default();
+        let slot = 5_700_000i64;
+        let t_open = slot * 300_000;
+
+        // Seed calm 1 Hz official TWAP and matching raw spot (zero basis).
+        for sec in 0..=30 {
+            let t = t_open + sec * 1_000;
+            let px = dec!(60000) + Decimal::from(sec % 2);
+            fv.on_twap_spot("BTC", px, t);
+            fv.on_raw_spot("BTC", px, t);
+        }
+        let calm_est = fv
+            .estimate_fair_prob("BTC", true, slot, 120, t_open + 30_000)
+            .expect("calm estimate available");
+
+        // Inject a single isolated +50 bps raw outlier print and immediate revert.
+        fv.on_raw_spot("BTC", dec!(60300), t_open + 31_000);
+        fv.on_raw_spot("BTC", dec!(60000), t_open + 32_000);
+        let after_est = fv
+            .estimate_fair_prob("BTC", true, slot, 120, t_open + 32_000)
+            .expect("post-outlier estimate available");
+        assert!(
+            after_est.sigma_sec < calm_est.sigma_sec * 2.0,
+            "single raw outlier must be winsorized instead of exploding sigma: before={} after={}",
+            calm_est.sigma_sec,
+            after_est.sigma_sec
+        );
+
+        // Rapid 20 Hz raw ticks ahead of lagging TWAP must not collapse basis_ewma.
+        let mut fv2 = AsianFairValueEngine::default();
+        fv2.on_twap_spot("ETH", dec!(3000), t_open + 1_000);
+        fv2.on_raw_spot("ETH", dec!(3000), t_open + 1_000);
+        for k in 1..=20 {
+            fv2.on_raw_spot("ETH", dec!(3006), t_open + 1_000 + k * 50); // +20 bps live move
+        }
+        let lead_est = fv2
+            .estimate_fair_prob("ETH", true, slot, 120, t_open + 2_000)
+            .expect("lead estimate available");
+        assert!(
+            lead_est.expected_twap > 3005.0,
+            "20Hz raw move must preserve full live lead without basis overshooting, got {}",
+            lead_est.expected_twap
         );
     }
 }

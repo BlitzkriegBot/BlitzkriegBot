@@ -734,3 +734,216 @@ fn core_high_conviction_gate_enforces_90pct_win_prob_l2_depth_and_10s_cliff_slee
         err_low.message
     );
 }
+
+#[test]
+fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_crash() {
+    let mut g = SpotPanicGuard::default();
+    let t0 = 1_700_000_000_000i64;
+    // Calm 3m range (~5 bps): only calm makers + fv + pair in Normal pool.
+    g.on_spot("BTC", dec!(60000), t0);
+    g.on_spot("BTC", dec!(60030), t0 + 30_000);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    assert_eq!(g.micro_vol_tier(t0 + 30_000), MicroVolTier::Calm);
+    let calm_pool = g.smart_route_target_pool(t0 + 30_000);
+    assert!(calm_pool.contains(&"calm_agree_5m_maker"));
+    assert!(calm_pool.contains(&"panic_swarm_5m_maker"));
+    assert!(!calm_pool.contains(&"calm_drift_5m_maker"));
+    assert!(!calm_pool.contains(&"elevated_dual_5m_maker"));
+
+    // 22 bps 3m range (below macro 100 bps Elevated threshold): keeps Normal
+    // high-conviction calm/swarm pool without injecting noisy elevated_* makers.
+    g.on_spot("BTC", dec!(60132), t0 + 60_000);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    assert_eq!(g.micro_vol_tier(t0 + 60_000), MicroVolTier::Elevated);
+    let elev_pool = g.smart_route_target_pool(t0 + 60_000);
+    assert!(elev_pool.contains(&"calm_dual_5m_maker"));
+    assert!(elev_pool.contains(&"panic_swarm_5m_maker"));
+    assert!(!elev_pool.contains(&"elevated_dual_5m_maker"));
+
+    // 32 bps 3m range (>= 28 bps Panic micro-vol, still below macro 200 bps Panic crash):
+    // activates panic_crush / panic_dual / panic_mom without halting calm books!
+    g.on_spot("BTC", dec!(60192), t0 + 90_000);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    assert_eq!(g.micro_vol_tier(t0 + 90_000), MicroVolTier::Panic);
+    let panic_pool = g.smart_route_target_pool(t0 + 90_000);
+    assert!(panic_pool.contains(&"panic_crush_5m_maker"));
+    assert!(panic_pool.contains(&"panic_dual_5m_maker"));
+    assert!(panic_pool.contains(&"panic_mom_5m_maker"));
+}
+
+#[test]
+fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentum() {
+    let mut g = SpotPanicGuard::default();
+    let t0 = 1_700_000_000_000i64;
+    // Steady upward trend (+5 bps over 60s, +1.5 bps over last 5s).
+    g.on_spot("BTC", dec!(60000), t0);
+    g.on_spot("BTC", dec!(60020), t0 + 55_000);
+    let t1 = t0 + 60_000;
+    g.on_spot("BTC", dec!(60030), t1);
+
+    // Tight book (2c spread), non-reversing 5s, >= 2bps 60s -> ADMITTED (including 0.80..0.93).
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "BTC",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.89),
+            Some(dec!(0.88)),
+            Some(dec!(0.90)),
+            90,
+            t1,
+        )
+        .is_none()
+    );
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "BTC",
+            "calm_dual_5m_maker",
+            true,
+            dec!(0.82),
+            Some(dec!(0.81)),
+            Some(dec!(0.83)),
+            90,
+            t1,
+        )
+        .is_none()
+    );
+
+    // Asymmetric tail (> 0.93 with > 45s left) rejected whether via direct price
+    // or live ask (prevents falling back to passive Maker when ask > 0.93), but
+    // admitted inside <= 45s TWAP lock-in!
+    let err_tail = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.95),
+            Some(dec!(0.94)),
+            Some(dec!(0.96)),
+            90,
+            t1,
+        )
+        .expect("0.95 with 90s left must be rejected");
+    assert!(err_tail.contains("smart_route_asymmetric_tail"));
+    let err_ask_tail = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.92),
+            Some(dec!(0.92)),
+            Some(dec!(0.94)),
+            90,
+            t1,
+        )
+        .expect("live ask 0.94 with 90s left must not fall back to passive Maker");
+    assert!(err_ask_tail.contains("smart_route_asymmetric_tail"));
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "BTC",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.95),
+            Some(dec!(0.94)),
+            Some(dec!(0.96)),
+            35,
+            t1,
+        )
+        .is_none()
+    );
+
+    // 1. Wide spread (4c > 2c) -> REJECTED.
+    let err_sp = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.89),
+            Some(dec!(0.86)),
+            Some(dec!(0.90)),
+            90,
+            t1,
+        )
+        .expect("wide spread >2c must be rejected");
+    assert!(err_sp.contains("smart_route_wide_spread"));
+
+    // 2. Active 5s spot reversal (-3 bps in last 5s) -> REJECTED.
+    let t2 = t1 + 4_000;
+    g.on_spot("BTC", dec!(60012), t2);
+    let err_rev = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.89),
+            Some(dec!(0.88)),
+            Some(dec!(0.90)),
+            90,
+            t2,
+        )
+        .expect("active 5s spot reversal must be rejected");
+    assert!(err_rev.contains("smart_route_short_reversal"));
+
+    // 3. Stagnant 60s underlying momentum (< 2 bps) -> REJECTED.
+    let t3 = t2 + 65_000;
+    g.on_spot("ETH", dec!(3000.0), t3 - 60_000);
+    g.on_spot("ETH", dec!(3000.1), t3 - 4_000);
+    g.on_spot("ETH", dec!(3000.2), t3);
+    let err_mom = g
+        .blocks_smart_route_ev_quality(
+            "ETH",
+            "calm_dual_5m_maker",
+            true,
+            dec!(0.88),
+            Some(dec!(0.87)),
+            Some(dec!(0.89)),
+            90,
+            t3,
+        )
+        .expect("stagnant 60s momentum < 2 bps must be rejected");
+    assert!(err_mom.contains("smart_route_weak_momentum"));
+
+    // Long-gamma fv_dislocation (< 0.80) and pair_* remain exempt.
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "ETH",
+            "fv_dislocation_5m_maker",
+            true,
+            dec!(0.45),
+            Some(dec!(0.40)),
+            Some(dec!(0.46)),
+            90,
+            t3,
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn high_frequency_spot_stream_buckets_cleanly_without_freezing_rings() {
+    let cfg = SpotPanicConfig {
+        auto_route: true,
+        ..Default::default()
+    };
+    let mut g = SpotPanicGuard::new(cfg);
+    let t0 = 1_700_000_000_000i64;
+
+    // Feed 20 Hz (50ms) BTC spot rising +15 bps over 10 seconds.
+    for step in 0..=200 {
+        let px = dec!(60000) + Decimal::from(step) * dec!(0.45); // +90 USD = +15 bps
+        g.on_spot("BTC", px, t0 + step * 50);
+    }
+    let t_end = t0 + 10_000;
+    let r5 = g
+        .spot_return_bps("BTC", 5_000, t_end)
+        .expect("20Hz stream must bucket into >=2 micro samples over 5s");
+    assert!(
+        r5 > 5.0 && r5 < 12.0,
+        "expected ~7.5 bps 5s return under 20Hz stream, got {r5}"
+    );
+    let vol = g.micro_vol_180s_bps("BTC", t_end);
+    assert!(
+        vol > 12.0 && vol < 18.0,
+        "expected ~15 bps 180s realized range under 20Hz stream, got {vol}"
+    );
+}

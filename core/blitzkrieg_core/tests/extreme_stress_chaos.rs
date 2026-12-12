@@ -233,7 +233,7 @@ fn flash_crash_0_90_to_0_01_triggers_loss_breaker_floor_exit_and_panic_under_1ms
     // Place a resting passive Maker BUY on a sibling token that must be drained on crash.
     core.book_snapshot(
         "tok-rest",
-        vec![(dec!(0.87), dec!(200))],
+        vec![(dec!(0.88), dec!(200))],
         vec![(dec!(0.90), dec!(200))],
         t0 + 20,
     );

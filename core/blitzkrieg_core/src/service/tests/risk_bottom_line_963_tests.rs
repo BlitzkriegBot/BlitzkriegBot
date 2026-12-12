@@ -1643,3 +1643,77 @@ fn cross_horizon_overlapping_same_direction_counts_toward_correlation_cap() {
         "overlapping cross-horizon same-direction bet must be rejected, got: {err}"
     );
 }
+
+#[test]
+fn smart_route_taker_upgrade_and_condition_dedup_respect_spread_and_tail_cap() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        default_round_duration_sec: 300,
+        round_duration_sec: 300,
+        ..Default::default()
+    });
+    let sp_cfg = crate::spot_panic::SpotPanicConfig {
+        auto_route: true,
+        ..Default::default()
+    };
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::new(sp_cfg);
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+
+    // 1. Tight 2c book (0.88 / 0.90) upgrades high-prob directional Maker to Taker at 0.90.
+    c.book_snapshot(
+        "tok-tight",
+        vec![(dec!(0.88), dec!(200))],
+        vec![(dec!(0.90), dec!(200))],
+        t,
+    );
+    let mut req = fault_order_on("tok-tight", "BTC", "up", dec!(0.88), dec!(10), "sr-upg-1");
+    req.mode = FillPolicy::Maker;
+    req.strategy = "calm_dual_5m_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut req, 90);
+    assert_eq!(req.mode, FillPolicy::Taker);
+    assert_eq!(req.price, dec!(0.90));
+
+    // 2. Outside terminal 45s lock-in window, do not cross above 0.93 early tail cap
+    //    (prevents bumping 0.92 -> 0.94 only to be rejected by asymmetric-tail gate).
+    c.book_snapshot(
+        "tok-cap",
+        vec![(dec!(0.92), dec!(200))],
+        vec![(dec!(0.94), dec!(200))],
+        t,
+    );
+    let mut early_req = fault_order_on("tok-cap", "BTC", "up", dec!(0.92), dec!(10), "sr-upg-2");
+    early_req.mode = FillPolicy::Maker;
+    early_req.strategy = "calm_snr_5m_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut early_req, 90);
+    assert_eq!(early_req.mode, FillPolicy::Maker);
+    assert_eq!(early_req.price, dec!(0.92));
+
+    // Inside final 45s lock-in window, crossing to 0.94 IS permitted.
+    c.apply_smart_route_execution_upgrade(&mut early_req, 35);
+    assert_eq!(early_req.mode, FillPolicy::Taker);
+    assert_eq!(early_req.price, dec!(0.94));
+
+    // 3. Wide spread (4c > 2c) and pair_* strategies must stay Maker.
+    c.book_snapshot(
+        "tok-wide",
+        vec![(dec!(0.86), dec!(200))],
+        vec![(dec!(0.90), dec!(200))],
+        t,
+    );
+    let mut wide_req = fault_order_on("tok-wide", "BTC", "up", dec!(0.86), dec!(10), "sr-upg-3");
+    wide_req.mode = FillPolicy::Maker;
+    wide_req.strategy = "calm_agree_5m_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut wide_req, 90);
+    assert_eq!(wide_req.mode, FillPolicy::Maker);
+
+    let mut pair_req = fault_order_on("tok-tight", "BTC", "up", dec!(0.88), dec!(10), "sr-upg-4");
+    pair_req.mode = FillPolicy::Maker;
+    pair_req.strategy = "pair_passive_5m_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut pair_req, 90);
+    assert_eq!(pair_req.mode, FillPolicy::Maker);
+}

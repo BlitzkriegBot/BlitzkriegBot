@@ -97,7 +97,7 @@ impl Core {
     /// Replay scheduling is excluded so historical backtest baselines remain
     /// byte-identical.
     pub(crate) fn run_stale_maker_entry_sweep(&mut self, now_ms: i64) {
-        if self.replay_sched() {
+        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return;
         }
         let ttl_ms = self.config.maker_entry_stale_ttl_ms;
@@ -230,7 +230,7 @@ impl Core {
     /// SELLs with opposite directional polarity) for that asset before slower
     /// binary orderbooks get run over by toxic flow.
     pub(crate) fn cancel_adverse_spot_makers(&mut self, asset: &str, now_ms: i64) {
-        if self.replay_sched() {
+        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return;
         }
         let fade_up = self
@@ -242,6 +242,7 @@ impl Core {
         if fade_up.is_none() && fade_dn.is_none() {
             return;
         }
+        let open_pos = self.positions.open_positions();
         let to_cancel: Vec<(String, String, Side, f64)> = self
             .ome
             .live_orders()
@@ -251,10 +252,28 @@ impl Core {
                     || o.cancel_requested
                     || o.mode != FillPolicy::Maker
                     || !o.asset.eq_ignore_ascii_case(asset)
-                    || o.strategy.starts_with("pair_")
                     || (o.side == Side::Buy && crate::risk::is_close_intent(&o.internal_key))
                 {
                     return None;
+                }
+                let is_pair = o.strategy.starts_with("pair_");
+                // For pair_* strategies, cancel ONLY fresh unpaired resting BUY
+                // bids (no opposite-direction open position on this condition);
+                // NEVER cancel gap-fill completion legs.
+                if is_pair {
+                    if o.side != Side::Buy {
+                        return None;
+                    }
+                    let has_opposite_leg = open_pos.iter().any(|p| {
+                        p.account_id == o.account_id
+                            && p.strategy == o.strategy
+                            && p.condition_id == o.condition_id
+                            && p.direction != crate::service::parse_direction(&o.direction)
+                            && p.shares > Decimal::ZERO
+                    });
+                    if has_opposite_leg {
+                        return None;
+                    }
                 }
                 let is_up = matches!(
                     crate::service::parse_direction(&o.direction),

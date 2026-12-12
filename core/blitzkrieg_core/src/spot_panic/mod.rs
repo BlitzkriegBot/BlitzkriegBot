@@ -32,6 +32,7 @@
 //!   (`BK_SPOT_PANIC_COOLDOWN_SECS`, default `1800s`) to elapse.
 
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -85,9 +86,33 @@ pub const DEFAULT_EARLY_ENTRY_CUTOFF_SECS: i64 = 120;
 pub const DEFAULT_EARLY_ENTRY_SIZE_SCALE: Decimal = dec!(0.50);
 
 const WINDOW_1M_MS: i64 = 60_000;
+const WINDOW_3M_MS: i64 = 180_000;
+const WINDOW_MICRO_RETENTION_MS: i64 = 320_000;
 const WINDOW_15M_MS: i64 = 15 * 60_000;
 const WINDOW_1H_MS: i64 = 60 * 60_000;
 const WINDOW_24H_MS: i64 = 24 * 60 * 60_000;
+/// Micro-volatility tier boundaries (3-minute realized spot range in bps)
+/// matching the exact calibration scale of canonical Calm / Elevated / Panic makers.
+pub const MICRO_VOL_ELEVATED_BPS: f64 = 18.0;
+pub const MICRO_VOL_PANIC_BPS: f64 = 28.0;
+/// Minimum price for Smart-Routed high-probability directional malignant-order filtering
+/// and tight-spread immediate-execution anti-adverse-selection upgrade.
+pub const SMART_ROUTE_HIGH_PROB_FLOOR: Decimal = dec!(0.80);
+/// Asymmetric tail ceiling outside the terminal 45s TWAP lock-in window:
+/// above 0.93 with >45s remaining, a single reversal costs >= 14x a win.
+pub const SMART_ROUTE_EARLY_HIGH_PRICE_CAP: Decimal = dec!(0.93);
+/// Terminal TWAP lock-in horizon (seconds) within which prices up to 0.96 are admitted.
+pub const SMART_ROUTE_LATE_LOCKIN_SEC: i64 = 45;
+/// Maximum live bid-ask spread allowed for Smart-Routed high-probability directional entries.
+pub const SMART_ROUTE_MAX_SPREAD: Decimal = dec!(0.02);
+/// Minimum signed 5s spot return (bps) required so we never enter into an active reversal.
+const SMART_ROUTE_MIN_5S_RETURN_BPS: f64 = 0.0;
+/// Minimum signed 60s underlying spot momentum (bps) confirming directional favorite entries.
+const SMART_ROUTE_MIN_60S_RETURN_BPS: f64 = 2.0;
+/// Minimum bps displacement vs round open to count an asset's directional vote
+/// or a whipsaw sign flip.
+const SMART_ROUTE_SIGN_DEADBAND_BPS: f64 = 2.0;
+const MAX_ROUND_ANCHORS_PER_ASSET: usize = 8;
 const BID_DRAIN_WINDOW_MS: i64 = 15_000;
 const BID_DRAIN_OPEN_WARMUP_MS: i64 = 20_000;
 const BID_DRAIN_MIN_SPOT_MOVE_PCT: Decimal = dec!(0.30);
@@ -348,6 +373,37 @@ struct BidDepthState {
     last_depth: Decimal,
     last_at_ms: i64,
     drained_at_ms: Option<i64>,
+    /// Causal running maximum `best_bid` observed for this token during its round.
+    round_peak_bid: Decimal,
+    /// Latest observed `best_bid` for this token.
+    last_best_bid: Decimal,
+}
+
+#[derive(Debug, Clone)]
+struct RoundSpotAnchor {
+    open_price: f64,
+    last_sign: i8,
+    flips: u32,
+    last_ts_ms: i64,
+}
+
+/// Three-tier 3-minute micro-volatility classification calibrated to canonical
+/// 5m maker strategies (`< 18 bps` Calm, `18..28 bps` Elevated, `>= 28 bps` Panic).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicroVolTier {
+    Calm,
+    Elevated,
+    Panic,
+}
+
+impl MicroVolTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Calm => "calm",
+            Self::Elevated => "elevated",
+            Self::Panic => "panic",
+        }
+    }
 }
 
 /// Bounded online Spot Panic & Liquidity Drain guard + Regime Router.
@@ -363,6 +419,11 @@ pub struct SpotPanicGuard {
     last_spot_ts_ms: i64,
     /// Per-asset 500ms-bucketed `(ts_ms, low, high)` 1m samples for multi-asset shock detection.
     asset_fast_samples: HashMap<String, VecDeque<(i64, Decimal, Decimal)>>,
+    /// Per-asset 1s-bucketed `(ts_ms, price)` samples over 320s for causal 10s/30s/180s
+    /// micro-volatility and momentum routing.
+    asset_micro_samples: HashMap<String, VecDeque<(i64, f64)>>,
+    /// Per-`(asset, round_dur_sec, slot_idx)` causal round-open spot anchor & whipsaw flip counter.
+    round_spot_anchors: HashMap<(String, i64, i64), RoundSpotAnchor>,
     /// Per-asset 1m shock cooldown expiry timestamp (`until_ms`).
     asset_spike_until_ms: HashMap<String, i64>,
     /// Per-token recent bid-depth tracker (bounded to MAX_TRACKED_TOKENS).
@@ -395,6 +456,8 @@ impl SpotPanicGuard {
             last_spot_price: None,
             last_spot_ts_ms: 0,
             asset_fast_samples: HashMap::new(),
+            asset_micro_samples: HashMap::new(),
+            round_spot_anchors: HashMap::new(),
             asset_spike_until_ms: HashMap::new(),
             bid_depths: HashMap::new(),
             token_expiries: HashMap::new(),
@@ -673,6 +736,284 @@ impl SpotPanicGuard {
         ]
     }
 
+    /// Realized 3-minute spot range (high-low / low, in bps) for `asset`,
+    /// matching the exact 180s volatility horizon used by canonical 5m makers.
+    pub fn micro_vol_180s_bps(&self, asset: &str, now_ms: i64) -> f64 {
+        let key = asset.trim().to_ascii_uppercase();
+        let Some(ring) = self.asset_micro_samples.get(&key) else {
+            return 0.0;
+        };
+        let cutoff = now_ms.saturating_sub(WINDOW_3M_MS);
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        let mut count = 0usize;
+        for &(ts, px) in ring {
+            if ts >= cutoff && px > 0.0 {
+                lo = lo.min(px);
+                hi = hi.max(px);
+                count += 1;
+            }
+        }
+        if count >= 2 && lo > 0.0 && hi >= lo {
+            ((hi - lo) / lo) * 10_000.0
+        } else {
+            0.0
+        }
+    }
+
+    /// Cross-asset realized 3-minute micro-volatility (maximum active 180s range
+    /// in bps across monitored assets so single-asset vol expansion activates
+    /// the calibrated Elevated/Panic maker pool promptly).
+    pub fn cross_asset_micro_vol_180s_bps(&self, now_ms: i64) -> f64 {
+        let mut max_vol = 0.0f64;
+        for asset in self.asset_micro_samples.keys() {
+            let v = self.micro_vol_180s_bps(asset, now_ms);
+            if v > max_vol {
+                max_vol = v;
+            }
+        }
+        max_vol
+    }
+
+    /// Classifies current 3-minute micro-volatility into Calm / Elevated / Panic
+    /// tiers aligned with canonical Lua makers (`18 bps` / `28 bps`).
+    pub fn micro_vol_tier(&self, now_ms: i64) -> MicroVolTier {
+        let vol = self.cross_asset_micro_vol_180s_bps(now_ms);
+        if vol >= MICRO_VOL_PANIC_BPS {
+            MicroVolTier::Panic
+        } else if vol >= MICRO_VOL_ELEVATED_BPS {
+            MicroVolTier::Elevated
+        } else {
+            MicroVolTier::Calm
+        }
+    }
+
+    /// Signed underlying spot return (in bps) for `asset` over `window_ms`.
+    /// Requires at least 3 samples in the window to filter single-tick glitches.
+    pub fn spot_return_bps(&self, asset: &str, window_ms: i64, now_ms: i64) -> Option<f64> {
+        let key = asset.trim().to_ascii_uppercase();
+        let ring = self.asset_micro_samples.get(&key)?;
+        if ring.len() < 3 {
+            return None;
+        }
+        let &(last_ts, last_px) = ring.back()?;
+        if last_px <= 0.0 || now_ms.saturating_sub(last_ts) > 30_000 {
+            return None;
+        }
+        let cutoff = now_ms.saturating_sub(window_ms);
+        let mut ref_px = None;
+        let mut count = 0usize;
+        for &(ts, px) in ring {
+            if ts >= cutoff && px > 0.0 {
+                if ref_px.is_none() {
+                    ref_px = Some(px);
+                }
+                count += 1;
+            }
+        }
+        if count < 2 {
+            return None;
+        }
+        let base = ref_px?;
+        Some(((last_px - base) / base) * 10_000.0)
+    }
+
+    /// Causal drawdown from the token's observed round-high peak `best_bid`.
+    /// Returns `Decimal::ZERO` if the token has no higher prior bid.
+    pub fn token_drop_from_peak(&self, token_id: &str, current_bid: Decimal) -> Decimal {
+        if current_bid <= Decimal::ZERO {
+            return Decimal::ZERO;
+        }
+        self.bid_depths
+            .get(token_id)
+            .map(|st| (st.round_peak_bid - current_bid).max(Decimal::ZERO))
+            .unwrap_or(Decimal::ZERO)
+    }
+
+    fn normalize_slot_idx(round_slot: i64, round_dur_sec: i64, now_ms: i64) -> (i64, i64) {
+        let dur_sec = if round_dur_sec > 0 {
+            round_dur_sec
+        } else {
+            300
+        };
+        let slot_idx = if round_slot <= 0 {
+            now_ms / (dur_sec * 1_000)
+        } else if round_slot >= 1_000_000_000 {
+            round_slot / dur_sec
+        } else {
+            round_slot
+        };
+        (dur_sec, slot_idx)
+    }
+
+    /// Counts `(aligned_assets, tracked_assets)` among monitored crypto spot feeds
+    /// whose live spot has moved at least `2 bps` in `is_up`'s direction vs round open.
+    pub fn cross_asset_consensus(
+        &self,
+        is_up: bool,
+        round_slot: i64,
+        round_dur_sec: i64,
+        now_ms: i64,
+    ) -> (usize, usize) {
+        let (dur_sec, slot_idx) = Self::normalize_slot_idx(round_slot, round_dur_sec, now_ms);
+        let dir_sign = if is_up { 1.0 } else { -1.0 };
+        let mut aligned = 0usize;
+        let mut tracked = 0usize;
+        for (asset, ring) in &self.asset_micro_samples {
+            let Some(&(last_ts, last_px)) = ring.back() else {
+                continue;
+            };
+            if last_px <= 0.0 || now_ms.saturating_sub(last_ts) > 30_000 {
+                continue;
+            }
+            let Some(anchor) = self
+                .round_spot_anchors
+                .get(&(asset.clone(), dur_sec, slot_idx))
+            else {
+                continue;
+            };
+            if anchor.open_price <= 0.0 {
+                continue;
+            }
+            tracked += 1;
+            let diff_bps =
+                ((last_px - anchor.open_price) / anchor.open_price) * 10_000.0 * dir_sign;
+            if diff_bps >= SMART_ROUTE_SIGN_DEADBAND_BPS {
+                aligned += 1;
+            }
+        }
+        (aligned, tracked)
+    }
+
+    /// Number of `>= 2 bps` sign reversals across round open observed so far in this round.
+    pub fn round_whipsaw_flips(
+        &self,
+        asset: &str,
+        round_slot: i64,
+        round_dur_sec: i64,
+        now_ms: i64,
+    ) -> u32 {
+        let key = asset.trim().to_ascii_uppercase();
+        let (dur_sec, slot_idx) = Self::normalize_slot_idx(round_slot, round_dur_sec, now_ms);
+        self.round_spot_anchors
+            .get(&(key, dur_sec, slot_idx))
+            .map(|a| a.flips)
+            .unwrap_or(0)
+    }
+
+    /// Live Smart Routing pool combining macro `SpotPanicLevel` with calibrated
+    /// directional selection: keeps high-frequency positive-EV directional makers
+    /// (`calm_agree`, `calm_dual`, `calm_snr`, `panic_swarm`, `fv_dislocation`)
+    /// active in `Normal` while suppressing weak unconfirmed drift (`calm_drift`)
+    /// and keeping `elevated_*` / `panic_*` gated to genuine stress tiers.
+    pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
+        let mut pool = self.eligible_pool_for_regime();
+        if self.level() == SpotPanicLevel::Normal {
+            // Retain high-conviction ensemble (`calm_dual`, `calm_snr`, `calm_agree`,
+            // plus `panic_swarm` once live spot micro-volatility is active) and exclude
+            // unconfirmed early drift (`calm_drift`).
+            pool.retain(|s| *s != "calm_drift_5m_maker");
+            if self.cross_asset_micro_vol_180s_bps(now_ms) > 0.0
+                && !pool.contains(&"panic_swarm_5m_maker")
+            {
+                pool.push("panic_swarm_5m_maker");
+            }
+            if self.micro_vol_tier(now_ms) == MicroVolTier::Panic {
+                for s in [
+                    "panic_crush_5m_maker",
+                    "panic_dual_5m_maker",
+                    "panic_mom_5m_maker",
+                ] {
+                    if !pool.contains(&s) {
+                        pool.push(s);
+                    }
+                }
+            }
+        }
+        pool
+    }
+
+    /// Surgical malignant-order admission gate for Smart-Routed high-probability
+    /// directional entries (`price >= 0.80`, non-pair):
+    /// Preserves full healthy entry frequency and per-trade profit while suppressing
+    /// the 4 empirically verified malignant-order classes:
+    /// 1. Wide-spread / vacuum books (`live_ask - live_bid > 0.02`).
+    /// 2. Extreme asymmetric tail trap (`price > 0.93` with `> 45s` remaining before
+    ///    the terminal TWAP lock-in window).
+    /// 3. Active 5-second short-window spot reversal (`signed_5s_bps < 0.0`).
+    /// 4. Unconfirmed 60-second underlying momentum (`signed_60s_bps < 2.0 bps`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn blocks_smart_route_ev_quality(
+        &self,
+        asset: &str,
+        strategy: &str,
+        is_up: bool,
+        price: Decimal,
+        live_bid: Option<Decimal>,
+        live_ask: Option<Decimal>,
+        time_left_sec: i64,
+        now_ms: i64,
+    ) -> Option<String> {
+        if !self.cfg.enabled
+            || !self.auto_route
+            || !strategy.ends_with("_maker")
+            || strategy.starts_with("pair_")
+            || price < SMART_ROUTE_HIGH_PROB_FLOOR
+        {
+            return None;
+        }
+        // 1. Tight-book spread check (reject wide/vacuum books > 2c).
+        if let (Some(bid), Some(ask)) = (live_bid, live_ask)
+            && bid > Decimal::ZERO
+            && ask > Decimal::ZERO
+        {
+            let spread = ask - bid;
+            if spread > SMART_ROUTE_MAX_SPREAD {
+                return Some(format!(
+                    "smart_route_wide_spread: book spread {spread} (> {SMART_ROUTE_MAX_SPREAD}) too wide for high-prob directional entry (strategy `{strategy}`)"
+                ));
+            }
+        }
+
+        // 2. Asymmetric tail trap (effective price / live ask > 0.93 with > 45s
+        //    remaining before TWAP lock-in). Checking `price.max(live_ask)` also
+        //    prevents falling back to adversely-selected passive Maker when ask
+        //    has already crossed above 0.93.
+        let effective_tail_px = live_ask
+            .filter(|a| *a > Decimal::ZERO)
+            .map_or(price, |a| price.max(a));
+        if effective_tail_px > SMART_ROUTE_EARLY_HIGH_PRICE_CAP
+            && time_left_sec > SMART_ROUTE_LATE_LOCKIN_SEC
+        {
+            return Some(format!(
+                "smart_route_asymmetric_tail: effective price {effective_tail_px} > {SMART_ROUTE_EARLY_HIGH_PRICE_CAP} with {time_left_sec}s left (> {SMART_ROUTE_LATE_LOCKIN_SEC}s lock-in window; strategy `{strategy}`)"
+            ));
+        }
+
+        // 3. 5-second short-window reversal veto (never buy into an active pullback).
+        let dir_sign = if is_up { 1.0 } else { -1.0 };
+        if let Some(r5) = self.spot_return_bps(asset, 5_000, now_ms) {
+            let signed_5 = r5 * dir_sign;
+            if signed_5 < SMART_ROUTE_MIN_5S_RETURN_BPS {
+                return Some(format!(
+                    "smart_route_short_reversal: {asset} 5s spot return {signed_5:+.2} bps < {SMART_ROUTE_MIN_5S_RETURN_BPS:.1} bps against trade direction (strategy `{strategy}`)"
+                ));
+            }
+        }
+
+        // 4. 60-second underlying directional momentum confirmation (>= 2 bps).
+        if let Some(r60) = self.spot_return_bps(asset, 60_000, now_ms) {
+            let signed_60 = r60 * dir_sign;
+            if signed_60 < SMART_ROUTE_MIN_60S_RETURN_BPS {
+                return Some(format!(
+                    "smart_route_weak_momentum: {asset} 60s spot return {signed_60:+.2} bps < {SMART_ROUTE_MIN_60S_RETURN_BPS:.1} bps (strategy `{strategy}`)"
+                ));
+            }
+        }
+
+        None
+    }
+
     /// Computes the projected `Normal` Confidence Index (`0..=100`) used to gate
     /// `Unsure -> Normal` recovery so low-confidence conditions cannot oscillate.
     fn confidence_index_for_base(&self, base: i32, now_ms: i64) -> u8 {
@@ -741,7 +1082,6 @@ impl SpotPanicGuard {
         } else if let Some(last) = self.fast_samples.back_mut() {
             last.1 = last.1.min(price);
             last.2 = last.2.max(price);
-            last.0 = now_ms;
         }
         let fast_cutoff = now_ms.saturating_sub(WINDOW_1M_MS);
         while self
@@ -830,7 +1170,6 @@ impl SpotPanicGuard {
         } else if let Some(last) = ring.back_mut() {
             last.1 = last.1.min(price);
             last.2 = last.2.max(price);
-            last.0 = now_ms;
         }
         let cutoff = now_ms.saturating_sub(WINDOW_1M_MS);
         while ring.front().is_some_and(|(t, _, _)| *t < cutoff) {
@@ -838,6 +1177,77 @@ impl SpotPanicGuard {
         }
         while ring.len() > MAX_FAST_SAMPLES {
             ring.pop_front();
+        }
+
+        // Update 1s-bucketed micro-volatility ring (320s) and causal round-open
+        // anchors + whipsaw flip counters for 5m/15m rounds.
+        if let Some(px_f) = price.to_f64()
+            && px_f.is_finite()
+            && px_f > 0.0
+        {
+            let mring = self
+                .asset_micro_samples
+                .entry(key.clone())
+                .or_insert_with(|| VecDeque::with_capacity(330));
+            if let Some(last) = mring.back_mut() {
+                if now_ms >= last.0 {
+                    if now_ms.saturating_sub(last.0) < 1_000 {
+                        last.1 = px_f;
+                    } else {
+                        mring.push_back((now_ms, px_f));
+                    }
+                }
+            } else {
+                mring.push_back((now_ms, px_f));
+            }
+            let micro_cutoff = now_ms.saturating_sub(WINDOW_MICRO_RETENTION_MS);
+            while mring.front().is_some_and(|(t, _)| *t < micro_cutoff) {
+                mring.pop_front();
+            }
+
+            for dur_sec in [300i64, 900i64] {
+                let dur_ms = dur_sec * 1_000;
+                let slot_idx = now_ms / dur_ms;
+                let anchor_key = (key.clone(), dur_sec, slot_idx);
+                if !self.round_spot_anchors.contains_key(&anchor_key) {
+                    let asset_entries = self
+                        .round_spot_anchors
+                        .keys()
+                        .filter(|(a, d, _)| a == &key && *d == dur_sec)
+                        .count();
+                    if asset_entries >= MAX_ROUND_ANCHORS_PER_ASSET
+                        && let Some(oldest_k) = self
+                            .round_spot_anchors
+                            .iter()
+                            .filter(|((a, d, _), _)| a == &key && *d == dur_sec)
+                            .min_by_key(|(_, st)| st.last_ts_ms)
+                            .map(|(k, _)| k.clone())
+                    {
+                        self.round_spot_anchors.remove(&oldest_k);
+                    }
+                    self.round_spot_anchors.insert(
+                        anchor_key,
+                        RoundSpotAnchor {
+                            open_price: px_f,
+                            last_sign: 0,
+                            flips: 0,
+                            last_ts_ms: now_ms,
+                        },
+                    );
+                } else if let Some(anchor) = self.round_spot_anchors.get_mut(&anchor_key) {
+                    anchor.last_ts_ms = now_ms;
+                    if anchor.open_price > 0.0 {
+                        let diff_bps = ((px_f - anchor.open_price) / anchor.open_price) * 10_000.0;
+                        if diff_bps.abs() >= SMART_ROUTE_SIGN_DEADBAND_BPS {
+                            let sign = if diff_bps > 0.0 { 1i8 } else { -1i8 };
+                            if anchor.last_sign != 0 && anchor.last_sign != sign {
+                                anchor.flips = anchor.flips.saturating_add(1);
+                            }
+                            anchor.last_sign = sign;
+                        }
+                    }
+                }
+            }
         }
 
         let peak = ring
@@ -934,17 +1344,18 @@ impl SpotPanicGuard {
     }
 
     /// Feed a live orderbook snapshot's bid-side levels to detect market-wide
-    /// bid-depth vacuum (sudden liquidity withdrawal across multiple tokens).
+    /// bid-depth vacuum (sudden liquidity withdrawal across multiple tokens)
+    /// and maintain each token's causal round-high peak bid.
     pub fn on_book_bids(&mut self, token_id: &str, bids: &[(Decimal, Decimal)], now_ms: i64) {
         if !self.cfg.enabled || now_ms <= 0 {
             return;
         }
-        if self.is_token_expiring_soon(token_id, now_ms) {
-            if let Some(st) = self.bid_depths.get_mut(token_id) {
-                st.drained_at_ms = None;
-            }
-            return;
-        }
+        let best_bid = bids
+            .iter()
+            .map(|(px, _)| *px)
+            .filter(|px| *px > Decimal::ZERO)
+            .max()
+            .unwrap_or(Decimal::ZERO);
         let depth: Decimal = bids.iter().take(3).map(|(_, sz)| *sz).sum();
 
         if !self.bid_depths.contains_key(token_id)
@@ -971,16 +1382,35 @@ impl SpotPanicGuard {
                 last_depth: depth,
                 last_at_ms: now_ms,
                 drained_at_ms: None,
+                round_peak_bid: best_bid,
+                last_best_bid: best_bid,
             });
+        if best_bid > Decimal::ZERO {
+            entry.last_best_bid = best_bid;
+            if best_bid > entry.round_peak_bid {
+                entry.round_peak_bid = best_bid;
+            }
+        }
+        entry.last_depth = depth;
+        entry.last_at_ms = now_ms;
 
+        if self.is_token_expiring_soon(token_id, now_ms) {
+            if let Some(st) = self.bid_depths.get_mut(token_id) {
+                st.drained_at_ms = None;
+            }
+            return;
+        }
+
+        let entry = self
+            .bid_depths
+            .get_mut(token_id)
+            .expect("bid depth entry just inserted");
         if now_ms.saturating_sub(entry.peak_at_ms) > BID_DRAIN_WINDOW_MS
             || depth >= entry.peak_depth
         {
             entry.peak_depth = depth;
             entry.peak_at_ms = now_ms;
         }
-        entry.last_depth = depth;
-        entry.last_at_ms = now_ms;
 
         // Exempt newly-opened round tokens during initial MM quote seeding.
         if now_ms.saturating_sub(entry.first_seen_at_ms) < BID_DRAIN_OPEN_WARMUP_MS {
@@ -988,11 +1418,20 @@ impl SpotPanicGuard {
             return;
         }
 
-        // Instantaneous >=50% top-3 bid depth cliff within 3s puts full-network
-        // opening routing to sleep for 10s and drains resting vulnerable buys.
-        if let Some(cliff_reason) =
-            self.liquidity_cliff
-                .on_depth(&self.cfg.high_conviction, token_id, depth, now_ms, false)
+        // Instantaneous >=50% top-3 bid depth cliff within 3s that leaves the
+        // book genuinely thin puts full-network opening routing to sleep for 10s.
+        // Skip extreme dust/resolved tail tokens (<0.05 or >0.95) where MMs
+        // routinely clear quotes near settlement.
+        let active_price_band =
+            best_bid <= Decimal::ZERO || (best_bid >= dec!(0.05) && best_bid <= dec!(0.95));
+        if active_price_band
+            && let Some(cliff_reason) = self.liquidity_cliff.on_depth(
+                &self.cfg.high_conviction,
+                token_id,
+                depth,
+                now_ms,
+                false,
+            )
         {
             self.last_reason = cliff_reason;
             self.drain_pending = true;

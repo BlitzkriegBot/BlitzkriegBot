@@ -44,6 +44,11 @@ pub enum CounterfactualEvent {
         time_left_sec: i64,
         now_ms: i64,
     },
+    Spot {
+        asset: String,
+        price: Decimal,
+        now_ms: i64,
+    },
     Kline(Kline),
 }
 
@@ -143,6 +148,7 @@ pub fn run_multi_latency_counterfactual(
         let t = match ev {
             CounterfactualEvent::Round { now_ms, .. } => *now_ms,
             CounterfactualEvent::Book { now_ms, .. } => *now_ms,
+            CounterfactualEvent::Spot { now_ms, .. } => *now_ms,
             CounterfactualEvent::Kline(k) => k.close_time_ms,
         };
         if t > max_ts {
@@ -178,6 +184,11 @@ pub fn run_multi_latency_counterfactual(
                         *now_ms,
                     ));
                 }
+                CounterfactualEvent::Spot {
+                    asset,
+                    price,
+                    now_ms,
+                } => replay.on_spot(asset, *price, *now_ms),
                 CounterfactualEvent::Kline(k) => replay.on_kline(k),
             }
         }
@@ -232,6 +243,94 @@ pub struct RegimeTuningProposal {
     pub candidate_max_dd_usd: Decimal,
     pub pr_title: String,
     pub pr_body_markdown: String,
+}
+
+/// Convert live 24h shadow baseline views into structured multi-latency
+/// report entries so `run_daily_evolution_report` surfaces real running shadow
+/// performance instead of an empty list.
+pub fn build_live_counterfactual_reports(
+    views: &[crate::shadow_evolution::VariantView],
+    effective_latency_ms: i64,
+) -> Vec<MultiLatencyReport> {
+    let mut out = Vec::new();
+    for v in views.iter().filter(|v| v.is_baseline && v.sample_count > 0) {
+        let wins = ((v.win_rate * Decimal::from(v.sample_count)).round())
+            .to_string()
+            .parse::<u32>()
+            .unwrap_or(0)
+            .min(v.sample_count);
+        let tier = LatencyTierResult {
+            latency_ms: effective_latency_ms.max(0),
+            trades: v.sample_count,
+            wins,
+            win_rate_pct: (v.win_rate * dec!(100)).round_dp(2),
+            total_pnl_usd: v.total_pnl_usd.round_dp(4),
+            profit_factor: v.profit_factor.round_dp(3),
+            max_drawdown_usd: Decimal::ZERO,
+        };
+        let robust = tier.trades >= 10
+            && tier.total_pnl_usd > Decimal::ZERO
+            && tier.profit_factor >= dec!(1.15);
+        out.push(MultiLatencyReport {
+            strategy: v.strategy.clone(),
+            tiers: vec![tier],
+            latency_decay_usd_per_100ms: Decimal::ZERO,
+            robust_under_high_latency: robust,
+        });
+    }
+    out.sort_by(|a, b| a.strategy.cmp(&b.strategy));
+    out
+}
+
+/// Convert live held or recently adopted [`EvolutionProposal`] records into
+/// structured [`RegimeTuningProposal`] entries for the daily evolution report.
+pub fn regime_proposals_from_evolution(
+    regime: SpotPanicLevel,
+    proposals: &[crate::shadow_evolution::EvolutionProposal],
+) -> Vec<RegimeTuningProposal> {
+    use crate::shadow_evolution::ProposalState;
+    let mut out = Vec::new();
+    for p in proposals {
+        if !matches!(p.state, ProposalState::Proposed | ProposalState::Accepted) {
+            continue;
+        }
+        let Some((knob, new_value)) = p
+            .to_params
+            .iter()
+            .find(|(k, nv)| p.from_params.get(k).is_some_and(|ov| ov != *nv))
+        else {
+            continue;
+        };
+        let old_value = p.from_params.get(knob).unwrap_or(Decimal::ZERO);
+        let pr_title = format!(
+            "chore(shadow): tune {}.{} {} -> {} ({:?})",
+            p.strategy, knob, old_value, new_value, regime
+        );
+        let pr_body_markdown = format!(
+            "- Strategy: `{}`\n- Knob: `{}` (`{}` -> `{}`)\n- Shadow Baseline PnL: `{}` vs Variant PnL: `{}` (samples={})\n",
+            p.strategy,
+            knob,
+            old_value,
+            new_value,
+            p.baseline.net_pnl_usd,
+            p.variant.net_pnl_usd,
+            p.sample_count
+        );
+        out.push(RegimeTuningProposal {
+            strategy: p.strategy.clone(),
+            regime: format!("{regime:?}"),
+            knob: knob.to_string(),
+            old_value,
+            new_value,
+            baseline_pnl_usd: p.baseline.net_pnl_usd,
+            candidate_pnl_usd: p.variant.net_pnl_usd,
+            baseline_max_dd_usd: Decimal::ZERO,
+            candidate_max_dd_usd: Decimal::ZERO,
+            pr_title,
+            pr_body_markdown,
+        });
+    }
+    out
 }
 
 /// Evaluate single-knob `±3%` perturbations (clamped to declared `KnobSpec`
@@ -564,5 +663,100 @@ impl DailyEvolutionReport {
         }
 
         out
+    }
+}
+
+#[cfg(test)]
+mod spot_and_report_wiring_tests {
+    use super::*;
+    use crate::shadow_evolution::VariantView;
+    use crate::strategies::EngineStrategy;
+
+    #[test]
+    fn counterfactual_event_spot_reaches_twin_and_live_summaries_populate() {
+        use std::sync::{Arc, Mutex};
+
+        struct SpotCountingTwin {
+            seen: Arc<Mutex<usize>>,
+        }
+        impl EngineStrategy for SpotCountingTwin {
+            fn name(&self) -> &str {
+                "spot_counter_test"
+            }
+            fn on_book(&mut self, _: &str, _: &OrderbookSnapshot, _: i64) {}
+            fn on_round(&mut self, _: i64, _: i64, _: i64) {}
+            fn on_spot(&mut self, _: &str, _: Decimal, _: i64) {
+                *self.seen.lock().unwrap() += 1;
+            }
+            fn find_candidates(
+                &mut self,
+                _: &crate::strategies::StrategyCtx<'_>,
+            ) -> Vec<crate::signal::TradeSignal> {
+                Vec::new()
+            }
+        }
+        struct SpotFactory {
+            seen: Arc<Mutex<usize>>,
+        }
+        impl ShadowFactory for SpotFactory {
+            fn strategy(&self) -> String {
+                "spot_counter_test".into()
+            }
+            fn knobs(&self) -> Vec<KnobSpec> {
+                Vec::new()
+            }
+            fn make(&self, _: &StrategyParams) -> Option<Box<dyn EngineStrategy>> {
+                Some(Box::new(SpotCountingTwin {
+                    seen: Arc::clone(&self.seen),
+                }))
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(0usize));
+        let factory = SpotFactory {
+            seen: Arc::clone(&seen),
+        };
+        let events = vec![
+            CounterfactualEvent::Spot {
+                asset: "BTC".into(),
+                price: dec!(65000),
+                now_ms: 1_000,
+            },
+            CounterfactualEvent::Spot {
+                asset: "BTC:RAW".into(),
+                price: dec!(65020),
+                now_ms: 2_000,
+            },
+        ];
+        let report = run_multi_latency_counterfactual(
+            &factory,
+            &StrategyParams::new(),
+            &ExitConfig::default(),
+            &events,
+            &[50, 250],
+        )
+        .expect("counterfactual report");
+        assert_eq!(report.tiers.len(), 2);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            4,
+            "2 spot events x 2 latency tiers must reach the twin"
+        );
+
+        let views = vec![VariantView {
+            id: "baseline".into(),
+            label: "live(baseline)".into(),
+            strategy: "calm_agree_5m_maker".into(),
+            sample_count: 20,
+            win_rate: dec!(0.80),
+            profit_factor: dec!(1.85),
+            total_pnl_usd: dec!(14.50),
+            age_sec: 7200,
+            is_baseline: true,
+        }];
+        let live_cf = build_live_counterfactual_reports(&views, 120);
+        assert_eq!(live_cf.len(), 1);
+        assert!(live_cf[0].robust_under_high_latency);
+        assert_eq!(live_cf[0].tiers[0].trades, 20);
     }
 }

@@ -1507,6 +1507,15 @@ impl Core {
                 ) else {
                     continue;
                 };
+                // Protect hold-to-settlement strategies from uncalibrated
+                // mid-round FairValueSalvage taker fire-sales until online FV
+                // calibration has observed at least 20 verified settlements.
+                if holds_settlement(pos)
+                    && sig.kind == crate::fair_value::EvExitKind::FairValueSalvage
+                    && self.fair_value_engine.calibration_snapshot().total_samples < 20
+                {
+                    continue;
+                }
                 let (reason, tag) = match sig.kind {
                     crate::fair_value::EvExitKind::OverpricedTakeProfit => {
                         self.ev_overpriced_tp_exits = self.ev_overpriced_tp_exits.saturating_add(1);
@@ -1694,13 +1703,24 @@ impl Core {
         let date_utc = crate::shadow_daily_report::DailyEvolutionReport::utc_date_string(now_ms);
         let regime = self.spot_panic_guard.level();
         let telemetry = self.quant_telemetry_snapshot();
+        let variant_views = self
+            .shadow_evolution
+            .variant_views_over_window(86_400, now_ms);
+        let lat_snap = self.shadow_evolution.latency_snapshot();
+        let live_counterfactuals = crate::shadow_daily_report::build_live_counterfactual_reports(
+            &variant_views,
+            lat_snap.order_rtt_p50_ms.max(0),
+        );
+        let raw_proposals = self.shadow_evolution.all_proposals(32);
+        let live_proposals =
+            crate::shadow_daily_report::regime_proposals_from_evolution(regime, &raw_proposals);
         let report = crate::shadow_daily_report::DailyEvolutionReport::build(
             date_utc,
             now_ms,
             regime,
             &mut self.lifecycle_registry,
-            Vec::new(),
-            Vec::new(),
+            live_counterfactuals,
+            live_proposals,
         )
         .with_quant_telemetry(telemetry);
         for rec in &report.newly_buried_graveyard {

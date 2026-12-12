@@ -1509,9 +1509,11 @@ impl Core {
                 };
                 let (reason, tag) = match sig.kind {
                     crate::fair_value::EvExitKind::OverpricedTakeProfit => {
+                        self.ev_overpriced_tp_exits = self.ev_overpriced_tp_exits.saturating_add(1);
                         (ExitReason::TakeProfit, "ev_overpriced_tp")
                     }
                     crate::fair_value::EvExitKind::FairValueSalvage => {
+                        self.ev_fv_salvage_exits = self.ev_fv_salvage_exits.saturating_add(1);
                         (ExitReason::ThesisDeathExit, "ev_fv_salvage")
                     }
                 };
@@ -1691,6 +1693,7 @@ impl Core {
     ) -> crate::shadow_daily_report::DailyEvolutionReport {
         let date_utc = crate::shadow_daily_report::DailyEvolutionReport::utc_date_string(now_ms);
         let regime = self.spot_panic_guard.level();
+        let telemetry = self.quant_telemetry_snapshot();
         let report = crate::shadow_daily_report::DailyEvolutionReport::build(
             date_utc,
             now_ms,
@@ -1698,7 +1701,8 @@ impl Core {
             &mut self.lifecycle_registry,
             Vec::new(),
             Vec::new(),
-        );
+        )
+        .with_quant_telemetry(telemetry);
         for rec in &report.newly_buried_graveyard {
             let msg = format!(
                 "strategy_graveyard_buried [{}]: archived during daily report ({})",
@@ -1784,5 +1788,31 @@ impl Core {
     /// Cached live pairwise strategy return correlations (`r > 0.70`) used for Kelly discounting.
     pub fn strategy_correlation_pairs(&self) -> &HashMap<(String, String), f64> {
         &self.strategy_corr_pairs
+    }
+
+    /// Consolidated quantitative feedback-loop telemetry snapshot covering
+    /// Fair-Value probability calibration, EV-optimal exit counts, per-strategy
+    /// realized Taker/Maker execution friction, and dynamic bulkhead weights.
+    pub fn quant_telemetry_snapshot(&self) -> crate::shadow_daily_report::QuantTelemetrySnapshot {
+        let calib = self.fair_value_engine.calibration_snapshot();
+        let (fv_size_scale, _) = self.fair_value_engine.calibration_size_scale();
+        let base_fade_bps = self.fair_value_engine.quote_fade_bps();
+        let execution_friction = crate::sre::execution_friction_summaries(
+            &self.realized_slippage,
+            &self.maker_markout,
+            base_fade_bps,
+        );
+        let dynamic_bulkhead_weights = self.dynamic_bulkhead_weights();
+        crate::shadow_daily_report::QuantTelemetrySnapshot {
+            fair_value_brier_score: calib.brier_score,
+            fair_value_samples: calib.total_samples,
+            fair_value_tail_overconfidence_bias: calib.tail_overconfidence_bias,
+            fair_value_effective_tail_scale: calib.effective_tail_scale,
+            fair_value_size_scale: fv_size_scale,
+            ev_overpriced_tp_exits: self.ev_overpriced_tp_exits,
+            ev_fv_salvage_exits: self.ev_fv_salvage_exits,
+            execution_friction,
+            dynamic_bulkhead_weights,
+        }
     }
 }

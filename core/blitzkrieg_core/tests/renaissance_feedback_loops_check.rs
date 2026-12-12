@@ -800,3 +800,157 @@ fn execution_friction_trackers_survive_sqlite_restart() {
 
     let _ = std::fs::remove_file(&db_path);
 }
+
+#[test]
+fn p3_observability_dynamic_bulkhead_and_shadow_friction_end_to_end() {
+    use blitzkrieg_core::model::{Fill, FillStatus};
+    use blitzkrieg_core::risk::bulkhead::{BulkheadConfig, StrategyCategory};
+
+    let mut cfg = CoreConfig {
+        mode: Mode::Live,
+        auto_exits_enabled: true,
+        max_slippage_tolerance: dec!(0.05),
+        trade_log_path: None,
+        order_log_path: None,
+        position_log_path: None,
+        ..Default::default()
+    };
+    cfg.positions.max_positions = 30;
+    cfg.positions.max_same_direction_per_round = 30;
+    let mut core = Core::new(cfg);
+    core.set_balance(dec!(2_000));
+    core.set_risk_bulkhead(BulkheadConfig::multi_modal_default())
+        .expect("arm multi-modal bulkhead");
+
+    let now = 1_798_000_000_000i64;
+    let slot = now / 300_000;
+
+    // 1. Record 5 live Taker slippage fills (+3c) and 5 Maker adverse markout fills (-2.5c).
+    for i in 0..5_i64 {
+        let t_tok = format!("tok-p3-t-{i}");
+        core.book_snapshot(
+            &t_tok,
+            vec![(dec!(0.49), dec!(100))],
+            vec![(dec!(0.50), dec!(100))],
+            now + i * 10,
+        );
+        let (oid, _) = core
+            .place(
+                OrderRequest {
+                    internal_key: format!("p3-t-{i}"),
+                    token_id: t_tok.clone(),
+                    condition_id: format!("cond-p3-t-{i}"),
+                    side: Side::Buy,
+                    price: dec!(0.53),
+                    size: dec!(5),
+                    mode: FillPolicy::Taker,
+                    strategy: "p3_alpha_strat".into(),
+                    asset: format!("P3T{i}"),
+                    direction: "up".into(),
+                    round_slot: slot,
+                    account_id: default_account_id(),
+                },
+                0,
+                now + i * 10,
+            )
+            .expect("place taker");
+        core.ingest_fill(
+            Fill {
+                order_id: oid,
+                trade_id: Some(format!("tr-p3-t-{i}")),
+                token_id: t_tok,
+                side: Side::Buy,
+                price: dec!(0.53),
+                size: dec!(5),
+                status: FillStatus::Matched,
+                ts_ms: now + i * 10 + 1,
+                tx_hash: None,
+                maker: Some(false),
+                account_id: default_account_id(),
+                venue_fee_usd: None,
+            },
+            now + i * 10 + 1,
+        )
+        .expect("ingest taker fill");
+
+        let m_tok = format!("tok-p3-m-{i}");
+        let t_mk = now + 1_000 + i * 10;
+        core.book_snapshot(
+            &m_tok,
+            vec![(dec!(0.50), dec!(100))],
+            vec![(dec!(0.52), dec!(100))],
+            t_mk,
+        );
+        let (moid, _) = core
+            .place(
+                OrderRequest {
+                    internal_key: format!("p3-m-{i}"),
+                    token_id: m_tok.clone(),
+                    condition_id: format!("cond-p3-m-{i}"),
+                    side: Side::Buy,
+                    price: dec!(0.50),
+                    size: dec!(5),
+                    mode: FillPolicy::Maker,
+                    strategy: "p3_alpha_strat".into(),
+                    asset: format!("P3M{i}"),
+                    direction: "up".into(),
+                    round_slot: slot,
+                    account_id: default_account_id(),
+                },
+                -1,
+                t_mk,
+            )
+            .expect("place maker");
+        core.ingest_fill(
+            Fill {
+                order_id: moid,
+                trade_id: Some(format!("tr-p3-m-{i}")),
+                token_id: m_tok.clone(),
+                side: Side::Buy,
+                price: dec!(0.50),
+                size: dec!(5),
+                status: FillStatus::Matched,
+                ts_ms: t_mk + 1,
+                tx_hash: None,
+                maker: Some(true),
+                account_id: default_account_id(),
+                venue_fee_usd: None,
+            },
+            t_mk + 1,
+        )
+        .expect("ingest maker fill");
+        core.book_snapshot(
+            &m_tok,
+            vec![(dec!(0.475), dec!(100))],
+            vec![(dec!(0.495), dec!(100))],
+            t_mk + 6_000,
+        );
+    }
+    core.tick(now + 12_000).unwrap();
+
+    // 2. Verify QuantTelemetrySnapshot + DailyEvolutionReport Section 4 Markdown & JSON.
+    let snap = core.quant_telemetry_snapshot();
+    assert_eq!(snap.execution_friction.len(), 1);
+    let fr = &snap.execution_friction[0];
+    assert_eq!(fr.strategy, "p3_alpha_strat");
+    assert_eq!(fr.expected_taker_slippage, dec!(0.0300));
+    assert!(fr.taker_upgrade_suppressed);
+    assert_eq!(fr.expected_maker_adverse_cost, dec!(0.0250));
+    assert!(fr.effective_quote_fade_bps < 12.0);
+    assert_eq!(snap.dynamic_bulkhead_weights.len(), 3);
+    assert!(
+        snap.dynamic_bulkhead_weights
+            .iter()
+            .any(|w| w.category == StrategyCategory::Directional && w.effective_pct == dec!(0.3000))
+    );
+
+    let report = core.run_daily_evolution_report(now + 20_000);
+    let md = report.render_markdown();
+    assert!(md.contains("## 4. 量化闭环与执行摩擦归因"));
+    assert!(md.contains("p3_alpha_strat"));
+    assert!(md.contains("directional"));
+    let json = report.to_json_pretty().unwrap();
+    assert!(json.contains("\"quantTelemetry\""));
+    assert!(json.contains("\"executionFriction\""));
+    assert!(json.contains("\"dynamicBulkheadWeights\""));
+}

@@ -2148,6 +2148,72 @@ impl Core {
         )
     }
 
+    /// Compute bounded dynamic bulkhead allocation weights across the three
+    /// orthogonal categories (`Directional` / `MarketMaking` / `Arbitrage`)
+    /// driven by verified trade Sharpe proxy with strict principal conservation.
+    pub fn dynamic_bulkhead_weights(&self) -> Vec<crate::risk::bulkhead::DynamicWeightSnapshot> {
+        use crate::risk::bulkhead::{
+            CategoryPerformance, StrategyCategory, compute_dynamic_bulkhead_weights,
+        };
+        use rust_decimal::prelude::ToPrimitive;
+
+        let mut pnls_by_cat: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut net_pnl_by_cat: [Decimal; 3] = [Decimal::ZERO; 3];
+        for (strategy, trades) in &self.recent_verified_trades {
+            let idx = match StrategyCategory::classify(strategy) {
+                StrategyCategory::Directional => 0,
+                StrategyCategory::MarketMaking => 1,
+                StrategyCategory::Arbitrage => 2,
+            };
+            for t in trades {
+                net_pnl_by_cat[idx] += t.net_pnl_usd;
+                if let Some(v) = t.net_pnl_usd.to_f64()
+                    && v.is_finite()
+                {
+                    pnls_by_cat[idx].push(v);
+                }
+            }
+        }
+        let perf: Vec<CategoryPerformance> = StrategyCategory::ALL
+            .iter()
+            .enumerate()
+            .map(|(idx, &category)| {
+                let samples = &pnls_by_cat[idx];
+                let n = samples.len();
+                let sharpe_proxy = if n >= 2 {
+                    let mean = samples.iter().sum::<f64>() / (n as f64);
+                    let var = samples
+                        .iter()
+                        .map(|x| {
+                            let d = x - mean;
+                            d * d
+                        })
+                        .sum::<f64>()
+                        / ((n - 1) as f64);
+                    let std = var.sqrt();
+                    if std > 1e-9 {
+                        mean / std
+                    } else if mean > 0.0 {
+                        1.0
+                    } else if mean < 0.0 {
+                        -1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                CategoryPerformance {
+                    category,
+                    closed_trades: n as u32,
+                    net_pnl_usd: net_pnl_by_cat[idx],
+                    sharpe_proxy,
+                }
+            })
+            .collect();
+        compute_dynamic_bulkhead_weights(&self.risk.config().bulkhead, &perf)
+    }
+
     /// Enforce category bulkhead capital & drawdown isolation for a candidate opening BUY.
     pub fn check_risk_bulkhead(&self, req: &OrderRequest) -> CoreResult<()> {
         let cfg = &self.risk.config().bulkhead;
@@ -2158,10 +2224,16 @@ impl Core {
         let cat = crate::risk::bulkhead::StrategyCategory::classify(&req.strategy);
         let (total_equity, cat_open_notional, cat_realized_pnl) =
             self.bulkhead_category_metrics(&req.account_id, cat);
-        crate::risk::bulkhead::check_bulkhead_admission(
+        let effective_pct = self
+            .dynamic_bulkhead_weights()
+            .into_iter()
+            .find(|w| w.category == cat)
+            .map_or_else(|| cfg.pct_for(cat), |w| w.effective_pct);
+        crate::risk::bulkhead::check_bulkhead_admission_with_pct(
             cfg,
             req.account_id.as_str(),
             &req.strategy,
+            effective_pct,
             req.price * req.size,
             cat_open_notional,
             cat_realized_pnl,
@@ -2176,12 +2248,16 @@ impl Core {
     ) -> crate::risk::bulkhead::BulkheadSummary {
         let cfg = &self.risk.config().bulkhead;
         let acct = crate::model::AccountId::from(account_id);
+        let weights = self.dynamic_bulkhead_weights();
         let mut total_equity = Decimal::ZERO;
         let mut buckets = Vec::with_capacity(3);
         for cat in crate::risk::bulkhead::StrategyCategory::ALL {
             let (eq, open_notional, realized_pnl) = self.bulkhead_category_metrics(&acct, cat);
             total_equity = eq;
-            let pct = cfg.pct_for(cat);
+            let pct = weights
+                .iter()
+                .find(|w| w.category == cat)
+                .map_or_else(|| cfg.pct_for(cat), |w| w.effective_pct);
             let cap_usd = (eq * pct).max(Decimal::ZERO);
             let max_loss_usd = cap_usd * cfg.category_max_drawdown_pct;
             let halted =

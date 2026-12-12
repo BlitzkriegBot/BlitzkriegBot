@@ -289,6 +289,13 @@ impl RealizedSlippageTracker {
         }
     }
 
+    /// Sorted list of all strategies currently tracked by this slippage window.
+    pub fn tracked_strategies(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.samples.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     /// Restore rolling realized slippage samples persisted in `StoreApi`,
     /// re-enforcing strategy count, window length, and per-sample penalty bounds.
     pub fn import_state(&mut self, state: ExecutionFrictionState) {
@@ -392,6 +399,13 @@ impl MakerMarkoutTracker {
         self.samples.get(strategy).map_or(0, VecDeque::len)
     }
 
+    /// Sorted list of all strategies currently tracked by this markout window.
+    pub fn tracked_strategies(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.samples.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     /// Export rolling Maker markout samples for durable persistence across restarts.
     pub fn export_state(&self) -> ExecutionFrictionState {
         ExecutionFrictionState {
@@ -426,6 +440,45 @@ impl MakerMarkoutTracker {
             }
         }
     }
+}
+
+/// Unified per-strategy execution friction snapshot combining realized Taker
+/// slippage and 5s passive Maker adverse markout for observability and reports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StrategyFrictionSummary {
+    pub strategy: String,
+    pub taker_samples: usize,
+    #[serde(with = "crate::decimal")]
+    pub expected_taker_slippage: Decimal,
+    pub taker_upgrade_suppressed: bool,
+    pub maker_samples: usize,
+    #[serde(with = "crate::decimal")]
+    pub expected_maker_adverse_cost: Decimal,
+    pub effective_quote_fade_bps: f64,
+}
+
+/// Build deterministic per-strategy execution friction summaries across both
+/// Taker implementation shortfall and Maker 5s adverse markout trackers.
+pub fn execution_friction_summaries(
+    slip: &RealizedSlippageTracker,
+    markout: &MakerMarkoutTracker,
+    base_fade_bps: f64,
+) -> Vec<StrategyFrictionSummary> {
+    let mut keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    keys.extend(slip.tracked_strategies());
+    keys.extend(markout.tracked_strategies());
+    keys.into_iter()
+        .map(|strategy| StrategyFrictionSummary {
+            taker_samples: slip.sample_count(&strategy),
+            expected_taker_slippage: slip.expected_taker_slippage(&strategy),
+            taker_upgrade_suppressed: slip.should_suppress_taker_upgrade(&strategy),
+            maker_samples: markout.sample_count(&strategy),
+            expected_maker_adverse_cost: markout.expected_maker_adverse_cost(&strategy),
+            effective_quote_fade_bps: markout.quote_fade_threshold_bps(&strategy, base_fade_bps),
+            strategy,
+        })
+        .collect()
 }
 
 #[cfg(test)]

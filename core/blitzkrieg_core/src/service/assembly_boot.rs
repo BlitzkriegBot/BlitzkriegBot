@@ -1143,6 +1143,8 @@ impl Core {
             fair_value_engine: crate::fair_value::AsianFairValueEngine::default(),
             realized_slippage: crate::sre::RealizedSlippageTracker::default(),
             maker_markout: crate::sre::MakerMarkoutTracker::default(),
+            ev_overpriced_tp_exits: 0,
+            ev_fv_salvage_exits: 0,
             pending_arrival_ask: HashMap::new(),
             pending_fv_predictions: HashMap::new(),
             strategy_corr_pairs: boot_strategy_corr_pairs,

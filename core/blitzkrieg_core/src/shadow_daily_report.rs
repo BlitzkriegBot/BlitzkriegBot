@@ -343,6 +343,25 @@ pub fn propose_regime_knob_tuning(
     best
 }
 
+/// Consolidated quantitative feedback-loop telemetry captured in the daily
+/// evolution report and live observability snapshots.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuantTelemetrySnapshot {
+    pub fair_value_brier_score: f64,
+    pub fair_value_samples: usize,
+    pub fair_value_tail_overconfidence_bias: f64,
+    pub fair_value_effective_tail_scale: f64,
+    #[serde(with = "crate::decimal")]
+    pub fair_value_size_scale: Decimal,
+    pub ev_overpriced_tp_exits: u64,
+    pub ev_fv_salvage_exits: u64,
+    #[serde(default)]
+    pub execution_friction: Vec<crate::sre::StrategyFrictionSummary>,
+    #[serde(default)]
+    pub dynamic_bulkhead_weights: Vec<crate::risk::bulkhead::DynamicWeightSnapshot>,
+}
+
 /// Complete daily audit artifact (`《影子进化日报》`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -356,6 +375,8 @@ pub struct DailyEvolutionReport {
     pub total_graveyard_count: usize,
     pub counterfactuals: Vec<MultiLatencyReport>,
     pub tuning_proposals: Vec<RegimeTuningProposal>,
+    #[serde(default)]
+    pub quant_telemetry: QuantTelemetrySnapshot,
 }
 
 impl DailyEvolutionReport {
@@ -378,7 +399,15 @@ impl DailyEvolutionReport {
             total_graveyard_count: lifecycle.archived_records().len(),
             counterfactuals,
             tuning_proposals,
+            quant_telemetry: QuantTelemetrySnapshot::default(),
         }
+    }
+
+    /// Attach live quantitative feedback-loop telemetry (calibration, EV exits,
+    /// execution friction, and dynamic bulkhead weights) to this report.
+    pub fn with_quant_telemetry(mut self, telemetry: QuantTelemetrySnapshot) -> Self {
+        self.quant_telemetry = telemetry;
+        self
     }
 
     /// Format a Unix epoch timestamp (ms) into a `YYYY-MM-DD` UTC calendar date string
@@ -468,7 +497,7 @@ impl DailyEvolutionReport {
 
         out.push_str("## 3. 策略墓地（48h 持续失效自动淘汰）\n\n");
         if self.newly_buried_graveyard.is_empty() {
-            out.push_str("本日无新增 48h 持续失效淘汰策略。\n");
+            out.push_str("本日无新增 48h 持续失效淘汰策略。\n\n");
         } else {
             for g in &self.newly_buried_graveyard {
                 out.push_str(&format!(
@@ -478,7 +507,62 @@ impl DailyEvolutionReport {
                     g.reason
                 ));
             }
+            out.push('\n');
         }
+
+        let qt = &self.quant_telemetry;
+        out.push_str("## 4. 量化闭环与执行摩擦归因\n\n");
+        out.push_str(&format!(
+            "- Fair-Value 概率校准：样本 `{}` | Brier `{:.4}` | 高概率尾偏 `{:+.4}` | 有效尾分散系数 `{:.2}` | 杠杆缩放 `{}`\n",
+            qt.fair_value_samples,
+            qt.fair_value_brier_score,
+            qt.fair_value_tail_overconfidence_bias,
+            qt.fair_value_effective_tail_scale,
+            qt.fair_value_size_scale,
+        ));
+        out.push_str(&format!(
+            "- EV 最优平仓归因：过热锁利 `{}` 次 | 胜率塌陷残值止损 `{}` 次\n\n",
+            qt.ev_overpriced_tp_exits, qt.ev_fv_salvage_exits,
+        ));
+
+        if !qt.execution_friction.is_empty() {
+            out.push_str("| 策略 | Taker 样本 | 实盘滑点 | 抑制升级 | Maker 样本 | 5s 逆向成本 | 自适应 Fade (bps) |\n");
+            out.push_str("|---|---:|---:|:---:|---:|---:|---:|\n");
+            for f in &qt.execution_friction {
+                out.push_str(&format!(
+                    "| `{}` | {} | {} | {} | {} | {} | {:.1} |\n",
+                    f.strategy,
+                    f.taker_samples,
+                    f.expected_taker_slippage,
+                    if f.taker_upgrade_suppressed {
+                        "YES"
+                    } else {
+                        "NO"
+                    },
+                    f.maker_samples,
+                    f.expected_maker_adverse_cost,
+                    f.effective_quote_fade_bps,
+                ));
+            }
+            out.push('\n');
+        }
+
+        if !qt.dynamic_bulkhead_weights.is_empty() {
+            out.push_str("| 风险舱壁分类 | 基准权重 | 动态有效权重 | 已验证笔数 | Sharpe 代理 |\n");
+            out.push_str("|---|---:|---:|---:|---:|\n");
+            for w in &qt.dynamic_bulkhead_weights {
+                out.push_str(&format!(
+                    "| `{}` | {}% | {}% | {} | {:.3} |\n",
+                    w.category.as_str(),
+                    (w.base_pct * dec!(100)).round_dp(2),
+                    (w.effective_pct * dec!(100)).round_dp(2),
+                    w.closed_trades,
+                    w.sharpe_proxy,
+                ));
+            }
+            out.push('\n');
+        }
+
         out
     }
 }

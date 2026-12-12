@@ -1293,12 +1293,20 @@ impl Core {
                     None
                 };
                 if let Some(ref est) = fv_est {
+                    let l2_buy_px = if req.mode == FillPolicy::Taker {
+                        self.books
+                            .get(&req.token_id)
+                            .and_then(|b| b.buy_sweep_vwap(req.size))
+                            .map_or(req.price, |(vwap, _)| req.price.max(vwap))
+                    } else {
+                        req.price
+                    };
                     let fee_per_share = if req.mode == FillPolicy::Maker {
                         Decimal::ZERO
                     } else {
-                        crate::exit_policy::fee_schedule().fee_per_share(req.price)
+                        crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
                     };
-                    let eff_px = req.price + fee_per_share;
+                    let eff_px = l2_buy_px + fee_per_share;
                     // Tight negative-EV gate when anchored on the official round-open TWAP
                     // strike (1c tick tolerance); wider 3c tolerance for provisional raw fallback.
                     let max_neg_ev = if est.strike_official {

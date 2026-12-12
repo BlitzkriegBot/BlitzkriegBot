@@ -1717,3 +1717,188 @@ fn smart_route_taker_upgrade_and_condition_dedup_respect_spread_and_tail_cap() {
     c.apply_smart_route_execution_upgrade(&mut pair_req, 90);
     assert_eq!(pair_req.mode, FillPolicy::Maker);
 }
+
+#[test]
+fn smart_route_upgrade_gates_on_l2_depth_impact_and_adverse_obi() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        default_round_duration_sec: 300,
+        round_duration_sec: 300,
+        ..Default::default()
+    });
+    c.spot_panic_guard =
+        crate::spot_panic::SpotPanicGuard::new(crate::spot_panic::SpotPanicConfig {
+            auto_route: true,
+            ..Default::default()
+        });
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+
+    // 1. Thin top ask (only 2 shares at 0.90, next ask 0.95 > max_cross 0.90):
+    //    cannot cover 10 shares within max_cross -> stays Maker.
+    c.book_snapshot(
+        "tok-thin",
+        vec![(dec!(0.88), dec!(200))],
+        vec![(dec!(0.90), dec!(2)), (dec!(0.95), dec!(50))],
+        t,
+    );
+    let mut thin_req = fault_order_on("tok-thin", "BTC", "up", dec!(0.88), dec!(10), "sr-l2-1");
+    thin_req.mode = FillPolicy::Maker;
+    thin_req.strategy = "calm_dual_5m_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut thin_req, 90);
+    assert_eq!(thin_req.mode, FillPolicy::Maker);
+
+    // 2. Multi-level sweep inside max_cross (0.91) with excessive impact:
+    //    2 @ 0.89 + 8 @ 0.91 -> vwap = 0.906, impact = 0.016 > 0.01 -> stays Maker.
+    c.book_snapshot(
+        "tok-impact",
+        vec![(dec!(0.88), dec!(100))],
+        vec![(dec!(0.89), dec!(2)), (dec!(0.91), dec!(50))],
+        t,
+    );
+    let mut impact_req = fault_order_on("tok-impact", "BTC", "up", dec!(0.89), dec!(10), "sr-l2-2");
+    impact_req.mode = FillPolicy::Maker;
+    impact_req.strategy = "calm_dual_5m_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut impact_req, 90);
+    assert_eq!(impact_req.mode, FillPolicy::Maker);
+
+    // 3. Multi-level sweep with bounded impact (6 @ 0.89 + 4 @ 0.90 -> vwap = 0.894,
+    //    impact = 0.004 <= 0.01, worst = 0.90 <= max_cross): upgrades cleanly to Taker @ 0.90.
+    c.book_snapshot(
+        "tok-ok-walk",
+        vec![(dec!(0.88), dec!(100))],
+        vec![(dec!(0.89), dec!(6)), (dec!(0.90), dec!(50))],
+        t,
+    );
+    let mut walk_req = fault_order_on("tok-ok-walk", "BTC", "up", dec!(0.88), dec!(10), "sr-l2-3");
+    walk_req.mode = FillPolicy::Maker;
+    walk_req.strategy = "calm_dual_5m_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut walk_req, 90);
+    assert_eq!(walk_req.mode, FillPolicy::Taker);
+    assert_eq!(walk_req.price, dec!(0.90));
+
+    // 4. Heavy ask-wall adverse OBI (bid 20 vs ask 200 -> OBI = -0.818 <= -0.60):
+    //    refuses to pay spread into toxic supply -> stays Maker.
+    c.book_snapshot(
+        "tok-obi-wall",
+        vec![(dec!(0.88), dec!(20))],
+        vec![(dec!(0.90), dec!(200))],
+        t,
+    );
+    let mut wall_req = fault_order_on("tok-obi-wall", "BTC", "up", dec!(0.88), dec!(10), "sr-l2-4");
+    wall_req.mode = FillPolicy::Maker;
+    wall_req.strategy = "calm_dual_5m_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut wall_req, 90);
+    assert_eq!(wall_req.mode, FillPolicy::Maker);
+}
+
+#[test]
+fn l2_depth_walk_impact_penalizes_ev_admission_and_obi_throttles_kelly_sizing() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        engine_enabled: true,
+        min_shares: dec!(10),
+        max_shares: dec!(10),
+        dry_seed_balance: dec!(1000),
+        default_round_duration_sec: 300,
+        round_duration_sec: 300,
+        ..Default::default()
+    });
+    let cfg_clone = c.config.clone();
+    cfg_clone.install_engine(&mut c).expect("engine");
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::disabled();
+    c.set_balance(dec!(1000));
+
+    let slot = 5_700_000i64;
+    let t_open = slot * 300_000;
+    let t_now = t_open + 200_000;
+    // Seed strike K = 60000 and mild rally to 60060 (+10 bps) with 100s left -> fair_prob ~0.75-0.85.
+    c.engine_on_data(
+        crate::engine::DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(60000),
+            now_ms: t_open + 1_000,
+            trade_time: Some(t_open + 1_000),
+        },
+        t_open + 1_000,
+    );
+    c.engine_on_data(
+        crate::engine::DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(60060),
+            now_ms: t_now,
+            trade_time: Some(t_now),
+        },
+        t_now,
+    );
+    c.engine_on_data(
+        crate::engine::DataEvent::RoundMarkets {
+            markets: vec![crate::model::CryptoMarket {
+                asset: "BTC".into(),
+                condition_id: "cond-l2-ev".into(),
+                question_id: "q-l2-ev".into(),
+                up_token_id: "tok-l2-ev".into(),
+                down_token_id: "tok-l2-ev-dn".into(),
+                up_price: dec!(0.70),
+                down_price: dec!(0.30),
+                expires_at_ms: t_open + 300_000,
+                round_slot: slot,
+                round_duration_sec: 300,
+                archive_verdict: false,
+                venue: "polymarket".into(),
+                neg_risk: false,
+                question: "BTC 5m".into(),
+            }],
+            now_ms: t_now,
+        },
+        t_now,
+    );
+    let est = c
+        .fair_value_engine
+        .estimate_fair_prob_for_duration("BTC", true, slot, 300, 100, t_now)
+        .expect("fair prob estimate available");
+    // Choose a buy limit 3c below fair_prob (positive EV at top-of-book),
+    // but a thin 2-share top ask + 50 shares at 0.96 pushes sweep VWAP well above fair_prob.
+    let top_px = (est.fair_prob - dec!(0.03)).round_dp(2).max(dec!(0.50));
+    c.book_snapshot(
+        "tok-l2-ev",
+        vec![(top_px - dec!(0.02), dec!(100))],
+        vec![(top_px, dec!(2)), (dec!(0.96), dec!(50))],
+        t_now,
+    );
+    let mut sweep_bad = fault_order_on("tok-l2-ev", "BTC", "up", top_px, dec!(10), "l2-ev-bad");
+    sweep_bad.mode = FillPolicy::Taker;
+    sweep_bad.round_slot = slot;
+    sweep_bad.strategy = "calm_agree_5m_maker".into();
+    let err = c.place(sweep_bad, 0, t_now).unwrap_err();
+    assert!(
+        err.message.contains("fair_value_negative_ev"),
+        "L2 sweep VWAP above fair_prob must trigger fair_value_negative_ev, got: {err}"
+    );
+
+    // Severe adverse OBI (bid 10 vs ask 200 -> OBI = -0.905 <= -0.75) caps Kelly upside
+    // and applies 0.75x caution throttle on opening BUY sizing.
+    c.book_snapshot(
+        "tok-l2-obi",
+        vec![(dec!(0.54), dec!(10))],
+        vec![(dec!(0.55), dec!(200))],
+        t_now,
+    );
+    let mut obi_req = fault_order_on("tok-l2-obi", "BTC", "up", dec!(0.55), dec!(10), "l2-obi");
+    obi_req.mode = FillPolicy::Maker;
+    obi_req.strategy = "fv_dislocation_5m_maker".into();
+    obi_req.round_slot = slot;
+    assert!(c.apply_tiered_quant_sizing(&mut obi_req, "fv_dislocation_5m_maker", 100, true, t_now));
+    assert!(
+        obi_req.size < dec!(10),
+        "severe ask-wall OBI must cap Kelly upside and throttle size below 10, got {}",
+        obi_req.size
+    );
+}

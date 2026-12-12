@@ -105,6 +105,18 @@ pub const SMART_ROUTE_EARLY_HIGH_PRICE_CAP: Decimal = dec!(0.93);
 pub const SMART_ROUTE_LATE_LOCKIN_SEC: i64 = 45;
 /// Maximum live bid-ask spread allowed for Smart-Routed high-probability directional entries.
 pub const SMART_ROUTE_MAX_SPREAD: Decimal = dec!(0.02);
+/// Maximum L2 depth-walk VWAP impact (`walk_vwap - best_ask`) allowed when
+/// upgrading a Smart-Routed Maker BUY to immediate Taker execution.
+pub const SMART_ROUTE_MAX_IMPACT: Decimal = dec!(0.01);
+/// Top-N L2 Order-Book Imbalance threshold (`<= -0.60`, i.e., >=4:1 ask/bid
+/// wall) below which Smart-Route refuses to pay spread to cross as Taker and
+/// Fractional Kelly caps upward sizing tilt at `<= 1.0x`.
+pub const SMART_ROUTE_ADVERSE_OBI_FLOOR: Decimal = dec!(-0.60);
+/// Extreme top-N L2 Order-Book Imbalance threshold (`<= -0.75`, i.e., >=7:1
+/// ask wall) that applies a `0.75x` microstructure caution multiplier to buys.
+pub const SMART_ROUTE_SEVERE_OBI_FLOOR: Decimal = dec!(-0.75);
+/// Number of top L2 levels per side used to compute Order-Book Imbalance.
+pub const L2_OBI_TOP_LEVELS: usize = 3;
 /// Minimum signed 5s spot return (bps) required so we never enter into an active reversal.
 const SMART_ROUTE_MIN_5S_RETURN_BPS: f64 = 0.0;
 /// Minimum signed 60s underlying spot momentum (bps) confirming directional favorite entries.

@@ -425,10 +425,18 @@ impl Core {
                         );
                         let dur_sec =
                             self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+                        let l2_buy_px = if req.mode == crate::model::FillPolicy::Taker {
+                            self.books
+                                .get(&req.token_id)
+                                .and_then(|b| b.buy_sweep_vwap(req.size))
+                                .map_or(req.price, |(vwap, _)| req.price.max(vwap))
+                        } else {
+                            req.price
+                        };
                         let fee_per_share = if req.mode == crate::model::FillPolicy::Maker {
                             Decimal::ZERO
                         } else {
-                            crate::exit_policy::fee_schedule().fee_per_share(req.price)
+                            crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
                         };
                         self.fair_value_engine
                             .estimate_fair_prob_for_duration(
@@ -440,7 +448,7 @@ impl Core {
                                 now_ms,
                             )
                             .map_or(Decimal::ZERO, |est| {
-                                est.fair_prob - (req.price + fee_per_share)
+                                est.fair_prob - (l2_buy_px + fee_per_share)
                             })
                     };
                     ranked_non_hedge.push((edge, idx, item));
@@ -1740,10 +1748,28 @@ impl Core {
             rust_decimal_macros::dec!(0.97)
         };
         let max_cross = (req.price + crate::spot_panic::SMART_ROUTE_MAX_SPREAD).min(price_cap);
-        if spread <= crate::spot_panic::SMART_ROUTE_MAX_SPREAD && ask <= max_cross {
-            req.mode = crate::model::FillPolicy::Taker;
-            req.price = ask;
+        if spread > crate::spot_panic::SMART_ROUTE_MAX_SPREAD || ask > max_cross {
+            return;
         }
+        // Refuse to pay spread into a heavy ask-dominated sell wall (OBI <= -0.60).
+        if book
+            .top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS)
+            .is_some_and(|obi| obi <= crate::spot_panic::SMART_ROUTE_ADVERSE_OBI_FLOOR)
+        {
+            return;
+        }
+        // Require L2 ask depth within `max_cross` to cover `req.size` with bounded
+        // VWAP market impact (`<= SMART_ROUTE_MAX_IMPACT`), preventing FOK kills or
+        // multi-tick sweeps on thin top-of-book asks.
+        let Some((walk_vwap, worst)) = book.walk_marketable(Side::Buy, max_cross, req.size) else {
+            return;
+        };
+        let impact = (walk_vwap - ask).max(Decimal::ZERO);
+        if impact > crate::spot_panic::SMART_ROUTE_MAX_IMPACT {
+            return;
+        }
+        req.mode = crate::model::FillPolicy::Taker;
+        req.price = worst;
     }
 
     /// Multiplicative risk & Fractional-Kelly sizing pipeline shared by both
@@ -1786,6 +1812,7 @@ impl Core {
         let mut kelly_scale = Decimal::ONE;
         let mut corr_scale = Decimal::ONE;
         let mut calib_scale = Decimal::ONE;
+        let mut obi_scale = Decimal::ONE;
         let mut cap_kelly_upside = false;
         if live_quant {
             let cur_eq = self.account_total_equity(&req.account_id);
@@ -1804,6 +1831,17 @@ impl Core {
             let req_dir = crate::service::parse_direction(&req.direction);
             let is_up = matches!(req_dir, crate::model::SignalDirection::Up);
             let round_dur_sec = self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+            let book_ref = self.books.get(&req.token_id);
+            if let Some(obi) =
+                book_ref.and_then(|b| b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS))
+            {
+                if obi <= crate::spot_panic::SMART_ROUTE_ADVERSE_OBI_FLOOR {
+                    cap_kelly_upside = true;
+                }
+                if obi <= crate::spot_panic::SMART_ROUTE_SEVERE_OBI_FLOOR {
+                    obi_scale = rust_decimal_macros::dec!(0.75);
+                }
+            }
             if let Some(est) = self.fair_value_engine.estimate_fair_prob_for_duration(
                 &req.asset,
                 is_up,
@@ -1812,14 +1850,21 @@ impl Core {
                 time_left_sec,
                 now_ms,
             ) {
+                let l2_buy_px = if req.mode == crate::model::FillPolicy::Taker {
+                    book_ref
+                        .and_then(|b| b.buy_sweep_vwap(req.size))
+                        .map_or(req.price, |(vwap, _)| req.price.max(vwap))
+                } else {
+                    req.price
+                };
                 let fee_per_share = if req.mode == crate::model::FillPolicy::Maker {
                     Decimal::ZERO
                 } else {
-                    crate::exit_policy::fee_schedule().fee_per_share(req.price)
+                    crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
                 };
                 let raw_kelly = crate::fair_value::kelly_edge_size_scale(
                     est.fair_prob,
-                    req.price,
+                    l2_buy_px,
                     fee_per_share,
                 );
                 // When edge is non-positive, throttle to 0.40x here and let
@@ -1899,7 +1944,8 @@ impl Core {
             * dd_scale
             * probation_scale
             * corr_scale
-            * calib_scale;
+            * calib_scale
+            * obi_scale;
         let combined_scale = (downside_scale * kelly_scale)
             .clamp(
                 rust_decimal_macros::dec!(0.15),

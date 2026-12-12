@@ -192,6 +192,7 @@ impl Unit {
             self.taker_slippage_penalty,
             self.maker_adverse_markout_penalty,
         );
+        self.set.set_smart_route_taker_upgrade(true);
         self.last_scaffold_ms = now_ms;
     }
 
@@ -223,6 +224,7 @@ impl Unit {
             self.taker_slippage_penalty,
             self.maker_adverse_markout_penalty,
         );
+        self.set.set_smart_route_taker_upgrade(true);
         self.last_scaffold_ms = now_ms;
     }
 
@@ -244,6 +246,7 @@ impl Unit {
             self.taker_slippage_penalty,
             self.maker_adverse_markout_penalty,
         );
+        self.set.set_smart_route_taker_upgrade(true);
         self.last_scaffold_ms = now_ms;
     }
 }

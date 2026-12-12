@@ -952,6 +952,86 @@ pub fn drawdown_size_scale(peak_equity: Decimal, current_equity: Decimal) -> Dec
     }
 }
 
+/// Minimum remaining round duration (seconds) before expiry required to trigger
+/// an EV-optimal exit; inside the final 15s, settlement is imminent and paying
+/// taker spread + fee destroys EV.
+pub const EV_EXIT_MIN_TIME_LEFT_SEC: i64 = 15;
+/// Minimum net EV surplus (`net_sell_px - fair_prob`) to lock in an overpriced
+/// profitable bid (`4c` per share).
+pub const EV_EXIT_OVERPRICED_MIN_SURPLUS: Decimal = dec!(0.04);
+/// Minimum net profit above entry (`net_sell_px - entry_price`) required for
+/// the overpriced take-profit arm (`2c` per share).
+pub const EV_EXIT_OVERPRICED_MIN_PROFIT: Decimal = dec!(0.02);
+/// Maximum fair win probability for the fair-value salvage arm (`<= 0.35`).
+pub const EV_EXIT_SALVAGE_MAX_FAIR_PROB: Decimal = dec!(0.35);
+/// Minimum net EV surplus (`net_sell_px - fair_prob`) required to salvage a
+/// broken thesis into a lagging bid (`8c` per share).
+pub const EV_EXIT_SALVAGE_MIN_EDGE: Decimal = dec!(0.08);
+/// Dust bid floor below which EV-optimal liquidation is skipped (`5c`).
+pub const EV_EXIT_MIN_BID_FLOOR: Decimal = dec!(0.05);
+
+/// Classification of an analytical Fair-Value EV-optimal exit signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EvExitKind {
+    /// Market bid is strictly overpriced relative to analytical Fair Value and
+    /// locks in net profit above entry.
+    OverpricedTakeProfit,
+    /// Analytical Fair Value collapsed (`<= 0.35`) while a lagging bid still
+    /// offers a large positive liquidation surplus over holding to settlement.
+    FairValueSalvage,
+}
+
+/// Resolved Fair-Value EV-optimal exit recommendation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EvExitSignal {
+    pub kind: EvExitKind,
+    pub net_sell_px: Decimal,
+    pub ev_surplus: Decimal,
+}
+
+/// Evaluate whether liquidating a directional binary position at `bid_sweep_vwap`
+/// strictly dominates holding to settlement under analytical Asian TWAP Fair Value:
+/// `EV(sell now) = bid_sweep_vwap - fee_per_share` vs `EV(hold) = fair_prob`.
+///
+/// Fails closed (`None`) whenever the round-open strike is not official,
+/// `time_left_sec < 15`, `bid_sweep_vwap < 0.05`, or the fee-adjusted surplus
+/// does not clear the regime deadband.
+pub fn evaluate_ev_exit_signal(
+    entry_price: Decimal,
+    fair_prob: Decimal,
+    strike_official: bool,
+    bid_sweep_vwap: Decimal,
+    fee_per_share: Decimal,
+    time_left_sec: i64,
+) -> Option<EvExitSignal> {
+    if !strike_official
+        || entry_price <= Decimal::ZERO
+        || time_left_sec < EV_EXIT_MIN_TIME_LEFT_SEC
+        || bid_sweep_vwap < EV_EXIT_MIN_BID_FLOOR
+    {
+        return None;
+    }
+    let net_sell_px = (bid_sweep_vwap - fee_per_share.max(Decimal::ZERO)).max(Decimal::ZERO);
+    let ev_surplus = net_sell_px - fair_prob;
+    if net_sell_px >= entry_price + EV_EXIT_OVERPRICED_MIN_PROFIT
+        && ev_surplus >= EV_EXIT_OVERPRICED_MIN_SURPLUS
+    {
+        return Some(EvExitSignal {
+            kind: EvExitKind::OverpricedTakeProfit,
+            net_sell_px,
+            ev_surplus,
+        });
+    }
+    if fair_prob <= EV_EXIT_SALVAGE_MAX_FAIR_PROB && ev_surplus >= EV_EXIT_SALVAGE_MIN_EDGE {
+        return Some(EvExitSignal {
+            kind: EvExitKind::FairValueSalvage,
+            net_sell_px,
+            ev_surplus,
+        });
+    }
+    None
+}
+
 /// Closed-form Student-t CDF with `df = 4` degrees of freedom:
 /// `F_4(x) = 0.5 + (x / (2 * sqrt(x^2 + 4))) * (1 + 2 / (x^2 + 4))`.
 /// Exact to machine precision, strictly symmetric (`F(-x) = 1 - F(x)`), and
@@ -1224,5 +1304,43 @@ mod tests {
 
         assert_eq!(rebooted.calibration_snapshot(), before);
         assert_eq!(rebooted.calibration_size_scale(), (dec!(0.50), true));
+    }
+
+    #[test]
+    fn ev_exit_signal_triggers_overpriced_tp_and_salvage_with_fail_closed_guards() {
+        // Arm 1: OverpricedTakeProfit (entry 0.72, fair 0.78, bid_vwap 0.85, fee 0.01 -> net 0.84, surplus +0.06)
+        let tp = evaluate_ev_exit_signal(dec!(0.72), dec!(0.78), true, dec!(0.85), dec!(0.01), 60)
+            .expect("overpriced bid should trigger OverpricedTakeProfit");
+        assert_eq!(tp.kind, EvExitKind::OverpricedTakeProfit);
+        assert_eq!(tp.net_sell_px, dec!(0.84));
+        assert_eq!(tp.ev_surplus, dec!(0.06));
+
+        // Fee-adjusted deadband: surplus 0.03 < 0.04 -> hold
+        assert_eq!(
+            evaluate_ev_exit_signal(dec!(0.72), dec!(0.81), true, dec!(0.85), dec!(0.01), 60),
+            None
+        );
+
+        // Arm 2: FairValueSalvage (entry 0.65, fair 0.22, bid_vwap 0.35, fee 0.01 -> net 0.34, surplus +0.12)
+        let salvage =
+            evaluate_ev_exit_signal(dec!(0.65), dec!(0.22), true, dec!(0.35), dec!(0.01), 45)
+                .expect("collapsed fair value with lagging bid should trigger salvage");
+        assert_eq!(salvage.kind, EvExitKind::FairValueSalvage);
+        assert_eq!(salvage.net_sell_px, dec!(0.34));
+        assert_eq!(salvage.ev_surplus, dec!(0.12));
+
+        // Fail-closed guards: non-official strike, < 15s left, dust bid < 0.05
+        assert_eq!(
+            evaluate_ev_exit_signal(dec!(0.72), dec!(0.78), false, dec!(0.85), dec!(0.01), 60),
+            None
+        );
+        assert_eq!(
+            evaluate_ev_exit_signal(dec!(0.72), dec!(0.78), true, dec!(0.85), dec!(0.01), 14),
+            None
+        );
+        assert_eq!(
+            evaluate_ev_exit_signal(dec!(0.50), dec!(0.01), true, dec!(0.04), dec!(0.00), 60),
+            None
+        );
     }
 }

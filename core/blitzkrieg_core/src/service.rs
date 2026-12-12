@@ -103,6 +103,8 @@ pub(crate) struct PendingToxicityCheck {
     pub token_id: String,
     pub account_id: String,
     pub fill_price: Decimal,
+    /// Two-sided book mid at fill time for spread-neutral 5s markout (`mid_fill - mid_5s`).
+    pub fill_mid: Option<Decimal>,
     pub filled_at_ms: i64,
 }
 
@@ -928,6 +930,11 @@ impl Core {
     /// Current rolling 5s Maker adverse-selection markout penalty for `strategy`.
     pub fn expected_maker_adverse_cost(&self, strategy: &str) -> Decimal {
         self.maker_markout.expected_maker_adverse_cost(strategy)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_book(&self, token_id: &str) -> Option<&crate::sim::Book> {
+        self.books.get(token_id)
     }
 
     /// Push one strategy's live-calibrated Taker/Maker execution friction into

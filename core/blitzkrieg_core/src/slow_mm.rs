@@ -101,7 +101,7 @@ impl SlowMmConfig {
                 est_maker_rebate_per_share_usd: 0.001,
                 toxicity_markout_floor: -0.010,
                 toxicity_cooldown_ms: 60_000,
-                long_only_inventory: false,
+                long_only_inventory: true,
             },
             SlowMmPreset::BalancedMidLatency => Self {
                 preset,
@@ -118,7 +118,7 @@ impl SlowMmConfig {
                 est_maker_rebate_per_share_usd: 0.001,
                 toxicity_markout_floor: -0.008,
                 toxicity_cooldown_ms: 60_000,
-                long_only_inventory: false,
+                long_only_inventory: true,
             },
             SlowMmPreset::RewardHarvester => Self {
                 preset,
@@ -135,7 +135,7 @@ impl SlowMmConfig {
                 est_maker_rebate_per_share_usd: 0.002,
                 toxicity_markout_floor: -0.006,
                 toxicity_cooldown_ms: 90_000,
-                long_only_inventory: false,
+                long_only_inventory: true,
             },
         }
     }
@@ -1348,8 +1348,9 @@ mod tests {
     fn latency_cushion_widens_half_spread_monotonically_with_rtt() {
         let cfg = SlowMmConfig::from_preset(SlowMmPreset::BalancedMidLatency);
         let tick = sample_tick(1_000, dec!(0.49), dec!(0.51), 200);
-        let q_200 = compute_quote_plan(&cfg, &tick, 0.0, 200, 1.0, false);
-        let q_800 = compute_quote_plan(&cfg, &tick, 0.0, 800, 1.0, false);
+        // Hold 20 shares so both bid and ask sides are legally backed under long-only inventory.
+        let q_200 = compute_quote_plan(&cfg, &tick, 20.0, 200, 1.0, false);
+        let q_800 = compute_quote_plan(&cfg, &tick, 20.0, 800, 1.0, false);
         assert!(q_800.half_spread > q_200.half_spread);
         assert!(q_800.bid_price.unwrap() <= q_200.bid_price.unwrap());
         assert!(q_800.ask_price.unwrap() >= q_200.ask_price.unwrap());
@@ -1364,7 +1365,11 @@ mod tests {
         let long_mid = compute_quote_plan(&cfg, &tick, 40.0, 400, 1.0, false);
         assert!(long_mid.reservation_price < neutral.reservation_price);
         assert!(long_mid.bid_shares < neutral.bid_shares);
-        assert_eq!(long_mid.ask_shares, neutral.ask_shares);
+        assert_eq!(
+            neutral.ask_shares, 0.0,
+            "zero inventory must not emit naked short asks under long_only_inventory"
+        );
+        assert_eq!(long_mid.ask_shares, cfg.base_order_shares);
 
         // At >= 80% max inventory (64 / 80), bid side shuts off completely
         let long_heavy = compute_quote_plan(&cfg, &tick, 68.0, 400, 1.0, false);
@@ -1396,12 +1401,17 @@ mod tests {
     #[test]
     fn hysteresis_deadband_suppresses_cancel_churn_on_small_noise() {
         let cfg = SlowMmConfig::from_preset(SlowMmPreset::ConservativeHighLatency);
+        assert!(
+            cfg.long_only_inventory,
+            "Polymarket Slow-MM presets must default to long_only_inventory=true (no naked shorts)"
+        );
         let mut sim = ShadowMmSimulator::new(cfg);
 
-        // Initial quote submitted at t=0, activates after 300ms (rtt=600ms)
+        // Initial bid quote submitted at t=0 (ask withheld at 0 inventory under long-only),
+        // activates after 300ms (rtt=600ms).
         sim.on_tick(&sample_tick(0, dec!(0.49), dec!(0.51), 600));
         sim.on_tick(&sample_tick(400, dec!(0.49), dec!(0.51), 600));
-        assert_eq!(sim.report().quotes_submitted, 2);
+        assert_eq!(sim.report().quotes_submitted, 1);
         assert_eq!(sim.report().quotes_cancelled, 0);
 
         // Small 1-cent mid wiggle within 2-cent deadband must NOT trigger cancel/replace

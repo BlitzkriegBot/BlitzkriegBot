@@ -794,6 +794,7 @@ fn always_on_live_toxicity_pauses_strategy_even_when_shadow_evolution_disabled()
                 token_id: "tok_tox".to_string(),
                 account_id: "default".to_string(),
                 fill_price: dec!(0.50),
+                fill_mid: Some(dec!(0.51)),
                 filled_at_ms: fill_t,
             });
         c.book_snapshot(

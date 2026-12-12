@@ -169,6 +169,16 @@ pub enum VenueCmd {
         venue_order_id: String,
         reply: oneshot::Sender<CoreResult<()>>,
     },
+    /// Atomic multi-order batch cancel (`DELETE /orders`) in a single HTTP RTT
+    /// so SpotPanic / QuoteFade flushes do not serialize behind single-cancel slots.
+    CancelBatch {
+        venue_order_ids: Vec<String>,
+        reply: oneshot::Sender<CoreResult<()>>,
+    },
+    /// Emergency account-wide cancel (`DELETE /cancel-all`) in a single HTTP RTT.
+    CancelAll {
+        reply: oneshot::Sender<CoreResult<()>>,
+    },
     Balance {
         reply: oneshot::Sender<CoreResult<Decimal>>,
     },
@@ -232,6 +242,32 @@ impl LiveVenue {
                 venue_order_id,
                 reply: tx,
             })
+            .await
+            .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor stopped"))?;
+        rx.await
+            .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor dropped reply"))?
+    }
+
+    pub async fn cancel_batch(&self, venue_order_ids: Vec<String>) -> CoreResult<()> {
+        if venue_order_ids.is_empty() {
+            return Ok(());
+        }
+        let (tx, rx) = oneshot::channel();
+        self.trade_tx
+            .send(VenueCmd::CancelBatch {
+                venue_order_ids,
+                reply: tx,
+            })
+            .await
+            .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor stopped"))?;
+        rx.await
+            .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor dropped reply"))?
+    }
+
+    pub async fn cancel_all(&self) -> CoreResult<()> {
+        let (tx, rx) = oneshot::channel();
+        self.trade_tx
+            .send(VenueCmd::CancelAll { reply: tx })
             .await
             .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor stopped"))?;
         rx.await
@@ -554,7 +590,10 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     };
     while let Some(cmd) = cmd_rx.recv().await {
         match cmd {
-            cmd @ (VenueCmd::Place { .. } | VenueCmd::Cancel { .. }) => {
+            cmd @ (VenueCmd::Place { .. }
+            | VenueCmd::Cancel { .. }
+            | VenueCmd::CancelBatch { .. }
+            | VenueCmd::CancelAll { .. }) => {
                 // `LiveVenue` routes these to the trade lane; serve a stray one
                 // anyway so its caller can never hang on a dropped reply.
                 serve_trade_cmd(&client, &signer, cmd).await;
@@ -748,6 +787,40 @@ async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
                 };
             let _ = reply.send(res);
         }
+        VenueCmd::CancelBatch {
+            venue_order_ids,
+            reply,
+        } => {
+            let refs: Vec<&str> = venue_order_ids.iter().map(String::as_str).collect();
+            let res =
+                match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_orders(&refs)).await {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
+                    Err(_) => Err(CoreError::new(
+                        CoreErrorCode::Timeout,
+                        format!(
+                            "venue batch cancel timed out after {}s",
+                            TRADE_CMD_TIMEOUT.as_secs()
+                        ),
+                    )),
+                };
+            let _ = reply.send(res);
+        }
+        VenueCmd::CancelAll { reply } => {
+            let res =
+                match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_all_orders()).await {
+                    Ok(Ok(_)) => Ok(()),
+                    Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
+                    Err(_) => Err(CoreError::new(
+                        CoreErrorCode::Timeout,
+                        format!(
+                            "venue cancel-all timed out after {}s",
+                            TRADE_CMD_TIMEOUT.as_secs()
+                        ),
+                    )),
+                };
+            let _ = reply.send(res);
+        }
         other => reject_misrouted(other),
     }
 }
@@ -765,7 +838,9 @@ fn reject_misrouted(cmd: VenueCmd) {
         VenueCmd::Place { reply, .. } => {
             let _ = reply.send(Err(err()));
         }
-        VenueCmd::Cancel { reply, .. } => {
+        VenueCmd::Cancel { reply, .. }
+        | VenueCmd::CancelBatch { reply, .. }
+        | VenueCmd::CancelAll { reply } => {
             let _ = reply.send(Err(err()));
         }
         VenueCmd::Balance { reply } => {

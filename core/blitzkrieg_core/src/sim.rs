@@ -220,6 +220,73 @@ impl Book {
             });
         Some((vwap, worst?))
     }
+
+    /// Top-`levels` Order-Book Imbalance `OBI = (bid_vol - ask_vol) / (bid_vol + ask_vol)`
+    /// in `[-1, +1]`. Returns `None` if `levels == 0` or either side has zero
+    /// positive-size liquidity so one-sided synthetic books never fabricate a
+    /// spurious `-1.0` / `+1.0` imbalance.
+    pub fn top_n_imbalance(&self, levels: usize) -> Option<Decimal> {
+        if levels == 0 || self.bids.is_empty() || self.asks.is_empty() {
+            return None;
+        }
+        let mut bids: Vec<(Decimal, Decimal)> = self
+            .bids
+            .iter()
+            .copied()
+            .filter(|(p, s)| *p > Decimal::ZERO && *s > Decimal::ZERO)
+            .collect();
+        let mut asks: Vec<(Decimal, Decimal)> = self
+            .asks
+            .iter()
+            .copied()
+            .filter(|(p, s)| *p > Decimal::ZERO && *s > Decimal::ZERO)
+            .collect();
+        if bids.is_empty() || asks.is_empty() {
+            return None;
+        }
+        bids.sort_by_key(|b| std::cmp::Reverse(b.0));
+        asks.sort_by_key(|a| a.0);
+        let bid_vol: Decimal = bids.iter().take(levels).map(|(_, s)| *s).sum();
+        let ask_vol: Decimal = asks.iter().take(levels).map(|(_, s)| *s).sum();
+        let total = bid_vol + ask_vol;
+        if total <= Decimal::ZERO {
+            return None;
+        }
+        Some((bid_vol - ask_vol) / total)
+    }
+
+    /// Walk all resting ask levels best-first to estimate the true L2 VWAP
+    /// execution price and market impact (`vwap - best_ask`) for a BUY of
+    /// `size` shares. Returns `None` when `size <= 0`, the ask side is empty,
+    /// or total ask depth cannot cover `size`.
+    pub fn buy_sweep_vwap(&self, size: Decimal) -> Option<(Decimal, Decimal)> {
+        if size <= Decimal::ZERO {
+            return None;
+        }
+        let best_ask = self.best_ask().filter(|p| *p > Decimal::ZERO)?;
+        let mut asks: Vec<(Decimal, Decimal)> = self
+            .asks
+            .iter()
+            .copied()
+            .filter(|(p, s)| *p > Decimal::ZERO && *s > Decimal::ZERO)
+            .collect();
+        asks.sort_by_key(|a| a.0);
+        let mut remaining = size;
+        let mut notional = Decimal::ZERO;
+        for (price, level_size) in asks {
+            let take = level_size.min(remaining);
+            notional += price * take;
+            remaining -= take;
+            if remaining <= Decimal::ZERO {
+                break;
+            }
+        }
+        if remaining > Decimal::ZERO {
+            return None;
+        }
+        let vwap = notional / size;
+        Some((vwap, (vwap - best_ask).max(Decimal::ZERO)))
+    }
 }
 
 pub fn rests_on_book(mode: FillPolicy) -> bool {
@@ -1002,5 +1069,60 @@ mod tests {
             .map(|v| serde_json::from_value(v).unwrap())
             .unwrap();
         assert_eq!(back.maker_fill_rule, MakerFillRule::TradeThrough);
+    }
+
+    #[test]
+    fn top_n_imbalance_measures_top_levels_and_returns_none_on_one_sided_book() {
+        let one_sided = Book {
+            bids: vec![],
+            asks: vec![(dec!(0.50), dec!(100))],
+            ..Default::default()
+        };
+        assert_eq!(one_sided.top_n_imbalance(3), None);
+        assert_eq!(one_sided.top_n_imbalance(0), None);
+
+        // Unsorted multi-level book: top 2 bids = 0.50(30) + 0.49(10) = 40;
+        // top 2 asks = 0.51(60) + 0.52(100) = 160 (deep level 0.55(999) ignored).
+        let book = Book {
+            bids: vec![
+                (dec!(0.40), dec!(500)),
+                (dec!(0.50), dec!(30)),
+                (dec!(0.49), dec!(10)),
+            ],
+            asks: vec![
+                (dec!(0.55), dec!(999)),
+                (dec!(0.51), dec!(60)),
+                (dec!(0.52), dec!(100)),
+            ],
+            ..Default::default()
+        };
+        // OBI = (40 - 160) / (40 + 160) = -120 / 200 = -0.60
+        assert_eq!(book.top_n_imbalance(2), Some(dec!(-0.6)));
+    }
+
+    #[test]
+    fn buy_sweep_vwap_computes_exact_l2_impact_and_rejects_insufficient_depth() {
+        let book = Book {
+            bids: vec![(dec!(0.86), dec!(100))],
+            asks: vec![(dec!(0.92), dec!(20)), (dec!(0.88), dec!(4))],
+            ..Default::default()
+        };
+        // 4 @ 0.88 + 6 @ 0.92 = 9.04 / 10 = 0.904; impact = 0.904 - 0.88 = 0.024
+        let (vwap, impact) = book
+            .buy_sweep_vwap(dec!(10))
+            .expect("total ask depth 24 covers 10 shares");
+        assert_eq!(vwap, dec!(0.904));
+        assert_eq!(impact, dec!(0.024));
+
+        // Top-of-book covers 4 shares cleanly -> zero market impact.
+        let (vwap_top, impact_top) = book
+            .buy_sweep_vwap(dec!(4))
+            .expect("top ask covers 4 shares");
+        assert_eq!(vwap_top, dec!(0.88));
+        assert_eq!(impact_top, Decimal::ZERO);
+
+        // Request exceeding total book depth (25 > 24) returns None.
+        assert_eq!(book.buy_sweep_vwap(dec!(25)), None);
+        assert_eq!(book.buy_sweep_vwap(Decimal::ZERO), None);
     }
 }

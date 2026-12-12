@@ -301,7 +301,8 @@ impl Core {
         }
     }
 
-    /// Enqueue a filled opening Maker BUY for 5s post-fill adverse-selection monitoring.
+    /// Enqueue a filled opening Maker BUY for 5s post-fill adverse-selection monitoring,
+    /// and record realized Taker BUY implementation shortfall (`fill_price - arrival_ask`).
     pub(crate) fn note_buy_fill_for_toxicity(&mut self, d: &crate::ome::FillDelta, now_ms: i64) {
         if self.replay_sched() || d.side != Side::Buy || d.delta <= Decimal::ZERO {
             return;
@@ -309,6 +310,8 @@ impl Core {
         let Some(order) = self.ome.get(&d.order_id) else {
             return;
         };
+        let is_close = crate::risk::is_close_intent(&order.internal_key);
+        let still_live = order.status.is_live();
         // Restrict adverse-selection toxicity accounting strictly to passive
         // Maker fills so intentional Taker entries never contaminate Maker stats.
         let is_maker_fill = match d.role {
@@ -316,10 +319,17 @@ impl Core {
             crate::model::OrderRole::Taker | crate::model::OrderRole::MakerThenTaker => false,
             crate::model::OrderRole::Pending => order.mode == FillPolicy::Maker,
         };
-        if !is_maker_fill
-            || order.strategy.starts_with("pair_")
-            || crate::risk::is_close_intent(&order.internal_key)
-        {
+        let arrival_ask = if still_live {
+            self.pending_arrival_ask.get(&d.order_id).copied()
+        } else {
+            self.pending_arrival_ask.remove(&d.order_id)
+        };
+        if !is_maker_fill && !is_close && !crate::position::is_hedge_strategy(&order.strategy) {
+            let arrival = arrival_ask.unwrap_or(d.limit_price);
+            self.realized_slippage
+                .record_buy_fill(&order.strategy, arrival, d.price);
+        }
+        if !is_maker_fill || order.strategy.starts_with("pair_") || is_close {
             return;
         }
         if self.pending_toxicity_checks.len() >= 256 {

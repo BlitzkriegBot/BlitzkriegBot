@@ -146,6 +146,11 @@ impl Variant {
         self.replay.set_exec_delay_ms(delay_ms);
     }
 
+    pub fn set_execution_friction(&mut self, taker_slippage: Decimal, maker_adverse_cost: Decimal) {
+        self.replay
+            .set_execution_friction(taker_slippage, maker_adverse_cost);
+    }
+
     pub fn on_kline(&mut self, kline: &crate::kline::Kline) {
         self.replay.on_kline(kline);
     }
@@ -211,6 +216,12 @@ impl VariantSet {
     pub fn set_exec_delay_ms(&mut self, delay_ms: i64) {
         for v in self.variants.iter_mut() {
             v.set_exec_delay_ms(delay_ms);
+        }
+    }
+
+    pub fn set_execution_friction(&mut self, taker_slippage: Decimal, maker_adverse_cost: Decimal) {
+        for v in self.variants.iter_mut() {
+            v.set_execution_friction(taker_slippage, maker_adverse_cost);
         }
     }
 

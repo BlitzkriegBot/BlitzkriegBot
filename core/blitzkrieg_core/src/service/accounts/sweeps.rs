@@ -334,31 +334,44 @@ impl Core {
         if self.replay_sched() || d.side != Side::Buy || d.delta <= Decimal::ZERO {
             return;
         }
-        let Some(order) = self.ome.get(&d.order_id) else {
+        let Some((is_close, still_live, is_maker_fill, strategy, token_id, account_id)) =
+            self.ome.get(&d.order_id).map(|order| {
+                let is_close = crate::risk::is_close_intent(&order.internal_key);
+                let still_live = order.status.is_live();
+                // Restrict adverse-selection toxicity accounting strictly to passive
+                // Maker fills so intentional Taker entries never contaminate Maker stats.
+                let is_maker_fill = match d.role {
+                    crate::model::OrderRole::Maker => true,
+                    crate::model::OrderRole::Taker | crate::model::OrderRole::MakerThenTaker => {
+                        false
+                    }
+                    crate::model::OrderRole::Pending => order.mode == FillPolicy::Maker,
+                };
+                (
+                    is_close,
+                    still_live,
+                    is_maker_fill,
+                    order.strategy.clone(),
+                    order.token_id.clone(),
+                    order.account_id.as_str().to_string(),
+                )
+            })
+        else {
             return;
-        };
-        let is_close = crate::risk::is_close_intent(&order.internal_key);
-        let still_live = order.status.is_live();
-        // Restrict adverse-selection toxicity accounting strictly to passive
-        // Maker fills so intentional Taker entries never contaminate Maker stats.
-        let is_maker_fill = match d.role {
-            crate::model::OrderRole::Maker => true,
-            crate::model::OrderRole::Taker | crate::model::OrderRole::MakerThenTaker => false,
-            crate::model::OrderRole::Pending => order.mode == FillPolicy::Maker,
         };
         let arrival_ask = if still_live {
             self.pending_arrival_ask.get(&d.order_id).copied()
         } else {
             self.pending_arrival_ask.remove(&d.order_id)
         };
-        if !is_maker_fill && !is_close && !crate::position::is_hedge_strategy(&order.strategy) {
+        if !is_maker_fill && !is_close && !crate::position::is_hedge_strategy(&strategy) {
             let arrival = arrival_ask.unwrap_or(d.limit_price);
-            let strategy = order.strategy.clone();
             self.realized_slippage
                 .record_buy_fill(&strategy, arrival, d.price);
             self.persist_realized_slippage();
+            self.sync_shadow_execution_friction(&strategy);
         }
-        if !is_maker_fill || order.strategy.starts_with("pair_") || is_close {
+        if !is_maker_fill || strategy.starts_with("pair_") || is_close {
             return;
         }
         if self.pending_toxicity_checks.len() >= 256 {
@@ -366,9 +379,9 @@ impl Core {
         }
         self.pending_toxicity_checks
             .push_back(crate::service::PendingToxicityCheck {
-                strategy: order.strategy.clone(),
-                token_id: order.token_id.clone(),
-                account_id: order.account_id.as_str().to_string(),
+                strategy,
+                token_id,
+                account_id,
                 fill_price: d.price,
                 filled_at_ms: now_ms,
             });
@@ -404,6 +417,7 @@ impl Core {
             self.maker_markout
                 .record_maker_markout(&item.strategy, item.fill_price, bid);
             self.persist_maker_markout();
+            self.sync_shadow_execution_friction(&item.strategy);
             let toxic = item.fill_price - bid >= toxic_drop;
             let live_alert = {
                 let tracker = self

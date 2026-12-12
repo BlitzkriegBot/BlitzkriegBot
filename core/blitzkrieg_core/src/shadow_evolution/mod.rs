@@ -170,6 +170,8 @@ struct Unit {
     calibration: latency::CalibrationTracker,
     canary: Option<bandit::CanaryWatch>,
     last_scaffold_ms: i64,
+    taker_slippage_penalty: Decimal,
+    maker_adverse_markout_penalty: Decimal,
 }
 
 impl Unit {
@@ -186,6 +188,10 @@ impl Unit {
             self.evolution_count,
         );
         self.set.set_exec_delay_ms(exec_delay_ms);
+        self.set.set_execution_friction(
+            self.taker_slippage_penalty,
+            self.maker_adverse_markout_penalty,
+        );
         self.last_scaffold_ms = now_ms;
     }
 
@@ -213,6 +219,10 @@ impl Unit {
             now_ms,
         );
         self.set.set_exec_delay_ms(exec_delay_ms);
+        self.set.set_execution_friction(
+            self.taker_slippage_penalty,
+            self.maker_adverse_markout_penalty,
+        );
         self.last_scaffold_ms = now_ms;
     }
 
@@ -230,6 +240,10 @@ impl Unit {
             cfg.deep_dims,
         );
         self.set.set_exec_delay_ms(exec_delay_ms);
+        self.set.set_execution_friction(
+            self.taker_slippage_penalty,
+            self.maker_adverse_markout_penalty,
+        );
         self.last_scaffold_ms = now_ms;
     }
 }
@@ -252,6 +266,7 @@ pub struct ShadowEvolution {
     price_model: price_model::OnlinePriceModel,
     last_spot: HashMap<String, Decimal>,
     prev_spot: HashMap<String, Decimal>,
+    strategy_friction: HashMap<String, (Decimal, Decimal)>,
     epoch: Option<String>,
 }
 
@@ -343,6 +358,7 @@ impl ShadowEvolution {
             price_model: price_model::OnlinePriceModel::new(),
             last_spot: HashMap::new(),
             prev_spot: HashMap::new(),
+            strategy_friction: HashMap::new(),
             epoch,
         };
         me.proposal_store.load();
@@ -469,6 +485,14 @@ impl ShadowEvolution {
                 calibration: latency::CalibrationTracker::new(),
                 canary: None,
                 last_scaffold_ms: now_ms,
+                taker_slippage_penalty: self
+                    .strategy_friction
+                    .get(s.name())
+                    .map_or(Decimal::ZERO, |p| p.0),
+                maker_adverse_markout_penalty: self
+                    .strategy_friction
+                    .get(s.name())
+                    .map_or(Decimal::ZERO, |p| p.1),
             });
         }
         for (name, _) in carried {
@@ -637,6 +661,27 @@ impl ShadowEvolution {
 
     pub fn record_cancel_rtt(&mut self, rtt_ms: i64) {
         self.latency.record_cancel_rtt(rtt_ms);
+    }
+
+    /// Propagate live-calibrated Taker implementation shortfall and Maker 5s
+    /// adverse-selection markout into a strategy's shadow twins (Sim-to-Real
+    /// microstructure fidelity). Stored per strategy so pre-registration SQLite
+    /// hydration and subsequent re-scaffolds preserve the calibrated friction.
+    pub fn set_strategy_execution_friction(
+        &mut self,
+        strategy: &str,
+        taker_slippage: Decimal,
+        maker_adverse_cost: Decimal,
+    ) {
+        let taker = taker_slippage.max(Decimal::ZERO);
+        let maker = maker_adverse_cost.max(Decimal::ZERO);
+        self.strategy_friction
+            .insert(strategy.to_string(), (taker, maker));
+        if let Some(u) = self.units.iter_mut().find(|u| u.strategy == strategy) {
+            u.taker_slippage_penalty = taker;
+            u.maker_adverse_markout_penalty = maker;
+            u.set.set_execution_friction(taker, maker);
+        }
     }
 
     pub fn on_spot(&mut self, asset: &str, price: Decimal) {

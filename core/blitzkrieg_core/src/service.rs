@@ -408,6 +408,10 @@ pub struct Core {
     /// Rolling 5s post-fill Maker adverse-selection markout per strategy, feeding back
     /// into passive Maker EV admission, Kelly sizing, and adaptive Quote Fade tightening.
     pub(crate) maker_markout: crate::sre::MakerMarkoutTracker,
+    /// Session counter of Fair-Value EV-optimal OverpricedTakeProfit exits.
+    pub(crate) ev_overpriced_tp_exits: u64,
+    /// Session counter of Fair-Value EV-optimal FairValueSalvage exits.
+    pub(crate) ev_fv_salvage_exits: u64,
     /// Arrival-time live `best_ask` snapshots keyed by `OrderId` for opening BUY orders.
     pub(crate) pending_arrival_ask: HashMap<OrderId, Decimal>,
     /// Predicted fair win probabilities stamped at opening BUY admission, keyed by
@@ -924,6 +928,30 @@ impl Core {
     /// Current rolling 5s Maker adverse-selection markout penalty for `strategy`.
     pub fn expected_maker_adverse_cost(&self, strategy: &str) -> Decimal {
         self.maker_markout.expected_maker_adverse_cost(strategy)
+    }
+
+    /// Push one strategy's live-calibrated Taker/Maker execution friction into
+    /// `shadow_evolution` twins so counterfactual PnL reflects real microstructure.
+    pub(crate) fn sync_shadow_execution_friction(&mut self, strategy: &str) {
+        let taker = self.realized_slippage.expected_taker_slippage(strategy);
+        let maker = self.maker_markout.expected_maker_adverse_cost(strategy);
+        self.shadow_evolution
+            .set_strategy_execution_friction(strategy, taker, maker);
+    }
+
+    /// Push every tracked strategy's live-calibrated execution friction into
+    /// `shadow_evolution` (used after SQLite boot hydration).
+    pub(crate) fn sync_all_shadow_execution_friction(&mut self) {
+        let mut names = std::collections::BTreeSet::new();
+        for s in self.realized_slippage.tracked_strategies() {
+            names.insert(s);
+        }
+        for s in self.maker_markout.tracked_strategies() {
+            names.insert(s);
+        }
+        for strategy in names {
+            self.sync_shadow_execution_friction(&strategy);
+        }
     }
 
     pub fn slow_mm_status(&self) -> crate::slow_mm::SlowMmStatusView {

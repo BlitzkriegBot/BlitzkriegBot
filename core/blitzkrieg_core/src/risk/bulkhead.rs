@@ -220,8 +220,111 @@ pub struct BulkheadSummary {
     pub buckets: Vec<BulkheadBucketStatus>,
 }
 
+pub const MIN_DYNAMIC_REALLOC_TRADES: u32 = 10;
+pub const DYNAMIC_CATEGORY_MIN_PCT: Decimal = dec!(0.15);
+pub const DYNAMIC_CATEGORY_MAX_PCT: Decimal = dec!(0.55);
+
+/// Per-category verified trade performance feeding bounded dynamic reallocation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CategoryPerformance {
+    pub category: StrategyCategory,
+    pub closed_trades: u32,
+    #[serde(with = "crate::decimal")]
+    pub net_pnl_usd: Decimal,
+    pub sharpe_proxy: f64,
+}
+
+/// Snapshot of a category's baseline vs. performance-adjusted capital weight.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DynamicWeightSnapshot {
+    pub category: StrategyCategory,
+    #[serde(with = "crate::decimal")]
+    pub base_pct: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub effective_pct: Decimal,
+    pub closed_trades: u32,
+    pub sharpe_proxy: f64,
+}
+
+/// Compute bounded performance-weighted capital allocations across the three
+/// orthogonal bulkheads while strictly conserving total principal (`sum <= base_sum <= 1.00`).
+///
+/// Rules:
+/// - Cold start (`closed_trades < MIN_DYNAMIC_REALLOC_TRADES`): multiplier = `1.00`.
+/// - Warmed category: smooth Sharpe-proxy multiplier in `[0.65, 1.35]`
+///   (`1.0 + 0.15 * sharpe_proxy.clamp(-2.33, 2.33)`).
+/// - Every active category stays bounded within `[min(base_pct, 0.15), max(base_pct, 0.55)]`
+///   and the normalized total never exceeds `base_sum` (zero leverage creep).
+pub fn compute_dynamic_bulkhead_weights(
+    cfg: &BulkheadConfig,
+    perf: &[CategoryPerformance],
+) -> Vec<DynamicWeightSnapshot> {
+    let base_sum = (cfg.directional_pct + cfg.market_making_pct + cfg.arbitrage_pct)
+        .min(Decimal::ONE)
+        .max(Decimal::ZERO);
+    let mut raw: Vec<(StrategyCategory, Decimal, Decimal, u32, f64)> =
+        Vec::with_capacity(StrategyCategory::ALL.len());
+    let mut raw_sum = Decimal::ZERO;
+
+    for cat in StrategyCategory::ALL {
+        let base_pct = cfg.pct_for(cat);
+        let p = perf.iter().find(|x| x.category == cat);
+        let closed_trades = p.map_or(0, |x| x.closed_trades);
+        let sharpe = p
+            .map(|x| {
+                if x.sharpe_proxy.is_finite() {
+                    x.sharpe_proxy.clamp(-3.0, 4.0)
+                } else {
+                    0.0
+                }
+            })
+            .unwrap_or(0.0);
+        let mult_f = if closed_trades < MIN_DYNAMIC_REALLOC_TRADES || base_pct <= Decimal::ZERO {
+            1.0
+        } else {
+            (1.0 + 0.15 * sharpe).clamp(0.65, 1.35)
+        };
+        let mult = Decimal::try_from(mult_f).unwrap_or(Decimal::ONE);
+        let floor_pct = base_pct.min(DYNAMIC_CATEGORY_MIN_PCT);
+        let ceil_pct = base_pct.max(DYNAMIC_CATEGORY_MAX_PCT).min(base_sum);
+        let tilted = if base_pct <= Decimal::ZERO {
+            Decimal::ZERO
+        } else {
+            (base_pct * mult).clamp(floor_pct, ceil_pct)
+        };
+        raw_sum += tilted;
+        raw.push((cat, base_pct, tilted, closed_trades, sharpe));
+    }
+
+    let mut out = Vec::with_capacity(raw.len());
+    let mut running = Decimal::ZERO;
+    for (idx, (cat, base_pct, tilted, closed_trades, sharpe)) in raw.into_iter().enumerate() {
+        let eff = if raw_sum <= Decimal::ZERO || base_sum <= Decimal::ZERO {
+            Decimal::ZERO
+        } else if idx + 1 == StrategyCategory::ALL.len() {
+            ((tilted * base_sum) / raw_sum)
+                .round_dp(4)
+                .min((base_sum - running).max(Decimal::ZERO))
+        } else {
+            ((tilted * base_sum) / raw_sum).round_dp(4)
+        };
+        running += eff;
+        out.push(DynamicWeightSnapshot {
+            category: cat,
+            base_pct,
+            effective_pct: eff,
+            closed_trades,
+            sharpe_proxy: (sharpe * 1000.0).round() / 1000.0,
+        });
+    }
+    out
+}
+
 /// Check whether a candidate opening BUY for `strategy` stays strictly inside
-/// its category's isolated capital pot and drawdown budget.
+/// its category's isolated capital pot and drawdown budget using the configured
+/// static bulkhead percentage.
 pub fn check_bulkhead_admission(
     cfg: &BulkheadConfig,
     account_id: &str,
@@ -231,11 +334,38 @@ pub fn check_bulkhead_admission(
     category_realized_pnl: Decimal,
     total_account_equity: Decimal,
 ) -> CoreResult<()> {
+    let cat = StrategyCategory::classify(strategy);
+    check_bulkhead_admission_with_pct(
+        cfg,
+        account_id,
+        strategy,
+        cfg.pct_for(cat),
+        order_notional,
+        category_open_notional,
+        category_realized_pnl,
+        total_account_equity,
+    )
+}
+
+/// Check whether a candidate opening BUY for `strategy` stays strictly inside
+/// its category's isolated capital pot and drawdown budget using an explicit
+/// (static or dynamically rebalanced) `effective_pct`.
+#[allow(clippy::too_many_arguments)]
+pub fn check_bulkhead_admission_with_pct(
+    cfg: &BulkheadConfig,
+    account_id: &str,
+    strategy: &str,
+    effective_pct: Decimal,
+    order_notional: Decimal,
+    category_open_notional: Decimal,
+    category_realized_pnl: Decimal,
+    total_account_equity: Decimal,
+) -> CoreResult<()> {
     if !cfg.enabled || order_notional <= Decimal::ZERO {
         return Ok(());
     }
     let cat = StrategyCategory::classify(strategy);
-    let pct = cfg.pct_for(cat);
+    let pct = effective_pct.clamp(Decimal::ZERO, Decimal::ONE);
     let pot_cap = (total_account_equity.max(Decimal::ZERO) * pct).max(Decimal::ZERO);
     let max_loss = pot_cap * cfg.category_max_drawdown_pct;
 
@@ -389,5 +519,82 @@ mod tests {
         assert_eq!(bad.market_making_pct, DEFAULT_MARKET_MAKING_PCT);
         assert_eq!(bad.arbitrage_pct, DEFAULT_ARBITRAGE_PCT);
         assert!(bad.validate().is_ok());
+    }
+
+    #[test]
+    fn dynamic_bulkhead_weights_respect_cold_start_tilt_bounds_and_conservation() {
+        let cfg = BulkheadConfig::multi_modal_default();
+        // 1. Cold start (< 10 verified trades): exact base weights preserved.
+        let cold = compute_dynamic_bulkhead_weights(
+            &cfg,
+            &[
+                CategoryPerformance {
+                    category: StrategyCategory::Directional,
+                    closed_trades: 9,
+                    net_pnl_usd: dec!(50),
+                    sharpe_proxy: 2.5,
+                },
+                CategoryPerformance {
+                    category: StrategyCategory::MarketMaking,
+                    closed_trades: 5,
+                    net_pnl_usd: dec!(-20),
+                    sharpe_proxy: -2.0,
+                },
+            ],
+        );
+        assert_eq!(cold[0].effective_pct, dec!(0.3000));
+        assert_eq!(cold[1].effective_pct, dec!(0.3000));
+        assert_eq!(cold[2].effective_pct, dec!(0.4000));
+
+        // 2. Warmed categories: high-Sharpe Directional grows, negative-Sharpe
+        // MarketMaking shrinks, all stay bounded, and total principal is strictly conserved.
+        let warm = compute_dynamic_bulkhead_weights(
+            &cfg,
+            &[
+                CategoryPerformance {
+                    category: StrategyCategory::Directional,
+                    closed_trades: 25,
+                    net_pnl_usd: dec!(120),
+                    sharpe_proxy: 2.2,
+                },
+                CategoryPerformance {
+                    category: StrategyCategory::MarketMaking,
+                    closed_trades: 25,
+                    net_pnl_usd: dec!(-40),
+                    sharpe_proxy: -2.0,
+                },
+                CategoryPerformance {
+                    category: StrategyCategory::Arbitrage,
+                    closed_trades: 25,
+                    net_pnl_usd: dec!(30),
+                    sharpe_proxy: 0.4,
+                },
+            ],
+        );
+        let dir = warm
+            .iter()
+            .find(|w| w.category == StrategyCategory::Directional)
+            .unwrap();
+        let mm = warm
+            .iter()
+            .find(|w| w.category == StrategyCategory::MarketMaking)
+            .unwrap();
+        let sum: Decimal = warm.iter().map(|w| w.effective_pct).sum();
+        assert!(
+            dir.effective_pct > dir.base_pct,
+            "high-Sharpe Directional should tilt up"
+        );
+        assert!(
+            mm.effective_pct < mm.base_pct,
+            "negative-Sharpe MarketMaking should tilt down"
+        );
+        for w in &warm {
+            assert!(w.effective_pct >= DYNAMIC_CATEGORY_MIN_PCT);
+            assert!(w.effective_pct <= DYNAMIC_CATEGORY_MAX_PCT);
+        }
+        assert!(
+            sum <= Decimal::ONE && sum >= dec!(0.9990),
+            "principal must be conserved without leverage creep (sum={sum})"
+        );
     }
 }

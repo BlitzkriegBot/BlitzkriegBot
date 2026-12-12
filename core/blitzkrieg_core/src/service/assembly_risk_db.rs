@@ -142,6 +142,7 @@ impl Core {
                         ),
                     }
                 }
+                self.sync_all_shadow_execution_friction();
             }
             if let Some(raw) = keys.get(TRADING_WINDOWS_SETTING) {
                 match serde_json::from_str::<crate::risk::trading_window::AccountTradingWindows>(

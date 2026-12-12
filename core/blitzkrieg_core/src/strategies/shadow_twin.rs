@@ -284,6 +284,10 @@ pub struct TwinReplay {
     last_bids: HashMap<String, Decimal>,
     /// Host-calibrated execution delay (ms) injected into virtual order flight.
     exec_delay_ms: i64,
+    /// Live-calibrated realized Taker BUY implementation shortfall (price units).
+    taker_slippage_penalty: Decimal,
+    /// Live-calibrated 5s passive Maker BUY adverse markout cost (price units).
+    maker_adverse_markout_penalty: Decimal,
     pending_entries: HashMap<String, InflightEntry>,
     resting_makers: HashMap<String, RestingMakerEntry>,
     pending_exits: HashMap<String, i64>,
@@ -303,6 +307,8 @@ impl TwinReplay {
             closed_details: VecDeque::new(),
             last_bids: HashMap::new(),
             exec_delay_ms: 0,
+            taker_slippage_penalty: Decimal::ZERO,
+            maker_adverse_markout_penalty: Decimal::ZERO,
             pending_entries: HashMap::new(),
             resting_makers: HashMap::new(),
             pending_exits: HashMap::new(),
@@ -311,6 +317,17 @@ impl TwinReplay {
 
     pub fn set_exec_delay_ms(&mut self, delay_ms: i64) {
         self.exec_delay_ms = delay_ms.max(0);
+    }
+
+    /// Inject live-calibrated Taker implementation shortfall and passive Maker
+    /// 5s adverse markout costs into shadow twin fill pricing (Sim-to-Real parity).
+    pub fn set_execution_friction(&mut self, taker_slippage: Decimal, maker_adverse_cost: Decimal) {
+        self.taker_slippage_penalty = taker_slippage
+            .max(Decimal::ZERO)
+            .min(crate::sre::MAX_SLIPPAGE_PENALTY);
+        self.maker_adverse_markout_penalty = maker_adverse_cost
+            .max(Decimal::ZERO)
+            .min(crate::sre::MAX_MAKER_MARKOUT_PENALTY);
     }
 
     pub fn on_kline(&mut self, kline: &crate::kline::Kline) {
@@ -458,17 +475,19 @@ impl TwinReplay {
                     };
                     if fillable_shares > Decimal::ZERO {
                         self.resting_makers.remove(token);
+                        let eff_entry = (maker.limit_price + self.maker_adverse_markout_penalty)
+                            .min(dec!(0.99));
                         self.open.insert(
                             token.to_string(),
                             TwinPosition {
-                                entry_price: maker.limit_price,
+                                entry_price: eff_entry,
                                 entry_fee_usd: Decimal::ZERO,
                                 shares: fillable_shares,
                                 entered_at_ms: ctx.now_ms,
                                 expires_at_ms: maker.expires_at_ms,
                                 mfe: Decimal::ZERO,
                                 mae: Decimal::ZERO,
-                                state: ExitState::new(maker.limit_price, ctx.now_ms),
+                                state: ExitState::new(eff_entry, ctx.now_ms),
                             },
                         );
                     }
@@ -485,19 +504,20 @@ impl TwinReplay {
             if let Some(fill_price) =
                 executable_ask_for_size(ctx.book, inflight.limit_price, TWIN_SHARES)
             {
+                let eff_fill = (fill_price + self.taker_slippage_penalty).min(dec!(0.99));
                 let entry_fee_usd =
-                    taker_fee_pct(fill_price) / Decimal::ONE_HUNDRED * fill_price * TWIN_SHARES;
+                    taker_fee_pct(eff_fill) / Decimal::ONE_HUNDRED * eff_fill * TWIN_SHARES;
                 self.open.insert(
                     token.to_string(),
                     TwinPosition {
-                        entry_price: fill_price,
+                        entry_price: eff_fill,
                         entry_fee_usd,
                         shares: TWIN_SHARES,
                         entered_at_ms: ctx.now_ms,
                         expires_at_ms: inflight.expires_at_ms,
                         mfe: Decimal::ZERO,
                         mae: Decimal::ZERO,
-                        state: ExitState::new(fill_price, ctx.now_ms),
+                        state: ExitState::new(eff_fill, ctx.now_ms),
                     },
                 );
             }
@@ -609,19 +629,20 @@ impl TwinReplay {
                         expires_at_ms,
                     });
             } else if let Some(fill_price) = executable_ask_for_size(ctx.book, entry, TWIN_SHARES) {
+                let eff_fill = (fill_price + self.taker_slippage_penalty).min(dec!(0.99));
                 let entry_fee_usd =
-                    taker_fee_pct(fill_price) / Decimal::ONE_HUNDRED * fill_price * TWIN_SHARES;
+                    taker_fee_pct(eff_fill) / Decimal::ONE_HUNDRED * eff_fill * TWIN_SHARES;
                 self.open.insert(
                     token.to_string(),
                     TwinPosition {
-                        entry_price: fill_price,
+                        entry_price: eff_fill,
                         entry_fee_usd,
                         shares: TWIN_SHARES,
                         entered_at_ms: ctx.now_ms,
                         expires_at_ms,
                         mfe: Decimal::ZERO,
                         mae: Decimal::ZERO,
-                        state: ExitState::new(fill_price, ctx.now_ms),
+                        state: ExitState::new(eff_fill, ctx.now_ms),
                     },
                 );
             }
@@ -1241,6 +1262,92 @@ mod tests {
             rp.open_positions(),
             0,
             "post-only maker crossing on arrival must be rejected rather than granted a 0-fee fill"
+        );
+    }
+
+    #[test]
+    fn twin_replay_applies_live_calibrated_taker_slippage_and_maker_markout_friction() {
+        let m = market("t", "t-dn");
+
+        // 1. Taker twin with +0.02 calibrated implementation shortfall vs zero friction.
+        let run_taker = |slip: Decimal| -> Decimal {
+            let mut rp = TwinReplay::new(
+                Box::new(StubStrategy {
+                    token: "t".to_string(),
+                    entry: Some(dec!(0.50)),
+                    exit: true,
+                }),
+                &ExitConfig::default(),
+            );
+            rp.set_execution_friction(slip, Decimal::ZERO);
+            rp.on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &book(&[(0.49, 100)], &[(0.50, 100)]),
+                1,
+                280,
+                1_000,
+            ));
+            rp.on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &book(&[(0.60, 100)], &[(0.62, 100)]),
+                1,
+                270,
+                2_000,
+            ));
+            rp.windowed_trades(10_000, 3_000)[0].1
+        };
+        let pnl_clean = run_taker(Decimal::ZERO);
+        let pnl_slipped = run_taker(dec!(0.02));
+        assert!(
+            pnl_slipped < pnl_clean - dec!(0.19),
+            "0.02 taker slippage on 10 shares must reduce shadow PnL by ~0.20+ (clean={pnl_clean}, slipped={pnl_slipped})"
+        );
+
+        // 2. Passive Maker twin with +0.03 calibrated 5s adverse markout cost vs zero friction.
+        let run_maker = |markout: Decimal| -> Decimal {
+            let mut rp = TwinReplay::new(
+                Box::new(MakerStubStrategy {
+                    token: "t".to_string(),
+                    bid: dec!(0.80),
+                }),
+                &ExitConfig::default(),
+            );
+            rp.set_execution_friction(Decimal::ZERO, markout);
+            rp.on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &book(&[(0.80, 100)], &[(0.81, 100)]),
+                1,
+                90,
+                1_000,
+            ));
+            rp.on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &book(&[(0.78, 100)], &[(0.79, 100)]),
+                1,
+                85,
+                2_000,
+            ));
+            rp.on_tick(&tick_ctx(
+                std::slice::from_ref(&m),
+                "t",
+                &book(&[(0.96, 100)], &[(0.98, 100)]),
+                1,
+                10,
+                80_000,
+            ));
+            rp.on_round(&[], &[], 90_000);
+            rp.windowed_trades(300_000, 91_000)[0].1
+        };
+        let mk_clean = run_maker(Decimal::ZERO);
+        let mk_adverse = run_maker(dec!(0.03));
+        assert_eq!(
+            mk_clean - mk_adverse,
+            dec!(0.30),
+            "0.03 maker adverse markout on 10 shares must reduce shadow settlement PnL by exactly 0.30"
         );
     }
 }

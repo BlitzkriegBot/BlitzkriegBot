@@ -218,8 +218,10 @@ pub struct ExecutionFrictionState {
     pub samples: HashMap<String, Vec<Decimal>>,
 }
 
-/// Bounded per-strategy tracker of realized BUY implementation shortfall
-/// (`fill_price - arrival_ask`, floored at 0 and capped at [`MAX_SLIPPAGE_PENALTY`]).
+/// Bounded per-strategy tracker of signed realized BUY implementation shortfall
+/// (`fill_price - arrival_ask`, symmetrically bounded to `[-MAX_SLIPPAGE_PENALTY, +MAX_SLIPPAGE_PENALTY]`
+/// inside the rolling window and floored at 0 only at output to avoid Jensen's
+/// inequality upward bias on zero-mean quote jitter).
 ///
 /// Feeds realized execution friction back into:
 /// 1. Pre-trade EV admission (`fair_value_negative_ev` in `admission/mod.rs`),
@@ -232,8 +234,8 @@ pub struct RealizedSlippageTracker {
 }
 
 impl RealizedSlippageTracker {
-    /// Record one realized Taker BUY fill's implementation shortfall against the
-    /// arrival-time `best_ask` (or order limit price fallback).
+    /// Record one realized Taker BUY fill's signed implementation shortfall against
+    /// the arrival-time `best_ask` (or order limit price fallback).
     pub fn record_buy_fill(&mut self, strategy: &str, arrival_price: Decimal, fill_price: Decimal) {
         if strategy.is_empty() || arrival_price <= Decimal::ZERO || fill_price <= Decimal::ZERO {
             return;
@@ -242,7 +244,7 @@ impl RealizedSlippageTracker {
             return;
         }
         let slip = (fill_price - arrival_price)
-            .max(Decimal::ZERO)
+            .max(-MAX_SLIPPAGE_PENALTY)
             .min(MAX_SLIPPAGE_PENALTY);
         let q = self
             .samples
@@ -254,8 +256,9 @@ impl RealizedSlippageTracker {
         q.push_back(slip);
     }
 
-    /// Rolling mean realized taker slippage (in price units, rounded to 4dp).
-    /// Returns `0` during cold start (`samples < MIN_SLIPPAGE_SAMPLES`).
+    /// Rolling mean realized taker slippage (in price units, floored at 0 on
+    /// output and rounded to 4dp). Returns `0` during cold start
+    /// (`samples < MIN_SLIPPAGE_SAMPLES`).
     pub fn expected_taker_slippage(&self, strategy: &str) -> Decimal {
         let Some(q) = self.samples.get(strategy) else {
             return Decimal::ZERO;
@@ -264,7 +267,9 @@ impl RealizedSlippageTracker {
             return Decimal::ZERO;
         }
         let sum: Decimal = q.iter().copied().sum();
-        (sum / Decimal::from(q.len() as u64)).round_dp(4)
+        (sum / Decimal::from(q.len() as u64))
+            .max(Decimal::ZERO)
+            .round_dp(4)
     }
 
     /// Whether Smart-Route Maker->Taker crossing should be suppressed for `strategy`
@@ -308,7 +313,7 @@ impl RealizedSlippageTracker {
             }
             let mut q = VecDeque::with_capacity(MAX_SLIPPAGE_SAMPLES_PER_STRATEGY);
             for v in vals {
-                let clamped = v.max(Decimal::ZERO).min(MAX_SLIPPAGE_PENALTY);
+                let clamped = v.max(-MAX_SLIPPAGE_PENALTY).min(MAX_SLIPPAGE_PENALTY);
                 if q.len() >= MAX_SLIPPAGE_SAMPLES_PER_STRATEGY {
                     q.pop_front();
                 }
@@ -321,8 +326,11 @@ impl RealizedSlippageTracker {
     }
 }
 
-/// Bounded per-strategy tracker of 5-second post-fill Maker adverse selection
-/// (`(fill_price - bid_5s).max(0).min(MAX_MAKER_MARKOUT_PENALTY)`).
+/// Bounded per-strategy tracker of signed 5-second post-fill Maker adverse selection
+/// (`(ref_price - markout_price)` clamped symmetrically to
+/// `[-MAX_MAKER_MARKOUT_PENALTY, +MAX_MAKER_MARKOUT_PENALTY]` in the rolling window
+/// and floored at 0 only at output, eliminating Jensen's inequality upward bias on
+/// zero-drift random walks).
 ///
 /// Closes the passive-Maker pricing gap by feeding realized adverse markout into:
 /// 1. Pre-trade EV admission (`fair_value_negative_ev` in `admission/mod.rs`),
@@ -334,14 +342,15 @@ pub struct MakerMarkoutTracker {
 }
 
 impl MakerMarkoutTracker {
-    /// Record one 5s post-fill Maker BUY markout observation.
+    /// Record one signed 5s post-fill Maker BUY markout observation
+    /// (positive = adverse drop after fill; negative = favorable move after fill).
     pub fn record_maker_markout(
         &mut self,
         strategy: &str,
-        fill_price: Decimal,
-        markout_bid: Decimal,
+        ref_price: Decimal,
+        markout_price: Decimal,
     ) {
-        if strategy.is_empty() || fill_price <= Decimal::ZERO || markout_bid < Decimal::ZERO {
+        if strategy.is_empty() || ref_price <= Decimal::ZERO || markout_price < Decimal::ZERO {
             return;
         }
         if !self.samples.contains_key(strategy)
@@ -349,8 +358,8 @@ impl MakerMarkoutTracker {
         {
             return;
         }
-        let adverse = (fill_price - markout_bid)
-            .max(Decimal::ZERO)
+        let signed_markout = (ref_price - markout_price)
+            .max(-MAX_MAKER_MARKOUT_PENALTY)
             .min(MAX_MAKER_MARKOUT_PENALTY);
         let q = self
             .samples
@@ -359,11 +368,12 @@ impl MakerMarkoutTracker {
         if q.len() >= MAX_MAKER_MARKOUT_SAMPLES_PER_STRATEGY {
             q.pop_front();
         }
-        q.push_back(adverse);
+        q.push_back(signed_markout);
     }
 
-    /// Rolling mean 5s Maker adverse markout cost (in price units, rounded to 4dp).
-    /// Returns `0` during cold start (`samples < MIN_MAKER_MARKOUT_SAMPLES`).
+    /// Rolling mean 5s Maker adverse markout cost (in price units, floored at 0
+    /// on output and rounded to 4dp). Returns `0` during cold start
+    /// (`samples < MIN_MAKER_MARKOUT_SAMPLES`).
     pub fn expected_maker_adverse_cost(&self, strategy: &str) -> Decimal {
         let Some(q) = self.samples.get(strategy) else {
             return Decimal::ZERO;
@@ -372,7 +382,9 @@ impl MakerMarkoutTracker {
             return Decimal::ZERO;
         }
         let sum: Decimal = q.iter().copied().sum();
-        (sum / Decimal::from(q.len() as u64)).round_dp(4)
+        (sum / Decimal::from(q.len() as u64))
+            .max(Decimal::ZERO)
+            .round_dp(4)
     }
 
     /// Adaptive Quote Fade threshold (bps) for `strategy` given the engine's
@@ -429,7 +441,9 @@ impl MakerMarkoutTracker {
             }
             let mut q = VecDeque::with_capacity(MAX_MAKER_MARKOUT_SAMPLES_PER_STRATEGY);
             for v in vals {
-                let clamped = v.max(Decimal::ZERO).min(MAX_MAKER_MARKOUT_PENALTY);
+                let clamped = v
+                    .max(-MAX_MAKER_MARKOUT_PENALTY)
+                    .min(MAX_MAKER_MARKOUT_PENALTY);
                 if q.len() >= MAX_MAKER_MARKOUT_SAMPLES_PER_STRATEGY {
                     q.pop_front();
                 }
@@ -966,16 +980,18 @@ mod tests {
         );
         assert!((mod_tracker.quote_fade_threshold_bps("mod_maker", 12.0) - 8.4).abs() < 1e-9);
 
-        // Export/import JSON round-trip preserves values and clamps out-of-range persisted samples.
+        // Export/import JSON round-trip preserves values and clamps signed out-of-range
+        // persisted samples symmetrically to [-0.05, +0.05]:
+        // [-0.05, +0.05, +0.05, +0.05, +0.05, +0.05] => mean 0.20 / 6 = 0.0333.
         let mut exported = tracker.export_state();
         exported.samples.insert(
             "clamped_strat".into(),
             vec![
                 dec!(-0.10),
                 dec!(0.99),
-                dec!(-0.10),
                 dec!(0.99),
-                dec!(-0.10),
+                dec!(0.99),
+                dec!(0.99),
                 dec!(0.99),
             ],
         );
@@ -991,7 +1007,7 @@ mod tests {
         );
         assert_eq!(
             restored_maker.expected_maker_adverse_cost("clamped_strat"),
-            dec!(0.0250)
+            dec!(0.0333)
         );
 
         let mut restored_slip = RealizedSlippageTracker::default();
@@ -1002,7 +1018,7 @@ mod tests {
         );
         assert_eq!(
             restored_slip.expected_taker_slippage("clamped_strat"),
-            dec!(0.0250)
+            dec!(0.0333)
         );
 
         // Favorable 5s markouts (bid >= fill) roll the window back to 0 and restore 12 bps Quote Fade.
@@ -1247,6 +1263,150 @@ mod tests {
             clean_order.status.is_live() && !clean_order.cancel_requested,
             "7bps adverse move must leave clean_maker resting order untouched (status={:?})",
             clean_order.status
+        );
+    }
+
+    #[test]
+    fn signed_friction_trackers_eliminate_jensen_bias_and_spread_double_count() {
+        use crate::model::{Fill, FillStatus};
+
+        // 1. Zero-drift symmetric noise (+/- 2c) must yield 0 expected adverse cost
+        // rather than +1c Jensen's inequality phantom penalty.
+        let mut mk = MakerMarkoutTracker::default();
+        let mut slip = RealizedSlippageTracker::default();
+        for i in 0..10 {
+            let delta = if i % 2 == 0 { dec!(0.02) } else { dec!(-0.02) };
+            mk.record_maker_markout("sym_maker", dec!(0.50), dec!(0.50) - delta);
+            slip.record_buy_fill("sym_taker", dec!(0.50), dec!(0.50) + delta);
+        }
+        assert_eq!(
+            mk.expected_maker_adverse_cost("sym_maker"),
+            Decimal::ZERO,
+            "symmetric zero-drift markout noise must produce zero expected adverse cost"
+        );
+        assert_eq!(
+            slip.expected_taker_slippage("sym_taker"),
+            Decimal::ZERO,
+            "symmetric zero-drift quote jitter must produce zero expected taker slippage"
+        );
+        assert!(
+            (mk.quote_fade_threshold_bps("sym_maker", 12.0) - 12.0).abs() < 1e-9,
+            "zero-drift noise must not falsely tighten Quote Fade"
+        );
+
+        // 2. Symmetric spread widening with unchanged mid (0.50/0.52 -> 0.47/0.55, mid = 0.51)
+        // must NOT manufacture phantom Maker adverse markout cost.
+        let mut cfg = CoreConfig {
+            mode: Mode::Live,
+            max_slippage_tolerance: dec!(0.05),
+            ..Default::default()
+        };
+        cfg.positions.max_positions = 10;
+        cfg.positions.max_same_direction_per_round = 10;
+        let mut core = Core::new(cfg);
+        core.accounts.seed_all(dec!(1_000));
+        let now = 1_796_000_000_000i64;
+        let slot = now / 300_000;
+
+        for i in 0..MIN_MAKER_MARKOUT_SAMPLES {
+            let tok = format!("tok-spread-widen-{i}");
+            let t_fill = now + i as i64 * 100;
+            core.engine_on_data(
+                crate::engine::DataEvent::Book {
+                    token_id: tok.clone(),
+                    bids: vec![(dec!(0.50), dec!(100))],
+                    asks: vec![(dec!(0.52), dec!(100))],
+                    now_ms: t_fill,
+                },
+                t_fill,
+            );
+            let req = OrderRequest {
+                internal_key: format!("sw-entry-{i}"),
+                token_id: tok.clone(),
+                condition_id: format!("cond-sw-{i}"),
+                side: Side::Buy,
+                price: dec!(0.50),
+                size: dec!(5),
+                mode: FillPolicy::Maker,
+                strategy: "spread_wide_maker".into(),
+                asset: "BTC".into(),
+                direction: "UP".into(),
+                round_slot: slot,
+                account_id: blitzkrieg_market_api::default_account_id(),
+            };
+            let outcome = core
+                .place_gated(req, -1, t_fill, false)
+                .expect("place_gated maker");
+            core.ingest_fill(
+                Fill {
+                    order_id: outcome.order_id,
+                    trade_id: Some(format!("tr-sw-{i}")),
+                    token_id: tok.clone(),
+                    side: Side::Buy,
+                    price: dec!(0.50),
+                    size: dec!(5),
+                    status: FillStatus::Matched,
+                    ts_ms: t_fill + 1,
+                    tx_hash: None,
+                    maker: Some(true),
+                    account_id: blitzkrieg_market_api::default_account_id(),
+                    venue_fee_usd: None,
+                },
+                t_fill + 1,
+            )
+            .expect("ingest_fill");
+            // 5s later spread widens symmetrically to 0.47/0.55 while mid stays 0.51.
+            core.engine_on_data(
+                crate::engine::DataEvent::Book {
+                    token_id: tok,
+                    bids: vec![(dec!(0.47), dec!(100))],
+                    asks: vec![(dec!(0.55), dec!(100))],
+                    now_ms: t_fill + 6_000,
+                },
+                t_fill + 6_000,
+            );
+        }
+        core.run_post_fill_toxicity_watch(now + 10_000);
+        assert_eq!(
+            core.expected_maker_adverse_cost("spread_wide_maker"),
+            Decimal::ZERO,
+            "symmetric spread widening with flat mid must not fabricate adverse markout"
+        );
+
+        // 3. TopOfBook update must preserve cached L2 depth tiers for OBI and sweep VWAP.
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "tok-l2-keep".into(),
+                bids: vec![(dec!(0.50), dec!(80)), (dec!(0.49), dec!(120))],
+                asks: vec![(dec!(0.51), dec!(40)), (dec!(0.52), dec!(60))],
+                now_ms: now + 20_000,
+            },
+            now + 20_000,
+        );
+        core.engine_on_data(
+            crate::engine::DataEvent::TopOfBook {
+                token_id: "tok-l2-keep".into(),
+                best_bid: Some(dec!(0.49)),
+                best_ask: Some(dec!(0.51)),
+                now_ms: now + 20_100,
+            },
+            now + 20_100,
+        );
+        let book = core.cached_book("tok-l2-keep").expect("cached book");
+        assert_eq!(book.best_bid(), Some(dec!(0.49)));
+        assert_eq!(book.best_ask(), Some(dec!(0.51)));
+        assert!(
+            book.sell_sweep_vwap(dec!(50)).is_some(),
+            "TopOfBook must preserve real 120-share depth at 0.49 instead of clobbering to 1 share"
+        );
+        assert!(
+            book.buy_sweep_vwap(dec!(50)).is_some(),
+            "TopOfBook must preserve real L2 ask depth (40 @ 0.51 + 60 @ 0.52)"
+        );
+        let obi = book.top_n_imbalance(3).expect("obi available");
+        assert!(
+            obi > Decimal::ZERO,
+            "preserved asymmetric depth (120 bid vs 100 ask) must keep positive OBI, got {obi}"
         );
     }
 }

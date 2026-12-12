@@ -778,6 +778,11 @@ pub fn mutate_genome(
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GenealogyLedger {
     pub total_cycles: u64,
+    /// Cumulative number of strategy genomes / hypotheses evaluated across all
+    /// historical mining cycles (feeds Deflated Sharpe Ratio & BH-FDR / Holm
+    /// multiple-testing correction to prevent adaptive multi-round overfitting).
+    #[serde(default)]
+    pub cumulative_trials: usize,
     pub last_cycle_ts_ms: i64,
     pub champions: BTreeMap<String, ChampionRecord>,
     pub retired: Vec<String>,

@@ -19,8 +19,8 @@ use crate::genome::{
 use crate::ipc_bridge::{KernelIpcClient, LiveKernelTelemetry, RegistrationOutcome};
 use crate::screener::{ScreenMetrics, select_diverse_candidates};
 use crate::stone_verifier::{
-    AcceptanceGate, StoneMetrics, StoneVerifyJob, prune_failed_candidates,
-    verify_candidates_with_stone,
+    AcceptanceGate, StoneMetrics, StoneVerifyJob, apply_multiple_testing_correction,
+    prune_failed_candidates, verify_candidates_with_stone,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,12 @@ pub struct MiningCycleReport {
     pub corpus_profile: CorpusProfile,
     pub live_telemetry: Option<LiveKernelTelemetry>,
     pub genomes_evaluated: usize,
+    /// Cumulative strategy hypotheses evaluated across all cycles (multiple-testing `M`).
+    #[serde(default)]
+    pub cumulative_trials: usize,
+    /// Chronological rolling OOS round-index window `(start_round, end_round)` verified this cycle.
+    #[serde(default)]
+    pub oos_fold_rounds: Option<(usize, usize)>,
     pub pre_screened: Vec<ScreenMetrics>,
     pub stone_verified: Vec<StoneMetrics>,
     pub promoted_winners: Vec<String>,
@@ -187,6 +193,94 @@ pub fn split_corpus_train_oos(
     Ok(true)
 }
 
+/// Chronological expanding-train / rolling-forward OOS fold splitter across multi-round
+/// mining cycles (`cycle_seq = 1, 2, 3, ...`) so repeated evolutionary cycles never
+/// validate over the exact same frozen 30% OOS slice.
+///
+/// When at least 6 rounds exist, partitions the trailing 60% of the corpus into 3
+/// disjoint chronological OOS folds:
+/// - Fold 0 (`cycle % 3 == 1`): Train `[0%, 40%)`, OOS `[40%, 60%)`
+/// - Fold 1 (`cycle % 3 == 2`): Train `[0%, 60%)`, OOS `[60%, 80%)`
+/// - Fold 2 (`cycle % 3 == 0`): Train `[0%, 80%)`, OOS `[80%, 100%)`
+///
+/// Every fold preserves strict chronological causality (`train_rounds < oos_rounds`).
+/// Falls back to a 70/30 chronological split when `4 <= rounds < 6`.
+pub fn split_corpus_rolling_oos(
+    corpus_path: &Path,
+    train_out: &Path,
+    oos_out: &Path,
+    cycle_seq: u64,
+) -> Result<Option<(usize, usize)>> {
+    let f = File::open(corpus_path).with_context(|| {
+        format!(
+            "open corpus for rolling OOS split {}",
+            corpus_path.display()
+        )
+    })?;
+    let lines: Vec<String> = BufReader::new(f)
+        .lines()
+        .map_while(Result::ok)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let round_indices: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            (v.get("k").and_then(|k| k.as_str()) == Some("round")).then_some(idx)
+        })
+        .collect();
+    let n_rounds = round_indices.len();
+    if n_rounds < 4 {
+        return Ok(None);
+    }
+
+    let (oos_start_round, oos_end_round) = if n_rounds >= 6 {
+        let fold = (cycle_seq.saturating_sub(1) % 3) as usize;
+        let (start_pct, end_pct) = match fold {
+            0 => (40usize, 60usize),
+            1 => (60usize, 80usize),
+            _ => (80usize, 100usize),
+        };
+        let s = ((n_rounds * start_pct) / 100).max(2).min(n_rounds - 1);
+        let e = if end_pct >= 100 {
+            n_rounds
+        } else {
+            ((n_rounds * end_pct) / 100).max(s + 1).min(n_rounds)
+        };
+        (s, e)
+    } else {
+        let s = ((n_rounds * 70) / 100).max(2).min(n_rounds - 1);
+        (s, n_rounds)
+    };
+
+    let oos_start_line = round_indices[oos_start_round];
+    let oos_end_line = if oos_end_round < n_rounds {
+        round_indices[oos_end_round]
+    } else {
+        lines.len()
+    };
+
+    if let Some(p) = train_out.parent() {
+        fs::create_dir_all(p)?;
+    }
+    if let Some(p) = oos_out.parent() {
+        fs::create_dir_all(p)?;
+    }
+    let mut train_w = BufWriter::new(File::create(train_out)?);
+    let mut oos_w = BufWriter::new(File::create(oos_out)?);
+    for (idx, line) in lines.iter().enumerate() {
+        if idx < oos_start_line {
+            writeln!(train_w, "{line}")?;
+        } else if idx < oos_end_line {
+            writeln!(oos_w, "{line}")?;
+        }
+    }
+    train_w.flush()?;
+    oos_w.flush()?;
+    Ok(Some((oos_start_round, oos_end_round)))
+}
+
 /// Execute one full self-mining, verification, and closed-loop registration cycle.
 pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
     fs::create_dir_all(&cfg.state_dir)?;
@@ -204,11 +298,17 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         None
     };
 
-    // 2. Corpus ingestion & chronological 70/30 Train/OOS split
+    // 2. Corpus ingestion & rolling-forward chronological Train/OOS fold split
     let corpus_path = resolve_corpus_path(cfg)?;
     let train_corpus_path = cfg.state_dir.join(format!("cycle-{cycle_seq}-train.jsonl"));
     let oos_corpus_path = cfg.state_dir.join(format!("cycle-{cycle_seq}-oos.jsonl"));
-    let has_oos_split = split_corpus_train_oos(&corpus_path, &train_corpus_path, &oos_corpus_path)?;
+    let oos_fold_rounds = split_corpus_rolling_oos(
+        &corpus_path,
+        &train_corpus_path,
+        &oos_corpus_path,
+        cycle_seq,
+    )?;
+    let has_oos_split = oos_fold_rounds.is_some();
     let screen_corpus = if has_oos_split {
         &train_corpus_path
     } else {
@@ -249,6 +349,10 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
 
     // 4. Fast empirical pre-screening
     let genomes_evaluated = pool.len();
+    genealogy.cumulative_trials = genealogy
+        .cumulative_trials
+        .saturating_add(genomes_evaluated);
+    let cumulative_trials = genealogy.cumulative_trials;
     let screened = select_diverse_candidates(
         &pool,
         &parsed,
@@ -269,13 +373,13 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         genome_by_name.insert(g.id.clone(), g.clone());
     }
 
-    // 6. Authoritative Stone backtest verification & strict +EV pruning
+    // 6. Authoritative Stone backtest verification, multiple-testing correction & strict +EV pruning
     let (stone_verified, pruned_candidates) = if cfg.skip_stone_verify || candidate_names.is_empty()
     {
         (Vec::new(), Vec::new())
     } else {
         let batch_report_dir = cfg.state_dir.join(format!("cycle-{cycle_seq}-stone"));
-        let metrics = verify_candidates_with_stone(&StoneVerifyJob {
+        let mut metrics = verify_candidates_with_stone(&StoneVerifyJob {
             blitzkrieg_bin: &cfg.blitzkrieg_bin,
             corpus_path: verify_corpus,
             lua_strategy_dir: &cfg.lua_strategy_dir,
@@ -287,6 +391,7 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
             gate: &cfg.gate,
         })
         .await?;
+        apply_multiple_testing_correction(&mut metrics, cumulative_trials, &cfg.gate);
         let pruned = prune_failed_candidates(&cfg.lua_strategy_dir, &metrics)?;
         (metrics, pruned)
     };
@@ -350,6 +455,8 @@ pub async fn run_mining_cycle(cfg: &MiningConfig) -> Result<MiningCycleReport> {
         corpus_profile: parsed.profile,
         live_telemetry,
         genomes_evaluated,
+        cumulative_trials,
+        oos_fold_rounds,
         pre_screened,
         stone_verified,
         promoted_winners,

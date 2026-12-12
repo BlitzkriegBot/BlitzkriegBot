@@ -683,6 +683,7 @@ impl Core {
 
         // Entry gates apply to opening BUY orders only; exits (SELL) are never
         // blocked by capacity, breaker or cooldowns.
+        let mut fv_prob_for_calib: Option<Decimal> = None;
         if entry_gates && req.side == Side::Buy {
             // A failing accounting audit blocks NEW entries for the affected
             // account (issue #189, multi-account audit fix). Exits (SELL) are
@@ -1202,6 +1203,7 @@ impl Core {
                             ),
                         ));
                     }
+                    fv_prob_for_calib = Some(est.fair_prob);
                 }
                 // High-Conviction Gate: when strict mode is enabled, refuse marginal
                 // directional opportunities unless L2 bid depth is thick, 5s underlying
@@ -1485,6 +1487,15 @@ impl Core {
             .get(&id)
             .map(|o| o.status)
             .unwrap_or(OrderStatus::Pending);
+        if rejection.is_none()
+            && let Some(pred_prob) = fv_prob_for_calib
+        {
+            if self.pending_fv_predictions.len() >= 1024 {
+                self.pending_fv_predictions.clear();
+            }
+            self.pending_fv_predictions
+                .insert((req_account_str.clone(), req_token.clone()), pred_prob);
+        }
         self.emit_order(&id);
         if !self.config.mode.settles_locally() {
             self.order_activity_notify.notify_waiters();

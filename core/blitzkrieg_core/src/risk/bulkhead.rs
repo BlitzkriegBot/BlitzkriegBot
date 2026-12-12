@@ -112,6 +112,57 @@ impl BulkheadConfig {
         }
     }
 
+    /// Parse multi-modal bulkhead posture from process env / `.env` lookup.
+    ///
+    /// Supported keys:
+    /// - `BK_RISK_BULKHEAD_ENABLED` (`1`/`true`/`on`/`yes` to enable; default `false`)
+    /// - `BK_RISK_BULKHEAD_DIRECTIONAL_PCT` (decimal fraction in `[0, 1]`, default `0.30`)
+    /// - `BK_RISK_BULKHEAD_MARKET_MAKING_PCT` (decimal fraction in `[0, 1]`, default `0.30`)
+    /// - `BK_RISK_BULKHEAD_ARBITRAGE_PCT` (decimal fraction in `[0, 1]`, default `0.40`)
+    /// - `BK_RISK_BULKHEAD_CATEGORY_MAX_DD_PCT` (decimal fraction in `(0, 1]`, default `0.15`)
+    ///
+    /// If custom percentages fail `validate()` (e.g., sum > 1.00), falls back to the
+    /// safe 30/30/40/15% split while preserving the parsed `enabled` toggle.
+    pub fn from_env_lookup<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let mut cfg = Self::default();
+        if let Some(raw) = lookup("BK_RISK_BULKHEAD_ENABLED") {
+            let v = raw.trim().to_ascii_lowercase();
+            cfg.enabled = matches!(v.as_str(), "1" | "true" | "on" | "yes");
+        }
+        let parse_frac = |key: &str| -> Option<Decimal> {
+            lookup(key)
+                .and_then(|s| s.trim().parse::<Decimal>().ok())
+                .filter(|d| *d >= Decimal::ZERO && *d <= Decimal::ONE)
+        };
+        if let Some(v) = parse_frac("BK_RISK_BULKHEAD_DIRECTIONAL_PCT") {
+            cfg.directional_pct = v;
+        }
+        if let Some(v) = parse_frac("BK_RISK_BULKHEAD_MARKET_MAKING_PCT") {
+            cfg.market_making_pct = v;
+        }
+        if let Some(v) = parse_frac("BK_RISK_BULKHEAD_ARBITRAGE_PCT") {
+            cfg.arbitrage_pct = v;
+        }
+        if let Some(v) = parse_frac("BK_RISK_BULKHEAD_CATEGORY_MAX_DD_PCT")
+            && v > Decimal::ZERO
+        {
+            cfg.category_max_drawdown_pct = v;
+        }
+        if let Err(reason) = cfg.validate() {
+            tracing::warn!(
+                reason = %reason,
+                "invalid BK_RISK_BULKHEAD_* split — falling back to canonical 30/30/40/15% bulkhead"
+            );
+            let enabled = cfg.enabled;
+            cfg = Self::default();
+            cfg.enabled = enabled;
+        }
+        cfg
+    }
+
     pub fn pct_for(&self, cat: StrategyCategory) -> Decimal {
         match cat {
             StrategyCategory::Directional => self.directional_pct,
@@ -307,5 +358,36 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn bulkhead_from_env_lookup_parses_custom_split_and_guards_invalid_sum() {
+        let custom = BulkheadConfig::from_env_lookup(|k| match k {
+            "BK_RISK_BULKHEAD_ENABLED" => Some("true".into()),
+            "BK_RISK_BULKHEAD_DIRECTIONAL_PCT" => Some("0.25".into()),
+            "BK_RISK_BULKHEAD_MARKET_MAKING_PCT" => Some("0.35".into()),
+            "BK_RISK_BULKHEAD_ARBITRAGE_PCT" => Some("0.40".into()),
+            "BK_RISK_BULKHEAD_CATEGORY_MAX_DD_PCT" => Some("0.10".into()),
+            _ => None,
+        });
+        assert!(custom.enabled);
+        assert_eq!(custom.directional_pct, dec!(0.25));
+        assert_eq!(custom.market_making_pct, dec!(0.35));
+        assert_eq!(custom.arbitrage_pct, dec!(0.40));
+        assert_eq!(custom.category_max_drawdown_pct, dec!(0.10));
+
+        // Sum > 1.00 falls back safely to canonical 30/30/40/15% while keeping enabled=true.
+        let bad = BulkheadConfig::from_env_lookup(|k| match k {
+            "BK_RISK_BULKHEAD_ENABLED" => Some("1".into()),
+            "BK_RISK_BULKHEAD_DIRECTIONAL_PCT" => Some("0.50".into()),
+            "BK_RISK_BULKHEAD_MARKET_MAKING_PCT" => Some("0.40".into()),
+            "BK_RISK_BULKHEAD_ARBITRAGE_PCT" => Some("0.40".into()),
+            _ => None,
+        });
+        assert!(bad.enabled);
+        assert_eq!(bad.directional_pct, DEFAULT_DIRECTIONAL_PCT);
+        assert_eq!(bad.market_making_pct, DEFAULT_MARKET_MAKING_PCT);
+        assert_eq!(bad.arbitrage_pct, DEFAULT_ARBITRAGE_PCT);
+        assert!(bad.validate().is_ok());
     }
 }

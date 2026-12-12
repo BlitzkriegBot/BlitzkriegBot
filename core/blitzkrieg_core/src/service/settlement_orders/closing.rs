@@ -564,6 +564,41 @@ impl Core {
         }
         hist.push_back(rec);
         let slice: Vec<crate::trade::TradeRecord> = hist.iter().cloned().collect();
+        self.strategy_corr_pairs = crate::attribution::compute_strategy_live_correlation_pairs(
+            &self.recent_verified_trades,
+        );
+        // Online Fair-Value probability calibration feedback loop: when a binary
+        // position settles to expiry, feed `(predicted_fair_prob, actual_won)`
+        // back into `AsianFairValueEngine` so rolling Brier Score & high-prob
+        // tail overconfidence auto-tighten Student-t dispersion and leverage.
+        if closed.exit_reason == ExitReason::Settlement {
+            let calib_key = (
+                closed.account_id.as_str().to_string(),
+                closed.token_id.clone(),
+            );
+            if let Some(pred_prob) = self.pending_fv_predictions.remove(&calib_key) {
+                let actual_won = closed.exit_price >= rust_decimal_macros::dec!(0.50);
+                let snap = self
+                    .fair_value_engine
+                    .record_calibration_outcome(pred_prob, actual_won);
+                if snap.tail_samples >= 15 && snap.tail_overconfidence_bias > 0.03 {
+                    let msg = format!(
+                        "fair_value_tail_overconfidence: pred={:.3} actual={:.3} bias={:+.3} brier={:.4} tail_scale={:.2} size_scale={}",
+                        snap.tail_mean_predicted,
+                        snap.tail_realized_win_rate,
+                        snap.tail_overconfidence_bias,
+                        snap.brier_score,
+                        snap.effective_tail_scale,
+                        snap.size_scale
+                    );
+                    tracing::warn!("{msg}");
+                    self.emit(Event::RiskAlert {
+                        code: CoreErrorCode::RiskRejected,
+                        message: msg,
+                    });
+                }
+            }
+        }
         let prev_state = self.lifecycle_registry.state_of(&closed.strategy);
         let decision = self
             .lifecycle_registry

@@ -23,6 +23,7 @@
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 use rust_decimal_macros::dec;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Suffix identifying zero-lag raw CEX spot ticks emitted by the feed layer.
@@ -63,6 +64,17 @@ const BASIS_EWMA_ALPHA: f64 = 0.15;
 /// Jump/kurtosis dispersion multiplier applied before Student-t (`df = 4`) CDF
 /// so high-probability tails `[0.80, 0.99]` reflect leptokurtic crypto moves.
 const STUDENT_T4_TAIL_SCALE: f64 = 1.15;
+/// Online probability calibration rolling window (verified binary settlements).
+const CALIBRATION_WINDOW_SAMPLES: usize = 200;
+/// Minimum high-probability (`p >= 0.80`) settled samples before dynamic tail
+/// recalibration or leverage throttling engages.
+const CALIBRATION_MIN_TAIL_SAMPLES: usize = 15;
+/// Deadband (`1.5%`) for high-probability overconfidence (`mean_pred - realized_wr`).
+const CALIBRATION_BIAS_DEADBAND: f64 = 0.015;
+/// Upper ceiling for dynamic Student-t tail dispersion multiplier.
+const MAX_DYNAMIC_TAIL_SCALE: f64 = 1.65;
+/// High-probability tail cutoff for asymmetric-payoff calibration tracking.
+const CALIBRATION_TAIL_PROB_CUTOFF: f64 = 0.80;
 
 /// Parse an incoming spot asset symbol into `(base_asset, is_raw_cex)`.
 pub fn split_raw_spot_asset(asset: &str) -> (&str, bool) {
@@ -337,11 +349,168 @@ impl AssetFairState {
     }
 }
 
+/// Per-probability-bucket calibration summary comparing predicted vs realized win rate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalibrationBinSummary {
+    pub label: String,
+    pub count: usize,
+    pub mean_predicted: f64,
+    pub realized_win_rate: f64,
+    /// `mean_predicted - realized_win_rate` (`> 0` indicates overconfidence).
+    pub bias: f64,
+}
+
+/// Rolling online probability calibration diagnostics for `AsianFairValueEngine`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FairValueCalibrationSnapshot {
+    pub total_samples: usize,
+    pub brier_score: f64,
+    pub tail_samples: usize,
+    pub tail_mean_predicted: f64,
+    pub tail_realized_win_rate: f64,
+    /// `tail_mean_predicted - tail_realized_win_rate` over `p >= 0.80`.
+    pub tail_overconfidence_bias: f64,
+    pub effective_tail_scale: f64,
+    pub size_scale: Decimal,
+    pub cap_kelly_upside: bool,
+    pub bins: Vec<CalibrationBinSummary>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct FairValueCalibrator {
+    samples: VecDeque<(f64, bool)>,
+}
+
+impl FairValueCalibrator {
+    fn record(&mut self, predicted_prob: f64, actual_won: bool) {
+        if !predicted_prob.is_finite() {
+            return;
+        }
+        let p = predicted_prob.clamp(0.005, 0.995);
+        if self.samples.len() >= CALIBRATION_WINDOW_SAMPLES {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((p, actual_won));
+    }
+
+    fn tail_stats(&self) -> (usize, f64, f64, f64) {
+        let mut count = 0usize;
+        let mut pred_sum = 0.0_f64;
+        let mut win_sum = 0.0_f64;
+        for &(p, won) in &self.samples {
+            if p >= CALIBRATION_TAIL_PROB_CUTOFF {
+                count += 1;
+                pred_sum += p;
+                if won {
+                    win_sum += 1.0;
+                }
+            }
+        }
+        if count == 0 {
+            return (0, 0.0, 0.0, 0.0);
+        }
+        let mean_p = pred_sum / count as f64;
+        let wr = win_sum / count as f64;
+        (count, mean_p, wr, mean_p - wr)
+    }
+
+    fn effective_tail_scale(&self) -> f64 {
+        let (tail_count, _, _, bias) = self.tail_stats();
+        if tail_count < CALIBRATION_MIN_TAIL_SAMPLES || bias <= CALIBRATION_BIAS_DEADBAND {
+            return STUDENT_T4_TAIL_SCALE;
+        }
+        let excess = bias - CALIBRATION_BIAS_DEADBAND;
+        (STUDENT_T4_TAIL_SCALE + excess * 10.0).clamp(STUDENT_T4_TAIL_SCALE, MAX_DYNAMIC_TAIL_SCALE)
+    }
+
+    fn size_scale(&self) -> (Decimal, bool) {
+        let (tail_count, _, _, bias) = self.tail_stats();
+        if tail_count < CALIBRATION_MIN_TAIL_SAMPLES || bias <= CALIBRATION_BIAS_DEADBAND {
+            return (Decimal::ONE, false);
+        }
+        if bias > 0.04 {
+            (dec!(0.50), true)
+        } else if bias > 0.02 {
+            (dec!(0.75), true)
+        } else {
+            (Decimal::ONE, true)
+        }
+    }
+
+    fn snapshot(&self) -> FairValueCalibrationSnapshot {
+        let total = self.samples.len();
+        let brier = if total == 0 {
+            0.0
+        } else {
+            self.samples
+                .iter()
+                .map(|&(p, won)| {
+                    let y = if won { 1.0 } else { 0.0 };
+                    (p - y) * (p - y)
+                })
+                .sum::<f64>()
+                / total as f64
+        };
+        let (tail_samples, tail_mean_predicted, tail_realized_win_rate, tail_overconfidence_bias) =
+            self.tail_stats();
+        let effective_tail_scale = self.effective_tail_scale();
+        let (size_scale, cap_kelly_upside) = self.size_scale();
+
+        let bin_defs = [
+            ("[0.50, 0.70)", 0.50_f64, 0.70_f64),
+            ("[0.70, 0.85)", 0.70_f64, 0.85_f64),
+            ("[0.85, 1.00]", 0.85_f64, 1.01_f64),
+        ];
+        let bins = bin_defs
+            .iter()
+            .map(|&(label, lo, hi)| {
+                let mut n = 0usize;
+                let mut sp = 0.0_f64;
+                let mut sw = 0.0_f64;
+                for &(p, won) in &self.samples {
+                    if p >= lo && p < hi {
+                        n += 1;
+                        sp += p;
+                        if won {
+                            sw += 1.0;
+                        }
+                    }
+                }
+                let mp = if n > 0 { sp / n as f64 } else { 0.0 };
+                let wr = if n > 0 { sw / n as f64 } else { 0.0 };
+                CalibrationBinSummary {
+                    label: label.to_string(),
+                    count: n,
+                    mean_predicted: (mp * 10_000.0).round() / 10_000.0,
+                    realized_win_rate: (wr * 10_000.0).round() / 10_000.0,
+                    bias: ((mp - wr) * 10_000.0).round() / 10_000.0,
+                }
+            })
+            .collect();
+
+        FairValueCalibrationSnapshot {
+            total_samples: total,
+            brier_score: (brier * 100_000.0).round() / 100_000.0,
+            tail_samples,
+            tail_mean_predicted: (tail_mean_predicted * 10_000.0).round() / 10_000.0,
+            tail_realized_win_rate: (tail_realized_win_rate * 10_000.0).round() / 10_000.0,
+            tail_overconfidence_bias: (tail_overconfidence_bias * 10_000.0).round() / 10_000.0,
+            effective_tail_scale: (effective_tail_scale * 10_000.0).round() / 10_000.0,
+            size_scale,
+            cap_kelly_upside,
+            bins,
+        }
+    }
+}
+
 /// Online Fast-Slow Spot Plane & Fat-Tailed Asian TWAP Binary Fair Value Engine.
 #[derive(Debug, Clone)]
 pub struct AsianFairValueEngine {
     quote_fade_bps: f64,
     assets: HashMap<String, AssetFairState>,
+    calibrator: FairValueCalibrator,
 }
 
 impl Default for AsianFairValueEngine {
@@ -355,11 +524,44 @@ impl AsianFairValueEngine {
         Self {
             quote_fade_bps: quote_fade_bps.max(0.0),
             assets: HashMap::new(),
+            calibrator: FairValueCalibrator::default(),
         }
     }
 
     pub fn quote_fade_bps(&self) -> f64 {
         self.quote_fade_bps
+    }
+
+    /// Record a verified binary settlement outcome (`actual_won`) against the
+    /// predicted `fair_prob` recorded when the position was opened. Updates rolling
+    /// Brier Score and dynamically tightens `effective_tail_scale` if the high-prob
+    /// tail (`p >= 0.80`) systematically overestimates realized win rate.
+    pub fn record_calibration_outcome(
+        &mut self,
+        predicted_prob: Decimal,
+        actual_won: bool,
+    ) -> FairValueCalibrationSnapshot {
+        if let Some(p) = predicted_prob.to_f64() {
+            self.calibrator.record(p, actual_won);
+        }
+        self.calibrator.snapshot()
+    }
+
+    /// Current rolling Brier Score, binned calibration diagnostics, and effective tail scale.
+    pub fn calibration_snapshot(&self) -> FairValueCalibrationSnapshot {
+        self.calibrator.snapshot()
+    }
+
+    /// Effective Student-t (`df = 4`) tail dispersion multiplier (baseline `1.15`,
+    /// auto-tightening up to `1.65` under observed high-probability overconfidence).
+    pub fn effective_tail_scale(&self) -> f64 {
+        self.calibrator.effective_tail_scale()
+    }
+
+    /// Calibration-aware sizing throttle `(size_scale, cap_kelly_upside)` applied in
+    /// the tiered Kelly sizing pipeline whenever high-probability bias exceeds deadband.
+    pub fn calibration_size_scale(&self) -> (Decimal, bool) {
+        self.calibrator.size_scale()
     }
 
     /// Explicitly seed an authoritative round-open strike `K` (e.g. fetched from
@@ -620,7 +822,8 @@ impl AsianFairValueEngine {
             if expected_twap > strike { 0.995 } else { 0.005 }
         } else {
             let z = (expected_twap - strike) / sd_twap;
-            student_t4_cdf(z / STUDENT_T4_TAIL_SCALE).clamp(0.005, 0.995)
+            let tail_scale = self.calibrator.effective_tail_scale();
+            student_t4_cdf(z / tail_scale).clamp(0.005, 0.995)
         };
         let p_dir = if is_up { p_up } else { 1.0 - p_up };
         let fair_prob = Decimal::from_f64(p_dir)?.round_dp(4);
@@ -864,5 +1067,49 @@ mod tests {
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(960)), dec!(0.70));
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(930)), dec!(0.40));
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(880)), dec!(0.25));
+    }
+
+    #[test]
+    fn online_calibration_tracks_brier_and_tightens_overconfident_tail_scale() {
+        let mut eng = AsianFairValueEngine::default();
+        let slot = 6_000_000_i64;
+        let open_ms = slot * 300_000;
+        eng.seed_official_strike("BTC", 300, slot, dec!(100_000));
+        eng.on_twap_spot("BTC", dec!(100_180), open_ms + 240_000);
+        eng.on_raw_spot("BTC", dec!(100_180), open_ms + 240_000);
+
+        let before = eng
+            .estimate_fair_prob("BTC", true, slot, 60, open_ms + 240_000)
+            .expect("baseline fair prob");
+        assert!((eng.effective_tail_scale() - STUDENT_T4_TAIL_SCALE).abs() < 1e-9);
+
+        // Feed 20 high-probability predictions at 0.92 where realized win rate is only 75% (15/20):
+        // systematic +17% overconfidence must widen tail scale and throttle leverage.
+        for i in 0..20 {
+            let won = i < 15;
+            eng.record_calibration_outcome(dec!(0.92), won);
+        }
+        let snap = eng.calibration_snapshot();
+        assert_eq!(snap.total_samples, 20);
+        assert_eq!(snap.tail_samples, 20);
+        assert!(snap.brier_score > 0.20);
+        assert!(snap.tail_overconfidence_bias > 0.15);
+        assert!(
+            snap.effective_tail_scale > STUDENT_T4_TAIL_SCALE + 0.40,
+            "expected dynamic tail scale to tighten, got {}",
+            snap.effective_tail_scale
+        );
+        assert_eq!(snap.size_scale, dec!(0.50));
+        assert!(snap.cap_kelly_upside);
+
+        let after = eng
+            .estimate_fair_prob("BTC", true, slot, 60, open_ms + 240_000)
+            .expect("recalibrated fair prob");
+        assert!(
+            after.fair_prob < before.fair_prob,
+            "tightened tail scale must produce a strictly more conservative high-prob estimate ({} vs {})",
+            after.fair_prob,
+            before.fair_prob
+        );
     }
 }

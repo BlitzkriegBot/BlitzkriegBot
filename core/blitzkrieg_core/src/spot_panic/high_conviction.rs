@@ -73,6 +73,62 @@ impl HighConvictionConfig {
             ..Self::default()
         }
     }
+
+    /// Parse High-Conviction Gate and Liquidity-Cliff Sleep knobs from env / `.env`.
+    ///
+    /// Supported keys:
+    /// - `BK_HIGH_CONVICTION_ENABLED` (`1`/`true`/`on`/`yes` to enable; default `false`)
+    /// - `BK_HIGH_CONVICTION_MIN_L2_DEPTH_USD` (positive USD notional, default `25`)
+    /// - `BK_HIGH_CONVICTION_MAX_5S_SPOT_BPS` (positive bps ceiling, default `25`)
+    /// - `BK_HIGH_CONVICTION_MIN_WIN_PROB` (probability in `(0, 1)`, default `0.90`)
+    /// - `BK_LIQUIDITY_CLIFF_SLEEP_ENABLED` (bool, default `true`)
+    /// - `BK_LIQUIDITY_CLIFF_DROP_PCT` (percentage in `(0, 100)`, default `50`)
+    /// - `BK_LIQUIDITY_CLIFF_SLEEP_SECS` (positive seconds, default `10`)
+    pub fn from_env_lookup<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let mut cfg = Self::default();
+        if let Some(raw) = lookup("BK_HIGH_CONVICTION_ENABLED") {
+            let v = raw.trim().to_ascii_lowercase();
+            cfg.enabled = matches!(v.as_str(), "1" | "true" | "on" | "yes");
+        }
+        if let Some(v) = lookup("BK_HIGH_CONVICTION_MIN_L2_DEPTH_USD")
+            .and_then(|s| s.trim().parse::<Decimal>().ok())
+            .filter(|d| *d > Decimal::ZERO)
+        {
+            cfg.min_l2_bid_depth_usd = v;
+        }
+        if let Some(v) = lookup("BK_HIGH_CONVICTION_MAX_5S_SPOT_BPS")
+            .and_then(|s| s.trim().parse::<Decimal>().ok())
+            .filter(|d| *d > Decimal::ZERO)
+        {
+            cfg.max_short_spot_move_bps = v;
+        }
+        if let Some(v) = lookup("BK_HIGH_CONVICTION_MIN_WIN_PROB")
+            .and_then(|s| s.trim().parse::<Decimal>().ok())
+            .filter(|d| *d > Decimal::ZERO && *d < Decimal::ONE)
+        {
+            cfg.min_predicted_win_prob = v;
+        }
+        if let Some(raw) = lookup("BK_LIQUIDITY_CLIFF_SLEEP_ENABLED") {
+            let v = raw.trim().to_ascii_lowercase();
+            cfg.liquidity_cliff_sleep_enabled = !matches!(v.as_str(), "0" | "false" | "off" | "no");
+        }
+        if let Some(v) = lookup("BK_LIQUIDITY_CLIFF_DROP_PCT")
+            .and_then(|s| s.trim().parse::<Decimal>().ok())
+            .filter(|d| *d > Decimal::ZERO && *d < dec!(100))
+        {
+            cfg.liquidity_cliff_drop_pct = v;
+        }
+        if let Some(secs) = lookup("BK_LIQUIDITY_CLIFF_SLEEP_SECS")
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|&s| s > 0)
+        {
+            cfg.liquidity_cliff_sleep_ms = secs.saturating_mul(1_000);
+        }
+        cfg
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -377,5 +433,26 @@ mod tests {
             )
             .is_allowed()
         );
+    }
+
+    #[test]
+    fn high_conviction_from_env_lookup_parses_all_knobs() {
+        let cfg = HighConvictionConfig::from_env_lookup(|k| match k {
+            "BK_HIGH_CONVICTION_ENABLED" => Some("true".into()),
+            "BK_HIGH_CONVICTION_MIN_L2_DEPTH_USD" => Some("45".into()),
+            "BK_HIGH_CONVICTION_MAX_5S_SPOT_BPS" => Some("18".into()),
+            "BK_HIGH_CONVICTION_MIN_WIN_PROB" => Some("0.92".into()),
+            "BK_LIQUIDITY_CLIFF_SLEEP_ENABLED" => Some("true".into()),
+            "BK_LIQUIDITY_CLIFF_DROP_PCT" => Some("40".into()),
+            "BK_LIQUIDITY_CLIFF_SLEEP_SECS" => Some("15".into()),
+            _ => None,
+        });
+        assert!(cfg.enabled);
+        assert_eq!(cfg.min_l2_bid_depth_usd, dec!(45));
+        assert_eq!(cfg.max_short_spot_move_bps, dec!(18));
+        assert_eq!(cfg.min_predicted_win_prob, dec!(0.92));
+        assert!(cfg.liquidity_cliff_sleep_enabled);
+        assert_eq!(cfg.liquidity_cliff_drop_pct, dec!(40));
+        assert_eq!(cfg.liquidity_cliff_sleep_ms, 15_000);
     }
 }

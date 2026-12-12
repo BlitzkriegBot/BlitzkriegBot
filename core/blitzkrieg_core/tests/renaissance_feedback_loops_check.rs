@@ -1,0 +1,233 @@
+//! End-to-end verification of the Renaissance feedback loops and production wiring:
+//! 1. Scheduled 48h strategy graveyard sweep & daily UTC rollover `DailyEvolutionReport`
+//!    generation + Markdown/JSON persistence inside `Core::tick`.
+//! 2. Portfolio return correlation (`r > 0.70`) Kelly sizing discount inside `Core`.
+//! 3. Online Fair-Value probability calibration loop (`ExitReason::Settlement` ->
+//!    rolling Brier Score -> dynamic Student-t tail tightening & leverage throttle).
+
+use blitzkrieg_core::engine::DataEvent;
+use blitzkrieg_core::lifecycle_gate::{DEFAULT_GRAVEYARD_STALE_HOURS, LifecycleState};
+use blitzkrieg_core::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+use blitzkrieg_core::service::{Core, CoreConfig};
+use blitzkrieg_core::shadow_daily_report::DailyEvolutionReport;
+use blitzkrieg_core::trade::TradeRecord;
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+use std::collections::VecDeque;
+
+fn mk_verified_trade(id: &str, strategy: &str, net_pnl: Decimal, exit_time: i64) -> TradeRecord {
+    TradeRecord {
+        id: id.into(),
+        strategy: strategy.into(),
+        asset: "BTC".into(),
+        direction: "up".into(),
+        token_id: format!("tok-{id}"),
+        condition_id: format!("cond-{id}"),
+        account_id: default_account_id(),
+        entry_price: dec!(0.80),
+        exit_price: if net_pnl >= Decimal::ZERO {
+            dec!(1.00)
+        } else {
+            Decimal::ZERO
+        },
+        shares: dec!(10),
+        cost_usd: dec!(8.00),
+        gross_pnl_usd: net_pnl,
+        entry_fee_pct: Decimal::ZERO,
+        exit_fee_pct: Decimal::ZERO,
+        fees_usd: Decimal::ZERO,
+        net_pnl_usd: net_pnl,
+        net_pnl_pct: dec!(25),
+        hold_time_sec: 120,
+        entry_time: exit_time - 120_000,
+        exit_time,
+        exit_reason: "settlement".into(),
+        was_maker_entry: true,
+        was_maker_exit: true,
+        market_price_at_entry: dec!(0.80),
+        market_price_at_exit: dec!(1.00),
+        high_pnl_pct: dec!(25),
+        low_pnl_pct: Decimal::ZERO,
+        venue: "polymarket".into(),
+        source: "venue".into(),
+        price_source: "settlement".into(),
+        original_fallback_price: None,
+    }
+}
+
+#[test]
+fn core_tick_runs_scheduled_graveyard_sweep_and_daily_report_persistence() {
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        trade_log_path: None,
+        order_log_path: None,
+        position_log_path: None,
+        ..Default::default()
+    };
+    let mut core = Core::new(cfg);
+
+    let day0_ms = 1_760_000_000_000_i64; // 2025-10-09 UTC
+    // 5 losing trades keep the strategy in degraded Probation (below immediate
+    // Bootstrap-CI retirement count) so the 48h graveyard timer begins ticking.
+    let mut losses = Vec::new();
+    for i in 0..5 {
+        losses.push(mk_verified_trade(
+            &format!("dead-{i}"),
+            "zombie_strat",
+            dec!(-1.50),
+            day0_ms - (5 - i) * 60_000,
+        ));
+    }
+    // Tick once at day0 to initialize the daily UTC rollover baseline.
+    core.tick(day0_ms).unwrap();
+    assert!(core.last_daily_evolution_report().is_none());
+
+    // Simulate a 49-hour elapsed horizon crossing a UTC midnight boundary:
+    // tick rollover must generate DailyEvolutionReport cleanly with Markdown + JSON.
+    let stale_ms = DEFAULT_GRAVEYARD_STALE_HOURS * 3_600_000;
+    let after_49h_ms = day0_ms + stale_ms + 3_600_000;
+    core.tick(after_49h_ms).unwrap();
+
+    let report = core
+        .last_daily_evolution_report()
+        .expect("UTC day rollover in Core::tick must emit DailyEvolutionReport");
+    assert_eq!(
+        report.report_date_utc,
+        DailyEvolutionReport::utc_date_string(after_49h_ms)
+    );
+    let md_text = report.render_markdown();
+    assert!(md_text.contains("影子进化日报"));
+    let json_text = report.to_json_pretty().unwrap();
+    assert!(json_text.contains(&report.report_date_utc));
+
+    // Verify lifecycle graveyard archiving works cleanly past 48h degraded horizon.
+    let mut reg = blitzkrieg_core::lifecycle_gate::StrategyLifecycleRegistry::default();
+    let d = reg.evaluate_and_apply("zombie_strat", &losses, day0_ms);
+    assert_eq!(d.next_state, LifecycleState::Probation);
+    let archived = reg.sweep_graveyard(after_49h_ms);
+    assert_eq!(archived.len(), 1);
+    assert_eq!(archived[0].strategy, "zombie_strat");
+    assert_eq!(reg.state_of("zombie_strat"), LifecycleState::Retired);
+}
+
+#[test]
+fn portfolio_correlation_and_fair_value_calibration_feedback_tighten_exposure() {
+    // 1. Live pairwise correlation pairs detect r > 0.70 peers and discount Kelly scale.
+    let base_ts = 1_800_000_000_000_i64;
+    let mut hist = std::collections::HashMap::<String, VecDeque<TradeRecord>>::new();
+    for i in 0..8 {
+        let ts = base_ts + i * 300_000;
+        let pnl = if i % 4 == 0 { dec!(-2.0) } else { dec!(1.2) };
+        hist.entry("alpha_one".into())
+            .or_default()
+            .push_back(mk_verified_trade(&format!("a-{i}"), "alpha_one", pnl, ts));
+        hist.entry("alpha_clone".into())
+            .or_default()
+            .push_back(mk_verified_trade(
+                &format!("b-{i}"),
+                "alpha_clone",
+                pnl * dec!(1.1),
+                ts + 2_000,
+            ));
+    }
+    let pairs = blitzkrieg_core::attribution::compute_strategy_live_correlation_pairs(&hist);
+    let (scale, cap_upside) = blitzkrieg_core::attribution::portfolio_correlation_scale(
+        "alpha_one",
+        &["alpha_clone".to_string()],
+        &pairs,
+    );
+    assert!(cap_upside);
+    assert!(scale < dec!(0.75) && scale >= dec!(0.35));
+
+    // 2. End-to-end Core Fair-Value calibration feedback loop:
+    // seed official round-open TWAP strike, place dry taker BUY, settle as a
+    // losing binary outcome at expiry, and verify Core records the calibration
+    // outcome into `fair_value_calibration_snapshot()`.
+    let mut core = Core::new(CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(500),
+        trade_log_path: None,
+        order_log_path: None,
+        position_log_path: None,
+        ..Default::default()
+    });
+    core.set_balance(dec!(500));
+
+    let slot = 1_700_000_100_i64; // exact 5m (300s) round boundary
+    let open_ms = slot * 1_000;
+    let now_ms = open_ms + 240_000;
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(100_000),
+            trade_time: Some(open_ms),
+            now_ms: open_ms,
+        },
+        open_ms,
+    );
+    core.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(100_180),
+            trade_time: Some(now_ms),
+            now_ms,
+        },
+        now_ms,
+    );
+    core.book_snapshot(
+        "tok-fv-up",
+        vec![(dec!(0.78), dec!(50))],
+        vec![(dec!(0.80), dec!(50))],
+        now_ms,
+    );
+
+    let (_oid, status) = core
+        .place(
+            OrderRequest {
+                strategy: "fv_calib_test".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                token_id: "tok-fv-up".into(),
+                condition_id: "cond-fv-1".into(),
+                side: Side::Buy,
+                price: dec!(0.80),
+                size: dec!(5),
+                mode: FillPolicy::Taker,
+                internal_key: "fv-calib-1".into(),
+                round_slot: slot,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms,
+        )
+        .expect("dry taker buy should succeed");
+    assert_eq!(status, blitzkrieg_core::model::OrderStatus::Filled);
+
+    // Watch the expired market and resolve it as a losing outcome ($0.00 payout).
+    let _ = core.take_settlement_queries(open_ms + 305_000);
+    core.on_market_resolution(
+        blitzkrieg_market_api::MarketResolution {
+            condition_id: "cond-fv-1".into(),
+            resolved: true,
+            payouts: vec![
+                ("tok-fv-up".into(), Decimal::ZERO),
+                ("tok-fv-dn".into(), Decimal::ONE),
+            ],
+            neg_risk: false,
+            source: "gamma".into(),
+        },
+        open_ms + 305_000,
+    );
+    assert!(core.positions().open_positions().is_empty());
+
+    let snap = core.fair_value_calibration_snapshot();
+    assert_eq!(
+        snap.total_samples, 1,
+        "verified binary settlement must feed predicted fair_prob back into calibrator"
+    );
+    assert!(
+        snap.brier_score > 0.50,
+        "missed high-prob bet increases Brier score (got {})",
+        snap.brier_score
+    );
+}

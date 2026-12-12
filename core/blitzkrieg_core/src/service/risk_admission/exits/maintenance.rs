@@ -131,6 +131,25 @@ impl Core {
         }
         if !self.replay_sched() {
             self.run_post_fill_toxicity_watch(now_ms);
+            // Scheduled autonomous strategy graveyard sweep (hourly) and daily
+            // UTC rollover Shadow Evolution report persistence & alerting.
+            if now_ms > 0 {
+                const GRAVEYARD_SWEEP_INTERVAL_MS: i64 = 3_600_000;
+                if self.last_graveyard_sweep_ms == 0
+                    || now_ms.saturating_sub(self.last_graveyard_sweep_ms)
+                        >= GRAVEYARD_SWEEP_INTERVAL_MS
+                {
+                    self.last_graveyard_sweep_ms = now_ms;
+                    let _ = self.run_graveyard_sweep(now_ms);
+                }
+                let utc_day = now_ms.div_euclid(86_400_000);
+                if self.last_daily_report_utc_day == 0 {
+                    self.last_daily_report_utc_day = utc_day;
+                } else if utc_day > self.last_daily_report_utc_day {
+                    self.last_daily_report_utc_day = utc_day;
+                    let _ = self.run_daily_evolution_report(now_ms);
+                }
+            }
             // Hedge Market Regime Guard: monitor unpaired-leg cascade stress,
             // advance cooldown hysteresis, emit regime transitions, and
             // one-shot cancel resting FRESH opening pair_* BUY orders upon
@@ -1476,5 +1495,141 @@ impl Core {
 
         self.submit_exit_jobs(jobs, now_ms);
         Ok(())
+    }
+
+    /// Sweep the 48-hour strategy graveyard for strategies persistently degraded
+    /// beyond `DEFAULT_GRAVEYARD_STALE_MS`, emitting structured alerts and
+    /// triggering Smart Routing rebalance if `auto_route` is active.
+    pub fn run_graveyard_sweep(
+        &mut self,
+        now_ms: i64,
+    ) -> Vec<crate::lifecycle_gate::ArchivedStrategyRecord> {
+        let buried = self.lifecycle_registry.sweep_graveyard(now_ms);
+        for rec in &buried {
+            let msg = format!(
+                "strategy_graveyard_buried [{}]: archived from {:?} ({})",
+                rec.strategy, rec.previous_state, rec.reason
+            );
+            tracing::warn!("{msg}");
+            self.emit(Event::RiskAlert {
+                code: CoreErrorCode::RiskRejected,
+                message: msg.clone(),
+            });
+            self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                level: blitzkrieg_market_api::AlertLevel::Warn,
+                event_type: blitzkrieg_market_api::AlertEventType::Custom(
+                    "strategy_graveyard_buried".to_string(),
+                ),
+                account_id: None,
+                venue: None,
+                message: msg,
+                timestamp_ms: now_ms,
+            });
+        }
+        if !buried.is_empty() && self.spot_panic_guard.auto_route_enabled() {
+            let _ = self.apply_auto_strategy_routing("graveyard_sweep", now_ms);
+        }
+        buried
+    }
+
+    /// Generate the daily Shadow Evolution report (`DailyEvolutionReport`),
+    /// run the graveyard sweep, persist Markdown + JSON artifacts when
+    /// `daily_report_dir` is configured, and emit an operational alert summary.
+    pub fn run_daily_evolution_report(
+        &mut self,
+        now_ms: i64,
+    ) -> crate::shadow_daily_report::DailyEvolutionReport {
+        let date_utc = crate::shadow_daily_report::DailyEvolutionReport::utc_date_string(now_ms);
+        let regime = self.spot_panic_guard.level();
+        let report = crate::shadow_daily_report::DailyEvolutionReport::build(
+            date_utc,
+            now_ms,
+            regime,
+            &mut self.lifecycle_registry,
+            Vec::new(),
+            Vec::new(),
+        );
+        for rec in &report.newly_buried_graveyard {
+            let msg = format!(
+                "strategy_graveyard_buried [{}]: archived during daily report ({})",
+                rec.strategy, rec.reason
+            );
+            tracing::warn!("{msg}");
+            self.emit(Event::RiskAlert {
+                code: CoreErrorCode::RiskRejected,
+                message: msg,
+            });
+        }
+        if !report.newly_buried_graveyard.is_empty() && self.spot_panic_guard.auto_route_enabled() {
+            let _ = self.apply_auto_strategy_routing("daily_graveyard_sweep", now_ms);
+        }
+        let persisted_store = if let Some(store) = self.store.as_deref() {
+            let default_acct = blitzkrieg_market_api::default_account_id();
+            let scope = crate::store::AccountScope::new(&default_acct);
+            let md = report.render_markdown();
+            let md_ok = store
+                .put_setting(scope, "shadow.daily_report.latest_md", Some(&md))
+                .is_ok();
+            let json_ok = report
+                .to_json_pretty()
+                .ok()
+                .map(|j| {
+                    let key_dated = format!("shadow.daily_report.{}", report.report_date_utc);
+                    let a = store
+                        .put_setting(scope, "shadow.daily_report.latest_json", Some(&j))
+                        .is_ok();
+                    let b = store.put_setting(scope, &key_dated, Some(&j)).is_ok();
+                    a && b
+                })
+                .unwrap_or(false);
+            md_ok && json_ok
+        } else {
+            false
+        };
+        let calib = self.fair_value_engine.calibration_snapshot();
+        let summary = format!(
+            "shadow_daily_evolution_report [{}]: regime={} active={} probation={} graveyard={} (+{} buried) fv_brier={:.4} fv_tail_scale={:.2} persisted={}",
+            report.report_date_utc,
+            report.regime,
+            report.active_strategies.len(),
+            report.probation_strategies.len(),
+            report.total_graveyard_count,
+            report.newly_buried_graveyard.len(),
+            calib.brier_score,
+            calib.effective_tail_scale,
+            persisted_store
+        );
+        tracing::info!("{summary}");
+        self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+            level: blitzkrieg_market_api::AlertLevel::Info,
+            event_type: blitzkrieg_market_api::AlertEventType::Custom(
+                "shadow_daily_evolution_report".to_string(),
+            ),
+            account_id: None,
+            venue: None,
+            message: summary,
+            timestamp_ms: now_ms,
+        });
+        self.last_daily_report = Some(report.clone());
+        report
+    }
+
+    /// Latest generated daily Shadow Evolution report (if any has run this session).
+    pub fn last_daily_evolution_report(
+        &self,
+    ) -> Option<&crate::shadow_daily_report::DailyEvolutionReport> {
+        self.last_daily_report.as_ref()
+    }
+
+    /// Current online Fair-Value probability calibration snapshot (Brier Score, bins, tail scale).
+    pub fn fair_value_calibration_snapshot(
+        &self,
+    ) -> crate::fair_value::FairValueCalibrationSnapshot {
+        self.fair_value_engine.calibration_snapshot()
+    }
+
+    /// Cached live pairwise strategy return correlations (`r > 0.70`) used for Kelly discounting.
+    pub fn strategy_correlation_pairs(&self) -> &HashMap<(String, String), f64> {
+        &self.strategy_corr_pairs
     }
 }

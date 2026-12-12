@@ -28,10 +28,11 @@ const PROBE_COOLDOWN_MS: i64 = 60_000;
 /// the sweep channel itself as broken: the host freezes trading on it (E31-b).
 const SWEEP_FAILURE_FREEZE: u32 = 3;
 
-/// Redemptions signed and broadcast at once. A redemption is a real
-/// transaction: two sends from one signer race the same nonce, so the bridge
-/// keeps the concurrency at the level one wallet can serialize.
-const REDEEM_MAX_IN_FLIGHT: usize = 2;
+/// Redemptions and merges signed and broadcast at once. Each on-chain call
+/// consumes the wallet's EOA nonce (and, for 1-of-1 Gnosis Safe proxies, the
+/// Safe's on-chain `nonce()`). Strictly serializing (`1`) guarantees two
+/// spawned tasks can never race the same nonce on Polygon.
+const REDEEM_MAX_IN_FLIGHT: usize = 1;
 
 /// Spawn the live bridge if credentials are present. `markets` only gates the
 /// spawn (live with no markets = REST-only reconciliation); the user-WS
@@ -543,21 +544,59 @@ async fn polymarket_reconcile_loop(
                             .cloned()
                             .collect()
                     };
-                    for id in orphans {
-                        match venue.cancel(id.clone()).await {
+                    if orphans.len() >= 2 {
+                        match venue.cancel_batch(orphans.clone()).await {
                             Ok(()) => {
-                                eprintln!("polymarket-extension: cancelled orphan order {id}");
-                                host.note_orphan_cancelled(&id).await;
+                                for id in &orphans {
+                                    eprintln!(
+                                        "polymarket-extension: batch-cancelled orphan order {id}"
+                                    );
+                                    host.note_orphan_cancelled(id).await;
+                                }
                             }
-                            Err(e) => {
+                            Err(batch_err) => {
                                 eprintln!(
-                                    "polymarket-extension: failed to cancel orphan {id}: {e}"
+                                    "polymarket-extension: periodic batch orphan cancel failed ({batch_err}), falling back to per-order cancel"
                                 );
-                                host.report_error(CoreError::new(
-                                    CoreErrorCode::VenueError,
-                                    format!("orphan cancel failed for {id}: {e}"),
-                                ))
-                                .await;
+                                for id in orphans {
+                                    match venue.cancel(id.clone()).await {
+                                        Ok(()) => {
+                                            eprintln!(
+                                                "polymarket-extension: cancelled orphan order {id}"
+                                            );
+                                            host.note_orphan_cancelled(&id).await;
+                                        }
+                                        Err(e) => {
+                                            eprintln!(
+                                                "polymarket-extension: failed to cancel orphan {id}: {e}"
+                                            );
+                                            host.report_error(CoreError::new(
+                                                CoreErrorCode::VenueError,
+                                                format!("orphan cancel failed for {id}: {e}"),
+                                            ))
+                                            .await;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for id in orphans {
+                            match venue.cancel(id.clone()).await {
+                                Ok(()) => {
+                                    eprintln!("polymarket-extension: cancelled orphan order {id}");
+                                    host.note_orphan_cancelled(&id).await;
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "polymarket-extension: failed to cancel orphan {id}: {e}"
+                                    );
+                                    host.report_error(CoreError::new(
+                                        CoreErrorCode::VenueError,
+                                        format!("orphan cancel failed for {id}: {e}"),
+                                    ))
+                                    .await;
+                                }
                             }
                         }
                     }
@@ -583,5 +622,18 @@ async fn polymarket_reconcile_loop(
                 Err(e) => host.report_error(e).await,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::REDEEM_MAX_IN_FLIGHT;
+
+    #[test]
+    fn onchain_redeem_and_merge_are_strictly_serialized_per_wallet() {
+        assert_eq!(
+            REDEEM_MAX_IN_FLIGHT, 1,
+            "concurrent redeem/merge tasks would race EOA and Gnosis Safe nonces on Polygon"
+        );
     }
 }

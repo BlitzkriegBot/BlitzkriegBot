@@ -5,12 +5,23 @@ use crate::notify::NotifyDispatcher;
 use blitzkrieg_market_api::{AlertEventType, AlertLevel, SystemAlertEvent};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 /// Default entry-only slippage tolerance (absolute price difference, e.g. 2 cents).
 pub const DEFAULT_MAX_SLIPPAGE_TOLERANCE: Decimal = dec!(0.02);
+/// Minimum realized Taker BUY fills before applying a slippage penalty.
+pub const MIN_SLIPPAGE_SAMPLES: usize = 5;
+/// Rolling window size of realized slippage samples retained per strategy.
+pub const MAX_SLIPPAGE_SAMPLES_PER_STRATEGY: usize = 32;
+/// Upper bound on distinct strategy keys tracked for realized slippage.
+pub const MAX_SLIPPAGE_STRATEGIES: usize = 64;
+/// Cap on per-fill realized slippage penalty (5c) so a single outlier cannot brick a strategy.
+pub const MAX_SLIPPAGE_PENALTY: Decimal = dec!(0.05);
+/// Realized taker slippage threshold above which Smart-Route Maker->Taker upgrades are suppressed.
+pub const TAKER_UPGRADE_SUPPRESS_THRESHOLD: Decimal = dec!(0.02);
 /// Default live reconciliation check interval in seconds (5 minutes).
 pub const DEFAULT_RECONCILE_INTERVAL_SECS: u64 = 300;
 /// Default live balance drift ratio threshold (1%).
@@ -178,6 +189,67 @@ impl MainLoopWatchdog {
 
     pub fn is_armed(&self) -> bool {
         self.timeout_ms > 0
+    }
+}
+
+/// Bounded per-strategy tracker of realized BUY implementation shortfall
+/// (`fill_price - arrival_ask`, floored at 0 and capped at [`MAX_SLIPPAGE_PENALTY`]).
+///
+/// Feeds realized execution friction back into:
+/// 1. Pre-trade EV admission (`fair_value_negative_ev` in `admission/mod.rs`),
+/// 2. EV-ranked signal arbitration and Fractional Kelly sizing (`evaluate.rs`), and
+/// 3. Smart-Route Maker->Taker upgrade suppression when rolling realized slippage
+///    exceeds [`TAKER_UPGRADE_SUPPRESS_THRESHOLD`].
+#[derive(Debug, Default, Clone)]
+pub struct RealizedSlippageTracker {
+    samples: HashMap<String, VecDeque<Decimal>>,
+}
+
+impl RealizedSlippageTracker {
+    /// Record one realized Taker BUY fill's implementation shortfall against the
+    /// arrival-time `best_ask` (or order limit price fallback).
+    pub fn record_buy_fill(&mut self, strategy: &str, arrival_price: Decimal, fill_price: Decimal) {
+        if strategy.is_empty() || arrival_price <= Decimal::ZERO || fill_price <= Decimal::ZERO {
+            return;
+        }
+        if !self.samples.contains_key(strategy) && self.samples.len() >= MAX_SLIPPAGE_STRATEGIES {
+            return;
+        }
+        let slip = (fill_price - arrival_price)
+            .max(Decimal::ZERO)
+            .min(MAX_SLIPPAGE_PENALTY);
+        let q = self
+            .samples
+            .entry(strategy.to_string())
+            .or_insert_with(|| VecDeque::with_capacity(MAX_SLIPPAGE_SAMPLES_PER_STRATEGY));
+        if q.len() >= MAX_SLIPPAGE_SAMPLES_PER_STRATEGY {
+            q.pop_front();
+        }
+        q.push_back(slip);
+    }
+
+    /// Rolling mean realized taker slippage (in price units, rounded to 4dp).
+    /// Returns `0` during cold start (`samples < MIN_SLIPPAGE_SAMPLES`).
+    pub fn expected_taker_slippage(&self, strategy: &str) -> Decimal {
+        let Some(q) = self.samples.get(strategy) else {
+            return Decimal::ZERO;
+        };
+        if q.len() < MIN_SLIPPAGE_SAMPLES {
+            return Decimal::ZERO;
+        }
+        let sum: Decimal = q.iter().copied().sum();
+        (sum / Decimal::from(q.len() as u64)).round_dp(4)
+    }
+
+    /// Whether Smart-Route Maker->Taker crossing should be suppressed for `strategy`
+    /// because rolling realized taker slippage exceeds [`TAKER_UPGRADE_SUPPRESS_THRESHOLD`].
+    pub fn should_suppress_taker_upgrade(&self, strategy: &str) -> bool {
+        self.expected_taker_slippage(strategy) > TAKER_UPGRADE_SUPPRESS_THRESHOLD
+    }
+
+    /// Number of realized slippage samples currently retained for `strategy`.
+    pub fn sample_count(&self, strategy: &str) -> usize {
+        self.samples.get(strategy).map_or(0, VecDeque::len)
     }
 }
 
@@ -414,5 +486,218 @@ mod tests {
 
         let off = MainLoopWatchdog::disabled();
         assert!(!off.is_armed());
+    }
+
+    #[test]
+    fn realized_slippage_tracker_respects_cold_start_floor_cap_and_recovery() {
+        let mut tracker = RealizedSlippageTracker::default();
+        // Cold start (< MIN_SLIPPAGE_SAMPLES): returns 0 and never suppresses upgrades.
+        for _ in 0..(MIN_SLIPPAGE_SAMPLES - 1) {
+            tracker.record_buy_fill("mom_maker", dec!(0.80), dec!(0.84));
+        }
+        assert_eq!(tracker.sample_count("mom_maker"), MIN_SLIPPAGE_SAMPLES - 1);
+        assert_eq!(tracker.expected_taker_slippage("mom_maker"), Decimal::ZERO);
+        assert!(!tracker.should_suppress_taker_upgrade("mom_maker"));
+
+        // 5th sample activates penalty: 4x 0.04 + 1x 0.05 (capped from 0.12 outlier) => mean 0.042.
+        tracker.record_buy_fill("mom_maker", dec!(0.80), dec!(0.92));
+        assert_eq!(tracker.expected_taker_slippage("mom_maker"), dec!(0.0420));
+        assert!(tracker.should_suppress_taker_upgrade("mom_maker"));
+
+        // Favorable fills (fill < arrival) floor at 0 and roll the window back below threshold.
+        for _ in 0..MAX_SLIPPAGE_SAMPLES_PER_STRATEGY {
+            tracker.record_buy_fill("mom_maker", dec!(0.80), dec!(0.78));
+        }
+        assert_eq!(
+            tracker.sample_count("mom_maker"),
+            MAX_SLIPPAGE_SAMPLES_PER_STRATEGY
+        );
+        assert_eq!(tracker.expected_taker_slippage("mom_maker"), Decimal::ZERO);
+        assert!(!tracker.should_suppress_taker_upgrade("mom_maker"));
+    }
+
+    #[test]
+    fn realized_slippage_feedback_suppresses_taker_upgrade_and_penalizes_taker_ev() {
+        use crate::model::{Fill, FillStatus};
+
+        let mut cfg = CoreConfig {
+            mode: Mode::Live,
+            max_slippage_tolerance: dec!(0.05),
+            ..Default::default()
+        };
+        cfg.positions.max_positions = 10;
+        cfg.positions.max_same_direction_per_round = 10;
+        let mut core = Core::new(cfg);
+        core.accounts.seed_all(dec!(1_000));
+        let now = 1_796_000_000_000i64;
+        let slot = now / 300_000;
+
+        // Seed book with best_ask = 0.50 and execute 5 live Taker BUY fills at 0.53 (+3c shortfall).
+        for i in 0..MIN_SLIPPAGE_SAMPLES {
+            let tok = format!("tok-slip-{i}");
+            core.engine_on_data(
+                crate::engine::DataEvent::Book {
+                    token_id: tok.clone(),
+                    bids: vec![(dec!(0.49), dec!(100))],
+                    asks: vec![(dec!(0.50), dec!(100))],
+                    now_ms: now + i as i64,
+                },
+                now + i as i64,
+            );
+            let req = OrderRequest {
+                internal_key: format!("slip-entry-{i}"),
+                token_id: tok.clone(),
+                condition_id: format!("cond-slip-{i}"),
+                side: Side::Buy,
+                price: dec!(0.53),
+                size: dec!(5),
+                mode: FillPolicy::Taker,
+                strategy: "mom_maker".into(),
+                asset: "BTC".into(),
+                direction: "UP".into(),
+                round_slot: slot,
+                account_id: blitzkrieg_market_api::default_account_id(),
+            };
+            let outcome = core
+                .place_gated(req, 5_000, now + i as i64, false)
+                .expect("place_gated");
+            core.ingest_fill(
+                Fill {
+                    order_id: outcome.order_id,
+                    trade_id: Some(format!("tr-slip-{i}")),
+                    token_id: tok,
+                    side: Side::Buy,
+                    price: dec!(0.53),
+                    size: dec!(5),
+                    status: FillStatus::Matched,
+                    ts_ms: now + i as i64 + 1,
+                    tx_hash: None,
+                    maker: Some(false),
+                    account_id: blitzkrieg_market_api::default_account_id(),
+                    venue_fee_usd: None,
+                },
+                now + i as i64 + 1,
+            )
+            .expect("ingest_fill");
+        }
+
+        assert_eq!(
+            core.realized_slippage.expected_taker_slippage("mom_maker"),
+            dec!(0.0300)
+        );
+        assert!(
+            core.realized_slippage
+                .should_suppress_taker_upgrade("mom_maker")
+        );
+
+        // On a tight high-prob book (0.84 / 0.85), Smart-Route suppresses Maker->Taker
+        // upgrade for `mom_maker` while still upgrading a clean sibling strategy.
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "tok-hi".into(),
+                bids: vec![(dec!(0.84), dec!(100))],
+                asks: vec![(dec!(0.85), dec!(100))],
+                now_ms: now + 100,
+            },
+            now + 100,
+        );
+        let mut degraded_req = OrderRequest {
+            internal_key: "sr-degraded".into(),
+            token_id: "tok-hi".into(),
+            condition_id: "cond-hi".into(),
+            side: Side::Buy,
+            price: dec!(0.84),
+            size: dec!(5),
+            mode: FillPolicy::Maker,
+            strategy: "mom_maker".into(),
+            asset: "ETH".into(),
+            direction: "UP".into(),
+            round_slot: slot,
+            account_id: blitzkrieg_market_api::default_account_id(),
+        };
+        core.apply_smart_route_execution_upgrade(&mut degraded_req, 60);
+        assert_eq!(
+            degraded_req.mode,
+            FillPolicy::Maker,
+            "elevated realized slippage must suppress Maker->Taker upgrade"
+        );
+
+        let mut clean_req = degraded_req.clone();
+        clean_req.internal_key = "sr-clean".into();
+        clean_req.strategy = "clean_maker".into();
+        core.apply_smart_route_execution_upgrade(&mut clean_req, 60);
+        assert_eq!(
+            clean_req.mode,
+            FillPolicy::Taker,
+            "clean strategy without elevated slippage should still upgrade to Taker"
+        );
+        assert_eq!(clean_req.price, dec!(0.85));
+
+        // Seed official round-open spot on ETH (no open positions) so fair_prob ~ 0.50 (ATM).
+        let round_start_ms = slot * 300_000;
+        let eval_now = round_start_ms + 150_000;
+        core.fair_value_engine
+            .seed_official_strike("ETH", 300, slot, dec!(3_000));
+        core.fair_value_engine
+            .on_raw_spot("ETH", dec!(3_000), eval_now);
+
+        core.engine_on_data(
+            crate::engine::DataEvent::Book {
+                token_id: "tok-ev".into(),
+                bids: vec![(dec!(0.49), dec!(100))],
+                asks: vec![(dec!(0.50), dec!(100))],
+                now_ms: eval_now,
+            },
+            eval_now,
+        );
+
+        // At price 0.50 (ATM fair_prob ~ 0.50), Taker BUY for `mom_maker` carries
+        // +0.03 realized slippage penalty => eff_px > 0.53 => rejected by fair_value_negative_ev.
+        let taker_ev_req = OrderRequest {
+            internal_key: "ev-taker-penalized".into(),
+            token_id: "tok-ev".into(),
+            condition_id: "cond-ev".into(),
+            side: Side::Buy,
+            price: dec!(0.50),
+            size: dec!(5),
+            mode: FillPolicy::Taker,
+            strategy: "mom_maker".into(),
+            asset: "ETH".into(),
+            direction: "UP".into(),
+            round_slot: slot,
+            account_id: blitzkrieg_market_api::default_account_id(),
+        };
+        let err = core
+            .place_gated(taker_ev_req, 5_000, eval_now, true)
+            .expect_err("taker entry with +3c realized slippage must fail fair_value_negative_ev");
+        assert!(
+            err.message.contains("fair_value_negative_ev"),
+            "expected fair_value_negative_ev, got: {}",
+            err.message
+        );
+
+        // Passive Maker BUY at 0.49 does NOT incur taker slippage penalty.
+        let maker_ev_req = OrderRequest {
+            internal_key: "ev-maker-exempt".into(),
+            token_id: "tok-ev".into(),
+            condition_id: "cond-ev".into(),
+            side: Side::Buy,
+            price: dec!(0.49),
+            size: dec!(5),
+            mode: FillPolicy::Maker,
+            strategy: "mom_maker".into(),
+            asset: "ETH".into(),
+            direction: "UP".into(),
+            round_slot: slot,
+            account_id: blitzkrieg_market_api::default_account_id(),
+        };
+        let maker_res = core.place_gated(maker_ev_req, 5_000, eval_now, true);
+        if let Err(e) = &maker_res {
+            assert!(
+                !e.message.contains("fair_value_negative_ev"),
+                "passive Maker entry must not be penalized by taker slippage: {}",
+                e.message
+            );
+        }
     }
 }

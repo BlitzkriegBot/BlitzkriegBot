@@ -102,6 +102,29 @@ impl Core {
                     *entry = peak;
                 }
             }
+            if account_id.as_str() == default_id.as_str() {
+                if let Some(raw) = keys.get(crate::fair_value::FAIR_VALUE_CALIBRATION_SETTING) {
+                    match serde_json::from_str::<crate::fair_value::FairValueCalibrationState>(raw)
+                    {
+                        Ok(state) => self.fair_value_engine.import_calibration_state(state),
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "account_settings fair_value calibration JSON is invalid — starting empty"
+                        ),
+                    }
+                }
+                if let Some(raw) = keys.get(crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING) {
+                    match serde_json::from_str::<crate::lifecycle_gate::LifecyclePersistenceState>(
+                        raw,
+                    ) {
+                        Ok(state) => self.lifecycle_registry.import_persistence_state(state),
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "account_settings lifecycle graveyard JSON is invalid — starting empty"
+                        ),
+                    }
+                }
+            }
             if let Some(raw) = keys.get(TRADING_WINDOWS_SETTING) {
                 match serde_json::from_str::<crate::risk::trading_window::AccountTradingWindows>(
                     raw,

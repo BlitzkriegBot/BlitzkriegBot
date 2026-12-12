@@ -438,6 +438,12 @@ impl Core {
                         } else {
                             crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
                         };
+                        let slip_per_share = if req.mode == crate::model::FillPolicy::Maker {
+                            Decimal::ZERO
+                        } else {
+                            self.realized_slippage
+                                .expected_taker_slippage(&req.strategy)
+                        };
                         self.fair_value_engine
                             .estimate_fair_prob_for_duration(
                                 &req.asset,
@@ -448,7 +454,7 @@ impl Core {
                                 now_ms,
                             )
                             .map_or(Decimal::ZERO, |est| {
-                                est.fair_prob - (l2_buy_px + fee_per_share)
+                                est.fair_prob - (l2_buy_px + fee_per_share + slip_per_share)
                             })
                     };
                     ranked_non_hedge.push((edge, idx, item));
@@ -1719,7 +1725,7 @@ impl Core {
     /// Eliminates passive-Maker adverse selection (where winners run away
     /// unfilled and 100% of reversing losers sweep through the resting bid),
     /// boosting both fill frequency and realized win rate at `0.08-0.40c` fee.
-    pub(in crate::service) fn apply_smart_route_execution_upgrade(
+    pub(crate) fn apply_smart_route_execution_upgrade(
         &self,
         req: &mut crate::model::OrderRequest,
         time_left_sec: i64,
@@ -1730,6 +1736,18 @@ impl Core {
             || req.strategy.starts_with("pair_")
             || req.strategy.contains("market_maker")
         {
+            return;
+        }
+        if self
+            .realized_slippage
+            .should_suppress_taker_upgrade(&req.strategy)
+        {
+            tracing::debug!(
+                target: "strategy",
+                strategy = %req.strategy,
+                expected_slip = %self.realized_slippage.expected_taker_slippage(&req.strategy),
+                "smart-route maker->taker upgrade suppressed due to elevated realized slippage"
+            );
             return;
         }
         let Some(book) = self.books.get(&req.token_id) else {
@@ -1862,10 +1880,16 @@ impl Core {
                 } else {
                     crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
                 };
+                let slip_per_share = if req.mode == crate::model::FillPolicy::Maker {
+                    Decimal::ZERO
+                } else {
+                    self.realized_slippage
+                        .expected_taker_slippage(strategy_name)
+                };
                 let raw_kelly = crate::fair_value::kelly_edge_size_scale(
                     est.fair_prob,
                     l2_buy_px,
-                    fee_per_share,
+                    fee_per_share + slip_per_share,
                 );
                 // When edge is non-positive, throttle to 0.40x here and let
                 // `admission::place` emit the explicit `fair_value_negative_ev`
@@ -1912,6 +1936,59 @@ impl Core {
                 );
                 corr_scale = c_scale;
                 if has_corr_peers {
+                    cap_kelly_upside = true;
+                }
+            }
+            // Cross-asset same-direction concentration discount (Smart Routing):
+            // when unattended Smart Routing is active on directional `*_maker`
+            // strategies and the account already holds same-direction directional
+            // exposure on other correlated crypto assets (e.g. BTC + ETH + SOL +
+            // XRP) — even on cold start before `strategy_corr_pairs` warms up —
+            // shrink size via `1 / sqrt(1 + 0.75 * k)` and take the tighter of
+            // strategy-level and cross-asset concentration without double-counting.
+            let is_smart_routed_directional = self.spot_panic_guard.auto_route_enabled()
+                && strategy_name.ends_with("_maker")
+                && crate::risk::bulkhead::StrategyCategory::classify(strategy_name)
+                    == crate::risk::bulkhead::StrategyCategory::Directional;
+            if is_smart_routed_directional {
+                let mut same_dir_other_assets: Vec<String> = self
+                    .positions
+                    .open_positions()
+                    .iter()
+                    .filter(|p| {
+                        p.account_id == req.account_id
+                            && p.direction == req_dir
+                            && p.shares > Decimal::ZERO
+                            && (p.expires_at_ms == 0 || p.expires_at_ms > now_ms)
+                            && crate::risk::bulkhead::StrategyCategory::classify(&p.strategy)
+                                == crate::risk::bulkhead::StrategyCategory::Directional
+                            && !p.asset.eq_ignore_ascii_case(&req.asset)
+                    })
+                    .map(|p| p.asset.clone())
+                    .collect();
+                for o in self.ome.live_orders() {
+                    if o.account_id == req.account_id
+                        && o.side == Side::Buy
+                        && o.status.is_live()
+                        && !crate::risk::is_close_intent(&o.internal_key)
+                        && (req.round_slot == 0
+                            || o.round_slot == 0
+                            || o.round_slot == req.round_slot)
+                        && crate::risk::bulkhead::StrategyCategory::classify(&o.strategy)
+                            == crate::risk::bulkhead::StrategyCategory::Directional
+                        && crate::service::parse_direction(&o.direction) == req_dir
+                        && !o.asset.eq_ignore_ascii_case(&req.asset)
+                    {
+                        same_dir_other_assets.push(o.asset.clone());
+                    }
+                }
+                let (asset_scale, has_corr_assets) =
+                    crate::attribution::cross_asset_directional_scale(
+                        &req.asset,
+                        &same_dir_other_assets,
+                    );
+                if has_corr_assets {
+                    corr_scale = corr_scale.min(asset_scale);
                     cap_kelly_upside = true;
                 }
             }
@@ -2201,5 +2278,189 @@ mod startup_warmup_tests {
         // Next whole second boundary wakes a real Lua evaluation.
         assert_eq!(core.engine_evaluate(base + 1_000), 0);
         assert_eq!(core.stats.lua_evaluations, after_first + 1);
+    }
+
+    #[test]
+    fn cross_asset_concentration_discounts_second_asset_under_auto_route() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(500),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(500));
+        core.spot_panic_guard.set_auto_route(true);
+        let now_ms = 1_700_000_200_000_i64;
+        let active_slot = (now_ms / 300_000) * 300;
+        let expired_slot = active_slot - 300;
+
+        // Open an active directional BTC UP position in the current round.
+        core.book_snapshot(
+            "tok-btc-up",
+            vec![(dec!(0.50), dec!(100))],
+            vec![(dec!(0.52), dec!(100))],
+            now_ms,
+        );
+        core.place(
+            OrderRequest {
+                strategy: "calm_agree_5m_maker".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                token_id: "tok-btc-up".into(),
+                condition_id: "cond-btc".into(),
+                side: Side::Buy,
+                price: dec!(0.52),
+                size: dec!(20),
+                mode: FillPolicy::Taker,
+                internal_key: "calm-btc-up".into(),
+                round_slot: active_slot,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms,
+        )
+        .expect("btc up fill");
+
+        // Open an expired prior-round directional DOGE UP position — must NOT penalize current round.
+        core.book_snapshot(
+            "tok-doge-up",
+            vec![(dec!(0.50), dec!(100))],
+            vec![(dec!(0.52), dec!(100))],
+            now_ms,
+        );
+        core.place(
+            OrderRequest {
+                strategy: "calm_agree_5m_maker".into(),
+                asset: "DOGE".into(),
+                direction: "up".into(),
+                token_id: "tok-doge-up".into(),
+                condition_id: "cond-doge".into(),
+                side: Side::Buy,
+                price: dec!(0.52),
+                size: dec!(10),
+                mode: FillPolicy::Taker,
+                internal_key: "calm-doge-up-old".into(),
+                round_slot: expired_slot,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms,
+        )
+        .expect("doge expired fill");
+
+        // Also open neutral Arbitrage positions (pair_* and spread_arb) — must NOT penalize directional ETH UP.
+        core.book_snapshot(
+            "tok-sol-up",
+            vec![(dec!(0.48), dec!(100))],
+            vec![(dec!(0.50), dec!(100))],
+            now_ms,
+        );
+        core.place(
+            OrderRequest {
+                strategy: "pair_discount_arb".into(),
+                asset: "SOL".into(),
+                direction: "up".into(),
+                token_id: "tok-sol-up".into(),
+                condition_id: "cond-sol".into(),
+                side: Side::Buy,
+                price: dec!(0.50),
+                size: dec!(10),
+                mode: FillPolicy::Taker,
+                internal_key: "pair-sol-up".into(),
+                round_slot: active_slot,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms,
+        )
+        .expect("pair sol up fill");
+
+        core.book_snapshot(
+            "tok-xrp-up",
+            vec![(dec!(0.48), dec!(100))],
+            vec![(dec!(0.50), dec!(100))],
+            now_ms,
+        );
+        core.place(
+            OrderRequest {
+                strategy: "spread_arb".into(),
+                asset: "XRP".into(),
+                direction: "up".into(),
+                token_id: "tok-xrp-up".into(),
+                condition_id: "cond-xrp".into(),
+                side: Side::Buy,
+                price: dec!(0.50),
+                size: dec!(10),
+                mode: FillPolicy::Taker,
+                internal_key: "arb-xrp-up".into(),
+                round_slot: active_slot,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms,
+        )
+        .expect("spread arb xrp up fill");
+
+        // 1. Same-direction ETH UP (2nd active directional asset alongside BTC UP):
+        // should be discounted by ~0.7559x (20 -> 15.11 shares), ignoring pair_*, spread_arb, and expired rounds.
+        let mut eth_up = OrderRequest {
+            strategy: "calm_agree_5m_maker".into(),
+            asset: "ETH".into(),
+            direction: "up".into(),
+            token_id: "tok-eth-up".into(),
+            condition_id: "cond-eth".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(20),
+            mode: FillPolicy::Taker,
+            internal_key: "calm-eth-up".into(),
+            round_slot: active_slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut eth_up,
+            "calm_agree_5m_maker",
+            100,
+            true,
+            now_ms
+        ));
+        assert!(
+            eth_up.size > dec!(15.0) && eth_up.size < dec!(15.2),
+            "expected ~0.7559x single-peer cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
+            eth_up.size
+        );
+
+        // 2. Opposite-direction ETH DOWN while BTC UP is open: zero cross-asset discount.
+        let mut eth_dn = OrderRequest {
+            strategy: "calm_agree_5m_maker".into(),
+            asset: "ETH".into(),
+            direction: "down".into(),
+            token_id: "tok-eth-dn".into(),
+            condition_id: "cond-eth".into(),
+            side: Side::Buy,
+            price: dec!(0.52),
+            size: dec!(20),
+            mode: FillPolicy::Taker,
+            internal_key: "calm-eth-dn".into(),
+            round_slot: active_slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut eth_dn,
+            "calm_agree_5m_maker",
+            100,
+            true,
+            now_ms
+        ));
+        assert_eq!(
+            eth_dn.size,
+            dec!(20),
+            "opposite-direction ETH DOWN must not be discounted by BTC UP"
+        );
     }
 }

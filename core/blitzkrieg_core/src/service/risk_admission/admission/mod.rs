@@ -1306,7 +1306,13 @@ impl Core {
                     } else {
                         crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
                     };
-                    let eff_px = l2_buy_px + fee_per_share;
+                    let slip_per_share = if req.mode == FillPolicy::Maker {
+                        Decimal::ZERO
+                    } else {
+                        self.realized_slippage
+                            .expected_taker_slippage(&req.strategy)
+                    };
+                    let eff_px = l2_buy_px + fee_per_share + slip_per_share;
                     // Tight negative-EV gate when anchored on the official round-open TWAP
                     // strike (1c tick tolerance); wider 3c tolerance for provisional raw fallback.
                     let max_neg_ev = if est.strike_official {
@@ -1550,6 +1556,15 @@ impl Core {
         let report_at = execute_at.saturating_add(self.config.fill_model.taker_rtt_ms.max(0));
 
         let req_account_str = req.account_id.as_str().to_string();
+        let arrival_ask =
+            if !self.replay_sched() && buy && !crate::risk::is_close_intent(&req.internal_key) {
+                self.books
+                    .get(&req.token_id)
+                    .and_then(|b| b.best_ask())
+                    .filter(|p| *p > Decimal::ZERO)
+            } else {
+                None
+            };
 
         if let Err(e) = self.ome.submit(SubmitParams {
             decision_at_ms: now_ms,
@@ -1574,6 +1589,12 @@ impl Core {
                 self.abandon_intent(key, now_ms);
             }
             return Err(e);
+        }
+        if let Some(ask) = arrival_ask {
+            if self.pending_arrival_ask.len() >= 512 {
+                self.pending_arrival_ask.clear();
+            }
+            self.pending_arrival_ask.insert(id.clone(), ask);
         }
         let rejection = match self.place_after_submit(&id, maker_timeout_ms, now_ms) {
             Ok(r) => r,

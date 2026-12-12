@@ -402,6 +402,11 @@ pub struct Core {
     pub(crate) last_daily_report: Option<crate::shadow_daily_report::DailyEvolutionReport>,
     /// Zero-lag raw spot plane, Quote Fade detector, and Asian TWAP Fair Value engine.
     pub(crate) fair_value_engine: crate::fair_value::AsianFairValueEngine,
+    /// Rolling realized implementation shortfall (`fill_price - arrival_ask`) per strategy,
+    /// feeding back into EV admission, Kelly sizing, and Smart-Route Maker->Taker suppression.
+    pub(crate) realized_slippage: crate::sre::RealizedSlippageTracker,
+    /// Arrival-time live `best_ask` snapshots keyed by `OrderId` for opening BUY orders.
+    pub(crate) pending_arrival_ask: HashMap<OrderId, Decimal>,
     /// Predicted fair win probabilities stamped at opening BUY admission, keyed by
     /// `(account_id, token_id)`, consumed on verified binary settlement to drive
     /// online Brier Score and Student-t tail recalibration.

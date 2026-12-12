@@ -519,7 +519,7 @@ impl Core {
             Vec::new()
         } else {
             self.spot_panic_guard
-                .recommended_strategies()
+                .smart_route_target_pool(now_ms)
                 .into_iter()
                 .filter(|s| installed.contains(*s) && self.compatibility_refusal(s).is_none())
                 .map(|s| s.to_string())
@@ -545,7 +545,7 @@ impl Core {
             let variants = self.shadow_evolution_variants_window(ROUTING_EV_WINDOW_SECS, now_ms);
             let eligible_pool: std::collections::HashSet<&str> = self
                 .spot_panic_guard
-                .eligible_pool_for_regime()
+                .smart_route_target_pool(now_ms)
                 .into_iter()
                 .collect();
             // `(samples, pf, total_pnl_usd, expectancy_lcb_positive)`

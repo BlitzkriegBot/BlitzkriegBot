@@ -501,7 +501,20 @@ impl AsianFairValueEngine {
     /// Returns whether Quote Fade should immediately cancel a resting passive
     /// Maker quote on `(asset, is_up)` given trailing 2s adverse raw spot move.
     pub fn quote_fade_adverse_bps(&self, asset: &str, is_up: bool, now_ms: i64) -> Option<f64> {
-        if self.quote_fade_bps <= 0.0 {
+        self.quote_fade_adverse_bps_with_threshold(asset, is_up, self.quote_fade_bps, now_ms)
+    }
+
+    /// Evaluates 2-second adverse raw-spot move against a custom threshold (bps).
+    /// Allows tighter adverse-selection cancellation on high-price favorite makers
+    /// and fresh unpaired pair bids without changing the default `12 bps` threshold.
+    pub fn quote_fade_adverse_bps_with_threshold(
+        &self,
+        asset: &str,
+        is_up: bool,
+        threshold_bps: f64,
+        now_ms: i64,
+    ) -> Option<f64> {
+        if threshold_bps <= 0.0 {
             return None;
         }
         let key = asset.trim().to_ascii_uppercase();
@@ -530,7 +543,7 @@ impl AsianFairValueEngine {
         } else {
             0.0
         };
-        (adverse >= self.quote_fade_bps).then_some(adverse)
+        (adverse >= threshold_bps).then_some(adverse)
     }
 
     /// Analytical fat-tailed fair win probability for a default 5m binary Up/Down

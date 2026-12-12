@@ -9,16 +9,33 @@
 //! unpaired-leg stress and gates ONLY fresh opening `pair_*` entries — never
 //! blocking gap-fill completions, taker rescues, merges, or exits.
 
+use crate::spot_panic::SpotPanicLevel;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
-use serde::{Deserialize, Serialize};
+use rust_decimal_macros::dec;
 use std::collections::{BTreeMap, VecDeque};
 
-const WINDOW_RETENTION_MS: i64 = 130_000;
+const WINDOW_RETENTION_MS: i64 = 320_000;
 const FAST_WINDOW_MS: i64 = 6_000;
 const SHORT_WINDOW_MS: i64 = 30_000;
 const MEDIUM_WINDOW_MS: i64 = 60_000;
+const SLOW_WINDOW_MS: i64 = 180_000;
+const MACRO_WINDOW_MS: i64 = 300_000;
 const SAMPLE_BUCKET_MS: i64 = 1_000;
+
+// Slow-bleed 3m/5m directional & realized-volatility ceilings for fresh pair_* entries
+const ASSET_180S_BPS_TREND: f64 = 14.0;
+const ASSET_180S_ER_TREND: f64 = 0.50;
+const ASSET_180S_VOL_RANGE_BPS: f64 = 16.0;
+const ASSET_300S_VOL_RANGE_BPS: f64 = 22.0;
+/// Maximum simultaneous dual-ask sum (`ask_up + ask_dn`) considered a genuine
+/// positive-expectancy pair-discount book edge (below $1.00 redemption).
+pub const HEDGE_PAIR_TRUE_ASK_DISCOUNT_CAP: Decimal = dec!(0.995);
+/// Maximum opening leg price allowed on a fresh symmetric `pair_*` quote
+/// (prevents skewed >0.50 opening legs that blow up into 1.50+ rescue pairs).
+pub const HEDGE_PAIR_MAX_FRESH_LEG_PX: Decimal = dec!(0.50);
+
+use serde::{Deserialize, Serialize};
 
 // Fast micro-impulse thresholds (5s-6s spot spike; filtered out of 1-tick chop noise)
 const ASSET_6S_BPS_IMPULSE: f64 = 14.0;
@@ -125,6 +142,10 @@ struct AssetWindowMetrics {
     ret_60s_bps: f64,
     er_30s: f64,
     er_60s: f64,
+    ret_180s_bps: f64,
+    er_180s: f64,
+    vol_180s_bps: f64,
+    vol_300s_bps: f64,
     trending: bool,
     caution: bool,
     sync_dir: i8,
@@ -153,6 +174,7 @@ pub struct HedgeRegimeGuard {
     transitions: Vec<HedgeRegimeTransition>,
     pending_drain_reason: Option<String>,
     pending_asset_drains: Vec<(String, String)>,
+    macro_stress_reason: Option<String>,
 }
 
 impl Default for HedgeRegimeGuard {
@@ -184,6 +206,7 @@ impl HedgeRegimeGuard {
             transitions: Vec::new(),
             pending_drain_reason: None,
             pending_asset_drains: Vec::new(),
+            macro_stress_reason: None,
         }
     }
 
@@ -500,6 +523,37 @@ impl HedgeRegimeGuard {
         self.cancelled_resting = self.cancelled_resting.saturating_add(count as u64);
     }
 
+    /// Couple macro `SpotPanicGuard` regime stress into `HedgeRegimeGuard`:
+    /// whenever macro spot volatility is `Elevated`, `Panic`, or fail-closed
+    /// `Unsure`, block fresh `pair_*` openings and queue a fresh-resting-bid
+    /// drain (never blocking gap-fill completions or rescues).
+    pub fn on_macro_stress(&mut self, level: SpotPanicLevel, reason: &str, now_ms: i64) {
+        if !self.enabled {
+            return;
+        }
+        let stressed = matches!(
+            level,
+            SpotPanicLevel::Elevated | SpotPanicLevel::Panic | SpotPanicLevel::Unsure
+        );
+        if stressed {
+            let msg = if reason.is_empty() {
+                format!("macro_spot_regime_{}", level.as_str())
+            } else {
+                format!("macro_spot_regime_{}: {reason}", level.as_str())
+            };
+            let newly_stressed = self.macro_stress_reason.is_none();
+            self.macro_stress_reason = Some(msg.clone());
+            if newly_stressed {
+                self.pending_drain_reason = Some(msg);
+                if now_ms > 0 {
+                    self.last_eval_ms = self.last_eval_ms.max(now_ms);
+                }
+            }
+        } else {
+            self.macro_stress_reason = None;
+        }
+    }
+
     /// Gate for FRESH opening `pair_*` BUY entries only.
     /// Callers MUST exempt exits, merges, `is_hedge_taker_rescue`, and
     /// `is_naked_leg_requote`.
@@ -509,6 +563,12 @@ impl HedgeRegimeGuard {
         }
         if now_ms > self.last_eval_ms {
             self.recompute_global(now_ms, None);
+        }
+        if let Some(ref macro_reason) = self.macro_stress_reason {
+            self.blocked_entries = self.blocked_entries.saturating_add(1);
+            return Some(format!(
+                "hedge_regime_macro_stress: {macro_reason} — pausing fresh pair openings"
+            ));
         }
         // Fail-closed: if the live spot feed was active and has gone silent past
         // `SPOT_STALE_BLOCK_MS`, refuse fresh pair openings until data resumes.
@@ -540,8 +600,16 @@ impl HedgeRegimeGuard {
         {
             self.blocked_entries = self.blocked_entries.saturating_add(1);
             return Some(format!(
-                "hedge_regime_asset_trend: {key} 单币趋势突破 (6s {:+.1}bps, 30s {:+.1}bps ER {:.2}, 60s {:+.1}bps ER {:.2})",
-                m.ret_6s_bps, m.ret_30s_bps, m.er_30s, m.ret_60s_bps, m.er_60s
+                "hedge_regime_asset_trend: {key} 单币趋势突破 (6s {:+.1}bps, 30s {:+.1}bps ER {:.2}, 60s {:+.1}bps ER {:.2}, 180s {:+.1}bps ER {:.2} vol {:.1}bps, 300s vol {:.1}bps)",
+                m.ret_6s_bps,
+                m.ret_30s_bps,
+                m.er_30s,
+                m.ret_60s_bps,
+                m.er_60s,
+                m.ret_180s_bps,
+                m.er_180s,
+                m.vol_180s_bps,
+                m.vol_300s_bps
             ));
         }
         // Pre-emptive 2-coin sync protection in Transition: block syncing coins
@@ -557,6 +625,54 @@ impl HedgeRegimeGuard {
                     self.sync_count, self.sync_direction
                 ));
             }
+        }
+        None
+    }
+
+    /// Mathematical positive-expectancy gate for FRESH opening `pair_*` BUY legs:
+    /// 1. Refuses skewed opening legs priced `> 0.50` (which blow up into `> 1.50`
+    ///    rescue pairs when spot reverses).
+    /// 2. When `require_ask_discount` is enabled and both sides of the condition
+    ///    have live fresh asks, admits fresh pair attempts ONLY when simultaneous
+    ///    `live_ask + opp_ask <= 0.995` (true book-level pair discount) — refusing
+    ///    speculative negative-EV passive strangle shorting when `ask_up + ask_dn >= 1.00`.
+    ///
+    /// Callers MUST exempt gap-fill completions (`is_naked_leg_requote`),
+    /// taker rescues (`is_hedge_taker_rescue`), merges, and exits.
+    pub fn blocks_fresh_pair_ev(
+        &mut self,
+        asset: &str,
+        leg_price: Decimal,
+        live_ask: Option<Decimal>,
+        opp_ask: Option<Decimal>,
+        require_ask_discount: bool,
+    ) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let ask_sum = match (live_ask, opp_ask) {
+            (Some(a1), Some(a2)) if a1 > Decimal::ZERO && a2 > Decimal::ZERO => Some(a1 + a2),
+            _ => None,
+        };
+        // True simultaneous dual-ask book arbitrage (`ask_up + ask_dn <= 0.995`):
+        // strictly positive-EV regardless of asymmetric leg prices (e.g. 0.55 + 0.42).
+        if ask_sum.is_some_and(|sum| sum <= HEDGE_PAIR_TRUE_ASK_DISCOUNT_CAP) {
+            return None;
+        }
+        if leg_price > HEDGE_PAIR_MAX_FRESH_LEG_PX {
+            self.blocked_entries = self.blocked_entries.saturating_add(1);
+            return Some(format!(
+                "hedge_pair_skewed_leg: {asset} fresh pair opening leg {leg_price} > {HEDGE_PAIR_MAX_FRESH_LEG_PX} (skewed adverse-selection risk)"
+            ));
+        }
+        if require_ask_discount
+            && let (Some(a1), Some(a2), Some(sum)) = (live_ask, opp_ask, ask_sum)
+            && sum > HEDGE_PAIR_TRUE_ASK_DISCOUNT_CAP
+        {
+            self.blocked_entries = self.blocked_entries.saturating_add(1);
+            return Some(format!(
+                "hedge_pair_negative_ev: {asset} simultaneous ask sum {sum:.3} ({a1}+{a2}) > {HEDGE_PAIR_TRUE_ASK_DISCOUNT_CAP} — refusing negative-EV speculative passive strangle"
+            ));
         }
         None
     }
@@ -805,12 +921,24 @@ fn compute_asset_metrics(ring: &VecDeque<(i64, f64)>, now_ms: i64) -> AssetWindo
     let (ret_6s_bps, er_6s) = window_ret_and_er(ring, now_ms, FAST_WINDOW_MS, 2);
     let (ret_30s_bps, er_30s) = window_ret_and_er(ring, now_ms, SHORT_WINDOW_MS, 3);
     let (ret_60s_bps, er_60s) = window_ret_and_er(ring, now_ms, MEDIUM_WINDOW_MS, 3);
+    let vol_60s_bps = window_range_bps(ring, now_ms, MEDIUM_WINDOW_MS, 3);
+    let (ret_180s_bps, er_180s) = window_ret_and_er(ring, now_ms, SLOW_WINDOW_MS, 10);
+    let vol_180s_bps = window_range_bps(ring, now_ms, SLOW_WINDOW_MS, 10);
+    let vol_300s_bps = window_range_bps(ring, now_ms, MACRO_WINDOW_MS, 15);
 
     let er_6s_ok = er_6s == 0.0 || er_6s >= FAST_6S_ER_MIN;
+    // Slow-bleed 3m/5m trend/volatility requires recent 60s activity so an old
+    // cooled impulse followed by >60s of flat chop recovers cleanly to Chop.
+    let recent_60s_active = vol_60s_bps >= 4.0 || ret_60s_bps.abs() >= 3.0;
+    let slow_bleed = recent_60s_active
+        && ((ret_180s_bps.abs() >= ASSET_180S_BPS_TREND && er_180s >= ASSET_180S_ER_TREND)
+            || vol_180s_bps >= ASSET_180S_VOL_RANGE_BPS
+            || vol_300s_bps >= ASSET_300S_VOL_RANGE_BPS);
     let trending = (ret_6s_bps.abs() >= ASSET_6S_BPS_IMPULSE && er_6s_ok)
         || (ret_30s_bps.abs() >= ASSET_30S_BPS_TREND && er_30s >= ASSET_30S_ER_TREND)
         || (ret_60s_bps.abs() >= ASSET_60S_BPS_TREND && er_60s >= ASSET_60S_ER_TREND)
-        || ret_30s_bps.abs() >= ASSET_30S_BPS_IMPULSE;
+        || ret_30s_bps.abs() >= ASSET_30S_BPS_IMPULSE
+        || slow_bleed;
 
     let caution = !trending
         && ((ret_30s_bps.abs() >= ASSET_30S_BPS_CAUTION && er_30s >= ASSET_30S_ER_CAUTION)
@@ -839,10 +967,38 @@ fn compute_asset_metrics(ring: &VecDeque<(i64, f64)>, now_ms: i64) -> AssetWindo
         ret_60s_bps,
         er_30s,
         er_60s,
+        ret_180s_bps,
+        er_180s,
+        vol_180s_bps,
+        vol_300s_bps,
         trending,
         caution,
         sync_dir,
         fast_sync_dir,
+    }
+}
+
+fn window_range_bps(
+    ring: &VecDeque<(i64, f64)>,
+    now_ms: i64,
+    window_ms: i64,
+    min_samples: usize,
+) -> f64 {
+    let cutoff = now_ms.saturating_sub(window_ms);
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    let mut count = 0usize;
+    for &(ts, px) in ring {
+        if ts >= cutoff && px > 0.0 {
+            lo = lo.min(px);
+            hi = hi.max(px);
+            count += 1;
+        }
+    }
+    if count >= min_samples && lo > 0.0 && hi >= lo {
+        ((hi - lo) / lo) * 10_000.0
+    } else {
+        0.0
     }
 }
 
@@ -1090,5 +1246,72 @@ mod tests {
             .blocks_fresh_entry("ETH", t_stale)
             .expect("stale spot must block fresh entries");
         assert!(err.contains("hedge_regime_spot_stale"), "got: {err}");
+    }
+
+    #[test]
+    fn slow_bleed_180s_macro_stress_and_pair_ev_gate_block_negative_ev_entries() {
+        let mut guard = HedgeRegimeGuard::new(true, 60);
+        let t0 = 1_700_000_000_000i64;
+
+        // 1. Slow-bleed 180s trend (+20 bps stretched over 160s: stays below 30s/60s impulse
+        //    thresholds, yet is caught by 180s slow-bleed trend + realized range!).
+        for i in 0..=160 {
+            let px = dec!(60000) + Decimal::from(i) * dec!(0.75); // +120 USD = +20 bps over 160s
+            guard.on_spot("SOL", px, t0 + i * 1_000);
+        }
+        let err_bleed = guard
+            .blocks_fresh_entry("SOL", t0 + 160_000)
+            .expect("180s slow-bleed must block fresh SOL pair entry");
+        assert!(
+            err_bleed.contains("hedge_regime_asset_trend"),
+            "got: {err_bleed}"
+        );
+
+        // 2. Macro SpotPanicGuard coupling: Elevated / Panic / Unsure blocks fresh pair entries
+        //    and queues a fresh-resting-bid drain; Normal clears it.
+        let mut guard2 = HedgeRegimeGuard::new(true, 60);
+        guard2.on_macro_stress(SpotPanicLevel::Elevated, "1h_vol_elevated", t0);
+        assert!(guard2.take_due_drain().is_some());
+        let err_macro = guard2
+            .blocks_fresh_entry("ETH", t0 + 1_000)
+            .expect("macro Elevated stress must block fresh pair entries");
+        assert!(
+            err_macro.contains("hedge_regime_macro_stress"),
+            "got: {err_macro}"
+        );
+        guard2.on_macro_stress(SpotPanicLevel::Normal, "", t0 + 2_000);
+        assert!(guard2.blocks_fresh_entry("ETH", t0 + 2_000).is_none());
+
+        // 3. Mathematical Pair-EV Gate: blocks skewed >0.50 opening leg without true arb
+        //    and speculative ask_up + ask_dn >= 1.00 strangles, while admitting true <= 0.995
+        //    simultaneous book discounts (even asymmetric 0.55 + 0.42 arb)!
+        let err_skew = guard2
+            .blocks_fresh_pair_ev("XRP", dec!(0.54), Some(dec!(0.55)), Some(dec!(0.46)), true)
+            .expect("skewed >0.50 opening leg without true arb must be rejected");
+        assert!(
+            err_skew.contains("hedge_pair_skewed_leg"),
+            "got: {err_skew}"
+        );
+
+        let err_neg_ev = guard2
+            .blocks_fresh_pair_ev("XRP", dec!(0.48), Some(dec!(0.50)), Some(dec!(0.51)), true)
+            .expect("ask sum 1.01 > 0.995 must be rejected as negative-EV");
+        assert!(
+            err_neg_ev.contains("hedge_pair_negative_ev"),
+            "got: {err_neg_ev}"
+        );
+
+        assert!(
+            guard2
+                .blocks_fresh_pair_ev("XRP", dec!(0.48), Some(dec!(0.49)), Some(dec!(0.49)), true)
+                .is_none(),
+            "true simultaneous ask discount 0.98 <= 0.995 must be admitted"
+        );
+        assert!(
+            guard2
+                .blocks_fresh_pair_ev("BTC", dec!(0.55), Some(dec!(0.56)), Some(dec!(0.43)), true)
+                .is_none(),
+            "asymmetric true simultaneous ask discount 0.99 <= 0.995 must be admitted"
+        );
     }
 }

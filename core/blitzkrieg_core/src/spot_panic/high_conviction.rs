@@ -23,6 +23,10 @@ pub const DEFAULT_MIN_PREDICTED_WIN_PROB: Decimal = dec!(0.90);
 pub const DEFAULT_LIQUIDITY_CLIFF_DROP_PCT: Decimal = dec!(50);
 pub const DEFAULT_LIQUIDITY_CLIFF_WINDOW_MS: i64 = 3_000;
 pub const DEFAULT_LIQUIDITY_CLIFF_MIN_BASELINE_SHARES: Decimal = dec!(50);
+/// Post-cliff remaining depth ceiling (shares): a routine MM quote refresh that
+/// still leaves hundreds or thousands of shares resting on top-3 bids is NOT a
+/// liquidity vacuum and must not sleep the entire routing network.
+pub const DEFAULT_LIQUIDITY_CLIFF_MAX_POST_SHARES: Decimal = dec!(150);
 pub const DEFAULT_LIQUIDITY_CLIFF_SLEEP_MS: i64 = 10_000;
 const MAX_CLIFF_TRACKED_TOKENS: usize = 128;
 
@@ -44,6 +48,9 @@ pub struct HighConvictionConfig {
     pub liquidity_cliff_window_ms: i64,
     /// Minimum peak top-3 bid share baseline required before cliff detection fires.
     pub liquidity_cliff_min_baseline_shares: Decimal,
+    /// Maximum post-cliff top-3 bid shares allowed to classify a withdrawal as an
+    /// actual liquidity vacuum (`0` disables the post-cliff thinness check).
+    pub liquidity_cliff_max_post_shares: Decimal,
     /// Full-network route sleep duration (ms) upon liquidity cliff detection.
     pub liquidity_cliff_sleep_ms: i64,
 }
@@ -55,10 +62,15 @@ impl Default for HighConvictionConfig {
             min_l2_bid_depth_usd: DEFAULT_MIN_L2_BID_DEPTH_USD,
             max_short_spot_move_bps: DEFAULT_MAX_SHORT_SPOT_MOVE_BPS,
             min_predicted_win_prob: DEFAULT_MIN_PREDICTED_WIN_PROB,
-            liquidity_cliff_sleep_enabled: true,
+            // Single-token 50% top-3 bid drops happen routinely on normal MM quote
+            // refreshes when High-Conviction strict mode is off; market-wide
+            // liquidity vacuums are handled by SpotPanicGuard's multi-token
+            // `bid_depth_vacuum` detector. Strict High-Conviction mode enables this.
+            liquidity_cliff_sleep_enabled: false,
             liquidity_cliff_drop_pct: DEFAULT_LIQUIDITY_CLIFF_DROP_PCT,
             liquidity_cliff_window_ms: DEFAULT_LIQUIDITY_CLIFF_WINDOW_MS,
             liquidity_cliff_min_baseline_shares: DEFAULT_LIQUIDITY_CLIFF_MIN_BASELINE_SHARES,
+            liquidity_cliff_max_post_shares: DEFAULT_LIQUIDITY_CLIFF_MAX_POST_SHARES,
             liquidity_cliff_sleep_ms: DEFAULT_LIQUIDITY_CLIFF_SLEEP_MS,
         }
     }
@@ -70,6 +82,7 @@ impl HighConvictionConfig {
     pub fn strict() -> Self {
         Self {
             enabled: true,
+            liquidity_cliff_sleep_enabled: true,
             ..Self::default()
         }
     }
@@ -140,7 +153,9 @@ impl LiquidityCliffGuard {
             return None;
         }
         let drop_pct = ((baseline - top3_bid_shares) / baseline) * dec!(100);
-        if drop_pct >= cfg.liquidity_cliff_drop_pct {
+        let post_book_actually_thin = cfg.liquidity_cliff_max_post_shares <= Decimal::ZERO
+            || top3_bid_shares <= cfg.liquidity_cliff_max_post_shares;
+        if drop_pct >= cfg.liquidity_cliff_drop_pct && post_book_actually_thin {
             let sleep_ms = cfg.liquidity_cliff_sleep_ms.max(1_000);
             let until = now_ms.saturating_add(sleep_ms);
             self.sleep_until_ms = self.sleep_until_ms.max(until);
@@ -377,5 +392,25 @@ mod tests {
             )
             .is_allowed()
         );
+    }
+
+    #[test]
+    fn liquidity_cliff_ignores_routine_deep_book_mm_refresh() {
+        let cfg = HighConvictionConfig::strict();
+        let mut guard = LiquidityCliffGuard::default();
+        let t0 = 1_700_000_000_000i64;
+        assert!(
+            guard
+                .on_depth(&cfg, "tok-deep", dec!(12877), t0, false)
+                .is_none()
+        );
+        // Routine 52% quote refresh leaving 6,211 shares on top-3 bids is NOT a cliff.
+        assert!(
+            guard
+                .on_depth(&cfg, "tok-deep", dec!(6211), t0 + 1_000, false)
+                .is_none()
+        );
+        assert!(guard.sleeping_reason(t0 + 1_000).is_none());
+        assert_eq!(guard.trigger_count(), 0);
     }
 }

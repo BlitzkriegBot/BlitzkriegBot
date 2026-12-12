@@ -792,7 +792,7 @@ impl Core {
                     &mut req,
                     &name,
                     time_left_sec,
-                    !replay_sched,
+                    !replay_sched || self.spot_panic_guard.auto_route_enabled(),
                     now_ms,
                 )
             {
@@ -1403,7 +1403,7 @@ impl Core {
                     &mut req,
                     &name,
                     policy_time_left_sec,
-                    live,
+                    live || self.spot_panic_guard.auto_route_enabled(),
                     now_ms,
                 )
             {

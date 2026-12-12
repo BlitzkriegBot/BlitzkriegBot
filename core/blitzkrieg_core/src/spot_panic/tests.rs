@@ -734,3 +734,169 @@ fn core_high_conviction_gate_enforces_90pct_win_prob_l2_depth_and_10s_cliff_slee
         err_low.message
     );
 }
+
+#[test]
+fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_crash() {
+    let mut g = SpotPanicGuard::default();
+    let t0 = 1_700_000_000_000i64;
+    // Calm 3m range (~5 bps): only calm makers + fv + pair in Normal pool.
+    g.on_spot("BTC", dec!(60000), t0);
+    g.on_spot("BTC", dec!(60030), t0 + 30_000);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    assert_eq!(g.micro_vol_tier(t0 + 30_000), MicroVolTier::Calm);
+    let calm_pool = g.smart_route_target_pool(t0 + 30_000);
+    assert!(calm_pool.contains(&"calm_agree_5m_maker"));
+    assert!(!calm_pool.contains(&"elevated_dual_5m_maker"));
+
+    // 22 bps 3m range (below macro 100 bps Elevated threshold, inside 18..28 bps Elevated micro-vol):
+    // activates elevated_* makers automatically while keeping macro level Normal!
+    g.on_spot("BTC", dec!(60132), t0 + 60_000);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    assert_eq!(g.micro_vol_tier(t0 + 60_000), MicroVolTier::Elevated);
+    let elev_pool = g.smart_route_target_pool(t0 + 60_000);
+    assert!(elev_pool.contains(&"elevated_dual_5m_maker"));
+    assert!(elev_pool.contains(&"elevated_mom_5m_maker"));
+
+    // 32 bps 3m range (>= 28 bps Panic micro-vol, still below macro 200 bps Panic crash):
+    // activates panic_crush / panic_dual / panic_mom without halting calm books!
+    g.on_spot("BTC", dec!(60192), t0 + 90_000);
+    assert_eq!(g.level(), SpotPanicLevel::Normal);
+    assert_eq!(g.micro_vol_tier(t0 + 90_000), MicroVolTier::Panic);
+    let panic_pool = g.smart_route_target_pool(t0 + 90_000);
+    assert!(panic_pool.contains(&"panic_crush_5m_maker"));
+    assert!(panic_pool.contains(&"panic_dual_5m_maker"));
+    assert!(panic_pool.contains(&"panic_mom_5m_maker"));
+}
+
+#[test]
+fn smart_route_ev_quality_blocks_falling_knife_adverse_momentum_whipsaw_and_weak_consensus() {
+    let mut g = SpotPanicGuard::default();
+    let slot = 5_666_700i64;
+    let t_open = slot * 300_000;
+    // Seed 4-asset round open anchors at t_open.
+    g.on_spot("BTC", dec!(60000), t_open + 1_000);
+    g.on_spot("ETH", dec!(3000), t_open + 1_000);
+    g.on_spot("SOL", dec!(150), t_open + 1_000);
+    g.on_spot("XRP", dec!(2.000), t_open + 1_000);
+
+    // Move all 4 assets UP cleanly (+10 bps) by t_now = t_open + 200s.
+    let t1 = t_open + 180_000;
+    let t2 = t_open + 200_000;
+    g.on_spot("BTC", dec!(60050), t1);
+    g.on_spot("ETH", dec!(3002.5), t1);
+    g.on_spot("SOL", dec!(150.12), t1);
+    g.on_spot("XRP", dec!(2.0018), t1);
+
+    g.on_spot("BTC", dec!(60060), t2);
+    g.on_spot("ETH", dec!(3003.0), t2);
+    g.on_spot("SOL", dec!(150.15), t2);
+    g.on_spot("XRP", dec!(2.0020), t2);
+
+    // Token rises smoothly to 0.90 -> clean continuation entry at 0.89 (1c off peak) ADMITTED.
+    g.on_book_bids("tok-up", &[(dec!(0.90), dec!(200))], t1);
+    g.on_book_bids("tok-up", &[(dec!(0.89), dec!(200))], t2);
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "BTC",
+            "tok-up",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.89),
+            Some(dec!(0.89)),
+            slot,
+            300,
+            t2
+        )
+        .is_none()
+    );
+
+    // 1. Negative-EV dead zone [0.70, 0.84) under normal vol -> REJECTED.
+    let err_band = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "tok-fresh",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.78),
+            Some(dec!(0.78)),
+            slot,
+            300,
+            t2,
+        )
+        .expect("0.78 in normal vol must be rejected");
+    assert!(err_band.contains("smart_route_negative_ev_band"));
+
+    // Long-gamma fv_dislocation (< 0.70) and pair_* are exempt.
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "BTC",
+            "tok-up",
+            "fv_dislocation_5m_maker",
+            true,
+            dec!(0.45),
+            Some(dec!(0.45)),
+            slot,
+            300,
+            t2
+        )
+        .is_none()
+    );
+
+    // 2. Falling-knife reversal: token peaked at 0.95 and dropped to 0.89 (6c > 3c) -> REJECTED.
+    g.on_book_bids("tok-knife", &[(dec!(0.95), dec!(200))], t1);
+    g.on_book_bids("tok-knife", &[(dec!(0.89), dec!(200))], t2);
+    let err_knife = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "tok-knife",
+            "panic_swarm_5m_maker",
+            true,
+            dec!(0.89),
+            Some(dec!(0.89)),
+            slot,
+            300,
+            t2,
+        )
+        .expect("falling knife >3c below peak must be rejected");
+    assert!(err_knife.contains("smart_route_peak_reversal"));
+
+    // 3. Short-window adverse spot dump (-5 bps sustained over 3+ ticks in 5s) -> REJECTED.
+    g.on_spot("BTC", dec!(60050), t2 + 2_000);
+    let t3 = t2 + 5_000;
+    g.on_spot("BTC", dec!(60030), t3);
+    let err_mom = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "tok-up",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.89),
+            Some(dec!(0.89)),
+            slot,
+            300,
+            t3,
+        )
+        .expect("adverse 10s spot dump must be rejected");
+    assert!(err_mom.contains("smart_route_adverse_momentum"));
+
+    // 4. Weak cross-asset consensus (only 1/4 assets UP after ETH/SOL/XRP flip down) -> REJECTED.
+    let t4 = t3 + 35_000;
+    g.on_spot("BTC", dec!(60065), t4);
+    g.on_spot("ETH", dec!(2997.0), t4);
+    g.on_spot("SOL", dec!(149.80), t4);
+    g.on_spot("XRP", dec!(1.9970), t4);
+    let err_cons = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "tok-up",
+            "calm_snr_5m_maker",
+            true,
+            dec!(0.89),
+            Some(dec!(0.89)),
+            slot,
+            300,
+            t4,
+        )
+        .expect("1/4 weak consensus must be rejected");
+    assert!(err_cons.contains("smart_route_weak_consensus"));
+}

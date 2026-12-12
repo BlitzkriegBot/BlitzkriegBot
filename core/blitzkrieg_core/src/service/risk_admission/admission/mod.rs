@@ -787,22 +787,52 @@ impl Core {
                     "hedge cockpit disabled",
                 ));
             }
-            // Hedge Market Regime Gate (live/dry only): blocks FRESH opening
-            // `pair_*` entries during TrendShock or single-asset breakout, while
-            // NEVER blocking gap-fill completion (`is_naked_leg_requote`),
-            // taker rescues (`is_hedge_taker_rescue`), merges, or exits.
-            if !self.replay_sched()
+            // Hedge Market Regime Gate (live/dry and `--auto-route` replay):
+            // blocks FRESH opening `pair_*` entries during macro stress,
+            // TrendShock, single-asset 6s/30s/60s/180s/300s breakout, or
+            // negative-EV speculative strangle quoting (`ask_up + ask_dn > 0.995`
+            // or skewed `leg_price > 0.50`), while NEVER blocking gap-fill
+            // completions (`is_naked_leg_requote`), taker rescues, merges, or exits.
+            let live_or_auto_route =
+                !self.replay_sched() || self.spot_panic_guard.auto_route_enabled();
+            if live_or_auto_route
                 && is_hedge_req
                 && !is_hedge_taker_rescue
                 && !self.is_naked_leg_requote(&req)
                 && !crate::risk::is_close_intent(&req.internal_key)
-                && let Some(reason) = self
+            {
+                if let Some(reason) = self
                     .hedge_regime_guard
                     .blocks_fresh_entry(&req.asset, now_ms)
-            {
-                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
+                let live_ask = self.books.get(&req.token_id).and_then(|b| b.best_ask());
+                let opp_ask = self
+                    .engine
+                    .as_ref()
+                    .and_then(|e| e.market_for_token(&req.token_id))
+                    .and_then(|m| {
+                        let opp_tok = if m.up_token_id == req.token_id {
+                            &m.down_token_id
+                        } else {
+                            &m.up_token_id
+                        };
+                        self.books.get(opp_tok).and_then(|b| b.best_ask())
+                    });
+                let require_ask_discount = self.spot_panic_guard.auto_route_enabled()
+                    && self.hedge_config.regime_gate_enabled;
+                if let Some(reason) = self.hedge_regime_guard.blocks_fresh_pair_ev(
+                    &req.asset,
+                    req.price,
+                    live_ask,
+                    opp_ask,
+                    require_ask_discount,
+                ) {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
             }
-            // Serial single-asset pair lock (live/dry only, tied to regime gate):
+            // Serial single-asset pair lock (live/dry and `--auto-route` replay, tied to regime gate):
             // at most one non-arb, non-atomic-batch `pair_*` condition may be
             // actively resting or unpaired per account at any time, preventing
             // simultaneous multi-coin blowups from a single macro candle while
@@ -812,7 +842,7 @@ impl Core {
                 .engine
                 .as_ref()
                 .is_some_and(|e| e.strategy_atomic_batch(&req.strategy));
-            if !self.replay_sched()
+            if live_or_auto_route
                 && self.hedge_config.regime_gate_enabled
                 && is_hedge_req
                 && !is_atomic_batch
@@ -1094,9 +1124,11 @@ impl Core {
                 }
             }
             // Spot-panic fail-closed entry gate (Unsure / Panic), per-asset 1m
-            // shock gate, and high-volatility regime entry price cap (Elevated /
-            // Panic). Runs live/dry and in backtest replay when `auto_route` is on.
-            if !self.replay_sched() || self.spot_panic_guard.auto_route_enabled() {
+            // shock gate, high-volatility regime entry price cap, and structural
+            // +EV Smart Routing quality gate (peak reversal, short-window adverse
+            // momentum, cross-asset consensus, whipsaw, favorite floor).
+            // Runs live/dry and in backtest replay when `auto_route` is on.
+            if live_or_auto_route {
                 if let Some(reason) = self
                     .spot_panic_guard
                     .blocks_new_entry(&req.strategy, now_ms)
@@ -1117,10 +1149,30 @@ impl Core {
                 {
                     return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                 }
+                if !is_pair_or_arb {
+                    let live_bid = self.books.get(&req.token_id).and_then(|b| b.best_bid());
+                    let round_dur_sec =
+                        self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+                    let is_up = matches!(direction, crate::model::SignalDirection::Up);
+                    if let Some(reason) = self.spot_panic_guard.blocks_smart_route_ev_quality(
+                        &req.asset,
+                        &req.token_id,
+                        &req.strategy,
+                        is_up,
+                        req.price,
+                        live_bid,
+                        req.round_slot,
+                        round_dur_sec,
+                        now_ms,
+                    ) {
+                        return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                    }
+                }
             }
             // Autonomous toxic-fill pause, Bootstrap-CI lifecycle retirement,
-            // and analytical Asian TWAP Fair Value negative-EV veto (live/dry).
-            if !self.replay_sched() && !is_pair_or_arb {
+            // analytical Asian TWAP Fair Value negative-EV veto, and High-Conviction
+            // Gate (live/dry and `--auto-route` replay).
+            if live_or_auto_route && !is_pair_or_arb {
                 if let Some(&until_ms) = self.toxic_paused_until_ms.get(&req.strategy)
                     && now_ms < until_ms
                 {

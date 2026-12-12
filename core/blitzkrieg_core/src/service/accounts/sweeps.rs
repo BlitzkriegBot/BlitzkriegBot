@@ -97,7 +97,7 @@ impl Core {
     /// Replay scheduling is excluded so historical backtest baselines remain
     /// byte-identical.
     pub(crate) fn run_stale_maker_entry_sweep(&mut self, now_ms: i64) {
-        if self.replay_sched() {
+        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return;
         }
         let ttl_ms = self.config.maker_entry_stale_ttl_ms;
@@ -105,6 +105,7 @@ impl Core {
         if ttl_ms <= 0 && max_drift <= Decimal::ZERO {
             return;
         }
+        let auto_route_on = self.spot_panic_guard.auto_route_enabled();
         let max_book_age_ms = self
             .config
             .positions
@@ -171,11 +172,36 @@ impl Core {
                 }
                 b.best_bid().filter(|px| *px > Decimal::ZERO)
             });
-            let reason = if max_drift > Decimal::ZERO
-                && live_bid.is_some_and(|bid| bid >= o.price + max_drift)
+            // High-price directional makers under Smart Routing use tighter
+            // adverse-selection ceilings (10s TTL, +2c runaway drift, and >3c
+            // reversal off causal round peak) so stale bids never get filled on
+            // trend reversals.
+            let tight_dir_maker = auto_route_on
+                && !is_pair_strategy
+                && o.strategy.ends_with("_maker")
+                && o.price >= rust_decimal_macros::dec!(0.70);
+            let eff_ttl_ms = if tight_dir_maker && ttl_ms > 0 {
+                ttl_ms.min(10_000)
+            } else {
+                ttl_ms
+            };
+            let eff_max_drift = if tight_dir_maker && max_drift > Decimal::ZERO {
+                max_drift.min(rust_decimal_macros::dec!(0.02))
+            } else {
+                max_drift
+            };
+            let peak_reversal = tight_dir_maker
+                && live_bid.is_some_and(|bid| {
+                    self.spot_panic_guard.token_drop_from_peak(&o.token_id, bid)
+                        > crate::spot_panic::SMART_ROUTE_MAX_PEAK_DROP
+                });
+            let reason = if eff_max_drift > Decimal::ZERO
+                && live_bid.is_some_and(|bid| bid >= o.price + eff_max_drift)
             {
                 Some("adverse_drift")
-            } else if ttl_ms > 0 && age_ms >= ttl_ms {
+            } else if peak_reversal {
+                Some("peak_reversal")
+            } else if eff_ttl_ms > 0 && age_ms >= eff_ttl_ms {
                 Some("stale_ttl")
             } else {
                 None
@@ -230,18 +256,41 @@ impl Core {
     /// SELLs with opposite directional polarity) for that asset before slower
     /// binary orderbooks get run over by toxic flow.
     pub(crate) fn cancel_adverse_spot_makers(&mut self, asset: &str, now_ms: i64) {
-        if self.replay_sched() {
+        if self.replay_sched() && !self.spot_panic_guard.auto_route_enabled() {
             return;
         }
+        const TIGHT_DIR_MAKER_QUOTE_FADE_BPS: f64 = 6.0;
         let fade_up = self
             .fair_value_engine
             .quote_fade_adverse_bps(asset, true, now_ms);
         let fade_dn = self
             .fair_value_engine
             .quote_fade_adverse_bps(asset, false, now_ms);
-        if fade_up.is_none() && fade_dn.is_none() {
+        let tight_fade_up = self
+            .fair_value_engine
+            .quote_fade_adverse_bps_with_threshold(
+                asset,
+                true,
+                TIGHT_DIR_MAKER_QUOTE_FADE_BPS,
+                now_ms,
+            );
+        let tight_fade_dn = self
+            .fair_value_engine
+            .quote_fade_adverse_bps_with_threshold(
+                asset,
+                false,
+                TIGHT_DIR_MAKER_QUOTE_FADE_BPS,
+                now_ms,
+            );
+        if fade_up.is_none()
+            && fade_dn.is_none()
+            && tight_fade_up.is_none()
+            && tight_fade_dn.is_none()
+        {
             return;
         }
+        let open_pos = self.positions.open_positions();
+        let auto_route_on = self.spot_panic_guard.auto_route_enabled();
         let to_cancel: Vec<(String, String, Side, f64)> = self
             .ome
             .live_orders()
@@ -251,10 +300,28 @@ impl Core {
                     || o.cancel_requested
                     || o.mode != FillPolicy::Maker
                     || !o.asset.eq_ignore_ascii_case(asset)
-                    || o.strategy.starts_with("pair_")
                     || (o.side == Side::Buy && crate::risk::is_close_intent(&o.internal_key))
                 {
                     return None;
+                }
+                let is_pair = o.strategy.starts_with("pair_");
+                // For pair_* strategies, cancel ONLY fresh unpaired resting BUY
+                // bids (no opposite-direction open position on this condition);
+                // NEVER cancel gap-fill completion legs.
+                if is_pair {
+                    if o.side != Side::Buy {
+                        return None;
+                    }
+                    let has_opposite_leg = open_pos.iter().any(|p| {
+                        p.account_id == o.account_id
+                            && p.strategy == o.strategy
+                            && p.condition_id == o.condition_id
+                            && p.direction != crate::service::parse_direction(&o.direction)
+                            && p.shares > Decimal::ZERO
+                    });
+                    if has_opposite_leg {
+                        return None;
+                    }
                 }
                 let is_up = matches!(
                     crate::service::parse_direction(&o.direction),
@@ -264,7 +331,22 @@ impl Core {
                 // DOWN Buy / UP Sell suffer adverse selection when spot pumps (`fade_dn`).
                 let long_spot_exposure =
                     (is_up && o.side == Side::Buy) || (!is_up && o.side == Side::Sell);
-                let bps = if long_spot_exposure { fade_up } else { fade_dn }?;
+                let use_tight = auto_route_on
+                    && o.side == Side::Buy
+                    && ((is_pair)
+                        || (o.strategy.ends_with("_maker")
+                            && o.price >= rust_decimal_macros::dec!(0.70)));
+                let bps = if use_tight {
+                    if long_spot_exposure {
+                        tight_fade_up
+                    } else {
+                        tight_fade_dn
+                    }
+                } else if long_spot_exposure {
+                    fade_up
+                } else {
+                    fade_dn
+                }?;
                 Some((o.order_id.clone(), o.strategy.clone(), o.side, bps))
             })
             .collect();

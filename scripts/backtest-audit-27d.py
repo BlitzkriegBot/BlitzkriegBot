@@ -167,32 +167,107 @@ def calc_stats(trades, stake: float = 100.0):
     }
 
 
-def eval_rule(by_slot, pred, single_best: bool = False):
+def _maker_fills_strict_trade_through(rows, start_idx: int, limit_px: float, ttl_sec: int = 15) -> bool:
+    """Realistic passive Maker fill model: a resting BUY limit at `limit_px`
+    only fills if a subsequent observation within `ttl_sec` trades strictly
+    through (`px < limit_px`, capturing queue depletion & adverse selection so
+    runaway winners never fabricate phantom 100% fills)."""
+    start_tl = rows[start_idx][1]
+    for j in range(start_idx + 1, len(rows)):
+        dt = start_tl - rows[j][1]
+        if dt <= 0:
+            continue
+        if dt > ttl_sec:
+            break
+        if rows[j][2] < limit_px:
+            return True
+    return False
+
+
+def eval_rule(by_slot, pred, single_best: bool = False, fill_model: str = "realistic", maker_ttl_sec: int = 15):
+    """Evaluate a strategy rule strictly causally (zero future lookahead).
+
+    In `single_best` mode, candidates are scanned strictly in chronological
+    order (descending `time_left_sec`). At the FIRST timestamp where one or
+    more assets trigger, the highest-scoring asset available at THAT exact
+    timestamp is chosen — eliminating the prior 15-second lookahead window.
+
+    Under `fill_model == "realistic"` (default), a passive Maker entry only
+    books a fill when a subsequent print within `maker_ttl_sec` trades strictly
+    through `limit_px`, honestly reflecting adverse selection. Pass
+    `fill_model="optimistic"` only to compare against legacy instant-mid fills.
+    """
     trades = []
     hit_keys = set()
     for slot in sorted(by_slot.keys()):
         if single_best:
-            cands = []
+            # Build causal timestamp -> candidates map using ONLY observations
+            # already realized at that exact timestamp.
+            by_tl = defaultdict(list)
             for asset, rows in by_slot[slot]:
-                for r in rows:
+                for idx, r in enumerate(rows):
                     if pred(r):
                         score = (1.0 - r[2]) * 100.0 + r[3] * 0.5 + r[4]
-                        cands.append((r[1], score, r[2], r[15] == r[16], asset, r[15]))
-                        break
-            if cands:
-                max_tl = max(c[0] for c in cands)
-                near = [c for c in cands if max_tl - c[0] <= 15]
-                chosen = max(near, key=lambda c: c[1])
-                trades.append((chosen[2], chosen[3]))
-                hit_keys.add((slot, chosen[4], chosen[5]))
+                        by_tl[r[1]].append((score, r[2], r[15] == r[16], asset, r[15], rows, idx))
+            chosen = None
+            for tl in sorted(by_tl.keys(), reverse=True):
+                # Pick highest-scoring trigger at this exact timestamp (causal).
+                best_now = max(by_tl[tl], key=lambda c: c[0])
+                if fill_model == "optimistic" or _maker_fills_strict_trade_through(
+                    best_now[5], best_now[6], best_now[1], ttl_sec=maker_ttl_sec
+                ):
+                    chosen = best_now
+                    break
+                # Signal placed a resting order that never filled before TTL/expiry;
+                # strategy already spent its round trigger causally.
+                break
+            if chosen is not None:
+                trades.append((chosen[1], chosen[2]))
+                hit_keys.add((slot, chosen[3], chosen[4]))
         else:
             for asset, rows in by_slot[slot]:
-                for r in rows:
+                for idx, r in enumerate(rows):
                     if pred(r):
-                        trades.append((r[2], r[15] == r[16]))
-                        hit_keys.add((slot, asset, r[15]))
+                        if fill_model == "optimistic" or _maker_fills_strict_trade_through(
+                            rows, idx, r[2], ttl_sec=maker_ttl_sec
+                        ):
+                            trades.append((r[2], r[15] == r[16]))
+                            hit_keys.add((slot, asset, r[15]))
                         break
     return calc_stats(trades), hit_keys
+
+
+def run_self_test() -> None:
+    """Deterministic regression check proving zero 15s lookahead and honest
+    adverse-selection Maker fill physics."""
+    # Row layout: (asset, tl, px, sop, sr1, vol, drop, reb, b_sop, e_sop, ag5, 0, b_sr1, e_sr1, snr, is_up, up_won)
+    def mk_row(asset, tl, px, sop, up_won):
+        return (asset, tl, px, sop, 1.0, 10.0, 0.0, 0.0, sop, sop, 4, 0, 1.0, 1.0, 1.0, True, up_won)
+
+    # 1. Causality check: BTC triggers earlier (tl=100, low score) and fills;
+    #    ETH triggers 10s later (tl=90, much higher score). Causal single_best
+    #    MUST choose BTC (never peek 10s into the future for ETH).
+    by_slot = {
+        1000: [
+            ("BTC", [mk_row("BTC", 100, 0.85, 10.0, True), mk_row("BTC", 95, 0.83, 10.0, True)]),
+            ("ETH", [mk_row("ETH", 90, 0.70, 50.0, True), mk_row("ETH", 85, 0.68, 50.0, True)]),
+        ]
+    }
+    st, keys = eval_rule(by_slot, lambda r: True, single_best=True, fill_model="realistic")
+    assert st["n"] == 1 and (1000, "BTC", True) in keys, f"causal violation: {keys}"
+
+    # 2. Adverse-selection fill check: runaway winner (0.85 -> 0.90 -> 0.96)
+    #    NEVER fills a passive Maker bid at 0.85; reversing loser (0.85 -> 0.82 -> 0.10)
+    #    DOES fill and books the loss.
+    by_slot_as = {
+        1000: [("BTC", [mk_row("BTC", 100, 0.85, 10.0, True), mk_row("BTC", 95, 0.90, 12.0, True), mk_row("BTC", 90, 0.96, 15.0, True)])],
+        1300: [("BTC", [mk_row("BTC", 100, 0.85, 10.0, False), mk_row("BTC", 95, 0.82, 5.0, False), mk_row("BTC", 90, 0.20, -20.0, False)])],
+    }
+    opt_st, _ = eval_rule(by_slot_as, lambda r: r[1] == 100, single_best=False, fill_model="optimistic")
+    real_st, _ = eval_rule(by_slot_as, lambda r: r[1] == 100, single_best=False, fill_model="realistic")
+    assert opt_st["n"] == 2 and opt_st["w"] == 1, f"optimistic should book both: {opt_st}"
+    assert real_st["n"] == 1 and real_st["w"] == 0, f"realistic must skip runaway winner and fill adverse loser: {real_st}"
+    print("backtest-audit-27d self-test PASS: causal single_best + strict trade-through adverse selection verified")
 
 
 def parse_lua_strategy(strat_dir: Path):
@@ -277,8 +352,15 @@ def main():
     ap.add_argument("--min-wr", type=float, default=80.0)
     ap.add_argument("--min-pf", type=float, default=1.15)
     ap.add_argument("--min-z", type=float, default=0.50)
+    ap.add_argument("--fill-model", choices=["realistic", "optimistic"], default="realistic")
+    ap.add_argument("--maker-ttl-sec", type=int, default=15)
+    ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--json-out", default="")
     args = ap.parse_args()
+
+    if args.self_test:
+        run_self_test()
+        return
 
     data_dir = Path(args.data_dir)
     strat_root = Path(args.strategies_dir)
@@ -298,8 +380,20 @@ def main():
         if parsed is None:
             non_std.append(entry.name)
             continue
-        tr, _ = eval_rule(train_by_slot, parsed["pred"], single_best=parsed["single_best"])
-        bl, bk = eval_rule(blind_by_slot, parsed["pred"], single_best=parsed["single_best"])
+        tr, _ = eval_rule(
+            train_by_slot,
+            parsed["pred"],
+            single_best=parsed["single_best"],
+            fill_model=args.fill_model,
+            maker_ttl_sec=args.maker_ttl_sec,
+        )
+        bl, bk = eval_rule(
+            blind_by_slot,
+            parsed["pred"],
+            single_best=parsed["single_best"],
+            fill_model=args.fill_model,
+            maker_ttl_sec=args.maker_ttl_sec,
+        )
         tot_n = tr["n"] + bl["n"]
         tot_wr = round(100.0 * (tr["w"] + bl["w"]) / tot_n, 2) if tot_n else 0.0
         tot_net = round(tr["net"] + bl["net"], 1)

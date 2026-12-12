@@ -110,24 +110,61 @@ pub async fn spawn_if_configured(
         Ok((venue_open, _trades)) => {
             let known: std::collections::HashSet<String> =
                 host.known_venue_order_ids().await.into_iter().collect();
+            let orphans: Vec<String> = venue_open
+                .into_iter()
+                .filter(|id| !known.contains(id))
+                .collect();
             let mut cancelled = 0usize;
-            for id in venue_open {
-                if known.contains(&id) {
-                    continue; // ours and tracked — leave it resting
-                }
-                match venue.cancel(id.clone()).await {
+            if orphans.len() >= 2 {
+                match venue.cancel_batch(orphans.clone()).await {
                     Ok(()) => {
-                        cancelled += 1;
-                        host.note_orphan_cancelled(&id).await;
-                        eprintln!("polymarket-extension: cancelled orphan order {id}");
+                        for id in &orphans {
+                            cancelled += 1;
+                            host.note_orphan_cancelled(id).await;
+                            eprintln!("polymarket-extension: batch-cancelled orphan order {id}");
+                        }
                     }
-                    Err(e) => {
-                        eprintln!("polymarket-extension: failed to cancel orphan {id}: {e}");
-                        host.report_error(CoreError::new(
-                            CoreErrorCode::VenueError,
-                            format!("orphan cancel failed for {id}: {e}"),
-                        ))
-                        .await;
+                    Err(batch_err) => {
+                        eprintln!(
+                            "polymarket-extension: batch orphan cancel failed ({batch_err}), falling back to per-order cancel"
+                        );
+                        for id in orphans {
+                            match venue.cancel(id.clone()).await {
+                                Ok(()) => {
+                                    cancelled += 1;
+                                    host.note_orphan_cancelled(&id).await;
+                                    eprintln!("polymarket-extension: cancelled orphan order {id}");
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "polymarket-extension: failed to cancel orphan {id}: {e}"
+                                    );
+                                    host.report_error(CoreError::new(
+                                        CoreErrorCode::VenueError,
+                                        format!("orphan cancel failed for {id}: {e}"),
+                                    ))
+                                    .await;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                for id in orphans {
+                    match venue.cancel(id.clone()).await {
+                        Ok(()) => {
+                            cancelled += 1;
+                            host.note_orphan_cancelled(&id).await;
+                            eprintln!("polymarket-extension: cancelled orphan order {id}");
+                        }
+                        Err(e) => {
+                            eprintln!("polymarket-extension: failed to cancel orphan {id}: {e}");
+                            host.report_error(CoreError::new(
+                                CoreErrorCode::VenueError,
+                                format!("orphan cancel failed for {id}: {e}"),
+                            ))
+                            .await;
+                        }
                     }
                 }
             }
@@ -201,8 +238,10 @@ pub async fn spawn_if_configured(
                 tick.tick().await;
             }
 
-            // 1) Cancels always run immediately (never throttled by 429 entry backoff)
-            //    and dispatch concurrently so N resting cancels never serialize.
+            // 1) Cancels always run immediately (never throttled by 429 entry backoff).
+            //    When 2+ cancels arrive together (e.g. SpotPanic / QuoteFade flush),
+            //    issue one atomic batch `DELETE /orders` in a single HTTP RTT, falling
+            //    back to concurrent per-order cancels if the batch rejects.
             let mut cancel_strikes = 0u32;
             let cancel_ids = host.take_pending_cancels("polymarket").await;
             if cancel_ids.len() <= 1 {
@@ -217,25 +256,40 @@ pub async fn spawn_if_configured(
                     }
                 }
             } else {
-                let mut cancel_set = tokio::task::JoinSet::new();
-                for id in cancel_ids {
-                    let venue = Arc::clone(&venue);
-                    cancel_set.spawn(async move {
-                        let res = venue.cancel(id.clone()).await;
-                        (id, res)
-                    });
-                }
-                while let Some(joined) = cancel_set.join_next().await {
-                    match joined {
-                        Ok((id, Ok(()))) => host.note_orphan_cancelled(&id).await,
-                        Ok((id, Err(e))) => {
-                            cancel_strikes += 1;
-                            eprintln!("polymarket-extension: venue cancel failed for {id}: {e}");
-                            host.report_error(e).await;
+                match venue.cancel_batch(cancel_ids.clone()).await {
+                    Ok(()) => {
+                        for id in &cancel_ids {
+                            host.note_orphan_cancelled(id).await;
                         }
-                        Err(e) => {
-                            cancel_strikes += 1;
-                            eprintln!("polymarket-extension: cancel task join error: {e}");
+                    }
+                    Err(batch_err) => {
+                        eprintln!(
+                            "polymarket-extension: batch cancel of {} orders failed ({batch_err}), falling back to concurrent single cancels",
+                            cancel_ids.len()
+                        );
+                        let mut cancel_set = tokio::task::JoinSet::new();
+                        for id in cancel_ids {
+                            let venue = Arc::clone(&venue);
+                            cancel_set.spawn(async move {
+                                let res = venue.cancel(id.clone()).await;
+                                (id, res)
+                            });
+                        }
+                        while let Some(joined) = cancel_set.join_next().await {
+                            match joined {
+                                Ok((id, Ok(()))) => host.note_orphan_cancelled(&id).await,
+                                Ok((id, Err(e))) => {
+                                    cancel_strikes += 1;
+                                    eprintln!(
+                                        "polymarket-extension: venue cancel failed for {id}: {e}"
+                                    );
+                                    host.report_error(e).await;
+                                }
+                                Err(e) => {
+                                    cancel_strikes += 1;
+                                    eprintln!("polymarket-extension: cancel task join error: {e}");
+                                }
+                            }
                         }
                     }
                 }

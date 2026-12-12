@@ -277,6 +277,7 @@ pub async fn verify_candidates_with_stone(job: &StoneVerifyJob<'_>) -> Result<Ve
         handles.push(tokio::spawn(async move {
             let mut cmd = Command::new(&bin);
             cmd.arg("--engine")
+                .arg("--auto-route")
                 .arg("--round-sec")
                 .arg(round_sec.to_string())
                 .arg("--backtest")

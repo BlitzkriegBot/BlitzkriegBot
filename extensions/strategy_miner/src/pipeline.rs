@@ -197,13 +197,16 @@ pub fn split_corpus_train_oos(
 /// mining cycles (`cycle_seq = 1, 2, 3, ...`) so repeated evolutionary cycles never
 /// validate over the exact same frozen 30% OOS slice.
 ///
-/// When at least 6 rounds exist, partitions the trailing 60% of the corpus into 3
-/// disjoint chronological OOS folds:
-/// - Fold 0 (`cycle % 3 == 1`): Train `[0%, 40%)`, OOS `[40%, 60%)`
-/// - Fold 1 (`cycle % 3 == 2`): Train `[0%, 60%)`, OOS `[60%, 80%)`
-/// - Fold 2 (`cycle % 3 == 0`): Train `[0%, 80%)`, OOS `[80%, 100%)`
+/// When at least 6 rounds exist, advances monotonically through 3 disjoint
+/// chronological OOS folds without wrapping back onto previously trained
+/// history, and purges 1 boundary round between Train and OOS to prevent
+/// rolling-feature leakage across adjacent rounds:
+/// - Fold 0 (`cycle == 1`): Train `[0%, 40%)` (purged), OOS `[40%, 60%)`
+/// - Fold 1 (`cycle == 2`): Train `[0%, 60%)` (purged), OOS `[60%, 80%)`
+/// - Fold 2 (`cycle >= 3`): Train `[0%, 80%)` (purged), OOS `[80%, 100%)`
 ///
-/// Every fold preserves strict chronological causality (`train_rounds < oos_rounds`).
+/// Monotonic clamping (`.min(2)` instead of `% 3`) prevents cycle 4+ from
+/// re-evaluating already-trained `[40%, 60%)` folds as pseudo-OOS.
 /// Falls back to a 70/30 chronological split when `4 <= rounds < 6`.
 pub fn split_corpus_rolling_oos(
     corpus_path: &Path,
@@ -236,7 +239,7 @@ pub fn split_corpus_rolling_oos(
     }
 
     let (oos_start_round, oos_end_round) = if n_rounds >= 6 {
-        let fold = (cycle_seq.saturating_sub(1) % 3) as usize;
+        let fold = cycle_seq.saturating_sub(1).min(2) as usize;
         let (start_pct, end_pct) = match fold {
             0 => (40usize, 60usize),
             1 => (60usize, 80usize),
@@ -254,6 +257,14 @@ pub fn split_corpus_rolling_oos(
         (s, n_rounds)
     };
 
+    // Purge 1 boundary round immediately before OOS start when sufficient
+    // training rounds remain so overlapping rolling windows cannot leak.
+    let train_end_round = if oos_start_round >= 3 {
+        oos_start_round - 1
+    } else {
+        oos_start_round
+    };
+    let train_end_line = round_indices[train_end_round];
     let oos_start_line = round_indices[oos_start_round];
     let oos_end_line = if oos_end_round < n_rounds {
         round_indices[oos_end_round]
@@ -270,9 +281,9 @@ pub fn split_corpus_rolling_oos(
     let mut train_w = BufWriter::new(File::create(train_out)?);
     let mut oos_w = BufWriter::new(File::create(oos_out)?);
     for (idx, line) in lines.iter().enumerate() {
-        if idx < oos_start_line {
+        if idx < train_end_line {
             writeln!(train_w, "{line}")?;
-        } else if idx < oos_end_line {
+        } else if idx >= oos_start_line && idx < oos_end_line {
             writeln!(oos_w, "{line}")?;
         }
     }

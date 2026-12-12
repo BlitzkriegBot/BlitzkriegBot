@@ -456,6 +456,25 @@ mod tests {
             folds.push(fold);
         }
         assert_eq!(folds, vec![(6, 9), (9, 12), (12, 15)]);
+        // Cycle 4+ must stay anchored on the unseen trailing fold (12, 15) and
+        // NEVER wrap backward onto previously trained folds (6, 9).
+        let train4 = dir.join("train_4.jsonl");
+        let oos4 = dir.join("oos_4.jsonl");
+        let fold4 = pipeline::split_corpus_rolling_oos(&corpus, &train4, &oos4, 4)
+            .unwrap()
+            .expect("cycle 4 OOS fold");
+        assert_eq!(
+            fold4,
+            (12, 15),
+            "cycle 4+ must not wrap back to previously trained fold (6, 9)"
+        );
+        // Verify 1-round purge gap: round 11 (ts = 11 * 300_000) is excluded from both train and OOS.
+        let train4_txt = fs::read_to_string(&train4).unwrap();
+        let oos4_txt = fs::read_to_string(&oos4).unwrap();
+        assert!(
+            !train4_txt.contains("3300000") && !oos4_txt.contains("3300000"),
+            "boundary round 11 must be purged between train and OOS"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

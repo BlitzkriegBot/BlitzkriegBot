@@ -404,7 +404,7 @@ function bk_evaluate()
                                     traded_cond[cid] = true
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
-                                        price = fmt_px(ba),
+                                        price = fmt_px(bb),
                                         reason = "vol-squeeze-5m-maker",
                                     }
                                 end

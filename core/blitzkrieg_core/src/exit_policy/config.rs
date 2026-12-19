@@ -32,9 +32,9 @@ pub struct ExitConfig {
     pub floor_stop_price: Decimal,
     pub stop_loss_pct: Decimal,
     /// Percentage stop width for hold-to-settlement strategies (`0` disables;
-    /// default `80` — wide tail containment so 5m binary positions avoid
-    /// mid-round whipsaw and settle at 0%-fee `$1.00`/`$0.00`).
-    /// Operators can still opt in hot via `risk.setExit`.
+    /// default `60` — 45.77h A/B calibrated tail containment that cuts tail
+    /// bleed without shaking out 5m binary winners before 0%-fee settlement).
+    /// Operators can still tune hot via `risk.setExit`.
     pub holder_stop_pct: Decimal,
     /// Unrealized profit percentage that arms profit-lock protection for
     /// hold-to-settlement / simple-exit positions (`0` disables; default `30`).
@@ -154,12 +154,13 @@ pub(super) const QUOTE_TRUST_SEC: i64 = 30;
 /// while a remembered price has no one standing behind it.
 pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 
-/// Default percentage stop width for hold-to-settlement strategies (`80%`).
-/// Paired with `exit_grace_sec = 15`, `stop_max_spread = 0.05`, and
-/// `stop_require_spot_flip = true` to absorb 5m thin-book whipsaws without
-/// sacrificing catastrophic tail containment; operators can tune any field hot
-/// via `risk.setExit`.
-pub const HOLDS_STOP_PCT: Decimal = dec!(80);
+/// Default percentage stop width for hold-to-settlement strategies (`60%`).
+/// Calibrated across 45.77h (6 multi-day 5m blocks): cuts tail bleed and MaxDD
+/// vs `80%` without the premature winner shakeout seen at `50%`. Paired with
+/// `exit_grace_sec = 15`, `stop_max_spread = 0.05`, and
+/// `stop_require_spot_flip = true`; operators can tune any field hot via
+/// `risk.setExit`.
+pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
 /// Default unrealized profit (%) that arms hold-to-settlement Taker
 /// breakeven-lock protection (`0` = disabled by default: on cheap 5m binary
@@ -311,7 +312,7 @@ impl Default for ExitConfig {
             // 12% caps the loss near $0.55; the canonical exit sweep over 62
             // path-recorded trades puts SL12 as the profit/PF sweet spot.
             stop_loss_pct: dec!(12),
-            // Hold-to-settlement wide tail-stop default (`80%` stop, `0%` breakeven lock);
+            // Hold-to-settlement tail-stop default (`60%` stop, `0%` breakeven lock);
             // operators can still tune these hot via `risk.setExit`.
             holder_stop_pct: HOLDS_STOP_PCT,
             holder_breakeven_trigger_pct: DEFAULT_HOLDER_BREAKEVEN_TRIGGER_PCT,

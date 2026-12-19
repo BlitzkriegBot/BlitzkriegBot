@@ -722,26 +722,18 @@ impl SpotPanicGuard {
     }
 
     /// Canonical asset-agnostic strategy pool routed by macro regime (#799 / #803 / #808 / v0.4.6 HF):
-    /// 7 empirically verified +EV, high-WR, low-correlation Maker strategies
-    /// (pruned negative-EV `mined_mid_spot_accel`, `elevated_sol_eth_open_vol_maker`,
-    /// `beta_diverge_5m_maker`, and dead `mid_snapback_5m_maker`).
-    /// - `Normal` (Calm): all 7 winners (high-vol/panic makers self-gate on vol60/drop25).
-    /// - `Elevated` (High-Vol): drops `vol_squeeze_5m_maker`, keeps the 6 high-vol compatible winners.
+    /// 8 empirically verified +EV, high-WR, low-correlation Maker strategies
+    /// (adds orthogonal `obi_velocity_5m_maker` and retains `vol_squeeze_5m_maker` in `Elevated`).
+    /// - `Normal` / `Elevated`: all 8 winners (high-vol/panic makers self-gate on vol60/drop25;
+    ///   `MarketPattern::Trending` still suppresses `vol_squeeze_5m_maker` via `filter_pool_by_pattern`).
     /// - `Panic`: empty pool (fail-closed).
     /// - `Unsure`: empty pool (fail-closed).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
-            SpotPanicLevel::Normal => vec![
+            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => vec![
                 "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
-                "ask_exhaustion_5m_maker",
-                "elevated_vol_breakout_maker",
-                "elevated_range_expand_maker",
-                "mined_panic_flight_winner_g1_1",
-                "mined_passive_panic_vacuum",
-            ],
-            SpotPanicLevel::Elevated => vec![
-                "obi_pressure_5m_maker",
+                "obi_velocity_5m_maker",
                 "ask_exhaustion_5m_maker",
                 "elevated_vol_breakout_maker",
                 "elevated_range_expand_maker",
@@ -754,10 +746,11 @@ impl SpotPanicGuard {
     }
 
     /// Full universe of canonical built-in strategies managed by automatic regime routing.
-    /// 7 verified +EV orthogonal Maker strategies in `user_layer/strategies_lua/`.
+    /// 8 verified +EV orthogonal Maker strategies in `user_layer/strategies_lua/`.
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
+        "obi_velocity_5m_maker",
         "ask_exhaustion_5m_maker",
         "elevated_vol_breakout_maker",
         "elevated_range_expand_maker",
@@ -1019,39 +1012,19 @@ impl SpotPanicGuard {
             .unwrap_or(0)
     }
 
-    /// Live Smart Routing pool combining macro `SpotPanicLevel`, 3-minute
-    /// `effective_micro_vol_tier(now_ms)` (with 60s cooldown hysteresis), and
-    /// microstructure `MarketPattern` (#799 / #803 / #808):
+    /// Live Smart Routing pool combining macro `SpotPanicLevel` and
+    /// microstructure `MarketPattern` (#799 / #803 / #808 / HF routing):
     /// - `Unsure` / `Panic`: strict macro fail-closed empty pool.
-    /// - `Normal` + Calm micro-vol + non-Trending: 9 verified +EV orthogonal Makers,
-    ///   pattern-filtered.
-    /// - `Elevated` OR high micro-vol (`>= 18 bps`) OR `Trending`: drops
-    ///   `vol_squeeze` and keeps the 8 high-vol compatible makers, pattern-filtered.
-    pub fn smart_route_target_pool(&self, now_ms: i64) -> Vec<&'static str> {
+    /// - `Normal` / `Elevated`: all 8 verified +EV orthogonal Makers (retaining
+    ///   `vol_squeeze_5m_maker` across `Elevated` / micro-vol and adding
+    ///   `obi_velocity_5m_maker`), then filtered by `MarketPattern` (`Trending`
+    ///   still suppresses `vol_squeeze_5m_maker`; `ThinBookStress` keeps
+    ///   defensive `obi_pressure_5m_maker` only).
+    pub fn smart_route_target_pool(&self, _now_ms: i64) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Unsure | SpotPanicLevel::Panic => self.eligible_pool_for_regime(),
             SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
-                let micro_tier = if now_ms > 0 {
-                    self.effective_micro_vol_tier(now_ms)
-                } else {
-                    MicroVolTier::Calm
-                };
-                let high_vol_active = self.level() == SpotPanicLevel::Elevated
-                    || matches!(micro_tier, MicroVolTier::Elevated | MicroVolTier::Panic)
-                    || self.market_pattern() == MarketPattern::Trending;
-                let pool = if high_vol_active {
-                    vec![
-                        "obi_pressure_5m_maker",
-                        "ask_exhaustion_5m_maker",
-                        "elevated_vol_breakout_maker",
-                        "elevated_range_expand_maker",
-                        "mined_panic_flight_winner_g1_1",
-                        "mined_passive_panic_vacuum",
-                    ]
-                } else {
-                    self.eligible_pool_for_regime()
-                };
-                self.filter_pool_by_pattern(pool)
+                self.filter_pool_by_pattern(self.eligible_pool_for_regime())
             }
         }
     }

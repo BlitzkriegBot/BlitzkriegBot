@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "b64a5abb2cc3c7cca93c2c1c09fa1e46d92a2e5ed1485924c1cb84eaa52031d5",
+  "sha256": "3d9601b4e716a40e45f316266ba8c2a5f8e9b5464b8c799083830ba842626309",
   "author": "BlitzkriegBot",
-  "description": "Volatile-native OBI Mean-Reversion 5m (passive post-only Maker): rests passively at best bid in 0.30-0.50 during 40-220s left when a sharp 15s spot overshoot (>= 5.5 bps) begins snapping back (>= 1.8 bps over 5s) into a rebuilding top-3 L2 bid wall (OBI >= +0.50, opp OBI <= -0.40, bid depth >= 180).",
+  "description": "Volatile-native OBI Mean-Reversion 5m (passive post-only Maker): rests passively at best bid in 0.30-0.50 during 40-220s left when a sharp 15s spot overshoot (>= 7.5 bps) begins snapping back (>= 1.8 bps over 5s) into a rebuilding top-3 L2 bid wall (OBI >= +0.50, opp OBI <= -0.40, bid depth >= 180).",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -66,7 +66,7 @@
     },
     "min_overshoot_15s_bps": {
       "type": "decimal",
-      "default": "5.5",
+      "default": "7.5",
       "min": "3.0",
       "max": "30.0"
     },

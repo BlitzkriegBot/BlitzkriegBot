@@ -1,6 +1,6 @@
 -- volatile_obi_reversion_5m_maker — Volatile-native OBI Mean-Reversion 5m (passive post-only Maker).
 -- Orthogonal microstructure alpha: rests passively at best bid in 0.30-0.50 during 40-220s
--- left when a sharp 15s spot overshoot (>= 5.5 bps against direction) snaps back (>= 1.8 bps
+-- left when a sharp 15s spot overshoot (>= 7.5 bps against direction) snaps back (>= 1.8 bps
 -- over 5s) into a rebuilding top-3 L2 bid wall (OBI >= +0.50, opp OBI <= -0.40, depth >= 180).
 
 -- BEGIN common/decimal.lua
@@ -329,7 +329,7 @@ function bk_evaluate()
     local min_obi = num_param(params, "min_obi", 0.50)
     local max_opp_obi = num_param(params, "max_opp_obi", -0.40)
     local min_bid_depth = num_param(params, "min_bid_depth", 180.0)
-    local min_overshoot_15s = num_param(params, "min_overshoot_15s_bps", 5.5)
+    local min_overshoot_15s = num_param(params, "min_overshoot_15s_bps", 7.5)
     local min_snapback_5s = num_param(params, "min_snapback_5s_bps", 1.8)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")

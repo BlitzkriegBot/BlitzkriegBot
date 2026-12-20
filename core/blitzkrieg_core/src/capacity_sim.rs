@@ -1,6 +1,6 @@
 //! Queue-position, multi-horizon markout, and 6-tier capacity curve simulator.
 //!
-//! Provides honest execution physics for Polymarket binary orderbooks:
+//! Provides honest execution physics for binary-outcome CLOB orderbooks:
 //! - Dynamic binary-option taker fee curve peaking at `p = 0.50` (`0%` maker fee).
 //! - Multi-level L2 book sweeping with VWAP, slippage (bps), and liquidity consumption.
 //! - Back-of-queue passive fill simulation with queue-ahead depletion and partial fills.
@@ -112,11 +112,11 @@ impl L2BookSnapshot {
     }
 }
 
-/// Polymarket binary-option dynamic taker fee rate as a fraction of notional.
+/// Binary-outcome parabolic dynamic taker fee rate as a fraction of notional.
 ///
 /// Peaks at `peak_rate` when `price = 0.50` and decays symmetrically as
 /// `4 * p * (1 - p)` toward the `0.0` and `1.0` boundaries.
-pub fn polymarket_taker_fee_rate(price: f64, peak_rate: f64) -> f64 {
+pub fn binary_parabolic_taker_fee_rate(price: f64, peak_rate: f64) -> f64 {
     if !price.is_finite() || !peak_rate.is_finite() || peak_rate <= 0.0 {
         return 0.0;
     }
@@ -127,14 +127,19 @@ pub fn polymarket_taker_fee_rate(price: f64, peak_rate: f64) -> f64 {
 /// Compute fee in USD for a fill at `price` and `shares`.
 ///
 /// Makers pay `0.0` (rebates are tracked separately if enabled); takers pay
-/// `notional * polymarket_taker_fee_rate(price, peak_rate)`.
-pub fn polymarket_fee_usd(mode: ExecutionMode, price: f64, shares: f64, peak_rate: f64) -> f64 {
+/// `notional * binary_parabolic_taker_fee_rate(price, peak_rate)`.
+pub fn binary_parabolic_fee_usd(
+    mode: ExecutionMode,
+    price: f64,
+    shares: f64,
+    peak_rate: f64,
+) -> f64 {
     if shares <= 0.0 || !price.is_finite() || price <= 0.0 {
         return 0.0;
     }
     match mode {
         ExecutionMode::Maker => 0.0,
-        ExecutionMode::Taker => price * shares * polymarket_taker_fee_rate(price, peak_rate),
+        ExecutionMode::Taker => price * shares * binary_parabolic_taker_fee_rate(price, peak_rate),
     }
 }
 
@@ -691,7 +696,8 @@ fn simulate_single_tier(
         slippage_sum += slippage_bps;
         consumption_sum += consumption_pct;
 
-        let fee = polymarket_fee_usd(sig.mode, fill_price, filled_shares, cfg.peak_taker_fee_rate);
+        let fee =
+            binary_parabolic_fee_usd(sig.mode, fill_price, filled_shares, cfg.peak_taker_fee_rate);
         let rebate = match sig.mode {
             ExecutionMode::Maker => filled_shares * cfg.maker_rebate_per_share_usd,
             ExecutionMode::Taker => 0.0,
@@ -799,17 +805,17 @@ mod tests {
 
     #[test]
     fn dynamic_taker_fee_peaks_at_fifty_cents_and_vanishes_at_extremes() {
-        let f_mid = polymarket_taker_fee_rate(0.50, DEFAULT_PEAK_TAKER_FEE_RATE);
-        let f_30 = polymarket_taker_fee_rate(0.30, DEFAULT_PEAK_TAKER_FEE_RATE);
-        let f_70 = polymarket_taker_fee_rate(0.70, DEFAULT_PEAK_TAKER_FEE_RATE);
-        let f_95 = polymarket_taker_fee_rate(0.95, DEFAULT_PEAK_TAKER_FEE_RATE);
+        let f_mid = binary_parabolic_taker_fee_rate(0.50, DEFAULT_PEAK_TAKER_FEE_RATE);
+        let f_30 = binary_parabolic_taker_fee_rate(0.30, DEFAULT_PEAK_TAKER_FEE_RATE);
+        let f_70 = binary_parabolic_taker_fee_rate(0.70, DEFAULT_PEAK_TAKER_FEE_RATE);
+        let f_95 = binary_parabolic_taker_fee_rate(0.95, DEFAULT_PEAK_TAKER_FEE_RATE);
 
         assert!((f_mid - DEFAULT_PEAK_TAKER_FEE_RATE).abs() < 1e-9);
         assert!((f_30 - f_70).abs() < 1e-9);
         assert!(f_30 < f_mid);
         assert!(f_95 < f_30);
         assert_eq!(
-            polymarket_fee_usd(
+            binary_parabolic_fee_usd(
                 ExecutionMode::Maker,
                 0.50,
                 100.0,
@@ -818,7 +824,7 @@ mod tests {
             0.0
         );
         assert!(
-            polymarket_fee_usd(
+            binary_parabolic_fee_usd(
                 ExecutionMode::Taker,
                 0.50,
                 100.0,

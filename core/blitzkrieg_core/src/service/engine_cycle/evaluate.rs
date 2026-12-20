@@ -2184,27 +2184,26 @@ impl Core {
         if combined_scale != Decimal::ONE {
             let scaled =
                 ((req.size * combined_scale) * Decimal::from(100)).trunc() / Decimal::from(100);
-            let is_live_poly = self.config.mode == crate::model::Mode::Live
-                && self
-                    .accounts
-                    .account(&req.account_id)
-                    .is_some_and(|a| a.venue.eq_ignore_ascii_case("polymarket"));
-            let venue_floor = if is_live_poly {
+            let is_poly = self
+                .accounts
+                .account(&req.account_id)
+                .is_some_and(|a| a.venue.eq_ignore_ascii_case("polymarket"));
+            let venue_floor = if is_poly {
                 Decimal::from(5).min(req.size)
             } else {
                 Decimal::ONE.min(req.size)
             };
-            // Small-bankroll integrity: on Live Polymarket (5-share minimum lot),
-            // if quantitative risk throttles cut the target to <= 50% of the
-            // minimum lot (or below half the floor under active drawdown /
-            // probation / overconfidence scaling), SKIP the trade rather than
-            // rounding back up to 5 full shares and violating risk budgets.
+            // Small-bankroll integrity: on Polymarket (5-share minimum lot) in both Dry
+            // and Live modes, if quantitative risk throttles cut the target to <= 50% of
+            // the minimum lot (or below half the floor under active drawdown / probation /
+            // overconfidence scaling), SKIP the trade rather than rounding back up to 5
+            // full shares and violating risk budgets.
             let severe_risk_throttle = dd_scale < Decimal::ONE
                 || probation_scale < Decimal::ONE
                 || calib_scale < Decimal::ONE
                 || corr_scale < Decimal::ONE
                 || depth_scale < Decimal::ONE;
-            if is_live_poly
+            if is_poly
                 && combined_scale < Decimal::ONE
                 && scaled < venue_floor
                 && (combined_scale <= rust_decimal_macros::dec!(0.50)
@@ -2292,12 +2291,11 @@ impl Core {
         };
         let max_shares_raw = total_equity * pair_cap_frac;
         let max_shares = (max_shares_raw * Decimal::from(100)).trunc() / Decimal::from(100);
-        let is_live_poly = self.config.mode == crate::model::Mode::Live
-            && self
-                .accounts
-                .account(&req.account_id)
-                .is_some_and(|a| a.venue.eq_ignore_ascii_case("polymarket"));
-        let venue_floor = if is_live_poly {
+        let is_poly = self
+            .accounts
+            .account(&req.account_id)
+            .is_some_and(|a| a.venue.eq_ignore_ascii_case("polymarket"));
+        let venue_floor = if is_poly {
             Decimal::from(5).min(req.size)
         } else {
             Decimal::ONE.min(req.size)
@@ -3093,7 +3091,8 @@ mod startup_warmup_tests {
         );
 
         // 3. Unpromoted mined_* directional strategy stacks bilateral 0.30x payoff_scale,
-        // 0.7071x same-asset discount, and 0.25x Probation scale -> clamped at 0.15x floor (3.0).
+        // 0.7071x same-asset discount, and 0.25x Probation scale -> clamped at 0.15x floor.
+        // Use 40 shares so the 0.15x target (6.0) stays above Polymarket's 5-share venue floor.
         let mut mined_btc_up = OrderRequest {
             strategy: "mined_btc_impulse_taker".into(),
             asset: "BTC".into(),
@@ -3102,7 +3101,7 @@ mod startup_warmup_tests {
             condition_id: "cond-btc".into(),
             side: Side::Buy,
             price: dec!(0.52),
-            size: dec!(20),
+            size: dec!(40),
             mode: FillPolicy::Taker,
             internal_key: "strat-mined-btc-up".into(),
             round_slot: active_slot,
@@ -3117,7 +3116,7 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             mined_btc_up.size,
-            dec!(3),
+            dec!(6),
             "expected 0.15x floor from combined payoff + correlation + probation discount for mined_* strategy"
         );
 
@@ -3537,6 +3536,76 @@ mod startup_warmup_tests {
         assert!(
             core.check_risk_bulkhead(&comp_leg).is_ok(),
             "complementary hedge leg must draw on hedge reserve instead of stranding naked leg"
+        );
+    }
+
+    #[test]
+    fn dry_polymarket_enforces_five_share_venue_floor_and_skip_rule() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(50),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(50));
+        core.accounts
+            .set_venue(&default_account_id(), "polymarket", 0)
+            .expect("bind polymarket venue");
+        core.config.auto_exits_enabled = true;
+        core.config.positions.exit.hedge_exit_enabled = true;
+
+        // With $50 equity and 4% complete-set cap ($2 = 2 shares), Dry Polymarket
+        // must still respect the 5-share venue floor just like Live Polymarket.
+        let mut cap_req = OrderRequest {
+            strategy: "reversion_fade_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-btc-floor".into(),
+            condition_id: "cond-btc-floor".into(),
+            side: Side::Buy,
+            price: dec!(0.40),
+            size: dec!(10),
+            mode: FillPolicy::Maker,
+            internal_key: "dry-poly-floor".into(),
+            round_slot: 100,
+            account_id: default_account_id(),
+        };
+        core.clamp_hedge_pair_share_cap(&mut cap_req, "reversion_fade_5m_maker");
+        assert_eq!(cap_req.size, dec!(5));
+
+        // When quantitative risk throttles cut a 6-share Dry Polymarket request
+        // below the 5-share floor with combined_scale <= 0.50, skip instead of
+        // rounding back up to 5 shares.
+        let now_ms = 1_700_000_200_000_i64;
+        let slot = (now_ms / 300_000) * 300;
+        let mut skip_req = OrderRequest {
+            strategy: "elevated_vol_breakout_maker".into(),
+            asset: "ETH".into(),
+            direction: "up".into(),
+            token_id: "tok-eth-skip".into(),
+            condition_id: "cond-eth-skip".into(),
+            side: Side::Buy,
+            price: dec!(0.48),
+            size: dec!(6),
+            mode: FillPolicy::Maker,
+            internal_key: "dry-poly-skip".into(),
+            round_slot: slot,
+            account_id: default_account_id(),
+        };
+        assert!(
+            !core.apply_tiered_quant_sizing(
+                &mut skip_req,
+                "elevated_vol_breakout_maker",
+                100,
+                true,
+                now_ms
+            ),
+            "Dry Polymarket must skip orders throttled to <= 50% below the 5-share floor"
         );
     }
 }

@@ -182,6 +182,7 @@ pub const METHODS: &[MethodSpec] = &[
     read(method::MARKET_LIST),
     read(method::NET_CHECK),
     read(method::ORDER_LIST),
+    read(method::ORDER_FLOW_SNAPSHOT),
     read(method::LEDGER_BALANCE),
     read(method::POSITIONS_LIST),
     read(method::POSITIONS_UNVERIFIED_EXPOSURE),

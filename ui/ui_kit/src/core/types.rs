@@ -1492,4 +1492,142 @@ mod tests {
         assert_eq!(unknown.net_pnl(), None);
         assert_eq!(unknown.net_pnl_source(), "trade-fold");
     }
+
+    #[test]
+    fn order_flow_snapshot_view_deserializes_kernel_payload() {
+        let raw = serde_json::json!({
+            "liveOrders": [{
+                "orderId": "dry_1",
+                "accountId": "default",
+                "strategy": "obi_pressure_5m_maker",
+                "tokenId": "tok_up",
+                "side": "BUY",
+                "fillPolicy": "Maker",
+                "price": "0.50",
+                "size": "10",
+                "filledSize": "0",
+                "status": "Live",
+                "submittedAtMs": 1_700_000_000_000_i64,
+                "queue": {
+                    "levelIndex": 0,
+                    "queueAheadShares": "20",
+                    "levelDepthShares": "20",
+                    "estimatedFillProbBps": 6048
+                }
+            }],
+            "makerTaker": {
+                "makerOrders": 1,
+                "takerOrders": 0,
+                "makerFilledNotionalUsd": "0",
+                "takerFilledNotionalUsd": "0",
+                "makerFeeUsd": "0",
+                "takerFeeUsd": "0"
+            },
+            "totalAmendsRecorded": 0,
+            "recentAmends": []
+        });
+        let view: OrderFlowSnapshotView =
+            serde_json::from_value(raw).expect("OrderFlowSnapshotView parses");
+        assert_eq!(view.live_orders.len(), 1);
+        assert_eq!(view.live_orders[0].queue.estimated_fill_prob_bps, 6048);
+        assert_eq!(view.maker_taker.maker_orders, 1);
+    }
+}
+
+/// Shared UI/TUI view of `orders.flowSnapshot`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueEstimateView {
+    #[serde(default)]
+    pub level_index: Option<usize>,
+    #[serde(default, deserialize_with = "de_num")]
+    pub queue_ahead_shares: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub level_depth_shares: f64,
+    #[serde(default)]
+    pub estimated_fill_prob_bps: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveOrderFlowRowView {
+    #[serde(default)]
+    pub order_id: String,
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub strategy: String,
+    #[serde(default)]
+    pub token_id: String,
+    #[serde(default)]
+    pub side: String,
+    #[serde(default)]
+    pub fill_policy: String,
+    #[serde(default, deserialize_with = "de_num")]
+    pub price: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub size: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub filled_size: f64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub submitted_at_ms: i64,
+    #[serde(default)]
+    pub queue: QueueEstimateView,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MakerTakerSummaryView {
+    #[serde(default)]
+    pub maker_orders: u64,
+    #[serde(default)]
+    pub taker_orders: u64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub maker_filled_notional_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub taker_filled_notional_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub maker_fee_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub taker_fee_usd: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderAmendRecordView {
+    #[serde(default)]
+    pub timestamp_ms: i64,
+    #[serde(default)]
+    pub order_id: String,
+    #[serde(default)]
+    pub replaced_by_order_id: Option<String>,
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub strategy: String,
+    #[serde(default)]
+    pub token_id: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default, deserialize_with = "de_num")]
+    pub old_price: f64,
+    #[serde(default, deserialize_with = "de_num_opt")]
+    pub new_price: Option<f64>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderFlowSnapshotView {
+    #[serde(default)]
+    pub live_orders: Vec<LiveOrderFlowRowView>,
+    #[serde(default)]
+    pub maker_taker: MakerTakerSummaryView,
+    #[serde(default)]
+    pub total_amends_recorded: u64,
+    #[serde(default)]
+    pub recent_amends: Vec<OrderAmendRecordView>,
 }

@@ -459,6 +459,7 @@ pub struct Core {
     /// surfaced to the panel as `engine.stats.lastError`. Session-scoped: a
     /// restart starts with no error, and nothing clears it but a new one.
     last_error: Option<LastError>,
+    pub(crate) order_amend_log: crate::orderflow_obs::OrderAmendLog,
     /// Consecutive `StoreApi::save_positions` failures (fail-visible alert at >= 2).
     pub(super) persist_positions_failures: Arc<std::sync::atomic::AtomicU32>,
     /// Per-`(venue, account)` external-fill deduplication state persisted next

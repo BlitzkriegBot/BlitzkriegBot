@@ -1516,6 +1516,27 @@ mod tests {
         assert_eq!(view.closed_trades_observed, 4);
         assert!((view.effective_single_order_cap_usd - 5.0).abs() < 1e-6);
     }
+
+    #[test]
+    fn rejected_order_view_deserializes_kernel_payload() {
+        let raw = serde_json::json!({
+            "timestampMs": 1_700_000_000_000_i64,
+            "accountId": "default",
+            "strategy": "obi_pressure_5m_maker",
+            "tokenId": "tok_up",
+            "side": "BUY",
+            "price": "0.52",
+            "size": "10",
+            "internalKey": "entry:1",
+            "code": "KillSwitchActive",
+            "reason": "kill switch active"
+        });
+        let view: RejectedOrderView =
+            serde_json::from_value(raw).expect("RejectedOrderView parses");
+        assert_eq!(view.timestamp_ms, 1_700_000_000_000);
+        assert_eq!(view.code, "KillSwitchActive");
+        assert!((view.price - 0.52).abs() < 1e-6);
+    }
 }
 
 /// Shared UI/TUI view of the kernel's `risk.soulStatus` baseline and fingerprint.
@@ -1546,4 +1567,30 @@ pub struct SoulStatusView {
     pub min_hedge_reserve_pct: f64,
     #[serde(default, deserialize_with = "de_num")]
     pub active_hedge_reserve_pct: f64,
+}
+
+/// Shared UI/TUI view of one entry returned by `risk.rejections`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectedOrderView {
+    #[serde(default)]
+    pub timestamp_ms: i64,
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub strategy: String,
+    #[serde(default)]
+    pub token_id: String,
+    #[serde(default)]
+    pub side: String,
+    #[serde(default, deserialize_with = "de_num")]
+    pub price: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub size: f64,
+    #[serde(default)]
+    pub internal_key: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub reason: String,
 }

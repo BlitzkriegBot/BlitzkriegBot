@@ -34,6 +34,8 @@ pub mod method {
     pub const RISK_TRADING_WINDOWS_SET: &str = "risk.tradingWindows.set";
     /// Unified Soul Baseline version, cold-start status, and deterministic risk-parameter fingerprint.
     pub const RISK_SOUL_STATUS: &str = "risk.soulStatus";
+    /// Structured, timestamped order-rejection audit log shared by WebUI and TUI.
+    pub const RISK_REJECTIONS: &str = "risk.rejections";
     /// 轮次时间周期的运行时读数（UI 设置卡）：当前生效秒数、来源
     /// （`cli_or_env` / `default`，由启动解析裁定）、可切换的白名单档位与
     /// 「下次会话生效」的回执

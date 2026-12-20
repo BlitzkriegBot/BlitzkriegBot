@@ -985,6 +985,7 @@ pub mod account_store;
 pub mod bulkhead;
 pub mod limits;
 pub mod physics;
+pub mod rejection_log;
 pub mod soul_baseline;
 pub mod trading_window;
 // E-VA: strategy-level virtual accounts — a risk-layer quota book on the

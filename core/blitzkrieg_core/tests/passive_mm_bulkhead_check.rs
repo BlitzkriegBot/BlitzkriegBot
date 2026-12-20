@@ -339,21 +339,21 @@ fn market_making_phase0_shadow_blocks_opening_entries_auto_routes_off_and_keeps_
     assert_eq!(st0.phase, "phase0_shadow");
     assert!(!st0.live_entries_allowed);
 
-    // 2. Register both vol_squeeze_5m_maker and passive_market_maker, enable
+    // 2. Register both elevated_range_expand_maker and passive_market_maker, enable
     //    passive_market_maker manually; auto-routing in Normal regime must enable
-    //    vol_squeeze_5m_maker while actively disabling passive_market_maker.
+    //    elevated_range_expand_maker while actively disabling passive_market_maker.
     let loaded = load_lua_package(&package_dir()).expect("passive_market_maker package must load");
     let adapter = LuaEngineAdapter::new(loaded.strategy, loaded.tunables).declare_entry_maker(true);
     let normal_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/vol_squeeze_5m_maker");
+        .join("../../user_layer/strategies_lua/elevated_range_expand_maker");
     let normal_loaded =
-        load_lua_package(&normal_dir).expect("vol_squeeze_5m_maker package must load");
+        load_lua_package(&normal_dir).expect("elevated_range_expand_maker package must load");
     let normal_adapter = LuaEngineAdapter::new(normal_loaded.strategy, normal_loaded.tunables)
         .declare_entry_maker(true);
     let mut engine = Engine::new(EngineConfig::default());
     engine
         .register_user_strategy(Box::new(normal_adapter), "test".to_string())
-        .expect("register vol_squeeze_5m_maker");
+        .expect("register elevated_range_expand_maker");
     engine
         .register_user_strategy(Box::new(adapter), "test".to_string())
         .expect("register passive_market_maker");
@@ -371,8 +371,8 @@ fn market_making_phase0_shadow_blocks_opening_entries_auto_routes_off_and_keeps_
     );
     assert!(
         c.enabled_strategy_names()
-            .contains(&"vol_squeeze_5m_maker".to_string()),
-        "Normal regime must keep vol_squeeze_5m_maker enabled"
+            .contains(&"elevated_range_expand_maker".to_string()),
+        "Normal regime must keep elevated_range_expand_maker enabled"
     );
     assert!(
         !c.enabled_strategy_names()

@@ -1666,11 +1666,11 @@ fn sibling_spot_against_bps_reports_only_siblings_with_signed_displacement() {
 }
 
 #[test]
-fn causal_high_vol_routing_gate_suppresses_ere_and_obi_at_30bps() {
+fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
     let mut g = SpotPanicGuard::default();
     let t0 = 1_700_000_100_000i64;
 
-    // 1. Calm (~10 bps 180s range < 30 bps gate): ERE and OBI remain active.
+    // 1. Calm (~10 bps 180s range < 30 bps gate): full active pool remains enabled.
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(60060), t0 + 20_000);
     g.tick(t0 + 20_000);
@@ -1678,11 +1678,12 @@ fn causal_high_vol_routing_gate_suppresses_ere_and_obi_at_30bps() {
     let calm_pool = g.smart_route_target_pool(t0 + 20_000);
     assert!(calm_pool.contains(&"elevated_range_expand_maker"));
     assert!(calm_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(calm_pool.contains(&"obi_velocity_5m_maker"));
     assert!(calm_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(calm_pool.contains(&"elevated_vol_breakout_maker"));
 
     // 2. Realized 180s range crosses >= 30 bps (35 bps move, still Normal macro regime):
-    //    causal gate suppresses ERE & OBI and raises pattern_changed for immediate rebalance.
+    //    causal gate routes strictly to volatile-native OBI engines and raises pattern_changed.
     let t_hi = t0 + 40_000;
     g.on_spot("BTC", dec!(60210), t_hi);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
@@ -1692,24 +1693,27 @@ fn causal_high_vol_routing_gate_suppresses_ere_and_obi_at_30bps() {
         "crossing >= 30 bps causal high-vol gate must raise pattern_changed"
     );
     let gated_pool = g.smart_route_target_pool(t_hi);
+    assert!(gated_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(gated_pool.contains(&"obi_velocity_5m_maker"));
     assert!(!gated_pool.contains(&"elevated_range_expand_maker"));
-    assert!(!gated_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(gated_pool.contains(&"ask_exhaustion_5m_maker"));
-    assert!(gated_pool.contains(&"elevated_vol_breakout_maker"));
-    assert!(gated_pool.contains(&"mined_panic_flight_winner_g1_1"));
-    assert!(gated_pool.contains(&"mined_passive_panic_vacuum"));
+    assert!(!gated_pool.contains(&"ask_exhaustion_5m_maker"));
+    assert!(!gated_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(!gated_pool.contains(&"mined_panic_flight_winner_g1_1"));
+    assert!(!gated_pool.contains(&"mined_passive_panic_vacuum"));
 
     // 3. Once the 180s window ages past the 60000/60060 prints and vol cools < 30 bps,
-    //    the gate releases cleanly and restores ERE & OBI.
+    //    the gate releases cleanly and restores the full pool.
     let t_cool = t0 + 230_000;
     g.on_spot("BTC", dec!(60210), t_cool - 10_000);
     g.on_spot("BTC", dec!(60215), t_cool);
     g.tick(t_cool);
     assert!(
         g.take_pattern_changed(),
-        "cooling < 30 bps must raise pattern_changed to restore ERE & OBI"
+        "cooling < 30 bps must raise pattern_changed to restore full pool"
     );
     let restored_pool = g.smart_route_target_pool(t_cool);
     assert!(restored_pool.contains(&"elevated_range_expand_maker"));
     assert!(restored_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(restored_pool.contains(&"obi_velocity_5m_maker"));
+    assert!(restored_pool.contains(&"ask_exhaustion_5m_maker"));
 }

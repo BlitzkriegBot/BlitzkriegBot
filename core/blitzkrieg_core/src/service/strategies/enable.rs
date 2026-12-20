@@ -1020,6 +1020,7 @@ mod auto_route_tests {
                 "elevated_vol_breakout_maker",
                 "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
+                "obi_velocity_5m_maker",
                 "mid_snapback_5m_maker",
                 "beta_diverge_5m_maker",
                 "mined_mid_spot_accel",
@@ -1054,6 +1055,7 @@ mod auto_route_tests {
         assert!(en1.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(en1.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en1.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(en1.contains(&"obi_velocity_5m_maker".to_string()));
         assert!(en1.contains(&"mined_custom_test_maker".to_string()));
         assert!(!en1.contains(&"mid_snapback_5m_maker".to_string()));
         assert!(!en1.contains(&"beta_diverge_5m_maker".to_string()));
@@ -1076,6 +1078,7 @@ mod auto_route_tests {
         assert!(!en2.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(!en2.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(!en2.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(!en2.contains(&"obi_velocity_5m_maker".to_string()));
         assert!(!en2.contains(&"mined_custom_test_maker".to_string()));
         assert!(!en2.contains(&"panic_dual_5m_maker".to_string()));
         assert!(!en2.contains(&"pair_tight_5m_maker".to_string()));
@@ -1096,8 +1099,9 @@ mod auto_route_tests {
         assert!(en_elev.contains(&"ask_exhaustion_5m_maker".to_string()));
         assert!(en_elev.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(en_elev.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(en_elev.contains(&"obi_velocity_5m_maker".to_string()));
+        assert!(en_elev.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en_elev.contains(&"mined_custom_test_maker".to_string()));
-        assert!(!en_elev.contains(&"vol_squeeze_5m_maker".to_string()));
 
         // Once the 1h window cools (>3600s), feed a fresh flat spot tick and tick -> recovers back to Normal!
         core.spot_panic_guard
@@ -1108,6 +1112,7 @@ mod auto_route_tests {
         assert!(en3.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(en3.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en3.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(en3.contains(&"obi_velocity_5m_maker".to_string()));
         assert!(en3.contains(&"mined_custom_test_maker".to_string()));
         assert!(!en3.contains(&"reversion_fade_5m_maker".to_string()));
         assert!(!en3.contains(&"panic_dual_5m_maker".to_string()));
@@ -1122,6 +1127,7 @@ mod auto_route_tests {
         assert!(!en4.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(!en4.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(!en4.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(!en4.contains(&"obi_velocity_5m_maker".to_string()));
         assert!(!en4.contains(&"mined_custom_test_maker".to_string()));
         assert!(en4.contains(&"cross_venue_arb".to_string()));
     }
@@ -1142,6 +1148,7 @@ mod auto_route_tests {
                 "elevated_vol_breakout_maker",
                 "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
+                "obi_velocity_5m_maker",
                 "mid_snapback_5m_maker",
                 "beta_diverge_5m_maker",
                 "mined_mid_spot_accel",
@@ -1172,6 +1179,7 @@ mod auto_route_tests {
         assert!(preview_normal.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(preview_normal.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"obi_velocity_5m_maker".to_string()));
         assert!(preview_normal.contains(&"mined_custom_test_maker".to_string()));
         assert!(!preview_normal.contains(&"mid_snapback_5m_maker".to_string()));
         assert!(!preview_normal.contains(&"beta_diverge_5m_maker".to_string()));
@@ -1195,8 +1203,9 @@ mod auto_route_tests {
         assert!(preview_elev.contains(&"ask_exhaustion_5m_maker".to_string()));
         assert!(preview_elev.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(preview_elev.contains(&"obi_pressure_5m_maker".to_string()));
+        assert!(preview_elev.contains(&"obi_velocity_5m_maker".to_string()));
+        assert!(preview_elev.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(preview_elev.contains(&"mined_custom_test_maker".to_string()));
-        assert!(!preview_elev.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"passive_market_maker".to_string()));
         assert!(!preview_elev.contains(&"elevated_dual_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"elevated_snr_5m_maker".to_string()));

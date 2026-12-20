@@ -1681,6 +1681,7 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
     assert!(calm_pool.contains(&"elevated_range_expand_maker"));
     assert!(calm_pool.contains(&"obi_pressure_5m_maker"));
     assert!(calm_pool.contains(&"obi_pressure_5m_passive_maker"));
+    assert!(calm_pool.contains(&"obi_velocity_5m_maker"));
     assert!(calm_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(calm_pool.contains(&"elevated_vol_breakout_maker"));
 
@@ -1719,5 +1720,6 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
     let restored_pool = g.smart_route_target_pool(t_cool);
     assert!(restored_pool.contains(&"elevated_range_expand_maker"));
     assert!(restored_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(restored_pool.contains(&"obi_velocity_5m_maker"));
     assert!(restored_pool.contains(&"ask_exhaustion_5m_maker"));
 }

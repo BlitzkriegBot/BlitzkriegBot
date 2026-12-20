@@ -91,9 +91,9 @@ impl PatternState {
 }
 
 /// Strictly causal 3-minute cross-asset volatility ceiling (bps) above which
-/// range-expansion and OBI-pressure makers are suppressed from auto-routing
-/// (45.77h A/B verified: flips `elevated_range_expand_maker` from -$1.28 to
-/// +$3.04 and lifts `obi_pressure_5m_maker` from +$9.24 to +$13.32).
+/// Smart Routing switches from the full balanced pool to the volatile-native
+/// orderbook-imbalance engines (`obi_pressure_5m_maker`, `obi_velocity_5m_maker`),
+/// suppressing range-edge strategies that bleed under sharp volatility expansion.
 pub const HIGH_VOL_ROUTING_GATE_BPS: f64 = 30.0;
 
 impl SpotPanicGuard {

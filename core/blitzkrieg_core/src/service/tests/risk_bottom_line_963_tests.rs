@@ -1595,15 +1595,17 @@ fn tiered_quant_sizing_uses_total_equity_allows_kelly_upside_and_respects_probat
     );
 
     // 3. Admitted Probation strategy applies 0.25x throttle and is NOT clobbered back to min_shares=10.
+    // Use 24 shares so the 0.25x target (6.0) stays above Polymarket's 5-share venue floor.
     c.lifecycle_registry.admit("late_drift_5m_maker");
-    let mut prob_req = fault_order_on("tok-prob", "BTC", "up", dec!(0.55), dec!(10), "prob-sz");
+    let mut prob_req = fault_order_on("tok-prob", "BTC", "up", dec!(0.55), dec!(24), "prob-sz");
     prob_req.mode = FillPolicy::Maker;
     prob_req.strategy = "late_drift_5m_maker".into();
     prob_req.round_slot = slot;
     assert!(c.apply_tiered_quant_sizing(&mut prob_req, "late_drift_5m_maker", 100, true, t_now));
-    assert!(
-        prob_req.size < dec!(10),
-        "probation throttle must downsize below default min_shares=10, got {}",
+    assert_eq!(
+        prob_req.size,
+        dec!(8.10),
+        "probation throttle must downsize 24 -> 8.10 shares without clobbering back to min_shares=10, got {}",
         prob_req.size
     );
 }

@@ -1053,7 +1053,7 @@ mod auto_route_tests {
         let en1 = core.enabled_strategy_names();
         assert!(en1.contains(&"ask_exhaustion_5m_maker".to_string()));
         assert!(en1.contains(&"elevated_vol_breakout_maker".to_string()));
-        assert!(en1.contains(&"vol_squeeze_5m_maker".to_string()));
+        assert!(!en1.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en1.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(en1.contains(&"obi_velocity_5m_maker".to_string()));
         assert!(en1.contains(&"mined_custom_test_maker".to_string()));
@@ -1100,7 +1100,7 @@ mod auto_route_tests {
         assert!(en_elev.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(en_elev.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(en_elev.contains(&"obi_velocity_5m_maker".to_string()));
-        assert!(en_elev.contains(&"vol_squeeze_5m_maker".to_string()));
+        assert!(!en_elev.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en_elev.contains(&"mined_custom_test_maker".to_string()));
 
         // Once the 1h window cools (>3600s), feed a fresh flat spot tick and tick -> recovers back to Normal!
@@ -1110,7 +1110,7 @@ mod auto_route_tests {
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"ask_exhaustion_5m_maker".to_string()));
         assert!(en3.contains(&"elevated_vol_breakout_maker".to_string()));
-        assert!(en3.contains(&"vol_squeeze_5m_maker".to_string()));
+        assert!(!en3.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(en3.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(en3.contains(&"obi_velocity_5m_maker".to_string()));
         assert!(en3.contains(&"mined_custom_test_maker".to_string()));
@@ -1177,7 +1177,7 @@ mod auto_route_tests {
         assert_eq!(preview_normal, applied_normal.target_strategies);
         assert!(preview_normal.contains(&"ask_exhaustion_5m_maker".to_string()));
         assert!(preview_normal.contains(&"elevated_vol_breakout_maker".to_string()));
-        assert!(preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
+        assert!(!preview_normal.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(preview_normal.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(preview_normal.contains(&"obi_velocity_5m_maker".to_string()));
         assert!(preview_normal.contains(&"mined_custom_test_maker".to_string()));
@@ -1204,7 +1204,7 @@ mod auto_route_tests {
         assert!(preview_elev.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(preview_elev.contains(&"obi_pressure_5m_maker".to_string()));
         assert!(preview_elev.contains(&"obi_velocity_5m_maker".to_string()));
-        assert!(preview_elev.contains(&"vol_squeeze_5m_maker".to_string()));
+        assert!(!preview_elev.contains(&"vol_squeeze_5m_maker".to_string()));
         assert!(preview_elev.contains(&"mined_custom_test_maker".to_string()));
         assert!(!preview_elev.contains(&"passive_market_maker".to_string()));
         assert!(!preview_elev.contains(&"elevated_dual_5m_maker".to_string()));

@@ -722,16 +722,18 @@ impl SpotPanicGuard {
     }
 
     /// Canonical asset-agnostic strategy pool routed by macro regime (#799 / #803 / #808 / v0.4.6 HF):
-    /// 8 empirically verified +EV, high-WR, low-correlation Maker strategies
-    /// (adds orthogonal `obi_velocity_5m_maker` and retains `vol_squeeze_5m_maker` in `Elevated`).
-    /// - `Normal` / `Elevated`: all 8 winners (high-vol/panic makers self-gate on vol60/drop25;
-    ///   `MarketPattern::Trending` still suppresses `vol_squeeze_5m_maker` via `filter_pool_by_pattern`).
+    /// 7 empirically verified +EV, high-WR, low-correlation Maker strategies
+    /// (keeps orthogonal `obi_velocity_5m_maker` from #833 and removes
+    /// `vol_squeeze_5m_maker` from default auto-routing after 45.77h A/B showed
+    /// it cannibalized `ask_exhaustion_5m_maker` even as True Maker).
+    /// - `Normal` / `Elevated`: all 7 active winners (high-vol/panic makers self-gate on vol60/drop25;
+    ///   causal `vol_180s_bps >= 30.0` bps gate in `pattern.rs` suppresses `elevated_range_expand_maker`
+    ///   and `obi_pressure_5m_maker`).
     /// - `Panic`: empty pool (fail-closed).
     /// - `Unsure`: empty pool (fail-closed).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
             SpotPanicLevel::Normal | SpotPanicLevel::Elevated => vec![
-                "vol_squeeze_5m_maker",
                 "obi_pressure_5m_maker",
                 "obi_velocity_5m_maker",
                 "ask_exhaustion_5m_maker",
@@ -1015,10 +1017,10 @@ impl SpotPanicGuard {
     /// Live Smart Routing pool combining macro `SpotPanicLevel` and
     /// microstructure `MarketPattern` (#799 / #803 / #808 / HF routing):
     /// - `Unsure` / `Panic`: strict macro fail-closed empty pool.
-    /// - `Normal` / `Elevated`: all 8 verified +EV orthogonal Makers (retaining
-    ///   `vol_squeeze_5m_maker` across `Elevated` / micro-vol and adding
-    ///   `obi_velocity_5m_maker`), then filtered by `MarketPattern` (`Trending`
-    ///   still suppresses `vol_squeeze_5m_maker`; `ThinBookStress` keeps
+    /// - `Normal` / `Elevated`: 7 active verified +EV orthogonal Makers
+    ///   (including `obi_velocity_5m_maker`; `vol_squeeze_5m_maker` excluded
+    ///   from default auto-routing), then filtered by `MarketPattern` and the
+    ///   causal `vol_180s_bps >= 30.0` bps gate (`ThinBookStress` keeps
     ///   defensive `obi_pressure_5m_maker` only).
     pub fn smart_route_target_pool(&self, _now_ms: i64) -> Vec<&'static str> {
         match self.level() {

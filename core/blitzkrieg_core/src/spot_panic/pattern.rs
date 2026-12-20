@@ -74,6 +74,7 @@ pub(super) struct PatternState {
     pub(super) reason: String,
     pub(super) hold_until_ms: i64,
     pub(super) changed: bool,
+    pub(super) high_vol_gated: bool,
 }
 
 impl PatternState {
@@ -84,9 +85,16 @@ impl PatternState {
             reason: "balanced_default".to_string(),
             hold_until_ms: 0,
             changed: false,
+            high_vol_gated: false,
         }
     }
 }
+
+/// Strictly causal 3-minute cross-asset volatility ceiling (bps) above which
+/// range-expansion and OBI-pressure makers are suppressed from auto-routing
+/// (45.77h A/B verified: flips `elevated_range_expand_maker` from -$1.28 to
+/// +$3.04 and lifts `obi_pressure_5m_maker` from +$9.24 to +$13.32).
+pub const HIGH_VOL_ROUTING_GATE_BPS: f64 = 30.0;
 
 impl SpotPanicGuard {
     /// Current hysteresis-stabilized microstructure pattern.
@@ -153,9 +161,15 @@ impl SpotPanicGuard {
         if matches!(self.level(), SpotPanicLevel::Panic | SpotPanicLevel::Unsure) {
             self.pattern_state.active = MarketPattern::Balanced;
             self.pattern_state.hold_until_ms = 0;
+            self.pattern_state.high_vol_gated = false;
             return;
         }
         let metrics = self.compute_pattern_metrics(now_ms);
+        let next_high_vol = metrics.vol_180s_bps >= HIGH_VOL_ROUTING_GATE_BPS;
+        if next_high_vol != self.pattern_state.high_vol_gated {
+            self.pattern_state.high_vol_gated = next_high_vol;
+            self.pattern_state.changed = true;
+        }
         let (candidate, conf, reason) = self.classify_raw_pattern(&metrics);
         let prev = self.pattern_state.active;
         if candidate == prev {
@@ -181,7 +195,7 @@ impl SpotPanicGuard {
     /// - `ThinBookStress`: defensive `obi_pressure_5m_maker` only
     pub(super) fn filter_pool_by_pattern(&self, pool: Vec<&'static str>) -> Vec<&'static str> {
         // ponytail: fixed pattern->strategy allow/suppress table; move to config only if live tuning demands it.
-        match self.market_pattern() {
+        let mut filtered: Vec<&'static str> = match self.market_pattern() {
             MarketPattern::Balanced
             | MarketPattern::VolSqueeze
             | MarketPattern::ChopWhipsaw
@@ -194,7 +208,12 @@ impl SpotPanicGuard {
                 .into_iter()
                 .filter(|&s| s == "obi_pressure_5m_maker")
                 .collect(),
+        };
+        if self.pattern_state.high_vol_gated {
+            filtered
+                .retain(|&s| !matches!(s, "elevated_range_expand_maker" | "obi_pressure_5m_maker"));
         }
+        filtered
     }
 
     fn compute_pattern_metrics(&self, now_ms: i64) -> MarketPatternMetrics {

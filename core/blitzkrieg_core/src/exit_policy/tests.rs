@@ -84,10 +84,10 @@ fn official_is_never_cheaper_than_legacy_conservative_default_direction() {
 #[test]
 fn holder_view_flattens_the_stop_at_the_wide_width() {
     let cfg = ExitConfig::default();
-    // Factory default: holder percentage stop is 80% (balanced whipsaw guards on);
+    // Factory default: holder percentage stop is 60% (calibrated via 45.77h A/B);
     // non-holder base remains 12% alongside floor_stop_price = 0.15.
     assert_eq!(cfg.holder_stop_pct, HOLDS_STOP_PCT);
-    assert_eq!(cfg.holder_stop_pct, dec!(80));
+    assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.stop_loss_pct, dec!(12));
 
@@ -1010,8 +1010,8 @@ fn exit_readout_carries_the_maker_first_gate() {
     );
     assert_eq!(
         e.get("holderStopPct"),
-        Some(&serde_json::json!(80.0)),
-        "holderStopPct defaults to 80% stop"
+        Some(&serde_json::json!(60.0)),
+        "holderStopPct defaults to 60% stop"
     );
     assert_eq!(
         e.get("floorStopPrice"),
@@ -1046,7 +1046,7 @@ fn factory_default_exit_toggles_are_enabled() {
     let cfg = ExitConfig::default();
     assert!(cfg.trailing_enabled);
     assert!(cfg.strategy_exit_maker_first);
-    assert_eq!(cfg.holder_stop_pct, dec!(80));
+    assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.exit_grace_sec, 15);
     assert_eq!(cfg.stop_max_spread, dec!(0.05));
     assert!(cfg.stop_require_spot_flip);
@@ -1233,9 +1233,9 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
 
 #[test]
 fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_stop() {
-    // Default holder_view uses 80% stop (floor=0, ceiling=0): holds through -47.1% dip, cuts at -81.2%.
+    // Default holder_view uses 60% stop (floor=0, ceiling=0): holds through -47.1% dip, cuts at -81.2%.
     let default_hv = ExitConfig::default().holder_view();
-    assert_eq!(default_hv.stop_loss_pct, dec!(80));
+    assert_eq!(default_hv.stop_loss_pct, dec!(60));
     assert_eq!(default_hv.floor_stop_price, Decimal::ZERO);
     let st_hi = ExitState::new(dec!(0.85), 0);
     let b_51 = book(0.51, 0.52);
@@ -1253,7 +1253,7 @@ fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_st
             cfg: &default_hv,
         })
         .is_none(),
-        "default 80% holder_view must hold through -47.1% dip"
+        "default 60% holder_view must hold through -47.1% dip"
     );
     assert_eq!(
         decide_exit(ExitTickInput {
@@ -1268,7 +1268,7 @@ fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_st
         })
         .map(|d| d.reason),
         Some(ExitReason::StopLoss),
-        "default 80% holder_view must cut at -81.2% dip"
+        "default 60% holder_view must cut at -81.2% dip"
     );
 
     // Explicit operator override holder_stop_pct = 40% still cuts $0.85 at $0.51.
@@ -1869,7 +1869,7 @@ fn whipsaw_ratchet_filters_flicker_and_tightens_holder_stop() {
     });
     assert!(v_no_stop.is_none());
 
-    // At -52% (0.24): breaches 50% cap (even though holder_stop_pct is 80%) -> StopLoss.
+    // At -52% (0.24): breaches 50% cap (even though holder_stop_pct is 60%) -> StopLoss.
     let v_stop_1 = decide_exit(ExitTickInput {
         entry_price: entry,
         book: Some(&book(0.24, 0.26)),

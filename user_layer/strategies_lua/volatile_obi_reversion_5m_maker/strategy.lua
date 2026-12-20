@@ -1,7 +1,7 @@
 -- volatile_obi_reversion_5m_maker — Volatile-native OBI Mean-Reversion 5m (passive post-only Maker).
--- Orthogonal microstructure alpha: rests passively at best bid in 0.34-0.56 during 45-200s
--- left when a sharp 15s spot overshoot (>= 8 bps against direction) snaps back (>= 2.5 bps
--- over 5s) into a rebuilding top-3 L2 bid wall (OBI >= +0.65, opp OBI <= -0.50, depth >= 300).
+-- Orthogonal microstructure alpha: rests passively at best bid in 0.30-0.50 during 40-220s
+-- left when a sharp 15s spot overshoot (>= 5.5 bps against direction) snaps back (>= 1.8 bps
+-- over 5s) into a rebuilding top-3 L2 bid wall (OBI >= +0.50, opp OBI <= -0.40, depth >= 180).
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -322,15 +322,15 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.34)
-    local max_px = num_param(params, "max_px", 0.56)
-    local min_tl = int_param_num(params, "min_time_left", 45)
-    local max_tl = int_param_num(params, "max_time_left", 200)
-    local min_obi = num_param(params, "min_obi", 0.65)
-    local max_opp_obi = num_param(params, "max_opp_obi", -0.50)
-    local min_bid_depth = num_param(params, "min_bid_depth", 300.0)
-    local min_overshoot_15s = num_param(params, "min_overshoot_15s_bps", 8.0)
-    local min_snapback_5s = num_param(params, "min_snapback_5s_bps", 2.5)
+    local min_px = num_param(params, "min_px", 0.30)
+    local max_px = num_param(params, "max_px", 0.50)
+    local min_tl = int_param_num(params, "min_time_left", 40)
+    local max_tl = int_param_num(params, "max_time_left", 220)
+    local min_obi = num_param(params, "min_obi", 0.50)
+    local max_opp_obi = num_param(params, "max_opp_obi", -0.40)
+    local min_bid_depth = num_param(params, "min_bid_depth", 180.0)
+    local min_overshoot_15s = num_param(params, "min_overshoot_15s_bps", 5.5)
+    local min_snapback_5s = num_param(params, "min_snapback_5s_bps", 1.8)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")

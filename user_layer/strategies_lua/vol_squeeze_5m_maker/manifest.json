@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "e4d9153c415c8262f40b5d4dc02fc75b6f5998f64b8eed51584cd021e5f19754",
+  "sha256": "fc373de2b5b3ce75c39ca5ce666e414c21b1d644e8a243c61c8dc788bece606d",
   "author": "BlitzkriegBot",
-  "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.74 when prior 40s spot range coils <= 7 bps and latest 5s breaks out >= 5 bps past the coil band with tight spread and non-hostile L2 OBI.",
+  "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.62 when prior 40s spot range coils <= 5.5 bps and latest 5s breaks out >= 6.5 bps past the coil band with tight spread and non-hostile L2 OBI (>= 0.0).",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -30,8 +30,8 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.74",
-      "min": "0.60",
+      "default": "0.62",
+      "min": "0.55",
       "max": "0.85"
     },
     "min_time_left": {
@@ -48,19 +48,19 @@
     },
     "max_coil_range_bps": {
       "type": "decimal",
-      "default": "7.0",
+      "default": "5.5",
       "min": "3.0",
       "max": "15.0"
     },
     "min_breakout_bps": {
       "type": "decimal",
-      "default": "5.0",
+      "default": "6.5",
       "min": "2.5",
       "max": "15.0"
     },
     "min_obi": {
       "type": "decimal",
-      "default": "-0.20",
+      "default": "0.0",
       "min": "-0.60",
       "max": "0.40"
     },

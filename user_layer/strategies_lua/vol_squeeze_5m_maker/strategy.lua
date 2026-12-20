@@ -1,8 +1,8 @@
 -- vol_squeeze_5m_maker — Volatility Compression-to-Expansion Squeeze Breakout 5m.
 -- Orthogonal regime-transition alpha: monitors a 40s prior spot compression band
--- (t-45s..t-5s range <= 7 bps). Fires ONLY when dead-quiet compression breaks out
--- decisively (>= 5 bps beyond prior 40s high/low) in the 0.48-0.74 zone with tight
--- spread (<= 0.02) and non-hostile top-3 L2 OBI (>= -0.20).
+-- (t-45s..t-5s range <= 5.5 bps). Fires ONLY when dead-quiet compression breaks out
+-- decisively (>= 6.5 bps beyond prior 40s high/low) in the 0.48-0.62 zone with tight
+-- spread (<= 0.02) and non-hostile top-3 L2 OBI (>= 0.0).
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -355,12 +355,12 @@ function bk_evaluate()
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.48)
-    local max_px = num_param(params, "max_px", 0.74)
+    local max_px = num_param(params, "max_px", 0.62)
     local min_tl = int_param_num(params, "min_time_left", 60)
     local max_tl = int_param_num(params, "max_time_left", 250)
-    local max_coil = num_param(params, "max_coil_range_bps", 7.0)
-    local min_brk = num_param(params, "min_breakout_bps", 5.0)
-    local min_obi = num_param(params, "min_obi", -0.20)
+    local max_coil = num_param(params, "max_coil_range_bps", 5.5)
+    local min_brk = num_param(params, "min_breakout_bps", 6.5)
+    local min_obi = num_param(params, "min_obi", 0.0)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")

@@ -2,9 +2,9 @@
   "version": 2,
   "name": "vol_squeeze_5m_maker",
   "id": "vol_squeeze_5m_maker",
-  "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.74 when prior 40s spot range coils <= 7 bps and latest 5s breaks out >= 5 bps beyond the compression band.",
+  "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.62 when prior 40s spot range coils <= 5.5 bps and latest 5s breaks out >= 6.5 bps beyond the compression band.",
   "meta": {
-    "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.74 when prior 40s spot range coils <= 7 bps and latest 5s breaks out >= 5 bps beyond the compression band.",
+    "description": "Volatility Compression-to-Expansion Squeeze Breakout 5m: enters 0.48-0.62 when prior 40s spot range coils <= 5.5 bps and latest 5s breaks out >= 6.5 bps beyond the compression band.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": false,
@@ -29,7 +29,7 @@
     {
       "id": "c_px_max",
       "type": "condition",
-      "params": { "field": "tick.price", "op": "<=", "value": 0.74 }
+      "params": { "field": "tick.price", "op": "<=", "value": 0.62 }
     },
     { "id": "gate_and", "type": "logic_and", "params": {} },
     { "id": "act_buy", "type": "action_buy", "params": { "budget_ratio": 0.05 } }

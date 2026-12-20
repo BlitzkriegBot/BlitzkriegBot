@@ -1,8 +1,8 @@
 -- obi_pressure_5m_passive_maker — Pure L2 Top-3 Orderbook Imbalance Microstructure 5m (passive post-only Maker).
--- Orthogonal microstructure alpha: rests passively at best bid in 0.36-0.50 when
--- top-3 L2 bid wall overwhelms asks on the target leg (top3 OBI >= +0.85,
--- top3 bid_depth >= 400) while the opposite binary leg simultaneously shows
--- ask-wall dominance (opp top3 OBI <= -0.70) and 5s spot is non-adverse.
+-- Orthogonal microstructure alpha: rests passively at best bid in extreme-conviction 0.42-0.52 when
+-- top-3 L2 bid wall overwhelmingly dominates asks (top3 OBI >= +0.92,
+-- top3 bid_depth >= 600) while the opposite binary leg simultaneously shows
+-- ask-wall dominance (opp top3 OBI <= -0.85) and strong 5s spot confirms (>= +3.0 bps).
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -323,14 +323,14 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.36)
-    local max_px = num_param(params, "max_px", 0.50)
+    local min_px = num_param(params, "min_px", 0.42)
+    local max_px = num_param(params, "max_px", 0.52)
     local min_tl = int_param_num(params, "min_time_left", 45)
     local max_tl = int_param_num(params, "max_time_left", 180)
-    local min_obi = num_param(params, "min_obi", 0.85)
-    local max_opp_obi = num_param(params, "max_opp_obi", -0.70)
-    local min_bid_depth = num_param(params, "min_bid_depth", 400.0)
-    local min_r5 = num_param(params, "min_r5_bps", 1.5)
+    local min_obi = num_param(params, "min_obi", 0.92)
+    local max_opp_obi = num_param(params, "max_opp_obi", -0.85)
+    local min_bid_depth = num_param(params, "min_bid_depth", 600.0)
+    local min_r5 = num_param(params, "min_r5_bps", 3.0)
     local max_spread = num_param(params, "max_spread", 0.02)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")

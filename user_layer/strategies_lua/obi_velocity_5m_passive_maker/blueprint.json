@@ -2,9 +2,9 @@
   "version": 2,
   "name": "obi_velocity_5m_passive_maker",
   "id": "obi_velocity_5m_passive_maker",
-  "description": "L2 Orderbook Imbalance Velocity (ΔOBI) 5m (passive post-only Maker): rests passively at best bid in 0.32-0.50 during 45-200s left when top-3 OBI surges >= +0.55 over ~2s into bid-wall dominance (OBI >= +0.75, opp OBI <= -0.55, bid depth >= 300) with aligned 5s/10s spot momentum.",
+  "description": "L2 Orderbook Imbalance Velocity (ΔOBI) 5m (passive post-only Maker): rests passively at best bid in non-overlapping deep-value 0.22-0.31 during 45-200s left when top-3 OBI surges >= +0.55 over ~2s into bid-wall dominance (OBI >= +0.75, opp OBI <= -0.55, bid depth >= 300) with aligned 5s/10s spot momentum.",
   "meta": {
-    "description": "L2 Orderbook Imbalance Velocity (ΔOBI) 5m (passive post-only Maker): rests passively at best bid in 0.32-0.50 during 45-200s left when top-3 OBI surges >= +0.55 over ~2s into bid-wall dominance (OBI >= +0.75, opp OBI <= -0.55, bid depth >= 300) with aligned 5s/10s spot momentum.",
+    "description": "L2 Orderbook Imbalance Velocity (ΔOBI) 5m (passive post-only Maker): rests passively at best bid in non-overlapping deep-value 0.22-0.31 during 45-200s left when top-3 OBI surges >= +0.55 over ~2s into bid-wall dominance (OBI >= +0.75, opp OBI <= -0.55, bid depth >= 300) with aligned 5s/10s spot momentum.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": false,
@@ -24,12 +24,12 @@
     {
       "id": "c_px_min",
       "type": "condition",
-      "params": { "field": "tick.price", "op": ">=", "value": 0.32 }
+      "params": { "field": "tick.price", "op": ">=", "value": 0.22 }
     },
     {
       "id": "c_px_max",
       "type": "condition",
-      "params": { "field": "tick.price", "op": "<=", "value": 0.50 }
+      "params": { "field": "tick.price", "op": "<=", "value": 0.31 }
     },
     { "id": "gate_and", "type": "logic_and", "params": {} },
     { "id": "act_buy", "type": "action_buy", "params": { "budget_ratio": 0.05 } }

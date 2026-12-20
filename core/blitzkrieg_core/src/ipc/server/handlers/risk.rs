@@ -377,6 +377,23 @@ pub(crate) async fn handle_risk(
                 Err(e) => Err((Failure::INVALID_PARAMS, e.to_string(), None)),
             }
         }
+        method::RISK_SOUL_STATUS => {
+            let account = params
+                .get("accountId")
+                .or_else(|| params.get("account"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| crate::model::default_account_id().to_string());
+            let c = core.lock().await;
+            let snap = c.soul_status(&account);
+            Ok(serde_json::json!({
+                "version": crate::schema::PROTOCOL_VERSION,
+                "accountId": account,
+                "soul": snap,
+            }))
+        }
         method::RISK_REJECTIONS => {
             let account = params
                 .get("accountId")

@@ -267,6 +267,7 @@ pub const METHODS: &[MethodSpec] = &[
     write(method::RISK_SET_EXIT),
     read(method::RISK_TRADING_WINDOWS_GET),
     write(method::RISK_TRADING_WINDOWS_SET),
+    read(method::RISK_SOUL_STATUS),
     read(method::RISK_REJECTIONS),
     write(method::ROUND_DURATION_SET),
     write(method::MARKET_PLUGIN_SET),

@@ -1494,6 +1494,30 @@ mod tests {
     }
 
     #[test]
+    fn soul_status_view_deserializes_kernel_payload() {
+        let raw = serde_json::json!({
+            "soulVersion": "soul-v1-2026-12-20",
+            "riskFingerprint": "0123456789abcdef",
+            "coldStartActive": true,
+            "closedTradesObserved": 4,
+            "coldStartMinClosedTrades": 30,
+            "coldStartMaxOrderUsd": "5.00",
+            "effectiveSingleOrderCapUsd": "5.00",
+            "maxSingleOrderUsdCeiling": "100.00",
+            "maxCombinedHedgeCostCeiling": "1.38",
+            "activeCombinedHedgeCostCap": "1.38",
+            "minHedgeReservePct": "0.15",
+            "activeHedgeReservePct": "0.15"
+        });
+        let view: SoulStatusView = serde_json::from_value(raw).expect("SoulStatusView parses");
+        assert_eq!(view.soul_version, "soul-v1-2026-12-20");
+        assert_eq!(view.risk_fingerprint, "0123456789abcdef");
+        assert!(view.cold_start_active);
+        assert_eq!(view.closed_trades_observed, 4);
+        assert!((view.effective_single_order_cap_usd - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn rejected_order_view_deserializes_kernel_payload() {
         let raw = serde_json::json!({
             "timestampMs": 1_700_000_000_000_i64,
@@ -1513,6 +1537,36 @@ mod tests {
         assert_eq!(view.code, "KillSwitchActive");
         assert!((view.price - 0.52).abs() < 1e-6);
     }
+}
+
+/// Shared UI/TUI view of the kernel's `risk.soulStatus` baseline and fingerprint.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoulStatusView {
+    #[serde(default)]
+    pub soul_version: String,
+    #[serde(default)]
+    pub risk_fingerprint: String,
+    #[serde(default)]
+    pub cold_start_active: bool,
+    #[serde(default)]
+    pub closed_trades_observed: u64,
+    #[serde(default)]
+    pub cold_start_min_closed_trades: u64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub cold_start_max_order_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub effective_single_order_cap_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub max_single_order_usd_ceiling: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub max_combined_hedge_cost_ceiling: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub active_combined_hedge_cost_cap: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub min_hedge_reserve_pct: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub active_hedge_reserve_pct: f64,
 }
 
 /// Shared UI/TUI view of one entry returned by `risk.rejections`.

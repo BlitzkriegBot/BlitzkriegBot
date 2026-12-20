@@ -57,8 +57,10 @@ impl Core {
         now_ms: i64,
         entry_gates: bool,
     ) -> CoreResult<PlaceOutcome> {
+        let req_audit = req.clone();
         let outcome = self.place_gated(req, maker_timeout_ms, now_ms, entry_gates);
         if let Err(e) = &outcome {
+            self.rejection_log.record(&req_audit, e, now_ms);
             self.note_error(e, now_ms);
         }
         // Replay fast path: a placed order is a live order — the escalation
@@ -67,6 +69,20 @@ impl Core {
             self.fast_path.fast_orders_dirty = true;
         }
         outcome
+    }
+
+    /// Structured recent order rejections (newest first), optionally scoped to one account.
+    pub fn recent_rejections(
+        &self,
+        limit: usize,
+        account_id: Option<&str>,
+    ) -> Vec<crate::risk::rejection_log::RejectedOrderRecord> {
+        self.rejection_log.recent(limit, account_id)
+    }
+
+    /// Monotonic count of all order rejections recorded in this process.
+    pub fn total_rejections_recorded(&self) -> u64 {
+        self.rejection_log.total_recorded()
     }
 
     /// E28 (§9.2, G5): a CLOSE is inventory-bound — the open position for a

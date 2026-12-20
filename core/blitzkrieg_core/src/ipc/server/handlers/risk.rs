@@ -377,6 +377,28 @@ pub(crate) async fn handle_risk(
                 Err(e) => Err((Failure::INVALID_PARAMS, e.to_string(), None)),
             }
         }
+        method::RISK_REJECTIONS => {
+            let account = params
+                .get("accountId")
+                .or_else(|| params.get("account"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let limit = params
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(50);
+            let c = core.lock().await;
+            let rejections = c.recent_rejections(limit, account.as_deref());
+            Ok(serde_json::json!({
+                "version": crate::schema::PROTOCOL_VERSION,
+                "accountId": account,
+                "totalRecorded": c.total_rejections_recorded(),
+                "rejections": rejections,
+            }))
+        }
         _ => unreachable!("family handler called with a verb of another family"),
     }
 }

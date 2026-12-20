@@ -1080,6 +1080,7 @@ impl Core {
             account_gates: HashMap::new(),
             venue_halts: VenueHalts::default(),
             last_error: None,
+            rejection_log: crate::risk::rejection_log::RejectionLog::default(),
             persist_positions_failures: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             recon_dedup: crate::position_db::ReconDedupState::default(),
             boot_replayed_journal,

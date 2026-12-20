@@ -2,9 +2,9 @@
   "version": 2,
   "name": "obi_pressure_5m_passive_maker",
   "id": "obi_pressure_5m_passive_maker",
-  "description": "L2 Orderbook Imbalance Microstructure 5m (passive post-only Maker): rests passively at best bid in 0.36-0.50 during 45-180s left when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with positive 5s spot confirmation (>= +1.5 bps) and tight spread.",
+  "description": "L2 Orderbook Imbalance Microstructure 5m (passive post-only Maker): rests passively at best bid in extreme-conviction 0.42-0.52 during 45-180s left when top-3 bid wall dominates (OBI >= +0.92, opp OBI <= -0.85, bid depth >= 600) with strong 5s spot confirmation (>= +3.0 bps) and tight spread.",
   "meta": {
-    "description": "L2 Orderbook Imbalance Microstructure 5m (passive post-only Maker): rests passively at best bid in 0.36-0.50 during 45-180s left when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with positive 5s spot confirmation (>= +1.5 bps) and tight spread.",
+    "description": "L2 Orderbook Imbalance Microstructure 5m (passive post-only Maker): rests passively at best bid in extreme-conviction 0.42-0.52 during 45-180s left when top-3 bid wall dominates (OBI >= +0.92, opp OBI <= -0.85, bid depth >= 600) with strong 5s spot confirmation (>= +3.0 bps) and tight spread.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": false,
@@ -24,12 +24,12 @@
     {
       "id": "c_px_min",
       "type": "condition",
-      "params": { "field": "tick.price", "op": ">=", "value": 0.30 }
+      "params": { "field": "tick.price", "op": ">=", "value": 0.42 }
     },
     {
       "id": "c_px_max",
       "type": "condition",
-      "params": { "field": "tick.price", "op": "<=", "value": 0.50 }
+      "params": { "field": "tick.price", "op": "<=", "value": 0.52 }
     },
     { "id": "gate_and", "type": "logic_and", "params": {} },
     { "id": "act_buy", "type": "action_buy", "params": { "budget_ratio": 0.05 } }

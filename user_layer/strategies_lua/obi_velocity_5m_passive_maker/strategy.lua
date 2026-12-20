@@ -1,5 +1,5 @@
 -- obi_velocity_5m_passive_maker — L2 Orderbook Imbalance Velocity (ΔOBI) 5m Strategy (passive post-only Maker).
--- Orthogonal microstructure alpha: rests passively at best bid in value band (0.32-0.50) during 45-200s
+-- Orthogonal microstructure alpha: rests passively at best bid in non-overlapping deep-value band (0.22-0.31) during 45-200s
 -- left when top-3 L2 OBI surges by >= +0.55 over the last ~2s into strong bid-wall
 -- dominance (OBI >= +0.75, opp OBI <= -0.55, top-3 bid depth >= 300) with aligned
 -- 5s/10s spot confirmation (>= +1.5 / +2.0 bps) and tight spread (<= 0.02).
@@ -361,8 +361,8 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.32)
-    local max_px = num_param(params, "max_px", 0.50)
+    local min_px = num_param(params, "min_px", 0.22)
+    local max_px = num_param(params, "max_px", 0.31)
     local min_tl = int_param_num(params, "min_time_left", 45)
     local max_tl = int_param_num(params, "max_time_left", 200)
     local min_delta_obi = num_param(params, "min_delta_obi", 0.55)

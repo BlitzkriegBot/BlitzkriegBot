@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "1bc07aa62b5aba21e8f3246ca8d20aa129a5e928c580e9ad33efa5739008d238",
+  "sha256": "f92dd2baf301ae082a54f1f6c3b6c81ee5de66f24ea6e0cb5bd387d55ad5f3ba",
   "author": "BlitzkriegBot",
-  "description": "L2 Orderbook Imbalance Microstructure 5m (passive post-only Maker): rests passively at best bid in 0.36-0.50 during 45-180s left when top-3 bid wall dominates (OBI >= +0.85, opp OBI <= -0.70, bid depth >= 400) with positive 5s spot confirmation (>= +1.5 bps).",
+  "description": "L2 Orderbook Imbalance Microstructure 5m (passive post-only Maker): rests passively at best bid in extreme-conviction 0.42-0.52 during 45-180s left when top-3 bid wall dominates (OBI >= +0.92, opp OBI <= -0.85, bid depth >= 600) with strong 5s spot confirmation (>= +3.0 bps).",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -24,14 +24,14 @@
     },
     "min_px": {
       "type": "decimal",
-      "default": "0.36",
+      "default": "0.42",
       "min": "0.15",
-      "max": "0.45"
+      "max": "0.50"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.50",
-      "min": "0.35",
+      "default": "0.52",
+      "min": "0.25",
       "max": "0.85"
     },
     "min_time_left": {
@@ -48,25 +48,25 @@
     },
     "min_obi": {
       "type": "decimal",
-      "default": "0.85",
-      "min": "0.50",
-      "max": "0.95"
+      "default": "0.92",
+      "min": "0.45",
+      "max": "0.98"
     },
     "max_opp_obi": {
       "type": "decimal",
-      "default": "-0.70",
-      "min": "-0.95",
-      "max": "-0.30"
+      "default": "-0.85",
+      "min": "-0.98",
+      "max": "-0.25"
     },
     "min_bid_depth": {
       "type": "decimal",
-      "default": "400",
+      "default": "600",
       "min": "100",
       "max": "2000"
     },
     "min_r5_bps": {
       "type": "decimal",
-      "default": "1.5",
+      "default": "3.0",
       "min": "0.0",
       "max": "15.0"
     },

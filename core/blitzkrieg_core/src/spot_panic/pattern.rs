@@ -189,28 +189,91 @@ impl SpotPanicGuard {
     }
 
     /// Filters a `Normal` or `Elevated` regime pool according to the active
-    /// microstructure pattern (#799):
-    /// - `Balanced` / `VolSqueeze` / `ChopWhipsaw` / `Divergence`: keep full survivor pool
-    /// - `Trending`: suppress `vol_squeeze_5m_maker` (and `reversion_fade_5m_maker`)
-    /// - `ThinBookStress`: defensive `obi_pressure_5m_maker` only
+    /// 6 microstructure patterns plus the causal 3-minute micro-volatility gate:
+    /// - `Balanced`: 10 range/balanced Makers (suppresses coil-only `vol_squeeze_5m_maker`)
+    /// - `VolSqueeze`: activates `vol_squeeze_5m_maker` plus breakout/OBI-velocity specialists
+    /// - `Trending`: momentum, breakout, and OBI impulse specialists; suppresses reversion/squeeze/vacuum
+    /// - `ChopWhipsaw`: defensive OBI + mean-reversion + vacuum; suppresses breakouts/squeeze/flight
+    /// - `Divergence`: cross-asset dispersion OBI + reversion + exhaustion specialists
+    /// - `ThinBookStress`: defensive OBI bid-wall engines only
+    /// - `high_vol_gated` (`vol_180s_bps >= 30.0` bps): volatile-native OBI engines only
     pub(super) fn filter_pool_by_pattern(&self, pool: Vec<&'static str>) -> Vec<&'static str> {
-        // ponytail: fixed pattern->strategy allow/suppress table; move to config only if live tuning demands it.
         let mut filtered: Vec<&'static str> = match self.market_pattern() {
-            MarketPattern::Balanced
-            | MarketPattern::VolSqueeze
-            | MarketPattern::ChopWhipsaw
-            | MarketPattern::Divergence => pool,
+            MarketPattern::Balanced => pool
+                .into_iter()
+                .filter(|&s| s != "vol_squeeze_5m_maker")
+                .collect(),
+            MarketPattern::VolSqueeze => pool
+                .into_iter()
+                .filter(|&s| {
+                    matches!(
+                        s,
+                        "vol_squeeze_5m_maker"
+                            | "elevated_vol_breakout_maker"
+                            | "obi_velocity_5m_maker"
+                            | "obi_velocity_5m_passive_maker"
+                            | "ask_exhaustion_5m_maker"
+                    )
+                })
+                .collect(),
             MarketPattern::Trending => pool
                 .into_iter()
-                .filter(|&s| !matches!(s, "reversion_fade_5m_maker" | "vol_squeeze_5m_maker"))
+                .filter(|&s| {
+                    matches!(
+                        s,
+                        "elevated_vol_breakout_maker"
+                            | "elevated_range_expand_maker"
+                            | "obi_velocity_5m_maker"
+                            | "obi_velocity_5m_passive_maker"
+                            | "obi_pressure_5m_maker"
+                            | "obi_pressure_5m_passive_maker"
+                            | "mined_panic_flight_winner_g1_1"
+                    )
+                })
+                .collect(),
+            MarketPattern::ChopWhipsaw => pool
+                .into_iter()
+                .filter(|&s| {
+                    matches!(
+                        s,
+                        "obi_pressure_5m_maker"
+                            | "obi_pressure_5m_passive_maker"
+                            | "volatile_obi_reversion_5m_maker"
+                            | "ask_exhaustion_5m_maker"
+                            | "mined_passive_panic_vacuum"
+                    )
+                })
+                .collect(),
+            MarketPattern::Divergence => pool
+                .into_iter()
+                .filter(|&s| {
+                    matches!(
+                        s,
+                        "obi_pressure_5m_maker"
+                            | "obi_pressure_5m_passive_maker"
+                            | "obi_velocity_5m_maker"
+                            | "obi_velocity_5m_passive_maker"
+                            | "volatile_obi_reversion_5m_maker"
+                            | "ask_exhaustion_5m_maker"
+                    )
+                })
                 .collect(),
             MarketPattern::ThinBookStress => pool
                 .into_iter()
-                .filter(|&s| s == "obi_pressure_5m_maker")
+                .filter(|&s| matches!(s, "obi_pressure_5m_maker" | "obi_pressure_5m_passive_maker"))
                 .collect(),
         };
         if self.pattern_state.high_vol_gated {
-            filtered.retain(|&s| matches!(s, "obi_pressure_5m_maker" | "obi_velocity_5m_maker"));
+            filtered.retain(|&s| {
+                matches!(
+                    s,
+                    "obi_pressure_5m_maker"
+                        | "obi_pressure_5m_passive_maker"
+                        | "obi_velocity_5m_maker"
+                        | "obi_velocity_5m_passive_maker"
+                        | "volatile_obi_reversion_5m_maker"
+                )
+            });
         }
         filtered
     }

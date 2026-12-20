@@ -727,32 +727,30 @@ impl SpotPanicGuard {
     /// `vol_squeeze_5m_maker` from default auto-routing after 45.77h A/B showed
     /// it cannibalized `ask_exhaustion_5m_maker` even as True Maker).
     /// - `Normal` / `Elevated`: all 7 active winners (high-vol/panic makers self-gate on vol60/drop25;
-    ///   causal `vol_180s_bps >= 30.0` bps gate in `pattern.rs` suppresses `elevated_range_expand_maker`
-    ///   and `obi_pressure_5m_maker`).
+    /// - `Normal` / `Elevated`: returns the full 11-strategy canonical orthogonal Maker
+    ///   universe before microstructure pattern and causal 3-minute micro-volatility
+    ///   filtering in `pattern.rs`.
     /// - `Panic`: empty pool (fail-closed).
     /// - `Unsure`: empty pool (fail-closed).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
         match self.level() {
-            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => vec![
-                "obi_pressure_5m_maker",
-                "obi_velocity_5m_maker",
-                "ask_exhaustion_5m_maker",
-                "elevated_vol_breakout_maker",
-                "elevated_range_expand_maker",
-                "mined_panic_flight_winner_g1_1",
-                "mined_passive_panic_vacuum",
-            ],
+            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
+                Self::CANONICAL_MANAGED_STRATEGIES.to_vec()
+            }
             // Fail-closed in macro Panic and Unsure: hold flat, never force negative-EV picks.
             SpotPanicLevel::Panic | SpotPanicLevel::Unsure => Vec::new(),
         }
     }
 
     /// Full universe of canonical built-in strategies managed by automatic regime routing.
-    /// 8 verified +EV orthogonal Maker strategies in `user_layer/strategies_lua/`.
+    /// 11 verified orthogonal Maker strategies in `user_layer/strategies_lua/`.
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
+        "obi_pressure_5m_passive_maker",
         "obi_velocity_5m_maker",
+        "obi_velocity_5m_passive_maker",
+        "volatile_obi_reversion_5m_maker",
         "ask_exhaustion_5m_maker",
         "elevated_vol_breakout_maker",
         "elevated_range_expand_maker",

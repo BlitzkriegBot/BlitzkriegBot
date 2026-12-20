@@ -1,0 +1,86 @@
+{
+  "name": "volatile_obi_reversion_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "2ac588f3b0ee2c078bd630ca00edebbd3dc76f56a90a51d49693e613fa5184fc",
+  "author": "BlitzkriegBot",
+  "description": "Volatile-native OBI Mean-Reversion 5m (passive post-only Maker): rests passively at best bid in 0.34-0.56 during 45-200s left when a sharp 15s spot overshoot (>= 8 bps) begins snapping back (>= 2.5 bps over 5s) into a rebuilding top-3 L2 bid wall (OBI >= +0.65, opp OBI <= -0.50, bid depth >= 300).",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 45
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.34",
+      "min": "0.15",
+      "max": "0.45"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.56",
+      "min": "0.40",
+      "max": "0.70"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "45",
+      "min": "20",
+      "max": "150"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "200",
+      "min": "90",
+      "max": "275"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "0.65",
+      "min": "0.40",
+      "max": "0.95"
+    },
+    "max_opp_obi": {
+      "type": "decimal",
+      "default": "-0.50",
+      "min": "-0.95",
+      "max": "-0.20"
+    },
+    "min_bid_depth": {
+      "type": "decimal",
+      "default": "300",
+      "min": "100",
+      "max": "2000"
+    },
+    "min_overshoot_15s_bps": {
+      "type": "decimal",
+      "default": "8.0",
+      "min": "4.0",
+      "max": "30.0"
+    },
+    "min_snapback_5s_bps": {
+      "type": "decimal",
+      "default": "2.5",
+      "min": "1.0",
+      "max": "15.0"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.05"
+    }
+  }
+}

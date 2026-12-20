@@ -242,48 +242,40 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_8_without_duplicates() {
+fn managed_strategies_pool_reaches_11_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        8,
-        "managed_strategies should contain 8 canonical verified +EV orthogonal Maker strategies"
+        11,
+        "managed_strategies should contain 11 canonical verified orthogonal Maker strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        8,
+        11,
         "managed_strategies must not contain duplicates"
     );
-    assert!(unique.contains("vol_squeeze_5m_maker"));
-    assert!(unique.contains("obi_pressure_5m_maker"));
-    assert!(unique.contains("obi_velocity_5m_maker"));
-    assert!(unique.contains("ask_exhaustion_5m_maker"));
-    assert!(unique.contains("elevated_vol_breakout_maker"));
-    assert!(unique.contains("elevated_range_expand_maker"));
-    assert!(unique.contains("mined_panic_flight_winner_g1_1"));
-    assert!(unique.contains("mined_passive_panic_vacuum"));
-    assert!(!unique.contains("passive_market_maker"));
-
-    // Normal regime: 7 active verified +EV Maker strategies (vol_squeeze_5m_maker excluded from default auto-route).
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
-    assert!(
-        !g.eligible_pool_for_regime()
-            .contains(&"vol_squeeze_5m_maker")
-    );
-    for survivor in [
+    for canonical in [
+        "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
+        "obi_pressure_5m_passive_maker",
         "obi_velocity_5m_maker",
+        "obi_velocity_5m_passive_maker",
+        "volatile_obi_reversion_5m_maker",
         "ask_exhaustion_5m_maker",
         "elevated_vol_breakout_maker",
         "elevated_range_expand_maker",
         "mined_panic_flight_winner_g1_1",
         "mined_passive_panic_vacuum",
     ] {
-        assert!(g.eligible_pool_for_regime().contains(&survivor));
+        assert!(unique.contains(canonical), "missing canonical {canonical}");
     }
+    assert!(!unique.contains("passive_market_maker"));
+
+    // Normal regime: eligible_pool_for_regime returns all 11 canonical Makers before pattern filtering.
+    assert_eq!(g.recommended_strategies().len(), 11);
+    assert_eq!(g.eligible_pool_for_regime().len(), 11);
     for pruned in [
         "passive_market_maker",
         "mid_snapback_5m_maker",
@@ -317,20 +309,20 @@ fn managed_strategies_pool_reaches_8_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): keeps all 7 active winners including obi_velocity (excludes vol_squeeze)
+    // Elevated regime (> 2.5% 1h move without panic drop): keeps all 11 canonical Makers before pattern/vol filtering.
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 7);
-    assert_eq!(g.eligible_pool_for_regime().len(), 7);
+    assert_eq!(g.recommended_strategies().len(), 11);
+    assert_eq!(g.eligible_pool_for_regime().len(), 11);
     assert!(
-        !g.eligible_pool_for_regime()
-            .contains(&"vol_squeeze_5m_maker")
+        g.eligible_pool_for_regime()
+            .contains(&"obi_velocity_5m_passive_maker")
     );
     assert!(
         g.eligible_pool_for_regime()
-            .contains(&"obi_velocity_5m_maker")
+            .contains(&"volatile_obi_reversion_5m_maker")
     );
     for s in g
         .recommended_strategies()
@@ -1220,7 +1212,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     let base_slot_ms = 1_700_000_100_000i64; // exact 300s boundary
 
     // 1. Trending: clean monotonic 4-coin rally (high ER >= 0.55 + 4/4 consensus)
-    //    -> suppresses `reversion_fade_5m_maker` while keeping trend/calm/pair strategies.
+    //    -> routes momentum/breakout/OBI specialists; suppresses squeeze/reversion/vacuum/exhaustion.
     let mut g_trend = SpotPanicGuard::default();
     for step in 0..=10 {
         let ts = base_slot_ms + step * 5_000;
@@ -1236,14 +1228,16 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(g_trend.take_pattern_changed());
     let trend_pool = g_trend.smart_route_target_pool(t_trend);
     assert!(!trend_pool.contains(&"vol_squeeze_5m_maker"));
-    assert!(!trend_pool.contains(&"reversion_fade_5m_maker"));
-    assert!(!trend_pool.contains(&"pair_tight_5m_maker"));
-    assert!(trend_pool.contains(&"ask_exhaustion_5m_maker"));
+    assert!(!trend_pool.contains(&"volatile_obi_reversion_5m_maker"));
+    assert!(!trend_pool.contains(&"ask_exhaustion_5m_maker"));
+    assert!(!trend_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(trend_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(trend_pool.contains(&"elevated_range_expand_maker"));
     assert!(trend_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(trend_pool.contains(&"obi_velocity_5m_passive_maker"));
 
     // 2. Defensive preemption: ChopWhipsaw (>=2 round-open flips + low ER < 0.30)
-    //    preempts Trending immediately even inside the 30s dwell window!
+    //    preempts Trending immediately and routes anti-whipsaw OBI/reversion/exhaustion/vacuum only.
     let chop_prices = [
         dec!(60000),
         dec!(60030),
@@ -1261,14 +1255,16 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_trend.market_pattern(), MarketPattern::ChopWhipsaw);
     let chop_pool = g_trend.smart_route_target_pool(t_chop);
     assert!(chop_pool.contains(&"ask_exhaustion_5m_maker"));
-    assert!(chop_pool.contains(&"elevated_vol_breakout_maker"));
-    assert!(!chop_pool.contains(&"vol_squeeze_5m_maker"));
+    assert!(chop_pool.contains(&"volatile_obi_reversion_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(!chop_pool.contains(&"reversion_fade_5m_maker"));
-    assert!(!chop_pool.contains(&"pair_tight_5m_maker"));
+    assert!(chop_pool.contains(&"obi_pressure_5m_passive_maker"));
+    assert!(chop_pool.contains(&"mined_passive_panic_vacuum"));
+    assert!(!chop_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(!chop_pool.contains(&"elevated_range_expand_maker"));
+    assert!(!chop_pool.contains(&"vol_squeeze_5m_maker"));
 
     // 3. Divergence: BTC rises +12 bps while ETH/XRP drop -12 bps (calm micro-vol < 18 bps)
-    //    -> keeps surviving canonical pool.
+    //    -> routes cross-asset dispersion OBI + reversion + exhaustion specialists only.
     let mut g_div = SpotPanicGuard::default();
     let t_div0 = base_slot_ms;
     for step in 0..=6 {
@@ -1284,12 +1280,14 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_div.market_pattern(), MarketPattern::Divergence);
     let div_pool = g_div.smart_route_target_pool(t_div);
     assert!(div_pool.contains(&"ask_exhaustion_5m_maker"));
-    assert!(div_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(div_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(!div_pool.contains(&"reversion_fade_5m_maker"));
-    assert!(!div_pool.contains(&"elevated_agree_5m_maker"));
+    assert!(div_pool.contains(&"obi_velocity_5m_passive_maker"));
+    assert!(div_pool.contains(&"volatile_obi_reversion_5m_maker"));
+    assert!(!div_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(!div_pool.contains(&"vol_squeeze_5m_maker"));
 
-    // 4. VolSqueeze: 180s range >= 15 bps followed by tight 45s coil <= 2 bps.
+    // 4. VolSqueeze: 180s range >= 15 bps followed by tight 45s coil <= 2 bps
+    //    -> activates `vol_squeeze_5m_maker` + breakout/OBI-velocity/exhaustion specialists.
     let mut g_sq = SpotPanicGuard::default();
     let t_sq0 = base_slot_ms;
     g_sq.on_spot("BTC", dec!(60000), t_sq0);
@@ -1308,14 +1306,15 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     g_sq.tick(t_sq);
     assert_eq!(g_sq.market_pattern(), MarketPattern::VolSqueeze);
     let sq_pool = g_sq.smart_route_target_pool(t_sq);
-    assert!(!sq_pool.contains(&"vol_squeeze_5m_maker"));
+    assert!(sq_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(sq_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(sq_pool.contains(&"elevated_vol_breakout_maker"));
-    assert!(sq_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(!sq_pool.contains(&"reversion_fade_5m_maker"));
+    assert!(sq_pool.contains(&"obi_velocity_5m_passive_maker"));
+    assert!(!sq_pool.contains(&"elevated_range_expand_maker"));
+    assert!(!sq_pool.contains(&"mined_passive_panic_vacuum"));
 
     // 5. ThinBookStress: 2 drained tokens (< 4 global Panic threshold)
-    //    -> defensive `obi_pressure_5m_maker` only.
+    //    -> defensive OBI bid-wall engines only.
     let mut g_thin = SpotPanicGuard::default();
     g_thin.on_spot("BTC", dec!(60000), base_slot_ms);
     for tok in ["tok-a", "tok-b"] {
@@ -1334,7 +1333,10 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(snap.pattern, "thin_book_stress");
     assert_eq!(snap.metrics.drained_tokens, 2);
     let thin_pool = g_thin.smart_route_target_pool(t_thin + 600);
-    assert_eq!(thin_pool, vec!["obi_pressure_5m_maker"]);
+    assert_eq!(
+        thin_pool,
+        vec!["obi_pressure_5m_maker", "obi_pressure_5m_passive_maker"]
+    );
 }
 
 #[test]
@@ -1666,11 +1668,11 @@ fn sibling_spot_against_bps_reports_only_siblings_with_signed_displacement() {
 }
 
 #[test]
-fn causal_high_vol_routing_gate_suppresses_ere_and_obi_at_30bps() {
+fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
     let mut g = SpotPanicGuard::default();
     let t0 = 1_700_000_100_000i64;
 
-    // 1. Calm (~10 bps 180s range < 30 bps gate): ERE and OBI remain active.
+    // 1. Calm (~10 bps 180s range < 30 bps gate): balanced range-edge and OBI engines remain active.
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(60060), t0 + 20_000);
     g.tick(t0 + 20_000);
@@ -1678,11 +1680,12 @@ fn causal_high_vol_routing_gate_suppresses_ere_and_obi_at_30bps() {
     let calm_pool = g.smart_route_target_pool(t0 + 20_000);
     assert!(calm_pool.contains(&"elevated_range_expand_maker"));
     assert!(calm_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(calm_pool.contains(&"obi_pressure_5m_passive_maker"));
     assert!(calm_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(calm_pool.contains(&"elevated_vol_breakout_maker"));
 
     // 2. Realized 180s range crosses >= 30 bps (35 bps move, still Normal macro regime):
-    //    causal gate suppresses ERE & OBI and raises pattern_changed for immediate rebalance.
+    //    causal gate routes strictly volatile-native OBI engines and suppresses range-edge bleeders.
     let t_hi = t0 + 40_000;
     g.on_spot("BTC", dec!(60210), t_hi);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
@@ -1692,24 +1695,29 @@ fn causal_high_vol_routing_gate_suppresses_ere_and_obi_at_30bps() {
         "crossing >= 30 bps causal high-vol gate must raise pattern_changed"
     );
     let gated_pool = g.smart_route_target_pool(t_hi);
-    assert!(!gated_pool.contains(&"elevated_range_expand_maker"));
-    assert!(!gated_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(gated_pool.contains(&"ask_exhaustion_5m_maker"));
-    assert!(gated_pool.contains(&"elevated_vol_breakout_maker"));
-    assert!(gated_pool.contains(&"mined_panic_flight_winner_g1_1"));
-    assert!(gated_pool.contains(&"mined_passive_panic_vacuum"));
+    assert_eq!(
+        gated_pool,
+        vec![
+            "obi_pressure_5m_maker",
+            "obi_pressure_5m_passive_maker",
+            "obi_velocity_5m_maker",
+            "obi_velocity_5m_passive_maker",
+            "volatile_obi_reversion_5m_maker",
+        ]
+    );
 
     // 3. Once the 180s window ages past the 60000/60060 prints and vol cools < 30 bps,
-    //    the gate releases cleanly and restores ERE & OBI.
+    //    the gate releases cleanly and restores the balanced pool.
     let t_cool = t0 + 230_000;
     g.on_spot("BTC", dec!(60210), t_cool - 10_000);
     g.on_spot("BTC", dec!(60215), t_cool);
     g.tick(t_cool);
     assert!(
         g.take_pattern_changed(),
-        "cooling < 30 bps must raise pattern_changed to restore ERE & OBI"
+        "cooling < 30 bps must raise pattern_changed to restore balanced pool"
     );
     let restored_pool = g.smart_route_target_pool(t_cool);
     assert!(restored_pool.contains(&"elevated_range_expand_maker"));
     assert!(restored_pool.contains(&"obi_pressure_5m_maker"));
+    assert!(restored_pool.contains(&"ask_exhaustion_5m_maker"));
 }

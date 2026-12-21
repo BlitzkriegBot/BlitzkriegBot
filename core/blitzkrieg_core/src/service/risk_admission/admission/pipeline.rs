@@ -430,479 +430,474 @@ impl Core {
             return Ok(None);
         }
         let mut fv_prob_for_calib: Option<Decimal> = None;
-            // A failing accounting audit blocks NEW entries for the affected
-            // account (issue #189, multi-account audit fix). Exits (SELL) are
-            // never blocked so a drifted ledger never traps a position.
-            self.audit_entry_gate_for(&req.account_id)?;
-            // Market-Making Phase 0 shadow-only fail-closed gate: block opening
-            // BUY entries for `StrategyCategory::MarketMaking` strategies (e.g.
-            // `passive_market_maker`) on live cores and engine-driven dry cores
-            // until Slow-MM live entries are explicitly unlocked. Exits/closes
-            // and historical replay backtests are never blocked here.
-            if !crate::risk::is_close_intent(&req.internal_key)
-                && (self.config.mode == Mode::Live || self.engine.is_some())
-            {
-                self.check_market_making_live_gate(req)?;
-            }
-            // Adverse-selection ("falling knife") guard for high-probability
-            // favorite Taker BUY entries: when a strategy submits a high-price
-            // Taker BUY (>= 0.70) and the live mirrored book's best ask has
-            // already collapsed >= 25% below the limit (e.g. intent 0.93 while
-            // ask dropped to 0.33 or 0.06), crossing the book would buy a dead
-            // outcome under the guise of "price improvement". Refuse with
-            // WouldCross (does not count toward venue-reject freeze).
-            // LIVE pre-flight ask-liquidity guard: if the live book has no
-            // resting ask or the best ask is strictly above a Taker BUY limit,
-            // a FAK/FOK order has zero executable counterparty — reject locally
-            // without burning an API round-trip or triggering rejection storms.
-            if self.config.mode == Mode::Live
-                && req.mode == FillPolicy::Taker
-                && let Some(book) = self.books.get(&req.token_id)
-            {
-                match book.best_ask() {
-                    None => {
+        // A failing accounting audit blocks NEW entries for the affected
+        // account (issue #189, multi-account audit fix). Exits (SELL) are
+        // never blocked so a drifted ledger never traps a position.
+        self.audit_entry_gate_for(&req.account_id)?;
+        // Market-Making Phase 0 shadow-only fail-closed gate: block opening
+        // BUY entries for `StrategyCategory::MarketMaking` strategies (e.g.
+        // `passive_market_maker`) on live cores and engine-driven dry cores
+        // until Slow-MM live entries are explicitly unlocked. Exits/closes
+        // and historical replay backtests are never blocked here.
+        if !crate::risk::is_close_intent(&req.internal_key)
+            && (self.config.mode == Mode::Live || self.engine.is_some())
+        {
+            self.check_market_making_live_gate(req)?;
+        }
+        // Adverse-selection ("falling knife") guard for high-probability
+        // favorite Taker BUY entries: when a strategy submits a high-price
+        // Taker BUY (>= 0.70) and the live mirrored book's best ask has
+        // already collapsed >= 25% below the limit (e.g. intent 0.93 while
+        // ask dropped to 0.33 or 0.06), crossing the book would buy a dead
+        // outcome under the guise of "price improvement". Refuse with
+        // WouldCross (does not count toward venue-reject freeze).
+        // LIVE pre-flight ask-liquidity guard: if the live book has no
+        // resting ask or the best ask is strictly above a Taker BUY limit,
+        // a FAK/FOK order has zero executable counterparty — reject locally
+        // without burning an API round-trip or triggering rejection storms.
+        if self.config.mode == Mode::Live
+            && req.mode == FillPolicy::Taker
+            && let Some(book) = self.books.get(&req.token_id)
+        {
+            match book.best_ask() {
+                None => {
+                    return Err(CoreError::new(
+                        CoreErrorCode::WouldCross,
+                        format!(
+                            "no_ask_liquidity_at_limit: empty ask book for taker buy limit {} (strategy {}, token {})",
+                            req.price, req.strategy, req.token_id
+                        ),
+                    ));
+                }
+                Some(best_ask) if best_ask <= Decimal::ZERO || best_ask > req.price => {
+                    return Err(CoreError::new(
+                        CoreErrorCode::WouldCross,
+                        format!(
+                            "no_ask_liquidity_at_limit: live best ask {best_ask} exceeds taker buy limit {} (strategy {}, token {})",
+                            req.price, req.strategy, req.token_id
+                        ),
+                    ));
+                }
+                Some(_) => {
+                    let (crosses, depth) = book.crossing_depth(Side::Buy, req.price);
+                    if !crosses || depth <= Decimal::ZERO {
                         return Err(CoreError::new(
                             CoreErrorCode::WouldCross,
                             format!(
-                                "no_ask_liquidity_at_limit: empty ask book for taker buy limit {} (strategy {}, token {})",
+                                "no_ask_liquidity_at_limit: zero executable ask depth at taker buy limit {} (strategy {}, token {})",
                                 req.price, req.strategy, req.token_id
                             ),
                         ));
-                    }
-                    Some(best_ask) if best_ask <= Decimal::ZERO || best_ask > req.price => {
-                        return Err(CoreError::new(
-                            CoreErrorCode::WouldCross,
-                            format!(
-                                "no_ask_liquidity_at_limit: live best ask {best_ask} exceeds taker buy limit {} (strategy {}, token {})",
-                                req.price, req.strategy, req.token_id
-                            ),
-                        ));
-                    }
-                    Some(_) => {
-                        let (crosses, depth) = book.crossing_depth(Side::Buy, req.price);
-                        if !crosses || depth <= Decimal::ZERO {
-                            return Err(CoreError::new(
-                                CoreErrorCode::WouldCross,
-                                format!(
-                                    "no_ask_liquidity_at_limit: zero executable ask depth at taker buy limit {} (strategy {}, token {})",
-                                    req.price, req.strategy, req.token_id
-                                ),
-                            ));
-                        }
                     }
                 }
             }
-            if !ctx.is_pair_strategy
-                && req.mode == FillPolicy::Taker
-                && req.price >= Decimal::new(80, 2)
-                && let Some(book) = self.books.get(&req.token_id)
-                && let Some(best_ask) = book.best_ask()
-                && best_ask > Decimal::ZERO
-                && best_ask <= req.price * Decimal::new(75, 2)
-            {
-                return Err(CoreError::new(
-                    CoreErrorCode::WouldCross,
-                    format!(
-                        "adverse_book_collapse: live best ask {best_ask} dropped >25% below \
+        }
+        if !ctx.is_pair_strategy
+            && req.mode == FillPolicy::Taker
+            && req.price >= Decimal::new(80, 2)
+            && let Some(book) = self.books.get(&req.token_id)
+            && let Some(best_ask) = book.best_ask()
+            && best_ask > Decimal::ZERO
+            && best_ask <= req.price * Decimal::new(75, 2)
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::WouldCross,
+                format!(
+                    "adverse_book_collapse: live best ask {best_ask} dropped >25% below \
                          high-price taker buy limit {} (strategy {}, token {}) — refusing \
                          falling-knife entry",
-                        req.price, req.strategy, req.token_id
-                    ),
-                ));
+                    req.price, req.strategy, req.token_id
+                ),
+            ));
+        }
+        // KI-10: only the ORDER'S OWN strategy's streak can block it — a
+        // losing leg no longer vetoes every other strategy's entries.
+        // Exposure-reducing hedge taker rescues are exempt so a tripped
+        // breaker never traps an already-open naked leg.
+        if !ctx.is_hedge_taker_rescue && self.breaker.is_halted(&req.strategy, now_ms) {
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                format!(
+                    "breaker active until {} for strategy {}",
+                    self.breaker.halted_until_ms(&req.strategy),
+                    req.strategy
+                ),
+            ));
+        }
+        let account_breaker = crate::risk::limits::account_breaker_key(req.account_id.as_str());
+        if !ctx.is_hedge_taker_rescue && self.breaker.is_halted(&account_breaker, now_ms) {
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                format!(
+                    "breaker active until {} for account {}",
+                    self.breaker.halted_until_ms(&account_breaker),
+                    req.account_id.as_str()
+                ),
+            ));
+        }
+        let direction = parse_direction(&req.direction);
+        let is_hedge_req = crate::position::is_hedge_strategy(&req.strategy);
+        if crate::service::is_hedge_cockpit_profile(&req.strategy)
+            && !ctx.is_hedge_taker_rescue
+            && !crate::risk::is_close_intent(&req.internal_key)
+            && !self.hedge_config.enabled
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                "hedge cockpit disabled",
+            ));
+        }
+        // Hedge Market Regime Gate (live/dry and `--auto-route` replay):
+        // blocks FRESH opening `pair_*` entries during macro stress,
+        // TrendShock, single-asset 6s/30s/60s/180s/300s breakout, or
+        // negative-EV speculative strangle quoting (`ask_up + ask_dn > 0.995`
+        // or skewed `leg_price > 0.50`), while NEVER blocking gap-fill
+        // completions (`is_naked_leg_requote`), taker rescues, merges, or exits.
+        let live_or_auto_route = true;
+        if live_or_auto_route
+            && is_hedge_req
+            && !ctx.is_hedge_taker_rescue
+            && !self.is_naked_leg_requote(req)
+            && !crate::risk::is_close_intent(&req.internal_key)
+        {
+            if let Some(reason) = self
+                .hedge_regime_guard
+                .blocks_fresh_entry(&req.asset, now_ms)
+            {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
             }
-            // KI-10: only the ORDER'S OWN strategy's streak can block it — a
-            // losing leg no longer vetoes every other strategy's entries.
-            // Exposure-reducing hedge taker rescues are exempt so a tripped
-            // breaker never traps an already-open naked leg.
-            if !ctx.is_hedge_taker_rescue && self.breaker.is_halted(&req.strategy, now_ms) {
+            let live_ask = self.books.get(&req.token_id).and_then(|b| b.best_ask());
+            let opp_ask = self
+                .engine
+                .as_ref()
+                .and_then(|e| e.market_for_token(&req.token_id))
+                .and_then(|m| {
+                    let opp_tok = if m.up_token_id == req.token_id {
+                        &m.down_token_id
+                    } else {
+                        &m.up_token_id
+                    };
+                    self.books.get(opp_tok).and_then(|b| b.best_ask())
+                });
+            // True simultaneous dual-ask discount (`ask_up + ask_dn <= 0.995`)
+            // applies to Taker cross-book entries only; passive Maker pair
+            // quoting (`pair_*_5m_maker`) rests bids below the ask on normal
+            // `1.00-1.02` books and is already governed by `max_pair_cost`
+            // plus `blocks_fresh_entry` (TrendShock / breakout / book shock).
+            let require_ask_discount = req.mode == FillPolicy::Taker
+                && self.spot_panic_guard.auto_route_enabled()
+                && self.hedge_config.regime_gate_enabled;
+            if let Some(reason) = self.hedge_regime_guard.blocks_fresh_pair_ev(
+                &req.asset,
+                req.price,
+                live_ask,
+                opp_ask,
+                require_ask_discount,
+            ) {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+            }
+        }
+        // Serial single-asset pair lock (live/dry and `--auto-route` replay, tied to regime gate):
+        // at most one non-arb, non-atomic-batch `pair_*` condition may be
+        // actively resting or unpaired per account at any time, preventing
+        // simultaneous multi-coin blowups from a single macro candle while
+        // still allowing both legs of the same condition (UP + DOWN),
+        // gap-fill/rescue orders, and declared atomic_batch strategies.
+        let is_atomic_batch = self
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.strategy_atomic_batch(&req.strategy));
+        if live_or_auto_route
+            && self.hedge_config.regime_gate_enabled
+            && is_hedge_req
+            && !is_atomic_batch
+            && req.strategy != crate::service::helpers::ARB_STRATEGY
+            && !ctx.is_hedge_taker_rescue
+            && !self.is_naked_leg_requote(req)
+            && !crate::risk::is_close_intent(&req.internal_key)
+            && !req.condition_id.is_empty()
+        {
+            let busy_order_asset = self.ome.live_orders().into_iter().find_map(|o| {
+                (o.status.is_live()
+                    && !o.cancel_requested
+                    && o.side == Side::Buy
+                    && o.account_id == req.account_id
+                    && crate::position::is_hedge_strategy(&o.strategy)
+                    && o.strategy != crate::service::helpers::ARB_STRATEGY
+                    && !crate::risk::is_close_intent(&o.internal_key)
+                    && !o.condition_id.is_empty()
+                    && o.condition_id != req.condition_id)
+                    .then(|| o.asset.clone())
+            });
+            if let Some(other_asset) = busy_order_asset {
                 return Err(CoreError::new(
                     CoreErrorCode::RiskRejected,
                     format!(
-                        "breaker active until {} for strategy {}",
-                        self.breaker.halted_until_ms(&req.strategy),
+                        "hedge_serial_pair_lock: {other_asset} 对冲挂单尚未配对完成，暂缓并发开仓 {}",
+                        req.asset
+                    ),
+                ));
+            }
+            let open_pos = self.positions.open_positions();
+            let busy_unpaired_asset = open_pos.iter().find_map(|p| {
+                if (p.expires_at_ms > 0 && p.expires_at_ms <= now_ms)
+                    || p.account_id != req.account_id
+                    || !crate::position::is_hedge_strategy(&p.strategy)
+                    || p.strategy == crate::service::helpers::ARB_STRATEGY
+                    || p.condition_id.is_empty()
+                    || p.condition_id == req.condition_id
+                    || p.shares <= Decimal::ZERO
+                {
+                    return None;
+                }
+                let opp_shares: Decimal = open_pos
+                    .iter()
+                    .filter(|other| {
+                        other.account_id == p.account_id
+                            && other.condition_id == p.condition_id
+                            && other.direction != p.direction
+                    })
+                    .map(|other| other.shares)
+                    .sum();
+                (p.shares != opp_shares).then(|| p.asset.clone())
+            });
+            if let Some(other_asset) = busy_unpaired_asset {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "hedge_serial_pair_lock: {other_asset} 存在未配平单腿，暂缓并发开仓 {}",
+                        req.asset
+                    ),
+                ));
+            }
+        }
+        if is_hedge_req
+            && !ctx.is_hedge_taker_rescue
+            && req.strategy != crate::service::helpers::ARB_STRATEGY
+            && self.hedge_config.max_order_notional_usd > Decimal::ZERO
+        {
+            let order_notional = req.price * req.size;
+            if order_notional > self.hedge_config.max_order_notional_usd {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "hedge order notional {order_notional} > max {}",
+                        self.hedge_config.max_order_notional_usd
+                    ),
+                ));
+            }
+        }
+        if is_hedge_req && !ctx.is_hedge_taker_rescue && self.hedge_config.max_positions > 0 {
+            let hedge_live = self
+                .positions
+                .open_positions()
+                .iter()
+                .filter(|p| {
+                    p.expires_at_ms > now_ms
+                        && p.account_id == req.account_id
+                        && crate::position::is_hedge_strategy(&p.strategy)
+                })
+                .count();
+            if hedge_live >= self.hedge_config.max_positions {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!("hedge max positions ({})", self.hedge_config.max_positions),
+                ));
+            }
+        }
+        if is_hedge_req
+            && !ctx.is_hedge_taker_rescue
+            && self.hedge_config.max_positions_per_asset > 0
+        {
+            let hedge_asset_live = self
+                .positions
+                .open_positions()
+                .iter()
+                .filter(|p| {
+                    p.expires_at_ms > now_ms
+                        && p.account_id == req.account_id
+                        && p.asset == req.asset
+                        && crate::position::is_hedge_strategy(&p.strategy)
+                })
+                .count();
+            if hedge_asset_live >= self.hedge_config.max_positions_per_asset as usize {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!("Already in {}", req.asset),
+                ));
+            }
+        }
+        if let Err(reason) = self.positions.can_open_for_strategy(
+            req.account_id.as_str(),
+            Some(&req.strategy),
+            Some(&req.asset),
+            Some(direction),
+            now_ms,
+        ) {
+            // PAIR-COMPLETION exemption (hold-to-settlement strategies
+            // only): the one-position-per-asset / max-positions gate would
+            // reject the second leg or partial-fill remainder of a complete
+            // set, but UP + DOWN of the SAME condition is market-neutral —
+            // the pair pays $1 at settlement regardless of the outcome, so
+            // it is not a doubling of exposure.
+            let pair_completion = (reason.starts_with("Already in")
+                || reason.starts_with("Max positions"))
+                && (ctx.is_pair_strategy
+                    || self
+                        .engine
+                        .as_ref()
+                        .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy)))
+                && (self.is_naked_leg_requote(req)
+                    || self.positions.open_positions().iter().any(|p| {
+                        p.asset == req.asset
+                            && p.condition_id == req.condition_id
+                            && p.strategy == req.strategy
+                            && (p.direction != direction || p.shares < req.size)
+                    }));
+            if !pair_completion {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+            }
+            tracing::info!(
+                strategy = %req.strategy,
+                asset = %req.asset,
+                direction = req.direction,
+                "pair-completion entry allowed past capacity gate (hold-to-settlement)"
+            );
+        }
+        // Same-direction per-round correlation cap: prevents multiple
+        // directional strategies from stacking 3–4 correlated BTC/ETH/SOL/XRP
+        // bets in the same direction within one 5m/15m round. Market-neutral
+        // pair collectors, pair-completion legs, atomic cross-venue arb legs,
+        // and manual `operator` orders are exempt from rejection.
+        let is_operator_manual = req.strategy.eq_ignore_ascii_case("operator");
+        let is_pair_collector = |strategy: &str| self.is_pair_collector_strategy(strategy);
+        let is_pair_or_arb = is_pair_collector(&req.strategy)
+            || self.engine.as_ref().is_some_and(|e| {
+                e.strategy_holds_to_settlement(&req.strategy)
+                    && (self.positions.open_positions().iter().any(|p| {
+                        p.asset == req.asset
+                            && p.condition_id == req.condition_id
+                            && p.strategy == req.strategy
+                            && p.direction != direction
+                    }) || self.ome.live_orders().into_iter().any(|o| {
+                        o.side == Side::Buy
+                            && o.status.is_live()
+                            && o.asset == req.asset
+                            && o.condition_id == req.condition_id
+                            && o.strategy == req.strategy
+                            && parse_direction(&o.direction) != direction
+                    }))
+            });
+        let same_dir_cap = self.config.positions.max_same_direction_per_round;
+        if same_dir_cap > 0 && !is_pair_or_arb && !is_operator_manual {
+            let target_slot = if req.round_slot > 0 {
+                req.round_slot
+            } else {
+                self.books_round_slot(&req.token_id).unwrap_or(0)
+            };
+            let req_dur_sec = self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+            let req_dur_ms = req_dur_sec.max(1).saturating_mul(1_000);
+            let slot_window_ms = |slot: i64, dur_ms: i64| -> (i64, i64) {
+                if slot >= crate::round_id::VENUE_TS_FLOOR {
+                    let start = slot.saturating_mul(1_000);
+                    (start, start.saturating_add(dur_ms))
+                } else {
+                    let start = slot.saturating_mul(dur_ms);
+                    (start, start.saturating_add(dur_ms))
+                }
+            };
+            let (req_start_ms, req_end_ms) = if target_slot > 0 {
+                slot_window_ms(target_slot, req_dur_ms)
+            } else {
+                (now_ms, now_ms.saturating_add(req_dur_ms))
+            };
+            // Count same-slot AND strictly time-overlapping cross-horizon
+            // exposure (e.g. concurrent 5m + 15m + 1h same-direction crypto
+            // bets) while allowing consecutive non-overlapping next rounds.
+            let windows_overlap = |other_slot: i64, other_end_ms: i64, other_dur_ms: i64| -> bool {
+                if target_slot == 0 || other_slot == 0 || other_slot == target_slot {
+                    return true;
+                }
+                let (other_start, other_end) = if other_end_ms > 0 {
+                    let start = if other_slot >= crate::round_id::VENUE_TS_FLOOR {
+                        other_slot.saturating_mul(1_000)
+                    } else {
+                        other_end_ms.saturating_sub(other_dur_ms)
+                    };
+                    (start, other_end_ms)
+                } else {
+                    slot_window_ms(other_slot, other_dur_ms)
+                };
+                other_start < req_end_ms && req_start_ms < other_end
+            };
+            let open_same_dir = self
+                .positions
+                .open_positions()
+                .iter()
+                .filter(|p| {
+                    let p_dur_ms = p
+                        .effective_round_duration_sec(None, self.config.default_round_duration_sec)
+                        .max(1)
+                        .saturating_mul(1_000);
+                    p.expires_at_ms > now_ms
+                        && p.account_id == req.account_id
+                        && p.direction == direction
+                        && p_dur_ms == req_dur_ms
+                        && !is_pair_collector(&p.strategy)
+                        && windows_overlap(p.round_slot, p.expires_at_ms, p_dur_ms)
+                })
+                .count();
+            let resting_same_dir = self
+                .ome
+                .live_orders()
+                .into_iter()
+                .filter(|o| {
+                    let o_dur_ms = self
+                        .round_family_of_token(o.account_id.as_str(), &o.token_id)
+                        .max(1)
+                        .saturating_mul(1_000);
+                    o.side == Side::Buy
+                        && o.status.is_live()
+                        && !crate::risk::is_close_intent(&o.internal_key)
+                        && o.internal_key != req.internal_key
+                        && o.account_id == req.account_id
+                        && parse_direction(&o.direction) == direction
+                        && o_dur_ms == req_dur_ms
+                        && !is_pair_collector(&o.strategy)
+                        && windows_overlap(o.round_slot, 0, o_dur_ms)
+                })
+                .count();
+            let mut closed_loss_keys: HashSet<(&str, &str)> = HashSet::new();
+            for c in self.positions.closed_positions() {
+                if c.account_id == req.account_id
+                    && c.direction == direction
+                    && !is_pair_collector(&c.strategy)
+                    && c.net_pnl_usd < Decimal::ZERO
+                    && ((c.exited_at_ms >= req_start_ms && c.exited_at_ms < req_end_ms)
+                        || (c.entered_at_ms >= req_start_ms && c.entered_at_ms < req_end_ms))
+                {
+                    closed_loss_keys.insert((c.condition_id.as_str(), c.strategy.as_str()));
+                }
+            }
+            let closed_same_dir_losses = closed_loss_keys.len();
+            let total_same_dir = open_same_dir + resting_same_dir + closed_same_dir_losses;
+            if total_same_dir >= same_dir_cap {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "same_direction_round_cap: account `{}` already has {total_same_dir}/{same_dir_cap} live/stopped {} positions/orders overlapping round {target_slot} — refusing correlated stack (strategy {})",
+                        req.account_id,
+                        direction.as_str(),
                         req.strategy
                     ),
                 ));
             }
-            let account_breaker = crate::risk::limits::account_breaker_key(req.account_id.as_str());
-            if !ctx.is_hedge_taker_rescue && self.breaker.is_halted(&account_breaker, now_ms) {
-                return Err(CoreError::new(
-                    CoreErrorCode::RiskRejected,
-                    format!(
-                        "breaker active until {} for account {}",
-                        self.breaker.halted_until_ms(&account_breaker),
-                        req.account_id.as_str()
-                    ),
-                ));
-            }
-            let direction = parse_direction(&req.direction);
-            let is_hedge_req = crate::position::is_hedge_strategy(&req.strategy);
-            if crate::service::is_hedge_cockpit_profile(&req.strategy)
-                && !ctx.is_hedge_taker_rescue
-                && !crate::risk::is_close_intent(&req.internal_key)
-                && !self.hedge_config.enabled
-            {
-                return Err(CoreError::new(
-                    CoreErrorCode::RiskRejected,
-                    "hedge cockpit disabled",
-                ));
-            }
-            // Hedge Market Regime Gate (live/dry and `--auto-route` replay):
-            // blocks FRESH opening `pair_*` entries during macro stress,
-            // TrendShock, single-asset 6s/30s/60s/180s/300s breakout, or
-            // negative-EV speculative strangle quoting (`ask_up + ask_dn > 0.995`
-            // or skewed `leg_price > 0.50`), while NEVER blocking gap-fill
-            // completions (`is_naked_leg_requote`), taker rescues, merges, or exits.
-            let live_or_auto_route = true;
-            if live_or_auto_route
-                && is_hedge_req
-                && !ctx.is_hedge_taker_rescue
-                && !self.is_naked_leg_requote(req)
-                && !crate::risk::is_close_intent(&req.internal_key)
-            {
-                if let Some(reason) = self
-                    .hedge_regime_guard
-                    .blocks_fresh_entry(&req.asset, now_ms)
-                {
-                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                }
-                let live_ask = self.books.get(&req.token_id).and_then(|b| b.best_ask());
-                let opp_ask = self
-                    .engine
-                    .as_ref()
-                    .and_then(|e| e.market_for_token(&req.token_id))
-                    .and_then(|m| {
-                        let opp_tok = if m.up_token_id == req.token_id {
-                            &m.down_token_id
-                        } else {
-                            &m.up_token_id
-                        };
-                        self.books.get(opp_tok).and_then(|b| b.best_ask())
-                    });
-                // True simultaneous dual-ask discount (`ask_up + ask_dn <= 0.995`)
-                // applies to Taker cross-book entries only; passive Maker pair
-                // quoting (`pair_*_5m_maker`) rests bids below the ask on normal
-                // `1.00-1.02` books and is already governed by `max_pair_cost`
-                // plus `blocks_fresh_entry` (TrendShock / breakout / book shock).
-                let require_ask_discount = req.mode == FillPolicy::Taker
-                    && self.spot_panic_guard.auto_route_enabled()
-                    && self.hedge_config.regime_gate_enabled;
-                if let Some(reason) = self.hedge_regime_guard.blocks_fresh_pair_ev(
-                    &req.asset,
-                    req.price,
-                    live_ask,
-                    opp_ask,
-                    require_ask_discount,
-                ) {
-                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                }
-            }
-            // Serial single-asset pair lock (live/dry and `--auto-route` replay, tied to regime gate):
-            // at most one non-arb, non-atomic-batch `pair_*` condition may be
-            // actively resting or unpaired per account at any time, preventing
-            // simultaneous multi-coin blowups from a single macro candle while
-            // still allowing both legs of the same condition (UP + DOWN),
-            // gap-fill/rescue orders, and declared atomic_batch strategies.
-            let is_atomic_batch = self
-                .engine
-                .as_ref()
-                .is_some_and(|e| e.strategy_atomic_batch(&req.strategy));
-            if live_or_auto_route
-                && self.hedge_config.regime_gate_enabled
-                && is_hedge_req
-                && !is_atomic_batch
-                && req.strategy != crate::service::helpers::ARB_STRATEGY
-                && !ctx.is_hedge_taker_rescue
-                && !self.is_naked_leg_requote(req)
-                && !crate::risk::is_close_intent(&req.internal_key)
-                && !req.condition_id.is_empty()
-            {
-                let busy_order_asset = self.ome.live_orders().into_iter().find_map(|o| {
-                    (o.status.is_live()
-                        && !o.cancel_requested
-                        && o.side == Side::Buy
-                        && o.account_id == req.account_id
-                        && crate::position::is_hedge_strategy(&o.strategy)
-                        && o.strategy != crate::service::helpers::ARB_STRATEGY
-                        && !crate::risk::is_close_intent(&o.internal_key)
-                        && !o.condition_id.is_empty()
-                        && o.condition_id != req.condition_id)
-                        .then(|| o.asset.clone())
-                });
-                if let Some(other_asset) = busy_order_asset {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!(
-                            "hedge_serial_pair_lock: {other_asset} 对冲挂单尚未配对完成，暂缓并发开仓 {}",
-                            req.asset
-                        ),
-                    ));
-                }
-                let open_pos = self.positions.open_positions();
-                let busy_unpaired_asset = open_pos.iter().find_map(|p| {
-                    if (p.expires_at_ms > 0 && p.expires_at_ms <= now_ms)
-                        || p.account_id != req.account_id
-                        || !crate::position::is_hedge_strategy(&p.strategy)
-                        || p.strategy == crate::service::helpers::ARB_STRATEGY
-                        || p.condition_id.is_empty()
-                        || p.condition_id == req.condition_id
-                        || p.shares <= Decimal::ZERO
-                    {
-                        return None;
-                    }
-                    let opp_shares: Decimal = open_pos
-                        .iter()
-                        .filter(|other| {
-                            other.account_id == p.account_id
-                                && other.condition_id == p.condition_id
-                                && other.direction != p.direction
-                        })
-                        .map(|other| other.shares)
-                        .sum();
-                    (p.shares != opp_shares).then(|| p.asset.clone())
-                });
-                if let Some(other_asset) = busy_unpaired_asset {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!(
-                            "hedge_serial_pair_lock: {other_asset} 存在未配平单腿，暂缓并发开仓 {}",
-                            req.asset
-                        ),
-                    ));
-                }
-            }
-            if is_hedge_req
-                && !ctx.is_hedge_taker_rescue
-                && req.strategy != crate::service::helpers::ARB_STRATEGY
-                && self.hedge_config.max_order_notional_usd > Decimal::ZERO
-            {
-                let order_notional = req.price * req.size;
-                if order_notional > self.hedge_config.max_order_notional_usd {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!(
-                            "hedge order notional {order_notional} > max {}",
-                            self.hedge_config.max_order_notional_usd
-                        ),
-                    ));
-                }
-            }
-            if is_hedge_req && !ctx.is_hedge_taker_rescue && self.hedge_config.max_positions > 0 {
-                let hedge_live = self
-                    .positions
-                    .open_positions()
-                    .iter()
-                    .filter(|p| {
-                        p.expires_at_ms > now_ms
-                            && p.account_id == req.account_id
-                            && crate::position::is_hedge_strategy(&p.strategy)
-                    })
-                    .count();
-                if hedge_live >= self.hedge_config.max_positions {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!("hedge max positions ({})", self.hedge_config.max_positions),
-                    ));
-                }
-            }
-            if is_hedge_req
-                && !ctx.is_hedge_taker_rescue
-                && self.hedge_config.max_positions_per_asset > 0
-            {
-                let hedge_asset_live = self
-                    .positions
-                    .open_positions()
-                    .iter()
-                    .filter(|p| {
-                        p.expires_at_ms > now_ms
-                            && p.account_id == req.account_id
-                            && p.asset == req.asset
-                            && crate::position::is_hedge_strategy(&p.strategy)
-                    })
-                    .count();
-                if hedge_asset_live >= self.hedge_config.max_positions_per_asset as usize {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!("Already in {}", req.asset),
-                    ));
-                }
-            }
-            if let Err(reason) = self.positions.can_open_for_strategy(
-                req.account_id.as_str(),
-                Some(&req.strategy),
-                Some(&req.asset),
-                Some(direction),
-                now_ms,
-            ) {
-                // PAIR-COMPLETION exemption (hold-to-settlement strategies
-                // only): the one-position-per-asset / max-positions gate would
-                // reject the second leg or partial-fill remainder of a complete
-                // set, but UP + DOWN of the SAME condition is market-neutral —
-                // the pair pays $1 at settlement regardless of the outcome, so
-                // it is not a doubling of exposure.
-                let pair_completion = (reason.starts_with("Already in")
-                    || reason.starts_with("Max positions"))
-                    && (ctx.is_pair_strategy
-                        || self
-                            .engine
-                            .as_ref()
-                            .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy)))
-                    && (self.is_naked_leg_requote(req)
-                        || self.positions.open_positions().iter().any(|p| {
-                            p.asset == req.asset
-                                && p.condition_id == req.condition_id
-                                && p.strategy == req.strategy
-                                && (p.direction != direction || p.shares < req.size)
-                        }));
-                if !pair_completion {
-                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                }
-                tracing::info!(
-                    strategy = %req.strategy,
-                    asset = %req.asset,
-                    direction = req.direction,
-                    "pair-completion entry allowed past capacity gate (hold-to-settlement)"
-                );
-            }
-            // Same-direction per-round correlation cap: prevents multiple
-            // directional strategies from stacking 3–4 correlated BTC/ETH/SOL/XRP
-            // bets in the same direction within one 5m/15m round. Market-neutral
-            // pair collectors, pair-completion legs, atomic cross-venue arb legs,
-            // and manual `operator` orders are exempt from rejection.
-            let is_operator_manual = req.strategy.eq_ignore_ascii_case("operator");
-            let is_pair_collector = |strategy: &str| self.is_pair_collector_strategy(strategy);
-            let is_pair_or_arb = is_pair_collector(&req.strategy)
-                || self.engine.as_ref().is_some_and(|e| {
-                    e.strategy_holds_to_settlement(&req.strategy)
-                        && (self.positions.open_positions().iter().any(|p| {
-                            p.asset == req.asset
-                                && p.condition_id == req.condition_id
-                                && p.strategy == req.strategy
-                                && p.direction != direction
-                        }) || self.ome.live_orders().into_iter().any(|o| {
-                            o.side == Side::Buy
-                                && o.status.is_live()
-                                && o.asset == req.asset
-                                && o.condition_id == req.condition_id
-                                && o.strategy == req.strategy
-                                && parse_direction(&o.direction) != direction
-                        }))
-                });
-            let same_dir_cap = self.config.positions.max_same_direction_per_round;
-            if same_dir_cap > 0 && !is_pair_or_arb && !is_operator_manual {
-                let target_slot = if req.round_slot > 0 {
-                    req.round_slot
-                } else {
-                    self.books_round_slot(&req.token_id).unwrap_or(0)
-                };
-                let req_dur_sec =
-                    self.round_family_of_token(req.account_id.as_str(), &req.token_id);
-                let req_dur_ms = req_dur_sec.max(1).saturating_mul(1_000);
-                let slot_window_ms = |slot: i64, dur_ms: i64| -> (i64, i64) {
-                    if slot >= crate::round_id::VENUE_TS_FLOOR {
-                        let start = slot.saturating_mul(1_000);
-                        (start, start.saturating_add(dur_ms))
-                    } else {
-                        let start = slot.saturating_mul(dur_ms);
-                        (start, start.saturating_add(dur_ms))
-                    }
-                };
-                let (req_start_ms, req_end_ms) = if target_slot > 0 {
-                    slot_window_ms(target_slot, req_dur_ms)
-                } else {
-                    (now_ms, now_ms.saturating_add(req_dur_ms))
-                };
-                // Count same-slot AND strictly time-overlapping cross-horizon
-                // exposure (e.g. concurrent 5m + 15m + 1h same-direction crypto
-                // bets) while allowing consecutive non-overlapping next rounds.
-                let windows_overlap =
-                    |other_slot: i64, other_end_ms: i64, other_dur_ms: i64| -> bool {
-                        if target_slot == 0 || other_slot == 0 || other_slot == target_slot {
-                            return true;
-                        }
-                        let (other_start, other_end) = if other_end_ms > 0 {
-                            let start = if other_slot >= crate::round_id::VENUE_TS_FLOOR {
-                                other_slot.saturating_mul(1_000)
-                            } else {
-                                other_end_ms.saturating_sub(other_dur_ms)
-                            };
-                            (start, other_end_ms)
-                        } else {
-                            slot_window_ms(other_slot, other_dur_ms)
-                        };
-                        other_start < req_end_ms && req_start_ms < other_end
-                    };
-                let open_same_dir = self
-                    .positions
-                    .open_positions()
-                    .iter()
-                    .filter(|p| {
-                        let p_dur_ms = p
-                            .effective_round_duration_sec(
-                                None,
-                                self.config.default_round_duration_sec,
-                            )
-                            .max(1)
-                            .saturating_mul(1_000);
-                        p.expires_at_ms > now_ms
-                            && p.account_id == req.account_id
-                            && p.direction == direction
-                            && p_dur_ms == req_dur_ms
-                            && !is_pair_collector(&p.strategy)
-                            && windows_overlap(p.round_slot, p.expires_at_ms, p_dur_ms)
-                    })
-                    .count();
-                let resting_same_dir = self
-                    .ome
-                    .live_orders()
-                    .into_iter()
-                    .filter(|o| {
-                        let o_dur_ms = self
-                            .round_family_of_token(o.account_id.as_str(), &o.token_id)
-                            .max(1)
-                            .saturating_mul(1_000);
-                        o.side == Side::Buy
-                            && o.status.is_live()
-                            && !crate::risk::is_close_intent(&o.internal_key)
-                            && o.internal_key != req.internal_key
-                            && o.account_id == req.account_id
-                            && parse_direction(&o.direction) == direction
-                            && o_dur_ms == req_dur_ms
-                            && !is_pair_collector(&o.strategy)
-                            && windows_overlap(o.round_slot, 0, o_dur_ms)
-                    })
-                    .count();
-                let mut closed_loss_keys: HashSet<(&str, &str)> = HashSet::new();
-                for c in self.positions.closed_positions() {
-                    if c.account_id == req.account_id
-                        && c.direction == direction
-                        && !is_pair_collector(&c.strategy)
-                        && c.net_pnl_usd < Decimal::ZERO
-                        && ((c.exited_at_ms >= req_start_ms && c.exited_at_ms < req_end_ms)
-                            || (c.entered_at_ms >= req_start_ms && c.entered_at_ms < req_end_ms))
-                    {
-                        closed_loss_keys.insert((c.condition_id.as_str(), c.strategy.as_str()));
-                    }
-                }
-                let closed_same_dir_losses = closed_loss_keys.len();
-                let total_same_dir = open_same_dir + resting_same_dir + closed_same_dir_losses;
-                if total_same_dir >= same_dir_cap {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!(
-                            "same_direction_round_cap: account `{}` already has {total_same_dir}/{same_dir_cap} live/stopped {} positions/orders overlapping round {target_slot} — refusing correlated stack (strategy {})",
-                            req.account_id,
-                            direction.as_str(),
-                            req.strategy
-                        ),
-                    ));
-                }
-            }
-            // Spot-panic fail-closed entry gate (Unsure / Panic), per-asset 1m
-            // shock gate, high-volatility regime entry price cap, and structural
-            // +EV Smart Routing quality gate (peak reversal, short-window adverse
-            // momentum, cross-asset consensus, whipsaw, favorite floor).
-            // Runs live/dry and in backtest replay when `auto_route` is on.
+        }
+        // Spot-panic fail-closed entry gate (Unsure / Panic), per-asset 1m
+        // shock gate, high-volatility regime entry price cap, and structural
+        // +EV Smart Routing quality gate (peak reversal, short-window adverse
+        // momentum, cross-asset consensus, whipsaw, favorite floor).
+        // Runs live/dry and in backtest replay when `auto_route` is on.
         self.stage_smart_route_and_fair_value(
             req,
             now_ms,
@@ -927,283 +922,281 @@ impl Core {
         fv_prob_for_calib: &mut Option<Decimal>,
     ) -> CoreResult<()> {
         let is_pair_collector = |strategy: &str| self.is_pair_collector_strategy(strategy);
-            if live_or_auto_route {
-                if let Some(reason) = self
-                    .spot_panic_guard
-                    .blocks_new_entry(&req.strategy, now_ms)
-                {
-                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                }
-                if !is_pair_or_arb
-                    && let Some(reason) =
-                        self.spot_panic_guard
-                            .blocks_asset_entry(&req.asset, &req.strategy, now_ms)
-                {
-                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                }
-                if !is_pair_or_arb
-                    && let Some(reason) = self
-                        .spot_panic_guard
-                        .blocks_high_vol_entry_price(req.price, &req.strategy)
-                {
-                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                }
-                if !is_pair_or_arb
-                    && let Some(reason) = self
-                        .spot_panic_guard
-                        .blocks_smart_route_entry_price(req.price, &req.strategy)
-                {
-                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                }
-                if !is_pair_or_arb {
-                    let book = self.books.get(&req.token_id);
-                    let live_bid = book.and_then(|b| b.best_bid());
-                    let live_ask = book.and_then(|b| b.best_ask());
-                    let is_up = matches!(direction, crate::model::SignalDirection::Up);
-                    let round_dur_sec =
-                        self.round_family_of_token(req.account_id.as_str(), &req.token_id);
-                    let tl_sec = self.round_time_left_sec(req, round_dur_sec, now_ms);
-                    if !self.spot_panic_guard.high_conviction_config().enabled
-                        && let Some(reason) = self.spot_panic_guard.blocks_smart_route_ev_quality(
-                            &req.asset,
-                            &req.strategy,
-                            is_up,
-                            req.price,
-                            live_bid,
-                            live_ask,
-                            tl_sec,
-                            now_ms,
-                        )
-                    {
-                        return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                    }
-                    if !self.spot_panic_guard.high_conviction_config().enabled
-                        && let Some(b) = book
-                    {
-                        let l2_bid_depth_usd = (!b.bids.is_empty())
-                            .then(|| b.bids.iter().map(|(p, s)| *p * *s).sum::<Decimal>());
-                        let top3_obi = b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS);
-                        let taker_vwap_impact = if req.mode == FillPolicy::Taker {
-                            live_ask
-                                .filter(|a| *a > Decimal::ZERO)
-                                .zip(b.buy_sweep_vwap(req.size))
-                                .map(|(ask, (vwap, _))| (vwap - ask).max(Decimal::ZERO))
-                        } else {
-                            None
-                        };
-                        if let Some(reason) = self.spot_panic_guard.blocks_smart_route_l2_quality(
-                            &req.strategy,
-                            req.mode == FillPolicy::Taker,
-                            live_bid,
-                            live_ask,
-                            l2_bid_depth_usd,
-                            taker_vwap_impact,
-                            top3_obi,
-                        ) {
-                            return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                        }
-                    }
-                    if !self.spot_panic_guard.high_conviction_config().enabled
-                        && let Some(reason) =
-                            self.spot_panic_guard.blocks_smart_route_regime_signal(
-                                &req.asset,
-                                &req.strategy,
-                                is_up,
-                                req.round_slot,
-                                round_dur_sec,
-                                now_ms,
-                            )
-                    {
-                        return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                    }
-                    // Same-condition directional deduplication under Smart Routing:
-                    // prevents correlated directional strategies (maker, taker, or mined)
-                    // from stacking duplicate bets onto the same round condition.
-                    if self.spot_panic_guard.is_enabled()
-                        && self.spot_panic_guard.auto_route_enabled()
-                        && (req.strategy.ends_with("_maker")
-                            || req.strategy.ends_with("_taker")
-                            || req.strategy.starts_with("mined_"))
-                        && crate::risk::bulkhead::StrategyCategory::classify(&req.strategy)
-                            == crate::risk::bulkhead::StrategyCategory::Directional
-                        && !is_pair_collector(&req.strategy)
-                        && !req.condition_id.is_empty()
-                    {
-                        let dup_open = self.positions.open_positions().iter().any(|p| {
-                            p.account_id == req.account_id
-                                && p.condition_id == req.condition_id
-                                && p.direction == direction
-                                && p.shares > Decimal::ZERO
-                                && !is_pair_collector(&p.strategy)
-                        });
-                        let dup_live = self.ome.live_orders().into_iter().any(|o| {
-                            o.account_id == req.account_id
-                                && o.side == Side::Buy
-                                && o.status.is_live()
-                                && !o.cancel_requested
-                                && o.internal_key != req.internal_key
-                                && !crate::risk::is_close_intent(&o.internal_key)
-                                && o.condition_id == req.condition_id
-                                && parse_direction(&o.direction) == direction
-                                && !is_pair_collector(&o.strategy)
-                        });
-                        if dup_open || dup_live {
-                            return Err(CoreError::new(
-                                CoreErrorCode::RiskRejected,
-                                format!(
-                                    "smart_route_condition_dedup: account `{}` already holds directional exposure on condition `{}` (strategy `{}`)",
-                                    req.account_id, req.condition_id, req.strategy
-                                ),
-                            ));
-                        }
-                    }
-                }
+        if live_or_auto_route {
+            if let Some(reason) = self
+                .spot_panic_guard
+                .blocks_new_entry(&req.strategy, now_ms)
+            {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
             }
-            // Autonomous toxic-fill pause, Bootstrap-CI lifecycle retirement,
-            // analytical Asian TWAP Fair Value negative-EV veto, and High-Conviction
-            // Gate (live/dry and `--auto-route` replay).
-            if live_or_auto_route && !is_pair_or_arb {
-                if let Some(&until_ms) = self.toxic_paused_until_ms.get(&req.strategy)
-                    && now_ms < until_ms
-                {
-                    let rem = (until_ms - now_ms + 999) / 1_000;
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!(
-                            "toxic_fill_rate_pause: strategy `{}` paused for adverse-selection ({rem}s remaining)",
-                            req.strategy
-                        ),
-                    ));
-                }
-                if self
-                    .lifecycle_registry
-                    .is_blocked_by_graveyard(&req.strategy)
-                {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!(
-                            "lifecycle_strategy_retired: strategy `{}` retired by statistical lifecycle gate",
-                            req.strategy
-                        ),
-                    ));
-                }
+            if !is_pair_or_arb
+                && let Some(reason) =
+                    self.spot_panic_guard
+                        .blocks_asset_entry(&req.asset, &req.strategy, now_ms)
+            {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+            }
+            if !is_pair_or_arb
+                && let Some(reason) = self
+                    .spot_panic_guard
+                    .blocks_high_vol_entry_price(req.price, &req.strategy)
+            {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+            }
+            if !is_pair_or_arb
+                && let Some(reason) = self
+                    .spot_panic_guard
+                    .blocks_smart_route_entry_price(req.price, &req.strategy)
+            {
+                return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+            }
+            if !is_pair_or_arb {
+                let book = self.books.get(&req.token_id);
+                let live_bid = book.and_then(|b| b.best_bid());
+                let live_ask = book.and_then(|b| b.best_ask());
+                let is_up = matches!(direction, crate::model::SignalDirection::Up);
                 let round_dur_sec =
                     self.round_family_of_token(req.account_id.as_str(), &req.token_id);
                 let tl_sec = self.round_time_left_sec(req, round_dur_sec, now_ms);
-                let is_up = matches!(direction, crate::model::SignalDirection::Up);
-                let fv_est = if tl_sec > 0 {
-                    self.fair_value_engine.estimate_fair_prob_for_duration(
+                if !self.spot_panic_guard.high_conviction_config().enabled
+                    && let Some(reason) = self.spot_panic_guard.blocks_smart_route_ev_quality(
                         &req.asset,
+                        &req.strategy,
                         is_up,
-                        req.round_slot,
-                        round_dur_sec,
+                        req.price,
+                        live_bid,
+                        live_ask,
                         tl_sec,
                         now_ms,
                     )
-                } else {
-                    None
-                };
-                if let Some(ref est) = fv_est {
-                    let l2_buy_px = if req.mode == FillPolicy::Taker {
-                        self.books
-                            .get(&req.token_id)
-                            .and_then(|b| b.buy_sweep_vwap(req.size))
-                            .map_or(req.price, |(vwap, _)| req.price.max(vwap))
+                {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
+                if !self.spot_panic_guard.high_conviction_config().enabled
+                    && let Some(b) = book
+                {
+                    let l2_bid_depth_usd = (!b.bids.is_empty())
+                        .then(|| b.bids.iter().map(|(p, s)| *p * *s).sum::<Decimal>());
+                    let top3_obi = b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS);
+                    let taker_vwap_impact = if req.mode == FillPolicy::Taker {
+                        live_ask
+                            .filter(|a| *a > Decimal::ZERO)
+                            .zip(b.buy_sweep_vwap(req.size))
+                            .map(|(ask, (vwap, _))| (vwap - ask).max(Decimal::ZERO))
                     } else {
-                        req.price
+                        None
                     };
-                    let fee_per_share = if req.mode == FillPolicy::Maker {
-                        Decimal::ZERO
-                    } else {
-                        crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
-                    };
-                    let slip_per_share = if req.mode == FillPolicy::Maker {
-                        self.maker_markout
-                            .expected_maker_adverse_cost(&req.strategy)
-                    } else {
-                        self.realized_slippage
-                            .expected_taker_slippage(&req.strategy)
-                    };
-                    let eff_px = l2_buy_px + fee_per_share + slip_per_share;
-                    // Extreme-dislocation guardrail: reject high-price entries
-                    // only when the analytical fair probability is on the wrong
-                    // side of strike (< 0.50) and lags effective price by > 0.35.
-                    // Avoids rejecting valid 0.85-0.94 favorites due to local
-                    // strike-capture approximation or fat-tail Student-t4 skew.
-                    if est.fair_prob < rust_decimal_macros::dec!(0.50)
-                        && eff_px - est.fair_prob > rust_decimal_macros::dec!(0.35)
-                    {
+                    if let Some(reason) = self.spot_panic_guard.blocks_smart_route_l2_quality(
+                        &req.strategy,
+                        req.mode == FillPolicy::Taker,
+                        live_bid,
+                        live_ask,
+                        l2_bid_depth_usd,
+                        taker_vwap_impact,
+                        top3_obi,
+                    ) {
+                        return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                    }
+                }
+                if !self.spot_panic_guard.high_conviction_config().enabled
+                    && let Some(reason) = self.spot_panic_guard.blocks_smart_route_regime_signal(
+                        &req.asset,
+                        &req.strategy,
+                        is_up,
+                        req.round_slot,
+                        round_dur_sec,
+                        now_ms,
+                    )
+                {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
+                // Same-condition directional deduplication under Smart Routing:
+                // prevents correlated directional strategies (maker, taker, or mined)
+                // from stacking duplicate bets onto the same round condition.
+                if self.spot_panic_guard.is_enabled()
+                    && self.spot_panic_guard.auto_route_enabled()
+                    && (req.strategy.ends_with("_maker")
+                        || req.strategy.ends_with("_taker")
+                        || req.strategy.starts_with("mined_"))
+                    && crate::risk::bulkhead::StrategyCategory::classify(&req.strategy)
+                        == crate::risk::bulkhead::StrategyCategory::Directional
+                    && !is_pair_collector(&req.strategy)
+                    && !req.condition_id.is_empty()
+                {
+                    let dup_open = self.positions.open_positions().iter().any(|p| {
+                        p.account_id == req.account_id
+                            && p.condition_id == req.condition_id
+                            && p.direction == direction
+                            && p.shares > Decimal::ZERO
+                            && !is_pair_collector(&p.strategy)
+                    });
+                    let dup_live = self.ome.live_orders().into_iter().any(|o| {
+                        o.account_id == req.account_id
+                            && o.side == Side::Buy
+                            && o.status.is_live()
+                            && !o.cancel_requested
+                            && o.internal_key != req.internal_key
+                            && !crate::risk::is_close_intent(&o.internal_key)
+                            && o.condition_id == req.condition_id
+                            && parse_direction(&o.direction) == direction
+                            && !is_pair_collector(&o.strategy)
+                    });
+                    if dup_open || dup_live {
                         return Err(CoreError::new(
                             CoreErrorCode::RiskRejected,
                             format!(
-                                "fair_value_negative_ev: eff_px {eff_px:.4} severely exceeds wrong-side Asian TWAP fair_prob {:.4} (strategy `{}`)",
-                                est.fair_prob, req.strategy
+                                "smart_route_condition_dedup: account `{}` already holds directional exposure on condition `{}` (strategy `{}`)",
+                                req.account_id, req.condition_id, req.strategy
                             ),
-                        ));
-                    }
-                    *fv_prob_for_calib = Some(est.fair_prob);
-                } else if self.spot_panic_guard.auto_route_enabled()
-                    && tl_sec > 0
-                    && self.fair_value_engine.has_raw_spot_for(&req.asset)
-                    && !self
-                        .fair_value_engine
-                        .has_fresh_raw_spot(&req.asset, now_ms)
-                {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!(
-                            "fair_value_unavailable: spot feed active for `{}` but fair_prob estimate is missing or stale (strategy `{}`)",
-                            req.asset, req.strategy
-                        ),
-                    ));
-                }
-                // High-Conviction Gate: when strict mode is enabled, refuse marginal
-                // directional opportunities unless L2 bid depth is thick, 5s underlying
-                // spot is calm, and predicted win probability strictly exceeds 90%.
-                let hc_cfg = self.spot_panic_guard.high_conviction_config();
-                if hc_cfg.enabled {
-                    let l2_bid_depth_usd: Decimal = self
-                        .books
-                        .get(&req.token_id)
-                        .map(|b| b.bids.iter().map(|(p, s)| *p * *s).sum())
-                        .unwrap_or(Decimal::ZERO);
-                    let spot_move_5s_bps = self
-                        .spot_panic_guard
-                        .short_window_spot_move_bps(&req.asset, now_ms);
-                    let empirical_win_prob = self
-                        .recent_verified_trades
-                        .get(&req.strategy)
-                        .filter(|h| h.len() >= 20)
-                        .map(|h| {
-                            let wins =
-                                h.iter().filter(|t| t.net_pnl_usd > Decimal::ZERO).count() as u64;
-                            Decimal::from(wins) / Decimal::from(h.len() as u64)
-                        });
-                    let predicted_win_prob =
-                        fv_est.as_ref().map(|e| e.fair_prob).or(empirical_win_prob);
-                    let is_mm = req.strategy.contains("market_maker")
-                        || req.strategy.starts_with("slow_mm");
-                    let verdict = crate::spot_panic::evaluate_high_conviction(
-                        hc_cfg,
-                        &crate::spot_panic::HighConvictionInput {
-                            strategy: &req.strategy,
-                            l2_bid_depth_usd,
-                            spot_move_5s_bps,
-                            predicted_win_prob,
-                            liquidity_cliff_reason: self
-                                .spot_panic_guard
-                                .is_liquidity_cliff_sleeping(now_ms),
-                            is_exempt_delta_neutral: is_pair_or_arb || is_mm,
-                        },
-                    );
-                    if let Some(reason) = verdict.reject_reason() {
-                        return Err(CoreError::new(
-                            CoreErrorCode::RiskRejected,
-                            reason.to_string(),
                         ));
                     }
                 }
             }
+        }
+        // Autonomous toxic-fill pause, Bootstrap-CI lifecycle retirement,
+        // analytical Asian TWAP Fair Value negative-EV veto, and High-Conviction
+        // Gate (live/dry and `--auto-route` replay).
+        if live_or_auto_route && !is_pair_or_arb {
+            if let Some(&until_ms) = self.toxic_paused_until_ms.get(&req.strategy)
+                && now_ms < until_ms
+            {
+                let rem = (until_ms - now_ms + 999) / 1_000;
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "toxic_fill_rate_pause: strategy `{}` paused for adverse-selection ({rem}s remaining)",
+                        req.strategy
+                    ),
+                ));
+            }
+            if self
+                .lifecycle_registry
+                .is_blocked_by_graveyard(&req.strategy)
+            {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "lifecycle_strategy_retired: strategy `{}` retired by statistical lifecycle gate",
+                        req.strategy
+                    ),
+                ));
+            }
+            let round_dur_sec = self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+            let tl_sec = self.round_time_left_sec(req, round_dur_sec, now_ms);
+            let is_up = matches!(direction, crate::model::SignalDirection::Up);
+            let fv_est = if tl_sec > 0 {
+                self.fair_value_engine.estimate_fair_prob_for_duration(
+                    &req.asset,
+                    is_up,
+                    req.round_slot,
+                    round_dur_sec,
+                    tl_sec,
+                    now_ms,
+                )
+            } else {
+                None
+            };
+            if let Some(ref est) = fv_est {
+                let l2_buy_px = if req.mode == FillPolicy::Taker {
+                    self.books
+                        .get(&req.token_id)
+                        .and_then(|b| b.buy_sweep_vwap(req.size))
+                        .map_or(req.price, |(vwap, _)| req.price.max(vwap))
+                } else {
+                    req.price
+                };
+                let fee_per_share = if req.mode == FillPolicy::Maker {
+                    Decimal::ZERO
+                } else {
+                    crate::exit_policy::fee_schedule().fee_per_share(l2_buy_px)
+                };
+                let slip_per_share = if req.mode == FillPolicy::Maker {
+                    self.maker_markout
+                        .expected_maker_adverse_cost(&req.strategy)
+                } else {
+                    self.realized_slippage
+                        .expected_taker_slippage(&req.strategy)
+                };
+                let eff_px = l2_buy_px + fee_per_share + slip_per_share;
+                // Extreme-dislocation guardrail: reject high-price entries
+                // only when the analytical fair probability is on the wrong
+                // side of strike (< 0.50) and lags effective price by > 0.35.
+                // Avoids rejecting valid 0.85-0.94 favorites due to local
+                // strike-capture approximation or fat-tail Student-t4 skew.
+                if est.fair_prob < rust_decimal_macros::dec!(0.50)
+                    && eff_px - est.fair_prob > rust_decimal_macros::dec!(0.35)
+                {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "fair_value_negative_ev: eff_px {eff_px:.4} severely exceeds wrong-side Asian TWAP fair_prob {:.4} (strategy `{}`)",
+                            est.fair_prob, req.strategy
+                        ),
+                    ));
+                }
+                *fv_prob_for_calib = Some(est.fair_prob);
+            } else if self.spot_panic_guard.auto_route_enabled()
+                && tl_sec > 0
+                && self.fair_value_engine.has_raw_spot_for(&req.asset)
+                && !self
+                    .fair_value_engine
+                    .has_fresh_raw_spot(&req.asset, now_ms)
+            {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "fair_value_unavailable: spot feed active for `{}` but fair_prob estimate is missing or stale (strategy `{}`)",
+                        req.asset, req.strategy
+                    ),
+                ));
+            }
+            // High-Conviction Gate: when strict mode is enabled, refuse marginal
+            // directional opportunities unless L2 bid depth is thick, 5s underlying
+            // spot is calm, and predicted win probability strictly exceeds 90%.
+            let hc_cfg = self.spot_panic_guard.high_conviction_config();
+            if hc_cfg.enabled {
+                let l2_bid_depth_usd: Decimal = self
+                    .books
+                    .get(&req.token_id)
+                    .map(|b| b.bids.iter().map(|(p, s)| *p * *s).sum())
+                    .unwrap_or(Decimal::ZERO);
+                let spot_move_5s_bps = self
+                    .spot_panic_guard
+                    .short_window_spot_move_bps(&req.asset, now_ms);
+                let empirical_win_prob = self
+                    .recent_verified_trades
+                    .get(&req.strategy)
+                    .filter(|h| h.len() >= 20)
+                    .map(|h| {
+                        let wins =
+                            h.iter().filter(|t| t.net_pnl_usd > Decimal::ZERO).count() as u64;
+                        Decimal::from(wins) / Decimal::from(h.len() as u64)
+                    });
+                let predicted_win_prob =
+                    fv_est.as_ref().map(|e| e.fair_prob).or(empirical_win_prob);
+                let is_mm =
+                    req.strategy.contains("market_maker") || req.strategy.starts_with("slow_mm");
+                let verdict = crate::spot_panic::evaluate_high_conviction(
+                    hc_cfg,
+                    &crate::spot_panic::HighConvictionInput {
+                        strategy: &req.strategy,
+                        l2_bid_depth_usd,
+                        spot_move_5s_bps,
+                        predicted_win_prob,
+                        liquidity_cliff_reason: self
+                            .spot_panic_guard
+                            .is_liquidity_cliff_sleeping(now_ms),
+                        is_exempt_delta_neutral: is_pair_or_arb || is_mm,
+                    },
+                );
+                if let Some(reason) = verdict.reject_reason() {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        reason.to_string(),
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1366,7 +1359,7 @@ mod tests {
 
     #[test]
     fn admission_context_classifies_hedge_exit_and_pair_strategy() {
-        let core = Core::default();
+        let core = Core::new(crate::service::CoreConfig::default());
         let req = OrderRequest {
             token_id: "tok".into(),
             condition_id: "cond".into(),

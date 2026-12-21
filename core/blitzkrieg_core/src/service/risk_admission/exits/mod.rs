@@ -139,6 +139,19 @@ impl Core {
                 now_ms,
             )?;
             self.release_order_bookkeeping(&order, was_live, "cancel")?;
+            self.order_amend_log
+                .record(crate::orderflow_obs::OrderAmendRecord {
+                    timestamp_ms: now_ms,
+                    order_id: order.order_id.clone(),
+                    replaced_by_order_id: None,
+                    account_id: order.account_id.to_string(),
+                    strategy: order.strategy.clone(),
+                    token_id: order.token_id.clone(),
+                    action: "cancel".to_string(),
+                    old_price: order.price,
+                    new_price: None,
+                    reason: "simulated_cancel".to_string(),
+                });
             self.emit_order(id);
             return Ok(());
         }
@@ -149,6 +162,19 @@ impl Core {
                 // land while the cancel travels, and the reservation must
                 // outlive that window.
                 self.ome.mark_cancel_requested(id, now_ms)?;
+                self.order_amend_log
+                    .record(crate::orderflow_obs::OrderAmendRecord {
+                        timestamp_ms: now_ms,
+                        order_id: order.order_id.clone(),
+                        replaced_by_order_id: None,
+                        account_id: order.account_id.to_string(),
+                        strategy: order.strategy.clone(),
+                        token_id: order.token_id.clone(),
+                        action: "cancel_requested".to_string(),
+                        old_price: order.price,
+                        new_price: None,
+                        reason: "venue_cancel_queued".to_string(),
+                    });
                 self.emit_order(id);
                 Ok(())
             }
@@ -158,6 +184,19 @@ impl Core {
                 // enter Probing and let the venue answer.
                 self.ome.mark_place_uncertain(id, now_ms)?;
                 self.ome.mark_cancel_requested(id, now_ms)?;
+                self.order_amend_log
+                    .record(crate::orderflow_obs::OrderAmendRecord {
+                        timestamp_ms: now_ms,
+                        order_id: order.order_id.clone(),
+                        replaced_by_order_id: None,
+                        account_id: order.account_id.to_string(),
+                        strategy: order.strategy.clone(),
+                        token_id: order.token_id.clone(),
+                        action: "cancel_probing".to_string(),
+                        old_price: order.price,
+                        new_price: None,
+                        reason: "unacked_place_probing".to_string(),
+                    });
                 self.emit_order(id);
                 self.emit(Event::RiskAlert {
                     code: blitzkrieg_market_api::CoreErrorCode::Timeout,
@@ -168,6 +207,65 @@ impl Core {
                 });
                 Ok(())
             }
+        }
+    }
+
+    /// Build the unified order-flow observability snapshot (L2 queue estimates,
+    /// Maker/Taker separate accounting, and cancel/amend audit trail).
+    pub fn order_flow_snapshot(
+        &self,
+        account_id: Option<&str>,
+        amend_limit: usize,
+    ) -> crate::orderflow_obs::OrderFlowSnapshot {
+        let mut live_orders = Vec::new();
+        for o in self.ome.live_orders() {
+            if let Some(acct) = account_id
+                && o.account_id.as_str() != acct
+            {
+                continue;
+            }
+            let remaining = (o.size - o.filled_size).max(Decimal::ZERO);
+            let queue = crate::orderflow_obs::estimate_queue_and_fill(
+                self.books.get(&o.token_id),
+                o.side,
+                o.price,
+                remaining,
+            );
+            live_orders.push(crate::orderflow_obs::LiveOrderFlowRow {
+                order_id: o.order_id.clone(),
+                account_id: o.account_id.to_string(),
+                strategy: o.strategy.clone(),
+                token_id: o.token_id.clone(),
+                side: match o.side {
+                    Side::Buy => "BUY".to_string(),
+                    Side::Sell => "SELL".to_string(),
+                },
+                fill_policy: format!("{:?}", o.mode),
+                price: o.price,
+                size: o.size,
+                filled_size: o.filled_size,
+                status: format!("{:?}", o.status),
+                submitted_at_ms: o.submitted_at_ms,
+                queue,
+            });
+        }
+        live_orders.sort_by_key(|r| std::cmp::Reverse(r.submitted_at_ms));
+        let all_orders = self.ome.all();
+        let scoped_orders = all_orders
+            .into_iter()
+            .filter(|o| account_id.is_none_or(|acct| o.account_id.as_str() == acct));
+        let maker_taker = crate::orderflow_obs::summarize_maker_taker(scoped_orders);
+        let recent_amends = self
+            .order_amend_log
+            .recent(amend_limit)
+            .into_iter()
+            .filter(|a| account_id.is_none_or(|acct| a.account_id == acct))
+            .collect();
+        crate::orderflow_obs::OrderFlowSnapshot {
+            live_orders,
+            maker_taker,
+            total_amends_recorded: self.order_amend_log.total_recorded(),
+            recent_amends,
         }
     }
 

@@ -14,6 +14,10 @@ use rust_decimal_macros::dec;
 /// Maximum weight multiplier applied when `vol_180s_bps >= HIGH_VOL_ROUTING_GATE_BPS`.
 pub const HIGH_VOL_WEIGHT_CAP: Decimal = dec!(0.60);
 
+/// Strategies permanently suppressed across every pattern due to persistent
+/// negative EV across live clean attribution and 30-day blind walk-forward.
+pub const EXCLUDED_NEGATIVE_EV_STRATEGIES: &[&str] = &["mined_passive_panic_vacuum"];
+
 /// Static policy row for one [`MarketPattern`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternPolicySpec {
@@ -35,7 +39,11 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
     PatternPolicySpec {
         pattern: MarketPattern::Balanced,
         allowed_strategies: &[],
-        blocked_strategies: &["vol_squeeze_5m_maker"],
+        blocked_strategies: &[
+            "vol_squeeze_5m_maker",
+            "elevated_range_expand_maker",
+            "mined_passive_panic_vacuum",
+        ],
         size_weight_scale: dec!(1.00),
         allow_unlisted_mined: true,
         dormant_when_unmatched: true,
@@ -77,7 +85,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_pressure_5m_passive_maker",
             "volatile_obi_reversion_5m_maker",
             "ask_exhaustion_5m_maker",
-            "mined_passive_panic_vacuum",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.65),
@@ -143,7 +150,7 @@ pub fn strategy_allowed_in_pattern(
     pattern: MarketPattern,
     high_vol_gated: bool,
 ) -> bool {
-    if strategy.starts_with("pair_passive") {
+    if strategy.starts_with("pair_passive") || EXCLUDED_NEGATIVE_EV_STRATEGIES.contains(&strategy) {
         return false;
     }
     if high_vol_gated && !HIGH_VOL_ALLOWED_STRATEGIES.contains(&strategy) {
@@ -195,8 +202,17 @@ mod tests {
             ));
         }
 
-        // Every canonical strategy must be allowed in at least one pattern.
+        // Every non-excluded canonical strategy must be allowed in at least one pattern.
         for &strat in SpotPanicGuard::CANONICAL_MANAGED_STRATEGIES {
+            if EXCLUDED_NEGATIVE_EV_STRATEGIES.contains(&strat) {
+                assert!(
+                    all_patterns
+                        .iter()
+                        .all(|&pat| !strategy_allowed_in_pattern(strat, pat, false)),
+                    "excluded negative-EV strategy `{strat}` must stay blocked in all patterns"
+                );
+                continue;
+            }
             assert!(
                 all_patterns
                     .iter()
@@ -204,6 +220,17 @@ mod tests {
                 "canonical strategy `{strat}` has no enabled pattern in PATTERN_POLICY"
             );
         }
+        // elevated_range_expand_maker is suppressed in Balanced but active in Trending.
+        assert!(!strategy_allowed_in_pattern(
+            "elevated_range_expand_maker",
+            MarketPattern::Balanced,
+            false
+        ));
+        assert!(strategy_allowed_in_pattern(
+            "elevated_range_expand_maker",
+            MarketPattern::Trending,
+            false
+        ));
     }
 
     #[test]

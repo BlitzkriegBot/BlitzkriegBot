@@ -269,10 +269,10 @@ impl SpotPanicGuard {
 
     /// Filters a `Normal` or `Elevated` regime pool according to the active
     /// 6 microstructure patterns plus the causal 3-minute micro-volatility gate:
-    /// - `Balanced`: 10 range/balanced Makers (suppresses coil-only `vol_squeeze_5m_maker`)
+    /// - `Balanced`: range/balanced Makers (suppresses `vol_squeeze_5m_maker`, `elevated_range_expand_maker`, and negative-EV `mined_passive_panic_vacuum`)
     /// - `VolSqueeze`: activates `vol_squeeze_5m_maker` plus breakout/OBI-velocity specialists
     /// - `Trending`: momentum, breakout, and OBI impulse specialists; suppresses reversion/squeeze/vacuum
-    /// - `ChopWhipsaw`: defensive OBI + mean-reversion + vacuum; suppresses breakouts/squeeze/flight
+    /// - `ChopWhipsaw`: defensive OBI + mean-reversion; suppresses breakouts/squeeze/flight/vacuum
     /// - `Divergence`: cross-asset dispersion OBI + reversion + exhaustion specialists
     /// - `ThinBookStress`: defensive OBI bid-wall engines only
     /// - `high_vol_gated` (`vol_180s_bps >= 30.0` bps): volatile-native OBI engines only
@@ -280,7 +280,14 @@ impl SpotPanicGuard {
         let mut filtered: Vec<&'static str> = match self.market_pattern() {
             MarketPattern::Balanced => pool
                 .into_iter()
-                .filter(|&s| s != "vol_squeeze_5m_maker")
+                .filter(|&s| {
+                    !matches!(
+                        s,
+                        "vol_squeeze_5m_maker"
+                            | "elevated_range_expand_maker"
+                            | "mined_passive_panic_vacuum"
+                    )
+                })
                 .collect(),
             MarketPattern::VolSqueeze => pool
                 .into_iter()
@@ -319,7 +326,6 @@ impl SpotPanicGuard {
                             | "obi_pressure_5m_passive_maker"
                             | "volatile_obi_reversion_5m_maker"
                             | "ask_exhaustion_5m_maker"
-                            | "mined_passive_panic_vacuum"
                     )
                 })
                 .collect(),

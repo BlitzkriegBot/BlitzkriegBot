@@ -77,6 +77,21 @@ jobs:
           node scripts/strategy-ref-check.mjs
           bash scripts/secret-scan.sh
 
+      - name: walkforward 30d blind regression gate
+        if: success()
+        run: |
+          set -euo pipefail
+          python3 scripts/walkforward-30d-ci-gate.py --self-test
+          if [ -f data/onchain/pm5m_30d.jsonl ] && [ -f data/onchain/binance_spot_30d_1m.json ]; then
+            python3 scripts/walkforward-30d-ci-gate.py --baseline scripts/walkforward-30d-baseline.json
+          elif [ -n "${BK_ONCHAIN_DATA_DIR:-}" ] && [ -f "${BK_ONCHAIN_DATA_DIR}/pm5m_30d.jsonl" ]; then
+            python3 scripts/walkforward-30d-ci-gate.py --data-dir "${BK_ONCHAIN_DATA_DIR}" --baseline scripts/walkforward-30d-baseline.json
+          elif [ -f "/Volumes/Hard Disk/BlitzkriegBot/data/onchain/pm5m_30d.jsonl" ] && [ -f "/Volumes/Hard Disk/BlitzkriegBot/data/onchain/binance_spot_30d_1m.json" ]; then
+            python3 scripts/walkforward-30d-ci-gate.py --data-dir "/Volumes/Hard Disk/BlitzkriegBot/data/onchain" --baseline scripts/walkforward-30d-baseline.json
+          else
+            echo "walkforward-30d-ci-gate: dataset not mounted on this runner, self-test verified"
+          fi
+
       - name: cargo fmt
         if: success()
         run: cargo fmt --all -- --check

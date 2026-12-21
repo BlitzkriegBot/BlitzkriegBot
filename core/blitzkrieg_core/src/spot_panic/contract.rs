@@ -72,8 +72,7 @@ impl SpotPanicGuard {
 /// `MICRO_VOL_PANIC_BPS` (`28.0`), and `HIGH_VOL_ROUTING_GATE_BPS` (`30.0`)
 /// into one monotonic scale.
 pub const fn micro_vol_thresholds_monotonic() -> bool {
-    MICRO_VOL_ELEVATED_BPS < MICRO_VOL_PANIC_BPS
-        && MICRO_VOL_PANIC_BPS <= HIGH_VOL_ROUTING_GATE_BPS
+    MICRO_VOL_ELEVATED_BPS < MICRO_VOL_PANIC_BPS && MICRO_VOL_PANIC_BPS <= HIGH_VOL_ROUTING_GATE_BPS
 }
 
 #[cfg(test)]

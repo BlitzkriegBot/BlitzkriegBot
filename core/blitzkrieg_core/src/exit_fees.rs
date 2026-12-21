@@ -128,7 +128,7 @@ pub fn official_schedule() -> FeeSchedule {
         name: "official",
         rate: dec!(0.07),
         exponent: 1,
-        source: "Polymarket docs, fees: fee = C x feeRate x p x (1-p); Crypto feeRate = 0.07, maker 0",
+        source: "Binary CLOB fee curve: fee = C x feeRate x p x (1-p); default feeRate = 0.07, maker 0",
     }
 }
 

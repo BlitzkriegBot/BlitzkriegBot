@@ -109,6 +109,7 @@ pub mod marketdata;
 pub mod metrics;
 pub mod model;
 pub mod ome;
+pub mod orderflow_obs;
 pub mod round_id;
 pub mod round_id_migrate;
 pub mod spot_panic;

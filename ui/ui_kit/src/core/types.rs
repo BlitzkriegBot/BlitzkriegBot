@@ -1492,4 +1492,243 @@ mod tests {
         assert_eq!(unknown.net_pnl(), None);
         assert_eq!(unknown.net_pnl_source(), "trade-fold");
     }
+
+    #[test]
+    fn order_flow_snapshot_view_deserializes_kernel_payload() {
+        let raw = serde_json::json!({
+            "liveOrders": [{
+                "orderId": "dry_1",
+                "accountId": "default",
+                "strategy": "obi_pressure_5m_maker",
+                "tokenId": "tok_up",
+                "side": "BUY",
+                "fillPolicy": "Maker",
+                "price": "0.50",
+                "size": "10",
+                "filledSize": "0",
+                "status": "Live",
+                "submittedAtMs": 1_700_000_000_000_i64,
+                "queue": {
+                    "levelIndex": 0,
+                    "queueAheadShares": "20",
+                    "levelDepthShares": "20",
+                    "estimatedFillProbBps": 6048
+                }
+            }],
+            "makerTaker": {
+                "makerOrders": 1,
+                "takerOrders": 0,
+                "makerFilledNotionalUsd": "0",
+                "takerFilledNotionalUsd": "0",
+                "makerFeeUsd": "0",
+                "takerFeeUsd": "0"
+            },
+            "totalAmendsRecorded": 0,
+            "recentAmends": []
+        });
+        let view: OrderFlowSnapshotView =
+            serde_json::from_value(raw).expect("OrderFlowSnapshotView parses");
+        assert_eq!(view.live_orders.len(), 1);
+        assert_eq!(view.live_orders[0].queue.estimated_fill_prob_bps, 6048);
+        assert_eq!(view.maker_taker.maker_orders, 1);
+    }
+
+    #[test]
+    fn soul_status_view_deserializes_kernel_payload() {
+        let raw = serde_json::json!({
+            "soulVersion": "soul-v1-2026-12-20",
+            "riskFingerprint": "0123456789abcdef",
+            "coldStartActive": true,
+            "closedTradesObserved": 4,
+            "coldStartMinClosedTrades": 30,
+            "coldStartMaxOrderUsd": "5.00",
+            "effectiveSingleOrderCapUsd": "5.00",
+            "maxSingleOrderUsdCeiling": "100.00",
+            "maxCombinedHedgeCostCeiling": "1.38",
+            "activeCombinedHedgeCostCap": "1.38",
+            "minHedgeReservePct": "0.15",
+            "activeHedgeReservePct": "0.15"
+        });
+        let view: SoulStatusView = serde_json::from_value(raw).expect("SoulStatusView parses");
+        assert_eq!(view.soul_version, "soul-v1-2026-12-20");
+        assert_eq!(view.risk_fingerprint, "0123456789abcdef");
+        assert!(view.cold_start_active);
+        assert_eq!(view.closed_trades_observed, 4);
+        assert!((view.effective_single_order_cap_usd - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rejected_order_view_deserializes_kernel_payload() {
+        let raw = serde_json::json!({
+            "timestampMs": 1_700_000_000_000_i64,
+            "accountId": "default",
+            "strategy": "obi_pressure_5m_maker",
+            "tokenId": "tok_up",
+            "side": "BUY",
+            "price": "0.52",
+            "size": "10",
+            "internalKey": "entry:1",
+            "code": "KillSwitchActive",
+            "reason": "kill switch active"
+        });
+        let view: RejectedOrderView =
+            serde_json::from_value(raw).expect("RejectedOrderView parses");
+        assert_eq!(view.timestamp_ms, 1_700_000_000_000);
+        assert_eq!(view.code, "KillSwitchActive");
+        assert!((view.price - 0.52).abs() < 1e-6);
+    }
+}
+
+/// Shared UI/TUI view of the kernel's `risk.soulStatus` baseline and fingerprint.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SoulStatusView {
+    #[serde(default)]
+    pub soul_version: String,
+    #[serde(default)]
+    pub risk_fingerprint: String,
+    #[serde(default)]
+    pub cold_start_active: bool,
+    #[serde(default)]
+    pub closed_trades_observed: u64,
+    #[serde(default)]
+    pub cold_start_min_closed_trades: u64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub cold_start_max_order_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub effective_single_order_cap_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub max_single_order_usd_ceiling: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub max_combined_hedge_cost_ceiling: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub active_combined_hedge_cost_cap: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub min_hedge_reserve_pct: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub active_hedge_reserve_pct: f64,
+}
+
+/// Shared UI/TUI view of one entry returned by `risk.rejections`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RejectedOrderView {
+    #[serde(default)]
+    pub timestamp_ms: i64,
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub strategy: String,
+    #[serde(default)]
+    pub token_id: String,
+    #[serde(default)]
+    pub side: String,
+    #[serde(default, deserialize_with = "de_num")]
+    pub price: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub size: f64,
+    #[serde(default)]
+    pub internal_key: String,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Shared UI/TUI view of `orders.flowSnapshot`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueEstimateView {
+    #[serde(default)]
+    pub level_index: Option<usize>,
+    #[serde(default, deserialize_with = "de_num")]
+    pub queue_ahead_shares: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub level_depth_shares: f64,
+    #[serde(default)]
+    pub estimated_fill_prob_bps: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveOrderFlowRowView {
+    #[serde(default)]
+    pub order_id: String,
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub strategy: String,
+    #[serde(default)]
+    pub token_id: String,
+    #[serde(default)]
+    pub side: String,
+    #[serde(default)]
+    pub fill_policy: String,
+    #[serde(default, deserialize_with = "de_num")]
+    pub price: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub size: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub filled_size: f64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub submitted_at_ms: i64,
+    #[serde(default)]
+    pub queue: QueueEstimateView,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MakerTakerSummaryView {
+    #[serde(default)]
+    pub maker_orders: u64,
+    #[serde(default)]
+    pub taker_orders: u64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub maker_filled_notional_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub taker_filled_notional_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub maker_fee_usd: f64,
+    #[serde(default, deserialize_with = "de_num")]
+    pub taker_fee_usd: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderAmendRecordView {
+    #[serde(default)]
+    pub timestamp_ms: i64,
+    #[serde(default)]
+    pub order_id: String,
+    #[serde(default)]
+    pub replaced_by_order_id: Option<String>,
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub strategy: String,
+    #[serde(default)]
+    pub token_id: String,
+    #[serde(default)]
+    pub action: String,
+    #[serde(default, deserialize_with = "de_num")]
+    pub old_price: f64,
+    #[serde(default, deserialize_with = "de_num_opt")]
+    pub new_price: Option<f64>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrderFlowSnapshotView {
+    #[serde(default)]
+    pub live_orders: Vec<LiveOrderFlowRowView>,
+    #[serde(default)]
+    pub maker_taker: MakerTakerSummaryView,
+    #[serde(default)]
+    pub total_amends_recorded: u64,
+    #[serde(default)]
+    pub recent_amends: Vec<OrderAmendRecordView>,
 }

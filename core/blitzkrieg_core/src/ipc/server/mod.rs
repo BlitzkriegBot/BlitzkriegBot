@@ -505,6 +505,8 @@ async fn handle_line(
         method::RISK_TRADING_WINDOWS_SET => {
             handlers::risk::handle_risk(method, core, peer, params).await
         }
+        method::RISK_SOUL_STATUS => handlers::risk::handle_risk(method, core, peer, params).await,
+        method::RISK_REJECTIONS => handlers::risk::handle_risk(method, core, peer, params).await,
         method::ROUND_DURATION_GET => {
             handlers::round::handle_round(method, core, peer, host, registry, data_plane, params)
                 .await
@@ -545,6 +547,9 @@ async fn handle_line(
                 }
                 r
             }
+        }
+        method::ORDER_FLOW_SNAPSHOT => {
+            handlers::order::handle_order(method, core, session, params).await
         }
         method::ORDER_CANCEL_REMAINING => {
             handlers::order::handle_order(method, core, session, params).await

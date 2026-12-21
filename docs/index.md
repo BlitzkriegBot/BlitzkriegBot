@@ -32,13 +32,13 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
 <section class="bb-sec" id="v046-highlights">
   <p class="bb-eyebrow">New in v0.4.6 · 旗舰实盘升级</p>
   <h2 class="bb-h2">v0.4.6 核心卖点 · 为真实盘口与低配 VPS 锻造</h2>
-  <p class="bb-lede">255 个 PR、722 次提交。从「智能合成对冲止损 + 洗盘/逆共识/重仓分级风控」到「11 套 l2-delay 验真正交 Maker 与微波动路由 v2」、从「4 舱资金隔离与 2H2G 高性能内核」到「链上自动 Redeem/Merge 与做市自愈闭环」，每一刀都直指实盘真实摩擦与回撤根因。</p>
+  <p class="bb-lede">v0.4.5 以来 270+ 个 PR、760+ 次提交（主线累计 2,630+ 次提交）。从「智能合成对冲止损/止盈 + 洗盘/逆共识/重仓分级风控」到「11 套 l2-delay 验真正交 Maker 与微波动路由 v2」、从「4 舱资金隔离与 2H2G 高性能内核」到「链上自动 Redeem/Merge 与做市自愈闭环」，每一刀都直指实盘真实摩擦与回撤根因。</p>
   <div class="bb-bento">
     <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">
       <span class="bb-bento-kicker">Smart Synthetic Hedge-Exit · S4c</span>
       <div class="bb-bento-metric">对冲止损</div>
-      <h3>合成对冲止损 + 三道自适应风控</h3>
-      <p>急跌时实时对比直接卖出与买入对侧合成 <code>$1.00</code> 结算，择优对冲并自动链上 Merge（含 <code>5c</code> 冲击 / <code>$1.38</code> 成本封顶）；叠加 0% 费率盈利对冲 Maker、洗盘止损棘轮、跨资产逆共识护盾与重仓分级止损 S4c。</p>
+      <h3>合成对冲止损/止盈 + 三道自适应风控</h3>
+      <p>急跌或止盈时实时对比直接卖出与买入对侧合成 <code>$1.00</code> 结算，允许在受控边界内以亏损对冲合并止损并自动链上 Merge（严格受 <code>5c</code> 冲击 / <code>$1.38</code> 成本封顶约束）；叠加 0% 费率盈利对冲 Maker、洗盘止损棘轮、跨资产逆共识护盾与重仓分级止损 S4c。</p>
     </article>
     <article class="bb-bento-card bb-bento-feature bb-span-7">
       <div class="bb-bento-head">
@@ -487,7 +487,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
     <div class="bb-stat"><b data-count="100" data-suffix="%">100%</b><span>Rust Core</span></div>
     <div class="bb-stat"><b data-count="4">4</b><span>已接入市场</span></div>
   </div>
-  <p class="bb-note">Commits 是 main 上的全部提交，Pull Requests 是仓库里已合并的全部 PR。构建时从 GitHub 读取，读不到就不显示。Dry → Simulation → Live，同一条链路。</p>
+  <p class="bb-note">Commits 是 main 上的全部提交，Pull Requests 是仓库里已合并的全部 PR。构建时从 GitHub 读取，读不到就不显示。不承诺稳赚或固定胜率，只承诺执行质量、风控护栏、同核一致性与可复现验证；Dry → Simulation → Live，同一条链路。</p>
 </section>
 
 <section class="bb-sec" id="roadmap">
@@ -497,8 +497,8 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
     <article class="bb-card">
       <h3>已交付</h3>
       <ul class="bb-list check">
-        <li>Core Engine（2H2G 高性能内核重构）</li>
-        <li>Risk Engine（智能合成对冲止损 + 动态资金舱壁）</li>
+        <li>Core Engine（2H2G 高性能内核重构 + Market-Agnostic 静态门禁）</li>
+        <li>Risk Engine（不可绕过风控闸门、机魂基线指纹、智能合成对冲止损/止盈 + 动态资金舱壁）</li>
         <li>Market Making Engine（Slow-MM 实盘工作台）</li>
         <li>Blueprint &amp; 西蒙斯全自动策略挖掘闭环</li>
         <li>Polymarket / Kalshi / PredictFun + Gnosis Safe 自动 Redeem/Merge</li>
@@ -506,10 +506,10 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
       </ul>
     </article>
     <article class="bb-card">
-      <h3>下一步</h3>
+      <h3>下一步（Roadmap · 尚未交付交易执行）</h3>
       <ul class="bb-list todo">
-        <li>Binance Spot</li>
-        <li>Futures</li>
+        <li>Binance Spot 交易执行（当前 <code>binance_spot</code> 仅为只读价格 DataFeed）</li>
+        <li>Futures / Options</li>
         <li>Stocks</li>
         <li>Alpha Marketplace</li>
       </ul>

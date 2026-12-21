@@ -1031,6 +1031,26 @@ impl Core {
         self.risk.config()
     }
 
+    /// Unified Soul Baseline status, cold-start cap state, and deterministic
+    /// risk-parameter fingerprint for `account_id`.
+    pub fn soul_status(&self, account_id: &str) -> crate::risk::soul_baseline::SoulStatusSnapshot {
+        let soul = crate::risk::soul_baseline::SoulBaseline::canonical();
+        let configured_cap = self.risk.per_order_cap(account_id);
+        let active_hedge_cost_cap = crate::exit_policy::DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST;
+        let active_hedge_reserve_pct = self.risk.config().bulkhead.hedge_reserve_pct;
+        let closed_trades_observed: u64 = self
+            .strategy_accounting
+            .values()
+            .map(|acc| acc.closed_trades)
+            .fold(0u64, u64::saturating_add);
+        soul.status_snapshot(
+            configured_cap,
+            active_hedge_cost_cap,
+            active_hedge_reserve_pct,
+            closed_trades_observed,
+        )
+    }
+
     pub(crate) fn emit(&self, ev: Event) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(ev);

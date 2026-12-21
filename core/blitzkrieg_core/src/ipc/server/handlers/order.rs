@@ -100,6 +100,29 @@ pub(crate) async fn handle_order(
             let (orders, total) = core.lock().await.list_orders_window(limit, offset);
             Ok(serde_json::json!({ "orders": orders, "total": total }))
         }
+        method::ORDER_FLOW_SNAPSHOT => {
+            let account = params
+                .get("accountId")
+                .or_else(|| params.get("account"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let amend_limit = params
+                .get("amendLimit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(50);
+            let snap = core
+                .lock()
+                .await
+                .order_flow_snapshot(account.as_deref(), amend_limit);
+            Ok(serde_json::json!({
+                "version": crate::schema::PROTOCOL_VERSION,
+                "accountId": account,
+                "orderFlow": snap,
+            }))
+        }
         method::ORDER_CANCEL_REMAINING => {
             typed(params, |p: CancelRemainingParams| {
                 let core = core.clone();

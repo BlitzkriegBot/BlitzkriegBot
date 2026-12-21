@@ -245,6 +245,21 @@ Or use a pre-built release archive (the `webui/` dir ships next to the binary).\
             .map(|a| a.to_string())
             .unwrap_or_else(|| addr.to_string());
         let loopback_only = local.map(|a| a.ip().is_loopback()).unwrap_or(true);
+        if self.auth_required {
+            let allow_non_loopback = std::env::var("BLITZKRIEG_ALLOW_NON_LOOPBACK")
+                .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
+                .unwrap_or(false);
+            if let Err(reason) = Self::check_non_loopback_bind_policy(
+                loopback_only,
+                allow_non_loopback,
+                &self.allowed_origins,
+            ) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    reason,
+                ));
+            }
+        }
         if let Ok(mut b) = self.bind.lock() {
             *b = Some(BindInfo {
                 addr: bound.clone(),
@@ -371,6 +386,35 @@ Or use a pre-built release archive (the `webui/` dir ships next to the binary).\
         }
     }
 
+    /// Fail-closed policy for non-loopback panel binds.
+    ///
+    /// Loopback (`127.0.0.1` / `::1`) is always allowed. Binding a control
+    /// gateway beyond loopback requires both an explicit opt-in
+    /// (`BLITZKRIEG_ALLOW_NON_LOOPBACK=1`) and at least one allowlisted origin
+    /// (`BLITZKRIEG_ALLOWED_ORIGINS`), preventing accidental plaintext exposure.
+    pub fn check_non_loopback_bind_policy(
+        loopback_only: bool,
+        allow_non_loopback_env: bool,
+        allowed_origins: &[String],
+    ) -> Result<(), String> {
+        if loopback_only {
+            return Ok(());
+        }
+        if !allow_non_loopback_env {
+            return Err(
+                "refusing non-loopback gateway bind without BLITZKRIEG_ALLOW_NON_LOOPBACK=1 (use 127.0.0.1:51888 + SSH tunnel or TLS reverse proxy)"
+                    .to_string(),
+            );
+        }
+        if allowed_origins.iter().all(|o| o.trim().is_empty()) {
+            return Err(
+                "refusing non-loopback gateway bind with empty BLITZKRIEG_ALLOWED_ORIGINS"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn run_command(&self, cmd: &str) -> String {
         let Some(d) = &self.dispatcher else {
             return serde_json::json!({
@@ -386,5 +430,43 @@ Or use a pre-built release archive (the `webui/` dir ships next to the binary).\
             Err(_) => "{\"ok\":false,\"action\":\"error\",\"message\":\"dispatcher poisoned\"}"
                 .to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod bind_policy_tests {
+    use super::WebServer;
+
+    #[test]
+    fn loopback_bind_passes_without_env_or_origins() {
+        assert!(WebServer::check_non_loopback_bind_policy(true, false, &[]).is_ok());
+    }
+
+    #[test]
+    fn non_loopback_gateway_refuses_without_explicit_opt_in() {
+        let err = WebServer::check_non_loopback_bind_policy(
+            false,
+            false,
+            &["https://panel.example.com".to_string()],
+        )
+        .expect_err("non-loopback without opt-in must fail closed");
+        assert!(err.contains("BLITZKRIEG_ALLOW_NON_LOOPBACK"));
+    }
+
+    #[test]
+    fn non_loopback_gateway_refuses_with_empty_allowed_origins() {
+        let err = WebServer::check_non_loopback_bind_policy(false, true, &[])
+            .expect_err("non-loopback without allowed origins must fail closed");
+        assert!(err.contains("BLITZKRIEG_ALLOWED_ORIGINS"));
+    }
+
+    #[test]
+    fn non_loopback_gateway_passes_when_opt_in_and_origins_present() {
+        assert!(WebServer::check_non_loopback_bind_policy(
+            false,
+            true,
+            &["https://panel.example.com".to_string()],
+        )
+        .is_ok());
     }
 }

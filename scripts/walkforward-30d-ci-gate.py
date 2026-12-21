@@ -408,7 +408,7 @@ def main() -> int:
     parser.add_argument("--data-dir", default=os.environ.get("BK_ONCHAIN_DATA_DIR", ""), help="Directory containing pm5m_30d.jsonl and binance_spot_30d_1m.json")
     parser.add_argument("--baseline", default="", help="Path to baseline JSON to enforce no-regression gate")
     parser.add_argument("--write-baseline", default="", help="Write current 30d blind metrics as baseline JSON")
-    parser.add_argument("--tol-pct", type=float, default=0.05, help="Allowed relative tolerance (default 0.05 = 5%)")
+    parser.add_argument("--tol-pct", type=float, default=0.05, help="Allowed relative tolerance (default 0.05, i.e. 5 pct)")
     args = parser.parse_args()
 
     if args.self_test:

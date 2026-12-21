@@ -15,13 +15,6 @@ use crate::service::AUDIT_HEARTBEAT_MS;
 use super::Core;
 
 impl Core {
-    /// Assemble the audit's input for the active account.
-    #[allow(dead_code)]
-    pub(crate) fn build_audit_input(&self, now_ms: i64) -> AuditInput {
-        let active_id = self.accounts.active_id().clone();
-        self.build_audit_input_for(&active_id, now_ms)
-    }
-
     /// Assemble the local ledger/reservation audit input for a specific account.
     pub(crate) fn build_audit_input_for(&self, account_id: &AccountId, now_ms: i64) -> AuditInput {
         let mut open_buy_notional = Decimal::ZERO;
@@ -254,7 +247,6 @@ impl Core {
     }
 
     /// Active-account entry gate wrapper kept for existing callers/tests.
-    #[allow(dead_code)]
     pub(crate) fn audit_entry_gate(&self) -> CoreResult<()> {
         self.audit_entry_gate_for(self.accounts.active_id())
     }

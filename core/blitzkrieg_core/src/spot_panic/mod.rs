@@ -36,8 +36,10 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+pub mod contract;
 pub mod high_conviction;
 pub mod pattern;
+pub use contract::{RegimeFeatureSnapshot, micro_vol_thresholds_monotonic};
 pub use high_conviction::{
     HighConvictionConfig, HighConvictionInput, HighConvictionVerdict, LiquidityCliffGuard,
     evaluate_high_conviction,

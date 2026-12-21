@@ -286,6 +286,8 @@ impl SpotPanicGuard {
                         "vol_squeeze_5m_maker"
                             | "elevated_range_expand_maker"
                             | "mined_passive_panic_vacuum"
+                            | "obi_velocity_5m_passive_maker"
+                            | "volatile_obi_reversion_5m_maker"
                     )
                 })
                 .collect(),
@@ -297,8 +299,8 @@ impl SpotPanicGuard {
                         "vol_squeeze_5m_maker"
                             | "elevated_vol_breakout_maker"
                             | "obi_velocity_5m_maker"
-                            | "obi_velocity_5m_passive_maker"
                             | "ask_exhaustion_5m_maker"
+                            | "mined_panic_flight_winner_g1_1"
                     )
                 })
                 .collect(),
@@ -310,7 +312,6 @@ impl SpotPanicGuard {
                         "elevated_vol_breakout_maker"
                             | "elevated_range_expand_maker"
                             | "obi_velocity_5m_maker"
-                            | "obi_velocity_5m_passive_maker"
                             | "obi_pressure_5m_maker"
                             | "obi_pressure_5m_passive_maker"
                             | "mined_panic_flight_winner_g1_1"
@@ -324,8 +325,8 @@ impl SpotPanicGuard {
                         s,
                         "obi_pressure_5m_maker"
                             | "obi_pressure_5m_passive_maker"
-                            | "volatile_obi_reversion_5m_maker"
                             | "ask_exhaustion_5m_maker"
+                            | "mined_panic_flight_winner_g1_1"
                     )
                 })
                 .collect(),
@@ -337,9 +338,8 @@ impl SpotPanicGuard {
                         "obi_pressure_5m_maker"
                             | "obi_pressure_5m_passive_maker"
                             | "obi_velocity_5m_maker"
-                            | "obi_velocity_5m_passive_maker"
-                            | "volatile_obi_reversion_5m_maker"
                             | "ask_exhaustion_5m_maker"
+                            | "mined_panic_flight_winner_g1_1"
                     )
                 })
                 .collect(),
@@ -355,8 +355,7 @@ impl SpotPanicGuard {
                     "obi_pressure_5m_maker"
                         | "obi_pressure_5m_passive_maker"
                         | "obi_velocity_5m_maker"
-                        | "obi_velocity_5m_passive_maker"
-                        | "volatile_obi_reversion_5m_maker"
+                        | "mined_panic_flight_winner_g1_1"
                 )
             });
         }

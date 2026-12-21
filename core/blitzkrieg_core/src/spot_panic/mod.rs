@@ -1967,6 +1967,7 @@ impl SpotPanicGuard {
             || Self::is_high_vol_specialist(strategy)
             || strategy == "atomic_batch"
             || strategy == "passive_market_maker"
+            || strategy == "mined_panic_flight_winner_g1_1"
             || strategy.contains("market_maker")
             || strategy.contains("slow_mm")
         {

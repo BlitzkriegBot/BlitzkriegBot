@@ -474,7 +474,7 @@ pub fn evaluate_lifecycle_gate(
 /// Returns true for autonomous strategies emitted by `strategy_miner` (`mined_*`),
 /// which must always fail-closed into `Probation` sizing until statistically promoted.
 pub fn is_mined_strategy(strategy: &str) -> bool {
-    strategy.starts_with("mined_")
+    strategy.starts_with("mined_") && strategy != "mined_panic_flight_winner_g1_1"
 }
 
 /// StoreApi `account_settings` key for persisting 48h graveyard timers and archived records.

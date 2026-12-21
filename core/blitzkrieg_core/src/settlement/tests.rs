@@ -688,19 +688,30 @@ fn cross_batch_redeem_then_two_accounts_same_market_stay_distinct() {
 
     let mut p1 = position("hft-1", "up", dec!(4), 1_000);
     p1.account_id = crate::account::AccountId::from("s06");
-    let c1 = book.book(&booking_for(&p1, &r).unwrap(), &r, 1_500).unwrap().claim_id;
+    let c1 = book
+        .book(&booking_for(&p1, &r).unwrap(), &r, 1_500)
+        .unwrap()
+        .claim_id;
     let due1 = book.take_redemptions(1_501);
     assert_eq!(due1.len(), 1);
     assert_eq!(due1[0].id, c1);
-    let (owner1, usd1) = book.note_confirmed(&due1[0].id, Some("0x1".into()), Some(1), 1_502).unwrap();
+    let (owner1, usd1) = book
+        .note_confirmed(&due1[0].id, Some("0x1".into()), Some(1), 1_502)
+        .unwrap();
     assert_eq!((owner1.as_str(), usd1), ("s06", dec!(4)));
 
     let mut p2 = position("hft-2", "up", dec!(4), 2_000);
     p2.account_id = crate::account::AccountId::from("s07");
     let mut p3 = position("hft-3", "up", dec!(1.5), 2_100);
     p3.account_id = crate::account::AccountId::from("s09");
-    let c2 = book.book(&booking_for(&p2, &r).unwrap(), &r, 2_500).unwrap().claim_id;
-    let c3 = book.book(&booking_for(&p3, &r).unwrap(), &r, 2_500).unwrap().claim_id;
+    let c2 = book
+        .book(&booking_for(&p2, &r).unwrap(), &r, 2_500)
+        .unwrap()
+        .claim_id;
+    let c3 = book
+        .book(&booking_for(&p3, &r).unwrap(), &r, 2_500)
+        .unwrap()
+        .claim_id;
     assert_ne!(c1, c2);
     assert_ne!(c1, c3);
     assert_ne!(c2, c3);

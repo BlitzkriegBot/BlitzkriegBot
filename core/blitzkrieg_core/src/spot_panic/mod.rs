@@ -161,6 +161,21 @@ pub const SMART_ROUTE_MAX_WHIPSAW_FLIPS: u32 = 3;
 /// Minimum tracked crypto spot feeds required before zero-consensus
 /// directional veto fires (`tracked >= 3 && aligned == 0`).
 pub const SMART_ROUTE_MIN_CONSENSUS_TRACKED: usize = 3;
+
+/// Default maximum ratio of rolling Taker fees to gross profit before the
+/// Maker-First circuit breaker halts non-exit Maker->Taker upgrades.
+pub const DEFAULT_SMART_ROUTE_TAKER_FEE_BUDGET_RATIO: Decimal = dec!(0.35);
+
+/// Minimum verified Taker-entry trades required before evaluating the rolling
+/// Taker fee budget circuit breaker.
+pub const SMART_ROUTE_TAKER_FEE_BUDGET_MIN_TRADES: usize = 6;
+
+/// Rolling window of recent verified Taker-entry trades checked per strategy.
+pub const SMART_ROUTE_TAKER_FEE_BUDGET_WINDOW: usize = 20;
+
+/// Minimum remaining payoff upside multiple over per-share Taker execution
+/// drag (`fee + expected_slippage + impact`) required to justify crossing.
+pub const SMART_ROUTE_TAKER_MIN_UPSIDE_DRAG_MULT: Decimal = dec!(2);
 const MAX_ROUND_ANCHORS_PER_ASSET: usize = 8;
 const BID_DRAIN_WINDOW_MS: i64 = 15_000;
 const BID_DRAIN_OPEN_WARMUP_MS: i64 = 20_000;
@@ -236,6 +251,8 @@ pub struct SpotPanicConfig {
     pub us_session_floor_elevated: bool,
     pub high_vol_max_entry_px: Decimal,
     pub smart_route_max_entry_px: Decimal,
+    /// Rolling Taker fee-to-gross-profit ceiling (<= 0 disables the breaker).
+    pub smart_route_taker_fee_budget_ratio: Decimal,
     pub expiry_exempt_secs: i64,
     pub early_entry_cutoff_secs: i64,
     pub early_entry_size_scale: Decimal,
@@ -272,6 +289,7 @@ impl Default for SpotPanicConfig {
             us_session_floor_elevated: true,
             high_vol_max_entry_px: DEFAULT_HIGH_VOL_MAX_ENTRY_PX,
             smart_route_max_entry_px: DEFAULT_SMART_ROUTE_MAX_ENTRY_PX,
+            smart_route_taker_fee_budget_ratio: DEFAULT_SMART_ROUTE_TAKER_FEE_BUDGET_RATIO,
             expiry_exempt_secs: DEFAULT_EXPIRY_EXEMPT_SECS,
             early_entry_cutoff_secs: DEFAULT_EARLY_ENTRY_CUTOFF_SECS,
             early_entry_size_scale: DEFAULT_EARLY_ENTRY_SIZE_SCALE,
@@ -375,6 +393,12 @@ impl SpotPanicConfig {
             && v >= Decimal::ZERO
         {
             cfg.smart_route_max_entry_px = v;
+        }
+        if let Some(raw) = lookup("BK_SMART_ROUTE_TAKER_FEE_BUDGET_RATIO")
+            && let Ok(v) = raw.trim().parse::<Decimal>()
+            && v >= Decimal::ZERO
+        {
+            cfg.smart_route_taker_fee_budget_ratio = v;
         }
         if let Some(v) = lookup("BK_SPOT_PANIC_EXPIRY_EXEMPT_SEC")
             .and_then(|s| s.trim().parse::<i64>().ok())
@@ -569,6 +593,10 @@ impl SpotPanicGuard {
 
     pub fn last_reason(&self) -> &str {
         &self.last_reason
+    }
+
+    pub fn smart_route_taker_fee_budget_ratio(&self) -> Decimal {
+        self.cfg.smart_route_taker_fee_budget_ratio
     }
 
     pub fn elevated_size_scale(&self) -> Decimal {

@@ -79,24 +79,34 @@ impl SettlementBook {
                             tx_hash: None,
                             block_number: None,
                         });
-                    if claim.outcome_shares.len() < widths {
-                        claim.outcome_shares.resize(widths, Decimal::ZERO);
-                    }
-                    for (i, s) in shares.iter().enumerate() {
-                        if let Some(slot) = claim.outcome_shares.get_mut(i) {
-                            *slot += *s;
+                    if claim.account_id != record.account_id {
+                        tracing::error!(
+                            claim = %record.claim_id,
+                            owner = %claim.account_id,
+                            record_account = %record.account_id,
+                            position = %record.position_id,
+                            "settlement replay refused to merge record into claim owned by a different account"
+                        );
+                    } else {
+                        if claim.outcome_shares.len() < widths {
+                            claim.outcome_shares.resize(widths, Decimal::ZERO);
                         }
-                    }
-                    claim.payout_usd += record.payout_usd;
-                    claim.position_ids.push(record.position_id.clone());
-                    claim.neg_risk = record.neg_risk;
-                    // #647: same empty-inherits-first-stamp rule as the live
-                    // fold, so a replayed claim routes like the original.
-                    if claim.venue.is_empty() {
-                        claim.venue = record.venue.clone();
-                    }
-                    if claim.winning_token_id.is_empty() {
-                        claim.winning_token_id = record.winning_token_id.clone();
+                        for (i, s) in shares.iter().enumerate() {
+                            if let Some(slot) = claim.outcome_shares.get_mut(i) {
+                                *slot += *s;
+                            }
+                        }
+                        claim.payout_usd += record.payout_usd;
+                        claim.position_ids.push(record.position_id.clone());
+                        claim.neg_risk = record.neg_risk;
+                        // #647: same empty-inherits-first-stamp rule as the live
+                        // fold, so a replayed claim routes like the original.
+                        if claim.venue.is_empty() {
+                            claim.venue = record.venue.clone();
+                        }
+                        if claim.winning_token_id.is_empty() {
+                            claim.winning_token_id = record.winning_token_id.clone();
+                        }
                     }
                 }
                 self.applied.insert(record.key.clone(), *record);

@@ -80,6 +80,8 @@ pub mod method {
     /// up waiting" stay readable apart.
     pub const ORDER_FORCE_CLOSE: &str = "orders.force_close";
     pub const ORDER_LIST: &str = "orders.list";
+    /// Unified order-flow observability snapshot (L2 queue, fill probability, Maker/Taker split, amends).
+    pub const ORDER_FLOW_SNAPSHOT: &str = "orders.flowSnapshot";
     pub const LEDGER_BALANCE: &str = "ledger.balance";
     /// List open positions (enriched with current price / unrealised PnL).
     pub const POSITIONS_LIST: &str = "positions.list";

@@ -548,6 +548,9 @@ async fn handle_line(
                 r
             }
         }
+        method::ORDER_FLOW_SNAPSHOT => {
+            handlers::order::handle_order(method, core, session, params).await
+        }
         method::ORDER_CANCEL_REMAINING => {
             handlers::order::handle_order(method, core, session, params).await
         }

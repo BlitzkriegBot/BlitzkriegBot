@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// Canonical causal feature and classification snapshot at a single decision
 /// timestamp (`as_of_ms`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegimeFeatureSnapshot {
     /// Decision timestamp (ms) that bounds all underlying causal windows.

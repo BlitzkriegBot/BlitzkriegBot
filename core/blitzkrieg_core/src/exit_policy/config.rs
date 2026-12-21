@@ -210,6 +210,17 @@ pub const DEFAULT_HEDGE_EXIT_MAX_OPP_IMPACT: Decimal = dec!(0.05);
 /// worse loss than posting a bounded 0%-fee Maker escape order.
 pub const DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST: Decimal = dec!(1.38);
 
+/// Combined complete-set cost ceiling (`entry_price + opp_vwap + hedge_fee`)
+/// for loss-state Taker reverse-hedge when the held-leg bid book is liquid.
+/// Above this cap, direct SELL avoids paying opposite-leg Taker fees into an
+/// expensive reverse Merge.
+pub const DEFAULT_HEDGE_EXIT_LIQUID_MAX_COMBINED_COST: Decimal = dec!(1.30);
+
+/// Minimum per-share net-proceeds advantage over liquid direct SELL required
+/// before non-emergency profit-lock exits (`TrailingStop`, `BreakevenLock`,
+/// `RatchetFloor`) route into an opposite-leg Taker hedge BUY + Merge cycle.
+pub const DEFAULT_HEDGE_EXIT_PROFIT_LOCK_MIN_EDGE: Decimal = dec!(0.002);
+
 /// Per-strategy comfort-zone thresholds for the 0%-fee opposite-leg
 /// profit-hedge Maker: `(direct_arm_pct, pullback_arm_pct, pullback_drop_pct)`.
 ///

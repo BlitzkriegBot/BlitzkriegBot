@@ -805,22 +805,40 @@ impl Core {
             );
             return None;
         }
-        let prefer_hedge_on_tie = matches!(
+        if sell_net.is_some()
+            && combined_cost > crate::exit_policy::DEFAULT_HEDGE_EXIT_LIQUID_MAX_COMBINED_COST
+        {
+            tracing::debug!(
+                target: "exit",
+                position_id = %job.position_id,
+                partner_token = %partner_token,
+                entry_price = %pos.entry_price,
+                opp_vwap = %opp_vwap.round_dp(4),
+                combined_cost = %combined_cost.round_dp(4),
+                cap = %crate::exit_policy::DEFAULT_HEDGE_EXIT_LIQUID_MAX_COMBINED_COST,
+                "hedge-exit taker rejected on liquid bid: loss-state reverse merge exceeds cap"
+            );
+            return None;
+        }
+        let is_emergency_stop = matches!(
             job.reason,
-            ExitReason::StopLoss
-                | ExitReason::ThesisDeathExit
-                | ExitReason::ForceExit
-                | ExitReason::TrailingStop
-                | ExitReason::BreakevenLock
-                | ExitReason::RatchetFloor
+            ExitReason::StopLoss | ExitReason::ThesisDeathExit | ExitReason::ForceExit
+        );
+        let is_profit_lock = matches!(
+            job.reason,
+            ExitReason::TrailingStop | ExitReason::BreakevenLock | ExitReason::RatchetFloor
         );
         if let Some(direct_sell_net) = sell_net {
-            // Protective stop and pullback profit-lock exits route to
-            // opposite-leg BUY on a tie (>=) for immediate fill certainty and
-            // instant pair auto-merge during live bid-pulling. Passive
-            // TakeProfit still requires strictly better net proceeds (>).
-            let hedge_wins = if prefer_hedge_on_tie {
+            // Emergency stops route to opposite-leg BUY on a tie (>=) for
+            // immediate fill certainty. Non-emergency pullback profit-locks
+            // require a strict edge margin over liquid direct SELL to avoid
+            // opposite-leg fee churn on symmetric books (while still rescuing
+            // immediately when held bid is hollow).
+            let hedge_wins = if is_emergency_stop {
                 hedge_net >= direct_sell_net
+            } else if is_profit_lock {
+                hedge_net
+                    >= direct_sell_net + crate::exit_policy::DEFAULT_HEDGE_EXIT_PROFIT_LOCK_MIN_EDGE
             } else {
                 hedge_net > direct_sell_net
             };
@@ -2083,11 +2101,12 @@ mod hedge_exit_tests {
     }
 
     #[test]
-    fn hedge_exit_tie_prefers_hedge_for_trailing_and_breakeven_locks() {
+    fn hedge_exit_profit_locks_require_edge_on_liquid_tie_but_rescue_on_hollow_bid() {
         let mut core = make_dry_core_with_balance(dec!(100), true);
         let pos_id = seed_open_up_position(&mut core, dec!(20));
-        // Exact tie on profitable pullback: held bid = 0.60, opposite ask = 0.40
-        // (1 - 0.40 = 0.60; symmetric fee at 0.60 and 0.40 -> identical net proceeds).
+        // Exact tie on profitable pullback with liquid held bid: held bid = 0.60,
+        // opposite ask = 0.40 (identical net proceeds -> fall back to direct SELL
+        // to avoid opposite-leg Taker fee churn and unnecessary Merge cycles).
         core.book_snapshot(
             "tok_up",
             vec![(dec!(0.60), dec!(100))],
@@ -2107,14 +2126,75 @@ mod hedge_exit_tests {
         ] {
             let mut job = make_stop_job(&pos_id);
             job.reason = reason;
-            let req = core
-                .try_build_hedge_exit_order(&job, dec!(20), 10_000)
-                .unwrap_or_else(|| {
-                    panic!("{reason:?} must prefer opposite-leg hedge BUY on a price tie")
-                });
-            assert_eq!(req.token_id, "tok_dn");
-            assert_eq!(req.side, Side::Buy);
+            assert!(
+                core.try_build_hedge_exit_order(&job, dec!(20), 10_000)
+                    .is_none(),
+                "{reason:?} must fall back to liquid direct SELL on an exact tie"
+            );
         }
+
+        // When opposite ask offers a real net edge (0.39 -> 1c better), route to hedge BUY.
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.38), dec!(100))],
+            vec![(dec!(0.39), dec!(100))],
+            10_500,
+        );
+        let mut edge_job = make_stop_job(&pos_id);
+        edge_job.reason = ExitReason::TrailingStop;
+        let edge_req = core
+            .try_build_hedge_exit_order(&edge_job, dec!(20), 10_500)
+            .expect("TrailingStop must route to hedge BUY when net edge clears threshold");
+        assert_eq!(edge_req.token_id, "tok_dn");
+        assert_eq!(edge_req.side, Side::Buy);
+
+        // When held bid book is hollow, profit-lock exits rescue immediately via hedge BUY.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.60), dec!(5))],
+            vec![(dec!(0.61), dec!(100))],
+            11_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.39), dec!(100))],
+            vec![(dec!(0.40), dec!(100))],
+            11_000,
+        );
+        let mut hollow_job = make_stop_job(&pos_id);
+        hollow_job.reason = ExitReason::BreakevenLock;
+        let hollow_req = core
+            .try_build_hedge_exit_order(&hollow_job, dec!(20), 11_000)
+            .expect("BreakevenLock must still rescue via hedge BUY when held bid is hollow");
+        assert_eq!(hollow_req.token_id, "tok_dn");
+        assert_eq!(hollow_req.side, Side::Buy);
+    }
+
+    #[test]
+    fn hedge_exit_rejects_liquid_loss_reverse_merge_above_liquid_combined_cap() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_open_up_position(&mut core, dec!(20));
+        // Entry = 0.50, liquid held bid = 0.17, opposite ask = 0.82 (< 0.90)
+        // -> combined_cost = 0.50 + 0.82 + fee > 1.30 liquid cap.
+        // Must reject loss-state Taker reverse-hedge and fall back to liquid direct SELL.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.17), dec!(100))],
+            vec![(dec!(0.18), dec!(100))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.81), dec!(100))],
+            vec![(dec!(0.82), dec!(100))],
+            10_000,
+        );
+        let stop_job = make_stop_job(&pos_id);
+        assert!(
+            core.try_build_hedge_exit_order(&stop_job, dec!(20), 10_000)
+                .is_none(),
+            "liquid loss-state reverse merge above 1.30 combined cost must fall back to direct SELL"
+        );
     }
 
     #[test]

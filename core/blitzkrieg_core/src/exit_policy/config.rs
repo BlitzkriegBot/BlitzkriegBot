@@ -233,6 +233,8 @@ pub const DEFAULT_HEDGE_EXIT_PROFIT_LOCK_MIN_EDGE: Decimal = dec!(0.002);
 pub fn profit_hedge_maker_thresholds(strategy: &str) -> (Decimal, Decimal, Decimal) {
     if strategy == "reversion_fade_5m_maker" {
         (dec!(120), dec!(65), dec!(15))
+    } else if strategy == "obi_pressure_5m_maker" {
+        (dec!(40), dec!(20), dec!(6))
     } else {
         (
             HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT,

@@ -1917,3 +1917,23 @@ fn counter_consensus_mode_defaults_to_stop_strict() {
     );
     assert_eq!(CounterConsensusExitMode::Off.stop_cap_pct(), None);
 }
+
+#[test]
+fn profit_hedge_maker_thresholds_fast_tp_for_obi_pressure_preserves_other_convexity() {
+    assert_eq!(
+        profit_hedge_maker_thresholds("obi_pressure_5m_maker"),
+        (dec!(40), dec!(20), dec!(6))
+    );
+    assert_eq!(
+        profit_hedge_maker_thresholds("reversion_fade_5m_maker"),
+        (dec!(120), dec!(65), dec!(15))
+    );
+    assert_eq!(
+        profit_hedge_maker_thresholds("ask_exhaustion_5m_maker"),
+        (
+            HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT,
+            HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT,
+            HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT,
+        )
+    );
+}

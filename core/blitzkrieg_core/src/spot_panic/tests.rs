@@ -1235,7 +1235,8 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(trend_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(trend_pool.contains(&"elevated_range_expand_maker"));
     assert!(trend_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(trend_pool.contains(&"obi_velocity_5m_passive_maker"));
+    assert!(!trend_pool.contains(&"obi_velocity_5m_passive_maker"));
+    assert!(trend_pool.contains(&"obi_velocity_5m_maker"));
 
     // 2. Defensive preemption: ChopWhipsaw (>=2 round-open flips + low ER < 0.30)
     //    preempts Trending immediately and routes anti-whipsaw OBI/reversion/exhaustion/vacuum only.
@@ -1256,7 +1257,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_trend.market_pattern(), MarketPattern::ChopWhipsaw);
     let chop_pool = g_trend.smart_route_target_pool(t_chop);
     assert!(chop_pool.contains(&"ask_exhaustion_5m_maker"));
-    assert!(chop_pool.contains(&"volatile_obi_reversion_5m_maker"));
+    assert!(!chop_pool.contains(&"volatile_obi_reversion_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_passive_maker"));
     assert!(!chop_pool.contains(&"mined_passive_panic_vacuum"));
@@ -1283,8 +1284,9 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     let div_pool = g_div.smart_route_target_pool(t_div);
     assert!(div_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(div_pool.contains(&"obi_pressure_5m_maker"));
-    assert!(div_pool.contains(&"obi_velocity_5m_passive_maker"));
-    assert!(div_pool.contains(&"volatile_obi_reversion_5m_maker"));
+    assert!(!div_pool.contains(&"obi_velocity_5m_passive_maker"));
+    assert!(!div_pool.contains(&"volatile_obi_reversion_5m_maker"));
+    assert!(div_pool.contains(&"obi_velocity_5m_maker"));
     assert!(!div_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(!div_pool.contains(&"vol_squeeze_5m_maker"));
 
@@ -1312,7 +1314,8 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(sq_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(sq_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(sq_pool.contains(&"elevated_vol_breakout_maker"));
-    assert!(sq_pool.contains(&"obi_velocity_5m_passive_maker"));
+    assert!(!sq_pool.contains(&"obi_velocity_5m_passive_maker"));
+    assert!(sq_pool.contains(&"obi_velocity_5m_maker"));
     assert!(!sq_pool.contains(&"elevated_range_expand_maker"));
     assert!(!sq_pool.contains(&"mined_passive_panic_vacuum"));
 
@@ -1705,8 +1708,7 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "obi_velocity_5m_maker",
-            "obi_velocity_5m_passive_maker",
-            "volatile_obi_reversion_5m_maker",
+            "mined_panic_flight_winner_g1_1",
         ]
     );
 

@@ -16,7 +16,11 @@ pub const HIGH_VOL_WEIGHT_CAP: Decimal = dec!(0.60);
 
 /// Strategies permanently suppressed across every pattern due to persistent
 /// negative EV across live clean attribution and 30-day blind walk-forward.
-pub const EXCLUDED_NEGATIVE_EV_STRATEGIES: &[&str] = &["mined_passive_panic_vacuum"];
+pub const EXCLUDED_NEGATIVE_EV_STRATEGIES: &[&str] = &[
+    "mined_passive_panic_vacuum",
+    "obi_velocity_5m_passive_maker",
+    "volatile_obi_reversion_5m_maker",
+];
 
 /// Static policy row for one [`MarketPattern`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +47,8 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "vol_squeeze_5m_maker",
             "elevated_range_expand_maker",
             "mined_passive_panic_vacuum",
+            "obi_velocity_5m_passive_maker",
+            "volatile_obi_reversion_5m_maker",
         ],
         size_weight_scale: dec!(1.00),
         allow_unlisted_mined: true,
@@ -54,8 +60,8 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "vol_squeeze_5m_maker",
             "elevated_vol_breakout_maker",
             "obi_velocity_5m_maker",
-            "obi_velocity_5m_passive_maker",
             "ask_exhaustion_5m_maker",
+            "mined_panic_flight_winner_g1_1",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.85),
@@ -68,7 +74,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "elevated_vol_breakout_maker",
             "elevated_range_expand_maker",
             "obi_velocity_5m_maker",
-            "obi_velocity_5m_passive_maker",
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "mined_panic_flight_winner_g1_1",
@@ -83,8 +88,8 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
         allowed_strategies: &[
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
-            "volatile_obi_reversion_5m_maker",
             "ask_exhaustion_5m_maker",
+            "mined_panic_flight_winner_g1_1",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.65),
@@ -97,9 +102,8 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "obi_velocity_5m_maker",
-            "obi_velocity_5m_passive_maker",
-            "volatile_obi_reversion_5m_maker",
             "ask_exhaustion_5m_maker",
+            "mined_panic_flight_winner_g1_1",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.80),
@@ -121,8 +125,7 @@ pub const HIGH_VOL_ALLOWED_STRATEGIES: &[&str] = &[
     "obi_pressure_5m_maker",
     "obi_pressure_5m_passive_maker",
     "obi_velocity_5m_maker",
-    "obi_velocity_5m_passive_maker",
-    "volatile_obi_reversion_5m_maker",
+    "mined_panic_flight_winner_g1_1",
 ];
 
 /// Lookup the static [`PatternPolicySpec`] for `pattern`.

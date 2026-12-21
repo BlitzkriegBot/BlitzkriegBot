@@ -1,58 +1,52 @@
 {
   "api": "1.0",
   "author": "BlitzkriegBot-StrategyMiner",
-  "description": "[Panic / Extreme Vol] Passive Step-Down Maker Hold-to-Settlement (px [0.59, 0.94], time_left [28, 248]s, spread <= 0.06, vol60 >= 27 bps, s_open >= 9 bps, offset_ticks=1)",
+  "description": "Favorite-Anchor 5m Taker Hold-to-Settlement (30d strict OOS verified: px [0.85, 0.96], tl [45, 240]s, spread <= 0.04, s_open >= 20 bps)",
   "entry": "strategy.lua",
-  "entry_maker": true,
+  "entry_maker": false,
   "gate_exemptions": {
     "momentum": true,
     "timing": true,
-    "timing_min_time_left_sec": 28
+    "timing_min_time_left_sec": 45
   },
   "holds_to_settlement": true,
   "name": "mined_panic_flight_winner_g1_1",
-  "sha256": "c0af1112c88f0f437ab470bb5f2679a5ce1f4e979b81b6cbffe081316c3a5833",
+  "sha256": "f6df5a124ba10f0aa271325b867ed6cff3feb6c64d3608ee8d1d994e9f87127c",
   "tunables": {
-    "maker_offset_ticks": {
-      "default": "1",
-      "max": "3",
-      "min": "1",
-      "type": "int"
-    },
-    "max_entries_per_round": {
-      "default": "1",
-      "max": "4",
-      "min": "1",
-      "type": "int"
-    },
     "max_px": {
-      "default": "0.94",
+      "default": "0.96",
       "max": "0.98",
-      "min": "0.05",
+      "min": "0.50",
       "type": "decimal"
     },
     "max_spread": {
-      "default": "0.06",
+      "default": "0.04",
       "max": "0.15",
       "min": "0.01",
       "type": "decimal"
     },
     "max_time_left": {
-      "default": "248",
+      "default": "240",
       "max": "295",
-      "min": "30",
+      "min": "60",
       "type": "int"
     },
     "min_px": {
-      "default": "0.59",
+      "default": "0.85",
       "max": "0.95",
-      "min": "0.02",
+      "min": "0.50",
+      "type": "decimal"
+    },
+    "min_spot_open_bps": {
+      "default": "20.0",
+      "max": "100.0",
+      "min": "5.0",
       "type": "decimal"
     },
     "min_time_left": {
-      "default": "28",
-      "max": "280",
-      "min": "10",
+      "default": "45",
+      "max": "240",
+      "min": "15",
       "type": "int"
     }
   },

@@ -1,0 +1,242 @@
+//! Declarative state-to-strategy policy matrix for Smart Routing.
+//!
+//! Static, zero-allocation single source of truth describing:
+//! - Which canonical orthogonal Makers are permitted in each [`MarketPattern`];
+//! - The maximum state-level position-size weight multiplier;
+//! - Whether newly auto-admitted `mined_*` strategies may participate (blocked
+//!   in defensive patterns unless explicitly allowlisted);
+//! - Permanent exclusion of negative-EV delayed-hedge `pair_passive*` strategies.
+
+use super::pattern::MarketPattern;
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+
+/// Maximum weight multiplier applied when `vol_180s_bps >= HIGH_VOL_ROUTING_GATE_BPS`.
+pub const HIGH_VOL_WEIGHT_CAP: Decimal = dec!(0.60);
+
+/// Static policy row for one [`MarketPattern`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatternPolicySpec {
+    pub pattern: MarketPattern,
+    /// Canonical strategies explicitly allowed in this pattern. Empty means
+    /// all canonical strategies except `blocked_strategies` are allowed.
+    pub allowed_strategies: &'static [&'static str],
+    /// Canonical strategies explicitly suppressed in this pattern.
+    pub blocked_strategies: &'static [&'static str],
+    /// Maximum position-size weight multiplier (`0.0..=1.0`).
+    pub size_weight_scale: Decimal,
+    /// Whether un-allowlisted `mined_*` strategies (in Probation) may open.
+    pub allow_unlisted_mined: bool,
+    /// When `true`, unmatched strategies must remain dormant/flat.
+    pub dormant_when_unmatched: bool,
+}
+
+pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
+    PatternPolicySpec {
+        pattern: MarketPattern::Balanced,
+        allowed_strategies: &[],
+        blocked_strategies: &["vol_squeeze_5m_maker"],
+        size_weight_scale: dec!(1.00),
+        allow_unlisted_mined: true,
+        dormant_when_unmatched: true,
+    },
+    PatternPolicySpec {
+        pattern: MarketPattern::VolSqueeze,
+        allowed_strategies: &[
+            "vol_squeeze_5m_maker",
+            "elevated_vol_breakout_maker",
+            "obi_velocity_5m_maker",
+            "obi_velocity_5m_passive_maker",
+            "ask_exhaustion_5m_maker",
+        ],
+        blocked_strategies: &[],
+        size_weight_scale: dec!(0.85),
+        allow_unlisted_mined: false,
+        dormant_when_unmatched: true,
+    },
+    PatternPolicySpec {
+        pattern: MarketPattern::Trending,
+        allowed_strategies: &[
+            "elevated_vol_breakout_maker",
+            "elevated_range_expand_maker",
+            "obi_velocity_5m_maker",
+            "obi_velocity_5m_passive_maker",
+            "obi_pressure_5m_maker",
+            "obi_pressure_5m_passive_maker",
+            "mined_panic_flight_winner_g1_1",
+        ],
+        blocked_strategies: &[],
+        size_weight_scale: dec!(1.00),
+        allow_unlisted_mined: false,
+        dormant_when_unmatched: true,
+    },
+    PatternPolicySpec {
+        pattern: MarketPattern::ChopWhipsaw,
+        allowed_strategies: &[
+            "obi_pressure_5m_maker",
+            "obi_pressure_5m_passive_maker",
+            "volatile_obi_reversion_5m_maker",
+            "ask_exhaustion_5m_maker",
+            "mined_passive_panic_vacuum",
+        ],
+        blocked_strategies: &[],
+        size_weight_scale: dec!(0.65),
+        allow_unlisted_mined: false,
+        dormant_when_unmatched: true,
+    },
+    PatternPolicySpec {
+        pattern: MarketPattern::Divergence,
+        allowed_strategies: &[
+            "obi_pressure_5m_maker",
+            "obi_pressure_5m_passive_maker",
+            "obi_velocity_5m_maker",
+            "obi_velocity_5m_passive_maker",
+            "volatile_obi_reversion_5m_maker",
+            "ask_exhaustion_5m_maker",
+        ],
+        blocked_strategies: &[],
+        size_weight_scale: dec!(0.80),
+        allow_unlisted_mined: false,
+        dormant_when_unmatched: true,
+    },
+    PatternPolicySpec {
+        pattern: MarketPattern::ThinBookStress,
+        allowed_strategies: &["obi_pressure_5m_maker", "obi_pressure_5m_passive_maker"],
+        blocked_strategies: &[],
+        size_weight_scale: dec!(0.50),
+        allow_unlisted_mined: false,
+        dormant_when_unmatched: true,
+    },
+];
+
+/// Volatile-native OBI engines permitted when `high_vol_gated` is active.
+pub const HIGH_VOL_ALLOWED_STRATEGIES: &[&str] = &[
+    "obi_pressure_5m_maker",
+    "obi_pressure_5m_passive_maker",
+    "obi_velocity_5m_maker",
+    "obi_velocity_5m_passive_maker",
+    "volatile_obi_reversion_5m_maker",
+];
+
+/// Lookup the static [`PatternPolicySpec`] for `pattern`.
+pub fn pattern_policy_for(pattern: MarketPattern) -> &'static PatternPolicySpec {
+    PATTERN_POLICY
+        .iter()
+        .find(|p| p.pattern == pattern)
+        .unwrap_or(&PATTERN_POLICY[0])
+}
+
+/// Effective position-size weight multiplier for `(pattern, high_vol_gated)`.
+pub fn pattern_size_weight(pattern: MarketPattern, high_vol_gated: bool) -> Decimal {
+    let base = pattern_policy_for(pattern).size_weight_scale;
+    if high_vol_gated {
+        base.min(HIGH_VOL_WEIGHT_CAP)
+    } else {
+        base
+    }
+}
+
+/// Declarative admission check for a strategy under `(pattern, high_vol_gated)`.
+/// Permanently rejects negative-EV `pair_passive*` strategies.
+pub fn strategy_allowed_in_pattern(
+    strategy: &str,
+    pattern: MarketPattern,
+    high_vol_gated: bool,
+) -> bool {
+    if strategy.starts_with("pair_passive") {
+        return false;
+    }
+    if high_vol_gated && !HIGH_VOL_ALLOWED_STRATEGIES.contains(&strategy) {
+        return false;
+    }
+    let spec = pattern_policy_for(pattern);
+    if spec.blocked_strategies.contains(&strategy) {
+        return false;
+    }
+    if !spec.allowed_strategies.is_empty() {
+        return spec.allowed_strategies.contains(&strategy);
+    }
+    if strategy.starts_with("mined_") && !spec.allow_unlisted_mined {
+        return false;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spot_panic::SpotPanicGuard;
+
+    #[test]
+    fn policy_matrix_covers_all_canonical_strategies_and_bans_pair_passive() {
+        let all_patterns = [
+            MarketPattern::Balanced,
+            MarketPattern::VolSqueeze,
+            MarketPattern::Trending,
+            MarketPattern::ChopWhipsaw,
+            MarketPattern::Divergence,
+            MarketPattern::ThinBookStress,
+        ];
+        assert_eq!(PATTERN_POLICY.len(), all_patterns.len());
+        for &pat in &all_patterns {
+            let spec = pattern_policy_for(pat);
+            assert!(spec.size_weight_scale > Decimal::ZERO);
+            assert!(spec.size_weight_scale <= Decimal::ONE);
+            assert!(spec.dormant_when_unmatched);
+            assert!(!strategy_allowed_in_pattern(
+                "pair_passive_5m_maker",
+                pat,
+                false
+            ));
+            assert!(!strategy_allowed_in_pattern(
+                "pair_passive_5m_maker",
+                pat,
+                true
+            ));
+        }
+
+        // Every canonical strategy must be allowed in at least one pattern.
+        for &strat in SpotPanicGuard::CANONICAL_MANAGED_STRATEGIES {
+            assert!(
+                all_patterns
+                    .iter()
+                    .any(|&pat| strategy_allowed_in_pattern(strat, pat, false)),
+                "canonical strategy `{strat}` has no enabled pattern in PATTERN_POLICY"
+            );
+        }
+    }
+
+    #[test]
+    fn defensive_patterns_block_unlisted_mined_and_high_vol_caps_weight() {
+        assert!(!pattern_policy_for(MarketPattern::ThinBookStress).allow_unlisted_mined);
+        assert!(!pattern_policy_for(MarketPattern::ChopWhipsaw).allow_unlisted_mined);
+        assert!(!strategy_allowed_in_pattern(
+            "mined_unverified_probe",
+            MarketPattern::ThinBookStress,
+            false
+        ));
+        assert!(!strategy_allowed_in_pattern(
+            "mined_unverified_probe",
+            MarketPattern::ChopWhipsaw,
+            false
+        ));
+        assert!(strategy_allowed_in_pattern(
+            "mined_unverified_probe",
+            MarketPattern::Balanced,
+            false
+        ));
+        assert_eq!(
+            pattern_size_weight(MarketPattern::Trending, true),
+            HIGH_VOL_WEIGHT_CAP
+        );
+        assert_eq!(
+            pattern_size_weight(MarketPattern::ThinBookStress, true),
+            dec!(0.50)
+        );
+        assert!(!strategy_allowed_in_pattern(
+            "vol_squeeze_5m_maker",
+            MarketPattern::VolSqueeze,
+            true
+        ));
+    }
+}

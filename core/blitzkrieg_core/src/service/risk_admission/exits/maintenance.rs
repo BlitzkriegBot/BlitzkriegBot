@@ -104,7 +104,49 @@ impl Core {
                 && self.spot_panic_guard.auto_route_enabled()
             {
                 self.last_auto_route_rebalance_ms = now_ms;
-                let _ = self.apply_auto_strategy_routing("pattern_transition", now_ms);
+                let report = self.apply_auto_strategy_routing("pattern_transition", now_ms);
+                if self.spot_panic_guard.market_pattern().is_defensive() && report.applied {
+                    let allowed: HashSet<&str> = report
+                        .target_strategies
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect();
+                    let mm_live_allowed = self.slow_mm.live_entries_allowed();
+                    let pattern_name = self.spot_panic_guard.market_pattern().as_str();
+                    let buy_ids: Vec<String> = self
+                        .ome
+                        .live_orders()
+                        .iter()
+                        .filter(|o| {
+                            let is_mm =
+                                crate::risk::bulkhead::StrategyCategory::classify(&o.strategy)
+                                    == crate::risk::bulkhead::StrategyCategory::MarketMaking;
+                            o.status.is_live()
+                                && !o.cancel_requested
+                                && o.side == Side::Buy
+                                && !crate::risk::is_close_intent(&o.internal_key)
+                                && !crate::position::is_hedge_strategy(&o.strategy)
+                                && o.strategy != "cross_venue_arb"
+                                && !(mm_live_allowed && is_mm)
+                                && !allowed.contains(o.strategy.as_str())
+                        })
+                        .map(|o| o.order_id.clone())
+                        .collect();
+                    let mut cancelled = 0usize;
+                    for id in &buy_ids {
+                        if self.cancel(id, now_ms).is_ok() {
+                            cancelled += 1;
+                        }
+                    }
+                    if !buy_ids.is_empty() {
+                        tracing::warn!(
+                            pattern = pattern_name,
+                            cancelled,
+                            total = buy_ids.len(),
+                            "defensive_pattern_drain: cancelled disallowed resting opening BUY orders"
+                        );
+                    }
+                }
             } else if self.spot_panic_guard.auto_route_enabled()
                 && now_ms > 0
                 && now_ms.saturating_sub(self.last_auto_route_rebalance_ms) >= 30_000

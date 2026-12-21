@@ -1224,6 +1224,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     }
     let t_trend = base_slot_ms + 50_000;
     g_trend.tick(t_trend);
+    g_trend.tick(t_trend + 1_000);
     assert_eq!(g_trend.market_pattern(), MarketPattern::Trending);
     assert!(g_trend.take_pattern_changed());
     let trend_pool = g_trend.smart_route_target_pool(t_trend);
@@ -1277,6 +1278,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     }
     let t_div = t_div0 + 30_000;
     g_div.tick(t_div);
+    g_div.tick(t_div + 1_000);
     assert_eq!(g_div.market_pattern(), MarketPattern::Divergence);
     let div_pool = g_div.smart_route_target_pool(t_div);
     assert!(div_pool.contains(&"ask_exhaustion_5m_maker"));
@@ -1304,6 +1306,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     }
     let t_sq = t_sq0 + 140_000;
     g_sq.tick(t_sq);
+    g_sq.tick(t_sq + 1_000);
     assert_eq!(g_sq.market_pattern(), MarketPattern::VolSqueeze);
     let sq_pool = g_sq.smart_route_target_pool(t_sq);
     assert!(sq_pool.contains(&"vol_squeeze_5m_maker"));

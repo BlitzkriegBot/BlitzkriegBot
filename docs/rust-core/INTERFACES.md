@@ -60,6 +60,7 @@ outline: [2, 3]
 | `orders.cancel_all` | `{ tokenId? }` | `{ "cancelled": &lt;n&gt; }` |
 | `orders.list` | `{}` | `{ "orders": [TrackedOrder...] }` |
 | `orders.reconcile` | `{ openOrderIds?, trades? }` | `{ filled, markedFilled, markedCancelled, ghostIds }` |
+| `orders.flowSnapshot` | `{ accountId?, amendLimit? }`（`accountId` 支持 `account` 别名；`amendLimit` 默认 `50`） | `{ "version", "accountId", "orderFlow": { liveOrders: [LiveOrderFlowRow...], makerTaker: { makerOrders, takerOrders, makerFilledNotionalUsd, takerFilledNotionalUsd, makerFeeUsd, takerFeeUsd }, totalAmendsRecorded, recentAmends: [OrderAmendRecord...] } }` —— 只读（read），实时挂单队列/成交估算（`queue: { levelIndex, queueAheadShares, levelDepthShares, estimatedFillProbBps }`）、Maker/Taker 成交与手续费汇总及近期改撤单审计（`orderflow_obs.rs`） |
 | `positions.list` | `{}` | `{ "positions": [PositionView...] }` |
 | `positions.exit` | `{ positionId? }` —— **省略整个 params 键等价于 `"params": null`**，typed 方法按客户端错误拒（`-32602`，持仓一个不动，#894/#895）；需要缺省全平语义必须显式传 `{}`（`"all"` 是全平的显式拼法） | `{ "closed": &lt;n&gt; }` |
 | `positions.force_close` | `{ positionId }` | `{ "positionId", "price" }` —— #684：清除**已过期市场**的幽灵持仓（裁决查询从未被场地应答——updown 列表只载未来轮次，过期 conditionId 永远等不到裁决）。内核三道门：持仓存在 / 已真正过期（活轮拒 `INVALID_ORDER_STATE`，提示走 `positions.exit`）/ `manual_ops_audit_path` 已配置（无审计不下药，拒 `INVALID_PARAMS`）。按兜底价平账入历史（最后已知 mid，为 0 则入场价=成本回收），exit reason = `unverifiable_expiry`，**不建 redemption claim**（裁决未经验证，现金真值由既有 reconcile/realign sweep 跟平）；manual-ops 审计行记 op/actor/position/价格 |
@@ -120,6 +121,8 @@ outline: [2, 3]
 | `risk.kill` | `{ reason? }` | `{ "killed": true }` |
 | `risk.resume` | `{}` | `{ "killed": false }` |
 | `risk.setLimits` | `{ maxOrderNotional?, maxOrderNotionalPct?, maxOpenNotionalUsd?, minShares?, maxShares?, reason? }` | `{ applied: [{field, from, to}], atMs, actor, reason?, persisted: false, note }` |
+| `risk.soulStatus` | `{ accountId? }`（支持 `account` 别名，缺省回落默认账户） | `{ "version", "accountId", "soul": { soulVersion, riskFingerprint, coldStartActive, closedTradesObserved, coldStartMinClosedTrades, coldStartMaxOrderUsd, effectiveSingleOrderCapUsd, maxSingleOrderUsdCeiling, maxCombinedHedgeCostCeiling, activeCombinedHedgeCostCap, minHedgeReservePct, activeHedgeReservePct } }` —— 只读（read），返回账户当前 Soul 风险基线与冷启动限额快照（`risk/soul_baseline.rs`） |
+| `risk.rejections` | `{ accountId?, limit? }`（`accountId` 支持 `account` 别名；`limit` 默认 `50`） | `{ "version", "accountId", "totalRecorded", "rejections": [{ timestampMs, accountId, strategy, tokenId, side, price, size, internalKey, code, reason }...] }` —— 只读（read），返回近期风控/准入拒单结构化审计记录（最新在前，环形缓冲默认容量 `200`，`risk/rejection_log.rs`） |
 
 > **文件=唯一真值（操作员裁决 2026-11-08）**：`risk.setExit` / `risk.setSystemic` 的写入**先落 `.env` 文件再派生内核缓存**——落盘失败即整体拒绝（内存不再出现文件没有的值）；`risk.limits` 的 cockpit 段在**每次查询时从文件现读**；外部手改 `.env` 由 2s mtime watcher 热跟随（审计行 `cockpit config re-derived from the env file (external edit)`）；boot 直接从文件派生。内存态只是文件的只读缓存，面板读的永远是文件。
 

@@ -634,3 +634,113 @@ fn oldest_fallback_claim_age_returns_maximum_age_not_minimum() {
         "oldest claim age is 10_000 - 1_000 = 9_000, not the newer claim's 1_000"
     );
 }
+
+#[test]
+fn three_accounts_same_market_receive_distinct_redemption_claims() {
+    for cases in [
+        [
+            ("s06", "hft-48", dec!(4), 1_000),
+            ("s07", "hft-49", dec!(4), 1_000),
+            ("s09", "hft-50", dec!(1.5), 1_100),
+        ],
+        [
+            ("s06", "hft-48", dec!(4), 1_000),
+            ("s09", "hft-50", dec!(1.5), 1_100),
+            ("s07", "hft-49", dec!(4), 1_000),
+        ],
+    ] {
+        let mut book = SettlementBook::new(None);
+        let mut r = win();
+        r.neg_risk = false;
+        let mut claim_ids = std::collections::HashSet::new();
+        for (account_id, position_id, shares, entered) in cases {
+            let mut p = position(position_id, "up", shares, entered);
+            p.account_id = crate::account::AccountId::from(account_id);
+            p.venue = "polymarket".into();
+            let b = booking_for(&p, &r).unwrap();
+            let s = book.book(&b, &r, 2_000).unwrap();
+            assert!(
+                claim_ids.insert(s.claim_id.clone()),
+                "duplicate claim_id {} for account {account_id}",
+                s.claim_id
+            );
+        }
+        assert_eq!(book.applied_count(), 3);
+        assert_eq!(book.receivable_usd(), dec!(9.5));
+        let mut paid = [Decimal::ZERO; 3];
+        for req in book.take_redemptions(2_001) {
+            let (owner, usd) = book.note_confirmed(&req.id, None, None, 2_002).unwrap();
+            let idx = cases.iter().position(|row| row.0 == owner).unwrap();
+            paid[idx] += usd;
+        }
+        let expected: [Decimal; 3] = cases.map(|row| row.2);
+        assert_eq!(paid, expected);
+        assert_eq!(book.redeemed_count(), 3);
+        assert_eq!(book.receivable_usd(), Decimal::ZERO);
+    }
+}
+
+#[test]
+fn cross_batch_redeem_then_two_accounts_same_market_stay_distinct() {
+    let mut book = SettlementBook::new(None);
+    let mut r = win();
+    r.neg_risk = false;
+
+    let mut p1 = position("hft-1", "up", dec!(4), 1_000);
+    p1.account_id = crate::account::AccountId::from("s06");
+    let c1 = book
+        .book(&booking_for(&p1, &r).unwrap(), &r, 1_500)
+        .unwrap()
+        .claim_id;
+    let due1 = book.take_redemptions(1_501);
+    assert_eq!(due1.len(), 1);
+    assert_eq!(due1[0].id, c1);
+    let (owner1, usd1) = book
+        .note_confirmed(&due1[0].id, Some("0x1".into()), Some(1), 1_502)
+        .unwrap();
+    assert_eq!((owner1.as_str(), usd1), ("s06", dec!(4)));
+
+    let mut p2 = position("hft-2", "up", dec!(4), 2_000);
+    p2.account_id = crate::account::AccountId::from("s07");
+    let mut p3 = position("hft-3", "up", dec!(1.5), 2_100);
+    p3.account_id = crate::account::AccountId::from("s09");
+    let c2 = book
+        .book(&booking_for(&p2, &r).unwrap(), &r, 2_500)
+        .unwrap()
+        .claim_id;
+    let c3 = book
+        .book(&booking_for(&p3, &r).unwrap(), &r, 2_500)
+        .unwrap()
+        .claim_id;
+    assert_ne!(c1, c2);
+    assert_ne!(c1, c3);
+    assert_ne!(c2, c3);
+    assert_eq!(book.receivable_usd(), dec!(5.5));
+}
+
+#[test]
+fn replay_refuses_to_merge_different_account_into_same_claim_id() {
+    let (book_init, path) = book_with_journal();
+    drop(book_init);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        concat!(
+            r#"{"kind":"settlement","at_ms":10,"record":{"key":"cond-1:up:1000:s07","positionId":"hft-1","conditionId":"cond-1","tokenId":"up","strategy":"s","asset":"ETH","shares":4.0,"payoutPerShare":1.0,"payoutUsd":4.0,"winning":true,"claimId":"cond-1#1","negRisk":false,"winningTokenId":"up","outcomeIndex":0,"outcomeCount":2,"source":"core-dry","accountId":"s07","venue":"polymarket","appliedAtMs":10}}"#,
+            "\n",
+            r#"{"kind":"settlement","at_ms":11,"record":{"key":"cond-1:up:1100:s09","positionId":"hft-2","conditionId":"cond-1","tokenId":"up","strategy":"s","asset":"ETH","shares":1.5,"payoutPerShare":1.0,"payoutUsd":1.5,"winning":true,"claimId":"cond-1#1","negRisk":false,"winningTokenId":"up","outcomeIndex":0,"outcomeCount":2,"source":"core-dry","accountId":"s09","venue":"polymarket","appliedAtMs":11}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+
+    let book = SettlementBook::new(Some(&path));
+    let claim = book.claim("cond-1#1").expect("first account claim exists");
+    assert_eq!(claim.account_id, "s07");
+    assert_eq!(
+        claim.payout_usd,
+        dec!(4),
+        "replay must refuse to merge s09's payout into s07's claim"
+    );
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}

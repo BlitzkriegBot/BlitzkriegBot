@@ -315,35 +315,45 @@ impl Core {
                     );
                     return;
                 };
-                // §9.2: the payout lands in the CLAIM's own account — the claim
-                // carried `account_id` from the position at booking time, the
-                // same attribution the merge path already lives by. An empty
-                // account (a settlement journal written before the field
-                // existed) and an unknown account both fall back to the ACTIVE
-                // book, the 0.3 behaviour, loudly: the cash has no address of
-                // its own, so it goes where the process funder says — visible
-                // in the log, never silently swallowed.
+                // §9.2: the payout lands ONLY in the CLAIM's own account (the
+                // same refusal invariant `on_merge_result` enforces). An empty
+                // or unconfigured account must never silently credit whichever
+                // account happens to be active.
                 if account_id.is_empty() {
-                    self.accounts
-                        .active_ledger_mut()
-                        .credit_redemption(payout, &result.id);
-                } else {
-                    let a = AccountId::from(account_id.as_str());
-                    match self.accounts.get_mut(&a) {
-                        Ok(l) => {
-                            l.credit_redemption(payout, &result.id);
-                        }
-                        Err(e) => {
-                            tracing::warn!(
-                                claim = %result.id,
-                                account = %account_id,
-                                error = %e,
-                                "redemption claim names an unconfigured account — payout credited to the active book (0.3 fallback)"
-                            );
-                            self.accounts
-                                .active_ledger_mut()
-                                .credit_redemption(payout, &result.id);
-                        }
+                    tracing::error!(
+                        claim = %result.id,
+                        payout_usd = %payout,
+                        "redemption confirmation dropped: empty account_id — payout NOT credited"
+                    );
+                    self.emit_error(CoreError::new(
+                        blitzkrieg_market_api::CoreErrorCode::Internal,
+                        format!(
+                            "redemption {} confirmed {payout} USDC with empty account_id — cash NOT credited",
+                            result.id
+                        ),
+                    ));
+                    return;
+                }
+                let a = AccountId::from(account_id.as_str());
+                match self.accounts.get_mut(&a) {
+                    Ok(l) => {
+                        l.credit_redemption(payout, &result.id);
+                    }
+                    Err(e) => {
+                        tracing::error!(
+                            claim = %result.id,
+                            account = %account_id,
+                            error = %e,
+                            "redemption confirmation dropped: unconfigured account — payout NOT credited"
+                        );
+                        self.emit_error(CoreError::new(
+                            blitzkrieg_market_api::CoreErrorCode::Internal,
+                            format!(
+                                "redemption {} confirmed {payout} USDC for unconfigured account {account_id} — cash NOT credited",
+                                result.id
+                            ),
+                        ));
+                        return;
                     }
                 }
                 tracing::info!(
@@ -1020,6 +1030,7 @@ impl Core {
             .map(|c| {
                 serde_json::json!({
                     "id": c.id,
+                    "accountId": c.account_id,
                     "conditionId": c.condition_id,
                     "payoutUsd": dec_json(c.payout_usd),
                     "negRisk": c.neg_risk,

@@ -690,6 +690,23 @@ impl Ome {
             .collect()
     }
 
+    /// Account-scoped variant of [`Self::live_for`] so cancelling or inspecting
+    /// resting orders on a shared token never crosses account boundaries.
+    pub fn live_for_account(
+        &self,
+        account_id: &AccountId,
+        token_id: &str,
+        side: Side,
+    ) -> Vec<&TrackedOrder> {
+        self.live_by_token
+            .get(token_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, id)| self.orders.get(id))
+            .filter(|o| o.status.is_live() && o.side == side && o.account_id == *account_id)
+            .collect()
+    }
+
     /// True when a SELL on `token_id` COMPLETED (Filled) at/after `since_ms`.
     /// The E31-b residual backstop's question — "did a sell on this token
     /// fill at/after the position's entry?" — answered from the completion

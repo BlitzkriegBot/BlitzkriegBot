@@ -1072,3 +1072,34 @@ fn live_on_token_matches_the_full_scan_in_order() {
         "submission order, both sides, live only"
     );
 }
+
+#[test]
+fn live_for_account_scopes_strictly_by_account() {
+    let mut ome = Ome::new();
+    let mut ra = req("ka", dec!(10));
+    ra.account_id = AccountId::from("acct-a");
+    let mut rb = req("kb", dec!(10));
+    rb.account_id = AccountId::from("acct-b");
+    submit_at(&mut ome, "oa", ra, 1);
+    submit_at(&mut ome, "ob", rb, 2);
+
+    let a_ids: Vec<&str> = ome
+        .live_for_account(&AccountId::from("acct-a"), "tok", Side::Buy)
+        .into_iter()
+        .map(|o| o.order_id.as_str())
+        .collect();
+    let b_ids: Vec<&str> = ome
+        .live_for_account(&AccountId::from("acct-b"), "tok", Side::Buy)
+        .into_iter()
+        .map(|o| o.order_id.as_str())
+        .collect();
+    let c_ids: Vec<&str> = ome
+        .live_for_account(&AccountId::from("acct-c"), "tok", Side::Buy)
+        .into_iter()
+        .map(|o| o.order_id.as_str())
+        .collect();
+
+    assert_eq!(a_ids, ["oa"]);
+    assert_eq!(b_ids, ["ob"]);
+    assert!(c_ids.is_empty());
+}

@@ -150,6 +150,16 @@ impl SettlementBook {
                 tx_hash: None,
                 block_number: None,
             });
+        if claim.account_id != booking.account_id {
+            tracing::error!(
+                claim = %claim_id,
+                owner = %claim.account_id,
+                booking_account = %booking.account_id,
+                position = %booking.position_id,
+                "refusing to fold booking into claim owned by a different account"
+            );
+            return;
+        }
         if claim.outcome_shares.len() < outcome_shares.len() {
             claim
                 .outcome_shares
@@ -176,20 +186,26 @@ impl SettlementBook {
     }
 
     /// The claim id for a new settlement on this market: the plain condition id
-    /// for the market's FIRST claim, then `#2`, `#3`, … (the claim's ordinal), so
-    /// a redeemed id is never reused. A SECOND account settling the same market
-    /// (its claim id is taken) also falls through to the next ordinal — two
-    /// accounts never share a claim id, so their payouts stay attributable.
+    /// for the market's FIRST claim, then `#1`, `#2`, … skipping BOTH pending
+    /// (`self.claims`) and already-redeemed (`self.redeemed`) IDs so two
+    /// accounts settling the same market never share a claim id.
     fn claim_id_for(&self, condition_id: &str, _account_id: &str) -> String {
-        let used = self
+        if !self.claims.contains_key(condition_id) && !self.redeemed.contains(condition_id) {
+            return condition_id.to_string();
+        }
+        let start = self
             .redeemed_per_condition
             .get(condition_id)
             .copied()
-            .unwrap_or(0);
-        if used == 0 && !self.claims.contains_key(condition_id) {
-            return condition_id.to_string();
+            .unwrap_or(0)
+            + 1;
+        for n in start.. {
+            let candidate = format!("{condition_id}#{n}");
+            if !self.claims.contains_key(&candidate) && !self.redeemed.contains(&candidate) {
+                return candidate;
+            }
         }
-        format!("{condition_id}#{}", used + 1)
+        unreachable!("unbounded ordinal range always yields a free claim id")
     }
 }
 

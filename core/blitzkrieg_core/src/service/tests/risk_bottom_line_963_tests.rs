@@ -2277,3 +2277,159 @@ fn engine_evaluate_cancels_resting_buy_same_tick_on_strategy_break() {
         "resting BUY {oid} must be cancelled on the same tick strategy emits a break"
     );
 }
+
+#[test]
+fn smart_route_upgrade_suppressed_in_defensive_or_elevated_regime() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        default_round_duration_sec: 300,
+        round_duration_sec: 300,
+        ..Default::default()
+    });
+    let sp_cfg = crate::spot_panic::SpotPanicConfig {
+        enabled: true,
+        auto_route: true,
+        ..Default::default()
+    };
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::new(sp_cfg);
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+    c.book_snapshot(
+        "tok-def",
+        vec![(dec!(0.88), dec!(200))],
+        vec![(dec!(0.90), dec!(200))],
+        t,
+    );
+
+    c.spot_panic_guard.enter_unsure("chop stress".into(), t);
+    let mut req = fault_order_on("tok-def", "BTC", "up", dec!(0.88), dec!(10), "sr-def-1");
+    req.mode = FillPolicy::Maker;
+    req.strategy = "trend_pullback_5m_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut req, 90);
+    assert_eq!(
+        req.mode,
+        FillPolicy::Maker,
+        "defensive or unsure regime must suppress Maker->Taker upgrade"
+    );
+}
+
+#[test]
+fn taker_fee_budget_circuit_breaker_halts_non_exit_taker_upgrades() {
+    let mut c = Core::new(CoreConfig {
+        risk: RiskConfig {
+            max_order_notional: dec!(100),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        default_round_duration_sec: 300,
+        round_duration_sec: 300,
+        ..Default::default()
+    });
+    let sp_cfg = crate::spot_panic::SpotPanicConfig {
+        enabled: true,
+        auto_route: true,
+        ..Default::default()
+    };
+    c.spot_panic_guard = crate::spot_panic::SpotPanicGuard::new(sp_cfg);
+    c.set_balance(dec!(1000));
+    let t = 1_700_000_000_000i64;
+    c.book_snapshot(
+        "tok-fee",
+        vec![(dec!(0.88), dec!(200))],
+        vec![(dec!(0.90), dec!(200))],
+        t,
+    );
+
+    let mk_trade = |id: String,
+                    strategy: &str,
+                    gross: Decimal,
+                    fees: Decimal,
+                    net: Decimal,
+                    was_maker_entry: bool| crate::trade::TradeRecord {
+        id,
+        strategy: strategy.into(),
+        asset: "BTC".into(),
+        direction: "up".into(),
+        token_id: "tok-fee".into(),
+        condition_id: "cond-fee".into(),
+        account_id: blitzkrieg_market_api::default_account_id(),
+        entry_price: dec!(0.88),
+        exit_price: dec!(0.90),
+        shares: dec!(20),
+        cost_usd: dec!(20),
+        gross_pnl_usd: gross,
+        entry_fee_pct: Decimal::ZERO,
+        exit_fee_pct: Decimal::ZERO,
+        fees_usd: fees,
+        net_pnl_usd: net,
+        net_pnl_pct: Decimal::ZERO,
+        hold_time_sec: 30,
+        entry_time: 1_700_000_000_000,
+        exit_time: 1_700_000_030_000,
+        exit_reason: "settlement".into(),
+        was_maker_entry,
+        was_maker_exit: true,
+        market_price_at_entry: dec!(0.88),
+        market_price_at_exit: dec!(0.90),
+        high_pnl_pct: Decimal::ZERO,
+        low_pnl_pct: Decimal::ZERO,
+        venue: String::new(),
+        source: "venue".into(),
+        original_fallback_price: None,
+        price_source: String::new(),
+    };
+
+    let mut burning = Vec::new();
+    for i in 0..6 {
+        burning.push(mk_trade(
+            format!("t-burn-{i}"),
+            "fee_burner_maker",
+            dec!(0.40),
+            dec!(0.25),
+            dec!(0.15),
+            false,
+        ));
+    }
+    c.recent_verified_trades
+        .insert("fee_burner_maker".into(), burning.into());
+
+    assert!(c.is_taker_fee_budget_breached("fee_burner_maker"));
+    let mut req = fault_order_on("tok-fee", "BTC", "up", dec!(0.88), dec!(10), "sr-fee-1");
+    req.mode = FillPolicy::Maker;
+    req.strategy = "fee_burner_maker".into();
+    c.apply_smart_route_execution_upgrade(&mut req, 90);
+    assert_eq!(
+        req.mode,
+        FillPolicy::Maker,
+        "breached taker fee budget must keep order as 0%-fee Maker"
+    );
+
+    let mut mtt = fault_order_on("tok-fee", "BTC", "up", dec!(0.90), dec!(10), "sr-fee-2");
+    mtt.mode = FillPolicy::MakerThenTaker;
+    mtt.strategy = "fee_burner_maker".into();
+    c.upgrade_crossing_maker_then_taker_entry(&mut mtt, t);
+    assert_eq!(
+        mtt.mode,
+        FillPolicy::MakerThenTaker,
+        "breached taker fee budget must suppress crossing MakerThenTaker->Taker fast path"
+    );
+
+    let mut maker_only = Vec::new();
+    for i in 0..8 {
+        maker_only.push(mk_trade(
+            format!("t-mk-{i}"),
+            "clean_maker_strat_maker",
+            dec!(0.10),
+            dec!(0.05),
+            dec!(0.05),
+            true,
+        ));
+    }
+    c.recent_verified_trades
+        .insert("clean_maker_strat_maker".into(), maker_only.into());
+    assert!(!c.is_taker_fee_budget_breached("clean_maker_strat_maker"));
+}

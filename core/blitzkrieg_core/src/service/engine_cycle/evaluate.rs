@@ -1800,6 +1800,48 @@ impl Core {
     /// Eliminates passive-Maker adverse selection (where winners run away
     /// unfilled and 100% of reversing losers sweep through the resting bid),
     /// boosting both fill frequency and realized win rate at `0.08-0.40c` fee.
+    /// Maker-First Taker fee circuit breaker: halts non-exit Taker upgrades for
+    /// a strategy when its rolling verified Taker-entry trades are burning fee
+    /// budget faster than gross alpha can cover, while leaving 0%-fee Maker
+    /// entries and protective exits unaffected.
+    pub(crate) fn is_taker_fee_budget_breached(&self, strategy: &str) -> bool {
+        let budget_ratio = self.spot_panic_guard.smart_route_taker_fee_budget_ratio();
+        if budget_ratio <= Decimal::ZERO {
+            return false;
+        }
+        let Some(trades) = self.recent_verified_trades.get(strategy) else {
+            return false;
+        };
+        let mut taker_count = 0usize;
+        let mut total_fees = Decimal::ZERO;
+        let mut total_gross = Decimal::ZERO;
+        let mut total_net = Decimal::ZERO;
+        let mut total_cost = Decimal::ZERO;
+        for t in trades.iter().rev() {
+            if t.was_maker_entry {
+                continue;
+            }
+            taker_count += 1;
+            total_fees += t.fees_usd.max(Decimal::ZERO);
+            total_gross += t.gross_pnl_usd;
+            total_net += t.net_pnl_usd;
+            total_cost += t.cost_usd.max(Decimal::ZERO);
+            if taker_count >= crate::spot_panic::SMART_ROUTE_TAKER_FEE_BUDGET_WINDOW {
+                break;
+            }
+        }
+        if taker_count < crate::spot_panic::SMART_ROUTE_TAKER_FEE_BUDGET_MIN_TRADES
+            || total_fees <= Decimal::ZERO
+        {
+            return false;
+        }
+        if total_net <= Decimal::ZERO && total_fees >= total_cost * rust_decimal_macros::dec!(0.01)
+        {
+            return true;
+        }
+        total_gross > Decimal::ZERO && total_fees > total_gross * budget_ratio
+    }
+
     pub(crate) fn apply_smart_route_execution_upgrade(
         &self,
         req: &mut crate::model::OrderRequest,
@@ -1811,6 +1853,32 @@ impl Core {
             || req.strategy.starts_with("pair_")
             || req.strategy.contains("market_maker")
         {
+            return;
+        }
+        // Maker-First discipline: suppress discretionary Maker->Taker upgrades
+        // in defensive market patterns or elevated/panic/unsure macro regimes.
+        if self.spot_panic_guard.is_enabled()
+            && (self.spot_panic_guard.market_pattern().is_defensive()
+                || self.spot_panic_guard.is_elevated()
+                || self.spot_panic_guard.is_panic()
+                || self.spot_panic_guard.is_unsure())
+        {
+            tracing::debug!(
+                target: "strategy",
+                strategy = %req.strategy,
+                pattern = %self.spot_panic_guard.market_pattern().as_str(),
+                regime = %self.spot_panic_guard.regime_wire_name(),
+                "smart-route maker->taker upgrade suppressed in defensive or elevated regime"
+            );
+            return;
+        }
+        if self.is_taker_fee_budget_breached(&req.strategy) {
+            tracing::debug!(
+                target: "strategy",
+                strategy = %req.strategy,
+                budget_ratio = %self.spot_panic_guard.smart_route_taker_fee_budget_ratio(),
+                "smart-route maker->taker upgrade suppressed by taker fee circuit breaker"
+            );
             return;
         }
         if self
@@ -1861,6 +1929,27 @@ impl Core {
         if impact > crate::spot_panic::SMART_ROUTE_MAX_IMPACT {
             return;
         }
+        // Require remaining payoff upside to cover at least 2x per-share Taker
+        // execution drag (fee + expected slippage + sweep impact).
+        let fee_per_share = crate::exit_policy::fee_schedule().fee_per_share(worst);
+        let expected_slip = self
+            .realized_slippage
+            .expected_taker_slippage(&req.strategy)
+            .max(Decimal::ZERO);
+        let exec_drag = fee_per_share + expected_slip + impact;
+        let remaining_upside = (Decimal::ONE - worst).max(Decimal::ZERO);
+        if remaining_upside < exec_drag * crate::spot_panic::SMART_ROUTE_TAKER_MIN_UPSIDE_DRAG_MULT
+        {
+            tracing::debug!(
+                target: "strategy",
+                strategy = %req.strategy,
+                worst = %worst,
+                exec_drag = %exec_drag,
+                remaining_upside = %remaining_upside,
+                "smart-route maker->taker upgrade suppressed: upside does not cover execution drag"
+            );
+            return;
+        }
         req.mode = crate::model::FillPolicy::Taker;
         req.price = worst;
     }
@@ -1880,6 +1969,13 @@ impl Core {
         if req.mode != crate::model::FillPolicy::MakerThenTaker
             || req.side != crate::model::Side::Buy
             || crate::risk::is_close_intent(&req.internal_key)
+        {
+            return;
+        }
+        if (self.spot_panic_guard.is_enabled()
+            && (self.spot_panic_guard.market_pattern().is_defensive()
+                || self.spot_panic_guard.is_panic()))
+            || self.is_taker_fee_budget_breached(&req.strategy)
         {
             return;
         }

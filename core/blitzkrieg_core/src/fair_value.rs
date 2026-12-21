@@ -265,11 +265,8 @@ impl AssetFairState {
         let dur_ms = dur_sec.saturating_mul(1_000);
         let slot_idx = if round_slot <= 0 {
             now_ms / dur_ms
-        } else if round_slot >= 1_000_000_000 {
-            // Unix-seconds start timestamp -> convert to integer slot index.
-            round_slot / dur_sec
         } else {
-            round_slot
+            crate::round_id::round_slot_index(round_slot, dur_sec)
         };
         self.strikes.get(&(dur_sec, slot_idx)).copied()
     }
@@ -619,11 +616,7 @@ impl AsianFairValueEngine {
         if key.is_empty() {
             return;
         }
-        let slot_idx = if round_slot >= 1_000_000_000 {
-            round_slot / round_duration_sec
-        } else {
-            round_slot
-        };
+        let slot_idx = crate::round_id::round_slot_index(round_slot, round_duration_sec);
         let st = self.assets.entry(key).or_default();
         st.strikes.insert(
             (round_duration_sec, slot_idx),

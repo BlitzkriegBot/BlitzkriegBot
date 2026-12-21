@@ -907,10 +907,8 @@ impl SpotPanicGuard {
         };
         let slot_idx = if round_slot <= 0 {
             now_ms / (dur_sec * 1_000)
-        } else if round_slot >= 1_000_000_000 {
-            round_slot / dur_sec
         } else {
-            round_slot
+            crate::round_id::round_slot_index(round_slot, dur_sec)
         };
         (dur_sec, slot_idx)
     }

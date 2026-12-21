@@ -42,6 +42,45 @@ pub fn venue_round_id(slot: i64, duration_sec: i64) -> i64 {
     if ts < VENUE_TS_FLOOR { slot } else { ts }
 }
 
+/// Convert either a legacy scanner slot index or a venue start Unix timestamp
+/// into the integer slot index on `duration_sec`. Non-positive `id` or
+/// `duration_sec` is returned unchanged.
+pub fn round_slot_index(id: i64, duration_sec: i64) -> i64 {
+    if id <= 0 || duration_sec <= 0 || is_legacy_slot_index(id) {
+        id
+    } else {
+        id / duration_sec
+    }
+}
+
+/// Start of the round, in milliseconds since the Unix epoch.
+///
+/// * Legacy index N starts at `N·dur_sec·1000`.
+/// * Venue start ts S starts at `S·1000`.
+///
+/// A non-positive id or duration yields 0.
+pub fn round_start_ms(id: i64, duration_sec: i64) -> i64 {
+    if id <= 0 || duration_sec <= 0 {
+        return 0;
+    }
+    if is_legacy_slot_index(id) {
+        id.saturating_mul(duration_sec).saturating_mul(1000)
+    } else {
+        id.saturating_mul(1000)
+    }
+}
+
+/// Half-open round window `[start_ms, end_ms)` accepting either identifier form.
+/// A non-positive id or duration yields `(0, 0)`.
+pub fn round_window_ms(id: i64, duration_sec: i64) -> (i64, i64) {
+    if id <= 0 || duration_sec <= 0 {
+        return (0, 0);
+    }
+    let start = round_start_ms(id, duration_sec);
+    let dur_ms = duration_sec.saturating_mul(1000);
+    (start, start.saturating_add(dur_ms))
+}
+
 /// End of the round, in milliseconds since the Unix epoch.
 ///
 /// * Legacy index N covers `[N·dur, (N+1)·dur)`.
@@ -184,5 +223,21 @@ mod tests {
         assert_eq!(venue_round_id(1, 900), 1);
         assert_eq!(venue_round_id(2, 3600), 2);
         assert_eq!(round_end_sec(2, 3600), 3 * 3600);
+    }
+
+    #[test]
+    fn slot_index_start_and_window_agree_across_both_forms() {
+        assert_eq!(round_slot_index(5_984_100, 300), 5_984_100);
+        assert_eq!(round_slot_index(1_795_230_000, 300), 5_984_100);
+        assert_eq!(round_slot_index(0, 300), 0);
+        assert_eq!(round_slot_index(-5, 300), -5);
+        assert_eq!(round_slot_index(1_795_230_000, 0), 1_795_230_000);
+
+        let w_idx = round_window_ms(5_984_100, 300);
+        let w_ts = round_window_ms(1_795_230_000, 300);
+        assert_eq!(w_idx, w_ts);
+        assert_eq!(w_idx, (1_795_230_000_000, 1_795_230_300_000));
+        assert_eq!(round_start_ms(0, 300), 0);
+        assert_eq!(round_window_ms(0, 300), (0, 0));
     }
 }

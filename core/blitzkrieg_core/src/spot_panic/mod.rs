@@ -39,12 +39,17 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub mod contract;
 pub mod high_conviction;
 pub mod pattern;
+pub mod policy;
 pub use contract::{RegimeFeatureSnapshot, micro_vol_thresholds_monotonic};
 pub use high_conviction::{
     HighConvictionConfig, HighConvictionInput, HighConvictionVerdict, LiquidityCliffGuard,
     evaluate_high_conviction,
 };
 pub use pattern::{MarketPattern, MarketPatternMetrics, MarketPatternSnapshot};
+pub use policy::{
+    HIGH_VOL_ALLOWED_STRATEGIES, HIGH_VOL_WEIGHT_CAP, PATTERN_POLICY, PatternPolicySpec,
+    pattern_policy_for, pattern_size_weight, strategy_allowed_in_pattern,
+};
 
 pub const DEFAULT_ANCHOR_ASSET: &str = "BTC";
 pub const DEFAULT_PANIC_1M_DROP_PCT: Decimal = dec!(2.0);

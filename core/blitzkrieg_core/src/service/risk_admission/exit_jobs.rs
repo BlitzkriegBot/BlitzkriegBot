@@ -2204,7 +2204,7 @@ mod hedge_exit_tests {
         core.config.positions.exit.take_profit_pct = dec!(100);
         let pos = core.positions.open(
             OpenParams {
-                strategy: "obi_pressure_5m_maker".into(),
+                strategy: "ask_exhaustion_5m_maker".into(),
                 asset: "BTC".into(),
                 direction: SignalDirection::Up,
                 token_id: "tok_up".into(),
@@ -2528,7 +2528,7 @@ mod hedge_exit_tests {
         core.config.positions.exit.take_profit_pct = dec!(100);
         let pos = core.positions.open(
             OpenParams {
-                strategy: "obi_pressure_5m_maker".into(),
+                strategy: "ask_exhaustion_5m_maker".into(),
                 asset: "BTC".into(),
                 direction: SignalDirection::Up,
                 token_id: "tok_up".into(),

@@ -1179,6 +1179,7 @@ impl Engine {
                     kept.extend(markets);
                     self.scanner.set_markets(kept);
                 }
+                self.prune_inactive_klines(now_ms);
                 // Seed trend with current mids so confirmation starts immediately.
                 let now = now_ms;
                 let tokens: Vec<String> = self
@@ -1321,6 +1322,32 @@ impl Engine {
     /// E29: aggregation counters (drops must be visible, never silent).
     pub fn kline_stats(&self) -> crate::kline::AggregatorStats {
         self.klines.stats()
+    }
+
+    /// Evict expired, unprotected symbols from the K-line aggregator while
+    /// preserving active scanner markets, open positions, pending orders, and
+    /// spot assets.
+    fn prune_inactive_klines(&mut self, now_ms: i64) {
+        const KLINE_IDLE_TTL_MS: i64 = 30 * 60 * 1000;
+        let mut protected: HashSet<&str> = HashSet::new();
+        for m in self.scanner.markets() {
+            protected.insert(m.up_token_id.as_str());
+            protected.insert(m.down_token_id.as_str());
+        }
+        for p in &self.positions_view {
+            protected.insert(p.token_id.as_str());
+        }
+        for (_, tok) in &self.pending_tokens {
+            protected.insert(tok.as_str());
+        }
+        for (_, tok) in &self.hedge_pending_tokens {
+            protected.insert(tok.as_str());
+        }
+        for asset in self.spot.keys() {
+            protected.insert(asset.as_str());
+        }
+        self.klines
+            .evict_inactive(&protected, Some(KLINE_IDLE_TTL_MS), now_ms);
     }
 
     /// Collect trend breaks from every strategy (each break is cancelled once).

@@ -8,6 +8,7 @@
 
 use std::fmt::Debug;
 
+pub use crate::modes::{StrategyMode, mode_wire_json, modes_payload_json, parse_strategy_modes};
 use crate::{CoreError, CoreErrorCode};
 
 /// Unified strategy lifecycle API (issue #39).

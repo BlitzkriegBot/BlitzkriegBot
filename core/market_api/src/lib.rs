@@ -37,7 +37,8 @@ pub use blitzkrieg_bk_contract::account::{AccountId, DEFAULT_ACCOUNT_ID, default
 pub use blitzkrieg_bk_contract::fee::{FeeModel, FeeRole};
 pub use blitzkrieg_bk_contract::kline::{Kline, KlineInterval};
 pub use blitzkrieg_bk_contract::modes::{
-    MarketCapabilities, MarketMode, MarketStructure, ModeError,
+    MarketCapabilities, MarketMode, MarketStructure, ModeError, StrategyMode, mode_wire_json,
+    modes_payload_json, parse_strategy_modes,
 };
 pub use blitzkrieg_bk_contract::notify::{
     AlertEventType, AlertLevel, ChatReplyTarget, InboundChatMessage, NotifyPlugin, SystemAlertEvent,

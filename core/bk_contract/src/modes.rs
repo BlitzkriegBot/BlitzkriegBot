@@ -221,16 +221,34 @@ impl std::error::Error for ModeError {}
 // dependency edge points strategy_api → market_api, so `StrategyMode` cannot
 // appear here).
 
-/// Parse and validate a plugin's modes declaration (§7.3). Same wire shape the
-/// strategy side declares:
+/// One market mode a strategy declares it can work in.
 ///
-/// `{"modes":[{"market_type":"prediction","structure":"binary_outcome_wheel",
-///             "capabilities":["websocket_feed","level2_snapshot"]}]}`
-///
-/// "Empty" is an ERROR, never "undeclared" (§7.4): the only spelling of
-/// "undeclared" on the plugin side is the trait default — an empty `Vec` from
-/// `MarketPlugin::declare_modes`, never an empty payload.
-pub fn parse_modes(payload: &str) -> Result<Vec<MarketMode>, ModeError> {
+/// An empty `Vec` means "undeclared" (does not participate in the compatibility
+/// handshake). A strategy names `market_type` and optionally `structure` only —
+/// `capabilities` is forbidden on the strategy side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StrategyMode {
+    pub market_type: MarketType,
+    pub structure: Option<MarketStructure>,
+}
+
+/// One `StrategyMode` as the §2.3 wire object.
+pub fn mode_wire_json(mode: &StrategyMode) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("market_type".into(), serde_json::json!(mode.market_type));
+    if let Some(structure) = mode.structure {
+        obj.insert("structure".into(), serde_json::json!(structure));
+    }
+    serde_json::Value::Object(obj)
+}
+
+/// The full §2.3 declaration payload for strategy `modes`.
+pub fn modes_payload_json(modes: &[StrategyMode]) -> String {
+    let arr: Vec<serde_json::Value> = modes.iter().map(mode_wire_json).collect();
+    serde_json::json!({ "modes": arr }).to_string()
+}
+
+fn parse_modes_array(payload: &str) -> Result<Vec<serde_json::Value>, ModeError> {
     let root: serde_json::Value =
         serde_json::from_str(payload).map_err(|e| ModeError::NotJson(format!("{e}")))?;
     let Some(modes) = root.get("modes").and_then(|m| m.as_array()) else {
@@ -241,38 +259,78 @@ pub fn parse_modes(payload: &str) -> Result<Vec<MarketMode>, ModeError> {
     if modes.is_empty() {
         return Err(ModeError::Empty);
     }
+    Ok(modes.clone())
+}
+
+fn parse_mode_header(
+    index: usize,
+    mode: &serde_json::Value,
+) -> Result<(MarketType, Option<MarketStructure>), ModeError> {
+    let Some(mt) = mode.get("market_type").and_then(|v| v.as_str()) else {
+        return Err(ModeError::MissingMarketType { index });
+    };
+    let market_type: MarketType = serde_json::from_value(serde_json::Value::String(mt.into()))
+        .map_err(|_| ModeError::UnknownMarketType {
+            index,
+            got: mt.to_string(),
+        })?;
+
+    let structure = match mode.get("structure") {
+        None => None,
+        Some(v) => {
+            let Some(s) = v.as_str() else {
+                return Err(ModeError::UnknownStructure {
+                    index,
+                    got: v.to_string(),
+                });
+            };
+            Some(
+                serde_json::from_value::<MarketStructure>(serde_json::Value::String(s.into()))
+                    .map_err(|_| ModeError::UnknownStructure {
+                        index,
+                        got: s.to_string(),
+                    })?,
+            )
+        }
+    };
+
+    Ok((market_type, structure))
+}
+
+/// Parse and validate a strategy's §2.3 declaration payload.
+pub fn parse_strategy_modes(payload: &str) -> Result<Vec<StrategyMode>, ModeError> {
+    let modes = parse_modes_array(payload)?;
     let mut out = Vec::with_capacity(modes.len());
     for (index, mode) in modes.iter().enumerate() {
-        let Some(mt) = mode.get("market_type").and_then(|v| v.as_str()) else {
-            // Missing or non-string: the one required field. (A `null` or a
-            // number is as invalid as an absent key — both are "not saying
-            // which market this is".)
-            return Err(ModeError::MissingMarketType { index });
-        };
-        let market_type: MarketType = serde_json::from_value(serde_json::Value::String(mt.into()))
-            .map_err(|_| ModeError::UnknownMarketType {
+        let (market_type, structure) = parse_mode_header(index, mode)?;
+        if let Some(v) = mode.get("capabilities") {
+            return Err(ModeError::CapabilityForbidden {
                 index,
-                got: mt.to_string(),
-            })?;
+                got: v.to_string(),
+            });
+        }
+        out.push(StrategyMode {
+            market_type,
+            structure,
+        });
+    }
+    Ok(out)
+}
 
-        let structure = match mode.get("structure") {
-            None => None,
-            Some(v) => {
-                let Some(s) = v.as_str() else {
-                    return Err(ModeError::UnknownStructure {
-                        index,
-                        got: v.to_string(),
-                    });
-                };
-                Some(
-                    serde_json::from_value::<MarketStructure>(serde_json::Value::String(s.into()))
-                        .map_err(|_| ModeError::UnknownStructure {
-                            index,
-                            got: s.to_string(),
-                        })?,
-                )
-            }
-        };
+/// Parse and validate a plugin's modes declaration (§7.3). Same wire shape the
+/// strategy side declares:
+///
+/// `{"modes":[{"market_type":"prediction","structure":"binary_outcome_wheel",
+///             "capabilities":["websocket_feed","level2_snapshot"]}]}`
+///
+/// "Empty" is an ERROR, never "undeclared" (§7.4): the only spelling of
+/// "undeclared" on the plugin side is the trait default — an empty `Vec` from
+/// `MarketPlugin::declare_modes`, never an empty payload.
+pub fn parse_modes(payload: &str) -> Result<Vec<MarketMode>, ModeError> {
+    let modes = parse_modes_array(payload)?;
+    let mut out = Vec::with_capacity(modes.len());
+    for (index, mode) in modes.iter().enumerate() {
+        let (market_type, structure) = parse_mode_header(index, mode)?;
 
         let mut caps = MarketCapabilities::NONE;
         match mode.get("capabilities") {

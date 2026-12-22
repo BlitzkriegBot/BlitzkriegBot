@@ -1,0 +1,62 @@
+{
+  "name": "late_spot_drift",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "d2a910c957984a859409c39f01b04658e113f7c9b2ac27fc361f326a02ba4167",
+  "author": "BlitzkriegBot",
+  "description": "Late-Window Spot Drift Convergence 5m Maker: enters passively in the 20-120s window when spot has drifted >= 8 bps from round open under bounded 3m volatility.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 20
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "direction": {
+      "type": "string",
+      "default": "BOTH"
+    },
+    "min_px": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.02",
+      "max": "0.40"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.97",
+      "min": "0.60",
+      "max": "0.98"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "20",
+      "min": "10",
+      "max": "90"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "120",
+      "min": "60",
+      "max": "180"
+    },
+    "min_sop_bps": {
+      "type": "decimal",
+      "default": "8.0",
+      "min": "4.0",
+      "max": "20.0"
+    },
+    "max_vol3_bps": {
+      "type": "decimal",
+      "default": "35.0",
+      "min": "15.0",
+      "max": "80.0"
+    }
+  }
+}

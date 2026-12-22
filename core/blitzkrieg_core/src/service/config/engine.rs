@@ -152,11 +152,14 @@ impl CoreConfig {
         // binding without another push.
         core.apply_strategy_round_families(&self.strategy_round_families);
         core.apply_account_round_durations(&live.account_round_durations);
-        // #297: SQLite risk-DB overlay wrote per-account sizing & share bands
-        // into `core.config()` (not `&self`). Push them into the newly
-        // installed engine so non-default accounts execute with their own
-        // stored knobs from the first cycle.
+        // #297: SQLite risk-DB overlay wrote global fallback AND per-account
+        // sizing & share bands into `core.config()` (not `&self`). Push both
+        // into the newly installed engine so default and non-default accounts
+        // without per-account overrides execute with the same sizing knobs
+        // reported by `risk.limits` from the first cycle.
         if let Some(e) = core.engine.as_mut() {
+            e.set_size_pct(live.size_pct);
+            e.set_share_band(live.min_shares, live.max_shares);
             for (acct, &pct) in &live.account_size_pct {
                 e.set_account_size_pct(acct, pct);
             }

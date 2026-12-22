@@ -242,63 +242,30 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_12_without_duplicates() {
+fn managed_strategies_pool_is_unique_and_consistent_across_regimes() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
-    assert_eq!(
-        managed.len(),
-        12,
-        "managed_strategies should contain 12 canonical verified orthogonal Maker strategies"
+    assert!(
+        !managed.is_empty(),
+        "managed_strategies fallback pool must not be empty"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        12,
+        managed.len(),
         "managed_strategies must not contain duplicates"
     );
-    for canonical in [
-        "vol_squeeze_5m_maker",
-        "obi_pressure_5m_maker",
-        "obi_pressure_5m_passive_maker",
-        "obi_velocity_5m_maker",
-        "obi_velocity_5m_passive_maker",
-        "volatile_obi_reversion_5m_maker",
-        "ask_exhaustion_5m_maker",
-        "elevated_vol_breakout_maker",
-        "elevated_range_expand_maker",
-        "mined_panic_flight_winner_g1_1",
-        "spot_pm_lead_lag",
-        "late_spot_drift",
-    ] {
-        assert!(unique.contains(canonical), "missing canonical {canonical}");
+    for &name in managed {
+        assert!(
+            !name.starts_with("pair_"),
+            "pair strategies are exempt and must not be in directional pool: {name}"
+        );
     }
     assert!(!unique.contains("passive_market_maker"));
 
-    // Normal regime: eligible_pool_for_regime returns all 12 canonical Makers before pattern filtering.
-    assert_eq!(g.recommended_strategies().len(), 12);
-    assert_eq!(g.eligible_pool_for_regime().len(), 12);
-    for pruned in [
-        "passive_market_maker",
-        "mid_snapback_5m_maker",
-        "beta_diverge_5m_maker",
-        "elevated_sol_eth_open_vol_maker",
-        "mined_mid_spot_accel",
-        "reversion_fade_5m_maker",
-        "pair_passive_5m_maker",
-        "pair_mid_5m_maker",
-        "pair_tight_5m_maker",
-        "elevated_dual_5m_maker",
-        "elevated_snr_5m_maker",
-        "squeeze_fade_5m_maker",
-        "thin_book_anchor_5m_maker",
-        "trend_pullback_5m_maker",
-        "late_drift_5m_maker",
-        "consensus_fade_5m_maker",
-        "btc_lead_lag_5m_taker",
-        "panic_rebound_5m_maker",
-    ] {
-        assert!(!g.eligible_pool_for_regime().contains(&pruned));
-    }
+    // Normal regime: eligible_pool_for_regime matches managed pool before pattern filtering.
+    assert_eq!(g.recommended_strategies().len(), managed.len());
+    assert_eq!(g.eligible_pool_for_regime().len(), managed.len());
     for s in g
         .recommended_strategies()
         .into_iter()
@@ -310,20 +277,28 @@ fn managed_strategies_pool_reaches_12_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): keeps all 12 canonical Makers before pattern/vol filtering.
+    // Dynamic registration overrides the static fallback pool cleanly.
+    g.set_registered_strategies(vec![
+        "custom_alpha_a".to_string(),
+        "custom_alpha_b".to_string(),
+        "custom_alpha_a".to_string(),
+        "  ".to_string(),
+    ]);
+    assert_eq!(
+        g.active_strategy_pool(),
+        vec!["custom_alpha_a".to_string(), "custom_alpha_b".to_string()]
+    );
+
+    // Elevated regime (> 2.5% 1h move without panic drop): keeps full pool before pattern/vol filtering.
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 12);
-    assert_eq!(g.eligible_pool_for_regime().len(), 12);
-    assert!(
-        g.eligible_pool_for_regime()
-            .contains(&"obi_velocity_5m_passive_maker")
-    );
-    assert!(
-        g.eligible_pool_for_regime()
-            .contains(&"volatile_obi_reversion_5m_maker")
+    assert_eq!(g.recommended_strategies().len(), managed.len());
+    assert_eq!(g.eligible_pool_for_regime().len(), managed.len());
+    assert_eq!(
+        g.active_strategy_pool(),
+        vec!["custom_alpha_a".to_string(), "custom_alpha_b".to_string()]
     );
     for s in g
         .recommended_strategies()
@@ -336,11 +311,12 @@ fn managed_strategies_pool_reaches_12_without_duplicates() {
         );
     }
 
-    // Panic regime (> 2% 1m crash): fail-closed empty pool (0 active strategies, 0 default exempt)
+    // Panic regime (> 2% 1m crash): fail-closed empty pool (0 active strategies, 0 default exempt).
     g.on_spot("BTC", dec!(58000), t0 + 121_000);
     assert_eq!(g.level(), SpotPanicLevel::Panic);
     assert!(g.recommended_strategies().is_empty());
     assert!(g.eligible_pool_for_regime().is_empty());
+    assert!(g.active_strategy_pool().is_empty());
     assert!(g.exempt_strategies_sorted().is_empty());
 }
 

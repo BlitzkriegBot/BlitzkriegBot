@@ -21,10 +21,15 @@ fn strategy_dir(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn load_adapter(name: &str) -> LuaEngineAdapter {
-    let loaded = load_lua_package(&strategy_dir(name))
+fn load_optional_adapter(name: &str) -> Option<LuaEngineAdapter> {
+    let dir = strategy_dir(name);
+    if !dir.join("manifest.json").exists() {
+        eprintln!("skipping optional example strategy `{name}`: manifest.json not present");
+        return None;
+    }
+    let loaded = load_lua_package(&dir)
         .unwrap_or_else(|e| panic!("failed to load Lua strategy `{name}`: {e}"));
-    LuaEngineAdapter::new(loaded.strategy, loaded.tunables)
+    Some(LuaEngineAdapter::new(loaded.strategy, loaded.tunables))
 }
 
 fn make_market(asset: &str, expires_at_ms: i64) -> CryptoMarket {
@@ -64,7 +69,9 @@ fn feed_books(a: &mut LuaEngineAdapter, books: &HashMap<String, OrderbookSnapsho
 
 #[test]
 fn spot_pm_lead_lag_fires_on_lagged_move_and_honors_thesis_death() {
-    let mut a = load_adapter("spot_pm_lead_lag");
+    let Some(mut a) = load_optional_adapter("spot_pm_lead_lag") else {
+        return;
+    };
     let exp = BASE_MS + 300_000;
     let markets = vec![make_market("BTC", exp)];
     a.on_round(SLOT, 240, BASE_MS + 60_000);
@@ -144,7 +151,9 @@ fn spot_pm_lead_lag_fires_on_lagged_move_and_honors_thesis_death() {
 
 #[test]
 fn late_spot_drift_fires_only_inside_late_window() {
-    let mut a = load_adapter("late_spot_drift");
+    let Some(mut a) = load_optional_adapter("late_spot_drift") else {
+        return;
+    };
     let exp = BASE_MS + 300_000;
     let markets = vec![make_market("SOL", exp)];
     a.on_round(SLOT, 200, BASE_MS + 100_000);

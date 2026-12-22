@@ -7,6 +7,7 @@
 //! maintained by `SpotPanicGuard` (zero extra feeds, zero hot-path allocations).
 
 use super::{BID_DRAIN_WINDOW_MS, SpotPanicGuard, SpotPanicLevel, WINDOW_1M_MS, WINDOW_3M_MS};
+use rust_decimal::Decimal;
 use std::collections::VecDeque;
 
 const WINDOW_SQUEEZE_FAST_MS: i64 = 45_000;
@@ -130,6 +131,16 @@ impl SpotPanicGuard {
             return MarketPattern::Balanced;
         }
         self.pattern_state.active
+    }
+
+    /// Declarative microstructure position-size weight multiplier from
+    /// [`super::policy::pattern_size_weight`]. Returns `1.00` when the guard
+    /// or `auto_route` is disabled.
+    pub fn pattern_size_weight(&self) -> Decimal {
+        if !self.cfg.enabled || !self.auto_route {
+            return Decimal::ONE;
+        }
+        super::policy::pattern_size_weight(self.market_pattern(), self.pattern_state.high_vol_gated)
     }
 
     /// Edge-triggered flag indicating the active `MarketPattern` changed on

@@ -778,13 +778,13 @@ elif [ -x "${WORK_DIR}/target/release/blitzkrieg" ]; then
 fi
 
 if [ -n "$BK_BIN" ]; then
-  if ask_yes_no "是否立即安装为系统服务并以后台 dry 模式启动（支持开机自启与 7x24 运行）？" "Y"; then
-    "$BK_BIN" service install --mode dry --replace || {
+  if ask_yes_no "是否立即安装为系统服务并按 .env 配置启动（支持开机自启与 7x24 运行）？" "Y"; then
+    "$BK_BIN" service install --replace || {
       warn "系统服务安装未成功，尝试直接后台启动..."
-      "$BK_BIN" start --mode dry --replace
+      "$BK_BIN" start --replace
     }
-  elif ask_yes_no "是否立即以后台进程启动（dry 模式）？" "N"; then
-    "$BK_BIN" start --mode dry --replace
+  elif ask_yes_no "是否立即以后台进程启动（按 .env 的 DRY_RUN 配置）？" "N"; then
+    "$BK_BIN" start --replace
   else
     info "已跳过自动启动。稍后可随时运行: ${BK_BIN} run"
   fi
@@ -794,7 +794,7 @@ printf "\n${C_GREEN}${C_BOLD}========================================${C_RESET}\
 printf "${C_GREEN}${C_BOLD}  BlitzkriegBot 安装与配置已完成！${C_RESET}\n"
 printf "${C_GREEN}${C_BOLD}========================================${C_RESET}\n"
 echo "  安装目录 : ${WORK_DIR}"
-echo "  运行模式 : dry（模拟模式，安全默认）"
+echo "  运行模式 : 跟随 .env 的 DRY_RUN（默认 dry，需改为 DRY_RUN=false 才会实盘）"
 echo "  监听地址 : ${PANEL_ADDR_VAL}"
 if [ "$PANEL_ADDR_VAL" = "0.0.0.0:51888" ]; then
   echo "  面板入口 : 通过服务器公网/局域网 IP 访问 51888 端口 /panel 路径"

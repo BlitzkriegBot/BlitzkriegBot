@@ -321,15 +321,14 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
             }
             books
         };
-    let make_books = |ts: i64| make_books_for(ts, dec!(0.59), dec!(0.60), dec!(0.39), dec!(0.40));
-
     for (name, up_bid, up_ask, dn_bid, dn_ask) in [
+        // `elevated_vol_breakout_maker` targets [0.80, 0.94] (BTC/ETH core) with spread <= 0.03.
         (
             "elevated_vol_breakout_maker",
-            dec!(0.59),
-            dec!(0.60),
-            dec!(0.39),
-            dec!(0.40),
+            dec!(0.85),
+            dec!(0.86),
+            dec!(0.13),
+            dec!(0.14),
         ),
         // `mined_panic_flight_winner_g1_1` is a 30d OOS favorite-anchor strategy (px in [0.85, 0.92/0.96]).
         (

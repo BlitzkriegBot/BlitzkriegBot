@@ -205,7 +205,7 @@ struct SettlementJournal {
 
 impl SettlementJournal {
     fn append(&self, line: &JournalLine) {
-        if !crate::jsonl::append(&self.path, line) {
+        if !crate::store::settlement_journal::append(&self.path, line) {
             tracing::warn!(
                 path = %self.path.display(),
                 "settlement journal append failed — settlement kept in memory, not durable; trading continues"

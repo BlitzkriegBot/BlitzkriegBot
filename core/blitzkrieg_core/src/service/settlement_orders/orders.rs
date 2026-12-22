@@ -397,8 +397,22 @@ impl Core {
                     return Ok(());
                 }
                 let close_leg = is_close_intent(&o.internal_key);
+                // Payoff-ratio / Maker-First discipline: on opening BUYs, do not
+                // immediately chase a WouldCross rejection as a Taker when the
+                // strategy has breached its Taker fee budget, the macro regime
+                // is defensive/panic, or remaining upside cannot cover execution drag.
+                let allow_escalation = if close_leg {
+                    true
+                } else {
+                    !self.is_taker_fee_budget_breached(&o.strategy)
+                        && !(self.spot_panic_guard.is_enabled()
+                            && (self.spot_panic_guard.market_pattern().is_defensive()
+                                || self.spot_panic_guard.is_panic()))
+                };
                 let cap = would_cross_escalation_cap(o.side, o.price, close_leg);
-                let walked = if close_leg {
+                let walked = if !allow_escalation {
+                    None
+                } else if close_leg {
                     self.marketable_walk(o.side, &o.token_id, remaining, cap, now_ms)
                         .map(|(vwap, worst)| (vwap, worst, remaining))
                 } else {
@@ -410,6 +424,24 @@ impl Core {
                         cap,
                         now_ms,
                     )
+                    .filter(|(vwap, worst, _)| {
+                        let best_ask = self
+                            .books
+                            .get(&o.token_id)
+                            .and_then(|b| b.best_ask())
+                            .unwrap_or(*vwap);
+                        let impact = (*vwap - best_ask).max(Decimal::ZERO);
+                        let fee_per_share =
+                            crate::exit_policy::fee_schedule().fee_per_share(*worst);
+                        let expected_slip = self
+                            .realized_slippage
+                            .expected_taker_slippage(&o.strategy)
+                            .max(Decimal::ZERO);
+                        let exec_drag = fee_per_share + expected_slip + impact;
+                        let remaining_upside = (Decimal::ONE - *worst).max(Decimal::ZERO);
+                        remaining_upside
+                            >= exec_drag * crate::spot_panic::SMART_ROUTE_TAKER_MIN_UPSIDE_DRAG_MULT
+                    })
                 };
                 if let Some((_, worst, chase_size)) = walked {
                     let escalated_key = if close_leg {

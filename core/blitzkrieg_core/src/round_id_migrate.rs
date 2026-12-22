@@ -283,7 +283,7 @@ fn tmp_path(path: &Path) -> PathBuf {
 
 fn write_atomically(tmp: &Path, dest: &Path, lines: &[String]) -> io::Result<()> {
     {
-        let mut f = fs::File::create(tmp)?;
+        let mut f = crate::store::file_io::create_file(tmp)?;
         for line in lines {
             f.write_all(line.as_bytes())?;
         }

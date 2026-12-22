@@ -705,21 +705,11 @@ fn read_lock(path: &Path) -> LockFile {
 /// one. The leftover temp name is pid-suffixed so two processes cannot collide,
 /// and is best-effort removed if the rename fails.
 fn write_lock(path: &Path, record: &LockRecord) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let mut bytes = serde_json::to_vec(record)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     bytes.push(b'\n');
     let tmp = path.with_file_name(format!("{LOCK_FILE_NAME}.{}.tmp", record.pid));
-    std::fs::write(&tmp, &bytes)?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+    crate::store::file_io::write_atomic_temp(&tmp, path, &bytes)
 }
 
 /// Is `pid` a live process?

@@ -13,19 +13,3 @@
 # implementations. It is the exact list PR-1/PR-2 retire.
 # The session.rs .env watcher is a READ path — not a violation, and part of
 # the PR-2 retirement face (map §3.2 A2): do not delete it.
-core/blitzkrieg_core/src/backtest_jobs.rs:545 file-direct let _ = std::fs::write(report_path_for(&archive_sidecar), format!("{text}\n"));
-core/blitzkrieg_core/src/data_lock.rs:715 file-direct std::fs::write(&tmp, &bytes)?;
-core/blitzkrieg_core/src/data_source.rs:204 file-direct let mut file = OpenOptions::new()
-core/blitzkrieg_core/src/data_source.rs:338 file-direct match OpenOptions::new()
-core/blitzkrieg_core/src/data_source.rs:512 file-direct OpenOptions::new()
-core/blitzkrieg_core/src/data_source.rs:517 file-direct File::create(std::env::temp_dir().join("bk-archive-sink")).expect("temp sink")
-core/blitzkrieg_core/src/ipc/version.rs:597 file-direct std::fs::write(&tmp, &bytes)?;
-core/blitzkrieg_core/src/ipc/version.rs:600 file-direct std::fs::write(&sums_tmp, &sums)?;
-core/blitzkrieg_core/src/ipc/version.rs:966 file-direct std::fs::write(&tmp, serde_json::to_vec_pretty(&doc)?)?;
-core/blitzkrieg_core/src/jsonl.rs:308 file-direct let ok = match std::fs::OpenOptions::new()
-core/blitzkrieg_core/src/jsonl.rs:56 file-direct let mut f = std::fs::File::create(&tmp)?;
-core/blitzkrieg_core/src/round_id_migrate.rs:286 file-direct let mut f = fs::File::create(tmp)?;
-core/blitzkrieg_launcher/src/bin_support/subcommands.rs:176 file-direct match std::fs::write(p, format!("{json}\n")) {
-core/blitzkrieg_launcher/src/bin_support/subcommands.rs:40 file-direct match std::fs::write(&out, &lua) {
-core/blitzkrieg_launcher/src/bin_support/subcommands.rs:87 file-direct let _ = std::fs::write(p, json + "\n");
-core/blitzkrieg_launcher/src/bin_support/subcommands.rs:96 file-direct let _ = std::fs::write(&md_path, render_markdown(&report));

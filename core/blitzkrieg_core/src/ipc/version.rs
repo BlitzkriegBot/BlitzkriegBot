@@ -592,13 +592,18 @@ pub async fn stage_once(
                     // per file, so a half-written archive can never be what a
                     // restart finds.
                     let fail = (|| -> std::io::Result<()> {
-                        std::fs::create_dir_all(staging)?;
                         let tmp = staging.join(format!(".{}.tmp", asset));
-                        std::fs::write(&tmp, &bytes)?;
-                        std::fs::rename(&tmp, staging.join(&asset))?;
+                        crate::store::file_io::write_atomic_temp(
+                            &tmp,
+                            &staging.join(&asset),
+                            &bytes,
+                        )?;
                         let sums_tmp = staging.join(".SHA256SUMS.tmp");
-                        std::fs::write(&sums_tmp, &sums)?;
-                        std::fs::rename(&sums_tmp, staging_sums_path(staging))
+                        crate::store::file_io::write_atomic_temp(
+                            &sums_tmp,
+                            &staging_sums_path(staging),
+                            &sums,
+                        )
                     })()
                     .map_err(|e| format!("staging write: {e}"));
                     match fail {
@@ -938,9 +943,6 @@ pub fn persist(state: &UpdateState) -> std::io::Result<()> {
 pub fn persist_to(path: &std::path::Path, state: &UpdateState) -> std::io::Result<()> {
     let s = state.snapshot();
     let stage = state.stage_snapshot();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
     let doc = serde_json::json!({
         "checkEnabled": s.check_enabled,
         "autoUpdate": s.auto_update,
@@ -963,8 +965,8 @@ pub fn persist_to(path: &std::path::Path, state: &UpdateState) -> std::io::Resul
     // Atomic write: same-directory temp + rename, so a half-written file can
     // never be what the next startup reads.
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&doc)?)?;
-    std::fs::rename(&tmp, path)
+    let payload = serde_json::to_vec_pretty(&doc)?;
+    crate::store::file_io::write_atomic_temp(&tmp, path, payload)
 }
 
 /// Restore the switches (and the last-check summary) a previous run persisted.

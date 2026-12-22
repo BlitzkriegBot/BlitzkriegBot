@@ -53,7 +53,7 @@ pub(crate) fn rewrite_atomic(path: &Path, bytes: &[u8]) -> bool {
         TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     let ok = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = crate::store::file_io::create_file(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -305,11 +305,7 @@ pub(crate) fn append(path: &Path, value: &impl serde::Serialize) -> bool {
         buf.insert(0, b'\n');
     }
     buf.push(b'\n');
-    let ok = match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
+    let ok = match crate::store::file_io::open_append_create(path) {
         // ONE write_all per record. With O_APPEND every write() lands at the
         // current end atomically, so concurrent appenders can never fuse two
         // records into one unparseable line. The two-syscall spelling this

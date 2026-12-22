@@ -282,11 +282,46 @@ fn bench_tick_with_position(c: &mut Criterion) {
     g.finish();
 }
 
+/// RFC-1300 Phase 5: multi-tenant lock-free hot-path entitlement check across
+/// 16 concurrent tenant snapshots (`ArcSwap` read + expiry + `live_trading`
+/// bit check — zero global lock, zero hook callback, zero starvation).
+fn bench_multi_tenant_hot_path(c: &mut Criterion) {
+    use arc_swap::ArcSwap;
+    use blitzkrieg_market_api::account::AccountId;
+    use blitzkrieg_market_api::tenant::{TenantFeatures, TenantId, TenantScope};
+
+    let mut g = c.benchmark_group("hot_path.multi_tenant");
+    for tenants in [1usize, 16] {
+        let scopes: Vec<ArcSwap<TenantScope>> = (0..tenants)
+            .map(|i| {
+                ArcSwap::from_pointee(TenantScope {
+                    tenant_id: TenantId::parse(&format!("tenant-{i:02}")).unwrap(),
+                    account_id: AccountId::from(format!("acc-{i:02}").as_str()),
+                    features: TenantFeatures::local_all_enabled(),
+                    max_orders_per_min: 120,
+                    entitlement_valid_until_ms: NOW + 60_000,
+                })
+            })
+            .collect();
+        g.bench_function(BenchmarkId::new("snapshot_authorize", tenants), |b| {
+            let mut idx = 0usize;
+            b.iter(|| {
+                let s = scopes[idx % scopes.len()].load();
+                let ok = s.is_entitlement_valid(NOW) && s.features.live_trading;
+                idx = idx.wrapping_add(1);
+                std::hint::black_box(ok);
+            });
+        });
+    }
+    g.finish();
+}
+
 criterion_group!(
     benches,
     bench_book_apply,
     bench_evaluate,
     bench_engine_on_data,
-    bench_tick_with_position
+    bench_tick_with_position,
+    bench_multi_tenant_hot_path
 );
 criterion_main!(benches);

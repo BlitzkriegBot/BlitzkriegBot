@@ -44,9 +44,6 @@ impl AppliedFillLog {
         if records.is_empty() {
             return true;
         }
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         let mut buf = String::new();
         for r in records {
             match serde_json::to_string(r) {
@@ -62,25 +59,14 @@ impl AppliedFillLog {
                 }
             }
         }
-        use std::io::Write as _;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
+        if let Err(e) = crate::store::state_files::append_jsonl_checked(&self.path, buf.as_bytes())
         {
-            if let Err(e) = f.write_all(buf.as_bytes()) {
-                self.write_failed
-                    .store(true, std::sync::atomic::Ordering::Release);
-                tracing::error!(error = %e, path = %self.path.display(), "applied-fill log append failed — durability fault latched");
-                return false;
-            }
-            true
-        } else {
             self.write_failed
                 .store(true, std::sync::atomic::Ordering::Release);
-            tracing::error!(path = %self.path.display(), "cannot open applied-fill log — durability fault latched");
-            false
+            tracing::error!(error = %e, path = %self.path.display(), "applied-fill log append failed — durability fault latched");
+            return false;
         }
+        true
     }
 
     pub fn write_failed(&self) -> bool {
@@ -111,7 +97,7 @@ impl AppliedFillLog {
             }
         }
         // #463 / #277: atomic rewrite — latch durability fault if rewrite fails.
-        if !crate::jsonl::rewrite_atomic(&self.path, buf.as_bytes()) {
+        if !crate::store::state_files::rewrite_atomic(&self.path, buf.as_bytes()) {
             self.write_failed
                 .store(true, std::sync::atomic::Ordering::Release);
             tracing::error!(path = %self.path.display(), "applied-fill log compact failed — durability fault latched");

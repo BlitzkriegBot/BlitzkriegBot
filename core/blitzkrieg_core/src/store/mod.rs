@@ -18,6 +18,7 @@ pub mod episode_sink;
 pub(crate) mod hedge_config;
 pub(crate) mod slow_mm_config;
 mod sqlite;
+pub(crate) mod state_files;
 
 pub use sqlite::{DEFAULTS_ACCOUNT_ID, SqliteStore};
 pub(crate) use sqlite::{clear_account_opening_equity, mark_fallback_trades_reconciled};

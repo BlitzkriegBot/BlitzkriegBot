@@ -97,28 +97,7 @@ pub fn save(path: &Path, enabled: &[String]) -> Result<(), String> {
     names.sort();
     names.dedup();
     let doc = serde_json::json!({ "version": 1, "enabled": names });
-    if let Some(parent) = path.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        return Err(format!(
-            "cannot create strategy state dir {}: {e}",
-            parent.display()
-        ));
-    }
-    let tmp = path.with_extension("json.tmp");
-    if let Err(e) = std::fs::write(&tmp, doc.to_string()) {
-        return Err(format!(
-            "cannot write strategy state {}: {e}",
-            tmp.display()
-        ));
-    }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        return Err(format!(
-            "cannot finalize strategy state {}: {e}",
-            path.display()
-        ));
-    }
-    Ok(())
+    crate::store::state_files::write_atomic_json(path, "strategy state", doc.to_string().as_bytes())
 }
 
 #[cfg(test)]

@@ -63,19 +63,10 @@ pub fn persist_market_plugin_to(
 /// in the shape of the other audit paths. Appending to an existing file is the
 /// whole model — audit streams are append-only, never cleared by anything.
 pub fn append_manual_op(path: &std::path::Path, record: &serde_json::Value) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    use std::io::Write as _;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    let line = serde_json::to_string(record)
+    let mut line = serde_json::to_string(record)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    f.write_all(line.as_bytes())?;
-    f.write_all(b"\n")?;
-    Ok(())
+    line.push('\n');
+    crate::store::state_files::append_jsonl_checked(path, line.as_bytes())
 }
 
 /// Count non-empty lines of a JSONL record file — the pre-reset summary's

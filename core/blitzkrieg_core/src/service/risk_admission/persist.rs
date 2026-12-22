@@ -126,7 +126,7 @@ impl RiskStateCell {
     fn save(&self) -> bool {
         match serde_json::to_string_pretty(&self.file) {
             Ok(text) => {
-                if !crate::jsonl::rewrite_atomic(&self.path, text.as_bytes()) {
+                if !crate::store::state_files::rewrite_atomic(&self.path, text.as_bytes()) {
                     tracing::warn!(
                         path = %self.path.display(),
                         "risk-state persist failed — the next restart will not see this state"

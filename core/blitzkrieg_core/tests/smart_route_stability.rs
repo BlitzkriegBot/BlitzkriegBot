@@ -19,13 +19,19 @@ use blitzkrieg_core::spot_panic::{
 use rust_decimal_macros::dec;
 
 #[test]
-fn canonical_pool_has_eleven_orthogonal_makers_and_excludes_pair_passive() {
+fn canonical_pool_has_fourteen_orthogonal_makers_and_excludes_pair_passive() {
     let pool = SpotPanicGuard::CANONICAL_MANAGED_STRATEGIES;
     assert_eq!(
         pool.len(),
-        11,
-        "canonical smart-route pool must contain exactly 11 verified orthogonal makers"
+        14,
+        "canonical smart-route pool must contain exactly 14 verified orthogonal makers"
     );
+    for expected in ["spot_pm_lead_lag", "btc_alt_cross_lead", "late_spot_drift"] {
+        assert!(
+            pool.contains(&expected),
+            "orthogonal alpha `{expected}` must be registered in canonical smart-route pool"
+        );
+    }
     for &name in pool {
         assert!(
             !name.starts_with("pair_passive"),
@@ -63,7 +69,7 @@ fn panic_and_unsure_regimes_fail_closed_with_empty_pool() {
     let t0 = 1_700_000_000_000i64;
     guard.on_spot("BTC", dec!(100_000), t0);
     assert_eq!(guard.level(), SpotPanicLevel::Normal);
-    assert_eq!(guard.eligible_pool_for_regime().len(), 11);
+    assert_eq!(guard.eligible_pool_for_regime().len(), 14);
 
     // Explicit Unsure -> fail-closed empty pool.
     guard.enter_unsure("stability_test_unsure".to_string(), t0 + 1_000);

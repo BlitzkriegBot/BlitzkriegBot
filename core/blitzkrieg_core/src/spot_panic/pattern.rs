@@ -7,6 +7,7 @@
 //! maintained by `SpotPanicGuard` (zero extra feeds, zero hot-path allocations).
 
 use super::{BID_DRAIN_WINDOW_MS, SpotPanicGuard, SpotPanicLevel, WINDOW_1M_MS, WINDOW_3M_MS};
+use rust_decimal::Decimal;
 use std::collections::VecDeque;
 
 const WINDOW_SQUEEZE_FAST_MS: i64 = 45_000;
@@ -130,6 +131,16 @@ impl SpotPanicGuard {
             return MarketPattern::Balanced;
         }
         self.pattern_state.active
+    }
+
+    /// Declarative microstructure position-size weight multiplier from
+    /// [`super::policy::pattern_size_weight`]. Returns `1.00` when the guard
+    /// or `auto_route` is disabled.
+    pub fn pattern_size_weight(&self) -> Decimal {
+        if !self.cfg.enabled || !self.auto_route {
+            return Decimal::ONE;
+        }
+        super::policy::pattern_size_weight(self.market_pattern(), self.pattern_state.high_vol_gated)
     }
 
     /// Edge-triggered flag indicating the active `MarketPattern` changed on
@@ -267,99 +278,15 @@ impl SpotPanicGuard {
         self.pattern_state.changed = true;
     }
 
-    /// Filters a `Normal` or `Elevated` regime pool according to the active
-    /// 6 microstructure patterns plus the causal 3-minute micro-volatility gate:
-    /// - `Balanced`: range/balanced Makers (suppresses `vol_squeeze_5m_maker`, `elevated_range_expand_maker`, and negative-EV `mined_passive_panic_vacuum`)
-    /// - `VolSqueeze`: activates `vol_squeeze_5m_maker` plus breakout/OBI-velocity specialists
-    /// - `Trending`: momentum, breakout, and OBI impulse specialists; suppresses reversion/squeeze/vacuum
-    /// - `ChopWhipsaw`: defensive OBI + mean-reversion; suppresses breakouts/squeeze/flight/vacuum
-    /// - `Divergence`: cross-asset dispersion OBI + reversion + exhaustion specialists
-    /// - `ThinBookStress`: defensive OBI bid-wall engines only
-    /// - `high_vol_gated` (`vol_180s_bps >= 30.0` bps): volatile-native OBI engines only
+    /// Filters a `Normal` or `Elevated` regime pool according to the declarative
+    /// [`super::policy::PATTERN_POLICY`] matrix and causal 3-minute micro-volatility
+    /// gate (`high_vol_gated` when `vol_180s_bps >= 30.0` bps).
     pub(super) fn filter_pool_by_pattern(&self, pool: Vec<&'static str>) -> Vec<&'static str> {
-        let mut filtered: Vec<&'static str> = match self.market_pattern() {
-            MarketPattern::Balanced => pool
-                .into_iter()
-                .filter(|&s| {
-                    !matches!(
-                        s,
-                        "vol_squeeze_5m_maker"
-                            | "elevated_range_expand_maker"
-                            | "mined_passive_panic_vacuum"
-                            | "obi_velocity_5m_passive_maker"
-                            | "volatile_obi_reversion_5m_maker"
-                    )
-                })
-                .collect(),
-            MarketPattern::VolSqueeze => pool
-                .into_iter()
-                .filter(|&s| {
-                    matches!(
-                        s,
-                        "vol_squeeze_5m_maker"
-                            | "elevated_vol_breakout_maker"
-                            | "obi_velocity_5m_maker"
-                            | "ask_exhaustion_5m_maker"
-                            | "mined_panic_flight_winner_g1_1"
-                    )
-                })
-                .collect(),
-            MarketPattern::Trending => pool
-                .into_iter()
-                .filter(|&s| {
-                    matches!(
-                        s,
-                        "elevated_vol_breakout_maker"
-                            | "elevated_range_expand_maker"
-                            | "obi_velocity_5m_maker"
-                            | "obi_pressure_5m_maker"
-                            | "obi_pressure_5m_passive_maker"
-                            | "mined_panic_flight_winner_g1_1"
-                    )
-                })
-                .collect(),
-            MarketPattern::ChopWhipsaw => pool
-                .into_iter()
-                .filter(|&s| {
-                    matches!(
-                        s,
-                        "obi_pressure_5m_maker"
-                            | "obi_pressure_5m_passive_maker"
-                            | "ask_exhaustion_5m_maker"
-                            | "mined_panic_flight_winner_g1_1"
-                    )
-                })
-                .collect(),
-            MarketPattern::Divergence => pool
-                .into_iter()
-                .filter(|&s| {
-                    matches!(
-                        s,
-                        "obi_pressure_5m_maker"
-                            | "obi_pressure_5m_passive_maker"
-                            | "obi_velocity_5m_maker"
-                            | "ask_exhaustion_5m_maker"
-                            | "mined_panic_flight_winner_g1_1"
-                    )
-                })
-                .collect(),
-            MarketPattern::ThinBookStress => pool
-                .into_iter()
-                .filter(|&s| matches!(s, "obi_pressure_5m_maker" | "obi_pressure_5m_passive_maker"))
-                .collect(),
-        };
-        if self.pattern_state.high_vol_gated {
-            filtered.retain(|&s| {
-                matches!(
-                    s,
-                    "obi_pressure_5m_maker"
-                        | "obi_pressure_5m_passive_maker"
-                        | "obi_velocity_5m_maker"
-                        | "mined_panic_flight_winner_g1_1"
-                )
-            });
-        }
-        filtered
+        let pattern = self.market_pattern();
+        let high_vol_gated = self.pattern_state.high_vol_gated;
+        pool.into_iter()
+            .filter(|&s| super::policy::strategy_allowed_in_pattern(s, pattern, high_vol_gated))
+            .collect()
     }
 
     fn compute_pattern_metrics(&self, now_ms: i64) -> MarketPatternMetrics {

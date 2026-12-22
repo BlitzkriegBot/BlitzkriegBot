@@ -28,7 +28,9 @@ pub mod net;
 pub mod notify;
 pub mod plugin;
 pub mod risk_api;
+pub mod saas;
 pub mod strategy_api;
+pub mod tenant;
 pub mod tool;
 pub mod types;
 pub mod unified;
@@ -38,6 +40,13 @@ pub use fee::{FeeModel, FeeRole};
 pub use kline::{Kline, KlineInterval};
 pub use modes::{MarketCapabilities, MarketMode, MarketStructure, ModeError};
 pub use notify::{AlertEventType, AlertLevel, NotifyPlugin, SystemAlertEvent};
+pub use saas::{
+    NoopSaasHook, SAAS_HOOK_API_VERSION, SaasExtensionHook, TenantEntitlement, UsageSnapshot,
+};
+pub use tenant::{
+    ContractError, ContractErrorCode, DEFAULT_LOCAL_TENANT_ID, IdempotencyScope, TenantFeatures,
+    TenantId, TenantScope, default_local_tenant_id,
+};
 pub use plugin::{
     BoxFuture, DataFamilyPlan, DataFeed, MarketDiscovery, MarketHost, MarketPlugin, OrderExecutor,
     PollUrgency, SubscriptionControl,

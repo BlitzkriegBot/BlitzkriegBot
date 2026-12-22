@@ -795,24 +795,6 @@ pub fn seed_genomes() -> Vec<StrategyGenome> {
     g.min_s_open_bps = Some(6.0);
     seeds.push(g);
 
-    let mut g = StrategyGenome::base(
-        "mined_passive_panic_vacuum",
-        "Panic Liquidity-Vacuum Step-Down Maker",
-        MarketRegime::PanicExtremeVol,
-        PriceTimeWindow {
-            min_px: 0.40,
-            max_px: 0.85,
-            min_time_left: 25,
-            max_time_left: 240,
-            max_spread: 0.06,
-        },
-    );
-    g.execution_mode = ExecutionMode::MakerStepDownPassive;
-    g.maker_offset_ticks = Some(2);
-    g.min_vol60_bps = Some(22.0);
-    g.min_drop25 = Some(0.04);
-    seeds.push(g);
-
     // 10. Orthogonal L2 depth-flow & multi-horizon momentum-divergence seeds
     let mut g = StrategyGenome::base(
         "mined_l2_obi_surge_maker",

@@ -267,9 +267,7 @@ fn managed_strategies_pool_reaches_14_without_duplicates() {
         "elevated_vol_breakout_maker",
         "elevated_range_expand_maker",
         "mined_panic_flight_winner_g1_1",
-        "mined_passive_panic_vacuum",
         "spot_pm_lead_lag",
-        "btc_alt_cross_lead",
         "late_spot_drift",
     ] {
         assert!(unique.contains(canonical), "missing canonical {canonical}");
@@ -952,7 +950,6 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(calm_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(!calm_pool.contains(&"elevated_range_expand_maker"));
     assert!(calm_pool.contains(&"mined_panic_flight_winner_g1_1"));
-    assert!(!calm_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(!calm_pool.contains(&"mid_snapback_5m_maker"));
     assert!(!calm_pool.contains(&"beta_diverge_5m_maker"));
     assert!(!calm_pool.contains(&"elevated_sol_eth_open_vol_maker"));
@@ -980,7 +977,6 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(elev_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(!elev_pool.contains(&"elevated_range_expand_maker"));
     assert!(elev_pool.contains(&"mined_panic_flight_winner_g1_1"));
-    assert!(!elev_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(!elev_pool.contains(&"mid_snapback_5m_maker"));
     assert!(!elev_pool.contains(&"beta_diverge_5m_maker"));
     assert!(!elev_pool.contains(&"elevated_sol_eth_open_vol_maker"));
@@ -1002,7 +998,6 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(normal_high_micro_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(!normal_high_micro_pool.contains(&"elevated_range_expand_maker"));
     assert!(normal_high_micro_pool.contains(&"mined_panic_flight_winner_g1_1"));
-    assert!(!normal_high_micro_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(!normal_high_micro_pool.contains(&"panic_rebound_5m_maker"));
     assert!(!normal_high_micro_pool.contains(&"panic_crush_5m_maker"));
 
@@ -1234,7 +1229,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!trend_pool.contains(&"vol_squeeze_5m_maker"));
     assert!(!trend_pool.contains(&"volatile_obi_reversion_5m_maker"));
     assert!(!trend_pool.contains(&"ask_exhaustion_5m_maker"));
-    assert!(!trend_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(trend_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(trend_pool.contains(&"elevated_range_expand_maker"));
     assert!(trend_pool.contains(&"obi_pressure_5m_maker"));
@@ -1263,7 +1257,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!chop_pool.contains(&"volatile_obi_reversion_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_passive_maker"));
-    assert!(!chop_pool.contains(&"mined_passive_panic_vacuum"));
     assert!(!chop_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(!chop_pool.contains(&"elevated_range_expand_maker"));
     assert!(!chop_pool.contains(&"vol_squeeze_5m_maker"));
@@ -1320,7 +1313,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!sq_pool.contains(&"obi_velocity_5m_passive_maker"));
     assert!(sq_pool.contains(&"obi_velocity_5m_maker"));
     assert!(!sq_pool.contains(&"elevated_range_expand_maker"));
-    assert!(!sq_pool.contains(&"mined_passive_panic_vacuum"));
 
     // 5. ThinBookStress: 2 drained tokens (< 4 global Panic threshold)
     //    -> defensive OBI bid-wall engines only.

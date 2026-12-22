@@ -1,7 +1,6 @@
 //! Integration verification for the 3 orthogonal alpha Lua strategies
 //! transferred from `scripts/walkforward-30d-ci-gate.py`:
 //! - `spot_pm_lead_lag`: 8-15 bps spot move while PM book still lags (<= 0.60)
-//! - `btc_alt_cross_lead`: BTC moves >= 10 bps while non-BTC alt lags (< 50% of BTC move)
 //! - `late_spot_drift`: late-window (20-120s) spot drift >= 8 bps from round open
 
 use std::collections::HashMap;
@@ -141,52 +140,6 @@ fn spot_pm_lead_lag_fires_on_lagged_move_and_honors_thesis_death() {
             .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-btc-up"),
         "expected thesis_death_exit on reversal: {exits:?}"
     );
-}
-
-#[test]
-fn btc_alt_cross_lead_fires_only_on_lagging_alt_not_btc() {
-    let mut a = load_adapter("btc_alt_cross_lead");
-    let exp = BASE_MS + 300_000;
-    let markets = vec![make_market("BTC", exp), make_market("ETH", exp)];
-    a.on_round(SLOT, 240, BASE_MS + 60_000);
-
-    let ts0 = BASE_MS + 60_000;
-    let mut books = HashMap::new();
-    for m in &markets {
-        books.insert(
-            m.up_token_id.clone(),
-            make_book(&m.up_token_id, dec!(0.51), dec!(0.53), ts0),
-        );
-        books.insert(
-            m.down_token_id.clone(),
-            make_book(&m.down_token_id, dec!(0.47), dec!(0.49), ts0),
-        );
-    }
-    a.on_spot("BTC:RAW", dec!(60000), ts0);
-    a.on_spot("ETH:RAW", dec!(3000), ts0);
-    feed_books(&mut a, &books, ts0);
-    let fresh0 = |t: &str| books.get(t).cloned();
-    assert!(
-        a.find_candidates(&StrategyCtx::new(&markets, SLOT, 240, ts0, &fresh0))
-            .is_empty()
-    );
-
-    // BTC jumps +12 bps, ETH moves only +2 bps (< 50% of BTC) -> fires ONLY on ETH UP.
-    let ts1 = ts0 + 15_000;
-    a.on_spot("BTC:RAW", dec!(60072), ts1);
-    a.on_spot("ETH:RAW", dec!(3000.6), ts1);
-    for m in &markets {
-        books.insert(
-            m.up_token_id.clone(),
-            make_book(&m.up_token_id, dec!(0.51), dec!(0.53), ts1),
-        );
-    }
-    feed_books(&mut a, &books, ts1);
-    let fresh1 = |t: &str| books.get(t).cloned();
-    let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 225, ts1, &fresh1));
-    assert_eq!(cands.len(), 1, "only lagging ETH should fire: {cands:?}");
-    assert_eq!(cands[0].token_id, "tok-eth-up");
-    assert_eq!(cands[0].price, dec!(0.51));
 }
 
 #[test]

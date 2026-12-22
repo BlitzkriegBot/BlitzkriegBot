@@ -790,9 +790,7 @@ impl SpotPanicGuard {
         "elevated_vol_breakout_maker",
         "elevated_range_expand_maker",
         "mined_panic_flight_winner_g1_1",
-        "mined_passive_panic_vacuum",
         "spot_pm_lead_lag",
-        "btc_alt_cross_lead",
         "late_spot_drift",
     ];
 

@@ -975,6 +975,52 @@ pub fn drawdown_size_scale(peak_equity: Decimal, current_equity: Decimal) -> Dec
     }
 }
 
+/// Maximum total account equity fraction allocated to the active sleeve (20%).
+pub const SLEEVE_MAX_CAPITAL_FRACTION: Decimal = dec!(0.20);
+/// Minimum rolling profit factor required to unlock Fractional Kelly ramp.
+pub const KELLY_RAMP_MIN_PF: Decimal = dec!(1.35);
+/// Maximum rolling drawdown (in multiples of base notional) allowed for Kelly ramp.
+pub const KELLY_RAMP_MAX_DD_MULTIPLE: Decimal = dec!(15.0);
+/// Per-trade quarter-Kelly cap within the 20% sleeve (`20% * 0.25 = 5%` equity).
+pub const SLEEVE_PER_TRADE_KELLY_CAP: Decimal = dec!(0.05);
+
+/// Fail-closed gate checking whether rolling OOS/live evidence justifies
+/// enabling controlled Fractional Kelly ramp inside the 20% capital sleeve.
+pub fn sleeve_kelly_ramp_allowed(
+    rolling_pf: Decimal,
+    rolling_dd_multiple: Decimal,
+    rolling_trades: u32,
+    min_trades: u32,
+) -> bool {
+    rolling_trades >= min_trades
+        && rolling_pf >= KELLY_RAMP_MIN_PF
+        && rolling_dd_multiple <= KELLY_RAMP_MAX_DD_MULTIPLE
+}
+
+/// Gated Fractional Kelly position fraction inside the 20% sleeve.
+/// Returns `Decimal::ZERO` whenever the gate fails closed (`PF < 1.35`,
+/// `MaxDD > 15x`, or insufficient trade count).
+pub fn capped_sleeve_kelly_fraction(
+    fair_prob: Decimal,
+    entry_price: Decimal,
+    fee_usd_per_share: Decimal,
+    rolling_pf: Decimal,
+    rolling_dd_multiple: Decimal,
+    rolling_trades: u32,
+    min_trades: u32,
+) -> Decimal {
+    if !sleeve_kelly_ramp_allowed(rolling_pf, rolling_dd_multiple, rolling_trades, min_trades) {
+        return Decimal::ZERO;
+    }
+    binary_fractional_kelly(
+        fair_prob,
+        entry_price,
+        fee_usd_per_share,
+        dec!(0.25),
+        SLEEVE_PER_TRADE_KELLY_CAP,
+    )
+}
+
 /// Minimum remaining round duration (seconds) before expiry required to trigger
 /// an EV-optimal exit; inside the final 15s, settlement is imminent and paying
 /// taker spread + fee destroys EV.
@@ -1223,6 +1269,40 @@ mod tests {
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(930)), dec!(0.40));
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(880)), dec!(0.25));
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(840)), dec!(0.15));
+    }
+
+    #[test]
+    fn sleeve_kelly_ramp_gate_fails_closed_until_pf_and_dd_thresholds_clear() {
+        assert_eq!(SLEEVE_MAX_CAPITAL_FRACTION, dec!(0.20));
+        assert!(!sleeve_kelly_ramp_allowed(dec!(1.34), dec!(12.0), 500, 300));
+        assert!(!sleeve_kelly_ramp_allowed(dec!(1.50), dec!(15.1), 500, 300));
+        assert!(!sleeve_kelly_ramp_allowed(dec!(1.50), dec!(12.0), 299, 300));
+        assert!(sleeve_kelly_ramp_allowed(dec!(1.35), dec!(15.0), 300, 300));
+
+        assert_eq!(
+            capped_sleeve_kelly_fraction(
+                dec!(0.94),
+                dec!(0.85),
+                Decimal::ZERO,
+                dec!(1.20),
+                dec!(10.0),
+                500,
+                300
+            ),
+            Decimal::ZERO
+        );
+        assert_eq!(
+            capped_sleeve_kelly_fraction(
+                dec!(0.94),
+                dec!(0.85),
+                Decimal::ZERO,
+                dec!(1.45),
+                dec!(12.0),
+                500,
+                300
+            ),
+            SLEEVE_PER_TRADE_KELLY_CAP
+        );
     }
 
     #[test]

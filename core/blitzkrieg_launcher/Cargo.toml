@@ -22,6 +22,8 @@ binance_spot = ["dep:blitzkrieg-binance-spot"]
 kalshi = ["dep:kalshi-extension"]
 predictfun = ["dep:predictfun-extension"]
 polysimulator = ["dep:polysimulator-extension"]
+# Opt-in mock SaaS hook for local integration tests only; never in default.
+saas-mock = []
 
 [dependencies]
 # The trading kernel: still market-agnostic, now REALLY — see #841.

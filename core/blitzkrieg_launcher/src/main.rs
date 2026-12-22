@@ -159,6 +159,7 @@ mod bin_support;
 #[cfg(test)]
 mod bin_tests;
 mod notify_loader;
+mod saas_runtime;
 
 // The boot layer's default-path helpers, re-exported from the lib's own
 // modules (`crate::position_db` / `crate::strategy_state`) so the bin and

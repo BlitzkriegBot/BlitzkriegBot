@@ -39,14 +39,6 @@ core/blitzkrieg_core/src/service/settlement_orders/closing.rs:386 file-direct &&
 core/blitzkrieg_core/src/service/settlement_orders/closing.rs:395 file-direct && !crate::jsonl::append(
 core/blitzkrieg_core/src/service/settlement_orders/orders.rs:1401 file-direct && !crate::jsonl::append(
 core/blitzkrieg_core/src/settlement.rs:208 file-direct if !crate::jsonl::append(&self.path, line) {
-core/blitzkrieg_core/src/shadow/near_miss.rs:292 file-direct let mut f = std::fs::OpenOptions::new()
-core/blitzkrieg_core/src/shadow_evolution/audit.rs:85 file-direct crate::jsonl::append(&path, &rec);
-core/blitzkrieg_core/src/shadow_evolution/proposal.rs:335 file-direct if std::fs::write(&tmp, body).is_ok() {
-core/blitzkrieg_core/src/shadow_evolution/proposal.rs:347 file-direct crate::jsonl::append(&self.proposals_path(), &p);
-core/blitzkrieg_core/src/shadow_evolution/proposal.rs:408 file-direct crate::jsonl::append(&self.proposals_path(), p);
-core/blitzkrieg_core/src/shadow_evolution/proposal.rs:451 file-direct crate::jsonl::append(
-core/blitzkrieg_core/src/shadow_evolution/proposal.rs:476 file-direct crate::jsonl::append(
-core/blitzkrieg_core/src/shadow_evolution/proposal.rs:549 file-direct if std::fs::write(&tmp, format!("{line}\n")).is_ok() {
 core/blitzkrieg_launcher/src/bin_support/subcommands.rs:176 file-direct match std::fs::write(p, format!("{json}\n")) {
 core/blitzkrieg_launcher/src/bin_support/subcommands.rs:40 file-direct match std::fs::write(&out, &lua) {
 core/blitzkrieg_launcher/src/bin_support/subcommands.rs:87 file-direct let _ = std::fs::write(p, json + "\n");

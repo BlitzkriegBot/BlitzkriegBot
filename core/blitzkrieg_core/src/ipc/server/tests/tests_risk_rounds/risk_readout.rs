@@ -100,3 +100,77 @@ async fn risk_limits_answers_db_rows_not_the_stale_env_overlay() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn dry_sizing_readout_vs_engine() {
+    use rust_decimal_macros::dec;
+    let dir = std::env::temp_dir().join(format!("dry-sizing-{}-{}", std::process::id(), now_ms()));
+    std::fs::create_dir(&dir).unwrap();
+    let db = dir.join("dry.sqlite");
+    let mut cfg = CoreConfig {
+        mode: Mode::Dry,
+        dry_seed_balance: dec!(1000),
+        engine_enabled: true,
+        allow_zero_strategies: true,
+        db_path: Some(db.clone()),
+        trade_log_path: None,
+        order_log_path: None,
+        position_log_path: None,
+        ..Default::default()
+    };
+    let registry = crate::market::registry::MarketPluginRegistry::new();
+    let peer = PeerAuth::SameUid { uid: own_uid() };
+    let mut mismatches = Vec::new();
+    for boot in 1..=3 {
+        if boot == 3 {
+            cfg.size_pct = dec!(10);
+            cfg.min_shares = dec!(1);
+            cfg.max_shares = dec!(100000);
+        }
+        let mut c = Core::new(cfg.clone());
+        c.open_account_risk_db(&db).unwrap();
+        c.apply_canonical_baseline_on_boot();
+        cfg.install_engine(&mut c).unwrap();
+        if boot == 1 {
+            c.create_account_persisting(
+                &AccountId::from("s08"),
+                None,
+                Some("polymarket"),
+                Default::default(),
+                ("test", "dry"),
+                5,
+            )
+            .unwrap();
+        }
+        let core = Arc::new(AsyncMutex::new(c));
+        for acct in ["default", "s08"] {
+            let request = serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"risk.limits",
+                "params":{"accountId":acct}});
+            let read = rpc(&core, &registry, &peer, request.to_string()).await;
+            assert!(read.get("error").is_none());
+            let v = &read["result"];
+            let reported = [&v["sizePct"], &v["minShares"], &v["maxShares"]].map(|x| {
+                x.as_str()
+                    .unwrap()
+                    .parse::<rust_decimal::Decimal>()
+                    .unwrap()
+            });
+            let guard = core.lock().await;
+            assert!(guard.accounts().account(&AccountId::from(acct)).is_some());
+            let e = guard.engine().unwrap();
+            let b = e.account_base_sizing(acct);
+            let base = [b.size_pct, b.min_shares, b.max_shares];
+            let s = e.effective_sizing_for_account("elevated_sol_eth_open_vol_maker", acct);
+            assert_eq!(base, [s.size_pct, s.min_shares, s.max_shares]);
+            println!("boot={boot} account={acct} risk.limits={reported:?} engine={base:?}");
+            if reported != base {
+                mismatches.push((boot, acct));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        mismatches.is_empty(),
+        "risk.limits != engine: {mismatches:?}"
+    );
+}

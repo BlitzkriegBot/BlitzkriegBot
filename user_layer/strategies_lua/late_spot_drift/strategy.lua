@@ -326,7 +326,7 @@ function bk_evaluate()
     local max_tl = int_param_num(params, "max_time_left", 120)
     local min_sop = num_param(params, "min_sop_bps", 8.0)
     local max_v3 = num_param(params, "max_vol3_bps", 35.0)
-    local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
+    local assets_csv = str_param(params, "assets", "BTC,ETH")
     local direction = str_param(params, "direction", "BOTH")
 
     local markets = bk.markets()

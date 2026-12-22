@@ -166,11 +166,48 @@ end
 
 -- END common/decimal.lua
 
--- Pure 0%-fee Maker-Entry + Hold-to-Settlement strategy:
--- thesis-death is explicitly opted out so binary contracts settle at $1.00/$0.00
--- without paying taker exit fees or getting whipsawed by mid-round noise.
-function bk_thesis_death(_pos, _ctx)
+-- THESIS DEATH DECLARATION
+--   entry thesis : elevated-vol breakout (vol60 >= 18, sr15 >= 10, sr5 >= 3, s_open >= 8) in 0.80-0.94 band
+--   death cond 1 : spot reverses <= -10 bps against held direction with >= 30s remaining
+--   enforcement  : exits early before flat -50% StopLoss; final 30s rides to 0%-fee settlement
+local function asset_allowed(asset, csv)
+    if asset == nil then return false end
+    local target = string.upper(tostring(asset))
+    for part in string.gmatch(csv, "[^,]+") do
+        local clean = string.upper(string.match(part, "^%s*(.-)%s*$"))
+        if clean == target or clean == "ALL" then
+            return true
+        end
+    end
     return false
+end
+
+function bk_thesis_death(h)
+    if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
+        return false
+    end
+    local round = bk.round()
+    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 30 then
+        return false
+    end
+    local markets = bk.markets() or {}
+    local asset, dir_sign = nil, nil
+    for _, m in ipairs(markets) do
+        if m.condition_id == h.condition_id then
+            asset = m.asset
+            if m.up_token == h.token_id then
+                dir_sign = 1.0
+            elseif m.down_token == h.token_id then
+                dir_sign = -1.0
+            end
+            break
+        end
+    end
+    if asset == nil or dir_sign == nil or bk.spot == nil then return false end
+    local sp = tonumber(bk.spot(asset))
+    local os_p = open_spot[asset]
+    if sp == nil or sp <= 0 or os_p == nil or os_p <= 0 then return false end
+    return (((sp - os_p) / os_p) * 10000.0 * dir_sign) <= -10.0
 end
 
 local mid_hist = {}
@@ -324,11 +361,12 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.48)
-    local max_px = num_param(params, "max_px", 0.84)
+    local min_px = num_param(params, "min_px", 0.80)
+    local max_px = num_param(params, "max_px", 0.94)
     local min_tl = int_param(params, "min_time_left", 60)
     local max_tl = int_param(params, "max_time_left", 230)
-    local max_spread = num_param(params, "max_spread", 0.05)
+    local max_spread = num_param(params, "max_spread", 0.03)
+    local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "BTC,ETH"
     local max_entries = int_param(params, "max_entries_per_round", 1)
 
     local markets = bk.markets()
@@ -356,7 +394,7 @@ function bk_evaluate()
         local used = (cond ~= nil and round_entries[cond]) or 0
         local up_held = market.up_token ~= nil and held[market.up_token] ~= nil
         local dn_held = market.down_token ~= nil and held[market.down_token] ~= nil
-        if cond ~= nil and used < max_entries and not up_held and not dn_held then
+        if asset_allowed(market.asset, assets_csv) and cond ~= nil and used < max_entries and not up_held and not dn_held then
             local legs = {
                 { token = market.up_token, is_up = true },
                 { token = market.down_token, is_up = false },

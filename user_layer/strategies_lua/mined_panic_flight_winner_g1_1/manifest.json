@@ -1,7 +1,7 @@
 {
   "api": "1.0",
   "author": "BlitzkriegBot-StrategyMiner",
-  "description": "Favorite-Anchor 5m Maker Hold-to-Settlement (px [0.85, 0.92], tl [45, 240]s, spread <= 0.04, s_open >= 20 bps)",
+  "description": "Favorite-Anchor 5m Maker (px [0.85, 0.92], tl [45, 240]s, spread <= 0.04, s_open >= 30 bps, BTC/ETH core) with -10 bps spot-reversal thesis-death exit",
   "entry": "strategy.lua",
   "entry_maker": true,
   "gate_exemptions": {
@@ -11,7 +11,7 @@
   },
   "holds_to_settlement": true,
   "name": "mined_panic_flight_winner_g1_1",
-  "sha256": "28f9cea62c81d7b9be7232ee953fb8c4b57f3c7d87c58faac4a4f93f279b51b8",
+  "sha256": "1f816859c7cbb82463ce063ece4fc68a59d9da9c1e493ca5ff6635b787d05641",
   "tunables": {
     "max_px": {
       "default": "0.92",
@@ -38,7 +38,7 @@
       "type": "decimal"
     },
     "min_spot_open_bps": {
-      "default": "20.0",
+      "default": "30.0",
       "max": "100.0",
       "min": "5.0",
       "type": "decimal"
@@ -48,6 +48,10 @@
       "max": "240",
       "min": "15",
       "type": "int"
+    },
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH"
     }
   },
   "version": "0.2.0"

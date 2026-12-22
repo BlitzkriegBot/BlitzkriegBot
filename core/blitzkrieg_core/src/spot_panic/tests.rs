@@ -242,18 +242,18 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_11_without_duplicates() {
+fn managed_strategies_pool_reaches_14_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        11,
-        "managed_strategies should contain 11 canonical verified orthogonal Maker strategies"
+        14,
+        "managed_strategies should contain 14 canonical verified orthogonal Maker strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        11,
+        14,
         "managed_strategies must not contain duplicates"
     );
     for canonical in [
@@ -268,14 +268,17 @@ fn managed_strategies_pool_reaches_11_without_duplicates() {
         "elevated_range_expand_maker",
         "mined_panic_flight_winner_g1_1",
         "mined_passive_panic_vacuum",
+        "spot_pm_lead_lag",
+        "btc_alt_cross_lead",
+        "late_spot_drift",
     ] {
         assert!(unique.contains(canonical), "missing canonical {canonical}");
     }
     assert!(!unique.contains("passive_market_maker"));
 
-    // Normal regime: eligible_pool_for_regime returns all 11 canonical Makers before pattern filtering.
-    assert_eq!(g.recommended_strategies().len(), 11);
-    assert_eq!(g.eligible_pool_for_regime().len(), 11);
+    // Normal regime: eligible_pool_for_regime returns all 14 canonical Makers before pattern filtering.
+    assert_eq!(g.recommended_strategies().len(), 14);
+    assert_eq!(g.eligible_pool_for_regime().len(), 14);
     for pruned in [
         "passive_market_maker",
         "mid_snapback_5m_maker",
@@ -309,13 +312,13 @@ fn managed_strategies_pool_reaches_11_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): keeps all 11 canonical Makers before pattern/vol filtering.
+    // Elevated regime (> 2.5% 1h move without panic drop): keeps all 14 canonical Makers before pattern/vol filtering.
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 11);
-    assert_eq!(g.eligible_pool_for_regime().len(), 11);
+    assert_eq!(g.recommended_strategies().len(), 14);
+    assert_eq!(g.eligible_pool_for_regime().len(), 14);
     assert!(
         g.eligible_pool_for_regime()
             .contains(&"obi_velocity_5m_passive_maker")

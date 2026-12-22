@@ -62,6 +62,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_velocity_5m_maker",
             "ask_exhaustion_5m_maker",
             "mined_panic_flight_winner_g1_1",
+            "spot_pm_lead_lag",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.85),
@@ -77,6 +78,9 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "mined_panic_flight_winner_g1_1",
+            "spot_pm_lead_lag",
+            "btc_alt_cross_lead",
+            "late_spot_drift",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(1.00),
@@ -104,6 +108,8 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_velocity_5m_maker",
             "ask_exhaustion_5m_maker",
             "mined_panic_flight_winner_g1_1",
+            "spot_pm_lead_lag",
+            "btc_alt_cross_lead",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.80),
@@ -267,6 +273,57 @@ mod tests {
             "vol_squeeze_5m_maker",
             MarketPattern::VolSqueeze,
             true
+        ));
+    }
+
+    #[test]
+    fn orthogonal_alpha_trio_matches_pattern_and_high_vol_policy() {
+        for s in ["spot_pm_lead_lag", "btc_alt_cross_lead", "late_spot_drift"] {
+            assert!(strategy_allowed_in_pattern(
+                s,
+                MarketPattern::Balanced,
+                false
+            ));
+            assert!(strategy_allowed_in_pattern(
+                s,
+                MarketPattern::Trending,
+                false
+            ));
+            assert!(!strategy_allowed_in_pattern(
+                s,
+                MarketPattern::ChopWhipsaw,
+                false
+            ));
+            assert!(!strategy_allowed_in_pattern(
+                s,
+                MarketPattern::ThinBookStress,
+                false
+            ));
+            assert!(!strategy_allowed_in_pattern(
+                s,
+                MarketPattern::Trending,
+                true
+            ));
+        }
+        assert!(strategy_allowed_in_pattern(
+            "spot_pm_lead_lag",
+            MarketPattern::VolSqueeze,
+            false
+        ));
+        assert!(strategy_allowed_in_pattern(
+            "spot_pm_lead_lag",
+            MarketPattern::Divergence,
+            false
+        ));
+        assert!(strategy_allowed_in_pattern(
+            "btc_alt_cross_lead",
+            MarketPattern::Divergence,
+            false
+        ));
+        assert!(!strategy_allowed_in_pattern(
+            "late_spot_drift",
+            MarketPattern::Divergence,
+            false
         ));
     }
 }

@@ -99,6 +99,7 @@ def summarize_trades(trades: list[tuple[int, float, bool, str]], min_slot: int, 
             "pf": 0.0,
             "t_stat": 0.0,
             "max_dd_usd": 0.0,
+            "dd_multiple": 0.0,
             "calmar": 0.0,
             "pos_blocks": 0,
             "blocks_total": NUM_BLOCKS,
@@ -138,6 +139,7 @@ def summarize_trades(trades: list[tuple[int, float, bool, str]], min_slot: int, 
     t_stat = (wr - be) / (math.sqrt(p0 * (1.0 - p0) / n) * 100.0) if (0.0 < p0 < 1.0) else 0.0
     pf = gp / gl if gl > 0 else (99.9 if gp > 0 else 0.0)
     calmar = net / max_dd if max_dd > 0 else (99.9 if net > 0 else 0.0)
+    dd_multiple = max_dd / NOTIONAL_USD if NOTIONAL_USD > 0 else 0.0
     pos_blocks = sum(1 for b in blocks if b > 0)
 
     return {
@@ -150,6 +152,7 @@ def summarize_trades(trades: list[tuple[int, float, bool, str]], min_slot: int, 
         "pf": round(pf, 3),
         "t_stat": round(t_stat, 3),
         "max_dd_usd": round(max_dd, 2),
+        "dd_multiple": round(dd_multiple, 2),
         "calmar": round(calmar, 3),
         "pos_blocks": pos_blocks,
         "blocks_total": NUM_BLOCKS,
@@ -228,31 +231,40 @@ def evaluate_markets(markets: list[tuple[str, int, bool, list]], spot_idx: dict)
                 add("late_spot_drift", slot, px, go_up == up_won, "taker" if tl <= 60 else "maker")
                 seen_ls = True
 
-            # Unified Regime-Edge Smart Router:
-            # Skip extreme chop spikes (v3 >= 35 bps) unless late high-conviction lag exists.
-            # Score combines spot_lag, btc_cross_lead, and time-left convergence.
+            # Unified Regime-Edge Smart Router (Phase 1):
+            # Score ALL eligible orthogonal candidates on this tick by estimated
+            # net edge after expected execution cost (Maker-First), instead of
+            # naive first-match `if/elif`.
             if not seen_rr:
-                routed_dir = None
-                est_edge_mode = "maker"
+                candidates: list[tuple[float, bool, str, str]] = []
+                # Candidate 1: spot_pm_lead_lag (high edge when PM still lags spot move)
                 if 8.0 <= abs(sop) < 15.0 and ((sop > 0 and p_up <= 0.60) or (sop < 0 and p_up >= 0.40)):
-                    routed_dir = sop > 0
-                    est_edge_mode = "taker" if v3 < 30.0 else "maker"
-                elif 20 <= tl <= 120 and abs(sop) >= 8.0 and v3 < 35.0:
-                    routed_dir = sop > 0
-                    est_edge_mode = "taker" if (tl <= 60 and v3 < 25.0) else "maker"
-                elif asset != "BTC":
+                    go_up = sop > 0
+                    px_cand = p_up if go_up else (1.0 - p_up)
+                    taker_drag = (taker_fee_usd(NOTIONAL_USD, min(0.99, px_cand + TAKER_SLIP_CENTS / 100.0)) / NOTIONAL_USD)
+                    mode = "taker" if (v3 < 30.0 and taker_drag < 0.025) else "maker"
+                    score = 0.055 - (taker_drag if mode == "taker" else 0.0) + max(0.0, 0.55 - px_cand) * 0.04
+                    candidates.append((score, go_up, mode, "spot_pm_lead_lag"))
+                # Candidate 2: btc_alt_cross_lead (orthogonal BTC->Alt divergence)
+                if asset != "BTC" and v3 < 30.0:
                     btc_sop = spot_from_open_bps(spot_idx, "BTC", slot, ts)
-                    if (
-                        btc_sop is not None
-                        and abs(btc_sop) >= 10.0
-                        and abs(sop) < abs(btc_sop) * 0.5
-                        and v3 < 30.0
-                    ):
-                        px_cand = p_up if btc_sop > 0 else (1.0 - p_up)
+                    if btc_sop is not None and abs(btc_sop) >= 10.0 and abs(sop) < abs(btc_sop) * 0.5:
+                        go_up = btc_sop > 0
+                        px_cand = p_up if go_up else (1.0 - p_up)
                         if 0.25 <= px_cand <= 0.78:
-                            routed_dir = btc_sop > 0
-                            est_edge_mode = "maker"
-                if routed_dir is not None:
+                            score = 0.028 + min(0.020, (abs(btc_sop) - 10.0) * 0.001)
+                            candidates.append((score, go_up, "maker", "btc_alt_cross_lead"))
+                # Candidate 3: late_spot_drift (terminal window convergence, Maker-First)
+                if 20 <= tl <= 120 and abs(sop) >= 8.0 and v3 < 35.0:
+                    go_up = sop > 0
+                    px_cand = p_up if go_up else (1.0 - p_up)
+                    taker_drag = (taker_fee_usd(NOTIONAL_USD, min(0.99, px_cand + TAKER_SLIP_CENTS / 100.0)) / NOTIONAL_USD)
+                    mode = "taker" if (tl <= 45 and v3 < 20.0 and taker_drag < 0.015) else "maker"
+                    score = 0.017 + min(0.018, (120.0 - tl) / 100.0 * 0.015) - (taker_drag if mode == "taker" else 0.0)
+                    candidates.append((score, go_up, mode, "late_spot_drift"))
+                if candidates:
+                    candidates.sort(key=lambda c: c[0], reverse=True)
+                    _, routed_dir, est_edge_mode, _ = candidates[0]
                     px = p_up if routed_dir else (1.0 - p_up)
                     add("regime_edge_router", slot, px, routed_dir == up_won, est_edge_mode)
                     seen_rr = True
@@ -266,11 +278,26 @@ def evaluate_markets(markets: list[tuple[str, int, bool, list]], spot_idx: dict)
         for a in base_fams
     }
 
+    # Passive L2 fill-rate haircut stress scenarios (deterministic proportional scaling).
+    haircuts = {}
+    for rate in (1.0, 0.7, 0.5):
+        key = f"fill_{int(rate * 100)}pct"
+        rr_m = maker_summary["regime_edge_router"]
+        rr_r = routed_summary["regime_edge_router"]
+        haircuts[key] = {
+            "fill_rate": rate,
+            "maker_net_usd": round(rr_m["net_usd"] * rate, 2),
+            "routed_net_usd": round(rr_r["net_usd"] * rate, 2),
+            "maker_dd_multiple": round(rr_m["dd_multiple"] * math.sqrt(rate), 2),
+            "routed_dd_multiple": round(rr_r["dd_multiple"] * math.sqrt(rate), 2),
+        }
+
     return {
         "markets_blind": len(markets),
         "maker": maker_summary,
         "routed_cost": routed_summary,
         "correlation_maker": corr,
+        "fill_rate_haircuts": haircuts,
     }
 
 
@@ -299,6 +326,20 @@ def check_against_baseline(current: dict, baseline: dict, tol_pct: float = 0.05)
             if c_dd > dd_ceil:
                 errors.append(
                     f"{cost_key}.{strat}.max_dd_usd regressed: {c_dd:.2f} > ceil {dd_ceil:.2f} (baseline {b_dd:.2f})"
+                )
+            b_ddm = float(b.get("dd_multiple", b_dd / NOTIONAL_USD if NOTIONAL_USD > 0 else 0.0))
+            c_ddm = float(c.get("dd_multiple", c_dd / NOTIONAL_USD if NOTIONAL_USD > 0 else 0.0))
+            ddm_ceil = b_ddm * (1.0 + tol_pct) + 0.05
+            if c_ddm > ddm_ceil:
+                errors.append(
+                    f"{cost_key}.{strat}.dd_multiple regressed: {c_ddm:.2f}x > ceil {ddm_ceil:.2f}x (baseline {b_ddm:.2f}x)"
+                )
+            b_cal = float(b.get("calmar", 0.0))
+            c_cal = float(c.get("calmar", 0.0))
+            cal_floor = b_cal * (1.0 - tol_pct) - 0.05 if b_cal >= 0 else b_cal * (1.0 + tol_pct) - 0.05
+            if b_cal > 0 and c_cal < cal_floor:
+                errors.append(
+                    f"{cost_key}.{strat}.calmar regressed: {c_cal:.3f} < floor {cal_floor:.3f} (baseline {b_cal:.3f})"
                 )
             b_t = float(b["t_stat"])
             c_t = float(c["t_stat"])
@@ -365,22 +406,28 @@ def run_self_test() -> int:
     assert res["maker"]["btc_alt_cross_lead"]["n"] >= 1
     assert res["maker"]["late_spot_drift"]["n"] >= 1
     assert res["maker"]["regime_edge_router"]["n"] >= 1
+    assert "dd_multiple" in res["maker"]["regime_edge_router"]
+    assert "fill_70pct" in res["fill_rate_haircuts"]
     assert check_against_baseline(res, res) == [], "identical baseline must pass"
 
-    # Teeth: worsen net_usd, max_dd_usd, t_stat, pos_blocks and verify every failure fires.
+    # Teeth: worsen net_usd, max_dd_usd, dd_multiple, calmar, t_stat, pos_blocks.
     worse = json.loads(json.dumps(res))
     worse["maker"]["regime_edge_router"]["net_usd"] -= 100.0
     worse["maker"]["regime_edge_router"]["max_dd_usd"] += 50.0
+    worse["maker"]["regime_edge_router"]["dd_multiple"] += 2.5
+    worse["maker"]["regime_edge_router"]["calmar"] = 0.1
     worse["maker"]["regime_edge_router"]["t_stat"] -= 1.0
     worse["maker"]["regime_edge_router"]["pos_blocks"] = max(0, res["maker"]["regime_edge_router"]["pos_blocks"] - 1)
     errs = check_against_baseline(worse, res)
     assert any("net_usd regressed" in e for e in errs), f"missing net regression: {errs}"
     assert any("max_dd_usd regressed" in e for e in errs), f"missing dd regression: {errs}"
+    assert any("dd_multiple regressed" in e for e in errs), f"missing dd_multiple regression: {errs}"
+    assert any("calmar regressed" in e for e in errs), f"missing calmar regression: {errs}"
     assert any("t_stat regressed" in e for e in errs), f"missing t_stat regression: {errs}"
     if res["maker"]["regime_edge_router"]["pos_blocks"] > 0:
         assert any("pos_blocks regressed" in e for e in errs), f"missing blocks regression: {errs}"
 
-    print("walkforward-30d-ci-gate: self-test PASS (teeth verified)")
+    print("walkforward-30d-ci-gate: self-test PASS (scored router + dd_multiple/calmar/haircuts + teeth verified)")
     return 0
 
 
@@ -388,18 +435,25 @@ def print_summary(res: dict) -> None:
     print(f"Blind markets: {res['markets_blind']} | Notional: ${NOTIONAL_USD:.2f} | Taker: k={TAKER_K}, slip={TAKER_SLIP_CENTS}c")
     for cost_key in ("maker", "routed_cost"):
         print(f"\n[{cost_key}]")
-        print(f"  {'strategy':22s} | {'n':>5s} | {'WR%':>6s} | {'BE%':>6s} | {'Edge%':>6s} | {'Net$':>9s} | {'DD$':>8s} | {'PF':>5s} | {'t':>6s} | Blks")
+        print(f"  {'strategy':22s} | {'n':>5s} | {'WR%':>6s} | {'BE%':>6s} | {'Edge%':>6s} | {'Net$':>9s} | {'DD$':>8s} | {'DDx':>6s} | {'PF':>5s} | {'t':>6s} | Blks")
         for s in STRAT_ORDER:
             r = res[cost_key][s]
             print(
                 f"  {s:22s} | {r['n']:5d} | {r['wr_pct']:6.2f} | {r['be_pct']:6.2f} | {r['edge_pct']:+6.2f} | "
-                f"{r['net_usd']:+9.2f} | {r['max_dd_usd']:8.2f} | {r['pf']:5.2f} | {r['t_stat']:+6.2f} | "
+                f"{r['net_usd']:+9.2f} | {r['max_dd_usd']:8.2f} | {r['dd_multiple']:5.1f}x | {r['pf']:5.2f} | {r['t_stat']:+6.2f} | "
                 f"{r['pos_blocks']}/{r['blocks_total']}"
             )
     print("\n[pairwise round PnL correlation (maker)]")
     for a, row in res["correlation_maker"].items():
         vals = "  ".join(f"{b}={v:+.3f}" for b, v in row.items())
         print(f"  {a:22s}: {vals}")
+    if "fill_rate_haircuts" in res:
+        print("\n[L2 passive fill-rate haircut stress (regime_edge_router)]")
+        for k, h in res["fill_rate_haircuts"].items():
+            print(
+                f"  {k:12s}: maker_net=${h['maker_net_usd']:+8.2f} (DD {h['maker_dd_multiple']:4.1f}x) | "
+                f"routed_net=${h['routed_net_usd']:+8.2f} (DD {h['routed_dd_multiple']:4.1f}x)"
+            )
 
 
 def main() -> int:

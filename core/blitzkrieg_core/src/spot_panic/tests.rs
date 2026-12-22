@@ -274,9 +274,9 @@ fn managed_strategies_pool_reaches_12_without_duplicates() {
     }
     assert!(!unique.contains("passive_market_maker"));
 
-    // Normal regime: eligible_pool_for_regime returns all 14 canonical Makers before pattern filtering.
-    assert_eq!(g.recommended_strategies().len(), 14);
-    assert_eq!(g.eligible_pool_for_regime().len(), 14);
+    // Normal regime: eligible_pool_for_regime returns all 12 canonical Makers before pattern filtering.
+    assert_eq!(g.recommended_strategies().len(), 12);
+    assert_eq!(g.eligible_pool_for_regime().len(), 12);
     for pruned in [
         "passive_market_maker",
         "mid_snapback_5m_maker",
@@ -310,13 +310,13 @@ fn managed_strategies_pool_reaches_12_without_duplicates() {
         );
     }
 
-    // Elevated regime (> 2.5% 1h move without panic drop): keeps all 14 canonical Makers before pattern/vol filtering.
+    // Elevated regime (> 2.5% 1h move without panic drop): keeps all 12 canonical Makers before pattern/vol filtering.
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
-    assert_eq!(g.recommended_strategies().len(), 14);
-    assert_eq!(g.eligible_pool_for_regime().len(), 14);
+    assert_eq!(g.recommended_strategies().len(), 12);
+    assert_eq!(g.eligible_pool_for_regime().len(), 12);
     assert!(
         g.eligible_pool_for_regime()
             .contains(&"obi_velocity_5m_passive_maker")

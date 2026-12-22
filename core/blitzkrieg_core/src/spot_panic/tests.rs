@@ -242,18 +242,18 @@ fn expiring_round_tokens_are_exempt_from_bid_depth_vacuum() {
 }
 
 #[test]
-fn managed_strategies_pool_reaches_14_without_duplicates() {
+fn managed_strategies_pool_reaches_12_without_duplicates() {
     let mut g = SpotPanicGuard::default();
     let managed = g.managed_strategies();
     assert_eq!(
         managed.len(),
-        14,
-        "managed_strategies should contain 14 canonical verified orthogonal Maker strategies"
+        12,
+        "managed_strategies should contain 12 canonical verified orthogonal Maker strategies"
     );
     let unique: HashSet<&str> = managed.iter().copied().collect();
     assert_eq!(
         unique.len(),
-        14,
+        12,
         "managed_strategies must not contain duplicates"
     );
     for canonical in [

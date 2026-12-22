@@ -9,6 +9,11 @@ name = "blitzkrieg_bk_contract"
 path = "src/lib.rs"
 crate-type = ["rlib"]
 
+[features]
+default = []
+# Opt-in in-memory mock for SaasExtensionHook tests and contract docs only.
+saas-mock = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

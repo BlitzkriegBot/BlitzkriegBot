@@ -835,7 +835,11 @@ impl Core {
             // opposite-leg fee churn on symmetric books (while still rescuing
             // immediately when held bid is hollow).
             let hedge_wins = if is_emergency_stop {
-                hedge_net >= direct_sell_net
+                if opp_vwap >= Decimal::new(80, 2) {
+                    hedge_net >= direct_sell_net + Decimal::new(2, 2)
+                } else {
+                    hedge_net >= direct_sell_net
+                }
             } else if is_profit_lock {
                 hedge_net
                     >= direct_sell_net + crate::exit_policy::DEFAULT_HEDGE_EXIT_PROFIT_LOCK_MIN_EDGE
@@ -1358,9 +1362,13 @@ impl Core {
                 base_tp_opp
             };
             let target_px = dynamic_opp.min(max_profit_opp).min(post_only_cap);
+            // Skip dead far-away passive anchors (e.g. `base_tp_opp = 0.10` when
+            // opposite best ask sits at 0.50–0.85) so they don't tie up cash or
+            // churn cancel/replace loops before profit momentum arrives.
             if target_px < min_maker_opp_px
                 || target_px >= opp_best_ask
                 || pos.entry_price + target_px > max_px
+                || (opp_best_ask - target_px) > Decimal::new(25, 2)
             {
                 continue;
             }

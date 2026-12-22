@@ -1986,7 +1986,7 @@ impl Core {
             return;
         }
         let cap = (req.price + Decimal::new(2, 2)).min(Decimal::new(99, 2));
-        let Some((_, worst, chase_size)) = self.marketable_walk_up_to(
+        let Some((walk_vwap, worst, chase_size)) = self.marketable_walk_up_to(
             crate::model::Side::Buy,
             &req.token_id,
             req.size,
@@ -1996,6 +1996,18 @@ impl Core {
         ) else {
             return;
         };
+        let impact = (walk_vwap - best_ask).max(Decimal::ZERO);
+        let fee_per_share = crate::exit_policy::fee_schedule().fee_per_share(worst);
+        let expected_slip = self
+            .realized_slippage
+            .expected_taker_slippage(&req.strategy)
+            .max(Decimal::ZERO);
+        let exec_drag = fee_per_share + expected_slip + impact;
+        let remaining_upside = (Decimal::ONE - worst).max(Decimal::ZERO);
+        if remaining_upside < exec_drag * crate::spot_panic::SMART_ROUTE_TAKER_MIN_UPSIDE_DRAG_MULT
+        {
+            return;
+        }
         req.mode = crate::model::FillPolicy::Taker;
         req.price = worst;
         req.size = chase_size;

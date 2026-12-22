@@ -1,9 +1,9 @@
 {
   "api": "1.0",
   "author": "BlitzkriegBot-StrategyMiner",
-  "description": "Favorite-Anchor 5m Taker Hold-to-Settlement (30d strict OOS verified: px [0.85, 0.96], tl [45, 240]s, spread <= 0.04, s_open >= 20 bps)",
+  "description": "Favorite-Anchor 5m Maker Hold-to-Settlement (px [0.85, 0.92], tl [45, 240]s, spread <= 0.04, s_open >= 20 bps)",
   "entry": "strategy.lua",
-  "entry_maker": false,
+  "entry_maker": true,
   "gate_exemptions": {
     "momentum": true,
     "timing": true,
@@ -11,10 +11,10 @@
   },
   "holds_to_settlement": true,
   "name": "mined_panic_flight_winner_g1_1",
-  "sha256": "f6df5a124ba10f0aa271325b867ed6cff3feb6c64d3608ee8d1d994e9f87127c",
+  "sha256": "28f9cea62c81d7b9be7232ee953fb8c4b57f3c7d87c58faac4a4f93f279b51b8",
   "tunables": {
     "max_px": {
-      "default": "0.96",
+      "default": "0.92",
       "max": "0.98",
       "min": "0.50",
       "type": "decimal"

@@ -166,6 +166,22 @@ pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
     }
 }
 
+/// Target daily trade throughput for the 4-asset orthogonal Maker sleeve.
+pub const TARGET_DAILY_TRADES: u32 = 500;
+
+/// Deterministic per-asset staggered quote-refresh offset (ms) across the
+/// 4 primary crypto windows (`BTC`/`ETH`/`SOL`/`XRP`) to avoid synchronized
+/// burst contention and correlated adverse selection.
+pub fn asset_window_stagger_offset_ms(asset: &str) -> i64 {
+    match asset.trim().to_ascii_uppercase().as_str() {
+        "BTC" => 0,
+        "ETH" => 250,
+        "SOL" => 500,
+        "XRP" => 750,
+        _ => 0,
+    }
+}
+
 /// Declarative admission check for a strategy under `(pattern, high_vol_gated)`.
 /// Permanently rejects negative-EV `pair_passive*` strategies.
 pub fn strategy_allowed_in_pattern(
@@ -354,5 +370,13 @@ mod tests {
             orthogonal_strategy_weight("late_spot_drift")
                 < orthogonal_strategy_weight("btc_alt_cross_lead")
         );
+    }
+
+    #[test]
+    fn asset_window_stagger_offsets_are_unique_for_core_four() {
+        assert_eq!(TARGET_DAILY_TRADES, 500);
+        let offsets = ["BTC", "ETH", "sol", "XRP"].map(asset_window_stagger_offset_ms);
+        assert_eq!(offsets, [0, 250, 500, 750]);
+        assert_eq!(asset_window_stagger_offset_ms("UNKNOWN"), 0);
     }
 }

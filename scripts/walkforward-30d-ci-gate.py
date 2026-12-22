@@ -278,22 +278,34 @@ def evaluate_markets(markets: list[tuple[str, int, bool, list]], spot_idx: dict)
         for a in base_fams
     }
 
-    # Passive L2 fill-rate haircut stress scenarios (deterministic proportional scaling).
+    span_days = max(1.0, (max_slot - min_slot + 300) / 86400.0)
+    rr_m = maker_summary["regime_edge_router"]
+    rr_r = routed_summary["regime_edge_router"]
+    trades_per_day = round(rr_m["n"] / span_days, 1)
+
+    # Passive L2 fill-rate haircut + adverse-selection decay stress scenarios.
+    # As fill rate drops, unfilled opportunities bias fills toward losing ticks;
+    # model an extra deterministic adverse-selection drag of 0.5% per 50%
+    # missing fill rate against notional.
     haircuts = {}
     for rate in (1.0, 0.7, 0.5):
         key = f"fill_{int(rate * 100)}pct"
-        rr_m = maker_summary["regime_edge_router"]
-        rr_r = routed_summary["regime_edge_router"]
+        adverse_drag_usd = rr_m["n"] * rate * NOTIONAL_USD * ((1.0 - rate) * 0.01)
         haircuts[key] = {
             "fill_rate": rate,
-            "maker_net_usd": round(rr_m["net_usd"] * rate, 2),
-            "routed_net_usd": round(rr_r["net_usd"] * rate, 2),
+            "trades_per_day": round(trades_per_day * rate, 1),
+            "adverse_drag_usd": round(adverse_drag_usd, 2),
+            "maker_net_usd": round(rr_m["net_usd"] * rate - adverse_drag_usd, 2),
+            "routed_net_usd": round(rr_r["net_usd"] * rate - adverse_drag_usd, 2),
             "maker_dd_multiple": round(rr_m["dd_multiple"] * math.sqrt(rate), 2),
             "routed_dd_multiple": round(rr_r["dd_multiple"] * math.sqrt(rate), 2),
         }
 
     return {
         "markets_blind": len(markets),
+        "span_days": round(span_days, 2),
+        "trades_per_day": trades_per_day,
+        "target_daily_trades": 500.0,
         "maker": maker_summary,
         "routed_cost": routed_summary,
         "correlation_maker": corr,
@@ -408,6 +420,9 @@ def run_self_test() -> int:
     assert res["maker"]["regime_edge_router"]["n"] >= 1
     assert "dd_multiple" in res["maker"]["regime_edge_router"]
     assert "fill_70pct" in res["fill_rate_haircuts"]
+    assert "adverse_drag_usd" in res["fill_rate_haircuts"]["fill_70pct"]
+    assert res["fill_rate_haircuts"]["fill_50pct"]["adverse_drag_usd"] > 0.0
+    assert "trades_per_day" in res and res["trades_per_day"] > 0.0
     assert check_against_baseline(res, res) == [], "identical baseline must pass"
 
     # Teeth: worsen net_usd, max_dd_usd, dd_multiple, calmar, t_stat, pos_blocks.
@@ -447,11 +462,14 @@ def print_summary(res: dict) -> None:
     for a, row in res["correlation_maker"].items():
         vals = "  ".join(f"{b}={v:+.3f}" for b, v in row.items())
         print(f"  {a:22s}: {vals}")
+    if "trades_per_day" in res:
+        print(f"\n[throughput] {res['trades_per_day']:.1f} trades/day over {res.get('span_days', 0.0):.1f}d (target 500/day)")
     if "fill_rate_haircuts" in res:
-        print("\n[L2 passive fill-rate haircut stress (regime_edge_router)]")
+        print("\n[L2 passive fill-rate + adverse-selection stress (regime_edge_router)]")
         for k, h in res["fill_rate_haircuts"].items():
             print(
-                f"  {k:12s}: maker_net=${h['maker_net_usd']:+8.2f} (DD {h['maker_dd_multiple']:4.1f}x) | "
+                f"  {k:12s}: {h.get('trades_per_day', 0.0):5.1f}/d drag=${h.get('adverse_drag_usd', 0.0):6.2f} | "
+                f"maker_net=${h['maker_net_usd']:+8.2f} (DD {h['maker_dd_multiple']:4.1f}x) | "
                 f"routed_net=${h['routed_net_usd']:+8.2f} (DD {h['routed_dd_multiple']:4.1f}x)"
             )
 

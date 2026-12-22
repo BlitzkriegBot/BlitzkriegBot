@@ -616,7 +616,7 @@ impl DailyLossStore {
                 // #463: atomic rewrite. This file IS the "restart cannot launder
                 // today's losses" guarantee — a truncate-in-place write is the
                 // one crash window that defeats it.
-                if !crate::jsonl::rewrite_atomic(path, text.as_bytes()) {
+                if !crate::store::ledger_files::rewrite_atomic(path, text.as_bytes()) {
                     tracing::warn!(path = %path.display(), "daily-loss persist failed");
                 }
             }
@@ -687,7 +687,10 @@ impl DailyLossStore {
         };
         match serde_json::to_string_pretty(&empty) {
             Ok(text) => {
-                if !crate::jsonl::rewrite_atomic(std::path::Path::new(path), text.as_bytes()) {
+                if !crate::store::ledger_files::rewrite_atomic(
+                    std::path::Path::new(path),
+                    text.as_bytes(),
+                ) {
                     tracing::warn!(
                         path = %path,
                         "issue 941 migration: daily-loss file reset failed — the old base may re-arm"

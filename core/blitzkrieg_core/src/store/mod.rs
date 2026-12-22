@@ -17,6 +17,7 @@ pub(crate) mod audit_journal;
 pub(crate) mod blueprint_files;
 pub mod episode_sink;
 pub(crate) mod hedge_config;
+pub(crate) mod ledger_files;
 pub(crate) mod settlement_journal;
 pub(crate) mod shadow_files;
 pub(crate) mod slow_mm_config;

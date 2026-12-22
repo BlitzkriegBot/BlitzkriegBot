@@ -19,10 +19,6 @@ core/blitzkrieg_core/src/data_source.rs:204 file-direct let mut file = OpenOptio
 core/blitzkrieg_core/src/data_source.rs:338 file-direct match OpenOptions::new()
 core/blitzkrieg_core/src/data_source.rs:512 file-direct OpenOptions::new()
 core/blitzkrieg_core/src/data_source.rs:517 file-direct File::create(std::env::temp_dir().join("bk-archive-sink")).expect("temp sink")
-core/blitzkrieg_core/src/ipc/server/handlers/blueprint.rs:270 file-direct std::fs::write(&lua_path, p.lua.as_bytes())
-core/blitzkrieg_core/src/ipc/server/handlers/blueprint.rs:282 file-direct std::fs::write(&manifest_path, manifest_body.as_bytes())
-core/blitzkrieg_core/src/ipc/server/handlers/blueprint.rs:446 file-direct std::fs::File::create(&temp).map_err(|e| format!("cannot stage {temp:?}: {e}"))?;
-core/blitzkrieg_core/src/ipc/server/handlers/blueprint.rs:469 file-direct let _ = std::fs::write(tgt, old);
 core/blitzkrieg_core/src/ipc/version.rs:597 file-direct std::fs::write(&tmp, &bytes)?;
 core/blitzkrieg_core/src/ipc/version.rs:600 file-direct std::fs::write(&sums_tmp, &sums)?;
 core/blitzkrieg_core/src/ipc/version.rs:966 file-direct std::fs::write(&tmp, serde_json::to_vec_pretty(&doc)?)?;

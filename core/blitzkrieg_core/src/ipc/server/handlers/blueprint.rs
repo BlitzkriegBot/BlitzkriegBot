@@ -267,7 +267,7 @@ fn blueprint_save_source(
             ));
         }
     }
-    std::fs::write(&lua_path, p.lua.as_bytes())
+    crate::store::blueprint_files::write_bytes(&lua_path, p.lua.as_bytes())
         .map_err(|e| format!("cannot write {root}/{name}/{entry}: {e}"))?;
 
     let mut hasher = sha2::Sha256::new();
@@ -279,7 +279,7 @@ fn blueprint_save_source(
         serde_json::to_string_pretty(&manifest)
             .map_err(|e| format!("manifest serialization failed: {e}"))?
     );
-    std::fs::write(&manifest_path, manifest_body.as_bytes())
+    crate::store::blueprint_files::write_bytes(&manifest_path, manifest_body.as_bytes())
         .map_err(|e| format!("cannot write {root}/{name}/manifest.json: {e}"))?;
 
     Ok(BlueprintSaveSourceResult {
@@ -395,7 +395,10 @@ fn blueprint_save(
     ];
     let mut staged: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
     for (target, bytes) in targets {
-        staged.push((stage_file(target, bytes)?, target.to_path_buf()));
+        staged.push((
+            crate::store::blueprint_files::stage_file(target, bytes)?,
+            target.to_path_buf(),
+        ));
     }
 
     // Remember what we displace so a failed publish can restore the previous
@@ -404,7 +407,7 @@ fn blueprint_save(
         .iter()
         .map(|(target, _)| std::fs::read(target).ok())
         .collect();
-    if let Err(e) = publish_staged(&staged, &old_contents) {
+    if let Err(e) = crate::store::blueprint_files::publish_staged(&staged, &old_contents) {
         // publish_staged already rolls back displaced targets and removes
         // stray temps; this is a defensive last sweep.
         for (temp, _) in &staged {
@@ -432,58 +435,4 @@ fn blueprint_save(
         ],
         tunables: tunables.into_iter().map(|t| t.name).collect(),
     })
-}
-
-/// Write `bytes` to a temp file sibling of `target` and fsync it. The temp
-/// lives on the same filesystem as `target`, so a later `rename` is atomic;
-/// the caller swaps it into place with [`publish_staged`] and removes it on
-/// any failure.
-fn stage_file(target: &std::path::Path, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
-    use std::io::Write;
-    let mut temp = target.to_path_buf();
-    temp.set_extension("tmp");
-    let mut file =
-        std::fs::File::create(&temp).map_err(|e| format!("cannot stage {temp:?}: {e}"))?;
-    file.write_all(bytes)
-        .map_err(|e| format!("cannot stage {temp:?}: {e}"))?;
-    file.sync_all()
-        .map_err(|e| format!("cannot fsync {temp:?}: {e}"))?;
-    drop(file);
-    Ok(temp)
-}
-
-/// Atomically swap every `temp → target` pair into place. If a later rename
-/// fails, targets already displaced are rolled back (old bytes restored, or
-/// the file removed when it did not exist before) and every stray temp is
-/// removed — the package directory is left exactly as it was.
-fn publish_staged(
-    staged: &[(std::path::PathBuf, std::path::PathBuf)],
-    old_contents: &[Option<Vec<u8>>],
-) -> Result<(), String> {
-    for (i, (temp, target)) in staged.iter().enumerate() {
-        if let Err(e) = std::fs::rename(temp, target) {
-            for j in (0..i).rev() {
-                let (_, tgt) = &staged[j];
-                match &old_contents[j] {
-                    Some(old) => {
-                        let _ = std::fs::write(tgt, old);
-                    }
-                    None => {
-                        let _ = std::fs::remove_file(tgt);
-                    }
-                }
-            }
-            let _ = std::fs::remove_file(temp);
-            for (stray, _) in staged.iter().skip(i + 1) {
-                let _ = std::fs::remove_file(stray);
-            }
-            return Err(format!("cannot publish {target:?}: {e}"));
-        }
-    }
-    // fsync the directory so the renames survive a crash; the rename
-    // atomicity already keeps the package consistent at every instant.
-    if let Some(dir) = staged.first().and_then(|(_, t)| t.parent()) {
-        let _ = std::fs::File::open(dir).and_then(|f| f.sync_all());
-    }
-    Ok(())
 }

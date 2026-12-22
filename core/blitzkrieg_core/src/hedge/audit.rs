@@ -64,7 +64,7 @@ impl HedgeAuditSink {
         let Some(path) = &self.path else {
             return;
         };
-        if !crate::jsonl::append(path, rec) {
+        if !crate::store::audit_journal::append_record(path, rec) {
             tracing::warn!(
                 path = %path.display(),
                 execution = %rec.execution_id,

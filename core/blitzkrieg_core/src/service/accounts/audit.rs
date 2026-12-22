@@ -264,7 +264,7 @@ impl Core {
         if let Some(path) = self.audit_log_path().map(str::to_owned) {
             let write = move || {
                 let path = path.as_str();
-                crate::jsonl::append(std::path::Path::new(path), &value);
+                crate::store::audit_journal::append_record(std::path::Path::new(path), &value);
             };
             if let Some(worker) = self.async_persist.as_ref() {
                 worker.enqueue_io(write);

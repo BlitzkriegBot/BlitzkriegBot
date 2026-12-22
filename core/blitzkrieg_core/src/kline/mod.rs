@@ -18,4 +18,6 @@
 pub use blitzkrieg_market_api::kline::{Kline, KlineInterval};
 
 mod aggregator;
-pub use aggregator::{AggregatorStats, CLOSED_HISTORY_CAP, DEFAULT_INTERVALS, KlineAggregator};
+pub use aggregator::{
+    AggregatorStats, CLOSED_HISTORY_CAP, DEFAULT_INTERVALS, KlineAggregator, MAX_SYMBOLS_CAP,
+};

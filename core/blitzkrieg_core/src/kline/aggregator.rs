@@ -70,6 +70,12 @@ impl AggregatorStats {
 /// limit ceiling, so a request can never want bars the aggregator dropped.
 pub const CLOSED_HISTORY_CAP: usize = 1000;
 
+/// Maximum distinct symbols retained in memory by default. When a new symbol
+/// arrives beyond this budget, the least-recently-updated symbol (its live
+/// bars and closed history tails) is evicted so rotated market tokens cannot
+/// grow memory without bound.
+pub const MAX_SYMBOLS_CAP: usize = 256;
+
 /// The full interval set an engine-hosted aggregator aggregates by default.
 /// Nine bars per symbol is a few hundred KB — small enough that filtering the
 /// set buys nothing and costs a config knob.
@@ -89,10 +95,13 @@ pub const DEFAULT_INTERVALS: [KlineInterval; 9] = [
 /// for the two disciplines (visible drops, data-driven closing).
 pub struct KlineAggregator {
     intervals: Vec<KlineInterval>,
+    max_symbols: usize,
     bars: HashMap<String, Vec<(KlineInterval, Kline)>>,
     /// Bounded CLOSED tail per bucket, oldest first — the `kline.history` body.
     /// In-memory only: dropped on restart, never written to disk.
     closed: HashMap<(String, KlineInterval), VecDeque<Kline>>,
+    /// Last tick timestamp (`ts_ms`) observed per symbol, used for LRU and idle eviction.
+    last_ts_ms: HashMap<String, i64>,
     /// Bars closed but not yet taken by the host (events/callbacks drain these).
     pending_closed: Vec<Kline>,
     dropped_out_of_order: u64,
@@ -104,8 +113,10 @@ impl KlineAggregator {
     pub fn new(intervals: Vec<KlineInterval>) -> Self {
         Self {
             intervals,
+            max_symbols: MAX_SYMBOLS_CAP,
             bars: HashMap::new(),
             closed: HashMap::new(),
+            last_ts_ms: HashMap::new(),
             pending_closed: Vec::new(),
             dropped_out_of_order: 0,
             no_data_bars: 0,
@@ -115,6 +126,51 @@ impl KlineAggregator {
 
     pub fn with_default_intervals() -> Self {
         Self::new(DEFAULT_INTERVALS.to_vec())
+    }
+
+    /// Override the maximum number of retained symbols (`0` disables the cap).
+    pub fn with_max_symbols(mut self, max_symbols: usize) -> Self {
+        self.max_symbols = max_symbols;
+        self
+    }
+
+    fn evict_symbol(&mut self, symbol: &str) {
+        self.bars.remove(symbol);
+        self.last_ts_ms.remove(symbol);
+        self.symbols_seen.remove(symbol);
+        for &iv in &self.intervals {
+            self.closed.remove(&(symbol.to_string(), iv));
+        }
+    }
+
+    /// Evict symbols not in `protected` that have been idle longer than
+    /// `max_idle_ms` (or all unprotected symbols when `max_idle_ms` is `None`).
+    /// Returns the number of evicted symbols.
+    pub fn evict_inactive(
+        &mut self,
+        protected: &std::collections::HashSet<&str>,
+        max_idle_ms: Option<i64>,
+        now_ms: i64,
+    ) -> usize {
+        let victims: Vec<String> = self
+            .last_ts_ms
+            .iter()
+            .filter(|(sym, last_ts)| {
+                if protected.contains(sym.as_str()) {
+                    return false;
+                }
+                match max_idle_ms {
+                    Some(idle) => now_ms.saturating_sub(**last_ts) > idle,
+                    None => true,
+                }
+            })
+            .map(|(sym, _)| sym.clone())
+            .collect();
+        let count = victims.len();
+        for sym in victims {
+            self.evict_symbol(&sym);
+        }
+        count
     }
 
     /// Every interval configured on this aggregator.
@@ -138,8 +194,26 @@ impl KlineAggregator {
         size: Decimal,
         ts_ms: i64,
     ) -> Vec<Kline> {
-        if !self.symbols_seen.contains(symbol) {
-            self.symbols_seen.insert(symbol.to_string());
+        if let Some(last) = self.last_ts_ms.get_mut(symbol) {
+            if ts_ms > *last {
+                *last = ts_ms;
+            }
+        } else {
+            if self.max_symbols > 0 && self.bars.len() >= self.max_symbols {
+                let victim = self
+                    .last_ts_ms
+                    .iter()
+                    .min_by(|(a_sym, a_ts), (b_sym, b_ts)| {
+                        a_ts.cmp(b_ts).then_with(|| a_sym.cmp(b_sym))
+                    })
+                    .map(|(sym, _)| sym.clone());
+                if let Some(sym) = victim {
+                    self.evict_symbol(&sym);
+                }
+            }
+            let owned = symbol.to_string();
+            self.last_ts_ms.insert(owned.clone(), ts_ms);
+            self.symbols_seen.insert(owned);
         }
         let mut closed = Vec::new();
         let intervals_len = self.intervals.len();
@@ -554,5 +628,52 @@ mod tests {
             0,
             "sorted feed drops nothing"
         );
+    }
+
+    #[test]
+    fn rotated_symbols_evicted_beyond_max_symbols_cap() {
+        let mut a = KlineAggregator::with_default_intervals();
+        for r in 0..179 {
+            for leg in 0..8 {
+                let symbol = format!("{:077}", r * 8 + leg);
+                for sec in 0..300 {
+                    a.on_trade(&symbol, dec!(0.50), dec!(1), (r * 300 + sec) * 1000);
+                    drop(a.take_closed());
+                }
+            }
+        }
+        let s = a.stats();
+        assert_eq!(s.symbols, MAX_SYMBOLS_CAP);
+        assert_eq!(s.live_bars, MAX_SYMBOLS_CAP * DEFAULT_INTERVALS.len());
+        let first_symbol = format!("{:077}", 0);
+        assert!(
+            a.history(&first_symbol, KlineInterval::Sec1, 1000)
+                .is_empty(),
+            "oldest rotated symbol must be evicted"
+        );
+        let newest_symbol = format!("{:077}", 178 * 8 + 7);
+        assert_eq!(
+            a.history(&newest_symbol, KlineInterval::Sec1, 1000).len(),
+            300,
+            "newest active symbol must remain intact"
+        );
+    }
+
+    #[test]
+    fn evict_inactive_preserves_protected_and_recent_symbols() {
+        let mut a = KlineAggregator::new(vec![KlineInterval::Sec1]).with_max_symbols(0);
+        a.on_trade("expired_unused", dec!(0.40), dec!(1), 0);
+        a.on_trade("expired_protected", dec!(0.45), dec!(1), 0);
+        a.on_trade("recent_unused", dec!(0.50), dec!(1), 1_700_000);
+        let protected = std::collections::HashSet::from(["expired_protected"]);
+        let evicted = a.evict_inactive(&protected, Some(1_800_000), 2_000_000);
+        assert_eq!(evicted, 1);
+        assert!(a.current("expired_unused", KlineInterval::Sec1).is_none());
+        assert!(
+            a.current("expired_protected", KlineInterval::Sec1)
+                .is_some()
+        );
+        assert!(a.current("recent_unused", KlineInterval::Sec1).is_some());
+        assert_eq!(a.stats().symbols, 2);
     }
 }

@@ -166,8 +166,44 @@ end
 -- END common/decimal.lua
 
 -- Favorite-Anchor 5m Taker/Maker (30d strict OOS verified: px [0.85, 0.96], tl [45, 240]s, s_open >= 20 bps)
-function bk_thesis_death(_pos, _ctx)
+local function asset_allowed(asset, csv)
+    if asset == nil then return false end
+    local target = string.upper(tostring(asset))
+    for part in string.gmatch(csv, "[^,]+") do
+        local clean = string.upper(string.match(part, "^%s*(.-)%s*$"))
+        if clean == target or clean == "ALL" then
+            return true
+        end
+    end
     return false
+end
+
+function bk_thesis_death(h)
+    if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
+        return false
+    end
+    local round = bk.round()
+    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 30 then
+        return false
+    end
+    local markets = bk.markets() or {}
+    local asset, dir_sign = nil, nil
+    for _, m in ipairs(markets) do
+        if m.condition_id == h.condition_id then
+            asset = m.asset
+            if m.up_token == h.token_id then
+                dir_sign = 1.0
+            elseif m.down_token == h.token_id then
+                dir_sign = -1.0
+            end
+            break
+        end
+    end
+    if asset == nil or dir_sign == nil then return false end
+    local sp = read_spot_num(asset .. ":RAW") or read_spot_num(asset)
+    local osp = open_spot[asset]
+    if sp == nil or sp <= 0 or osp == nil or osp <= 0 then return false end
+    return (((sp - osp) / osp) * 10000.0 * dir_sign) <= -10.0
 end
 
 local open_spot = {}
@@ -236,7 +272,8 @@ function bk_evaluate()
     local min_tl = int_param_num(params, "min_time_left", 45)
     local max_tl = int_param_num(params, "max_time_left", 240)
     local max_spread = num_param(params, "max_spread", 0.04)
-    local min_sop = num_param(params, "min_spot_open_bps", 20.0)
+    local min_sop = num_param(params, "min_spot_open_bps", 30.0)
+    local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "BTC,ETH"
 
     local markets = bk.markets() or {}
     local spot_now = {}
@@ -252,7 +289,7 @@ function bk_evaluate()
         local cid = market.condition_id
         local sp = spot_now[market.asset]
         local osp = open_spot[market.asset]
-        if cid ~= nil and sp ~= nil and osp ~= nil and osp > 0
+        if asset_allowed(market.asset, assets_csv) and cid ~= nil and sp ~= nil and osp ~= nil and osp > 0
             and not traded_cond[cid] and not held_condition(cid)
         then
             local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0)

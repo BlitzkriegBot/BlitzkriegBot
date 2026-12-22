@@ -522,6 +522,10 @@ pub struct SpotPanicGuard {
     pending_transitions: VecDeque<SpotPanicTransition>,
     liquidity_cliff: LiquidityCliffGuard,
     pattern_state: pattern::PatternState,
+    /// Optional runtime-discovered strategy pool injected from `manifest.json`.
+    /// When `Some`, [`Self::active_strategy_pool`] returns this list instead of
+    /// the static fallback [`Self::CANONICAL_MANAGED_STRATEGIES`].
+    registered_strategies: Option<Vec<String>>,
 }
 
 impl Default for SpotPanicGuard {
@@ -558,6 +562,7 @@ impl SpotPanicGuard {
             pending_transitions: VecDeque::new(),
             liquidity_cliff: LiquidityCliffGuard::default(),
             pattern_state: pattern::PatternState::new(),
+            registered_strategies: None,
         }
     }
 
@@ -756,14 +761,44 @@ impl SpotPanicGuard {
         self.eligible_pool_for_regime()
     }
 
-    /// Canonical asset-agnostic strategy pool routed by macro regime (#799 / #803 / #808 / v0.4.6 HF):
-    /// 7 empirically verified +EV, high-WR, low-correlation Maker strategies
-    /// (keeps orthogonal `obi_velocity_5m_maker` from #833 and removes
-    /// `vol_squeeze_5m_maker` from default auto-routing after 45.77h A/B showed
-    /// it cannibalized `ask_exhaustion_5m_maker` even as True Maker).
-    /// - `Normal` / `Elevated`: all 7 active winners (high-vol/panic makers self-gate on vol60/drop25;
-    /// - `Normal` / `Elevated`: returns the full 12-strategy canonical orthogonal Maker
-    ///   universe before microstructure pattern and causal 3-minute micro-volatility
+    /// Dynamically register the active strategy pool discovered at runtime
+    /// (e.g. from `user_layer/strategies_lua/*/manifest.json`), decoupling core
+    /// routing from hardcoded strategy names.
+    pub fn set_registered_strategies(&mut self, names: Vec<String>) {
+        let mut unique = Vec::with_capacity(names.len());
+        let mut seen = HashSet::with_capacity(names.len());
+        for name in names {
+            let trimmed = name.trim().to_string();
+            if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+                unique.push(trimmed);
+            }
+        }
+        self.registered_strategies = Some(unique);
+    }
+
+    /// Active strategy pool for the current macro regime. Prefers the
+    /// runtime-registered pool when set via [`Self::set_registered_strategies`],
+    /// falling back to [`Self::CANONICAL_MANAGED_STRATEGIES`].
+    /// Returns an empty list in `Panic` and `Unsure` (fail-closed).
+    pub fn active_strategy_pool(&self) -> Vec<String> {
+        match self.level() {
+            SpotPanicLevel::Panic | SpotPanicLevel::Unsure => Vec::new(),
+            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
+                if let Some(ref reg) = self.registered_strategies {
+                    reg.clone()
+                } else {
+                    Self::CANONICAL_MANAGED_STRATEGIES
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect()
+                }
+            }
+        }
+    }
+
+    /// Canonical asset-agnostic strategy pool routed by macro regime.
+    /// - `Normal` / `Elevated`: returns the built-in fallback Maker universe
+    ///   before microstructure pattern and causal 3-minute micro-volatility
     ///   filtering in `pattern.rs`.
     /// - `Panic`: empty pool (fail-closed).
     /// - `Unsure`: empty pool (fail-closed).
@@ -777,8 +812,9 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Full universe of canonical built-in strategies managed by automatic regime routing.
-    /// 12 verified orthogonal Maker strategies in `user_layer/strategies_lua/`.
+    /// Static fallback universe of built-in strategies managed by automatic
+    /// regime routing when no dynamic pool has been registered via
+    /// [`Self::set_registered_strategies`].
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",

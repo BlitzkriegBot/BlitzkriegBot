@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "d2a910c957984a859409c39f01b04658e113f7c9b2ac27fc361f326a02ba4167",
+  "sha256": "86703578938c9bf4581427adb7124ca172b17cfc9dc4b5f01226b79e1b110247",
   "author": "BlitzkriegBot",
   "description": "Late-Window Spot Drift Convergence 5m Maker: enters passively in the 20-120s window when spot has drifted >= 8 bps from round open under bounded 3m volatility.",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,ETH,SOL,XRP"
+      "default": "BTC,ETH"
     },
     "direction": {
       "type": "string",

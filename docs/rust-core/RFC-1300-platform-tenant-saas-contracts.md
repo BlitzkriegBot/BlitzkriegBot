@@ -1,7 +1,7 @@
 # RFC-1300: 平台化双层租户模型、StoreApi 收口边界与 SaaS 最小扩展 Hook 契约
 
-- Status: Draft（Phase 1 契约先行，待运营者最终签字后进入实现 PR）
-- Base: `gitea/main` (`a13803e1`)
+- Status: Implemented（Phase 1 ~ Phase 5 全部完成并按独立 PR 交付）
+- Base: `gitea/main` (`a13803e1` → `67e52917+`)
 - Scope: `core/bk_contract`（零 I/O 叶子契约）、`core/blitzkrieg_core/src/db`、`core/blitzkrieg_core/src/store`、`core/blitzkrieg_launcher`
 - Related: `RFC-645-strategy-identity.md`, `RFC-661-venue-identity.md`, `RFC-1276-event-envelope.md`, `RFC-1278-storeapi-v2-contract.md`
 

@@ -6,7 +6,7 @@
 - 调用 `risk.soulStatus`，确认节点返回统一基线版本（`soul-v1-2026-12-20`）与预期 `riskFingerprint`。
 - 新部署 / 冷启动账户确认 `coldStartActive == true`，单笔名义上限被保守封顶（默认 `\$5.00`，满 30 笔平仓后自动解除）。
 - 确认运行模式默认 fail-closed 为 `DRY`，仅在显式配置实盘密钥与操作者确认后切换到 `LIVE`。
-- 确认 WebUI 面板默认监听 `127.0.0.1:51888`；如在 VPS 远程访问，必须走 SSH 隧道 / VPN 或 TLS 反向代理，并配置 `BLITZKRIEG_ALLOW_NON_LOOPBACK=1` 与非空 `BLITZKRIEG_ALLOWED_ORIGINS`。
+- 确认 WebUI 面板默认监听 `127.0.0.1:51888`；如需在 VPS 外网监听，设置 `BLITZKRIEG_PANEL_ADDR=0.0.0.0:51888` 即可（建议仍优先使用 SSH 隧道 / VPN 或 TLS 反向代理）。
 
 ## 2. 真实下单、改价/撤单与订单流可观测
 - 提交 1 笔最小名义限价单，确认通过统一风控闸门进入 OME 并获得交易所回执 ID。

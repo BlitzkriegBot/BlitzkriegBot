@@ -293,7 +293,7 @@ impl Ledger {
                 let entry_for_disk = entry.clone();
                 let fault = std::sync::Arc::clone(&self.journal_write_failed);
                 let persist_entry = move || {
-                    if !crate::jsonl::append(&path, &entry_for_disk) {
+                    if !crate::store::ledger_files::append_json(&path, &entry_for_disk) {
                         fault.store(true, std::sync::atomic::Ordering::Release);
                         tracing::error!(
                             path = %path.display(),
@@ -769,7 +769,7 @@ impl Ledger {
             match serde_json::to_vec(&entry) {
                 Ok(mut bytes) => {
                     bytes.push(b'\n');
-                    if !crate::jsonl::rewrite_atomic(&path, &bytes) {
+                    if !crate::store::ledger_files::rewrite_atomic(&path, &bytes) {
                         self.journal_write_failed
                             .store(true, std::sync::atomic::Ordering::Release);
                         tracing::error!(

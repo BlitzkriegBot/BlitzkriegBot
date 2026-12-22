@@ -40,7 +40,7 @@ impl OrderDb {
     /// Append the order's current state. Latches `write_failed` on failure so
     /// callers can halt new entries instead of silently losing durability (#277).
     pub fn append(&self, order: &TrackedOrder) {
-        if !crate::jsonl::append(&self.jsonl_path, order) {
+        if !crate::store::ledger_files::append_json(&self.jsonl_path, order) {
             self.write_failed
                 .store(true, std::sync::atomic::Ordering::Release);
             tracing::error!(
@@ -74,7 +74,7 @@ impl OrderDb {
             }
         }
         // #463 / #277: atomic rewrite — latch durability fault if rewrite fails.
-        if !crate::jsonl::rewrite_atomic(&self.jsonl_path, buf.as_bytes()) {
+        if !crate::store::ledger_files::rewrite_atomic(&self.jsonl_path, buf.as_bytes()) {
             self.write_failed
                 .store(true, std::sync::atomic::Ordering::Release);
             tracing::error!(

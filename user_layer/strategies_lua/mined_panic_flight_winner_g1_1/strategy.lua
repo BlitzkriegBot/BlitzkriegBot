@@ -232,7 +232,7 @@ function bk_evaluate()
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.85)
-    local max_px = num_param(params, "max_px", 0.96)
+    local max_px = num_param(params, "max_px", 0.92)
     local min_tl = int_param_num(params, "min_time_left", 45)
     local max_tl = int_param_num(params, "max_time_left", 240)
     local max_spread = num_param(params, "max_spread", 0.04)
@@ -275,15 +275,16 @@ function bk_evaluate()
                                 local spread = ba - bb
                                 local dir_sign = is_up and 1.0 or -1.0
                                 local s_open = ((sp - osp) / osp) * 10000.0 * dir_sign
+                                local maker_px = (ba > bb) and math.min(bb, ba - 0.01) or bb
                                 if spread <= max_spread
-                                    and ba >= min_px
-                                    and ba <= max_px
+                                    and maker_px >= min_px
+                                    and maker_px <= max_px
                                     and s_open >= min_sop
                                 then
                                     traded_cond[cid] = true
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
-                                        price = fmt_px(ba),
+                                        price = fmt_px(maker_px),
                                         reason = "mined-panic-flight-winner-g1-1",
                                     }
                                     break

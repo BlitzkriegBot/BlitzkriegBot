@@ -762,7 +762,7 @@ impl SpotPanicGuard {
     /// `vol_squeeze_5m_maker` from default auto-routing after 45.77h A/B showed
     /// it cannibalized `ask_exhaustion_5m_maker` even as True Maker).
     /// - `Normal` / `Elevated`: all 7 active winners (high-vol/panic makers self-gate on vol60/drop25;
-    /// - `Normal` / `Elevated`: returns the full 14-strategy canonical orthogonal Maker
+    /// - `Normal` / `Elevated`: returns the full 12-strategy canonical orthogonal Maker
     ///   universe before microstructure pattern and causal 3-minute micro-volatility
     ///   filtering in `pattern.rs`.
     /// - `Panic`: empty pool (fail-closed).
@@ -778,7 +778,7 @@ impl SpotPanicGuard {
     }
 
     /// Full universe of canonical built-in strategies managed by automatic regime routing.
-    /// 14 verified orthogonal Maker strategies in `user_layer/strategies_lua/`.
+    /// 12 verified orthogonal Maker strategies in `user_layer/strategies_lua/`.
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
         "vol_squeeze_5m_maker",
         "obi_pressure_5m_maker",
@@ -790,9 +790,7 @@ impl SpotPanicGuard {
         "elevated_vol_breakout_maker",
         "elevated_range_expand_maker",
         "mined_panic_flight_winner_g1_1",
-        "mined_passive_panic_vacuum",
         "spot_pm_lead_lag",
-        "btc_alt_cross_lead",
         "late_spot_drift",
     ];
 

@@ -16,7 +16,6 @@
 | `elevated_sol_eth_open_vol_maker` | `0.1.0` | 高波动专项（Normal / Elevated） | `vol60 >= 12 bps` 且 ETH/SOL 开盘波动共振（`0.46–0.86`，`40–225s`） |
 | `mined_mid_spot_accel` | `0.1.0` | `l2-delay` 挖掘（Normal / Elevated） | 中段趋势现货加速纯 Maker 持有结算（`0.55–0.86`，`80–200s`） |
 | `mined_panic_flight_winner_g1_1` | `0.2.0` | `l2-delay` 挖掘（Normal / Elevated） | 极端波动步降被动 Maker 持有结算（`0.59–0.94`，`28–240s`） |
-| `mined_passive_panic_vacuum` | `0.1.0` | `l2-delay` 挖掘（Normal / Elevated） | 恐慌真空步降被动 Maker 持有结算（`0.40–0.85`，`25–240s`） |
 
 > 注：宏观 `Normal` 放行全部 11 套（高波/极端波动策略内部按 `vol60` / `drop25` 自门控）；`Elevated` 或 3 分钟微波动 `>= 18 bps` / `Trending` 形态下剔除 `vol_squeeze_5m_maker`，保留其余 10 套；宏观 `Panic` 与 `Unsure` 默认执行 **fail-closed 空池**（0 套开仓，除非操作员经 `BK_SPOT_PANIC_EXEMPT_STRATEGIES` 显式豁免）。
 

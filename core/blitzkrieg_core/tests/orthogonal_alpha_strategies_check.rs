@@ -1,7 +1,7 @@
 //! Integration verification for the retained orthogonal Lua alpha strategies:
 //! - `vol_squeeze_5m_maker`: volatility compression-to-expansion breakout
 //! - `ask_exhaustion_5m_maker`: thin-ask absorption with bounded OBI
-//! - High-vol & mined replacement makers (`elevated_vol_breakout_maker`, `elevated_range_expand_maker`, `mined_panic_flight_winner_g1_1`, `mined_passive_panic_vacuum`)
+//! - High-vol & mined replacement makers (`elevated_vol_breakout_maker`, `elevated_range_expand_maker`, `mined_panic_flight_winner_g1_1`)
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -397,45 +397,4 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
 
     // Verify `elevated_range_expand_maker` loads cleanly with valid sha256 manifest.
     let _ = load_adapter("elevated_range_expand_maker");
-
-    // Verify `mined_passive_panic_vacuum` loads cleanly and fires on high-vol 25s token drop (>= 0.04).
-    let mut vac = load_adapter("mined_passive_panic_vacuum");
-    vac.on_round(SLOT, 200, BASE_MS + 100_000);
-    for sec in [0, 5, 10] {
-        let ts = BASE_MS + 100_000 + sec * 1_000;
-        let books = make_books(ts);
-        let fresh = |t: &str| books.get(t).cloned();
-        vac.on_spot("BTC", dec!(60000), ts);
-        vac.on_spot("ETH", dec!(3000), ts);
-        vac.on_spot("SOL", dec!(150), ts);
-        vac.on_spot("XRP", dec!(2.00), ts);
-        feed_books(&mut vac, &books, ts);
-        let cands = vac.find_candidates(&StrategyCtx::new(&markets, SLOT, 200 - sec, ts, &fresh));
-        assert!(
-            cands.is_empty(),
-            "mined_passive_panic_vacuum must stay silent without drop25/vol60"
-        );
-    }
-    let ts_drop = BASE_MS + 115_000;
-    let mut dropped_books = make_books(ts_drop);
-    dropped_books.insert(
-        "tok-btc-up".to_string(),
-        make_book(
-            "tok-btc-up",
-            dec!(0.53),
-            dec!(0.54),
-            dec!(300),
-            dec!(300),
-            ts_drop,
-        ), // drop25 = 0.06 >= 0.04
-    );
-    vac.on_spot("BTC", dec!(60180), ts_drop); // vol60 = 30 bps >= 22 bps
-    feed_books(&mut vac, &dropped_books, ts_drop);
-    let fresh_drop = |t: &str| dropped_books.get(t).cloned();
-    let vac_cands =
-        vac.find_candidates(&StrategyCtx::new(&markets, SLOT, 185, ts_drop, &fresh_drop));
-    assert!(
-        vac_cands.iter().any(|c| c.token_id == "tok-btc-up"),
-        "mined_passive_panic_vacuum should fire on BTC UP after 0.06 drop under 30 bps vol60: {vac_cands:?}"
-    );
 }

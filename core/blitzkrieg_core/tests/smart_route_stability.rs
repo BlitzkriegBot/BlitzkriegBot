@@ -26,7 +26,7 @@ fn canonical_pool_has_fourteen_orthogonal_makers_and_excludes_pair_passive() {
         14,
         "canonical smart-route pool must contain exactly 14 verified orthogonal makers"
     );
-    for expected in ["spot_pm_lead_lag", "btc_alt_cross_lead", "late_spot_drift"] {
+    for expected in ["spot_pm_lead_lag", "late_spot_drift"] {
         assert!(
             pool.contains(&expected),
             "orthogonal alpha `{expected}` must be registered in canonical smart-route pool"

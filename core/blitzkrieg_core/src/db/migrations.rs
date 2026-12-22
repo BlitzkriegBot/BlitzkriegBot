@@ -59,9 +59,17 @@ pub const MIGRATIONS: &[Migration] = &[
         // store seam. `mode` is part of the row address because one database
         // file serves every mode while the JSONL era kept dry and live trades
         // in two separate files.
-        version: schema::SCHEMA_VERSION,
+        version: 4,
         name: "v4: trades durable closed-trade log (mode-scoped, decimal legs)",
         sql: schema::SCHEMA_V4,
+    },
+    Migration {
+        // v5 (RFC-1300 Phase 3a): multi-tenant isolation schema — `tenants`
+        // registry, idempotent `'default'` local tenant seed, `tenant_id`
+        // columns and `(tenant_id, account_id, ...)` composite indexes.
+        version: schema::SCHEMA_VERSION,
+        name: "v5: multi-tenant isolation (tenants table + tenant_id columns & indexes, RFC-1300)",
+        sql: schema::SCHEMA_V5,
     },
 ];
 
@@ -175,12 +183,47 @@ fn retire_v1_trades_corpse(conn: &Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Idempotently add `tenant_id TEXT NOT NULL DEFAULT 'default'` to tables
+/// upgraded into v5 (RFC-1300 Phase 3a). Checking `pragma_table_info` first
+/// makes v5 safe to re-run even on partially-upgraded databases, and running
+/// inside the migration transaction keeps column addition atomic with the DDL.
+fn ensure_v5_tenant_columns(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
+    const TENANT_TABLES: &[&str] = &[
+        "accounts",
+        "trades",
+        "trades_archive",
+        "order_intents",
+        "audit_log",
+        "strategy_assignments",
+        "rounds",
+    ];
+    for table in TENANT_TABLES {
+        let Some(cols) = columns_of(tx, table)? else {
+            continue;
+        };
+        if !cols.iter().any(|c| c == "tenant_id") {
+            tx.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';"
+            ))?;
+        }
+    }
+    Ok(())
+}
+
 /// Apply every migration the database has not seen yet. Safe to call on every
-/// open: applied versions are skipped.
+/// open: applied versions are skipped. Fails closed if the database carries a
+/// schema version newer than [`schema::SCHEMA_VERSION`].
 pub fn run(conn: &Connection) -> anyhow::Result<()> {
     validate(MIGRATIONS)?;
     conn.execute_batch(BOOTSTRAP)?;
     let applied = applied_versions(conn)?;
+    let max_applied = applied.iter().copied().max().unwrap_or(0);
+    anyhow::ensure!(
+        max_applied <= schema::SCHEMA_VERSION,
+        "SchemaVersionMismatch: database schema version {max_applied} is newer than \
+         this build's supported SCHEMA_VERSION ({}); refusing to boot (fail-closed)",
+        schema::SCHEMA_VERSION
+    );
     // v4 needs this BEFORE its own SQL: `CREATE TABLE IF NOT EXISTS` cannot
     // repair a table that exists with the wrong shape.
     if !applied.contains(&4) {
@@ -191,6 +234,9 @@ pub fn run(conn: &Connection) -> anyhow::Result<()> {
             continue;
         }
         let tx = conn.unchecked_transaction()?;
+        if migration.version == 5 {
+            ensure_v5_tenant_columns(&tx)?;
+        }
         tx.execute_batch(migration.sql)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",
@@ -555,5 +601,92 @@ mod tests {
         assert_eq!(current_version(&conn).unwrap(), schema::SCHEMA_VERSION);
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v4_database_upgrades_to_v5_preserving_accounts_and_trades_under_default_tenant() {
+        let dir = std::env::temp_dir().join(format!(
+            "blitzkrieg-mig-v4v5-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = Connection::open(dir.join("v4.sqlite")).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(BOOTSTRAP).unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version <= 4) {
+            conn.execute_batch(m.sql).unwrap();
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, 0)",
+                [m.version],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO accounts (id, name, market_type, status, trading_enabled, updated_at_ms) \
+             VALUES ('paper-1', 'Paper 1', 'prediction', 'active', 1, 100)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO trades (mode, account_id, id, exit_time, payload_json, net_pnl_usd, \
+             gross_pnl_usd, fees_usd, hold_time_sec, source, written_at_ms) \
+             VALUES ('dry', 'paper-1', 'hft-1', 200, '{}', '1.50', '1.60', '0.10', 30, 'venue', 200)",
+            [],
+        )
+        .unwrap();
+
+        run(&conn).unwrap();
+        assert_eq!(current_version(&conn).unwrap(), 5);
+
+        let acct_tenant: String = conn
+            .query_row(
+                "SELECT tenant_id FROM accounts WHERE id = 'paper-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(acct_tenant, "default");
+
+        let trade_tenant: String = conn
+            .query_row("SELECT tenant_id FROM trades WHERE id = 'hft-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(trade_tenant, "default");
+
+        // Foreign-key enforcement: referencing an unknown tenant must fail.
+        let fk_err = conn.execute(
+            "INSERT INTO accounts (id, name, market_type, status, trading_enabled, updated_at_ms, tenant_id) \
+             VALUES ('bad-acct', 'Bad', 'prediction', 'active', 1, 100, 'nonexistent-tenant')",
+            [],
+        );
+        assert!(
+            fk_err.is_err(),
+            "FK on accounts.tenant_id must reject unknown tenants"
+        );
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_schema_version_fails_closed() {
+        let db = TempDb::new();
+        let conn = db.connection();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, 0)",
+            [schema::SCHEMA_VERSION + 1],
+        )
+        .unwrap();
+        let err = run(&conn).expect_err("unknown future schema version must fail closed");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("SchemaVersionMismatch"),
+            "expected SchemaVersionMismatch, got: {msg}"
+        );
     }
 }

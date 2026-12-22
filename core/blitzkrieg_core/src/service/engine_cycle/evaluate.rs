@@ -2031,10 +2031,19 @@ impl Core {
         live_quant: bool,
         now_ms: i64,
     ) -> bool {
-        let regime_scale = self.spot_panic_guard.size_scale_for(strategy_name);
+        let regime_scale = self
+            .spot_panic_guard
+            .size_scale_for(strategy_name)
+            .min(self.spot_panic_guard.pattern_size_weight());
         if regime_scale <= Decimal::ZERO {
             return false;
         }
+        let orthogonal_scale =
+            if self.spot_panic_guard.is_enabled() && self.spot_panic_guard.auto_route_enabled() {
+                crate::spot_panic::policy::orthogonal_strategy_weight(strategy_name)
+            } else {
+                Decimal::ONE
+            };
         let probation_scale = if live_quant {
             self.lifecycle_registry.active_size_scale(strategy_name)
         } else {
@@ -2280,6 +2289,7 @@ impl Core {
         let downside_scale = early_scale
             * payoff_scale
             * regime_scale
+            * orthogonal_scale
             * dd_scale
             * probation_scale
             * corr_scale

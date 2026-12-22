@@ -962,7 +962,9 @@ pub fn drawdown_size_scale(peak_equity: Decimal, current_equity: Decimal) -> Dec
         return Decimal::ONE;
     }
     let dd_pct = ((peak_equity - current_equity) * dec!(100)) / peak_equity;
-    if dd_pct >= dec!(10) {
+    if dd_pct >= dec!(15) {
+        dec!(0.15)
+    } else if dd_pct >= dec!(10) {
         dec!(0.25)
     } else if dd_pct >= dec!(6) {
         dec!(0.40)
@@ -1220,6 +1222,7 @@ mod tests {
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(960)), dec!(0.70));
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(930)), dec!(0.40));
         assert_eq!(drawdown_size_scale(dec!(1000), dec!(880)), dec!(0.25));
+        assert_eq!(drawdown_size_scale(dec!(1000), dec!(840)), dec!(0.15));
     }
 
     #[test]

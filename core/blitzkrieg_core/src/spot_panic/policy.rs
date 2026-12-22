@@ -152,6 +152,20 @@ pub fn pattern_size_weight(pattern: MarketPattern, high_vol_gated: bool) -> Deci
     }
 }
 
+/// Low-correlation orthogonal alpha sizing weights derived from the 30-day
+/// blind walk-forward correlation & drawdown matrix (`walkforward-30d-baseline.json`):
+/// - `spot_pm_lead_lag`: `1.00x` (highest edge `+5.51%`, `t=2.441`)
+/// - `btc_alt_cross_lead`: `0.90x` (lowest corr `0.149`/`0.167`, lowest DD `31.5x`)
+/// - `late_spot_drift`: `0.65x` (highest DD `43.9x`, corr `0.578` with lead-lag)
+pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
+    match strategy {
+        "spot_pm_lead_lag" => dec!(1.00),
+        "btc_alt_cross_lead" => dec!(0.90),
+        "late_spot_drift" => dec!(0.65),
+        _ => Decimal::ONE,
+    }
+}
+
 /// Declarative admission check for a strategy under `(pattern, high_vol_gated)`.
 /// Permanently rejects negative-EV `pair_passive*` strategies.
 pub fn strategy_allowed_in_pattern(
@@ -325,5 +339,20 @@ mod tests {
             MarketPattern::Divergence,
             false
         ));
+    }
+
+    #[test]
+    fn orthogonal_strategy_weights_reflect_30d_drawdown_and_correlation() {
+        assert_eq!(orthogonal_strategy_weight("spot_pm_lead_lag"), dec!(1.00));
+        assert_eq!(orthogonal_strategy_weight("btc_alt_cross_lead"), dec!(0.90));
+        assert_eq!(orthogonal_strategy_weight("late_spot_drift"), dec!(0.65));
+        assert_eq!(
+            orthogonal_strategy_weight("obi_pressure_5m_maker"),
+            Decimal::ONE
+        );
+        assert!(
+            orthogonal_strategy_weight("late_spot_drift")
+                < orthogonal_strategy_weight("btc_alt_cross_lead")
+        );
     }
 }

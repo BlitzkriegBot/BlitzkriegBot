@@ -185,8 +185,9 @@ fn retire_v1_trades_corpse(conn: &Connection) -> anyhow::Result<()> {
 
 /// Idempotently add `tenant_id TEXT NOT NULL DEFAULT 'default'` to tables
 /// upgraded into v5 (RFC-1300 Phase 3a). Checking `pragma_table_info` first
-/// makes v5 safe to re-run even on partially-upgraded databases.
-fn ensure_v5_tenant_columns(conn: &Connection) -> anyhow::Result<()> {
+/// makes v5 safe to re-run even on partially-upgraded databases, and running
+/// inside the migration transaction keeps column addition atomic with the DDL.
+fn ensure_v5_tenant_columns(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
     const TENANT_TABLES: &[&str] = &[
         "accounts",
         "trades",
@@ -197,11 +198,11 @@ fn ensure_v5_tenant_columns(conn: &Connection) -> anyhow::Result<()> {
         "rounds",
     ];
     for table in TENANT_TABLES {
-        let Some(cols) = columns_of(conn, table)? else {
+        let Some(cols) = columns_of(tx, table)? else {
             continue;
         };
         if !cols.iter().any(|c| c == "tenant_id") {
-            conn.execute_batch(&format!(
+            tx.execute_batch(&format!(
                 "ALTER TABLE {table} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';"
             ))?;
         }
@@ -232,10 +233,10 @@ pub fn run(conn: &Connection) -> anyhow::Result<()> {
         if applied.contains(&migration.version) {
             continue;
         }
-        if migration.version == 5 {
-            ensure_v5_tenant_columns(conn)?;
-        }
         let tx = conn.unchecked_transaction()?;
+        if migration.version == 5 {
+            ensure_v5_tenant_columns(&tx)?;
+        }
         tx.execute_batch(migration.sql)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at_ms) VALUES (?1, ?2)",

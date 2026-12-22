@@ -551,7 +551,9 @@ BEGIN
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_accounts_tenant_fk_upd
-BEFORE UPDATE OF tenant_id ON accounts
+BEFORE
+  UPDATE
+  OF tenant_id ON accounts
 FOR EACH ROW
 WHEN NOT EXISTS (SELECT 1 FROM tenants WHERE tenant_id = NEW.tenant_id)
 BEGIN

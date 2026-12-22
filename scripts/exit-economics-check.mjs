@@ -114,7 +114,7 @@ const ROOT = process.cwd();
 // script should force. CI has nothing running and uses the default.
 const BIN = process.env.BK_CORE_BIN || join(ROOT, 'target', 'release', 'blitzkrieg-core');
 
-const STRATEGY = 'vol_squeeze_5m_maker';
+const STRATEGY = 'spot_pm_lead_lag';
 // Active production 5m Lua strategy in `user_layer/strategies_lua` replayed
 // over the sha256-pinned 5m L2 + spot frozen corpus (`lib/frozen-corpus-5m.mjs`).
 const LUA_DIR = join(ROOT, 'user_layer', 'strategies_lua');
@@ -130,20 +130,22 @@ const strategyArgs = [
 // number nobody can re-derive.
 //
 // (5) RE-RECORDED 2026-12-19, at `c57a2cc8`: migrated from the retired 15m
-// `spread_arb` fixture (removed from `user_layer/strategies_lua` and blocked
-// by the current default momentum gate) to the retained production 5m strategy
-// `vol_squeeze_5m_maker` over four sha256-pinned 30m 5m-L2 + spot slices from
-// 2026-12-18/19 (`lib/frozen-corpus-5m.mjs`). Measured on release core at
-// `c57a2cc8`; tolerances UNCHANGED.
+// `spread_arb` fixture to `vol_squeeze_5m_maker`.
+// (6) RE-RECORDED 2026-12-22, at `c6d90cc8`: after `7c9d8cb6` (PR #840)
+// tightened `vol_squeeze_5m_maker` thresholds and `f88ba35c`/`55543a9f`
+// blocked it in `MarketPattern::Balanced`, `vol_squeeze_5m_maker` dropped to
+// 0/0/0/2 closes on these slices. Migrated to `spot_pm_lead_lag`, the only
+// active strategy with closed trades across all 4 frozen windows; tolerances
+// UNCHANGED.
 // ---------------------------------------------------------------------------
 const BASELINE = Object.freeze({
-  recorded: '2026-12-19',
-  commit: 'c57a2cc8',
+  recorded: '2026-12-22',
+  commit: 'c6d90cc8',
   windows: {
-    '5m-20261218T2100Z': { closed: 6, wins: 2, winRatePct: 33.33, netPnlUsd: 2.5922 },
-    '5m-20261219T0000Z': { closed: 4, wins: 2, winRatePct: 50.0, netPnlUsd: 2.6656 },
-    '5m-20261219T0200Z': { closed: 8, wins: 2, winRatePct: 25.0, netPnlUsd: -2.5187 },
-    '5m-20261219T0500Z': { closed: 7, wins: 4, winRatePct: 57.14, netPnlUsd: 4.9002 },
+    '5m-20261218T2100Z': { closed: 2, wins: 2, winRatePct: 100.0, netPnlUsd: 2.2 },
+    '5m-20261219T0000Z': { closed: 1, wins: 0, winRatePct: 0.0, netPnlUsd: -3.5843 },
+    '5m-20261219T0200Z': { closed: 2, wins: 0, winRatePct: 0.0, netPnlUsd: -5.7021 },
+    '5m-20261219T0500Z': { closed: 2, wins: 1, winRatePct: 50.0, netPnlUsd: 1.4 },
   },
 });
 

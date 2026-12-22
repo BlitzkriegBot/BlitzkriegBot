@@ -306,45 +306,46 @@ fn ask_exhaustion_fires_on_thin_ask_absorption_skips_extreme_obi_and_honors_thes
 fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop() {
     let exp = BASE_MS + 300_000;
     let markets = all_four_markets(exp);
-    let make_books = |ts: i64| {
-        let mut books = HashMap::new();
-        for m in &markets {
-            books.insert(
-                m.up_token_id.clone(),
-                make_book(
-                    &m.up_token_id,
-                    dec!(0.59),
-                    dec!(0.60),
-                    dec!(300),
-                    dec!(300),
-                    ts,
-                ),
-            );
-            books.insert(
-                m.down_token_id.clone(),
-                make_book(
-                    &m.down_token_id,
-                    dec!(0.39),
-                    dec!(0.40),
-                    dec!(300),
-                    dec!(300),
-                    ts,
-                ),
-            );
-        }
-        books
-    };
+    let make_books_for =
+        |ts: i64, up_bid: Decimal, up_ask: Decimal, dn_bid: Decimal, dn_ask: Decimal| {
+            let mut books = HashMap::new();
+            for m in &markets {
+                books.insert(
+                    m.up_token_id.clone(),
+                    make_book(&m.up_token_id, up_bid, up_ask, dec!(300), dec!(300), ts),
+                );
+                books.insert(
+                    m.down_token_id.clone(),
+                    make_book(&m.down_token_id, dn_bid, dn_ask, dec!(300), dec!(300), ts),
+                );
+            }
+            books
+        };
+    let make_books = |ts: i64| make_books_for(ts, dec!(0.59), dec!(0.60), dec!(0.39), dec!(0.40));
 
-    for name in [
-        "elevated_vol_breakout_maker",
-        "mined_panic_flight_winner_g1_1",
+    for (name, up_bid, up_ask, dn_bid, dn_ask) in [
+        (
+            "elevated_vol_breakout_maker",
+            dec!(0.59),
+            dec!(0.60),
+            dec!(0.39),
+            dec!(0.40),
+        ),
+        // `mined_panic_flight_winner_g1_1` is a 30d OOS favorite-anchor strategy (px in [0.85, 0.92/0.96]).
+        (
+            "mined_panic_flight_winner_g1_1",
+            dec!(0.86),
+            dec!(0.87),
+            dec!(0.12),
+            dec!(0.13),
+        ),
     ] {
         let mut a = load_adapter(name);
         a.on_round(SLOT, 200, BASE_MS + 100_000);
         // Seed round open & flat baseline across 4 assets.
         for sec in [0, 5, 10] {
             let ts = BASE_MS + 100_000 + sec * 1_000;
-            let books = make_books(ts);
+            let books = make_books_for(ts, up_bid, up_ask, dn_bid, dn_ask);
             let fresh = |t: &str| books.get(t).cloned();
             a.on_spot("BTC", dec!(60000), ts);
             a.on_spot("ETH", dec!(3000), ts);
@@ -356,10 +357,10 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
         }
 
         // Synchronized +30 bps impulse across all 4 assets (satisfies vol60 >= 27,
-        // sr15 >= 10, sr5 >= 3, s_open >= 10). Collect across both impulse ticks
+        // sr15 >= 10, sr5 >= 3, s_open >= 20). Collect across both impulse ticks
         // in case a strategy fires on the first step and consumes its 1/round quota.
         let ts_mid = BASE_MS + 112_000;
-        let books_mid = make_books(ts_mid);
+        let books_mid = make_books_for(ts_mid, up_bid, up_ask, dn_bid, dn_ask);
         let fresh_mid = |t: &str| books_mid.get(t).cloned();
         a.on_spot("BTC", dec!(60090), ts_mid);
         a.on_spot("ETH", dec!(3004.5), ts_mid);
@@ -370,7 +371,7 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
             a.find_candidates(&StrategyCtx::new(&markets, SLOT, 188, ts_mid, &fresh_mid));
 
         let ts_fire = BASE_MS + 115_000;
-        let books_fire = make_books(ts_fire);
+        let books_fire = make_books_for(ts_fire, up_bid, up_ask, dn_bid, dn_ask);
         let fresh_fire = |t: &str| books_fire.get(t).cloned();
         a.on_spot("BTC", dec!(60180), ts_fire); // +30 bps
         a.on_spot("ETH", dec!(3009.0), ts_fire); // +30 bps

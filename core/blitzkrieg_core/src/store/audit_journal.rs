@@ -11,7 +11,7 @@ use std::path::Path;
 
 /// Append one serialized audit record to `path`. Best-effort: returns `false`
 /// on serialization or I/O failure and never interrupts trading or IPC.
-pub(crate) fn append_record<T: Serialize + ?Sized>(path: &Path, record: &T) -> bool {
+pub(crate) fn append_record<T: Serialize>(path: &Path, record: &T) -> bool {
     crate::jsonl::append(path, record)
 }
 

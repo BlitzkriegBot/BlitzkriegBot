@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "d2a910c957984a859409c39f01b04658e113f7c9b2ac27fc361f326a02ba4167",
+  "sha256": "8a535b86fddc818abfd7008d872c63d93f136b84bb911dfd86cd32c53d482097",
   "author": "BlitzkriegBot",
-  "description": "Late-Window Spot Drift Convergence 5m Maker: enters passively in the 20-120s window when spot has drifted >= 8 bps from round open under bounded 3m volatility.",
+  "description": "Late-Window Spot Drift Convergence 5m Maker: enters passively in the 20-120s window when spot has drifted >= 12 bps from round open under bounded 3m volatility (<= 18 bps). Tuned on 8.85d zero-lookahead onchain settlement and verified on 19.3h real L2 replay.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -48,13 +48,13 @@
     },
     "min_sop_bps": {
       "type": "decimal",
-      "default": "8.0",
+      "default": "12.0",
       "min": "4.0",
       "max": "20.0"
     },
     "max_vol3_bps": {
       "type": "decimal",
-      "default": "35.0",
+      "default": "18.0",
       "min": "15.0",
       "max": "80.0"
     }

@@ -1,6 +1,6 @@
 -- late_spot_drift — Late-Window Spot Drift Convergence 5m Maker strategy.
 -- Transferred from walkforward-30d-ci-gate.py (Family 3, 30d blind: WR 88.05%, BE 86.36%, Edge +1.69%, Net +$1642.28 Maker, PF 1.224, t=2.724).
--- Fires in the final 20-120s window when spot has drifted >= 8 bps from round open under bounded 3m volatility.
+-- Fires in the final 20-120s window when spot has drifted >= 12 bps from round open under bounded 3m volatility (<= 18 bps).
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -324,8 +324,8 @@ function bk_evaluate()
     local max_px = num_param(params, "max_px", 0.97)
     local min_tl = int_param_num(params, "min_time_left", 20)
     local max_tl = int_param_num(params, "max_time_left", 120)
-    local min_sop = num_param(params, "min_sop_bps", 8.0)
-    local max_v3 = num_param(params, "max_vol3_bps", 35.0)
+    local min_sop = num_param(params, "min_sop_bps", 12.0)
+    local max_v3 = num_param(params, "max_vol3_bps", 18.0)
     local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
     local direction = str_param(params, "direction", "BOTH")
 

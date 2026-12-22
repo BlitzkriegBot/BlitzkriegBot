@@ -469,7 +469,7 @@ pub fn build_gamma_http() -> anyhow::Result<reqwest::Client> {
         .http1_only()
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(10))
-        .pool_idle_timeout(std::time::Duration::from_secs(15))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
         .tcp_keepalive(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| anyhow::anyhow!("gamma http client: {e}"))

@@ -471,7 +471,7 @@ pub async fn spawn_from_env(
         .http1_only()
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(12))
-        .pool_idle_timeout(std::time::Duration::from_secs(15))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
         .tcp_keepalive(std::time::Duration::from_secs(15))
         .user_agent(SWEEP_UA)
         .default_headers({

@@ -14,6 +14,7 @@
 //! path pair was `None`, now decided once at assembly instead of per call.
 
 pub(crate) mod audit_journal;
+pub(crate) mod blueprint_files;
 pub mod episode_sink;
 pub(crate) mod hedge_config;
 pub(crate) mod settlement_journal;

@@ -25,16 +25,12 @@ mod tests {
     #[test]
     fn append_record_writes_single_jsonl_line() {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "bk-audit-journal-{}-{n}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("bk-audit-journal-{}-{n}", std::process::id()));
         let path = dir.join("audit.jsonl");
         let rec = serde_json::json!({"actor": "test", "action": "ping"});
         assert!(append_record(&path, &rec));
         let text = std::fs::read_to_string(&path).expect("audit line written");
-        let parsed: serde_json::Value =
-            serde_json::from_str(text.trim()).expect("valid JSON line");
+        let parsed: serde_json::Value = serde_json::from_str(text.trim()).expect("valid JSON line");
         assert_eq!(parsed, rec);
         let _ = std::fs::remove_dir_all(&dir);
     }

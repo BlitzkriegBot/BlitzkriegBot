@@ -174,6 +174,9 @@ pub mod strategy_attribution;
 pub mod strategy_engine;
 pub mod strategy_lifecycle;
 pub mod strategy_state;
+/// RFC-1300 Phase 3b: multi-tenant runtime isolation (`TenantContext`,
+/// `(tenant_id, account_id, key)` idempotency, and fair scheduling).
+pub mod tenant;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 pub mod trade;

@@ -22,7 +22,7 @@
 
 /// The schema version this module defines. Bumped whenever [`SCHEMA_V1`] is
 /// superseded by a new migration (never edited in place).
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// Every table the CURRENT schema creates, in dependency order (parents first).
 ///
@@ -36,9 +36,13 @@ pub const SCHEMA_VERSION: i64 = 4;
 /// from and v2's reasoning ("nothing reads it") stopped being true the moment
 /// the store seam grew a trades domain. See [`SCHEMA_V4`] — and note the table
 /// is NOT the v1 shape (that one had no account/exit index and no mode column).
+///
+/// v5 (RFC-1300 Phase 3a) adds `tenants` and tenant-scoped columns/indexes on
+/// accounts and high-throughput tables.
 pub const TABLES: &[&str] = &[
     "schema_migrations",
     "kernel_meta",
+    "tenants",
     "accounts",
     "account_credentials",
     "account_risk",
@@ -65,7 +69,7 @@ pub const TABLES: &[&str] = &[
 /// per-account ledger indexes went with their tables; v3 (#185) adds the
 /// intent ledger's unique intent index plus the age index its capacity
 /// policy prunes by. v4 adds the trades page index and its ledger-wide id
-/// scan index.
+/// scan index. v5 (RFC-1300) adds tenant-scoped composite indexes.
 pub const INDEXES: &[&str] = &[
     "idx_audit_ts",
     "idx_rounds_account",
@@ -79,6 +83,15 @@ pub const INDEXES: &[&str] = &[
     // v4 archive: "what did that wipe remove from this account" reads
     // newest-archive-first.
     "idx_trades_archive_account_time",
+    // v5 (RFC-1300 Phase 3a): tenant-scoped composite indexes.
+    "idx_accounts_tenant",
+    "idx_trades_tenant_account_exit",
+    "idx_trades_archive_tenant_account",
+    "idx_intents_tenant_account",
+    "uq_intent_tenant",
+    "idx_audit_tenant_account_ts",
+    "idx_strategy_assignments_tenant",
+    "idx_rounds_tenant_account",
 ];
 
 /// The complete v1 schema.
@@ -501,6 +514,73 @@ CREATE TABLE IF NOT EXISTS trades_archive (
 -- reads newest-archive-first, so the index leads with the account.
 CREATE INDEX IF NOT EXISTS idx_trades_archive_account_time
   ON trades_archive(mode, account_id, archived_at_ms);
+"#;
+
+/// v5 (RFC-1300 Phase 3a): multi-tenant isolation schema.
+///
+/// Adds the `tenants` registry, idempotently seeds the local `'default'`
+/// tenant, attaches `tenant_id TEXT NOT NULL DEFAULT 'default'` to `accounts`
+/// (with foreign key `REFERENCES tenants(tenant_id)`) and high-throughput
+/// active tables (`trades`, `trades_archive`, `order_intents`, `audit_log`,
+/// `strategy_assignments`, `rounds`), and adds `(tenant_id, account_id, ...)`
+/// composite indexes plus the tenant-scoped `uq_intent_tenant` unique index.
+pub const SCHEMA_V5: &str = r#"
+CREATE TABLE IF NOT EXISTS tenants (
+  tenant_id          TEXT PRIMARY KEY,
+  display_name       TEXT NOT NULL,
+  status             TEXT NOT NULL CHECK (status IN ('active', 'frozen')),
+  max_accounts       INTEGER NOT NULL,
+  max_orders_per_min INTEGER NOT NULL,
+  created_at_ms      INTEGER NOT NULL,
+  updated_at_ms      INTEGER NOT NULL
+);
+
+INSERT OR IGNORE INTO tenants (
+  tenant_id, display_name, status, max_accounts, max_orders_per_min, created_at_ms, updated_at_ms
+) VALUES ('default', 'Local Default', 'active', 16, 120, 0, 0);
+
+-- Enforce accounts.tenant_id -> tenants(tenant_id) on both fresh and in-place
+-- upgraded databases (SQLite forbids ALTER TABLE ADD COLUMN ... REFERENCES
+-- with a non-NULL DEFAULT when rows already exist).
+CREATE TRIGGER IF NOT EXISTS trg_accounts_tenant_fk_ins
+BEFORE INSERT ON accounts
+FOR EACH ROW
+WHEN NOT EXISTS (SELECT 1 FROM tenants WHERE tenant_id = NEW.tenant_id)
+BEGIN
+  SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed: accounts.tenant_id');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_accounts_tenant_fk_upd
+BEFORE UPDATE OF tenant_id ON accounts
+FOR EACH ROW
+WHEN NOT EXISTS (SELECT 1 FROM tenants WHERE tenant_id = NEW.tenant_id)
+BEGIN
+  SELECT RAISE(ABORT, 'FOREIGN KEY constraint failed: accounts.tenant_id');
+END;
+
+CREATE INDEX IF NOT EXISTS idx_accounts_tenant
+  ON accounts(tenant_id, id);
+
+CREATE INDEX IF NOT EXISTS idx_trades_tenant_account_exit
+  ON trades(tenant_id, account_id, exit_time);
+
+CREATE INDEX IF NOT EXISTS idx_trades_archive_tenant_account
+  ON trades_archive(tenant_id, account_id, archived_at_ms);
+
+CREATE INDEX IF NOT EXISTS idx_intents_tenant_account
+  ON order_intents(tenant_id, account_id, created_at_ms);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_intent_tenant
+  ON order_intents(tenant_id, account_id, strategy, condition_id, round_slot, direction);
+
+CREATE INDEX IF NOT EXISTS idx_audit_tenant_account_ts
+  ON audit_log(tenant_id, account_id, ts_ms);
+
+CREATE INDEX IF NOT EXISTS idx_strategy_assignments_tenant
+  ON strategy_assignments(tenant_id, account_id);
+
+CREATE INDEX IF NOT EXISTS idx_rounds_tenant_account
+  ON rounds(tenant_id, account_id);
 "#;
 
 #[cfg(test)]

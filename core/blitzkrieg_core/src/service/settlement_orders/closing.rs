@@ -383,7 +383,10 @@ impl Core {
             // The journal records the eviction as consumed, so a replay after a
             // restart does not resurrect a credential the cap already dropped.
             if let Some(path) = &self.close_credential_log
-                && !crate::jsonl::append(path, &CloseCredentialLine::Consumed { trade_id: evicted })
+                && !crate::store::settlement_journal::append(
+                    path,
+                    &CloseCredentialLine::Consumed { trade_id: evicted },
+                )
             {
                 tracing::warn!(
                     path = %path.display(),
@@ -392,7 +395,7 @@ impl Core {
             }
         }
         if let Some(path) = &self.close_credential_log
-            && !crate::jsonl::append(
+            && !crate::store::settlement_journal::append(
                 path,
                 &CloseCredentialLine::Push {
                     trade_id: trade_id.clone(),

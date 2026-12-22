@@ -1398,7 +1398,7 @@ impl Core {
                         // does not resurrect a credential already unwound.
                         if let (true, Some(path)) =
                             (consumed.is_some(), self.close_credential_log.as_ref())
-                            && !crate::jsonl::append(
+                            && !crate::store::settlement_journal::append(
                                 path,
                                 &CloseCredentialLine::Consumed {
                                     trade_id: d.trade_id.clone(),

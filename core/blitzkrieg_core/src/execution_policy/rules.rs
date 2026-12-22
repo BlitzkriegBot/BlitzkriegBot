@@ -295,7 +295,7 @@ pub struct PolicyAuditRecord {
 /// losing both (the #386 flake; `jsonl::append` now lands each record in one
 /// atomic `write_all`, and the test cores carry private journals on top).
 pub fn append_audit_to(path: &Path, record: &PolicyAuditRecord) -> bool {
-    crate::jsonl::append(path, record)
+    crate::store::audit_journal::append_record(path, record)
 }
 
 /// Read the audit trail back from the journal at `path` (file order).

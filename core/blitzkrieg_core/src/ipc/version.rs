@@ -1043,7 +1043,10 @@ pub fn load_from(path: &std::path::Path, state: &UpdateState) {
 /// One audit line for a switch change or a manual check. Best effort, like
 /// every other JSONL trail in this kernel — the state cell is authoritative.
 pub(crate) fn audit_event(value: &impl Serialize) {
-    crate::jsonl::append(&std::path::PathBuf::from("data/update/audit.jsonl"), value);
+    crate::store::audit_journal::append_record(
+        &std::path::PathBuf::from("data/update/audit.jsonl"),
+        value,
+    );
 }
 
 #[cfg(test)]

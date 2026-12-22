@@ -19,13 +19,10 @@ core/blitzkrieg_core/src/data_source.rs:204 file-direct let mut file = OpenOptio
 core/blitzkrieg_core/src/data_source.rs:338 file-direct match OpenOptions::new()
 core/blitzkrieg_core/src/data_source.rs:512 file-direct OpenOptions::new()
 core/blitzkrieg_core/src/data_source.rs:517 file-direct File::create(std::env::temp_dir().join("bk-archive-sink")).expect("temp sink")
-core/blitzkrieg_core/src/execution_policy/rules.rs:298 file-direct crate::jsonl::append(path, record)
-core/blitzkrieg_core/src/hedge/audit.rs:67 file-direct if !crate::jsonl::append(path, rec) {
 core/blitzkrieg_core/src/ipc/server/handlers/blueprint.rs:270 file-direct std::fs::write(&lua_path, p.lua.as_bytes())
 core/blitzkrieg_core/src/ipc/server/handlers/blueprint.rs:282 file-direct std::fs::write(&manifest_path, manifest_body.as_bytes())
 core/blitzkrieg_core/src/ipc/server/handlers/blueprint.rs:446 file-direct std::fs::File::create(&temp).map_err(|e| format!("cannot stage {temp:?}: {e}"))?;
 core/blitzkrieg_core/src/ipc/server/handlers/blueprint.rs:469 file-direct let _ = std::fs::write(tgt, old);
-core/blitzkrieg_core/src/ipc/version.rs:1046 file-direct crate::jsonl::append(&std::path::PathBuf::from("data/update/audit.jsonl"), value);
 core/blitzkrieg_core/src/ipc/version.rs:597 file-direct std::fs::write(&tmp, &bytes)?;
 core/blitzkrieg_core/src/ipc/version.rs:600 file-direct std::fs::write(&sums_tmp, &sums)?;
 core/blitzkrieg_core/src/ipc/version.rs:966 file-direct std::fs::write(&tmp, serde_json::to_vec_pretty(&doc)?)?;
@@ -39,7 +36,6 @@ core/blitzkrieg_core/src/position/mod.rs:619 json-direct if !crate::jsonl::rewri
 core/blitzkrieg_core/src/position/mod.rs:690 json-direct if !crate::jsonl::rewrite_atomic(std::path::Path::new(path), text.as_bytes()) {
 core/blitzkrieg_core/src/round_id_migrate.rs:286 file-direct let mut f = fs::File::create(tmp)?;
 core/blitzkrieg_core/src/runtime_config.rs:70 file-direct let mut f = std::fs::OpenOptions::new()
-core/blitzkrieg_core/src/service/accounts/audit.rs:267 file-direct crate::jsonl::append(std::path::Path::new(path), &value);
 core/blitzkrieg_core/src/service/config/records.rs:114 json-direct if !crate::jsonl::rewrite_atomic(&self.path, buf.as_bytes()) {
 core/blitzkrieg_core/src/service/config/records.rs:66 file-direct if let Ok(mut f) = std::fs::OpenOptions::new()
 core/blitzkrieg_core/src/service/risk_admission/persist.rs:129 json-direct if !crate::jsonl::rewrite_atomic(&self.path, text.as_bytes()) {

@@ -216,15 +216,15 @@ pub struct VenuePlace {
 
 /// Handle to the running venue actors.
 ///
-/// Two lanes, two tasks: `trade_tx` carries order egress (place, cancel) and
-/// `tx` carries the read-only commands (balance, reconcile snapshot,
-/// self-check, settlement queries). A slow snapshot or Gamma batch on the
-/// query lane can never sit in front of an order. The trade lane is one FIFO
-/// channel, so a cancel sent before a place still reaches the venue first.
+/// Three lanes: `cancel_tx` carries urgent cancels (`cancel`, `cancel_batch`,
+/// `cancel_all`), `trade_tx` carries new order placement (`place`), and `tx`
+/// carries read-only queries. Cancels always preempt queued/saturated places
+/// via a biased select without waiting on the placement concurrency semaphore.
 #[derive(Debug, Clone)]
 pub struct LiveVenue {
     tx: mpsc::Sender<VenueCmd>,
     trade_tx: mpsc::Sender<VenueCmd>,
+    cancel_tx: mpsc::Sender<VenueCmd>,
     pub signer: String,
     pub funder: String,
 }
@@ -242,7 +242,7 @@ impl LiveVenue {
 
     pub async fn cancel(&self, venue_order_id: String) -> CoreResult<()> {
         let (tx, rx) = oneshot::channel();
-        self.trade_tx
+        self.cancel_tx
             .send(VenueCmd::Cancel {
                 venue_order_id,
                 reply: tx,
@@ -258,7 +258,7 @@ impl LiveVenue {
             return Ok(());
         }
         let (tx, rx) = oneshot::channel();
-        self.trade_tx
+        self.cancel_tx
             .send(VenueCmd::CancelBatch {
                 venue_order_ids,
                 reply: tx,
@@ -271,7 +271,7 @@ impl LiveVenue {
 
     pub async fn cancel_all(&self) -> CoreResult<()> {
         let (tx, rx) = oneshot::channel();
-        self.trade_tx
+        self.cancel_tx
             .send(VenueCmd::CancelAll { reply: tx })
             .await
             .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor stopped"))?;
@@ -433,9 +433,11 @@ pub async fn spawn_from_env(
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<VenueCmd>(64);
     let (trade_tx, trade_rx) = mpsc::channel::<VenueCmd>(64);
+    let (cancel_tx, cancel_rx) = mpsc::channel::<VenueCmd>(64);
     let handle = LiveVenue {
         tx: cmd_tx,
         trade_tx,
+        cancel_tx,
         signer: signer_address.to_string(),
         funder: funder_str.clone(),
     };
@@ -443,7 +445,14 @@ pub async fn spawn_from_env(
     // The trade lane runs on its own task with a clone of the authenticated
     // client (an Arc-backed handle: one connection pool, one tick-size and
     // neg-risk cache), so order egress never queues behind the query lane.
-    tokio::spawn(trade_loop(trade_clients.clone(), signer.clone(), trade_rx));
+    // Cancels ride a dedicated high-priority lane that bypasses placement
+    // semaphore saturation.
+    tokio::spawn(trade_loop(
+        trade_clients.clone(),
+        signer.clone(),
+        trade_rx,
+        cancel_rx,
+    ));
     // New-round tokens: warm the trade client's tick-size / neg-risk caches
     // in the background so the round's first order skips those two lookups.
     let (prewarm_tx, prewarm_rx) = mpsc::channel::<Vec<String>>(8);
@@ -677,18 +686,45 @@ async fn trade_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     clients: TradeClients,
     signer: S,
     mut trade_rx: mpsc::Receiver<VenueCmd>,
+    mut cancel_rx: mpsc::Receiver<VenueCmd>,
 ) {
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(TRADE_MAX_IN_FLIGHT));
-    while let Some(cmd) = trade_rx.recv().await {
-        let Ok(permit) = sem.clone().acquire_owned().await else {
-            break;
-        };
-        let client = clients.pick(&crate::clock_guard::CLOCK_GUARD).clone();
-        let signer = signer.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
-            serve_trade_cmd(&client, &signer, cmd).await;
-        });
+    let mut trade_open = true;
+    let mut cancel_open = true;
+    while trade_open || cancel_open {
+        tokio::select! {
+            biased;
+            maybe_cancel = cancel_rx.recv(), if cancel_open => {
+                match maybe_cancel {
+                    Some(cmd) => {
+                        // Urgent cancels bypass the placement concurrency semaphore so
+                        // Quote Fade / CancelAll never head-of-line block behind slow Places.
+                        let client = clients.pick(&crate::clock_guard::CLOCK_GUARD).clone();
+                        let signer = signer.clone();
+                        tokio::spawn(async move {
+                            serve_trade_cmd(&client, &signer, cmd).await;
+                        });
+                    }
+                    None => cancel_open = false,
+                }
+            }
+            maybe_trade = trade_rx.recv(), if trade_open => {
+                match maybe_trade {
+                    Some(cmd) => {
+                        let Ok(permit) = sem.clone().acquire_owned().await else {
+                            break;
+                        };
+                        let client = clients.pick(&crate::clock_guard::CLOCK_GUARD).clone();
+                        let signer = signer.clone();
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            serve_trade_cmd(&client, &signer, cmd).await;
+                        });
+                    }
+                    None => trade_open = false,
+                }
+            }
+        }
     }
 }
 
@@ -1838,9 +1874,11 @@ mod tests {
         use super::{LiveVenue, VenueCmd};
         let (q_tx, mut q_rx) = tokio::sync::mpsc::channel::<VenueCmd>(4);
         let (t_tx, mut t_rx) = tokio::sync::mpsc::channel::<VenueCmd>(4);
+        let (c_tx, mut c_rx) = tokio::sync::mpsc::channel::<VenueCmd>(4);
         let venue = LiveVenue {
             tx: q_tx,
             trade_tx: t_tx,
+            cancel_tx: c_tx,
             signer: String::new(),
             funder: String::new(),
         };
@@ -1850,7 +1888,7 @@ mod tests {
         let stuck = tokio::spawn(async move { v.balance().await });
         let v = venue.clone();
         let cancel = tokio::spawn(async move { v.cancel("o-1".into()).await });
-        match tokio::time::timeout(std::time::Duration::from_secs(1), t_rx.recv()).await {
+        match tokio::time::timeout(std::time::Duration::from_secs(1), c_rx.recv()).await {
             Ok(Some(VenueCmd::Cancel {
                 venue_order_id,
                 reply,
@@ -1858,8 +1896,9 @@ mod tests {
                 assert_eq!(venue_order_id, "o-1");
                 let _ = reply.send(Ok(()));
             }
-            other => panic!("cancel must arrive on the trade lane, got {other:?}"),
+            other => panic!("expected cancel on dedicated cancel lane, got {other:?}"),
         }
+        assert!(t_rx.try_recv().is_err(), "cancel must not enter place lane");
         assert!(cancel.await.unwrap().is_ok());
         // The query lane only ever saw the query.
         match tokio::time::timeout(std::time::Duration::from_secs(1), q_rx.recv()).await {

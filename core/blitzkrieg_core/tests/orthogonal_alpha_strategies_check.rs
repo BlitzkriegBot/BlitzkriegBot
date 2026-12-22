@@ -397,5 +397,4 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
 
     // Verify `elevated_range_expand_maker` loads cleanly with valid sha256 manifest.
     let _ = load_adapter("elevated_range_expand_maker");
-
 }

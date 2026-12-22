@@ -319,9 +319,6 @@ impl ProposalStore {
     /// must not truncate the only copy of the live proposals.
     fn compact(&self) {
         let path = self.proposals_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let mut body = String::new();
         for id in &self.order {
             if let Some(p) = self.records.get(id)
@@ -331,10 +328,7 @@ impl ProposalStore {
                 body.push('\n');
             }
         }
-        let tmp = path.with_extension("jsonl.tmp");
-        if std::fs::write(&tmp, body).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
-        }
+        crate::store::shadow_files::write_atomic_best_effort(&path, "jsonl.tmp", body.as_bytes());
     }
 
     /// Record a (new or transitioned) proposal: appends to disk and memory.
@@ -344,7 +338,7 @@ impl ProposalStore {
             self.order.push(id.clone());
         }
         self.records.insert(id, p.clone());
-        crate::jsonl::append(&self.proposals_path(), &p);
+        crate::store::shadow_files::append_json(&self.proposals_path(), &p);
         // Bound the in-memory view; the disk file keeps everything.
         while self.order.len() > self.cap {
             let dropped = self.order.remove(0);
@@ -405,7 +399,7 @@ impl ProposalStore {
             }
         }
         for p in &stale {
-            crate::jsonl::append(&self.proposals_path(), p);
+            crate::store::shadow_files::append_json(&self.proposals_path(), p);
         }
         stale.len()
     }
@@ -448,7 +442,7 @@ impl ProposalStore {
         now_ms: i64,
         caliber: &str,
     ) {
-        crate::jsonl::append(
+        crate::store::shadow_files::append_json(
             &self.promotions_path(),
             &PromotionRecord {
                 timestamp: now_ms,
@@ -473,7 +467,7 @@ impl ProposalStore {
         now_ms: i64,
         caliber: &str,
     ) {
-        crate::jsonl::append(
+        crate::store::shadow_files::append_json(
             &self.promotions_path(),
             &PromotionRecord {
                 timestamp: now_ms,
@@ -541,14 +535,12 @@ impl ProposalStore {
     ///
     pub fn save_state(&self, state: PersistedState) {
         let body = state.to_json();
-        if let Some(parent) = self.state_path().parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(line) = serde_json::to_string(&body) {
-            let tmp = self.state_path().with_extension("json.tmp");
-            if std::fs::write(&tmp, format!("{line}\n")).is_ok() {
-                let _ = std::fs::rename(&tmp, self.state_path());
-            }
+            crate::store::shadow_files::write_atomic_best_effort(
+                &self.state_path(),
+                "json.tmp",
+                format!("{line}\n").as_bytes(),
+            );
         }
     }
 }

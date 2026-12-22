@@ -285,16 +285,10 @@ pub fn parse_near_miss_line(line: &str) -> Option<NearMissRecord> {
 }
 
 pub fn persist_near_misses(path: &Path, records: &[NearMissRecord]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
+    use std::fmt::Write as _;
+    let mut buf = String::new();
     for r in records {
-        writeln!(f, "{}", near_miss_to_json(r))?;
+        let _ = writeln!(buf, "{}", near_miss_to_json(r));
     }
-    Ok(())
+    crate::store::shadow_files::append_bytes_checked(path, buf.as_bytes())
 }

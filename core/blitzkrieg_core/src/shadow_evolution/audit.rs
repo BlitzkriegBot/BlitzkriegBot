@@ -82,7 +82,7 @@ impl AuditLog {
         // Best-effort disk append; an unwritable path must never block trading.
         if self.enabled {
             let path = self.path_for(&strategy);
-            crate::jsonl::append(&path, &rec);
+            crate::store::shadow_files::append_json(&path, &rec);
         }
         let ring = self.history.entry(strategy).or_default();
         ring.push_back(rec);

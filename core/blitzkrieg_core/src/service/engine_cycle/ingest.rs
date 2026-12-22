@@ -434,8 +434,11 @@ impl Core {
                         },
                     );
                 }
-                let seq = self.book_snapshot_seq.entry(token_id.clone()).or_insert(0);
-                *seq = seq.saturating_add(1);
+                if let Some(seq) = self.book_snapshot_seq.get_mut(token_id.as_str()) {
+                    *seq = seq.saturating_add(1);
+                } else {
+                    self.book_snapshot_seq.insert(token_id.clone(), 1);
+                }
                 MirroredTokens::One(token_id.as_str())
             }
             // 盘口批次原子化：整批按事件顺序逐本镜像（每本自己的批次时间戳
@@ -474,8 +477,11 @@ impl Core {
                             },
                         );
                     }
-                    let seq = self.book_snapshot_seq.entry(token_id.clone()).or_insert(0);
-                    *seq = seq.saturating_add(1);
+                    if let Some(seq) = self.book_snapshot_seq.get_mut(token_id.as_str()) {
+                        *seq = seq.saturating_add(1);
+                    } else {
+                        self.book_snapshot_seq.insert(token_id.clone(), 1);
+                    }
                 }
                 MirroredTokens::Many(books.iter().map(|(t, _, _)| t.as_str()).collect())
             }
@@ -537,8 +543,11 @@ impl Core {
                             },
                         );
                     }
-                    let seq = self.book_snapshot_seq.entry(token_id.clone()).or_insert(0);
-                    *seq = seq.saturating_add(1);
+                    if let Some(seq) = self.book_snapshot_seq.get_mut(token_id.as_str()) {
+                        *seq = seq.saturating_add(1);
+                    } else {
+                        self.book_snapshot_seq.insert(token_id.clone(), 1);
+                    }
                     MirroredTokens::One(token_id.as_str())
                 } else {
                     MirroredTokens::None
@@ -809,8 +818,11 @@ impl Core {
                     },
                 );
             }
-            let seq = self.book_snapshot_seq.entry(token_id.clone()).or_insert(0);
-            *seq = seq.saturating_add(1);
+            if let Some(seq) = self.book_snapshot_seq.get_mut(token_id.as_str()) {
+                *seq = seq.saturating_add(1);
+            } else {
+                self.book_snapshot_seq.insert(token_id.clone(), 1);
+            }
         }
         for (token_id, _, _) in &books {
             if !self.fast_path.fast_dirty_tokens.contains(token_id) {

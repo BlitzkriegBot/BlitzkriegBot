@@ -542,7 +542,10 @@ impl BacktestJobs {
             // registry and exportable over IPC.
             if let Ok(v) = &outcome {
                 let text = serde_json::to_string_pretty(v).unwrap_or_default();
-                let _ = std::fs::write(report_path_for(&archive_sidecar), format!("{text}\n"));
+                let _ = crate::store::file_io::write_bytes(
+                    Path::new(&report_path_for(&archive_sidecar)),
+                    format!("{text}\n"),
+                );
             }
             jobs.finish(&id_task, outcome);
         });

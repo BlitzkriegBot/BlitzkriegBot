@@ -53,7 +53,7 @@
 //! decision clock.
 
 use crate::engine::DataEvent;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -201,11 +201,7 @@ impl EventArchive {
         {
             std::fs::create_dir_all(dir)?;
         }
-        let mut file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(path)?;
+        let mut file = crate::store::file_io::open_append_read_create(path)?;
         let owned = claim(&file);
         let mut bytes = file.metadata()?.len();
         // An interrupted write must not join the next session's first event.
@@ -335,11 +331,7 @@ impl EventArchive {
         // Remember the closed segment so the disk floor can delete it later.
         self.rotated_segments.push(rotated.clone());
         // 3. Reopen the configured path for the next segment.
-        match OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
+        match crate::store::file_io::open_append_create(&self.path) {
             Ok(f) => {
                 if !claim(&f) {
                     // Someone else grabbed the path between the rename and here.
@@ -509,13 +501,13 @@ fn stamped_event(at: i64, ev: &DataEvent) -> DataEvent {
 /// is never written to (only swapped out again on the next open), so a temp path
 /// is fine and keeps the rename off any shared state.
 fn sink_file() -> File {
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(std::env::temp_dir().join(format!("bk-archive-sink-{}", std::process::id())))
-        .unwrap_or_else(|_| {
-            File::create(std::env::temp_dir().join("bk-archive-sink")).expect("temp sink")
-        })
+    crate::store::file_io::open_append_create(
+        &std::env::temp_dir().join(format!("bk-archive-sink-{}", std::process::id())),
+    )
+    .unwrap_or_else(|_| {
+        crate::store::file_io::create_file(&std::env::temp_dir().join("bk-archive-sink"))
+            .expect("temp sink")
+    })
 }
 
 /// Take an exclusive advisory lock on the archive file. Two cores pointed at one

@@ -32,12 +32,7 @@ pub(crate) fn run_blueprint_compile(blueprint_path: &str, out_path: Option<&str>
                     .map(|dir| dir.join(out).display().to_string())
                     .unwrap_or_else(|| out.to_string())
             };
-            if let Some(dir) = std::path::Path::new(&out).parent()
-                && !dir.as_os_str().is_empty()
-            {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            match std::fs::write(&out, &lua) {
+            match blitzkrieg_core::store::file_io::write_bytes(std::path::Path::new(&out), &lua) {
                 Ok(()) => {
                     println!("blueprint: wrote {out} ({} bytes)", lua.len());
                 }
@@ -77,14 +72,12 @@ pub(crate) fn run_regime_eval(
         verdict["pass80"].as_bool().unwrap_or(false),
     );
     if let Some(p) = report_path {
-        if let Some(dir) = std::path::Path::new(p).parent()
-            && !dir.as_os_str().is_empty()
-        {
-            let _ = std::fs::create_dir_all(dir);
-        }
         match serde_json::to_string_pretty(&report) {
             Ok(json) => {
-                let _ = std::fs::write(p, json + "\n");
+                let _ = blitzkrieg_core::store::file_io::write_bytes(
+                    std::path::Path::new(p),
+                    json + "\n",
+                );
             }
             Err(e) => eprintln!("regime-eval: report json failed: {e}"),
         }
@@ -93,7 +86,10 @@ pub(crate) fn run_regime_eval(
         } else {
             format!("{p}.md")
         };
-        let _ = std::fs::write(&md_path, render_markdown(&report));
+        let _ = blitzkrieg_core::store::file_io::write_bytes(
+            std::path::Path::new(&md_path),
+            render_markdown(&report),
+        );
         eprintln!("blitzkrieg-core: regime report {p} (+ .md)");
     } else if let Ok(json) = serde_json::to_string_pretty(&report) {
         println!("{json}");
@@ -168,12 +164,10 @@ fn backtest_once(
             if let Some(p) = report_path {
                 match serde_json::to_string_pretty(&report) {
                     Ok(json) => {
-                        if let Some(dir) = std::path::Path::new(p).parent()
-                            && !dir.as_os_str().is_empty()
-                        {
-                            let _ = std::fs::create_dir_all(dir);
-                        }
-                        match std::fs::write(p, format!("{json}\n")) {
+                        match blitzkrieg_core::store::file_io::write_bytes(
+                            std::path::Path::new(p),
+                            format!("{json}\n"),
+                        ) {
                             Ok(()) => println!("backtest report: {p}"),
                             Err(e) => eprintln!("backtest: cannot write report {p}: {e}"),
                         }

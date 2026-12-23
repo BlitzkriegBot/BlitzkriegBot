@@ -154,6 +154,76 @@ impl Core {
         Ok(())
     }
 
+    /// The account subscribed trading-assets write (`account.assets.set`):
+    /// normalize uppercase + deduplicate → persist FIRST into SQLite
+    /// `account_settings.trading_assets` → apply in memory.
+    /// Empty list = unrestricted (trades all assets).
+    pub fn set_account_assets_persisting(
+        &mut self,
+        id: &crate::account::AccountId,
+        assets: Vec<String>,
+        actor: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> CoreResult<Vec<String>> {
+        use crate::schema::ACCOUNT_ASSETS_SET_NOTE;
+        self.accounts.require(id)?;
+        let mut normalized: Vec<String> = Vec::with_capacity(assets.len());
+        for raw in assets {
+            let upper = raw.trim().to_ascii_uppercase();
+            if upper.is_empty() {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    "account.assets.set: empty asset symbol is not allowed".to_string(),
+                ));
+            }
+            if !normalized.contains(&upper) {
+                normalized.push(upper);
+            }
+        }
+        let Some(db) = self.account_risk_db.clone() else {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                "account.assets.set: no SQLite store on this core — persistence \
+                 is disabled (backtests and in-process tests); nothing was applied"
+                    .to_string(),
+            ));
+        };
+        let rendered = serde_json::to_string(&normalized).map_err(|e| {
+            CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!("account.assets.set: failed to serialize assets JSON: {e}"),
+            )
+        })?;
+        db.save_setting(
+            id.as_str(),
+            crate::risk::account_store::TRADING_ASSETS_SETTING,
+            Some(&rendered),
+        )
+        .map_err(|e| {
+            CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!("account.assets.set: SQLite persist failed, nothing changed ({e})"),
+            )
+        })?;
+        self.accounts.set_assets(id, normalized.clone(), now_ms)?;
+        tracing::info!(
+            target: "risk",
+            actor = %actor,
+            account = %id,
+            assets = ?normalized,
+            reason = %reason,
+            "account trading assets written — admission gate reads the new set \
+             immediately{}; re-reads at next boot ({ACCOUNT_ASSETS_SET_NOTE})",
+            if normalized.is_empty() {
+                " (empty set = unrestricted)"
+            } else {
+                ""
+            },
+        );
+        Ok(normalized)
+    }
+
     /// The arb leg configuration in force (`arb.config.get`'s data source).
     /// `None` = unconfigured.
     pub fn arb_leg_config(&self) -> Option<&crate::account::CrossVenueArbConfig> {
@@ -1246,6 +1316,7 @@ impl Core {
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(),
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: now_ms,
         })?;

@@ -857,6 +857,11 @@ impl WebServer {
                 // unknown-method 错误原样返回，面板 feature-detect 降级只读。
                 self.proxy_backtest_body("account.rounds.set", &req.body)
             }
+            ("POST", "/api/account-assets/set") => {
+                // 账户交易币对集写（account.assets.set）—— body 即
+                // `{accountId, assets, reason?}`，逐字转发，空数组 = 不限制。
+                self.proxy_backtest_body("account.assets.set", &req.body)
+            }
             ("POST", "/api/strategy-enable") => {
                 // 账户↔venue 解耦（本轮）：策略启用写的账户级通道 —— body 即
                 // `strategy.enable` 的 params 对象（`{name, enabled,

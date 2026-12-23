@@ -716,6 +716,7 @@ fn probe_ignores_unsubscribed_venue_and_duration_families() {
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(),
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: 0,
         }],

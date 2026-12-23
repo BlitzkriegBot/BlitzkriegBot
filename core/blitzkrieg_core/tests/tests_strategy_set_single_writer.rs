@@ -54,6 +54,7 @@ fn one_account_book(strategies: Vec<String>) -> AccountLedgers {
             trading_enabled: true,
             strategies,
             rounds: Vec::new(),
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: now_ms(),
         }],

@@ -50,6 +50,11 @@ export interface PanelAccountRow {
    * 空集放行）；undefined = 老内核缺字段。面板周期集卡（PR-D）读它。
    */
   rounds?: number[]
+  /**
+   * 该账户的交易币对白名单（持久化到 SQLite account_settings.trading_assets）。
+   * 空数组 = 不限制（全部币对）；undefined = 老内核缺字段。
+   */
+  assets?: string[]
   /** 账户自有账本的预留/可用（账户级余额瓦片走这里，进程级 ledger 不再是
    *  余额来源 —— E28 §9.5：一个账户一套账本）。 */
   reserved?: string | number
@@ -423,6 +428,7 @@ export const usePanelStore = defineStore('panel', () => {
           venue?: string
           strategies?: unknown
           rounds?: unknown
+          assets?: unknown
           reserved?: string
           seededTotal?: string | number
           cumulativeNetPnl?: number | null
@@ -445,6 +451,7 @@ export const usePanelStore = defineStore('panel', () => {
         venue: a.venue ?? '',
         strategies: Array.isArray(a.strategies) ? [...(a.strategies as string[])] : undefined,
         rounds: Array.isArray(a.rounds) ? [...(a.rounds as number[])] : undefined,
+        assets: Array.isArray(a.assets) ? [...(a.assets as string[])] : undefined,
         reserved: a.reserved ?? '',
         seededTotal: a.seededTotal,
         cumulativeNetPnl: a.cumulativeNetPnl ?? null,
@@ -482,6 +489,17 @@ export const usePanelStore = defineStore('panel', () => {
    */
   async function setAccountRounds(id: string, rounds: number[]): Promise<void> {
     const out = await api.accountRoundsSet({ accountId: id, rounds, reason: 'panel rounds card' })
+    if (out.error) throw new Error(out.error)
+    await refreshAccounts()
+  }
+
+  /**
+   * 账户交易币对白名单写（`account.assets.set`）：把该账户允许交易的币对集
+   * 写入内核 SQLite（空数组 = 不限制，全部币对）。成功后重拉账户簿；
+   * 内核拒绝（如移除仍有持仓的币对）原文抛出，不吞。
+   */
+  async function setAccountAssets(id: string, assets: string[]): Promise<void> {
+    const out = await api.accountAssetsSet({ accountId: id, assets, reason: 'panel assets card' })
     if (out.error) throw new Error(out.error)
     await refreshAccounts()
   }
@@ -652,7 +670,7 @@ export const usePanelStore = defineStore('panel', () => {
     snapshot, plugins, error, loading, lastUpdated,
     connected, cumulativeNetPnl, strategyRows, tradeRows, fullHistoryRows, feedAt, sessionExpired,
     navRequest, blueprintPreload,
-    activeAccount, accounts, setAccounts, setDisplayAccount, clearAccountScoped, refreshAccounts, activeAccountVenue, activeAccountRow, setAccountRounds,
+    activeAccount, accounts, setAccounts, setDisplayAccount, clearAccountScoped, refreshAccounts, activeAccountVenue, activeAccountRow, setAccountRounds, setAccountAssets,
     displayAccount, displayVenue,
     accountTradeSummary, accountStrategyStats,
     refresh, acknowledgeSessionReset, applySseSnapshot, liveGeneration, reconnectLive,

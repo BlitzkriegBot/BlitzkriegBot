@@ -139,6 +139,7 @@ fn current_rounds_view_shows_kalshi_900s_and_predictfun_long_dated_markets_under
         trading_enabled: true,
         strategies: Vec::new(),
         rounds: Vec::new(),
+        assets: Vec::new(),
         opening_equity: None,
         updated_at_ms: now,
     };
@@ -296,6 +297,7 @@ fn polysimulator_only_deployment_keeps_polymarket_upstream_configured_and_live()
         trading_enabled: true,
         strategies: Vec::new(),
         rounds: Vec::new(),
+        assets: Vec::new(),
         opening_equity: None,
         updated_at_ms: now,
     };

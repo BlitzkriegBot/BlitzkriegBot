@@ -61,6 +61,7 @@ pub fn load_account_ledgers_from_env(
             trading_enabled: row.trading_enabled.unwrap_or(true),
             strategies: row.strategies.clone(),
             rounds: validate_rounds_from(&rounds_key, rounds, allowed)?,
+            assets: row.assets.clone(),
             opening_equity: None,
             updated_at_ms: now_ms,
         });

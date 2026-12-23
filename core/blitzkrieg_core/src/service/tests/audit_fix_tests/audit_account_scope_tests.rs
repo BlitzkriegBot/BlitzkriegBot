@@ -22,6 +22,7 @@ fn live_core_with_leftover_book(balance: Decimal, loaded: bool, mode: Mode) -> C
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(),
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: 0,
         }],

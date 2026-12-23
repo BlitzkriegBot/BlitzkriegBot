@@ -309,6 +309,7 @@ pub mod method {
     /// (增族即挂). Empty set = the row's rounds column is emptied (the
     /// unrestricted spelling, identical to an absent set at the next boot).
     pub const ACCOUNT_ROUNDS_SET: &str = "account.rounds.set";
+    pub const ACCOUNT_ASSETS_SET: &str = "account.assets.set";
     /// The per-account trading switch (`account.trading.set`): `false` =
     /// this account's NEW ENTRIES are refused while its EXITS keep flowing
     /// (positions stay strategy-managed until flat). Persisted to the

@@ -758,6 +758,7 @@ impl Core {
                     trading_enabled: a.trading_enabled,
                     strategies: a.strategies.clone(),
                     rounds: a.rounds.clone(),
+                    assets: a.assets.clone(),
                     open_positions,
                     day_realized_usd,
                     seeded_total: ledger.seeded_total(),

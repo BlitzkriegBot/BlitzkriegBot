@@ -276,6 +276,41 @@ impl Core {
         ))
     }
 
+    /// Trading-assets admission gate: an order whose asset is NOT in the
+    /// account's subscribed asset set (`Account::assets`) is refused with
+    /// `AccountLimit`. Close intents are always exempt, and an empty
+    /// `Account::assets` (or blank `req.asset`) means unrestricted.
+    pub(crate) fn refuse_unsubscribed_asset(&self, req: &OrderRequest) -> CoreResult<()> {
+        if crate::risk::is_close_intent(&req.internal_key) {
+            return Ok(());
+        }
+        let Some(account) = self.accounts.account(&req.account_id) else {
+            return Ok(());
+        };
+        if account.assets.is_empty() {
+            return Ok(());
+        }
+        let asset = req.asset.trim().to_ascii_uppercase();
+        if asset.is_empty() {
+            return Ok(());
+        }
+        if account
+            .assets
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&asset))
+        {
+            return Ok(());
+        }
+        Err(CoreError::new(
+            CoreErrorCode::AccountLimit,
+            format!(
+                "unsubscribed trading asset: account `{}` only trades {:?}, refusing `{asset}` \
+                 on token {} (close intents are exempt)",
+                req.account_id, account.assets, req.token_id
+            ),
+        ))
+    }
+
     /// Align order size to integer shares for venues whose executors truncate
     /// fractional shares before submission, preventing reservation/fill drift.
     pub(crate) fn align_order_size_for_venue(&self, req: &mut OrderRequest) -> CoreResult<()> {

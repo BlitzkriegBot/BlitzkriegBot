@@ -427,6 +427,7 @@ fn family_18_account_view() {
         trading_enabled: true,
         strategies: vec!["mad_dog".into()],
         rounds: vec![900],
+        assets: Vec::new(),
         open_positions: 2,
         day_realized_usd: d("1.25"),
         // 现金真值锚点（操作员裁决 2026-11-08）：累计 Seed 入金。

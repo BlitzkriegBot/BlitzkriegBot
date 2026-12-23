@@ -404,6 +404,18 @@ export interface AccountRoundsSetResult {
   error?: string
 }
 
+/** `account.assets.set` 回执：空数组 = 不限制（全部币对）。 */
+export interface AccountAssetsSetResult {
+  accountId: string
+  assets: string[]
+  persisted: boolean
+  atMs: number
+  actor: string
+  reason?: string
+  note: string
+  error?: string
+}
+
 export const accountsApi = {
   /**
    * 钱包现金流水卡的读路径（`account.journal`，#511，只读）：一个账户的
@@ -564,6 +576,15 @@ export const accountsApi = {
    */
   accountRoundsSet: (body: { accountId: string; rounds: number[]; reason?: string }) =>
     request<AccountRoundsSetResult>('/account-rounds/set', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /**
+   * 账户订阅交易币对集写（`account.assets.set`）：`assets` 为大写币种数组，
+   * 空数组 = 不限制（全部币对）；持久化至 SQLite `account_settings.trading_assets`。
+   */
+  accountAssetsSet: (body: { accountId: string; assets: string[]; reason?: string }) =>
+    request<AccountAssetsSetResult>('/account-assets/set', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

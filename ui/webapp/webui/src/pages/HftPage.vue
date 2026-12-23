@@ -15,7 +15,7 @@
  */
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useIntervalFn, useIntersectionObserver } from '@vueuse/core'
-import { Activity, Play, Square, Bell, BellOff, X, Clock, Filter, Info, Timer, RefreshCw, Download } from 'lucide-vue-next'
+import { Activity, Play, Square, Bell, BellOff, X, Clock, Filter, Info, Timer, RefreshCw, Download, Coins } from 'lucide-vue-next'
 import { api, marketTypeLabel, type MarketPrice, type Position, type TradeRow, type AssetBook, type OrderRow, type NetCheckDoc } from '@/api/client'
 import { accountFrozen, lastErrorBanner } from '@/lib/safety'
 import { usePanelStore } from '@/stores/panel'
@@ -467,10 +467,19 @@ const identityDurSec = computed<number | null>(() => {
   return roundDurHintSec.value
 })
 
-/** 行情卡的可见行：Loading 门开着 = 清空（绝不残留旧所盘口）。 */
+/** 当前显示账户的交易币对白名单（空 = 不限制，全部显示）。 */
+const activeAccountAssets = computed<string[]>(() => {
+  const list = store.activeAccountRow?.assets
+  return Array.isArray(list) ? list.map((s) => s.toUpperCase()) : []
+})
+
+/** 行情卡的可见行：Loading 门开着 = 清空（绝不残留旧所盘口）；账户声明了币对白名单时同步过滤。 */
 const visiblePrices = computed<MarketPrice[]>(() => {
   if (venueLoading.value) return []
-  return currentRound.value?.prices ?? []
+  const rows = currentRound.value?.prices ?? []
+  const allow = activeAccountAssets.value
+  if (!allow.length) return rows
+  return rows.filter((r) => allow.includes((r.asset ?? '').toUpperCase()))
 })
 
 /** Exchange start-ts shown in the round header (and used as the event link). */
@@ -489,11 +498,58 @@ const roundHref = computed(() => {
 })
 
 
-/** 盘口深度卡的可见行：同一 Loading 门。 */
+/** 盘口深度卡的可见行：同一 Loading 门 + 账户币对白名单过滤。 */
 const visibleBooks = computed<AssetBook[]>(() => {
   if (venueLoading.value) return []
-  return currentRound.value?.books ?? []
+  const rows = currentRound.value?.books ?? []
+  const allow = activeAccountAssets.value
+  if (!allow.length) return rows
+  return rows.filter((r) => allow.includes((r.asset ?? '').toUpperCase()))
 })
+
+// ── 行情页快速币对选择（跟随当前显示账户，写入 SQLite account_settings.trading_assets）──
+const HFT_ASSET_PRESETS = ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'BNB', 'HYPE']
+const hftAssetOptions = computed<string[]>(() => {
+  const merged = new Set<string>(HFT_ASSET_PRESETS)
+  for (const r of currentRound.value?.prices ?? []) {
+    if (r.asset) merged.add(r.asset.toUpperCase())
+  }
+  for (const s of activeAccountAssets.value) merged.add(s)
+  return [...merged]
+})
+const hftAssetsSupported = computed(() => store.activeAccountRow?.assets !== undefined)
+const hftAssetsBusy = ref(false)
+const hftAssetsErr = ref<string | null>(null)
+
+async function onToggleHftAsset(sym: string): Promise<void> {
+  const acct = store.activeAccountRow
+  if (!acct || hftAssetsBusy.value) return
+  hftAssetsBusy.value = true
+  hftAssetsErr.value = null
+  try {
+    const cur = [...activeAccountAssets.value]
+    const next = cur.includes(sym) ? cur.filter((s) => s !== sym) : [...cur, sym]
+    await store.setAccountAssets(acct.id, next)
+  } catch (e) {
+    hftAssetsErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    hftAssetsBusy.value = false
+  }
+}
+
+async function onClearHftAssets(): Promise<void> {
+  const acct = store.activeAccountRow
+  if (!acct || hftAssetsBusy.value || !activeAccountAssets.value.length) return
+  hftAssetsBusy.value = true
+  hftAssetsErr.value = null
+  try {
+    await store.setAccountAssets(acct.id, [])
+  } catch (e) {
+    hftAssetsErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    hftAssetsBusy.value = false
+  }
+}
 
 /** 未绑定态（''/undefined）：显示「该账户未绑定交易所」空态，不显示任何
  *  行情数据（旧行清空，指引去账户切换器绑定）。老面板/单账户（无账户读
@@ -1321,6 +1377,34 @@ async function downloadTradeAnalysis(): Promise<void> {
           <RefreshCw class="size-3.5" />清除
         </Button>
 
+        <!-- 交易币对多选（跟随账户写入 SQLite，与轮次周期同一底栏） -->
+        <div v-if="hftAssetsSupported" class="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span class="hidden items-center gap-1 text-[11.5px] text-faint-fg sm:inline-flex">
+            <Coins class="size-3.5" />
+            <span class="label-micro">交易币对</span>
+          </span>
+          <button
+            class="h-7 rounded-md border px-2 text-[11px] font-medium transition-colors"
+            :class="activeAccountAssets.length === 0
+              ? 'border-primary/60 bg-primary/15 text-fg'
+              : 'border-line bg-panel-2 text-faint-fg hover:text-fg'"
+            :disabled="hftAssetsBusy"
+            title="不限制币对，显示并允许交易全部币对"
+            @click="onClearHftAssets"
+          >全部</button>
+          <button
+            v-for="sym in hftAssetOptions"
+            :key="sym"
+            class="h-7 rounded-md border px-2 text-[11px] font-medium transition-colors"
+            :class="activeAccountAssets.includes(sym)
+              ? 'border-primary/60 bg-primary/15 text-fg'
+              : 'border-line bg-panel-2 text-faint-fg hover:text-fg'"
+            :disabled="hftAssetsBusy"
+            title="点击切换该币对是否允许在当前账户交易"
+            @click="onToggleHftAsset(sym)"
+          >{{ sym }}</button>
+        </div>
+
         <!-- 写入与清除共用同一确认门：有在途仓位时必弹，N 仓位 + 滑点警告 +
              挂单一并撤销；kind 区分 set/reset 文案；账户 id 冻结进确认态。 -->
         <ConfirmWordDialog
@@ -1355,6 +1439,7 @@ async function downloadTradeAnalysis(): Promise<void> {
 
       <!-- 轮次周期切换的落定反馈（与设置 · 通用 卡同一组横幅；next_session
            写入后 10s 自动重启，可立即/取消）。 -->
+      <AlertBanner v-if="hftAssetsErr" class="mt-3" tone="warn" dismissible @dismiss="hftAssetsErr = null">{{ hftAssetsErr }}</AlertBanner>
       <AlertBanner v-if="roundSwitch.err.value" class="mt-3" tone="warn">{{ roundSwitch.err.value }}（再点档位可重试）</AlertBanner>
       <AlertBanner v-if="roundSwitch.msg.value" class="mt-3" tone="info">{{ roundSwitch.msg.value }}</AlertBanner>
 

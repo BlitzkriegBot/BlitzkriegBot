@@ -765,6 +765,7 @@ async fn policy_fixture_with_accounts(
                     trading_enabled: true,
                     strategies: Vec::new(),
                     rounds: Vec::new(),
+                    assets: Vec::new(),
                     opening_equity: None,
                     updated_at_ms: now,
                 })
@@ -811,6 +812,7 @@ async fn two_account_fixture() -> (
                 trading_enabled: true,
                 strategies: Vec::new(),
                 rounds: Vec::new(),
+                assets: Vec::new(),
                 opening_equity: None,
                 updated_at_ms: now,
             },
@@ -824,6 +826,7 @@ async fn two_account_fixture() -> (
                 trading_enabled: true,
                 strategies: Vec::new(),
                 rounds: Vec::new(),
+                assets: Vec::new(),
                 opening_equity: None,
                 updated_at_ms: now,
             },

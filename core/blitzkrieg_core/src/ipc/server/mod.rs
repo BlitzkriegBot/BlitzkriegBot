@@ -858,6 +858,12 @@ async fn handle_line(
             )
             .await
         }
+        method::ACCOUNT_ASSETS_SET => {
+            handlers::account::handle_account(
+                method, core, registry, peer, host, data_plane, session, params,
+            )
+            .await
+        }
         method::ACCOUNT_TRADING_SET => {
             handlers::account::handle_account(
                 method, core, registry, peer, host, data_plane, session, params,

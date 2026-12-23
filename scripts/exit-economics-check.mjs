@@ -114,7 +114,7 @@ const ROOT = process.cwd();
 // script should force. CI has nothing running and uses the default.
 const BIN = process.env.BK_CORE_BIN || join(ROOT, 'target', 'release', 'blitzkrieg-core');
 
-const STRATEGY = 'spot_pm_lead_lag';
+const STRATEGY = 'elevated_vol_breakout_maker';
 // Active production 5m Lua strategy in `user_layer/strategies_lua` replayed
 // over the sha256-pinned 5m L2 + spot frozen corpus (`lib/frozen-corpus-5m.mjs`).
 const LUA_DIR = join(ROOT, 'user_layer', 'strategies_lua');
@@ -139,13 +139,13 @@ const strategyArgs = [
 // UNCHANGED.
 // ---------------------------------------------------------------------------
 const BASELINE = Object.freeze({
-  recorded: '2026-12-22',
-  commit: 'c6d90cc8',
+  recorded: '2026-12-23',
+  commit: 'b48642f4',
   windows: {
-    '5m-20261218T2100Z': { closed: 2, wins: 2, winRatePct: 100.0, netPnlUsd: 2.2 },
-    '5m-20261219T0000Z': { closed: 1, wins: 0, winRatePct: 0.0, netPnlUsd: -3.5843 },
-    '5m-20261219T0200Z': { closed: 2, wins: 0, winRatePct: 0.0, netPnlUsd: -5.7021 },
-    '5m-20261219T0500Z': { closed: 2, wins: 1, winRatePct: 50.0, netPnlUsd: 1.4 },
+    '5m-20261218T2100Z': { closed: 2, wins: 1, winRatePct: 50.0, netPnlUsd: -5.924 },
+    '5m-20261219T0000Z': { closed: 0, wins: 0, winRatePct: 0.0, netPnlUsd: 0.0 },
+    '5m-20261219T0200Z': { closed: 1, wins: 1, winRatePct: 100.0, netPnlUsd: 1.24 },
+    '5m-20261219T0500Z': { closed: 0, wins: 0, winRatePct: 0.0, netPnlUsd: 0.0 },
   },
 });
 

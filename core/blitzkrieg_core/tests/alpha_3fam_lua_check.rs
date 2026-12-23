@@ -227,4 +227,93 @@ fn late_spot_drift_fires_only_inside_late_window() {
     );
     assert_eq!(cands[0].token_id, "tok-btc-up");
     assert_eq!(cands[0].price, dec!(0.79));
+
+    // Reversal to -15 bps with >= 30s left triggers thesis_death_exit.
+    let held = vec![HeldPosition {
+        strategy: "late_spot_drift".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-btc".into(),
+        token_id: "tok-btc-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.79".into(),
+        round_slot: SLOT,
+    }];
+    let ts3 = ts2 + 10_000;
+    a.on_spot("BTC:RAW", dec!(99_850.00), ts3);
+    let _ = a
+        .find_candidates(&StrategyCtx::new(&markets, SLOT, 50, ts3, &fresh2).with_positions(&held));
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-btc-up"),
+        "expected thesis_death_exit on -15 bps reversal: {exits:?}"
+    );
+}
+
+#[test]
+fn core_favorite_strategies_fire_thesis_death_without_lua_scoping_errors() {
+    for (pkg, token_id, direction, reversal_spot) in [
+        (
+            "mined_panic_flight_winner_g1_1",
+            "tok-btc-down",
+            "down",
+            dec!(100_150.00), // +15 bps against DOWN -> -15 bps signed
+        ),
+        (
+            "elevated_vol_breakout_maker",
+            "tok-btc-up",
+            "up",
+            dec!(99_850.00), // -15 bps against UP
+        ),
+    ] {
+        let Some(mut a) = load_optional_adapter(pkg) else {
+            continue;
+        };
+        let exp = BASE_MS + 300_000;
+        let markets = vec![make_market("BTC", exp)];
+        let ts0 = BASE_MS + 60_000;
+        a.on_round(SLOT, 240, ts0);
+
+        let mut books = HashMap::new();
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.50), dec!(0.52), ts0),
+        );
+        books.insert(
+            "tok-btc-down".into(),
+            make_book("tok-btc-down", dec!(0.48), dec!(0.50), ts0),
+        );
+        a.on_spot("BTC:RAW", dec!(100_000.00), ts0);
+        a.on_spot("BTC", dec!(100_000.00), ts0);
+        feed_books(&mut a, &books, ts0);
+        let fresh0 = |t: &str| books.get(t).cloned();
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 240, ts0, &fresh0));
+
+        // Now hold the leg and reverse spot by -15 bps against the held direction with 90s left.
+        let held = vec![HeldPosition {
+            strategy: pkg.into(),
+            account_id: default_account_id().to_string(),
+            condition_id: "cond-btc".into(),
+            token_id: token_id.into(),
+            direction: direction.into(),
+            shares: "10".into(),
+            entry_price: "0.86".into(),
+            round_slot: SLOT,
+        }];
+        let ts1 = BASE_MS + 210_000;
+        a.on_spot("BTC:RAW", reversal_spot, ts1);
+        a.on_spot("BTC", reversal_spot, ts1);
+        let _ = a.find_candidates(
+            &StrategyCtx::new(&markets, SLOT, 90, ts1, &fresh0).with_positions(&held),
+        );
+        let exits = a.take_exit_intents();
+        assert!(
+            exits
+                .iter()
+                .any(|e| e.reason == "thesis_death_exit" && e.token_id == token_id),
+            "{pkg}: expected thesis_death_exit on -15 bps spot reversal, got {exits:?}"
+        );
+    }
 }

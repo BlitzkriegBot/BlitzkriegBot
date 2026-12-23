@@ -178,34 +178,6 @@ local function asset_allowed(asset, csv)
     return false
 end
 
-function bk_thesis_death(h)
-    if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
-        return false
-    end
-    local round = bk.round()
-    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 30 then
-        return false
-    end
-    local markets = bk.markets() or {}
-    local asset, dir_sign = nil, nil
-    for _, m in ipairs(markets) do
-        if m.condition_id == h.condition_id then
-            asset = m.asset
-            if m.up_token == h.token_id then
-                dir_sign = 1.0
-            elseif m.down_token == h.token_id then
-                dir_sign = -1.0
-            end
-            break
-        end
-    end
-    if asset == nil or dir_sign == nil then return false end
-    local sp = read_spot_num(asset .. ":RAW") or read_spot_num(asset)
-    local osp = open_spot[asset]
-    if sp == nil or sp <= 0 or osp == nil or osp <= 0 then return false end
-    return (((sp - osp) / osp) * 10000.0 * dir_sign) <= -10.0
-end
-
 local open_spot = {}
 local traded_cond = {}
 local slot_seen = nil
@@ -334,4 +306,32 @@ function bk_evaluate()
         end
     end
     return out
+end
+
+function bk_thesis_death(h)
+    if type(h) ~= "table" or type(h.token_id) ~= "string" or type(h.condition_id) ~= "string" then
+        return false
+    end
+    local round = bk.round()
+    if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < 30 then
+        return false
+    end
+    local markets = bk.markets() or {}
+    local asset, dir_sign = nil, nil
+    for _, m in ipairs(markets) do
+        if m.condition_id == h.condition_id then
+            asset = m.asset
+            if m.up_token == h.token_id then
+                dir_sign = 1.0
+            elseif m.down_token == h.token_id then
+                dir_sign = -1.0
+            end
+            break
+        end
+    end
+    if asset == nil or dir_sign == nil then return false end
+    local sp = read_spot_num(asset .. ":RAW") or read_spot_num(asset)
+    local osp = open_spot[asset]
+    if sp == nil or sp <= 0 or osp == nil or osp <= 0 then return false end
+    return (((sp - osp) / osp) * 10000.0 * dir_sign) <= -10.0
 end

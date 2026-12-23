@@ -757,6 +757,34 @@ impl RiskSymmetryStopMode {
     }
 }
 
+/// Minimum widened spread ceiling used when underlying CEX spot independently
+/// confirms a move against the position (`BK_SPOT_CONFIRMED_STOP_SPREAD_RELAX`).
+pub const SPOT_CONFIRMED_PANIC_MAX_SPREAD_FLOOR: Decimal = dec!(0.15);
+
+/// Feature flag for relaxing `stop_max_spread` ONLY when CEX spot has
+/// independently confirmed an adverse move or strike crossing against an open
+/// position. Default ON; set `BK_SPOT_CONFIRMED_STOP_SPREAD_RELAX=0`/`false`/`off`
+/// to disable.
+pub fn spot_confirmed_stop_spread_relax_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !matches!(
+            std::env::var("BK_SPOT_CONFIRMED_STOP_SPREAD_RELAX")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "0" | "false" | "off"
+        )
+    })
+}
+
+/// Panic spread ceiling (`max(3 * stop_max_spread, 0.15)`) allowed once CEX
+/// spot independently confirms a reversal against the open position.
+pub fn spot_confirmed_panic_max_spread(stop_max_spread: Decimal) -> Decimal {
+    (stop_max_spread * dec!(3)).max(SPOT_CONFIRMED_PANIC_MAX_SPREAD_FLOOR)
+}
+
 #[cfg(test)]
 mod risk_symmetry_and_equity_anchor_tests {
     use super::*;

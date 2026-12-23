@@ -415,6 +415,14 @@ impl Engine {
             .any(|s| s.account_id == account && s.strategy.name() == strategy && s.exits_only)
     }
 
+    /// Whether THIS (strategy, account) instance is soft-gated off by Smart
+    /// Routing (applies to all scopes including `default`).
+    pub(super) fn scope_route_paused(&self, strategy: &str, account: &str) -> bool {
+        self.strategies
+            .iter()
+            .any(|s| s.account_id == account && s.strategy.name() == strategy && !s.route_admitted)
+    }
+
     /// Whether a scope's venue binding admits a token: unbound admits
     /// everything; bound scopes their OWN venue's dual-key rows (RFC-661 M1).
     ///
@@ -1521,7 +1529,6 @@ impl Engine {
             for s in self.strategies.iter_mut() {
                 let leg_accounts = s.strategy.arb_leg_accounts();
                 if s.enabled {
-                    active_called += 1;
                     held_buf.clear();
                     if !self.positions_view.is_empty() {
                         let strat_name = s.strategy.name();
@@ -1537,6 +1544,13 @@ impl Engine {
                                 })
                                 .cloned(),
                         );
+                    }
+                    // When soft-gated off by Smart Routing and flat, skip
+                    // `find_candidates` so one-shot per-round Lua counters are
+                    // not prematurely consumed, while the VM stays resident
+                    // and warm via `on_book`/`on_spot`/`on_round`.
+                    if !s.route_admitted && held_buf.is_empty() {
+                        continue;
                     }
                     pair_buf.clear();
                     if !self.pair_views_snapshot.is_empty() {
@@ -1581,26 +1595,29 @@ impl Engine {
                         .with_pair_views(&pair_buf);
                     let strat_cands = s.strategy.find_candidates(&ctx);
                     let strat_exits = s.strategy.take_exit_intents();
-                    let cand_cnt = strat_cands.len() as u64;
-                    let exit_cnt = strat_exits.len() as u64;
-                    self.funnel.strategy_calls += 1;
-                    self.funnel.raw_candidates += cand_cnt;
-                    let strat_name = s.strategy.name();
-                    if let Some(entry) = self.funnel.by_strategy.get_mut(strat_name) {
-                        entry.calls += 1;
-                        entry.raw_candidates += cand_cnt;
-                        entry.exit_intents += exit_cnt;
-                    } else {
-                        self.funnel.by_strategy.insert(
-                            strat_name.to_string(),
-                            StrategyEvalFunnel {
-                                calls: 1,
-                                raw_candidates: cand_cnt,
-                                exit_intents: exit_cnt,
-                            },
-                        );
+                    if s.route_admitted {
+                        active_called += 1;
+                        let cand_cnt = strat_cands.len() as u64;
+                        let exit_cnt = strat_exits.len() as u64;
+                        self.funnel.strategy_calls += 1;
+                        self.funnel.raw_candidates += cand_cnt;
+                        let strat_name = s.strategy.name();
+                        if let Some(entry) = self.funnel.by_strategy.get_mut(strat_name) {
+                            entry.calls += 1;
+                            entry.raw_candidates += cand_cnt;
+                            entry.exit_intents += exit_cnt;
+                        } else {
+                            self.funnel.by_strategy.insert(
+                                strat_name.to_string(),
+                                StrategyEvalFunnel {
+                                    calls: 1,
+                                    raw_candidates: cand_cnt,
+                                    exit_intents: exit_cnt,
+                                },
+                            );
+                        }
+                        candidates.extend(strat_cands);
                     }
-                    candidates.extend(strat_cands);
                     exit_intents.extend(strat_exits);
                 }
             }

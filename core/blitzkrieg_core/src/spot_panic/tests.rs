@@ -571,8 +571,9 @@ fn early_entry_light_sizing_scales_only_high_price_above_120s() {
 fn payoff_size_scale_applies_bilateral_price_band_risk_parity() {
     let mut g = SpotPanicGuard::default();
     let maker = "elevated_vol_breakout_maker";
+    let taker = "btc_vol_breakout_5m_taker";
     let mined = "mined_mid_spot_accel";
-    for strat in [maker, mined] {
+    for strat in [maker, taker, mined] {
         // Convex cheap band (< 0.40): 0.85x
         assert_eq!(g.payoff_size_scale(strat, dec!(0.25)), dec!(0.85));
         assert_eq!(g.payoff_size_scale(strat, dec!(0.39)), dec!(0.85));
@@ -1234,7 +1235,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_passive_maker"));
     assert!(chop_pool.contains(&"elevated_vol_breakout_maker"));
-    assert!(chop_pool.contains(&"sol_xrp_conviction_drift"));
+    assert!(!chop_pool.contains(&"sol_xrp_conviction_drift"));
     assert!(chop_pool.contains(&"sol_xrp_late_confirm_taker"));
     assert!(!chop_pool.contains(&"elevated_range_expand_maker"));
     assert!(!chop_pool.contains(&"vol_squeeze_5m_maker"));
@@ -1262,8 +1263,10 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!div_pool.contains(&"volatile_obi_reversion_5m_maker"));
     assert!(div_pool.contains(&"obi_velocity_5m_maker"));
     assert!(div_pool.contains(&"elevated_vol_breakout_maker"));
-    assert!(div_pool.contains(&"sol_xrp_conviction_drift"));
+    assert!(!div_pool.contains(&"sol_xrp_conviction_drift"));
     assert!(div_pool.contains(&"sol_xrp_late_confirm_taker"));
+    assert!(div_pool.contains(&"btc_vol_breakout_5m_taker"));
+    assert!(div_pool.contains(&"z_drift_mid_5m_taker"));
     assert!(!div_pool.contains(&"vol_squeeze_5m_maker"));
 
     // 4. VolSqueeze: 180s range >= 15 bps followed by tight 45s coil <= 2 bps
@@ -1320,10 +1323,11 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "mined_panic_flight_winner_g1_1",
-            "sol_xrp_conviction_drift",
             "sol_xrp_late_confirm_taker",
         ]
     );
+    assert!(!thin_pool.contains(&"btc_vol_breakout_5m_taker"));
+    assert!(!thin_pool.contains(&"z_drift_mid_5m_taker"));
 }
 
 #[test]
@@ -1691,8 +1695,8 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
             "obi_velocity_5m_maker",
             "elevated_vol_breakout_maker",
             "mined_panic_flight_winner_g1_1",
-            "sol_xrp_conviction_drift",
             "sol_xrp_late_confirm_taker",
+            "btc_vol_breakout_5m_taker",
         ]
     );
 

@@ -1,0 +1,88 @@
+{
+  "name": "btc_vol_breakout_5m_taker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "c157540a1a7969fa39de5a032148b0a40baff8bc6e0b7fdc444924cd780e44cd",
+  "author": "BlitzkriegBot",
+  "description": "BTC Elevated-Volatility Momentum Breakout 5m Taker: captures delay-resilient BTC breakout continuations (v3 >= 14 bps, sop >= 8 bps, impulse >= 4 bps, ba 0.62-0.92) with -8 bps spot-reversal thesis-death exit.",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 25
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "15",
+      "max": "240"
+    },
+    "max_tl": {
+      "type": "int",
+      "default": "210",
+      "min": "40",
+      "max": "285"
+    },
+    "min_v3": {
+      "type": "decimal",
+      "default": "14.0",
+      "min": "0.0",
+      "max": "120.0"
+    },
+    "max_v3": {
+      "type": "decimal",
+      "default": "220.0",
+      "min": "40.0",
+      "max": "500.0"
+    },
+    "min_sop": {
+      "type": "decimal",
+      "default": "10.0",
+      "min": "2.0",
+      "max": "60.0"
+    },
+    "min_imp": {
+      "type": "decimal",
+      "default": "4.0",
+      "min": "0.0",
+      "max": "40.0"
+    },
+    "px_min": {
+      "type": "decimal",
+      "default": "0.62",
+      "min": "0.45",
+      "max": "0.90"
+    },
+    "px_max": {
+      "type": "decimal",
+      "default": "0.92",
+      "min": "0.60",
+      "max": "0.96"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.01",
+      "max": "0.12"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "10",
+      "max": "120"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-8.0",
+      "min": "-40.0",
+      "max": "-2.0"
+    }
+  }
+}

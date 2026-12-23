@@ -828,6 +828,8 @@ impl SpotPanicGuard {
         "mined_panic_flight_winner_g1_1",
         "sol_xrp_conviction_drift",
         "sol_xrp_late_confirm_taker",
+        "z_drift_mid_5m_taker",
+        "btc_vol_breakout_5m_taker",
         "spot_pm_lead_lag",
         "late_spot_drift",
     ];
@@ -2008,6 +2010,8 @@ impl SpotPanicGuard {
             || strategy == "passive_market_maker"
             || strategy == "mined_panic_flight_winner_g1_1"
             || strategy == "sol_xrp_late_confirm_taker"
+            || strategy == "z_drift_mid_5m_taker"
+            || strategy == "btc_vol_breakout_5m_taker"
             || strategy.contains("market_maker")
             || strategy.contains("slow_mm")
         {
@@ -2152,14 +2156,19 @@ impl SpotPanicGuard {
     /// - High-price negative-odds tail (`> 0.75`) steps down (`0.50x` for `0.75..=0.85`,
     ///   `0.30x` for `> 0.85`) because payout is capped at $1.00.
     ///
-    /// Applies to Smart-Routed directional strategies (`*_maker`, `mined_*`) while exempting
-    /// delta-neutral `pair_*`, market makers, and non-smart-routed legacy strategies.
+    /// Applies to Smart-Routed directional strategies (`*_maker`, `mined_*`, and
+    /// canonical managed directional takers) while exempting delta-neutral `pair_*`,
+    /// market makers, and non-smart-routed legacy strategies.
     pub fn payoff_size_scale(&self, strategy: &str, price: Decimal) -> Decimal {
-        let is_managed_directional = (strategy.ends_with("_maker")
-            || strategy.starts_with("mined_"))
-            && !strategy.starts_with("pair_")
-            && !strategy.contains("market_maker")
-            && !strategy.contains("slow_mm");
+        let is_canonical_taker = matches!(
+            strategy,
+            "sol_xrp_late_confirm_taker" | "btc_vol_breakout_5m_taker" | "z_drift_mid_5m_taker"
+        );
+        let is_managed_directional =
+            (strategy.ends_with("_maker") || strategy.starts_with("mined_") || is_canonical_taker)
+                && !strategy.starts_with("pair_")
+                && !strategy.contains("market_maker")
+                && !strategy.contains("slow_mm");
         if !self.cfg.enabled
             || !self.auto_route
             || !self.cfg.payoff_sizing_enabled

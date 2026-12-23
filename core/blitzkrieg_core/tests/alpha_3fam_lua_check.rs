@@ -317,3 +317,125 @@ fn core_favorite_strategies_fire_thesis_death_without_lua_scoping_errors() {
         );
     }
 }
+
+#[test]
+fn hf_5m_orthogonal_specialists_fire_on_signal_and_honor_thesis_death() {
+    let cases = [
+        (
+            "z_drift_mid_5m_taker",
+            "BTC",
+            "tok-btc-up",
+            "up",
+            90i64,
+            dec!(0.68),
+            dec!(0.70),
+            dec!(100_180.00), // +18 bps -> z >> 1.15
+            dec!(99_900.00),  // -10 bps -> <= -6 bps thesis death
+        ),
+        (
+            "btc_vol_breakout_5m_taker",
+            "BTC",
+            "tok-btc-up",
+            "up",
+            120i64,
+            dec!(0.78),
+            dec!(0.80),
+            dec!(100_200.00), // +20 bps -> v3 >= 14, sop >= 10, imp >= 4
+            dec!(99_880.00),  // -12 bps -> <= -8 bps thesis death
+        ),
+    ];
+
+    for (pkg, asset, token_id, direction, tl, bid, ask, surge_spot, rev_spot) in cases {
+        let mut a = load_optional_adapter(pkg)
+            .unwrap_or_else(|| panic!("expected canonical 5m specialist `{pkg}` to load"));
+        let exp = BASE_MS + 300_000;
+        let markets = vec![make_market(asset, exp)];
+        let open_spot = match asset {
+            "BTC" => dec!(100_000.00),
+            "ETH" => dec!(3_000.00),
+            _ => dec!(100.00),
+        };
+        let ts0 = BASE_MS + 30_000;
+        a.on_round(SLOT, 270, ts0);
+        let mut books = HashMap::new();
+        books.insert(
+            format!("tok-{}-up", asset.to_ascii_lowercase()),
+            make_book(
+                &format!("tok-{}-up", asset.to_ascii_lowercase()),
+                bid,
+                ask,
+                ts0,
+            ),
+        );
+        books.insert(
+            format!("tok-{}-down", asset.to_ascii_lowercase()),
+            make_book(
+                &format!("tok-{}-down", asset.to_ascii_lowercase()),
+                Decimal::ONE - ask,
+                Decimal::ONE - bid,
+                ts0,
+            ),
+        );
+        a.on_spot(&format!("{asset}:RAW"), open_spot, ts0);
+        a.on_spot(asset, open_spot, ts0);
+        feed_books(&mut a, &books, ts0);
+        let fresh0 = |t: &str| books.get(t).cloned();
+        assert!(
+            a.find_candidates(&StrategyCtx::new(&markets, SLOT, 270, ts0, &fresh0))
+                .is_empty(),
+            "{pkg}: must stay flat at open before spot displacement"
+        );
+
+        let ts1 = exp - tl * 1_000;
+        a.on_spot(&format!("{asset}:RAW"), surge_spot, ts1);
+        a.on_spot(asset, surge_spot, ts1);
+        books.insert(
+            format!("tok-{}-up", asset.to_ascii_lowercase()),
+            make_book(
+                &format!("tok-{}-up", asset.to_ascii_lowercase()),
+                bid,
+                ask,
+                ts1,
+            ),
+        );
+        feed_books(&mut a, &books, ts1);
+        let fresh1 = |t: &str| books.get(t).cloned();
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, tl, ts1, &fresh1));
+        assert_eq!(
+            cands.len(),
+            1,
+            "{pkg}: expected 1 entry candidate, got {cands:?}"
+        );
+        assert_eq!(cands[0].token_id, token_id);
+        assert!(
+            cands[0].price >= ask,
+            "{pkg}: marketable taker limit {} must cover ask {ask}",
+            cands[0].price
+        );
+
+        let held = vec![HeldPosition {
+            strategy: pkg.into(),
+            account_id: default_account_id().to_string(),
+            condition_id: format!("cond-{}", asset.to_ascii_lowercase()),
+            token_id: token_id.into(),
+            direction: direction.into(),
+            shares: "10".into(),
+            entry_price: ask.to_string(),
+            round_slot: SLOT,
+        }];
+        let ts2 = ts1 + 5_000;
+        let tl2 = (tl - 5).max(30);
+        a.on_spot(&format!("{asset}:RAW"), rev_spot, ts2);
+        a.on_spot(asset, rev_spot, ts2);
+        let _ = a.find_candidates(
+            &StrategyCtx::new(&markets, SLOT, tl2, ts2, &fresh1).with_positions(&held),
+        );
+        let exits = a.take_exit_intents();
+        assert!(
+            exits
+                .iter()
+                .any(|e| e.reason == "thesis_death_exit" && e.token_id == token_id),
+            "{pkg}: expected thesis_death_exit on reversal, got {exits:?}"
+        );
+    }
+}

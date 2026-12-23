@@ -1057,6 +1057,44 @@ pub(crate) async fn handle_account(
             })
             .await
         }
+        method::ACCOUNT_RUNTIME_SETTINGS_GET => {
+            let p: AccountRuntimeSettingsGetParams = serde_json::from_value(params)
+                .unwrap_or(AccountRuntimeSettingsGetParams { account_id: None });
+            let c = core.lock().await;
+            let id = match p.account_id.as_deref() {
+                Some(id) if !id.trim().is_empty() => AccountId::from(id.trim()),
+                _ => effective_default_account(session, c.accounts()),
+            };
+            if let Err(e) = c.accounts().require(&id) {
+                return Err(client_err(e));
+            }
+            let view = c.account_runtime_settings_view(id.as_str());
+            Ok(serde_json::to_value(view).unwrap_or(Value::Null))
+        }
+        method::ACCOUNT_RUNTIME_SETTINGS_SET => {
+            typed(params, |p: AccountRuntimeSettingsSetParams| {
+                let core = core.clone();
+                async move {
+                    let actor = match peer {
+                        PeerAuth::SameUid { uid } => format!("uid:{uid}"),
+                        _ => "uid:unknown".to_string(),
+                    };
+                    let mut c = core.lock().await;
+                    let id = match p.account_id.as_deref() {
+                        Some(id) if !id.trim().is_empty() => AccountId::from(id.trim()),
+                        _ => effective_default_account(session, c.accounts()),
+                    };
+                    let result = c.set_account_runtime_settings_persisting(
+                        id.as_str(),
+                        &p,
+                        &actor,
+                        now_ms(),
+                    )?;
+                    Ok(serde_json::to_value(result).unwrap_or(Value::Null))
+                }
+            })
+            .await
+        }
         // Routed here only from `handle_line`'s dispatch, which sends exactly
         // this family's verbs; `&str` matching needs the exhaustive arm.
         _ => unreachable!("family handler called with a verb of another family"),

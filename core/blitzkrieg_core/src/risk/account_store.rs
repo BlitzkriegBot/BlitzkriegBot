@@ -50,6 +50,16 @@ pub const AUTO_ROUTE_SETTING: &str = "strategy.auto_route";
 /// Account + per-strategy trading-window risk policy JSON.
 pub const TRADING_WINDOWS_SETTING: &str = "risk.trading_windows";
 
+/// Per-account runtime operational guardrails (SQLite-persisted; `.env` is
+/// read-only cold-boot fallback).
+pub const RUNTIME_MAX_SLIPPAGE_SETTING: &str = "runtime.max_slippage_tolerance";
+pub const RUNTIME_CLOSE_ONLY_SETTING: &str = "runtime.close_only";
+pub const RUNTIME_ENTRY_MAKER_TIMEOUT_MS_SETTING: &str = "runtime.entry_maker_timeout_ms";
+pub const RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING: &str = "runtime.max_orderbook_stale_ms";
+pub const RUNTIME_RECONCILE_INTERVAL_SECS_SETTING: &str = "runtime.reconcile_interval_secs";
+pub const RUNTIME_RECONCILE_DRIFT_PCT_SETTING: &str = "runtime.reconcile_drift_pct";
+pub const RUNTIME_RECONCILE_DRIFT_USD_SETTING: &str = "runtime.reconcile_drift_usd";
+
 /// `kernel_meta` key: Shadow Evolution on/off (process-scoped, not per-account).
 pub const SHADOW_ENABLED_META: &str = "shadow_enabled";
 /// `kernel_meta` key: Shadow Evolution unattended application on/off.

@@ -156,16 +156,36 @@ impl Core {
                 }
             }
         }
+        // Per-account close-only guardrail (SQLite `runtime.close_only`):
+        // blocks opening BUY entries while allowing SELL exits and hedge
+        // rescues.
+        if ctx.entry_gates
+            && req.side == Side::Buy
+            && !ctx.is_hedge_taker_rescue
+            && !crate::risk::is_close_intent(&req.internal_key)
+            && self.config.effective_close_only(req.account_id.as_str())
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                format!(
+                    "account_close_only: account `{}` is in close-only mode — refusing new BUY entry for {} (SELL exits remain allowed)",
+                    req.account_id, req.token_id
+                ),
+            ));
+        }
         // Entry-only adverse slippage guard: reject entries whose limit pays
         // worse than live top-of-book beyond `max_slippage_tolerance` (BUY
         // above best_ask, SELL below best_bid). Passive Maker quotes placed
         // inside or behind the spread are favorable pricing, not adverse
         // slippage. Exits and risk stop-losses are NEVER blocked here. A
         // missing or empty opposite side of the book also fails closed.
+        let effective_max_slip = self
+            .config
+            .effective_max_slippage_tolerance(req.account_id.as_str());
         if ctx.entry_gates
             && !ctx.is_hedge_taker_rescue
             && !crate::risk::is_close_intent(&req.internal_key)
-            && self.config.max_slippage_tolerance > Decimal::ZERO
+            && effective_max_slip > Decimal::ZERO
         {
             let ref_price = self
                 .books
@@ -180,7 +200,7 @@ impl Core {
                         Side::Buy => (req.price - book_price).max(Decimal::ZERO),
                         Side::Sell => (book_price - req.price).max(Decimal::ZERO),
                     };
-                    if slippage > self.config.max_slippage_tolerance {
+                    if slippage > effective_max_slip {
                         let msg = format!(
                             "entry slippage guard rejected {} ({:?}): order_price={} book_price={} diff={} > max={}",
                             req.token_id,
@@ -188,7 +208,7 @@ impl Core {
                             req.price,
                             book_price,
                             slippage,
-                            self.config.max_slippage_tolerance
+                            effective_max_slip
                         );
                         self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
                             level: blitzkrieg_market_api::AlertLevel::Warn,

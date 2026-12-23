@@ -594,6 +594,10 @@ pub struct CoreConfig {
     pub notify_dispatcher: Option<std::sync::Arc<crate::notify::NotifyDispatcher>>,
     /// Entry-only slippage hard guard (absolute price diff; 0 = disabled).
     pub max_slippage_tolerance: Decimal,
+    /// Per-account runtime operational guardrail overrides loaded from SQLite
+    /// `account_settings` (`runtime.*`). Absent fields fall back to process
+    /// cold-boot defaults.
+    pub account_runtime_settings: HashMap<String, AccountRuntimeSettings>,
     /// Live-only balance reconciliation drift thresholds.
     pub reconcile_drift: crate::sre::ReconcileDriftConfig,
     /// Production main-loop heartbeat watchdog timeout in seconds (0 = disabled).
@@ -829,6 +833,7 @@ impl Default for CoreConfig {
             maker_entry_max_drift: MAKER_ENTRY_MAX_DRIFT_DEFAULT,
             notify_dispatcher: None,
             max_slippage_tolerance: Decimal::ZERO,
+            account_runtime_settings: HashMap::new(),
             reconcile_drift: crate::sre::ReconcileDriftConfig::default(),
             watchdog_timeout_secs: 0,
             low_spec_mode: false,
@@ -880,4 +885,86 @@ impl CoreConfig {
             self.default_round_duration_sec,
         )
     }
+
+    /// Effective per-account entry slippage tolerance (SQLite override > boot env/default).
+    pub fn effective_max_slippage_tolerance(&self, account_id: &str) -> Decimal {
+        self.account_runtime_settings
+            .get(account_id)
+            .and_then(|s| s.max_slippage_tolerance)
+            .unwrap_or(self.max_slippage_tolerance)
+    }
+
+    /// Effective per-account close-only mode (SQLite override > `POLYMARKET_CLOSE_ONLY` env).
+    pub fn effective_close_only(&self, account_id: &str) -> bool {
+        if let Some(v) = self
+            .account_runtime_settings
+            .get(account_id)
+            .and_then(|s| s.close_only)
+        {
+            return v;
+        }
+        std::env::var("POLYMARKET_CLOSE_ONLY")
+            .ok()
+            .is_some_and(|raw| {
+                matches!(
+                    raw.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+    }
+
+    /// Effective per-account maker entry timeout in ms (SQLite override > boot default).
+    pub fn effective_entry_maker_timeout_ms(&self, account_id: &str) -> i64 {
+        self.account_runtime_settings
+            .get(account_id)
+            .and_then(|s| s.entry_maker_timeout_ms)
+            .unwrap_or(self.entry_maker_timeout_ms)
+    }
+
+    /// Effective per-account max orderbook staleness in ms (SQLite override > boot default).
+    pub fn effective_max_orderbook_stale_ms(&self, account_id: &str) -> i64 {
+        self.account_runtime_settings
+            .get(account_id)
+            .and_then(|s| s.max_orderbook_stale_ms)
+            .unwrap_or(self.max_orderbook_stale_ms)
+    }
+
+    /// Effective per-account reconciliation drift settings (SQLite override > boot default).
+    pub fn effective_reconcile_drift(&self, account_id: &str) -> crate::sre::ReconcileDriftConfig {
+        let mut cfg = self.reconcile_drift.clone();
+        if let Some(s) = self.account_runtime_settings.get(account_id) {
+            if let Some(v) = s.reconcile_interval_secs {
+                cfg.interval_secs = v;
+            }
+            if let Some(v) = s.reconcile_drift_pct {
+                cfg.max_drift_pct = v;
+            }
+            if let Some(v) = s.reconcile_drift_usd {
+                cfg.max_drift_usd = v;
+            }
+        }
+        cfg
+    }
+}
+
+/// Per-account runtime operational guardrail overrides persisted in SQLite
+/// `account_settings` (`runtime.*`). Any `None` field falls back to the
+/// cold-boot `.env` / compiled default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRuntimeSettings {
+    #[serde(default, with = "crate::decimal::opt")]
+    pub max_slippage_tolerance: Option<Decimal>,
+    #[serde(default)]
+    pub close_only: Option<bool>,
+    #[serde(default)]
+    pub entry_maker_timeout_ms: Option<i64>,
+    #[serde(default)]
+    pub max_orderbook_stale_ms: Option<i64>,
+    #[serde(default)]
+    pub reconcile_interval_secs: Option<u64>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub reconcile_drift_pct: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub reconcile_drift_usd: Option<Decimal>,
 }

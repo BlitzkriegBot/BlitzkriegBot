@@ -15,8 +15,8 @@ use strategy_logic::market_regime::MarketRegime;
 use tokio::sync::mpsc;
 
 use super::types::{
-    BacktestConfig, BacktestReport, Backtester, CashflowReport, FillStats, MAX_MESSAGES,
-    OrderCounts, TradeLine, TradeStats, json_decimal,
+    BacktestConfig, BacktestReport, Backtester, CashflowReport, ExitPolicyReport, FillStats,
+    MAX_MESSAGES, OrderCounts, TradeLine, TradeStats, json_decimal,
 };
 
 /// Event-driven replay driver: a real [`Core`] on a virtual clock.
@@ -644,6 +644,11 @@ impl Backtester for EventBacktester {
             fill_model: self.core.config().fill_model,
             mode: self.mode.clone(),
             fee_schedule: crate::exit_policy::fee_schedule().into(),
+            exit_policy: ExitPolicyReport::from(
+                &self
+                    .core
+                    .exit_config_for(&crate::model::default_account_id()),
+            ),
             // #388: the cash rows the core credited — read straight off the
             // stats the credit path wrote, so the report and the ledger can
             // never disagree about what was paid.

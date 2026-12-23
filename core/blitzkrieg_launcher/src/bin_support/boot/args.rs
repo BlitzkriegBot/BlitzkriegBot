@@ -829,6 +829,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         "BK_MIN_ROUND_AGE_SEC",
         DEFAULT_MIN_ROUND_AGE_SEC
     );
+    let cli_min_time_left = min_time_left;
     let min_time_left = resolve!(
         "engine.min_time_left_sec",
         min_time_left,
@@ -1347,6 +1348,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         cli_exit_trailing_min_high_pct,
         cli_exit_min_trail_pct,
         cli_exit_force_sec,
+        cli_min_time_left,
         feed_ws,
         net_check,
         replay,

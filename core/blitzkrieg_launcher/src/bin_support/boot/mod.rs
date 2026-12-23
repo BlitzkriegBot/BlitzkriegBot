@@ -117,6 +117,7 @@ pub(crate) struct Args {
     pub(crate) cli_exit_trailing_min_high_pct: Option<Decimal>,
     pub(crate) cli_exit_min_trail_pct: Option<Decimal>,
     pub(crate) cli_exit_force_sec: Option<i64>,
+    pub(crate) cli_min_time_left: Option<i64>,
     pub(crate) feed_ws: bool,
     /// `--net-check`: probe the venue's network paths, print one JSON report and
     /// exit (0 all passed / 1 any failed). Answered before any service starts,

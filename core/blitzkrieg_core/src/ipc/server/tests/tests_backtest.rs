@@ -139,3 +139,105 @@ async fn the_backtest_surface_answers_at_the_wire() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn backtest_run_uses_active_display_account_exit_policy() {
+    use rust_decimal_macros::dec;
+
+    let (core, registry, peer) = hot_reload_fixture().await;
+    {
+        let mut c = core.lock().await;
+        let custom = crate::exit_policy::ExitConfig {
+            holder_stop_pct: dec!(53),
+            stop_loss_pct: dec!(17),
+            floor_stop_price: dec!(0.19),
+            ..Default::default()
+        };
+        let display_id = c.accounts().display_id().to_string();
+        c.config_mut()
+            .positions
+            .account_exit
+            .insert(display_id, custom);
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "bk-ipc-exit-ssot-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    std::fs::create_dir_all(&dir).expect("scratch root");
+    let archive_path = dir.join("sample.jsonl");
+    let sample_event = serde_json::json!({
+        "at": 1_700_000_000_000_i64,
+        "event": {
+            "type": "spot",
+            "asset": "BTC",
+            "price": "90000",
+            "timestampMs": 1_700_000_000_000_i64
+        }
+    });
+    std::fs::write(&archive_path, format!("{sample_event}\n")).expect("write archive");
+
+    let jobs = Arc::new(crate::backtest_jobs::BacktestJobs::with_root(dir.clone()));
+    let params = serde_json::json!({
+        "archive": archive_path.to_string_lossy(),
+        "mode": "mine",
+        "strategies": [],
+    })
+    .to_string();
+    let run = rpc_jobs(
+        &core,
+        &registry,
+        &peer,
+        &jobs,
+        1,
+        method::BACKTEST_RUN,
+        &params,
+    )
+    .await;
+    assert!(run.get("error").is_none(), "backtest.run accepted: {run}");
+    let job_id = run["result"]["jobId"]
+        .as_str()
+        .expect("jobId returned")
+        .to_string();
+
+    // Poll until background blocking job finishes.
+    let mut result_doc = None;
+    for _ in 0..100 {
+        let st = rpc_jobs(
+            &core,
+            &registry,
+            &peer,
+            &jobs,
+            2,
+            method::BACKTEST_STATUS,
+            &format!(r#"{{"id":"{job_id}"}}"#),
+        )
+        .await;
+        if st["result"]["state"] == "done" {
+            result_doc = Some(st["result"]["result"].clone());
+            break;
+        }
+        assert_ne!(st["result"]["state"], "failed", "job failed: {st}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let doc = result_doc.expect("backtest job finished");
+    let ep = &doc["report"]["exitPolicy"];
+    assert_eq!(
+        ep["holderStopPct"].as_f64(),
+        Some(53.0),
+        "report uses panel holderStopPct: {ep}"
+    );
+    assert_eq!(
+        ep["stopLossPct"].as_f64(),
+        Some(17.0),
+        "report uses panel stopLossPct: {ep}"
+    );
+    assert_eq!(
+        ep["floorStopPrice"].as_f64(),
+        Some(0.19),
+        "report uses panel floorStopPrice: {ep}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

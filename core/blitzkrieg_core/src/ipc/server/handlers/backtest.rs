@@ -49,7 +49,11 @@ pub(crate) async fn handle_backtest(
                     // backtester forces the no-log replay subset).
                     let cfg = {
                         let c = core.lock().await;
-                        c.config().clone()
+                        let mut cfg = c.config().clone();
+                        let display_id = AccountId::from(c.accounts().display_id());
+                        cfg.positions.exit = c.exit_config_for(&display_id);
+                        cfg.positions.account_exit.clear();
+                        cfg
                     };
                     let id = jobs
                         .start_backtest(&cfg, p)

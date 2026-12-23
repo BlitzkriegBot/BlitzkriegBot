@@ -1,0 +1,44 @@
+{
+  "version": 2,
+  "name": "sol_xrp_conviction_drift",
+  "id": "sol_xrp_conviction_drift",
+  "description": "Dedicated SOL/XRP Late-Window Conviction Drift 5m Maker: enters passively in deep-lag (0.04-0.20) or high-conviction (0.84-0.89) bands with -15 bps spot-reversal thesis-death exit.",
+  "meta": {
+    "description": "Dedicated SOL/XRP Late-Window Conviction Drift 5m Maker: enters passively in deep-lag (0.04-0.20) or high-conviction (0.84-0.89) bands with -15 bps spot-reversal thesis-death exit.",
+    "holds_to_settlement": true,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": true
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": { "field": "tick.time_left_sec", "op": ">=", "value": 15 }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": { "field": "tick.time_left_sec", "op": "<=", "value": 180 }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": { "field": "tick.price", "op": ">=", "value": 0.04 }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": { "field": "tick.price", "op": "<=", "value": 0.89 }
+    },
+    { "id": "gate_and", "type": "logic_and", "params": {} },
+    { "id": "act_buy", "type": "action_buy", "params": { "budget_ratio": 0.05 } }
+  ],
+  "edges": [
+    { "from": "c_tl_min", "to": "gate_and", "when": true },
+    { "from": "c_tl_max", "to": "gate_and", "when": true },
+    { "from": "c_px_min", "to": "gate_and", "when": true },
+    { "from": "c_px_max", "to": "gate_and", "when": true },
+    { "from": "gate_and", "to": "act_buy", "when": true }
+  ]
+}

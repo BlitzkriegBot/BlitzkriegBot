@@ -131,4 +131,158 @@ impl Core {
             .collect();
         plane.stamp_snapshot(&snap, now_ms);
     }
+
+    /// Resolve the live asset universe that market discovery for `venue` should
+    /// poll, derived purely from configured account `assets` parameters and
+    /// `CoreConfig` defaults (zero hardcoded coin lists).
+    ///
+    /// Rules:
+    /// - Collect every account bound to `venue`, bound to a consumer venue
+    ///   whose `feed_source == venue` (e.g. `polysimulator -> polymarket`), or
+    ///   unbound (`venue == ""` in single-venue configs).
+    /// - Include every explicit asset configured on those accounts (uppercase,
+    ///   deduped, preserving order), plus any `arb_leg_config.pairs` whose leg
+    ///   uses `venue`.
+    /// - Whenever no account matches `venue`, or any matching account has an
+    ///   empty (unrestricted) `assets` list, also include `self.config.assets`
+    ///   (falling back to `self.config.spot_assets` when `config.assets` is
+    ///   empty).
+    pub fn effective_discovery_assets(&self, venue: &str) -> Vec<String> {
+        fn push_unique(out: &mut Vec<String>, raw: &str) {
+            let upper = raw.trim().to_ascii_uppercase();
+            if !upper.is_empty() && !out.iter().any(|existing| existing == &upper) {
+                out.push(upper);
+            }
+        }
+
+        let mut out: Vec<String> = Vec::new();
+        let venue_matches = |acct_venue: &str| -> bool {
+            acct_venue.is_empty()
+                || acct_venue == venue
+                || self
+                    .config
+                    .venue_feed_sources
+                    .get(acct_venue)
+                    .is_some_and(|src| src == venue)
+        };
+
+        let mut matched_accounts = 0usize;
+        let mut any_unrestricted = false;
+        for acct in self.accounts.account_list() {
+            if !venue_matches(&acct.venue) {
+                continue;
+            }
+            matched_accounts += 1;
+            if acct.assets.is_empty() {
+                any_unrestricted = true;
+            } else {
+                for a in &acct.assets {
+                    push_unique(&mut out, a);
+                }
+            }
+        }
+
+        if let Some(arb) = &self.arb_leg_config
+            && (venue_matches(&arb.leg_a_venue) || venue_matches(&arb.leg_b_venue))
+        {
+            for p in &arb.pairs {
+                push_unique(&mut out, p);
+            }
+        }
+
+        if matched_accounts == 0 || any_unrestricted || out.is_empty() {
+            let base = if !self.config.assets.is_empty() {
+                &self.config.assets
+            } else {
+                &self.config.spot_assets
+            };
+            for a in base {
+                push_unique(&mut out, a);
+            }
+        }
+
+        out
+    }
+}
+
+#[cfg(test)]
+mod discovery_assets_tests {
+    use super::*;
+    use crate::account::{Account, AccountId, AccountStatus, CredentialKeys};
+    use crate::service::CoreConfig;
+    use blitzkrieg_market_api::MarketType;
+
+    fn mk_account(id: &str, venue: &str, assets: Vec<&str>) -> Account {
+        Account {
+            id: AccountId::from(id),
+            name: id.to_string(),
+            market_type: MarketType::Prediction,
+            status: AccountStatus::Active,
+            credential_keys: CredentialKeys::default(),
+            venue: venue.to_string(),
+            trading_enabled: true,
+            strategies: Vec::new(),
+            rounds: Vec::new(),
+            assets: assets.into_iter().map(str::to_string).collect(),
+            opening_equity: None,
+            updated_at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn account_explicit_assets_override_narrow_boot_config() {
+        let mut cfg = CoreConfig::default();
+        cfg.assets = vec!["BTC".into(), "ETH".into()];
+        let mut core = Core::new(cfg);
+        core.accounts
+            .set_venue(&AccountId::from("default"), "polymarket", 1)
+            .unwrap();
+        core.accounts
+            .set_assets(
+                &AccountId::from("default"),
+                vec!["BTC".into(), "ETH".into(), "SOL".into(), "XRP".into()],
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            core.effective_discovery_assets("polymarket"),
+            vec!["BTC", "ETH", "SOL", "XRP"]
+        );
+    }
+
+    #[test]
+    fn feed_source_consumer_assets_propagate_to_upstream_venue() {
+        let mut cfg = CoreConfig::default();
+        cfg.assets = vec!["BTC".into(), "ETH".into()];
+        cfg.venue_feed_sources
+            .insert("polysimulator".into(), "polymarket".into());
+        let mut core = Core::new(cfg);
+        core.accounts
+            .set_venue(&AccountId::from("default"), "polymarket", 1)
+            .unwrap();
+        core.accounts
+            .set_assets(&AccountId::from("default"), vec!["BTC".into()], 1)
+            .unwrap();
+        core.accounts
+            .insert(mk_account("sim1", "polysimulator", vec!["sol", "xrp"]))
+            .unwrap();
+        assert_eq!(
+            core.effective_discovery_assets("polymarket"),
+            vec!["BTC", "SOL", "XRP"]
+        );
+    }
+
+    #[test]
+    fn unrestricted_account_falls_back_to_config_assets_without_hardcoding() {
+        let mut cfg = CoreConfig::default();
+        cfg.assets = vec!["DOGE".into(), "AVAX".into()];
+        let mut core = Core::new(cfg);
+        core.accounts
+            .set_venue(&AccountId::from("default"), "polymarket", 1)
+            .unwrap();
+        assert_eq!(
+            core.effective_discovery_assets("polymarket"),
+            vec!["DOGE", "AVAX"]
+        );
+    }
 }

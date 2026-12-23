@@ -115,6 +115,14 @@ pub trait MarketHost: Send + Sync {
     fn data_family_plan<'a>(&'a self, _venue: &str) -> BoxFuture<'a, DataFamilyPlan> {
         Box::pin(async { DataFamilyPlan::Unspecified })
     }
+    /// The live asset universe that discovery for `venue` should poll, derived
+    /// dynamically from configured account/core asset parameters rather than
+    /// hardcoded coin lists. Returning `None` (the default) tells the plugin
+    /// to keep its boot-time `DiscoveryConfig::assets`, preserving full
+    /// backward compatibility with existing tests and third-party hosts.
+    fn discovery_assets<'a>(&'a self, _venue: &str) -> BoxFuture<'a, Option<Vec<String>>> {
+        Box::pin(async { None })
+    }
     /// A [`DataFeed`] of the NAMED plugin registers its control handle here at
     /// start-up so later `subscribe_tokens` calls reach it (and only it).
     /// `plugin` is the market-plugin name; one control slot per name.

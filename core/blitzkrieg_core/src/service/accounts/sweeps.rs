@@ -180,6 +180,11 @@ impl Core {
                 .map(|o| (o.strategy.clone(), o.token_id.clone(), o.price));
             match self.cancel(&id, now_ms) {
                 Ok(()) => {
+                    if why == "stale_ttl" {
+                        self.stats.funnel.maker_cancel_stale_ttl += 1;
+                    } else if why == "adverse_drift" {
+                        self.stats.funnel.maker_cancel_adverse_drift += 1;
+                    }
                     if let Some((strategy, token_id, price)) = meta {
                         if !strategy.starts_with("pair_") {
                             self.live_toxicity_trackers
@@ -301,6 +306,7 @@ impl Core {
             .collect();
         for (id, strategy, side, bps, thresh_bps) in to_cancel {
             if self.cancel(&id, now_ms).is_ok() {
+                self.stats.funnel.maker_cancel_quote_fade += 1;
                 tracing::info!(
                     order = %id,
                     strategy = %strategy,
@@ -345,6 +351,13 @@ impl Core {
         else {
             return;
         };
+        if !is_close {
+            if is_maker_fill {
+                self.stats.funnel.entry_maker_fills += 1;
+            } else {
+                self.stats.funnel.entry_taker_fills += 1;
+            }
+        }
         let arrival_ask = if still_live {
             self.pending_arrival_ask.get(&d.order_id).copied()
         } else {

@@ -87,6 +87,30 @@ pub(super) struct CoreStats {
     /// Per-account signal and rejection counters so multi-account panels can
     /// slice decisions by account without mixing sibling venues.
     pub(super) by_account: std::collections::BTreeMap<String, AccountCoreStats>,
+    /// Read-only entry admission & execution funnel counters.
+    pub(super) funnel: AdmissionFunnelStats,
+}
+
+/// Read-only entry admission and resting-maker lifecycle counters inside [`CoreStats`].
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AdmissionFunnelStats {
+    pub(super) entry_attempts: u64,
+    pub(super) rejected_stage1_preflight: u64,
+    pub(super) rejected_stage2_account_venue: u64,
+    pub(super) rejected_stage3_risk_route: u64,
+    pub(super) rejected_stage4_liquidity: u64,
+    pub(super) rejected_stage5_submit: u64,
+    pub(super) entry_replayed: u64,
+    pub(super) entry_submitted_rejected: u64,
+    pub(super) entry_admitted: u64,
+    pub(super) entry_maker_fills: u64,
+    pub(super) entry_taker_fills: u64,
+    pub(super) maker_cancel_stale_ttl: u64,
+    pub(super) maker_cancel_adverse_drift: u64,
+    pub(super) maker_cancel_quote_fade: u64,
+    #[serde(skip)]
+    pub(super) funnel_summary_ticks: u64,
 }
 
 /// Per-account decision & rejection counters inside [`CoreStats`].

@@ -415,11 +415,47 @@ impl Core {
         // kernel-side fact for callers that never pass the gate (the strategy
         // engine's `Core::place`, an in-process embedder).
         let ctx = self.build_admission_context(&req, entry_gates);
-        self.stage_pre_flight_guards(&ctx, &req, now_ms)?;
-        self.stage_account_and_venue_gates(&ctx, &mut req, now_ms)?;
-        let fv_prob_for_calib = self.stage_entry_risk_and_smart_route(&ctx, &req, now_ms)?;
-        if let Some(standing) = self.stage_sell_liquidity_and_gap_fill(&ctx, &req, now_ms)? {
-            return Ok(standing);
+        let track_entry = ctx.entry_gates
+            && !ctx.is_hedge_taker_rescue
+            && !crate::risk::is_close_intent(&req.internal_key);
+        if track_entry {
+            self.stats.funnel.entry_attempts += 1;
+        }
+        if let Err(e) = self.stage_pre_flight_guards(&ctx, &req, now_ms) {
+            if track_entry {
+                self.stats.funnel.rejected_stage1_preflight += 1;
+            }
+            return Err(e);
+        }
+        if let Err(e) = self.stage_account_and_venue_gates(&ctx, &mut req, now_ms) {
+            if track_entry {
+                self.stats.funnel.rejected_stage2_account_venue += 1;
+            }
+            return Err(e);
+        }
+        let fv_prob_for_calib = match self.stage_entry_risk_and_smart_route(&ctx, &req, now_ms) {
+            Ok(v) => v,
+            Err(e) => {
+                if track_entry {
+                    self.stats.funnel.rejected_stage3_risk_route += 1;
+                }
+                return Err(e);
+            }
+        };
+        match self.stage_sell_liquidity_and_gap_fill(&ctx, &req, now_ms) {
+            Ok(Some(standing)) => {
+                if track_entry {
+                    self.stats.funnel.entry_replayed += 1;
+                }
+                return Ok(standing);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                if track_entry {
+                    self.stats.funnel.rejected_stage4_liquidity += 1;
+                }
+                return Err(e);
+            }
         }
 
         // ── Issue #185: the durable intent gate ─────────────────────────────
@@ -429,11 +465,27 @@ impl Core {
         // from the first submit's recorded result and can never reach the
         // reservation or the OME. `Open` = nothing claimed (a close, an
         // escalation, or a core with no store wired) — unchanged behaviour.
-        let intent_owned = match self.intent_gate(&req, now_ms)? {
-            IntentGate::Open => None,
-            IntentGate::Replay(outcome) => return Ok(outcome),
-            IntentGate::ReplayRefusal(err) => return Err(err),
-            IntentGate::Claimed(key) => Some(key),
+        let intent_owned = match self.intent_gate(&req, now_ms) {
+            Ok(IntentGate::Open) => None,
+            Ok(IntentGate::Replay(outcome)) => {
+                if track_entry {
+                    self.stats.funnel.entry_replayed += 1;
+                }
+                return Ok(outcome);
+            }
+            Ok(IntentGate::ReplayRefusal(err)) => {
+                if track_entry {
+                    self.stats.funnel.rejected_stage5_submit += 1;
+                }
+                return Err(err);
+            }
+            Ok(IntentGate::Claimed(key)) => Some(key),
+            Err(e) => {
+                if track_entry {
+                    self.stats.funnel.rejected_stage5_submit += 1;
+                }
+                return Err(e);
+            }
         };
 
         let id = self.new_order_id();
@@ -444,9 +496,16 @@ impl Core {
         // Reserve BUY notional up front (prevents over-commitment). E28: the
         // reservation commits cash in the REQUEST'S OWN book.
         if buy {
-            self.accounts
-                .get_mut(&req.account_id)?
-                .reserve(&id, req.price * req.size)?;
+            let reserve_res = self
+                .accounts
+                .get_mut(&req.account_id)
+                .and_then(|l| l.reserve(&id, req.price * req.size));
+            if let Err(e) = reserve_res {
+                if track_entry {
+                    self.stats.funnel.rejected_stage5_submit += 1;
+                }
+                return Err(e);
+            }
         }
 
         // #351 order lifecycle: the decision is THIS instant; the leg arrives
@@ -488,6 +547,9 @@ impl Core {
             if let Some(key) = &intent_owned {
                 self.abandon_intent(key, now_ms);
             }
+            if track_entry {
+                self.stats.funnel.rejected_stage5_submit += 1;
+            }
             return Err(e);
         }
         if let Some(ask) = arrival_ask {
@@ -518,6 +580,9 @@ impl Core {
                         },
                         now_ms,
                     );
+                }
+                if track_entry {
+                    self.stats.funnel.rejected_stage5_submit += 1;
                 }
                 return Err(e);
             }
@@ -550,6 +615,13 @@ impl Core {
         // replays exactly this (same order id, same status, same rejection).
         if let Some(key) = &intent_owned {
             self.settle_intent_ordered(key, &outcome, now_ms);
+        }
+        if track_entry {
+            if outcome.rejection.is_some() {
+                self.stats.funnel.entry_submitted_rejected += 1;
+            } else {
+                self.stats.funnel.entry_admitted += 1;
+            }
         }
         Ok(outcome)
     }

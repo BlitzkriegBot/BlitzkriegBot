@@ -638,6 +638,10 @@ pub struct EngineStatsView {
     /// change). Older cores omit the key → `false` (no claim).
     #[serde(default)]
     pub db_empty: bool,
+    /// Read-only end-to-end entry funnel counters (`luaEvaluations`, `engine`,
+    /// `admission`) emitted by `engine.stats`. Older cores omit this key.
+    #[serde(default)]
+    pub funnel: Option<serde_json::Value>,
 }
 
 /// #1059: one account's entry gate, mirroring the kernel's `accountGates`

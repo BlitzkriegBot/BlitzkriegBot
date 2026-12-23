@@ -77,6 +77,14 @@ export default defineConfig({
           if (pkg.startsWith('@vue-flow/')) return 'vue-flow'
           if (pkg.startsWith('lucide-vue-next/')) return 'icons'
           if (
+            pkg.startsWith('reka-ui/') ||
+            pkg.startsWith('tailwind-merge/') ||
+            pkg.startsWith('clsx/') ||
+            pkg.startsWith('class-variance-authority/')
+          ) {
+            return 'ui-vendor'
+          }
+          if (
             pkg.startsWith('vue/') ||
             pkg.startsWith('@vue/') ||
             pkg.startsWith('pinia/') ||

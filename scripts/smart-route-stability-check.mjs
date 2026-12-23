@@ -28,13 +28,15 @@ if (fs.existsSync(luaDir)) {
   }
 }
 
-const volObiPath = path.join(luaDir, 'volatile_obi_reversion_5m_maker', 'strategy.lua');
-if (!fs.existsSync(volObiPath)) {
-  errors.push('Missing canonical strategy: user_layer/strategies_lua/volatile_obi_reversion_5m_maker/strategy.lua');
-} else {
-  const src = fs.readFileSync(volObiPath, 'utf8');
-  if (!src.includes('7.5')) {
-    errors.push('volatile_obi_reversion_5m_maker/strategy.lua must preserve calibrated 7.5 bps 15s overshoot floor');
+for (const name of ['elevated_vol_breakout_maker', 'mined_panic_flight_winner_g1_1']) {
+  const stratPath = path.join(luaDir, name, 'strategy.lua');
+  if (!fs.existsSync(stratPath)) {
+    errors.push(`Missing canonical core strategy: user_layer/strategies_lua/${name}/strategy.lua`);
+  } else {
+    const src = fs.readFileSync(stratPath, 'utf8');
+    if (!src.includes('function bk_thesis_death')) {
+      errors.push(`${name}/strategy.lua must declare bk_thesis_death`);
+    }
   }
 }
 
@@ -44,4 +46,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log('PASS: smart-route-stability-check — 0 pair_passive strategies, calibrated V3 overshoot floor pinned.');
+console.log('PASS: smart-route-stability-check — 0 pair_passive strategies, canonical core strategies present with bk_thesis_death.');

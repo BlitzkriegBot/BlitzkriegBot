@@ -1230,8 +1230,8 @@ mod auto_route_tests {
 
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let strategies_root = manifest_dir.join("../../user_layer/strategies_lua");
-        let normal_dir = strategies_root.join("ask_exhaustion_5m_maker");
-        let alt_dir = strategies_root.join("obi_pressure_5m_maker");
+        let normal_dir = strategies_root.join("elevated_vol_breakout_maker");
+        let alt_dir = strategies_root.join("mined_panic_flight_winner_g1_1");
         assert!(
             normal_dir.is_dir() && alt_dir.is_dir(),
             "expected strategy packages under {}",
@@ -1261,16 +1261,24 @@ mod auto_route_tests {
         );
 
         let default_id = AccountId::from("default");
-        // 1. Switch to alt-only: drops `ask_exhaustion_5m_maker` and rewires overrides.
-        core.rebuild_account_scopes(&default_id, &["obi_pressure_5m_maker".to_string()], &[]);
-        // 2. Recover to `ask_exhaustion_5m_maker`: re-instantiates from disk;
+        // 1. Switch to alt-only: drops `elevated_vol_breakout_maker` and rewires overrides.
+        core.rebuild_account_scopes(
+            &default_id,
+            &["mined_panic_flight_winner_g1_1".to_string()],
+            &[],
+        );
+        // 2. Recover to `elevated_vol_breakout_maker`: re-instantiates from disk;
         //    `rebuild_account_scopes` MUST rewire `holder_stop_overrides`.
-        core.rebuild_account_scopes(&default_id, &["ask_exhaustion_5m_maker".to_string()], &[]);
+        core.rebuild_account_scopes(
+            &default_id,
+            &["elevated_vol_breakout_maker".to_string()],
+            &[],
+        );
 
         let t0 = 1_796_467_600_000i64;
         let pos = core.positions.open(
             OpenParams {
-                strategy: "ask_exhaustion_5m_maker".to_string(),
+                strategy: "elevated_vol_breakout_maker".to_string(),
                 asset: "ETH".to_string(),
                 direction: SignalDirection::Up,
                 token_id: "tok-eth-up".to_string(),
@@ -1346,7 +1354,10 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in ["ask_exhaustion_5m_maker", "obi_pressure_5m_maker"] {
+            for name in [
+                "elevated_vol_breakout_maker",
+                "mined_panic_flight_winner_g1_1",
+            ] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1358,7 +1369,7 @@ mod auto_route_tests {
             core.positions
                 .push_closed_for_test(crate::position::ClosedPosition {
                     id: format!("hft-bleed-{i}"),
-                    strategy: "obi_pressure_5m_maker".to_string(),
+                    strategy: "mined_panic_flight_winner_g1_1".to_string(),
                     asset: "XRP".to_string(),
                     direction: crate::model::SignalDirection::Up,
                     token_id: format!("tok-{i}"),
@@ -1400,12 +1411,12 @@ mod auto_route_tests {
         assert!(
             preview
                 .target_strategies
-                .contains(&"ask_exhaustion_5m_maker".to_string())
+                .contains(&"elevated_vol_breakout_maker".to_string())
         );
         assert!(
             preview
                 .target_strategies
-                .contains(&"obi_pressure_5m_maker".to_string())
+                .contains(&"mined_panic_flight_winner_g1_1".to_string())
         );
         assert!(preview.filtered_strategies.is_empty());
     }
@@ -1481,7 +1492,10 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in ["ask_exhaustion_5m_maker", "obi_pressure_5m_maker"] {
+            for name in [
+                "elevated_vol_breakout_maker",
+                "mined_panic_flight_winner_g1_1",
+            ] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1489,7 +1503,7 @@ mod auto_route_tests {
         }
         let t0 = 1_700_000_000_000_i64;
         core.lifecycle_registry.set_operator_override(
-            "ask_exhaustion_5m_maker",
+            "elevated_vol_breakout_maker",
             crate::lifecycle_gate::OperatorGateOverride {
                 force_retire: true,
                 reason: Some("test_retired".to_string()),
@@ -1497,22 +1511,19 @@ mod auto_route_tests {
             },
         );
         core.lifecycle_registry
-            .evaluate_and_apply("ask_exhaustion_5m_maker", &[], t0);
+            .evaluate_and_apply("elevated_vol_breakout_maker", &[], t0);
         core.toxic_paused_until_ms
-            .insert("obi_pressure_5m_maker".to_string(), t0 + 45_000);
+            .insert("mined_panic_flight_winner_g1_1".to_string(), t0 + 45_000);
 
         let preview = core.preview_auto_route(t0);
         assert!(preview.target_strategies.is_empty());
         assert!(preview.all_filtered_out);
         assert!(preview.filtered_strategies.iter().any(|f| {
-            f.strategy == "ask_exhaustion_5m_maker" && f.reason == "lifecycle_retired"
+            f.strategy == "elevated_vol_breakout_maker" && f.reason == "lifecycle_retired"
         }));
-        assert!(
-            preview
-                .filtered_strategies
-                .iter()
-                .any(|f| { f.strategy == "obi_pressure_5m_maker" && f.reason == "toxic_paused" })
-        );
+        assert!(preview.filtered_strategies.iter().any(|f| {
+            f.strategy == "mined_panic_flight_winner_g1_1" && f.reason == "toxic_paused"
+        }));
 
         // Clear retired + toxic states: 24h losing trades alone must NOT trigger
         // negative_ev_demoted in Auto-Route (lifecycle/graveyard owns strategy retirement).
@@ -1524,7 +1535,7 @@ mod auto_route_tests {
             core.positions
                 .push_closed_for_test(crate::position::ClosedPosition {
                     id: format!("c-diag-{i}"),
-                    strategy: "obi_pressure_5m_maker".to_string(),
+                    strategy: "mined_panic_flight_winner_g1_1".to_string(),
                     asset: "BTC".to_string(),
                     direction: crate::model::SignalDirection::Up,
                     token_id: format!("tok-d-{i}"),
@@ -1562,12 +1573,12 @@ mod auto_route_tests {
         assert!(
             preview2
                 .target_strategies
-                .contains(&"ask_exhaustion_5m_maker".to_string())
+                .contains(&"elevated_vol_breakout_maker".to_string())
         );
         assert!(
             preview2
                 .target_strategies
-                .contains(&"obi_pressure_5m_maker".to_string())
+                .contains(&"mined_panic_flight_winner_g1_1".to_string())
         );
         assert!(preview2.filtered_strategies.is_empty());
     }

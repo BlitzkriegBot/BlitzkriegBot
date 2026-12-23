@@ -898,6 +898,70 @@ pub const ACCOUNT_ASSETS_SET_NOTE: &str = "replaces the account's subscribed tra
      open positions in the removed assets refuses the WHOLE write; re-read at \
      next boot";
 
+// ── per-account runtime operational guardrails — account.runtime_settings.* ──
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRuntimeSettingsGetParams {
+    #[serde(default)]
+    pub account_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRuntimeSettingsView {
+    pub account_id: String,
+    #[serde(with = "crate::decimal")]
+    pub max_slippage_tolerance: Decimal,
+    pub close_only: bool,
+    pub entry_maker_timeout_ms: i64,
+    pub max_orderbook_stale_ms: i64,
+    pub reconcile_interval_secs: u64,
+    #[serde(with = "crate::decimal")]
+    pub reconcile_drift_pct: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub reconcile_drift_usd: Decimal,
+    pub persisted: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRuntimeSettingsSetParams {
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub max_slippage_tolerance: Option<Decimal>,
+    #[serde(default)]
+    pub close_only: Option<bool>,
+    #[serde(default)]
+    pub entry_maker_timeout_ms: Option<i64>,
+    #[serde(default)]
+    pub max_orderbook_stale_ms: Option<i64>,
+    #[serde(default)]
+    pub reconcile_interval_secs: Option<u64>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub reconcile_drift_pct: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub reconcile_drift_usd: Option<Decimal>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRuntimeSettingsSetResult {
+    pub settings: AccountRuntimeSettingsView,
+    pub persisted: bool,
+    pub at_ms: i64,
+    pub actor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub note: &'static str,
+}
+
+pub const ACCOUNT_RUNTIME_SETTINGS_SET_NOTE: &str = "persisted to SQLite account_settings (runtime.*), \
+     hot-applied in memory for this account; .env remains a read-only cold-boot fallback";
+
 // ── 跨所套利弹窗 v2 — arb.config.set / arb.config.get ────────────────────────
 
 /// `arb.config.set` params (the frozen Wire contract v1): two DISTINCT

@@ -147,7 +147,11 @@ impl Core {
     ) -> Result<(), String> {
         use crate::risk::account_store::{
             MAX_POSITIONS_SETTING, MAX_SHARES_SETTING, MIN_SHARES_SETTING, ROUND_DURATION_SETTING,
-            SIZE_PCT_SETTING, STRATEGIES_SETTING, TRADING_ASSETS_SETTING, TRADING_WINDOWS_SETTING,
+            RUNTIME_CLOSE_ONLY_SETTING, RUNTIME_ENTRY_MAKER_TIMEOUT_MS_SETTING,
+            RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING, RUNTIME_MAX_SLIPPAGE_SETTING,
+            RUNTIME_RECONCILE_DRIFT_PCT_SETTING, RUNTIME_RECONCILE_DRIFT_USD_SETTING,
+            RUNTIME_RECONCILE_INTERVAL_SECS_SETTING, SIZE_PCT_SETTING, STRATEGIES_SETTING,
+            TRADING_ASSETS_SETTING, TRADING_WINDOWS_SETTING,
         };
         let settings = db
             .load_settings()
@@ -526,6 +530,115 @@ impl Core {
                     ),
                 }
             }
+            // Per-account runtime operational guardrails (`runtime.*`).
+            {
+                let mut rt = self
+                    .config
+                    .account_runtime_settings
+                    .get(&account_id_owned)
+                    .cloned()
+                    .unwrap_or_default();
+                let mut any_rt = false;
+                if let Some(raw) = keys.get(RUNTIME_MAX_SLIPPAGE_SETTING) {
+                    if let Ok(v) = raw.trim().parse::<Decimal>()
+                        && v >= Decimal::ZERO
+                    {
+                        rt.max_slippage_tolerance = Some(v);
+                        any_rt = true;
+                        if account_id.as_str() == default_id.as_str() {
+                            self.config.max_slippage_tolerance = v;
+                        }
+                    } else {
+                        tracing::warn!(account = %account_id, value = %raw, "account_settings runtime.max_slippage_tolerance invalid — ignored");
+                    }
+                }
+                if let Some(raw) = keys.get(RUNTIME_CLOSE_ONLY_SETTING) {
+                    match raw.trim().to_ascii_lowercase().as_str() {
+                        "1" | "true" | "on" | "yes" => {
+                            rt.close_only = Some(true);
+                            any_rt = true;
+                        }
+                        "0" | "false" | "off" | "no" => {
+                            rt.close_only = Some(false);
+                            any_rt = true;
+                        }
+                        _ => {
+                            tracing::warn!(account = %account_id, value = %raw, "account_settings runtime.close_only invalid — ignored")
+                        }
+                    }
+                }
+                if let Some(raw) = keys.get(RUNTIME_ENTRY_MAKER_TIMEOUT_MS_SETTING) {
+                    if let Ok(v) = raw.trim().parse::<i64>()
+                        && (0..=600_000).contains(&v)
+                    {
+                        rt.entry_maker_timeout_ms = Some(v);
+                        any_rt = true;
+                        if account_id.as_str() == default_id.as_str() {
+                            self.config.entry_maker_timeout_ms = v;
+                        }
+                    } else {
+                        tracing::warn!(account = %account_id, value = %raw, "account_settings runtime.entry_maker_timeout_ms invalid — ignored");
+                    }
+                }
+                if let Some(raw) = keys.get(RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING) {
+                    if let Ok(v) = raw.trim().parse::<i64>()
+                        && (0..=600_000).contains(&v)
+                    {
+                        rt.max_orderbook_stale_ms = Some(v);
+                        any_rt = true;
+                        if account_id.as_str() == default_id.as_str() {
+                            self.config.max_orderbook_stale_ms = v;
+                        }
+                    } else {
+                        tracing::warn!(account = %account_id, value = %raw, "account_settings runtime.max_orderbook_stale_ms invalid — ignored");
+                    }
+                }
+                if let Some(raw) = keys.get(RUNTIME_RECONCILE_INTERVAL_SECS_SETTING) {
+                    if let Ok(v) = raw.trim().parse::<u64>()
+                        && v <= 86_400
+                    {
+                        rt.reconcile_interval_secs = Some(v);
+                        any_rt = true;
+                        if account_id.as_str() == default_id.as_str() {
+                            self.config.reconcile_drift.interval_secs = v;
+                        }
+                    } else {
+                        tracing::warn!(account = %account_id, value = %raw, "account_settings runtime.reconcile_interval_secs invalid — ignored");
+                    }
+                }
+                if let Some(raw) = keys.get(RUNTIME_RECONCILE_DRIFT_PCT_SETTING) {
+                    if let Ok(v) = raw.trim().parse::<Decimal>()
+                        && v >= Decimal::ZERO
+                        && v <= Decimal::ONE
+                    {
+                        rt.reconcile_drift_pct = Some(v);
+                        any_rt = true;
+                        if account_id.as_str() == default_id.as_str() {
+                            self.config.reconcile_drift.max_drift_pct = v;
+                        }
+                    } else {
+                        tracing::warn!(account = %account_id, value = %raw, "account_settings runtime.reconcile_drift_pct invalid — ignored");
+                    }
+                }
+                if let Some(raw) = keys.get(RUNTIME_RECONCILE_DRIFT_USD_SETTING) {
+                    if let Ok(v) = raw.trim().parse::<Decimal>()
+                        && v >= Decimal::ZERO
+                    {
+                        rt.reconcile_drift_usd = Some(v);
+                        any_rt = true;
+                        if account_id.as_str() == default_id.as_str() {
+                            self.config.reconcile_drift.max_drift_usd = v;
+                        }
+                    } else {
+                        tracing::warn!(account = %account_id, value = %raw, "account_settings runtime.reconcile_drift_usd invalid — ignored");
+                    }
+                }
+                if any_rt {
+                    self.config
+                        .account_runtime_settings
+                        .insert(account_id_owned.clone(), rt);
+                }
+            }
         }
         // Align SpotPanicGuard's process-level auto-route flag with persisted
         // per-account `strategy.auto_route` rows so disabling auto-route
@@ -544,6 +657,214 @@ impl Core {
         });
         self.spot_panic_guard.set_auto_route(any_auto_route_on);
         Ok(())
+    }
+
+    /// Read one account's effective runtime operational guardrails
+    /// (SQLite `account_settings` override > cold-boot `.env`/default).
+    pub fn account_runtime_settings_view(
+        &self,
+        account_id: &str,
+    ) -> crate::schema::AccountRuntimeSettingsView {
+        let drift = self.config.effective_reconcile_drift(account_id);
+        crate::schema::AccountRuntimeSettingsView {
+            account_id: account_id.to_string(),
+            max_slippage_tolerance: self.config.effective_max_slippage_tolerance(account_id),
+            close_only: self.config.effective_close_only(account_id),
+            entry_maker_timeout_ms: self.config.effective_entry_maker_timeout_ms(account_id),
+            max_orderbook_stale_ms: self.config.effective_max_orderbook_stale_ms(account_id),
+            reconcile_interval_secs: drift.interval_secs,
+            reconcile_drift_pct: drift.max_drift_pct,
+            reconcile_drift_usd: drift.max_drift_usd,
+            persisted: self.store.is_some(),
+        }
+    }
+
+    /// Validate, persist (`account_settings` `runtime.*` rows), and hot-apply
+    /// per-account runtime operational guardrails without restart.
+    pub fn set_account_runtime_settings_persisting(
+        &mut self,
+        account_id: &str,
+        params: &crate::schema::AccountRuntimeSettingsSetParams,
+        actor: &str,
+        at_ms: i64,
+    ) -> CoreResult<crate::schema::AccountRuntimeSettingsSetResult> {
+        use crate::risk::account_store::{
+            RUNTIME_CLOSE_ONLY_SETTING, RUNTIME_ENTRY_MAKER_TIMEOUT_MS_SETTING,
+            RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING, RUNTIME_MAX_SLIPPAGE_SETTING,
+            RUNTIME_RECONCILE_DRIFT_PCT_SETTING, RUNTIME_RECONCILE_DRIFT_USD_SETTING,
+            RUNTIME_RECONCILE_INTERVAL_SECS_SETTING,
+        };
+        let id = blitzkrieg_market_api::AccountId::from(account_id);
+        self.accounts.require(&id)?;
+
+        if params.max_slippage_tolerance.is_none()
+            && params.close_only.is_none()
+            && params.entry_maker_timeout_ms.is_none()
+            && params.max_orderbook_stale_ms.is_none()
+            && params.reconcile_interval_secs.is_none()
+            && params.reconcile_drift_pct.is_none()
+            && params.reconcile_drift_usd.is_none()
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                "account.runtime_settings.set requires at least one setting field",
+            ));
+        }
+
+        if let Some(v) = params.max_slippage_tolerance
+            && (v < Decimal::ZERO || v > Decimal::ONE)
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!("maxSlippageTolerance must be in [0, 1], got {v}"),
+            ));
+        }
+        if let Some(v) = params.entry_maker_timeout_ms
+            && !(0..=600_000).contains(&v)
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!("entryMakerTimeoutMs must be in [0, 600000], got {v}"),
+            ));
+        }
+        if let Some(v) = params.max_orderbook_stale_ms
+            && !(0..=600_000).contains(&v)
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!("maxOrderbookStaleMs must be in [0, 600000], got {v}"),
+            ));
+        }
+        if let Some(v) = params.reconcile_interval_secs
+            && v > 86_400
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!("reconcileIntervalSecs must be in [0, 86400], got {v}"),
+            ));
+        }
+        if let Some(v) = params.reconcile_drift_pct
+            && (v < Decimal::ZERO || v > Decimal::ONE)
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!("reconcileDriftPct must be in [0, 1], got {v}"),
+            ));
+        }
+        if let Some(v) = params.reconcile_drift_usd
+            && v < Decimal::ZERO
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!("reconcileDriftUsd must be >= 0, got {v}"),
+            ));
+        }
+
+        let mut persisted = false;
+        if let Some(store) = self.store.as_deref() {
+            let scope = crate::store::AccountScope::new(&id);
+            let mut put = |key: &str, val: String| -> CoreResult<()> {
+                let out = store.put_setting(scope, key, Some(&val)).map_err(|e| {
+                    CoreError::new(
+                        CoreErrorCode::Internal,
+                        format!("account.runtime_settings.set: store write `{key}` failed ({e})"),
+                    )
+                })?;
+                if matches!(out, crate::store::WriteOutcome::Persisted) {
+                    persisted = true;
+                }
+                Ok(())
+            };
+            if let Some(v) = params.max_slippage_tolerance {
+                put(RUNTIME_MAX_SLIPPAGE_SETTING, v.to_string())?;
+            }
+            if let Some(v) = params.close_only {
+                put(
+                    RUNTIME_CLOSE_ONLY_SETTING,
+                    if v { "1" } else { "0" }.to_string(),
+                )?;
+            }
+            if let Some(v) = params.entry_maker_timeout_ms {
+                put(RUNTIME_ENTRY_MAKER_TIMEOUT_MS_SETTING, v.to_string())?;
+            }
+            if let Some(v) = params.max_orderbook_stale_ms {
+                put(RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING, v.to_string())?;
+            }
+            if let Some(v) = params.reconcile_interval_secs {
+                put(RUNTIME_RECONCILE_INTERVAL_SECS_SETTING, v.to_string())?;
+            }
+            if let Some(v) = params.reconcile_drift_pct {
+                put(RUNTIME_RECONCILE_DRIFT_PCT_SETTING, v.to_string())?;
+            }
+            if let Some(v) = params.reconcile_drift_usd {
+                put(RUNTIME_RECONCILE_DRIFT_USD_SETTING, v.to_string())?;
+            }
+        }
+
+        let entry = self
+            .config
+            .account_runtime_settings
+            .entry(account_id.to_string())
+            .or_default();
+        let default_id = crate::model::default_account_id();
+        let is_default = account_id == default_id.as_str();
+        if let Some(v) = params.max_slippage_tolerance {
+            entry.max_slippage_tolerance = Some(v);
+            if is_default {
+                self.config.max_slippage_tolerance = v;
+            }
+        }
+        if let Some(v) = params.close_only {
+            entry.close_only = Some(v);
+        }
+        if let Some(v) = params.entry_maker_timeout_ms {
+            entry.entry_maker_timeout_ms = Some(v);
+            if is_default {
+                self.config.entry_maker_timeout_ms = v;
+            }
+        }
+        if let Some(v) = params.max_orderbook_stale_ms {
+            entry.max_orderbook_stale_ms = Some(v);
+            if is_default {
+                self.config.max_orderbook_stale_ms = v;
+            }
+        }
+        if let Some(v) = params.reconcile_interval_secs {
+            entry.reconcile_interval_secs = Some(v);
+            if is_default {
+                self.config.reconcile_drift.interval_secs = v;
+            }
+        }
+        if let Some(v) = params.reconcile_drift_pct {
+            entry.reconcile_drift_pct = Some(v);
+            if is_default {
+                self.config.reconcile_drift.max_drift_pct = v;
+            }
+        }
+        if let Some(v) = params.reconcile_drift_usd {
+            entry.reconcile_drift_usd = Some(v);
+            if is_default {
+                self.config.reconcile_drift.max_drift_usd = v;
+            }
+        }
+
+        tracing::info!(
+            target: "risk",
+            account = %account_id,
+            actor = %actor,
+            persisted,
+            reason = params.reason.as_deref().unwrap_or(""),
+            "account runtime settings updated"
+        );
+
+        Ok(crate::schema::AccountRuntimeSettingsSetResult {
+            settings: self.account_runtime_settings_view(account_id),
+            persisted,
+            at_ms,
+            actor: actor.to_string(),
+            reason: params.reason.clone(),
+            note: crate::schema::ACCOUNT_RUNTIME_SETTINGS_SET_NOTE,
+        })
     }
 
     /// True when a durable per-account store is open. `false` = env fallback.

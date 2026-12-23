@@ -1445,29 +1445,7 @@ impl Core {
                         .get(pos.account_id.as_str())
                         .unwrap_or(&self.config.positions.exit);
                     if acct_exit.stop_require_spot_flip {
-                        let dur_sec = self.position_eff_round_sec(pos.account_id.as_str(), &pos);
-                        let strike = self.fair_value_engine.strike_for_round(
-                            &pos.asset,
-                            dur_sec,
-                            pos.round_slot,
-                            now_ms,
-                        );
-                        let spot_confirmed = self.engine.as_ref().and_then(|e| {
-                            let momentum = e.spot_moved_against(&pos.asset, pos.direction, now_ms);
-                            let strike_crossed = strike.and_then(|k| {
-                                e.spot_against_strike_sustained(
-                                    &pos.asset,
-                                    pos.direction,
-                                    k,
-                                    now_ms,
-                                )
-                            });
-                            match (momentum, strike_crossed) {
-                                (Some(true), _) | (_, Some(true)) => Some(true),
-                                (Some(false), _) | (_, Some(false)) => Some(false),
-                                (None, None) => None,
-                            }
-                        });
+                        let spot_confirmed = self.spot_confirmed_against_position(&pos, now_ms);
                         // Catastrophic-loss bypass: never let `stop_require_spot_flip`
                         // ride a genuine near-zero collapse to -100% when the book
                         // spread is healthy and the grace period has elapsed.
@@ -1598,6 +1576,171 @@ impl Core {
                         use_maker: false,
                         exit_price: None,
                         internal_key: exit_intent_key("exit", pos, "CounterConsensusStop"),
+                        strategy: pos.strategy.clone(),
+                        asset: pos.asset.clone(),
+                        direction: pos.direction.as_str().to_string(),
+                        account_id: pos.account_id.clone(),
+                        close_shares: None,
+                    });
+                }
+            }
+
+            // Spot-confirmed wide-spread stop-loss rescue overlay:
+            // When underlying CEX spot independently confirms an adverse move
+            // or strike crossing, Polymarket spreads naturally widen beyond
+            // `stop_max_spread` (default 0.05), deadlocking both direct
+            // StopLoss and synthetic opposite-leg hedge-exit until extreme
+            // drawdown. Relaxing the spread cap ONLY under spot confirmation
+            // preserves strict thin-book wick filtering while cutting tail
+            // bleed at the configured panel stop threshold.
+            if crate::exit_policy::spot_confirmed_stop_spread_relax_enabled() {
+                let open_snapshot = self.positions.open_positions().to_vec();
+                for pos in &open_snapshot {
+                    if has_job.contains(&pos.id)
+                        || pos.shares <= Decimal::ZERO
+                        || pos.entry_price <= Decimal::ZERO
+                        || crate::position::is_hedge_strategy(&pos.strategy)
+                        || pos.strategy.starts_with("pair_")
+                        || self
+                            .engine
+                            .as_ref()
+                            .is_some_and(|e| e.strategy_atomic_batch(&pos.strategy))
+                        || self.is_already_paired_hedge_exit_position(pos)
+                        || self
+                            .ome
+                            .live_for(&pos.token_id, Side::Sell)
+                            .into_iter()
+                            .any(|o| o.status.is_live() && o.account_id == pos.account_id)
+                    {
+                        continue;
+                    }
+                    let is_pair_leg = open_snapshot.iter().any(|other| {
+                        other.id != pos.id
+                            && other.account_id == pos.account_id
+                            && other.condition_id == pos.condition_id
+                    });
+                    if is_pair_leg {
+                        continue;
+                    }
+                    let pos_cfg = self.positions.effective_exit_config_for(pos);
+                    if pos_cfg.stop_loss_pct <= Decimal::ZERO
+                        || pos_cfg.stop_max_spread <= Decimal::ZERO
+                    {
+                        continue;
+                    }
+                    let hold_sec = (now_ms.saturating_sub(pos.entered_at_ms)) / 1_000;
+                    if hold_sec < pos_cfg.exit_grace_sec {
+                        continue;
+                    }
+                    if pos.expires_at_ms > 0 && now_ms >= pos.expires_at_ms {
+                        continue;
+                    }
+                    let tl_sec = if pos.expires_at_ms > 0 {
+                        (pos.expires_at_ms - now_ms) / 1_000
+                    } else {
+                        i64::MAX
+                    };
+                    if pos_cfg.stop_min_time_left_sec > 0 && tl_sec < pos_cfg.stop_min_time_left_sec
+                    {
+                        continue;
+                    }
+                    let Some(book) = self.books.get(&pos.token_id) else {
+                        continue;
+                    };
+                    let view = crate::exit_policy::BookView::from_book(book, book.received_ms);
+                    if !crate::exit_policy::book_is_fresh(&view, now_ms, &pos_cfg) {
+                        continue;
+                    }
+                    let spread = if view.has_asks && view.has_bids {
+                        view.best_ask - view.best_bid
+                    } else if view.has_asks {
+                        view.best_ask
+                    } else {
+                        Decimal::ZERO
+                    };
+                    // Only intervene when `stop_max_spread` (or hollow bids)
+                    // actually blocked the regular stop ladder.
+                    if view.has_bids && spread <= pos_cfg.stop_max_spread {
+                        continue;
+                    }
+                    let panic_max_spread = crate::exit_policy::spot_confirmed_panic_max_spread(
+                        pos_cfg.stop_max_spread,
+                    );
+                    let spread_bounded = view.has_bids
+                        && view.best_bid > Decimal::ZERO
+                        && view.has_asks
+                        && spread <= panic_max_spread;
+                    let partner_ask = if pos_cfg.hedge_exit_enabled {
+                        self.resolve_partner_token_for_position(pos)
+                            .and_then(|ptok| {
+                                let pb = self.books.get(&ptok)?;
+                                let pview =
+                                    crate::exit_policy::BookView::from_book(pb, pb.received_ms);
+                                if pview.has_asks
+                                    && pview.best_ask > Decimal::ZERO
+                                    && pview.best_ask < Decimal::ONE
+                                    && pos.entry_price + pview.best_ask
+                                        <= crate::exit_policy::DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST
+                                    && crate::exit_policy::book_is_fresh(&pview, now_ms, &pos_cfg)
+                                {
+                                    Some(pview.best_ask)
+                                } else {
+                                    None
+                                }
+                            })
+                    } else {
+                        None
+                    };
+                    if !spread_bounded && partner_ask.is_none() {
+                        continue;
+                    }
+                    let judge_px = if view.has_bids && view.mid_price > Decimal::ZERO {
+                        view.mid_price
+                    } else if view.best_bid > Decimal::ZERO {
+                        view.best_bid
+                    } else if let Some(p_ask) = partner_ask {
+                        (Decimal::ONE - p_ask).max(Decimal::ZERO)
+                    } else {
+                        continue;
+                    };
+                    let pnl_pct = crate::exit_policy::pnl_pct(judge_px, pos.entry_price);
+                    if pnl_pct > -pos_cfg.stop_loss_pct {
+                        continue;
+                    }
+                    if self.spot_confirmed_against_position(pos, now_ms) != Some(true) {
+                        continue;
+                    }
+                    let exec_px = if view.best_bid > Decimal::ZERO {
+                        view.best_bid
+                    } else {
+                        rust_decimal_macros::dec!(0.01)
+                    };
+                    tracing::warn!(
+                        target: "exit",
+                        position_id = %pos.id,
+                        strategy = %pos.strategy,
+                        asset = %pos.asset,
+                        direction = pos.direction.as_str(),
+                        entry_price = %pos.entry_price,
+                        best_bid = %view.best_bid,
+                        best_ask = %view.best_ask,
+                        spread = %spread,
+                        judge_px = %judge_px,
+                        pnl_pct = %pnl_pct,
+                        stop_pct = %pos_cfg.stop_loss_pct,
+                        partner_hedgeable = partner_ask.is_some(),
+                        "spot-confirmed wide-spread stop-loss triggered (bypassed spread deadlock)"
+                    );
+                    has_job.insert(pos.id.clone());
+                    jobs.push(ExitJob {
+                        position_id: pos.id.clone(),
+                        token: pos.token_id.clone(),
+                        condition_id: pos.condition_id.clone(),
+                        price: exec_px,
+                        reason: ExitReason::StopLoss,
+                        use_maker: false,
+                        exit_price: None,
+                        internal_key: exit_intent_key("exit", pos, "SpotConfirmedWideStop"),
                         strategy: pos.strategy.clone(),
                         asset: pos.asset.clone(),
                         direction: pos.direction.as_str().to_string(),
@@ -1865,6 +2008,31 @@ impl Core {
             self.sync_hedge_exit_makers(now_ms);
         }
         Ok(())
+    }
+
+    /// Check whether underlying CEX spot independently confirms an adverse move
+    /// (sustained momentum against direction or sustained crossing of round
+    /// strike) for `pos`.
+    fn spot_confirmed_against_position(
+        &self,
+        pos: &crate::position::OpenPosition,
+        now_ms: i64,
+    ) -> Option<bool> {
+        let dur_sec = self.position_eff_round_sec(pos.account_id.as_str(), pos);
+        let strike =
+            self.fair_value_engine
+                .strike_for_round(&pos.asset, dur_sec, pos.round_slot, now_ms);
+        self.engine.as_ref().and_then(|e| {
+            let momentum = e.spot_moved_against(&pos.asset, pos.direction, now_ms);
+            let strike_crossed = strike.and_then(|k| {
+                e.spot_against_strike_sustained(&pos.asset, pos.direction, k, now_ms)
+            });
+            match (momentum, strike_crossed) {
+                (Some(true), _) | (_, Some(true)) => Some(true),
+                (Some(false), _) | (_, Some(false)) => Some(false),
+                (None, None) => None,
+            }
+        })
     }
 
     /// Catastrophic-loss bypass for `ExitConfig::stop_require_spot_flip`:

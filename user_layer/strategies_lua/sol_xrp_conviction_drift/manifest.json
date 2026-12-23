@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "32fef181d5e88ba8acee69fdb903fccb77aff9c26f862548557abfa2ebb3b4dd",
+  "sha256": "02f4a20864cafed3b2b3d9c488459483c00e272ff8de9fc13b8f909099c19dbe",
   "author": "BlitzkriegBot",
   "description": "Dedicated SOL/XRP Late-Window Conviction Drift 5m Maker: enters passively in deep-lag (0.04-0.20) or high-conviction (0.84-0.89) bands with -15 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
@@ -44,7 +44,7 @@
     },
     "min_sop_hi": {
       "type": "decimal",
-      "default": "12.0",
+      "default": "15.0",
       "min": "5.0",
       "max": "60.0"
     },
@@ -90,6 +90,12 @@
       "min": "0.01",
       "max": "0.15"
     },
+    "min_sr15": {
+      "type": "decimal",
+      "default": "1.0",
+      "min": "-50.0",
+      "max": "40.0"
+    },
     "retry_ms": {
       "type": "int",
       "default": "20000",
@@ -110,7 +116,7 @@
     },
     "td_rev_bps": {
       "type": "decimal",
-      "default": "-15.0",
+      "default": "-10.0",
       "min": "-60.0",
       "max": "-5.0"
     }

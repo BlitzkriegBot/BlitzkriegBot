@@ -19,6 +19,7 @@ pub const HIGH_VOL_WEIGHT_CAP: Decimal = dec!(0.60);
 pub const EXCLUDED_NEGATIVE_EV_STRATEGIES: &[&str] = &[
     "obi_velocity_5m_passive_maker",
     "volatile_obi_reversion_5m_maker",
+    "sol_xrp_conviction_drift",
 ];
 
 /// Static policy row for one [`MarketPattern`].
@@ -61,8 +62,8 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_velocity_5m_maker",
             "ask_exhaustion_5m_maker",
             "mined_panic_flight_winner_g1_1",
-            "sol_xrp_conviction_drift",
             "sol_xrp_late_confirm_taker",
+            "btc_vol_breakout_5m_taker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.85),
@@ -78,8 +79,9 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "mined_panic_flight_winner_g1_1",
-            "sol_xrp_conviction_drift",
             "sol_xrp_late_confirm_taker",
+            "z_drift_mid_5m_taker",
+            "btc_vol_breakout_5m_taker",
             "spot_pm_lead_lag",
             "late_spot_drift",
         ],
@@ -96,7 +98,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "ask_exhaustion_5m_maker",
             "elevated_vol_breakout_maker",
             "mined_panic_flight_winner_g1_1",
-            "sol_xrp_conviction_drift",
             "sol_xrp_late_confirm_taker",
         ],
         blocked_strategies: &[],
@@ -113,8 +114,9 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "ask_exhaustion_5m_maker",
             "elevated_vol_breakout_maker",
             "mined_panic_flight_winner_g1_1",
-            "sol_xrp_conviction_drift",
             "sol_xrp_late_confirm_taker",
+            "z_drift_mid_5m_taker",
+            "btc_vol_breakout_5m_taker",
             "spot_pm_lead_lag",
         ],
         blocked_strategies: &[],
@@ -128,7 +130,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "mined_panic_flight_winner_g1_1",
-            "sol_xrp_conviction_drift",
             "sol_xrp_late_confirm_taker",
         ],
         blocked_strategies: &[],
@@ -146,8 +147,8 @@ pub const HIGH_VOL_ALLOWED_STRATEGIES: &[&str] = &[
     "obi_velocity_5m_maker",
     "elevated_vol_breakout_maker",
     "mined_panic_flight_winner_g1_1",
-    "sol_xrp_conviction_drift",
     "sol_xrp_late_confirm_taker",
+    "btc_vol_breakout_5m_taker",
 ];
 
 /// Lookup the static [`PatternPolicySpec`] for `pattern`.
@@ -177,6 +178,7 @@ pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
     match strategy {
         "spot_pm_lead_lag" => dec!(0.60),
         "late_spot_drift" => dec!(0.65),
+        "sol_xrp_conviction_drift" => dec!(0.50),
         _ => Decimal::ONE,
     }
 }
@@ -402,8 +404,8 @@ mod tests {
         let core_four = [
             "elevated_vol_breakout_maker",
             "mined_panic_flight_winner_g1_1",
-            "sol_xrp_conviction_drift",
             "sol_xrp_late_confirm_taker",
+            "btc_vol_breakout_5m_taker",
         ];
         for s in core_four {
             assert!(SpotPanicGuard::is_canonical_managed_strategy(s));

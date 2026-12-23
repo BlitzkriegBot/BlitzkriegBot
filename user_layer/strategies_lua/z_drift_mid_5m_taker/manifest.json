@@ -1,0 +1,94 @@
+{
+  "name": "z_drift_mid_5m_taker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "18e764e8f6d2bd03c657d6fa2e9fb85aeb76f77ca214d7b8c0f7ac218ba69071",
+  "author": "BlitzkriegBot",
+  "description": "Volatility-Normalized Brownian Z-Score Mid-Band 5m Taker: captures high-payoff 0.60-0.78 drift across BTC/ETH/SOL/XRP (|z| >= 1.15, tl 25-160s) with -6 bps spot-reversal thesis-death exit.",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 25
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "15",
+      "max": "240"
+    },
+    "max_tl": {
+      "type": "int",
+      "default": "160",
+      "min": "40",
+      "max": "280"
+    },
+    "min_z": {
+      "type": "decimal",
+      "default": "1.30",
+      "min": "0.60",
+      "max": "4.00"
+    },
+    "min_sop": {
+      "type": "decimal",
+      "default": "5.0",
+      "min": "2.0",
+      "max": "40.0"
+    },
+    "min_mom": {
+      "type": "decimal",
+      "default": "1.5",
+      "min": "-50.0",
+      "max": "40.0"
+    },
+    "vol_floor_bps": {
+      "type": "decimal",
+      "default": "10.0",
+      "min": "4.0",
+      "max": "50.0"
+    },
+    "max_v3": {
+      "type": "decimal",
+      "default": "180.0",
+      "min": "30.0",
+      "max": "400.0"
+    },
+    "px_min": {
+      "type": "decimal",
+      "default": "0.60",
+      "min": "0.45",
+      "max": "0.85"
+    },
+    "px_max": {
+      "type": "decimal",
+      "default": "0.78",
+      "min": "0.55",
+      "max": "0.94"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.01",
+      "max": "0.12"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "10",
+      "max": "120"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-6.0",
+      "min": "-40.0",
+      "max": "-2.0"
+    }
+  }
+}

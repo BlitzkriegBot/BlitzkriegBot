@@ -209,6 +209,15 @@ local function fmt_px(v)
     return string.format("%.2f", c)
 end
 
+local function marketable_taker_px(ba, px_max)
+    local ceil_c = math.ceil(ba * 100.0 - 1e-9) / 100.0
+    local lim = ceil_c + 0.01
+    if lim > px_max then lim = px_max end
+    if lim < 0.01 then lim = 0.01 end
+    if lim > 0.99 then lim = 0.99 end
+    return string.format("%.2f", lim)
+end
+
 local function read_spot_num(sym)
     if bk.spot == nil then return nil end
     local s = bk.spot(sym)
@@ -355,7 +364,7 @@ function bk_evaluate()
                                             filled_cond[cid] = true
                                             out.entries[#out.entries + 1] = {
                                                 token = tok,
-                                                price = fmt_px(ba),
+                                                price = marketable_taker_px(ba, px_max),
                                                 reason = "late-taker-sol-xrp",
                                             }
                                         end
@@ -377,7 +386,7 @@ function bk_thesis_death(h)
     end
     local params = bk.params() or {}
     local td_min_tl = int_param_num(params, "td_min_tl", 25)
-    local td_rev_bps = num_param(params, "td_rev_bps", -20.0)
+    local td_rev_bps = num_param(params, "td_rev_bps", -10.0)
     local round = bk.round()
     if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < td_min_tl then
         return false

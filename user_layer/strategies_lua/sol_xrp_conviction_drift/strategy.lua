@@ -329,7 +329,7 @@ function bk_evaluate()
     local max_tl_lo = int_param_num(params, "max_tl_lo", 120)
     local max_tl_hi = int_param_num(params, "max_tl_hi", 180)
     local min_sop_lo = num_param(params, "min_sop_lo", 15.0)
-    local min_sop_hi = num_param(params, "min_sop_hi", 12.0)
+    local min_sop_hi = num_param(params, "min_sop_hi", 15.0)
     local early_sop_hi = num_param(params, "early_sop_hi", 25.0)
     local max_v3 = num_param(params, "max_v3", 180.0)
     local lo_min = num_param(params, "lo_min", 0.04)
@@ -337,7 +337,7 @@ function bk_evaluate()
     local hi_min = num_param(params, "hi_min", 0.84)
     local hi_max = num_param(params, "hi_max", 0.89)
     local max_spread = num_param(params, "max_spread", 0.04)
-    local min_sr15 = num_param(params, "min_sr15", -999.0)
+    local min_sr15 = num_param(params, "min_sr15", 1.0)
     local retry_ms = int_param_num(params, "retry_ms", 20000)
     local max_att = int_param_num(params, "max_att", 5)
 
@@ -368,7 +368,8 @@ function bk_evaluate()
                     local is_up = sop > 0
                     local dir_sign = is_up and 1.0 or -1.0
                     local sr15 = spot_ret_bps(asset, now_ms, 15000) * dir_sign
-                    if sr15 >= min_sr15 then
+                    local sr60 = spot_ret_bps(asset, now_ms, 60000) * dir_sign
+                    if math.max(sr15, sr60) >= min_sr15 then
                         local tok = is_up and market.up_token or market.down_token
                         if tok ~= nil then
                             local b = bk.book(tok)
@@ -406,7 +407,7 @@ function bk_thesis_death(h)
     end
     local params = bk.params() or {}
     local td_min_tl = int_param_num(params, "td_min_tl", 30)
-    local td_rev_bps = num_param(params, "td_rev_bps", -15.0)
+    local td_rev_bps = num_param(params, "td_rev_bps", -10.0)
     local round = bk.round()
     if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < td_min_tl then
         return false

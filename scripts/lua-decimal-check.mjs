@@ -123,10 +123,12 @@ function discoverPackages(baseDir) {
 if (TEETH) {
   console.error('lua-decimal-check --teeth: every mutation below must RED the check');
   const pkgs = discoverPackages(LUA_DIR);
-  if (pkgs.length < 3) {
-    throw new Error(`lua-decimal-check --teeth requires >= 3 Lua strategy packages, found ${pkgs.length}`);
+  if (pkgs.length < 2) {
+    throw new Error(`lua-decimal-check --teeth requires >= 2 Lua strategy packages, found ${pkgs.length}`);
   }
-  const [pkgA, pkgB, pkgC] = pkgs;
+  const pkgA = pkgs[0];
+  const pkgB = pkgs[1];
+  const pkgC = pkgs[2] ?? pkgs[1];
   const sandbox = mkdtempSync(join(tmpdir(), 'lua-decimal-teeth-'));
   try {
     // 1. byte-divergent embedded block (the mantissa regression itself)

@@ -1,0 +1,118 @@
+{
+  "name": "sol_xrp_conviction_drift",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "32fef181d5e88ba8acee69fdb903fccb77aff9c26f862548557abfa2ebb3b4dd",
+  "author": "BlitzkriegBot",
+  "description": "Dedicated SOL/XRP Late-Window Conviction Drift 5m Maker: enters passively in deep-lag (0.04-0.20) or high-conviction (0.84-0.89) bands with -15 bps spot-reversal thesis-death exit.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 15
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "SOL,XRP"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "15",
+      "min": "5",
+      "max": "90"
+    },
+    "max_tl_lo": {
+      "type": "int",
+      "default": "120",
+      "min": "30",
+      "max": "240"
+    },
+    "max_tl_hi": {
+      "type": "int",
+      "default": "180",
+      "min": "60",
+      "max": "240"
+    },
+    "min_sop_lo": {
+      "type": "decimal",
+      "default": "15.0",
+      "min": "5.0",
+      "max": "60.0"
+    },
+    "min_sop_hi": {
+      "type": "decimal",
+      "default": "12.0",
+      "min": "5.0",
+      "max": "60.0"
+    },
+    "early_sop_hi": {
+      "type": "decimal",
+      "default": "25.0",
+      "min": "10.0",
+      "max": "80.0"
+    },
+    "max_v3": {
+      "type": "decimal",
+      "default": "180.0",
+      "min": "40.0",
+      "max": "400.0"
+    },
+    "lo_min": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.02",
+      "max": "0.30"
+    },
+    "lo_max": {
+      "type": "decimal",
+      "default": "0.20",
+      "min": "0.05",
+      "max": "0.40"
+    },
+    "hi_min": {
+      "type": "decimal",
+      "default": "0.84",
+      "min": "0.70",
+      "max": "0.95"
+    },
+    "hi_max": {
+      "type": "decimal",
+      "default": "0.89",
+      "min": "0.75",
+      "max": "0.98"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "retry_ms": {
+      "type": "int",
+      "default": "20000",
+      "min": "5000",
+      "max": "120000"
+    },
+    "max_att": {
+      "type": "int",
+      "default": "5",
+      "min": "1",
+      "max": "20"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "30",
+      "min": "10",
+      "max": "120"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-15.0",
+      "min": "-60.0",
+      "max": "-5.0"
+    }
+  }
+}

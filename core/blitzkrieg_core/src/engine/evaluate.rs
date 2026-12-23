@@ -27,6 +27,7 @@ impl Engine {
             blocked_timing_total: 0,
             blocked_momentum_total: 0,
             blocked_window_total: 0,
+            funnel: EngineFunnelStats::default(),
             gate_tally: HashMap::new(),
             gate_tally_acc: HashMap::new(),
             hot_params: None,
@@ -1483,6 +1484,8 @@ impl Engine {
             } else {
                 self.unified_mappings.values().cloned().collect()
             };
+        self.funnel.eval_cycles += 1;
+        let mut active_called = 0u64;
         {
             let fresh = |token: &str| {
                 fresh_book(&self.books, token, now_ms, self.cfg.max_orderbook_stale_ms)
@@ -1518,6 +1521,7 @@ impl Engine {
             for s in self.strategies.iter_mut() {
                 let leg_accounts = s.strategy.arb_leg_accounts();
                 if s.enabled {
+                    active_called += 1;
                     held_buf.clear();
                     if !self.positions_view.is_empty() {
                         let strat_name = s.strategy.name();
@@ -1575,10 +1579,34 @@ impl Engine {
                         .with_positions(&held_buf)
                         .with_unified_events(&unified_snapshot)
                         .with_pair_views(&pair_buf);
-                    candidates.extend(s.strategy.find_candidates(&ctx));
-                    exit_intents.extend(s.strategy.take_exit_intents());
+                    let strat_cands = s.strategy.find_candidates(&ctx);
+                    let strat_exits = s.strategy.take_exit_intents();
+                    let cand_cnt = strat_cands.len() as u64;
+                    let exit_cnt = strat_exits.len() as u64;
+                    self.funnel.strategy_calls += 1;
+                    self.funnel.raw_candidates += cand_cnt;
+                    let strat_name = s.strategy.name();
+                    if let Some(entry) = self.funnel.by_strategy.get_mut(strat_name) {
+                        entry.calls += 1;
+                        entry.raw_candidates += cand_cnt;
+                        entry.exit_intents += exit_cnt;
+                    } else {
+                        self.funnel.by_strategy.insert(
+                            strat_name.to_string(),
+                            StrategyEvalFunnel {
+                                calls: 1,
+                                raw_candidates: cand_cnt,
+                                exit_intents: exit_cnt,
+                            },
+                        );
+                    }
+                    candidates.extend(strat_cands);
+                    exit_intents.extend(strat_exits);
                 }
             }
+        }
+        if active_called == 0 {
+            self.funnel.zero_active_strategy_cycles += 1;
         }
         // Stage candidates and skip cloning when the candidate set is unchanged.
         self.candidates_stable = self.last_candidates == candidates;

@@ -144,6 +144,7 @@ impl Engine {
         let pair_batch_sizes = self.compute_pair_batch_shares(&candidates, &dropped_atomic);
         for sig in candidates {
             if dropped_atomic.contains(&sig.strategy) {
+                self.funnel.dropped_scope += 1;
                 continue;
             }
             // Account-book facts FIRST (before any gate can record a near-miss
@@ -151,12 +152,14 @@ impl Engine {
             // contributes nothing, and a scope bound to venue V never prices
             // another venue's token. Exits bypass this entire path.
             if !self.scope_trading(&sig.account_id) {
+                self.funnel.dropped_scope += 1;
                 continue;
             }
             // Account-scoped kill switch (`account.freeze`): a frozen scope is
             // invisible to entries, exactly like a trading-OFF one. Exits
             // bypass this whole path, so held positions stay managed.
             if self.scope_frozen(&sig.account_id) {
+                self.funnel.dropped_scope += 1;
                 continue;
             }
             // The exits-only demotion (`account.strategies.set` safety net):
@@ -164,9 +167,11 @@ impl Engine {
             // NEW entries, per (strategy, account) — the same strategy on a
             // still-assigned account keeps trading normally.
             if self.scope_exits_only(&sig.strategy, &sig.account_id) {
+                self.funnel.dropped_scope += 1;
                 continue;
             }
             if !self.scope_admits_token(&sig.account_id, &sig.token_id) {
+                self.funnel.dropped_scope += 1;
                 continue;
             }
             let is_hedge = crate::position::is_hedge_strategy(&sig.strategy);
@@ -179,11 +184,13 @@ impl Engine {
             if !is_force_hedge_taker
                 && pending_set.contains(&(sig.account_id.clone(), sig.token_id.clone()))
             {
+                self.funnel.dropped_dedup += 1;
                 continue;
             }
             // One entry per (scope, token, pool) per cycle: hedge and
             // non-hedge strategies never suppress each other on the same token.
             if !emitted.insert((sig.account_id.clone(), sig.token_id.clone(), is_hedge)) {
+                self.funnel.dropped_dedup += 1;
                 continue;
             }
             // Multi-plugin data plane: the timing verdict is PER-CANDIDATE —
@@ -503,6 +510,7 @@ impl Engine {
                 account_id: blitzkrieg_market_api::AccountId(sig.account_id.clone()),
             });
         }
+        self.funnel.orders_emitted += orders.len() as u64;
         orders
     }
 
@@ -1528,6 +1536,16 @@ impl Engine {
         self.package_sources.contains_key(name)
     }
 
+    /// Read-only snapshot of engine-stage funnel counters (evaluation cycles,
+    /// per-strategy calls & raw candidates, pre-order gate drops, orders emitted).
+    pub fn funnel_stats(&self) -> EngineFunnelStats {
+        let mut s = self.funnel.clone();
+        s.blocked_window = self.blocked_window_total;
+        s.blocked_timing = self.blocked_timing_total;
+        s.blocked_momentum = self.blocked_momentum_total;
+        s
+    }
+
     /// (strategy name → source string) for every package LOADED this
     /// session, first registration wins. The host reads this BEFORE opening
     /// its engine borrow so the scope-builder closure can re-instantiate
@@ -1622,6 +1640,7 @@ impl Engine {
                 }
                 None => {
                     let Some(built) = build(name, account) else {
+                        self.funnel.scope_rebuild_skipped += 1;
                         tracing::warn!(
                             strategy = %name,
                             account = %account,
@@ -1634,6 +1653,7 @@ impl Engine {
                         format!("lua:scope:{account}"),
                         account,
                     ) {
+                        self.funnel.scope_rebuild_skipped += 1;
                         tracing::warn!(
                             strategy = %name,
                             account = %account,

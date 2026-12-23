@@ -60,6 +60,26 @@
     "sweptTotal": 0,
     "tracked": 0
   },
+  "funnel": {
+    "admission": {
+      "entryAdmitted": 0,
+      "entryAttempts": 0,
+      "entryMakerFills": 0,
+      "entryReplayed": 0,
+      "entrySubmittedRejected": 0,
+      "entryTakerFills": 0,
+      "makerCancelAdverseDrift": 0,
+      "makerCancelQuoteFade": 0,
+      "makerCancelStaleTtl": 0,
+      "rejectedStage1Preflight": 0,
+      "rejectedStage2AccountVenue": 0,
+      "rejectedStage3RiskRoute": 0,
+      "rejectedStage4Liquidity": 0,
+      "rejectedStage5Submit": 0
+    },
+    "engine": null,
+    "luaEvaluations": 0
+  },
   "illegalPriceRejected": 0,
   "jsonlWriteFailures": 0,
   "kline": null,

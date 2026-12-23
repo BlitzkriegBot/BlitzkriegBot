@@ -520,6 +520,7 @@ impl Core {
             "cashflowRebatesUsd": dec_json(self.stats.cashflow_rebates_usd),
             "cashflowRewardsUsd": dec_json(self.stats.cashflow_rewards_usd),
             "evaluations": self.stats.evaluations,
+            "funnel": self.funnel_view(),
             "signals": self.stats.signals,
             "placeRejected": self.stats.place_rejected,
             "strategyLimitRejected": self.stats.strategy_limit_rejected,
@@ -744,6 +745,22 @@ impl Core {
                 },
                 "fd": probe_fd_json,
             }),
+        })
+    }
+
+    /// Read-only end-to-end entry funnel view: market arrival → engine
+    /// evaluation & strategy calls → pre-order gates → 5-stage admission
+    /// pipeline → fills and resting-maker guard cancellations.
+    pub(crate) fn funnel_view(&self) -> serde_json::Value {
+        let engine = self
+            .engine
+            .as_ref()
+            .map(|e| serde_json::to_value(e.funnel_stats()).unwrap_or(serde_json::Value::Null))
+            .unwrap_or(serde_json::Value::Null);
+        serde_json::json!({
+            "luaEvaluations": self.stats.lua_evaluations,
+            "engine": engine,
+            "admission": &self.stats.funnel,
         })
     }
 

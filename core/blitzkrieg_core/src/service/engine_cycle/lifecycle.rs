@@ -505,6 +505,48 @@ impl Core {
             );
         }
         self.probe_health.probe_last_spot_stale_ms = stale;
+
+        // Periodic read-only entry funnel summary (every 6 probe windows = 60s)
+        // so live/dry zero-trade diagnosis is directly observable in logs.
+        self.stats.funnel.funnel_summary_ticks += 1;
+        if self.stats.funnel.funnel_summary_ticks.is_multiple_of(6)
+            && (self.stats.books > 0 || self.stats.spots > 0 || self.stats.evaluations > 0)
+        {
+            let ef = self.engine.as_ref().map(|e| e.funnel_stats());
+            let af = &self.stats.funnel;
+            tracing::info!(
+                target: "funnel",
+                books = self.stats.books,
+                spots = self.stats.spots,
+                rounds = self.stats.rounds,
+                eval_cycles = ef.as_ref().map_or(0, |x| x.eval_cycles),
+                zero_active_cycles = ef.as_ref().map_or(0, |x| x.zero_active_strategy_cycles),
+                strategy_calls = ef.as_ref().map_or(0, |x| x.strategy_calls),
+                raw_candidates = ef.as_ref().map_or(0, |x| x.raw_candidates),
+                scope_rebuild_skipped = ef.as_ref().map_or(0, |x| x.scope_rebuild_skipped),
+                dropped_scope = ef.as_ref().map_or(0, |x| x.dropped_scope),
+                dropped_dedup = ef.as_ref().map_or(0, |x| x.dropped_dedup),
+                blocked_window = ef.as_ref().map_or(0, |x| x.blocked_window),
+                blocked_timing = ef.as_ref().map_or(0, |x| x.blocked_timing),
+                blocked_momentum = ef.as_ref().map_or(0, |x| x.blocked_momentum),
+                orders_emitted = ef.as_ref().map_or(0, |x| x.orders_emitted),
+                entry_attempts = af.entry_attempts,
+                rej_s1_preflight = af.rejected_stage1_preflight,
+                rej_s2_account = af.rejected_stage2_account_venue,
+                rej_s3_risk = af.rejected_stage3_risk_route,
+                rej_s4_liq = af.rejected_stage4_liquidity,
+                rej_s5_submit = af.rejected_stage5_submit,
+                entry_replayed = af.entry_replayed,
+                entry_sub_rej = af.entry_submitted_rejected,
+                entry_admitted = af.entry_admitted,
+                entry_maker_fills = af.entry_maker_fills,
+                entry_taker_fills = af.entry_taker_fills,
+                maker_cancel_stale = af.maker_cancel_stale_ttl,
+                maker_cancel_drift = af.maker_cancel_adverse_drift,
+                maker_cancel_fade = af.maker_cancel_quote_fade,
+                "funnel_summary"
+            );
+        }
     }
 
     // 探针的三个曝光计数（stats 面从 probe_ticks/probe_spot 直接读，

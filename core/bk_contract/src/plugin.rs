@@ -120,6 +120,7 @@ pub trait MarketHost: Send + Sync {
     /// hardcoded coin lists. Returning `None` (the default) tells the plugin
     /// to keep its boot-time `DiscoveryConfig::assets`, preserving full
     /// backward compatibility with existing tests and third-party hosts.
+    /// `Some(list)` is authoritative, even when empty (nothing selected).
     fn discovery_assets<'a>(&'a self, _venue: &str) -> BoxFuture<'a, Option<Vec<String>>> {
         Box::pin(async { None })
     }

@@ -651,15 +651,22 @@ pub(crate) async fn handle_account(
                             normalized.push(upper);
                         }
                     }
+                    if normalized.is_empty() {
+                        return Err(CoreError::new(
+                            CoreErrorCode::InvalidParams,
+                            "account.assets.set: at least one trading asset must be selected \
+                             (SQL is the only source of the trading universe)"
+                                .to_string(),
+                        ));
+                    }
                     let mut c = core.lock().await;
                     let old_assets: Vec<String> = c
                         .accounts()
                         .account(&id)
                         .map(|a| a.assets.clone())
                         .ok_or_else(|| c.accounts().require(&id).unwrap_err())?;
-                    // Removing assets only applies when the new set is non-empty
-                    // (empty = unrestricted, which widens rather than narrows).
-                    if !normalized.is_empty() {
+                    // Narrowing guard: never drop an asset the account holds.
+                    {
                         let blocking: Vec<String> = c
                             .positions()
                             .open_positions()

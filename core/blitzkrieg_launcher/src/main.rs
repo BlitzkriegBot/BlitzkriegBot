@@ -1386,7 +1386,6 @@ async fn async_main(
         "BK_RECONCILE_INTERVAL_SECS",
         "BK_RECONCILE_DRIFT_PCT",
         "BK_RECONCILE_DRIFT_USD",
-        "HFT_ASSETS",
     ]
     .into_iter()
     .filter(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
@@ -1397,6 +1396,18 @@ async fn async_main(
              are read-only cold-boot fallbacks; configure per-account values in WebUI \
              (SQLite account_settings) so they persist cleanly per account",
             legacy_operational_env.join(", ")
+        );
+    }
+    let retired_asset_env: Vec<&'static str> = ["HFT_ASSETS", "BK_ASSETS"]
+        .into_iter()
+        .filter(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+        .collect();
+    if !retired_asset_env.is_empty() {
+        eprintln!(
+            "blitzkrieg-core: RETIRED: asset env var(s) [{}] are ignored in serving mode — \
+             SQLite account_settings.trading_assets is the single source of truth; tick trading \
+             assets per account in WebUI",
+            retired_asset_env.join(", ")
         );
     }
     config.credential_vars = registry.credential_vars();

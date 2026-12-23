@@ -1221,6 +1221,7 @@ impl Core {
                 "cockpit boot derivation from the env file failed ({e}); the                  launcher-snapshot values stand for this boot"
             );
         }
+        core.warn_empty_trading_assets_on_boot();
         core.sync_family_feed_from_accounts();
         core
     }

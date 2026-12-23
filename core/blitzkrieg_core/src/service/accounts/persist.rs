@@ -157,7 +157,9 @@ impl Core {
     /// The account subscribed trading-assets write (`account.assets.set`):
     /// normalize uppercase + deduplicate → persist FIRST into SQLite
     /// `account_settings.trading_assets` → apply in memory.
-    /// Empty list = unrestricted (trades all assets).
+    /// The set must be non-empty: SQL is the single source of the discovery
+    /// and trading universe, and an empty selection would silently blind the
+    /// account (discovery polls nothing).
     pub fn set_account_assets_persisting(
         &mut self,
         id: &crate::account::AccountId,
@@ -180,6 +182,15 @@ impl Core {
             if !normalized.contains(&upper) {
                 normalized.push(upper);
             }
+        }
+        if normalized.is_empty() {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                "account.assets.set: at least one trading asset must be selected \
+                 (SQL is the only source of the trading universe; an empty set would \
+                 make the account discover and trade nothing)"
+                    .to_string(),
+            ));
         }
         let Some(db) = self.account_risk_db.clone() else {
             return Err(CoreError::new(
@@ -213,13 +224,8 @@ impl Core {
             account = %id,
             assets = ?normalized,
             reason = %reason,
-            "account trading assets written — admission gate reads the new set \
-             immediately{}; re-reads at next boot ({ACCOUNT_ASSETS_SET_NOTE})",
-            if normalized.is_empty() {
-                " (empty set = unrestricted)"
-            } else {
-                ""
-            },
+            "account trading assets written — admission gate and discovery read the \
+             new set immediately; re-reads at next boot ({ACCOUNT_ASSETS_SET_NOTE})",
         );
         Ok(normalized)
     }

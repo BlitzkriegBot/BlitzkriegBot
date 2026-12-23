@@ -133,20 +133,12 @@ impl Core {
     }
 
     /// Resolve the live asset universe that market discovery for `venue` should
-    /// poll, derived purely from configured account `assets` parameters and
-    /// `CoreConfig` defaults (zero hardcoded coin lists).
-    ///
-    /// Rules:
-    /// - Collect every account bound to `venue`, bound to a consumer venue
-    ///   whose `feed_source == venue` (e.g. `polysimulator -> polymarket`), or
-    ///   unbound (`venue == ""` in single-venue configs).
-    /// - Include every explicit asset configured on those accounts (uppercase,
-    ///   deduped, preserving order), plus any `arb_leg_config.pairs` whose leg
-    ///   uses `venue`.
-    /// - Whenever no account matches `venue`, or any matching account has an
-    ///   empty (unrestricted) `assets` list, also include `self.config.assets`
-    ///   (falling back to `self.config.spot_assets` when `config.assets` is
-    ///   empty).
+    /// poll. SQLite `account_settings.trading_assets` is the ONLY source: the
+    /// union of every account bound to `venue` (or to a consumer venue whose
+    /// `feed_source == venue`, or unbound), plus any `arb_leg_config.pairs`
+    /// whose leg uses `venue`. CLI / `.env` asset lists never reach this
+    /// function. An empty result means "nothing selected": discovery polls
+    /// nothing until the operator ticks assets in WebUI.
     pub fn effective_discovery_assets(&self, venue: &str) -> Vec<String> {
         fn push_unique(out: &mut Vec<String>, raw: &str) {
             let upper = raw.trim().to_ascii_uppercase();
@@ -166,19 +158,12 @@ impl Core {
                     .is_some_and(|src| src == venue)
         };
 
-        let mut matched_accounts = 0usize;
-        let mut any_unrestricted = false;
         for acct in self.accounts.account_list() {
             if !venue_matches(&acct.venue) {
                 continue;
             }
-            matched_accounts += 1;
-            if acct.assets.is_empty() {
-                any_unrestricted = true;
-            } else {
-                for a in &acct.assets {
-                    push_unique(&mut out, a);
-                }
+            for a in &acct.assets {
+                push_unique(&mut out, a);
             }
         }
 
@@ -190,18 +175,32 @@ impl Core {
             }
         }
 
-        if matched_accounts == 0 || any_unrestricted || out.is_empty() {
-            let base = if !self.config.assets.is_empty() {
-                &self.config.assets
+        out
+    }
+
+    /// Log each account's SQLite trading-asset posture on durable boot so an
+    /// empty selection is never silent and never silently replaced by CLI/env.
+    pub(super) fn warn_empty_trading_assets_on_boot(&self) {
+        if self.account_risk_db.is_none() {
+            return;
+        }
+        for acc in self.accounts.account_list() {
+            if acc.assets.is_empty() {
+                tracing::warn!(
+                    target: "risk",
+                    account = %acc.id,
+                    "trading_assets is empty in SQLite — discovery stays idle for this \
+                     account until assets are ticked in WebUI (SQLite is the only source)"
+                );
             } else {
-                &self.config.spot_assets
-            };
-            for a in base {
-                push_unique(&mut out, a);
+                tracing::info!(
+                    target: "risk",
+                    account = %acc.id,
+                    assets = ?acc.assets,
+                    "trading_assets loaded (source=sql)"
+                );
             }
         }
-
-        out
     }
 }
 
@@ -231,8 +230,10 @@ mod discovery_assets_tests {
 
     #[test]
     fn account_explicit_assets_override_narrow_boot_config() {
-        let mut cfg = CoreConfig::default();
-        cfg.assets = vec!["BTC".into(), "ETH".into()];
+        let cfg = CoreConfig {
+            assets: vec!["BTC".into(), "ETH".into()],
+            ..Default::default()
+        };
         let mut core = Core::new(cfg);
         core.accounts
             .set_venue(&AccountId::from("default"), "polymarket", 1)
@@ -252,8 +253,10 @@ mod discovery_assets_tests {
 
     #[test]
     fn feed_source_consumer_assets_propagate_to_upstream_venue() {
-        let mut cfg = CoreConfig::default();
-        cfg.assets = vec!["BTC".into(), "ETH".into()];
+        let mut cfg = CoreConfig {
+            assets: vec!["BTC".into(), "ETH".into()],
+            ..Default::default()
+        };
         cfg.venue_feed_sources
             .insert("polysimulator".into(), "polymarket".into());
         let mut core = Core::new(cfg);
@@ -273,16 +276,48 @@ mod discovery_assets_tests {
     }
 
     #[test]
-    fn unrestricted_account_falls_back_to_config_assets_without_hardcoding() {
-        let mut cfg = CoreConfig::default();
-        cfg.assets = vec!["DOGE".into(), "AVAX".into()];
+    fn empty_account_assets_discover_nothing_and_ignore_config_assets() {
+        let cfg = CoreConfig {
+            assets: vec!["DOGE".into(), "AVAX".into()],
+            ..Default::default()
+        };
         let mut core = Core::new(cfg);
         core.accounts
             .set_venue(&AccountId::from("default"), "polymarket", 1)
             .unwrap();
-        assert_eq!(
-            core.effective_discovery_assets("polymarket"),
-            vec!["DOGE", "AVAX"]
+        assert!(core.effective_discovery_assets("polymarket").is_empty());
+    }
+
+    #[test]
+    fn db_boot_does_not_seed_legacy_config_assets_into_sql() {
+        let dir = std::env::temp_dir().join(format!("bk-sql-assets-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.sqlite");
+        let cfg = CoreConfig {
+            assets: vec!["BTC".into(), "ETH".into()],
+            db_path: Some(db.clone()),
+            ..Default::default()
+        };
+        let core = Core::new(cfg);
+        let id = AccountId::from("default");
+        assert!(
+            core.accounts.account(&id).unwrap().assets.is_empty(),
+            "legacy CLI/env config.assets must not be silently copied into SQL"
         );
+        assert!(core.effective_discovery_assets("polymarket").is_empty());
+        let rows = core
+            .account_risk_db
+            .clone()
+            .unwrap()
+            .load_settings()
+            .unwrap();
+        assert!(
+            rows.get("default")
+                .and_then(|m| m.get(crate::risk::account_store::TRADING_ASSETS_SETTING))
+                .is_none(),
+            "trading_assets must remain unset until the operator ticks assets in WebUI"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

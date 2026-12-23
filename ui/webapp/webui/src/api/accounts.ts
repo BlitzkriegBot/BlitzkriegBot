@@ -404,7 +404,7 @@ export interface AccountRoundsSetResult {
   error?: string
 }
 
-/** `account.assets.set` 回执：空数组 = 不限制（全部币对）。 */
+/** `account.assets.set` 回执（SQLite 为唯一来源，至少选 1 个币对）。 */
 export interface AccountAssetsSetResult {
   accountId: string
   assets: string[]
@@ -615,8 +615,8 @@ export const accountsApi = {
       body: JSON.stringify(body),
     }),
   /**
-   * 账户订阅交易币对集写（`account.assets.set`）：`assets` 为大写币种数组，
-   * 空数组 = 不限制（全部币对）；持久化至 SQLite `account_settings.trading_assets`。
+   * 账户订阅交易币对集写（`account.assets.set`）：`assets` 为非空大写币种数组，
+   * 持久化至 SQLite `account_settings.trading_assets`（唯一真相源）。
    */
   accountAssetsSet: (body: { accountId: string; assets: string[]; reason?: string }) =>
     request<AccountAssetsSetResult>('/account-assets/set', {

@@ -188,6 +188,25 @@ pub fn discovery_tests_only_spawn(
     discovery_loop(host, client, assets, round_sec, poll_sec)
 }
 
+/// Resolve the live asset list for this discovery tick from the host's
+/// parameter-driven `discovery_assets` query. `Some(list)` is authoritative
+/// even when empty (SQLite is the single source); `None` (test stubs that do
+/// not implement the query) falls back to the boot-time list.
+fn resolve_active_assets(host_assets: Option<Vec<String>>, fallback: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let source: &[String] = match host_assets.as_deref() {
+        Some(list) => list,
+        None => fallback,
+    };
+    for raw in source {
+        let upper = raw.trim().to_ascii_uppercase();
+        if !upper.is_empty() && !out.iter().any(|existing| existing == &upper) {
+            out.push(upper);
+        }
+    }
+    out
+}
+
 fn discovery_loop(
     host: Arc<dyn MarketHost>,
     client: Arc<PredictRest>,
@@ -196,19 +215,28 @@ fn discovery_loop(
     poll_sec: u64,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        // #899：最近一次实际喂入的 (slot, 批签名)。顶部逐 poll 重查 + 这个
-        // 闸替代了旧「slot == last_slot → continue」守卫（它让轮内补上架
-        // —— staggered listing / 扩批 —— 永远吞在第一个 poll 的子集里，
-        // #498 同族冻结 bug，kalshi 侧 #548 已修、predictfun 漏了）：同
-        // slot 批未变跳过重喂；轮内新增/移除市场改变签名 → 重喂（engine
-        // 同 slot merge 按 token 去重，只增不炸）。
         let mut last_fed_slot = i64::MIN;
         let mut last_fed_signature = String::new();
+        let mut last_assets: Vec<String> = resolve_active_assets(None, &assets);
         let mut tick = tokio::time::interval(Duration::from_secs(poll_sec.max(3)));
         loop {
             tick.tick().await;
             let now = now_ms();
             let slot = now / 1000 / round_sec;
+            let active_assets =
+                resolve_active_assets(host.discovery_assets("predictfun").await, &assets);
+            if active_assets != last_assets {
+                eprintln!(
+                    "predictfun-extension: discovery assets updated: [{}]",
+                    active_assets.join(", ")
+                );
+                last_assets = active_assets.clone();
+                last_fed_signature.clear();
+            }
+            if active_assets.is_empty() {
+                host.subscribe_tokens("predictfun", Vec::new()).await;
+                continue;
+            }
 
             // One page of live markets (paging beyond that is a stage-4
             // concern; the engine trades one round's binaries, not the venue).
@@ -230,7 +258,7 @@ fn discovery_loop(
                     pair.down.question,
                     pair.down.description.clone().unwrap_or_default(),
                 );
-                let Some(matched_asset) = title_matches_asset(&text, &assets) else {
+                let Some(matched_asset) = title_matches_asset(&text, &active_assets) else {
                     continue;
                 };
                 let (up, down) = (&pair.up, &pair.down);
@@ -417,5 +445,16 @@ mod tests {
         let backward = pair_markets(vec![second, first]);
         assert_eq!(forward[0].up.token_id, backward[0].up.token_id);
         assert_eq!(forward[0].down.token_id, backward[0].down.token_id);
+    }
+
+    #[test]
+    fn resolve_active_assets_honors_sql_host_even_when_empty() {
+        let fallback = vec!["btc".to_string(), "eth".to_string()];
+        assert_eq!(resolve_active_assets(None, &fallback), vec!["BTC", "ETH"]);
+        assert!(resolve_active_assets(Some(Vec::new()), &fallback).is_empty());
+        assert_eq!(
+            resolve_active_assets(Some(vec!["xrp".into(), "XRP".into()]), &fallback),
+            vec!["XRP"]
+        );
     }
 }

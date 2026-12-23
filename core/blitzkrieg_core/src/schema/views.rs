@@ -678,7 +678,8 @@ pub struct AccountView {
     /// field: old panels ignore it.
     pub rounds: Vec<i64>,
     /// The account's subscribed trading assets (e.g. `["BTC", "ETH"]`;
-    /// empty = unrestricted, trades all assets).
+    /// SQLite `trading_assets` is the single source; empty = nothing selected,
+    /// the account discovers and trades nothing).
     #[serde(default)]
     pub assets: Vec<String>,
     pub open_positions: usize,
@@ -866,8 +867,8 @@ pub const ACCOUNT_ROUNDS_SET_NOTE: &str = "replaces the account's (venue, durati
 // ── subscribed trading assets write — account.assets.set ────────────────────
 
 /// `account.assets.set` params: the WHOLE replacement set of uppercase asset
-/// symbols (e.g. `["BTC", "ETH"]`). An empty list clears the restriction
-/// (unrestricted: trades all assets).
+/// symbols (e.g. `["BTC", "ETH"]`). Must be non-empty: an empty list is
+/// refused (SQL is the only source of the trading universe).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountAssetsSetParams {
@@ -893,7 +894,7 @@ pub struct AccountAssetsSetResult {
 }
 
 pub const ACCOUNT_ASSETS_SET_NOTE: &str = "replaces the account's subscribed trading assets \
-     (empty = unrestricted, trades all assets); persisted to SQLite \
+     (non-empty required; SQLite is the only source of the trading universe); persisted to SQLite \
      account_settings.trading_assets first, memory second — a removal with \
      open positions in the removed assets refuses the WHOLE write; re-read at \
      next boot";

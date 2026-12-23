@@ -441,6 +441,7 @@ fn a_mirror_bound_account_places_orders_on_mirror_tokens() {
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(),
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: 0,
         })
@@ -561,6 +562,7 @@ fn a_polysimulator_executed_polymarket_token_stamps_execution_identity_end_to_en
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(),
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: 0,
         })
@@ -696,6 +698,7 @@ async fn a_mirror_order_cancel_queues_to_the_mirror_executor() {
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(),
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: 0,
         })

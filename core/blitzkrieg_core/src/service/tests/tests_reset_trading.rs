@@ -622,6 +622,7 @@ fn multi_account_reset_trading_preserves_global_manual_blacklist_and_toxic_gates
         trading_enabled: true,
         strategies: Vec::new(),
         rounds: Vec::new(),
+        assets: Vec::new(),
         opening_equity: None,
         updated_at_ms: 0,
     };

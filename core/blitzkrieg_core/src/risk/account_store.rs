@@ -42,6 +42,9 @@ pub const ROUND_DURATION_SETTING: &str = "round.duration_sec";
 /// The `account_settings` key carrying an account's strategy ENABLEMENT set
 /// as a JSON array of names — the `ACCOUNT_<ID>_STRATEGIES` key's DB twin.
 pub const STRATEGIES_SETTING: &str = "strategies";
+/// The `account_settings` key carrying an account's subscribed trading assets
+/// as a JSON array of uppercase symbols (e.g. `["BTC","ETH"]`; `[]` = all).
+pub const TRADING_ASSETS_SETTING: &str = "trading_assets";
 /// Per-account automatic regime strategy routing on/off (`"true"` | `"false"`).
 pub const AUTO_ROUTE_SETTING: &str = "strategy.auto_route";
 /// Account + per-strategy trading-window risk policy JSON.

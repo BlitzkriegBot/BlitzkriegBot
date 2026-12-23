@@ -677,6 +677,10 @@ pub struct AccountView {
     /// whatever the data plane feeds). Backward-compatible incremental
     /// field: old panels ignore it.
     pub rounds: Vec<i64>,
+    /// The account's subscribed trading assets (e.g. `["BTC", "ETH"]`;
+    /// empty = unrestricted, trades all assets).
+    #[serde(default)]
+    pub assets: Vec<String>,
     pub open_positions: usize,
     #[serde(with = "crate::decimal")]
     pub day_realized_usd: Decimal,
@@ -857,6 +861,41 @@ pub const ACCOUNT_ROUNDS_SET_NOTE: &str = "replaces the account's (venue, durati
      families refuses the WHOLE write, a clean removal soft-unloads the \
      families' poll output without killing the running discovery instances, \
      an added family mounts its discovery instance at runtime; re-read at \
+     next boot";
+
+// ── subscribed trading assets write — account.assets.set ────────────────────
+
+/// `account.assets.set` params: the WHOLE replacement set of uppercase asset
+/// symbols (e.g. `["BTC", "ETH"]`). An empty list clears the restriction
+/// (unrestricted: trades all assets).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountAssetsSetParams {
+    pub account_id: String,
+    pub assets: Vec<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `account.assets.set` result: the normalized set now in force (memory AND
+/// SQLite `account_settings.trading_assets`).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountAssetsSetResult {
+    pub account_id: String,
+    pub assets: Vec<String>,
+    pub persisted: bool,
+    pub at_ms: i64,
+    pub actor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub note: &'static str,
+}
+
+pub const ACCOUNT_ASSETS_SET_NOTE: &str = "replaces the account's subscribed trading assets \
+     (empty = unrestricted, trades all assets); persisted to SQLite \
+     account_settings.trading_assets first, memory second — a removal with \
+     open positions in the removed assets refuses the WHOLE write; re-read at \
      next boot";
 
 // ── 跨所套利弹窗 v2 — arb.config.set / arb.config.get ────────────────────────

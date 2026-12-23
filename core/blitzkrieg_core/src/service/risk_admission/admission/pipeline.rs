@@ -273,6 +273,7 @@ impl Core {
         // declares one, so this admits everything today — the hook is placed
         // now, in position, and takes its teeth from B1d's assembly.
         self.refuse_unsubscribed_duration(req)?;
+        self.refuse_unsubscribed_asset(req)?;
         self.align_order_size_for_venue(req)?;
         // #202: the equity-relative per-order cap is a percentage of the account
         // AT SUBMISSION, so the gate is handed the live balance rather than a

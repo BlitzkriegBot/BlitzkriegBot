@@ -263,6 +263,7 @@ impl AccountFileEntry {
             trading_enabled: self.trading_enabled.unwrap_or(true),
             strategies: self.strategies.unwrap_or_default(),
             rounds: validate_rounds(self.rounds, allowed)?,
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: now_ms,
         })
@@ -872,6 +873,7 @@ struct EnvAccount {
     trading_enabled: Option<bool>,
     strategies: Vec<String>,
     rounds: Option<Vec<i64>>,
+    assets: Vec<String>,
     api_key_env: Option<String>,
     secret_env: Option<String>,
     passphrase_env: Option<String>,
@@ -891,6 +893,10 @@ fn parse_env_account(
         trading_enabled: parse_env_bool(&key("TRADING_ENABLED"), env(&key("TRADING_ENABLED")))?,
         strategies: env_list(env(&key("STRATEGIES"))),
         rounds: parse_env_rounds(&key("ROUNDS"), env(&key("ROUNDS")))?,
+        assets: env_list(env(&key("ASSETS")))
+            .into_iter()
+            .map(|s| s.to_ascii_uppercase())
+            .collect(),
         api_key_env: env(&key("API_KEY_ENV")),
         secret_env: env(&key("SECRET_ENV")),
         passphrase_env: env(&key("PASSPHRASE_ENV")),

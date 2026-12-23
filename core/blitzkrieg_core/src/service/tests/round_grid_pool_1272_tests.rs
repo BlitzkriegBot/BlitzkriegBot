@@ -48,6 +48,7 @@ fn account(id: &str, venue: &str, rounds: Vec<i64>) -> crate::account::Account {
         trading_enabled: true,
         strategies: Vec::new(),
         rounds,
+        assets: Vec::new(),
         opening_equity: None,
         updated_at_ms: NOW,
     }

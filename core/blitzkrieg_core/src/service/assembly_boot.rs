@@ -1303,6 +1303,7 @@ impl Core {
                 trading_enabled: row.trading_enabled,
                 strategies: Vec::new(),
                 rounds,
+                assets: Vec::new(),
                 opening_equity,
                 updated_at_ms: row.updated_at_ms,
             });

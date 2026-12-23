@@ -121,6 +121,7 @@ impl Core {
         // account's (venue, duration) subscription set gates the place; an
         // empty set (today's always-shape) admits everything, closes exempt.
         self.refuse_unsubscribed_duration(&req)?;
+        self.refuse_unsubscribed_asset(&req)?;
         self.risk
             .check_with_equity(&req, self.accounts.ledger_of(&req.account_id)?.balance())?;
         // issue #185: the durable intent gate, in the same position as in

@@ -27,6 +27,7 @@ async fn the_soft_unload_gate_admits_the_overridden_familys_batches() {
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(), // no declaration — the override IS the only grid
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: now,
         }],
@@ -118,6 +119,7 @@ fn override_plane(
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(),
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: now,
         }],
@@ -256,6 +258,7 @@ async fn dropped_batch_is_cached_and_cleared_when_family_becomes_active() {
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(),
+            assets: Vec::new(),
             opening_equity: None,
             updated_at_ms: now,
         }],

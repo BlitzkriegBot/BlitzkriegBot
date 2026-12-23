@@ -377,6 +377,7 @@ async fn round_duration_set_mounts_the_new_familys_discovery_at_runtime() {
                 trading_enabled: true,
                 strategies: Vec::new(),
                 rounds: Vec::new(),
+                assets: Vec::new(),
                 opening_equity: None,
                 updated_at_ms: now,
             }],

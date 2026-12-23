@@ -290,6 +290,10 @@ pub struct Account {
     /// first-seen order kept.
     #[serde(default)]
     pub rounds: Vec<i64>,
+    /// THIS account's subscribed trading assets (e.g. `["BTC", "ETH"]`).
+    /// EMPTY = unrestricted (trades all assets).
+    #[serde(default)]
+    pub assets: Vec<String>,
     /// Live opening equity — the venue's first reported cash for this account,
     /// persisted exactly once (never overwritten) and used as the principal the
     /// cumulative net PnL is measured against. DRY keeps the seed in
@@ -387,6 +391,7 @@ impl AccountLedgers {
                 // GLOBAL toggle" behaviour is retired).
                 strategies: Vec::new(),
                 rounds: Vec::new(),
+                assets: Vec::new(),
                 opening_equity: None,
                 updated_at_ms: now_ms,
             }],
@@ -755,6 +760,24 @@ impl AccountLedgers {
             }
         }
         account.rounds = rounds;
+        Ok(())
+    }
+
+    /// Replace ONE account's subscribed trading assets in memory.
+    /// Empty vec = unrestricted (trades all assets). Symbols are stored
+    /// uppercase and deduplicated.
+    pub fn set_assets(
+        &mut self,
+        id: &AccountId,
+        assets: Vec<String>,
+        now_ms: i64,
+    ) -> CoreResult<()> {
+        let account = self
+            .accounts
+            .get_mut(id)
+            .ok_or_else(|| unknown_account(id))?;
+        account.assets = assets;
+        account.updated_at_ms = now_ms;
         Ok(())
     }
 

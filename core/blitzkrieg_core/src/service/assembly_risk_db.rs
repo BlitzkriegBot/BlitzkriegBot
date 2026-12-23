@@ -147,7 +147,7 @@ impl Core {
     ) -> Result<(), String> {
         use crate::risk::account_store::{
             MAX_POSITIONS_SETTING, MAX_SHARES_SETTING, MIN_SHARES_SETTING, ROUND_DURATION_SETTING,
-            SIZE_PCT_SETTING, STRATEGIES_SETTING, TRADING_WINDOWS_SETTING,
+            SIZE_PCT_SETTING, STRATEGIES_SETTING, TRADING_ASSETS_SETTING, TRADING_WINDOWS_SETTING,
         };
         let settings = db
             .load_settings()
@@ -494,6 +494,35 @@ impl Core {
                         error = %e,
                         "account_settings strategies row is not a JSON array — the boot-time \
                          env spelling stands for this account"
+                    ),
+                }
+            }
+            // 订阅币对集合：空数组 = 不限制（全部币对）。
+            if let Some(raw) = keys.get(TRADING_ASSETS_SETTING) {
+                match serde_json::from_str::<Vec<String>>(raw) {
+                    Ok(list) => {
+                        let mut normalized: Vec<String> = Vec::with_capacity(list.len());
+                        for s in list {
+                            let upper = s.trim().to_ascii_uppercase();
+                            if !upper.is_empty() && !normalized.contains(&upper) {
+                                normalized.push(upper);
+                            }
+                        }
+                        if let Err(e) =
+                            self.accounts
+                                .set_assets(&id, normalized, crate::db::now_ms())
+                        {
+                            tracing::warn!(
+                                account = %account_id,
+                                error = %e.message,
+                                "account_settings trading_assets row could not be applied"
+                            );
+                        }
+                    }
+                    Err(e) => tracing::warn!(
+                        account = %account_id,
+                        error = %e,
+                        "account_settings trading_assets row is not a JSON array — ignored"
                     ),
                 }
             }

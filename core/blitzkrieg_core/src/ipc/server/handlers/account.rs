@@ -629,6 +629,86 @@ pub(crate) async fn handle_account(
             })
             .await
         }
+        method::ACCOUNT_ASSETS_SET => {
+            typed(params, |p: AccountAssetsSetParams| {
+                let core = core.clone();
+                async move {
+                    let actor = match peer {
+                        PeerAuth::SameUid { uid } => format!("uid:{uid}"),
+                        _ => "uid:unknown".to_string(),
+                    };
+                    let id = AccountId::from(p.account_id.as_str());
+                    let mut normalized: Vec<String> = Vec::with_capacity(p.assets.len());
+                    for raw in &p.assets {
+                        let upper = raw.trim().to_ascii_uppercase();
+                        if upper.is_empty() {
+                            return Err(CoreError::new(
+                                CoreErrorCode::InvalidParams,
+                                "account.assets.set: empty asset symbol is not allowed".to_string(),
+                            ));
+                        }
+                        if !normalized.contains(&upper) {
+                            normalized.push(upper);
+                        }
+                    }
+                    let mut c = core.lock().await;
+                    let old_assets: Vec<String> = c
+                        .accounts()
+                        .account(&id)
+                        .map(|a| a.assets.clone())
+                        .ok_or_else(|| c.accounts().require(&id).unwrap_err())?;
+                    // Removing assets only applies when the new set is non-empty
+                    // (empty = unrestricted, which widens rather than narrows).
+                    if !normalized.is_empty() {
+                        let blocking: Vec<String> = c
+                            .positions()
+                            .open_positions()
+                            .iter()
+                            .filter(|pos| pos.account_id == id)
+                            .filter(|pos| {
+                                let pos_asset = pos.asset.trim().to_ascii_uppercase();
+                                !pos_asset.is_empty()
+                                    && !normalized.iter().any(|a| a == &pos_asset)
+                                    && (old_assets.is_empty()
+                                        || old_assets.iter().any(|a| a.eq_ignore_ascii_case(&pos_asset)))
+                            })
+                            .map(|pos| format!("{}({})", pos.id, pos.asset))
+                            .collect();
+                        if !blocking.is_empty() {
+                            return Err(CoreError::new(
+                                CoreErrorCode::InvalidParams,
+                                format!(
+                                    "account.assets.set: narrowing trading assets to {normalized:?} is refused — \
+                                     the account holds {} open position(s) ({}) outside the new asset set; \
+                                     flatten them before removing those assets",
+                                    blocking.len(),
+                                    blocking.join(", ")
+                                ),
+                            ));
+                        }
+                    }
+                    let _ = c.cancel_all_live_orders_for_account(id.as_str(), now_ms());
+                    let saved = c.set_account_assets_persisting(
+                        &id,
+                        normalized,
+                        &actor,
+                        p.reason.as_deref().unwrap_or(""),
+                        now_ms(),
+                    )?;
+                    Ok(serde_json::to_value(AccountAssetsSetResult {
+                        account_id: id.as_str().to_string(),
+                        assets: saved,
+                        persisted: true,
+                        at_ms: now_ms(),
+                        actor,
+                        reason: p.reason,
+                        note: ACCOUNT_ASSETS_SET_NOTE,
+                    })
+                    .unwrap_or(Value::Null))
+                }
+            })
+            .await
+        }
         method::ACCOUNT_TRADING_SET => {
             typed(params, |p: AccountTradingSetParams| {
                 let core = core.clone();

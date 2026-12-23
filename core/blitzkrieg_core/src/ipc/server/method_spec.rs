@@ -288,6 +288,7 @@ pub const METHODS: &[MethodSpec] = &[
     write(method::SYSTEM_UPDATE_STAGE),
     write(method::ACCOUNT_VENUE_SET),
     write(method::ACCOUNT_ROUNDS_SET),
+    write(method::ACCOUNT_ASSETS_SET),
     write(method::ACCOUNT_TRADING_SET),
     write(method::ACCOUNT_STRATEGIES_SET),
     write(method::DISPLAY_ACCOUNT_SET),

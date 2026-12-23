@@ -671,20 +671,45 @@ set_env_kv() {
   local file="$1"
   local key="$2"
   local val="$3"
-  local escaped_val
-  escaped_val="$(printf '%s' "$val" | sed 's/[&/\]/\\&/g')"
-  if grep -qE "^#?[[:space:]]*${key}=" "$file" 2>/dev/null; then
-    # 兼容 macOS 与 GNU sed
-    local tmp_f="${file}.tmp.$$"
-    awk -v k="$key" -v v="$val" '
-      BEGIN { done=0 }
-      $0 ~ ("^#?[[:space:]]*" k "=") && !done { print k "=" v; done=1; next }
-      { print }
-      END { if (!done) print k "=" v }
-    ' "$file" > "$tmp_f" && mv "$tmp_f" "$file"
-  else
-    printf '%s=%s\n' "$key" "$val" >> "$file"
-  fi
+  local tmp_f="${file}.tmp.$$"
+  awk -v k="$key" -v v="$val" '
+    {
+      lines[NR] = $0
+      if (!first_active && $0 ~ ("^[[:space:]]*" k "=")) {
+        first_active = NR
+      }
+      if (!first_comment && $0 ~ ("^#[[:space:]]*" k "=")) {
+        first_comment = NR
+      }
+    }
+    END {
+      if (first_active) {
+        for (i = 1; i <= NR; i++) {
+          if (i == first_active) {
+            print k "=" v
+          } else if (lines[i] ~ ("^[[:space:]]*" k "=")) {
+            # Drop duplicate active definitions of the same key.
+            continue
+          } else {
+            print lines[i]
+          }
+        }
+      } else if (first_comment) {
+        for (i = 1; i <= NR; i++) {
+          if (i == first_comment) {
+            print k "=" v
+          } else {
+            print lines[i]
+          }
+        }
+      } else {
+        for (i = 1; i <= NR; i++) {
+          print lines[i]
+        }
+        print k "=" v
+      }
+    }
+  ' "$file" > "$tmp_f" && mv "$tmp_f" "$file"
 }
 
 PANEL_ADDR_VAL="127.0.0.1:51888"

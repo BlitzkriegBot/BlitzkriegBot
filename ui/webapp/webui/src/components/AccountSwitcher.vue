@@ -441,7 +441,8 @@ async function saveRounds(a: AccountRow): Promise<void> {
 }
 
 // ── 账户交易币对白名单（account.assets.set，持久化 SQLite）──────────────────
-// 空数组 = 不限制（全部币对）；undefined = 老内核缺字段，降级只读提示。
+// SQLite 是交易币对的唯一来源，必须至少勾选一个；空 = 未选择（该账户不发现、不交易）；
+// undefined = 老内核缺字段，降级只读提示。
 const DEFAULT_ASSET_OPTIONS = ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'BNB', 'HYPE']
 const assetsOpenFor = ref<string | null>(null)
 const assetsDraft = ref<string[]>([])
@@ -506,7 +507,7 @@ async function saveAssets(a: AccountRow): Promise<void> {
     await store.setAccountAssets(a.id, assetsDraft.value)
     assetsMsg.value =
       assetsDraft.value.length === 0
-        ? `账户 ${a.id} 的交易币对限制已清除（全部币对）。`
+        ? `账户 ${a.id} 的交易币对未选择。`
         : `账户 ${a.id} 只交易 ${assetsDraft.value.join('、')}。`
     assetsOpenFor.value = null
     await refresh()
@@ -736,9 +737,9 @@ onBeforeUnmount(() => {
               v-else
               class="min-w-0 flex-1 truncate text-left"
               :class="a.assets && a.assets.length ? 'text-fg' : 'text-faint-fg'"
-              :title="a.assets && a.assets.length ? `只交易 ${a.assets.join('、')}；点击编辑` : '不限制（全部币对）；点击配置'"
+              :title="a.assets && a.assets.length ? `只交易 ${a.assets.join('、')}；点击编辑` : '未选择币对（不发现、不交易）；点击勾选'"
               @click.stop="toggleAssetsEditor(a)"
-            >{{ a.assets && a.assets.length ? a.assets.join('、') : '全部币对（不限制）' }}</button>
+            >{{ a.assets && a.assets.length ? a.assets.join('、') : '未选择币对' }}</button>
             <button
               v-if="!assetsUnsupported(a)"
               class="shrink-0 rounded px-1 text-[10.5px] text-faint-fg transition-colors hover:text-fg"
@@ -751,31 +752,34 @@ onBeforeUnmount(() => {
             class="mt-1.5 block rounded-lg border border-line bg-panel-2 p-2"
             @click.stop
           >
-            <span class="label-micro">交易币对（多选；全不选 = 全部币对）</span>
+            <span class="label-micro">交易币对（多选，至少选 1；SQLite 为唯一来源）</span>
             <span class="mt-1.5 flex flex-wrap gap-1.5">
               <label
                 v-for="sym in assetOptionsFor(a)"
                 :key="sym"
-                class="flex cursor-pointer items-center gap-1 rounded-full border border-line px-2 py-0.5 text-[10.5px] transition-colors hover:bg-panel-solid"
-                :class="assetChecked(a, sym) ? 'text-fg' : 'text-faint-fg'"
+                class="flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors"
+                :class="assetChecked(a, sym) ? 'border-primary/55 bg-primary/8 text-fg' : 'border-line bg-panel-2/40 text-faint-fg hover:text-fg'"
               >
                 <input
                   type="checkbox"
-                  class="accent-current"
+                  class="accent-[var(--primary)]"
                   :checked="assetChecked(a, sym)"
                   @change="toggleAsset(a, sym)"
                 />
                 <span class="num">{{ sym }}</span>
               </label>
             </span>
-            <span v-if="assetsDraftEmpty" class="mt-1.5 block text-[10.5px] text-faint-fg">
-              未选中任何币对 —— 保存后该账户交易全部币对（不限制）。
+            <span v-if="assetsDraftEmpty" class="mt-1.5 block text-[10.5px] text-warn">
+              至少勾选 1 个币对才能保存（未选择 = 该账户不订阅行情、不开仓）。
+            </span>
+            <span v-else class="mt-1 block text-[10.5px] text-faint-fg">
+              已选 {{ assetsDraft.length }} 个币对。
             </span>
             <span class="mt-1.5 flex items-center justify-end gap-2">
               <Button variant="ghost" size="sm" :disabled="assetsBusy !== null" @click="toggleAssetsEditor(a)">取消</Button>
               <Button
                 size="sm"
-                :disabled="assetsBusy !== null || !assetsDirty(a)"
+                :disabled="assetsBusy !== null || !assetsDirty(a) || assetsDraftEmpty"
                 title="把勾选的交易币对写入内核 SQLite（account.assets.set）——移除有敞口的币对会被内核拒绝"
                 @click="saveAssets(a)"
               >保存</Button>

@@ -701,19 +701,27 @@ async fn account_assets_set_persists_to_sqlite_enforces_admission_and_guards_ope
         "removing an asset with open positions must be refused: {narrow_err}"
     );
 
-    // 7. Clearing to `[]` (unrestricted) is always allowed even with open BTC position.
-    let clear_ok = rpc(
+    // 7. Clearing to `[]` is refused: SQLite trading_assets is the single source
+    // of the discovery & trading universe and requires at least one selected asset.
+    let clear_err = rpc(
         &core,
         &registry,
         &peer,
         r#"{"jsonrpc":"2.0","id":4,"method":"account.assets.set","params":{"accountId":"paper","assets":[]}}"#.to_string(),
     )
     .await;
-    assert!(
-        clear_ok.get("error").is_none(),
-        "clearing to unrestricted [] must succeed: {clear_ok}"
+    assert_eq!(
+        clear_err["error"]["data"]["coreCode"],
+        serde_json::json!("INVALID_PARAMS"),
+        "empty trading assets must be refused: {clear_err}"
     );
-    assert_eq!(clear_ok["result"]["assets"], serde_json::json!([]));
+    assert!(
+        clear_err["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("at least one trading asset"),
+        "refusal must explain non-empty requirement: {clear_err}"
+    );
 
     let _ = std::fs::remove_dir_all(env_path.parent().unwrap());
 }

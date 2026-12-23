@@ -94,8 +94,9 @@ pub struct SupervisorConfig {
     /// `None` = stay silent so the kernel default (`100` USD) and per-account
     /// Risk panel `maxOrderNotionalUsd` stay in charge without a hidden `$6.00` cap.
     pub max_order_notional: Option<String>,
-    /// `Some(list)` = launcher explicitly overrides `--assets` (CLI or `HFT_ASSETS`).
-    /// `None` = stay silent so core `.env` (`BK_ASSETS`) / defaults stay in charge.
+    /// `Some(list)` = explicit CLI override (`--assets`). Env `HFT_ASSETS` is
+    /// retired and ignored; live/dry trading assets live solely in SQLite
+    /// `account_settings.trading_assets`.
     pub assets: Option<Vec<String>>,
     /// `Some(n)` = the launcher owns the round length (CLI flag or
     /// `HFT_ROUND_SEC` spoke) and passes `--round-sec` to the core. `None` =
@@ -129,16 +130,16 @@ impl SupervisorConfig {
     pub fn from_env(socket_path: String) -> Self {
         let env_opt =
             |k: &str| -> Option<u64> { std::env::var(k).ok().and_then(|v| v.trim().parse().ok()) };
-        let assets: Option<Vec<String>> = std::env::var("HFT_ASSETS")
+        if std::env::var("HFT_ASSETS")
             .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| {
-                s.split(',')
-                    .map(|a| a.trim().to_uppercase())
-                    .filter(|a| !a.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v| !v.is_empty());
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            eprintln!(
+                "ui_kit: RETIRED env HFT_ASSETS is ignored — configure trading assets per account \
+                 in WebUI (SQLite account_settings.trading_assets is the single source)"
+            );
+        }
+        let assets: Option<Vec<String>> = None;
         let max_shares = env_opt("HFT_MAX_SHARES");
         let min_shares = match (env_opt("HFT_MIN_SHARES"), max_shares) {
             (Some(min), Some(max)) => Some(min.min(max)),
@@ -826,7 +827,6 @@ fn args_include_engine_and_assets() {
 
 #[test]
 fn silent_hidden_knobs_stay_absent_by_default() {
-    std::env::remove_var("HFT_ASSETS");
     let cfg = SupervisorConfig::from_env("/tmp/x.sock".into());
     assert!(cfg.tick_ms.is_none());
     assert!(cfg.seed_balance.is_none());
@@ -873,6 +873,22 @@ fn silent_hidden_knobs_stay_absent_by_default() {
     assert_eq!(
         args[args.iter().position(|a| a == "--min-time-left").unwrap() + 1],
         "90"
+    );
+}
+
+#[test]
+fn hft_assets_env_is_retired_and_ignored() {
+    // SAFETY: test-local env check; value is removed before return.
+    unsafe { std::env::set_var("HFT_ASSETS", "BTC,ETH") };
+    let cfg = SupervisorConfig::from_env("/tmp/x.sock".into());
+    unsafe { std::env::remove_var("HFT_ASSETS") };
+    assert!(
+        cfg.assets.is_none(),
+        "retired HFT_ASSETS env must not populate SupervisorConfig::assets"
+    );
+    assert!(
+        !cfg.to_args().contains(&"--assets".to_string()),
+        "retired HFT_ASSETS env must not inject --assets into core args"
     );
 }
 

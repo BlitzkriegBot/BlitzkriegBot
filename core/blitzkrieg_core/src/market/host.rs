@@ -1030,12 +1030,9 @@ impl MarketHost for CoreHost {
         let venue = venue.to_string();
         Box::pin(async move {
             let c = self.core.lock().await;
-            let assets = c.effective_discovery_assets(&venue);
-            if assets.is_empty() {
-                None
-            } else {
-                Some(assets)
-            }
+            // SQL is the only source: an empty list is authoritative ("nothing
+            // selected"), never a cue to fall back to a boot-time list.
+            Some(c.effective_discovery_assets(&venue))
         })
     }
 

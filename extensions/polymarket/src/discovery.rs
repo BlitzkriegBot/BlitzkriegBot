@@ -142,14 +142,16 @@ fn order_families_live_first(families: &[i64], plan: &DataFamilyPlan) -> Vec<i64
 }
 
 /// Resolve the live asset list for this discovery tick from the host's
-/// parameter-driven `discovery_assets` query, falling back to the boot-time
-/// `DiscoveryConfig::assets` when the host returns `None` or empty.
+/// parameter-driven `discovery_assets` query. A host that answers (`Some`) is
+/// authoritative even when the list is empty ("nothing selected" — SQL is the
+/// single source); only a host that does not implement the query (`None`)
+/// falls back to the boot-time `DiscoveryConfig::assets`.
 /// Normalizes uppercase and deduplicates in order (zero hardcoded tickers).
 fn resolve_active_assets(host_assets: Option<Vec<String>>, fallback: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let source: &[String] = match host_assets.as_deref() {
-        Some(list) if !list.is_empty() => list,
-        _ => fallback,
+        Some(list) => list,
+        None => fallback,
     };
     for raw in source {
         let upper = raw.trim().to_ascii_uppercase();
@@ -246,6 +248,10 @@ pub fn spawn(
                 );
                 last_assets = active_assets.clone();
                 silent_family_warned.clear();
+            }
+            if active_assets.is_empty() {
+                host.subscribe_tokens("polymarket", Vec::new()).await;
+                continue;
             }
             // The poll's family mix: (family, assets-found) per declared
             // family, logged on change (the item-5 regression gate).
@@ -716,10 +722,7 @@ mod tests {
     fn resolve_active_assets_prefers_host_and_falls_back_cleanly() {
         let fallback = vec!["btc".to_string(), "eth".to_string()];
         assert_eq!(resolve_active_assets(None, &fallback), vec!["BTC", "ETH"]);
-        assert_eq!(
-            resolve_active_assets(Some(Vec::new()), &fallback),
-            vec!["BTC", "ETH"]
-        );
+        assert!(resolve_active_assets(Some(Vec::new()), &fallback).is_empty());
         assert_eq!(
             resolve_active_assets(
                 Some(vec!["sol".into(), "XRP".into(), "SOL".into(), " ".into()]),

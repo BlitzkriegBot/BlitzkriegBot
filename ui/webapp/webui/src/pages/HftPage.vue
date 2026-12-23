@@ -467,17 +467,18 @@ const identityDurSec = computed<number | null>(() => {
   return roundDurHintSec.value
 })
 
-/** 当前显示账户的交易币对白名单（空 = 不限制，全部显示）。 */
+/** 当前显示账户的交易币对订阅集（SQLite 为唯一来源；空 = 未勾选，不订阅行情、不开仓）。 */
 const activeAccountAssets = computed<string[]>(() => {
   const list = store.activeAccountRow?.assets
   return Array.isArray(list) ? list.map((s) => s.toUpperCase()) : []
 })
 
-/** 行情卡的可见行：Loading 门开着 = 清空（绝不残留旧所盘口）；账户声明了币对白名单时同步过滤。 */
+/** 行情卡的可见行：Loading 门开着 = 清空（绝不残留旧所盘口）；按 SQLite 币对勾选集过滤（支持该字段且为空时返回空）。 */
 const visiblePrices = computed<MarketPrice[]>(() => {
   if (venueLoading.value) return []
   const rows = currentRound.value?.prices ?? []
   const allow = activeAccountAssets.value
+  if (hftAssetsSupported.value && !allow.length) return []
   if (!allow.length) return rows
   return rows.filter((r) => allow.includes((r.asset ?? '').toUpperCase()))
 })
@@ -498,16 +499,17 @@ const roundHref = computed(() => {
 })
 
 
-/** 盘口深度卡的可见行：同一 Loading 门 + 账户币对白名单过滤。 */
+/** 盘口深度卡的可见行：同一 Loading 门 + 账户 SQLite 币对勾选集过滤。 */
 const visibleBooks = computed<AssetBook[]>(() => {
   if (venueLoading.value) return []
   const rows = currentRound.value?.books ?? []
   const allow = activeAccountAssets.value
+  if (hftAssetsSupported.value && !allow.length) return []
   if (!allow.length) return rows
   return rows.filter((r) => allow.includes((r.asset ?? '').toUpperCase()))
 })
 
-// ── 行情页快速币对选择（跟随当前显示账户，写入 SQLite account_settings.trading_assets）──
+// ── 行情页快速币对勾选（参考套利 UI 复选框多选，SQLite account_settings.trading_assets 为唯一来源）──
 const HFT_ASSET_PRESETS = ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'BNB', 'HYPE']
 const hftAssetOptions = computed<string[]>(() => {
   const merged = new Set<string>(HFT_ASSET_PRESETS)
@@ -521,29 +523,20 @@ const hftAssetsSupported = computed(() => store.activeAccountRow?.assets !== und
 const hftAssetsBusy = ref(false)
 const hftAssetsErr = ref<string | null>(null)
 
-async function onToggleHftAsset(sym: string): Promise<void> {
+async function onToggleHftAsset(sym: string, ev?: Event): Promise<void> {
   const acct = store.activeAccountRow
   if (!acct || hftAssetsBusy.value) return
-  hftAssetsBusy.value = true
-  hftAssetsErr.value = null
-  try {
-    const cur = [...activeAccountAssets.value]
-    const next = cur.includes(sym) ? cur.filter((s) => s !== sym) : [...cur, sym]
-    await store.setAccountAssets(acct.id, next)
-  } catch (e) {
-    hftAssetsErr.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    hftAssetsBusy.value = false
+  const cur = [...activeAccountAssets.value]
+  const next = cur.includes(sym) ? cur.filter((s) => s !== sym) : [...cur, sym]
+  if (next.length === 0) {
+    if (ev?.target instanceof HTMLInputElement) ev.target.checked = true
+    hftAssetsErr.value = '至少勾选 1 个交易币对（SQLite 为唯一来源，不支持清空）。'
+    return
   }
-}
-
-async function onClearHftAssets(): Promise<void> {
-  const acct = store.activeAccountRow
-  if (!acct || hftAssetsBusy.value || !activeAccountAssets.value.length) return
   hftAssetsBusy.value = true
   hftAssetsErr.value = null
   try {
-    await store.setAccountAssets(acct.id, [])
+    await store.setAccountAssets(acct.id, next)
   } catch (e) {
     hftAssetsErr.value = e instanceof Error ? e.message : String(e)
   } finally {
@@ -1377,32 +1370,37 @@ async function downloadTradeAnalysis(): Promise<void> {
           <RefreshCw class="size-3.5" />清除
         </Button>
 
-        <!-- 交易币对多选（跟随账户写入 SQLite，与轮次周期同一底栏） -->
+        <!-- 交易币对勾选（参考套利 UI 复选框多选，SQLite 为唯一来源，至少选 1） -->
         <div v-if="hftAssetsSupported" class="flex min-w-0 flex-wrap items-center gap-1.5">
           <span class="hidden items-center gap-1 text-[11.5px] text-faint-fg sm:inline-flex">
             <Coins class="size-3.5" />
             <span class="label-micro">交易币对</span>
           </span>
-          <button
-            class="h-7 rounded-md border px-2 text-[11px] font-medium transition-colors"
-            :class="activeAccountAssets.length === 0
-              ? 'border-primary/60 bg-primary/15 text-fg'
-              : 'border-line bg-panel-2 text-faint-fg hover:text-fg'"
-            :disabled="hftAssetsBusy"
-            title="不限制币对，显示并允许交易全部币对"
-            @click="onClearHftAssets"
-          >全部</button>
-          <button
+          <label
             v-for="sym in hftAssetOptions"
             :key="sym"
-            class="h-7 rounded-md border px-2 text-[11px] font-medium transition-colors"
-            :class="activeAccountAssets.includes(sym)
-              ? 'border-primary/60 bg-primary/15 text-fg'
-              : 'border-line bg-panel-2 text-faint-fg hover:text-fg'"
-            :disabled="hftAssetsBusy"
-            title="点击切换该币对是否允许在当前账户交易"
-            @click="onToggleHftAsset(sym)"
-          >{{ sym }}</button>
+            class="flex h-7 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors"
+            :class="[
+              activeAccountAssets.includes(sym)
+                ? 'border-primary/55 bg-primary/8 text-fg'
+                : 'border-line bg-panel-2/40 text-faint-fg hover:text-fg',
+              hftAssetsBusy ? 'pointer-events-none opacity-60' : '',
+            ]"
+            title="勾选以配置当前账户订阅与交易的币对（持久化至 SQLite，至少保留 1 个）"
+          >
+            <input
+              type="checkbox"
+              class="accent-[var(--primary)]"
+              :checked="activeAccountAssets.includes(sym)"
+              :disabled="hftAssetsBusy"
+              @change="onToggleHftAsset(sym, $event)"
+            />
+            <span>{{ sym }}</span>
+          </label>
+          <span
+            v-if="activeAccountAssets.length === 0"
+            class="text-[11px] font-medium text-warn"
+          >未勾选币对（不订阅行情、不开仓），请至少勾选 1 个</span>
         </div>
 
         <!-- 写入与清除共用同一确认门：有在途仓位时必弹，N 仓位 + 滑点警告 +

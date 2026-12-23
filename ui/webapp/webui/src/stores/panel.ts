@@ -51,8 +51,8 @@ export interface PanelAccountRow {
    */
   rounds?: number[]
   /**
-   * 该账户的交易币对白名单（持久化到 SQLite account_settings.trading_assets）。
-   * 空数组 = 不限制（全部币对）；undefined = 老内核缺字段。
+   * 该账户的交易币对勾选集（持久化到 SQLite account_settings.trading_assets，唯一真相源）。
+   * 空数组 = 未勾选（不订阅行情、不开仓）；undefined = 老内核缺字段。
    */
   assets?: string[]
   /** 账户自有账本的预留/可用（账户级余额瓦片走这里，进程级 ledger 不再是
@@ -494,9 +494,9 @@ export const usePanelStore = defineStore('panel', () => {
   }
 
   /**
-   * 账户交易币对白名单写（`account.assets.set`）：把该账户允许交易的币对集
-   * 写入内核 SQLite（空数组 = 不限制，全部币对）。成功后重拉账户簿；
-   * 内核拒绝（如移除仍有持仓的币对）原文抛出，不吞。
+   * 账户交易币对勾选集写（`account.assets.set`）：把该账户勾选的币对集
+   * 写入内核 SQLite（非空，SQLite 为唯一来源）。成功后重拉账户簿；
+   * 内核拒绝（如移除仍有持仓的币对或提交空集）原文抛出，不吞。
    */
   async function setAccountAssets(id: string, assets: string[]): Promise<void> {
     const out = await api.accountAssetsSet({ accountId: id, assets, reason: 'panel assets card' })

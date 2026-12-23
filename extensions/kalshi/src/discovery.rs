@@ -242,6 +242,25 @@ pub fn discovery_tests_only_spawn(
     discovery_loop(host, client, assets, round_sec, poll_sec)
 }
 
+/// Resolve the live asset list for this discovery tick from the host's
+/// parameter-driven `discovery_assets` query. `Some(list)` is authoritative
+/// even when empty (SQLite is the single source); `None` (test stubs that do
+/// not implement the query) falls back to the boot-time list.
+fn resolve_active_assets(host_assets: Option<Vec<String>>, fallback: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let source: &[String] = match host_assets.as_deref() {
+        Some(list) => list,
+        None => fallback,
+    };
+    for raw in source {
+        let upper = raw.trim().to_ascii_uppercase();
+        if !upper.is_empty() && !out.iter().any(|existing| existing == &upper) {
+            out.push(upper);
+        }
+    }
+    out
+}
+
 fn discovery_loop(
     host: Arc<dyn MarketHost>,
     client: Arc<KalshiRest>,
@@ -250,30 +269,36 @@ fn discovery_loop(
     poll_sec: u64,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        // #548：最近一次实际喂入的 (slot, 批签名)。顶部逐 poll 重查 + 这个
-        // 闸替代了旧「slot == last_slot → continue」守卫（它让 #498 轮内补
-        // 查门永不可达）：同 slot 批未变跳过重喂；venue 补上架/换发 token
-        // 改变签名 → 重喂（engine 同 slot merge 按 token 去重，只增不炸）。
         let mut last_fed_slot = i64::MIN;
         let mut last_fed_signature = String::new();
-        // #audit-daily: a configured 86400s round now routes to NOTHING (the
-        // daily family is a strike ladder, audit-settled). Warn once, loudly,
-        // instead of letting every asset fall through the per-asset `continue`
-        // silently — an operator must be able to tell "disabled on purpose"
-        // from "venue has nothing listed".
+        let mut last_assets: Vec<String> = resolve_active_assets(None, &assets);
         warn_daily_family_disabled_once(round_sec);
         let mut tick = tokio::time::interval(Duration::from_secs(poll_sec.max(3)));
         loop {
             tick.tick().await;
             let now = now_ms();
             let slot = now / 1000 / round_sec;
+            let active_assets =
+                resolve_active_assets(host.discovery_assets("kalshi").await, &assets);
+            if active_assets != last_assets {
+                eprintln!(
+                    "kalshi-extension: discovery assets updated: [{}]",
+                    active_assets.join(", ")
+                );
+                last_assets = active_assets.clone();
+                last_fed_signature.clear();
+            }
+            if active_assets.is_empty() {
+                host.subscribe_tokens("kalshi", Vec::new()).await;
+                continue;
+            }
 
             // One series query per configured asset. A series that does not
             // exist for this round length (e.g. 5m) is skipped silently —
             // discovery finding nothing is the honest answer.
             let mut markets: Vec<MarketDescriptor> = Vec::new();
             let mut discovered: Vec<DiscoveredMarket> = Vec::new();
-            for asset in &assets {
+            for asset in &active_assets {
                 let Some(series) = series_ticker_for(asset, round_sec) else {
                     continue;
                 };
@@ -366,7 +391,7 @@ fn discovery_loop(
             // and the engine merges a same-slot feed additively.
             let found_assets: std::collections::HashSet<&str> =
                 discovered.iter().map(|d| d.asset.as_str()).collect();
-            let missing: Vec<&String> = assets
+            let missing: Vec<&String> = active_assets
                 .iter()
                 .filter(|a| {
                     !found_assets.contains(a.as_str()) && series_ticker_for(a, round_sec).is_some()
@@ -614,5 +639,16 @@ mod tests {
         );
         assert_eq!(close_time_to_ms("garbage"), None);
         assert_eq!(close_time_to_ms("2026-10-09"), None);
+    }
+
+    #[test]
+    fn resolve_active_assets_honors_sql_host_even_when_empty() {
+        let fallback = vec!["btc".to_string(), "eth".to_string()];
+        assert_eq!(resolve_active_assets(None, &fallback), vec!["BTC", "ETH"]);
+        assert!(resolve_active_assets(Some(Vec::new()), &fallback).is_empty());
+        assert_eq!(
+            resolve_active_assets(Some(vec!["sol".into(), "SOL".into()]), &fallback),
+            vec!["SOL"]
+        );
     }
 }

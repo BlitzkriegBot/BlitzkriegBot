@@ -764,8 +764,8 @@ impl AccountLedgers {
     }
 
     /// Replace ONE account's subscribed trading assets in memory.
-    /// Empty vec = unrestricted (trades all assets). Symbols are stored
-    /// uppercase and deduplicated.
+    /// In-memory only; the durable write (non-empty enforced) is
+    /// `set_account_assets_persisting`. Symbols are stored uppercase.
     pub fn set_assets(
         &mut self,
         id: &AccountId,

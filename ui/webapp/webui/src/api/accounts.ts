@@ -416,6 +416,41 @@ export interface AccountAssetsSetResult {
   error?: string
 }
 
+export interface AccountRuntimeSettingsDoc {
+  accountId: string
+  maxSlippageTolerance: string
+  closeOnly: boolean
+  entryMakerTimeoutMs: number
+  maxOrderbookStaleMs: number
+  reconcileIntervalSecs: number
+  reconcileDriftPct: string
+  reconcileDriftUsd: string
+  persisted: boolean
+  error?: string
+}
+
+export interface AccountRuntimeSettingsSetBody {
+  accountId?: string
+  maxSlippageTolerance?: string
+  closeOnly?: boolean
+  entryMakerTimeoutMs?: number
+  maxOrderbookStaleMs?: number
+  reconcileIntervalSecs?: number
+  reconcileDriftPct?: string
+  reconcileDriftUsd?: string
+  reason?: string
+}
+
+export interface AccountRuntimeSettingsSetResult {
+  settings: AccountRuntimeSettingsDoc
+  persisted: boolean
+  atMs: number
+  actor: string
+  reason?: string
+  note: string
+  error?: string
+}
+
 export const accountsApi = {
   /**
    * 钱包现金流水卡的读路径（`account.journal`，#511，只读）：一个账户的
@@ -609,6 +644,15 @@ export const accountsApi = {
    */
   marketPluginSet: (body: { name?: string; reset?: boolean; reason?: string }) =>
     request<MarketPluginSetDoc>('/market-plugin/set', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  accountRuntimeSettingsGet: (params?: { accountId?: string }) =>
+    request<AccountRuntimeSettingsDoc>('/account-runtime-settings', {}, {
+      accountId: params?.accountId,
+    }),
+  accountRuntimeSettingsSet: (body: AccountRuntimeSettingsSetBody) =>
+    request<AccountRuntimeSettingsSetResult>('/account-runtime-settings/set', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

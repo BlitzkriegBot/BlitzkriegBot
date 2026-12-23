@@ -717,3 +717,95 @@ async fn account_assets_set_persists_to_sqlite_enforces_admission_and_guards_ope
 
     let _ = std::fs::remove_dir_all(env_path.parent().unwrap());
 }
+
+#[tokio::test]
+async fn account_runtime_settings_persist_per_account_and_overlay_on_reboot() {
+    let (accounts_path, env_path) = scratch_env(
+        "runtime-settings",
+        "ACCOUNT_LIST=default,paper\nACCOUNT_DEFAULT_NAME=\"main\"\nACCOUNT_PAPER_NAME=\"paper\"\n",
+    );
+    let db_path = env_path.parent().unwrap().join("store.sqlite");
+    let core = Arc::new(AsyncMutex::new(Core::with_account_book(
+        CoreConfig {
+            accounts_config_path: Some(accounts_path.to_string_lossy().into_owned()),
+            db_path: Some(db_path.clone()),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        },
+        two_account_book(now_ms()),
+    )));
+    let registry = crate::market::registry::MarketPluginRegistry::new();
+    let peer = PeerAuth::SameUid { uid: own_uid() };
+
+    let reply = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":1,"method":"account.runtime_settings.set","params":{"accountId":"paper","maxSlippageTolerance":"0.03","closeOnly":true,"entryMakerTimeoutMs":7500,"maxOrderbookStaleMs":12000,"reconcileIntervalSecs":180,"reconcileDriftPct":"0.02","reconcileDriftUsd":"10","reason":"test"}}"#.to_string(),
+    )
+    .await;
+    assert!(reply.get("error").is_none(), "set must succeed: {reply}");
+    assert_eq!(reply["result"]["persisted"], serde_json::json!(true));
+    assert_eq!(
+        reply["result"]["settings"]["maxSlippageTolerance"],
+        serde_json::json!(0.03)
+    );
+    assert_eq!(
+        reply["result"]["settings"]["closeOnly"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        reply["result"]["settings"]["entryMakerTimeoutMs"],
+        serde_json::json!(7500)
+    );
+
+    let def = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":2,"method":"account.runtime_settings.get","params":{"accountId":"default"}}"#.to_string(),
+    )
+    .await;
+    assert!(
+        def.get("error").is_none(),
+        "get default must succeed: {def}"
+    );
+    assert_eq!(def["result"]["closeOnly"], serde_json::json!(false));
+
+    let bad = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":3,"method":"account.runtime_settings.set","params":{"accountId":"paper","maxSlippageTolerance":"1.5"}}"#.to_string(),
+    )
+    .await;
+    assert_eq!(
+        bad["error"]["data"]["coreCode"],
+        serde_json::json!("INVALID_PARAMS"),
+        "invalid slippage must fail closed: {bad}"
+    );
+
+    drop(core);
+    let rebooted = Core::with_account_book(
+        CoreConfig {
+            accounts_config_path: Some(accounts_path.to_string_lossy().into_owned()),
+            db_path: Some(db_path.clone()),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        },
+        two_account_book(now_ms()),
+    );
+    let view = rebooted.account_runtime_settings_view("paper");
+    assert_eq!(view.max_slippage_tolerance, rust_decimal_macros::dec!(0.03));
+    assert!(view.close_only);
+    assert_eq!(view.entry_maker_timeout_ms, 7500);
+    assert_eq!(view.max_orderbook_stale_ms, 12000);
+    assert_eq!(view.reconcile_interval_secs, 180);
+    assert_eq!(view.reconcile_drift_pct, rust_decimal_macros::dec!(0.02));
+    assert_eq!(view.reconcile_drift_usd, rust_decimal_macros::dec!(10));
+    let _ = std::fs::remove_dir_all(env_path.parent().unwrap());
+}

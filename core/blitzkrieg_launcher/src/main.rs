@@ -1376,6 +1376,29 @@ async fn async_main(
         .filter(|s| !s.is_empty())
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(blitzkrieg_core::sre::DEFAULT_WATCHDOG_TIMEOUT_SECS);
+    // Boot-time deprecation notice for operational/per-account env vars that now
+    // live in SQLite `account_settings` and are editable in the WebUI Settings page.
+    let legacy_operational_env: Vec<&'static str> = [
+        "BK_MAX_SLIPPAGE_TOLERANCE",
+        "POLYMARKET_CLOSE_ONLY",
+        "BK_ENTRY_MAKER_TIMEOUT_MS",
+        "BK_MAX_ORDERBOOK_STALE_MS",
+        "BK_RECONCILE_INTERVAL_SECS",
+        "BK_RECONCILE_DRIFT_PCT",
+        "BK_RECONCILE_DRIFT_USD",
+        "HFT_ASSETS",
+    ]
+    .into_iter()
+    .filter(|k| std::env::var(k).ok().is_some_and(|v| !v.trim().is_empty()))
+    .collect();
+    if !legacy_operational_env.is_empty() {
+        eprintln!(
+            "blitzkrieg-core: DEPRECATION NOTICE: operational/per-account env var(s) [{}] \
+             are read-only cold-boot fallbacks; configure per-account values in WebUI \
+             (SQLite account_settings) so they persist cleanly per account",
+            legacy_operational_env.join(", ")
+        );
+    }
     config.credential_vars = registry.credential_vars();
     // The labels travel with the durations (issue 648): the plugins'
     // declared `sec → label` vocabulary, so the readout renders exactly

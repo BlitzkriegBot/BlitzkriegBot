@@ -862,6 +862,19 @@ impl WebServer {
                 // `{accountId, assets, reason?}`，逐字转发，空数组 = 不限制。
                 self.proxy_backtest_body("account.assets.set", &req.body)
             }
+            ("GET", "/api/account-runtime-settings") => {
+                let mut params = serde_json::Map::new();
+                if let Some(v) = req.query_param("accountId") {
+                    params.insert("accountId".into(), serde_json::json!(v));
+                }
+                self.proxy_read(
+                    "account.runtime_settings.get",
+                    serde_json::Value::Object(params),
+                )
+            }
+            ("POST", "/api/account-runtime-settings/set") => {
+                self.proxy_backtest_body("account.runtime_settings.set", &req.body)
+            }
             ("POST", "/api/strategy-enable") => {
                 // 账户↔venue 解耦（本轮）：策略启用写的账户级通道 —— body 即
                 // `strategy.enable` 的 params 对象（`{name, enabled,

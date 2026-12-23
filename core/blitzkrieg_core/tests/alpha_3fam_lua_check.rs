@@ -155,11 +155,19 @@ fn late_spot_drift_fires_only_inside_late_window() {
         return;
     };
     let exp = BASE_MS + 300_000;
-    let markets = vec![make_market("SOL", exp)];
+    let markets = vec![make_market("BTC", exp), make_market("SOL", exp)];
     a.on_round(SLOT, 200, BASE_MS + 100_000);
 
     let ts0 = BASE_MS + 100_000;
     let mut books = HashMap::new();
+    books.insert(
+        "tok-btc-up".into(),
+        make_book("tok-btc-up", dec!(0.79), dec!(0.81), ts0),
+    );
+    books.insert(
+        "tok-btc-down".into(),
+        make_book("tok-btc-down", dec!(0.19), dec!(0.21), ts0),
+    );
     books.insert(
         "tok-sol-up".into(),
         make_book("tok-sol-up", dec!(0.79), dec!(0.81), ts0),
@@ -168,6 +176,7 @@ fn late_spot_drift_fires_only_inside_late_window() {
         "tok-sol-down".into(),
         make_book("tok-sol-down", dec!(0.19), dec!(0.21), ts0),
     );
+    a.on_spot("BTC:RAW", dec!(100_000.00), ts0);
     a.on_spot("SOL:RAW", dec!(150.00), ts0);
     feed_books(&mut a, &books, ts0);
     let fresh0 = |t: &str| books.get(t).cloned();
@@ -178,7 +187,12 @@ fn late_spot_drift_fires_only_inside_late_window() {
 
     // +10 bps at time_left = 180s (outside 20-120s window) -> silent.
     let ts1 = ts0 + 20_000;
+    a.on_spot("BTC:RAW", dec!(100_100.00), ts1);
     a.on_spot("SOL:RAW", dec!(150.15), ts1);
+    books.insert(
+        "tok-btc-up".into(),
+        make_book("tok-btc-up", dec!(0.79), dec!(0.81), ts1),
+    );
     books.insert(
         "tok-sol-up".into(),
         make_book("tok-sol-up", dec!(0.79), dec!(0.81), ts1),
@@ -191,9 +205,14 @@ fn late_spot_drift_fires_only_inside_late_window() {
         "must stay silent outside 20-120s late window"
     );
 
-    // Same +10 bps at time_left = 60s (inside 20-120s window) -> fires passively at 0.79.
+    // Same +10 bps at time_left = 60s (inside 20-120s window) -> fires passively on BTC only (SOL stays silent under BTC,ETH allowlist).
     let ts2 = BASE_MS + 240_000;
+    a.on_spot("BTC:RAW", dec!(100_100.00), ts2);
     a.on_spot("SOL:RAW", dec!(150.15), ts2);
+    books.insert(
+        "tok-btc-up".into(),
+        make_book("tok-btc-up", dec!(0.79), dec!(0.81), ts2),
+    );
     books.insert(
         "tok-sol-up".into(),
         make_book("tok-sol-up", dec!(0.79), dec!(0.81), ts2),
@@ -201,7 +220,11 @@ fn late_spot_drift_fires_only_inside_late_window() {
     feed_books(&mut a, &books, ts2);
     let fresh2 = |t: &str| books.get(t).cloned();
     let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 60, ts2, &fresh2));
-    assert_eq!(cands.len(), 1, "expected 1 late drift entry: {cands:?}");
-    assert_eq!(cands[0].token_id, "tok-sol-up");
+    assert_eq!(
+        cands.len(),
+        1,
+        "expected 1 late drift entry (BTC only, SOL silent): {cands:?}"
+    );
+    assert_eq!(cands[0].token_id, "tok-btc-up");
     assert_eq!(cands[0].price, dec!(0.79));
 }

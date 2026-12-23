@@ -6,6 +6,7 @@
  * 标题统一为「累计净 PnL」。
  */
 import { computed } from 'vue'
+import { TrendingUp } from 'lucide-vue-next'
 import { usePanelStore } from '@/stores/panel'
 import { filterByAccount, filterByVenue } from '@/lib/account-filter'
 import { collapsePairTrades } from '@/lib/trades'
@@ -47,6 +48,9 @@ const curveRows = computed(() => closedRows.value)
 <template>
   <Card>
     <CardHeader label="累计净 PnL">
+      <template #icon>
+        <TrendingUp />
+      </template>
       <template #title>
         <span v-if="net === null" class="stat-num text-[15px] text-faint-fg">未知</span>
         <span v-else class="stat-num text-[15px]" :class="net >= 0 ? 'text-up' : 'text-down'">

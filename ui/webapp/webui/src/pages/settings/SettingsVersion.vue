@@ -52,8 +52,8 @@ const stageBadgeView = computed(() => {
     <!-- ── 版本与更新 ──────────────────────────────────────────────────── -->
     <Card>
       <CardHeader label="版本与更新">
-        <template #title>
-          <Tag class="size-4 text-faint-fg" />
+        <template #icon>
+          <Tag />
         </template>
         <template #action>
           <Badge v-if="versionBadgeView" :variant="versionBadgeView.variant" dot>{{ versionBadgeView.text }}</Badge>

@@ -343,6 +343,9 @@ function toggleAttribution(): void {
 
       <Card class="mt-3.5" dense>
         <CardHeader label="策略表现">
+        <template #icon>
+          <SlidersHorizontal />
+        </template>
           <template #action>
             <div class="flex w-full min-w-0 max-w-full flex-wrap items-center gap-2 sm:w-auto">
               <div class="relative min-w-[140px] flex-1 sm:flex-none">

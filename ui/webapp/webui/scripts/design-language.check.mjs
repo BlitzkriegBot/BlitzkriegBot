@@ -72,6 +72,7 @@ const FILES = [
   ['设置·版本与更新', 'src', 'pages', 'settings', 'SettingsVersion.vue'],
   ['设置·风控与策略', 'src', 'pages', 'settings', 'SettingsRisk.vue'],
   ['设置·风控读数', 'src', 'pages', 'settings', 'SettingsRiskLimits.vue'],
+  ['设置·账户运行护栏', 'src', 'pages', 'settings', 'AccountGuardrailsCard.vue'],
   ['设置·规则编辑器', 'src', 'pages', 'settings', 'PolicyRulesEditor.vue'],
   ['设置·通知告警', 'src', 'pages', 'settings', 'SettingsNotify.vue'],
 ].map(([name, ...p]) => ({ name, src: read(...p) }))
@@ -250,14 +251,18 @@ check('form controls (Button/Input/Select/SegmentedControl) share h-8 (sm) and h
   }
 })
 
-check('CardHeader wraps cleanly on mobile without shrink-0 overflow', () => {
+check('CardHeader wraps cleanly on mobile and owns unified #icon/#title slots with title-matching icon color', () => {
   const header = read('src', 'components', 'ui', 'card', 'CardHeader.vue')
   assert.ok(/<header[^>]*flex-wrap/.test(header), 'CardHeader <header> must allow flex-wrap on narrow screens')
+  assert.ok(/<slot\s+name="icon"/.test(header), 'CardHeader must expose named #icon slot')
+  assert.ok(/<slot\s+name="title"/.test(header), 'CardHeader must expose named #title slot')
+  assert.ok(/text-faint-fg[\s\S]*!text-current/.test(header), 'CardHeader #icon slot must enforce unified title color (text-faint-fg + !text-current)')
 })
 
 check('modal dialogs keep backdrop non-dismissible to prevent accidental form loss', () => {
   const modals = [
     ['AddAccountDialog', read('src', 'components', 'AddAccountDialog.vue')],
+    ['TradingAssetsDialog', read('src', 'components', 'TradingAssetsDialog.vue')],
     ['CreateArbDialog', read('src', 'components', 'CreateArbDialog.vue')],
     ['CreateStrategyDialog', read('src', 'components', 'strategies', 'CreateStrategyDialog.vue')],
     ['ConfirmWordDialog', read('src', 'components', 'ui', 'confirm', 'ConfirmWordDialog.vue')],
@@ -281,6 +286,43 @@ function walkSrc(dir, out = []) {
 
 const srcRoot = join(here, '..', 'src')
 const allSrcFiles = walkSrc(srcRoot)
+
+check('every CardHeader across src/** provides #icon with zero custom color overrides', () => {
+  const missingIcon = []
+  const coloredIcon = []
+  for (const file of allSrcFiles) {
+    if (!file.endsWith('.vue') || file.endsWith('CardHeader.vue')) continue
+    const rel = file.slice(srcRoot.length + 1)
+    const src = readFileSync(file, 'utf8')
+    for (const m of src.matchAll(/<CardHeader\b[^>]*?(?:\/>|>[\s\S]*?<\/CardHeader>)/g)) {
+      const block = m[0]
+      const ln = src.slice(0, m.index).split('\n').length
+      const iconMatch = block.match(/<template\s+#icon>([\s\S]*?)<\/template>/)
+      if (!iconMatch) {
+        missingIcon.push(`${rel}:${ln}`)
+      } else if (/\btext-[a-z0-9/-]+\b/.test(iconMatch[1])) {
+        coloredIcon.push(`${rel}:${ln}: ${iconMatch[1].trim()}`)
+      }
+    }
+  }
+  assert.deepEqual(missingIcon, [], `CardHeader missing #icon slot:\n${missingIcon.join('\n')}`)
+  assert.deepEqual(coloredIcon, [], `CardHeader #icon must not override color:\n${coloredIcon.join('\n')}`)
+})
+
+check('UI templates do not leak SQLite storage coupling copy', () => {
+  const leaks = []
+  for (const file of allSrcFiles) {
+    if (!file.endsWith('.vue')) continue
+    const rel = file.slice(srcRoot.length + 1)
+    const src = readFileSync(file, 'utf8')
+    const tpl = src.match(/<template>[\s\S]*<\/template>/)?.[0] ?? ''
+    const cleanTpl = tpl.replace(/<!--[\s\S]*?-->/g, '')
+    if (/sqlite/i.test(cleanTpl)) {
+      leaks.push(rel)
+    }
+  }
+  assert.deepEqual(leaks, [], `UI template leaks SQLite wording:\n${leaks.join('\n')}`)
+})
 
 check('zero Unicode emoji across webui/src (use Microsoft Fluent 3D icons via @/components/ui/icons instead)', () => {
   const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}\u{23E9}-\u{23FA}\u{2B50}\u{FE0F}]/u

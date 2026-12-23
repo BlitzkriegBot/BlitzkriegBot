@@ -233,6 +233,9 @@ async function onArbCommitted(): Promise<void> {
     <!-- 顶部状态与控制条 -->
     <Card dense>
       <CardHeader label="跨所套利工作台">
+        <template #icon>
+          <ArrowLeftRight />
+        </template>
         <template #action>
           <div class="flex flex-wrap items-center gap-2">
             <Badge :variant="stateBadge.variant" dot>
@@ -332,6 +335,9 @@ async function onArbCommitted(): Promise<void> {
       <!-- 前置就绪体检 -->
       <Card dense>
         <CardHeader label="运行就绪体检">
+          <template #icon>
+            <CheckCircle2 />
+          </template>
           <template #action>
             <Badge :variant="allReady ? 'up' : 'gold'" dot>
               {{ allReady ? '全部就绪 · 正在扫盘' : `${failedChecks.length} 项待处理` }}
@@ -367,6 +373,9 @@ async function onArbCommitted(): Promise<void> {
       <!-- 实时跨所价差扫描板 -->
       <Card dense>
         <CardHeader label="实时跨所价差扫描（每 3 秒刷新）">
+          <template #icon>
+            <Link2 />
+          </template>
           <template #action>
             <span class="figures text-[11.5px] text-faint-fg">
               触发阈值：扣除双腿 Taker 手续费后净空间 ≥ +{{ spreadOpenCentsLabel }}（spread_open_pct={{ spreadOpenPctNum.toFixed(2) }}%）才会下单
@@ -438,6 +447,9 @@ async function onArbCommitted(): Promise<void> {
       <!-- 活跃配对 / 套利订单 / 历史成交 -->
       <Card dense>
         <CardHeader label="套利持仓与历史记录">
+          <template #icon>
+            <Clock />
+          </template>
           <template #action>
             <SegmentedControl
               v-model="activityTab"

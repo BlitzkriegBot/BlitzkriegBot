@@ -25,7 +25,7 @@ import { storeToRefs } from 'pinia'
 import type { Component } from 'vue'
 import { VueFlow, Handle, Panel, Position, MarkerType, useVueFlow } from '@vue-flow/core'
 import type { Edge as FlowEdge, Connection } from '@vue-flow/core'
-import { Database, ToggleLeft, ShoppingCart, Tag, PauseCircle, Hash, GitMerge, Split, Save, Download, Upload, Trash2, RefreshCw } from 'lucide-vue-next'
+import { Code2, Database, ToggleLeft, ShoppingCart, Tag, PauseCircle, Hash, GitMerge, Split, Save, Download, Upload, Trash2, RefreshCw } from 'lucide-vue-next'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import { api, ApiError } from '@/api/client'
@@ -756,7 +756,11 @@ function exitSourceMode(): void {
       <!-- 右：属性面板 -->
       <div class="flex flex-col gap-3 self-start">
         <Card dense>
-          <CardHeader label="策略名" />
+          <CardHeader label="策略名">
+        <template #icon>
+          <Tag />
+        </template>
+      </CardHeader>
           <Input :model-value="strategyName" placeholder="strategy_name" size="sm" @update:model-value="syncSaveName" />
           <p class="mt-1.5 text-[11px] leading-snug text-faint-fg">
             保存为策略包名：ASCII 字母 / 数字 / _ / -，≤64 字符（内核把关）。
@@ -764,7 +768,11 @@ function exitSourceMode(): void {
         </Card>
 
         <Card dense>
-          <CardHeader label="属性" />
+          <CardHeader label="属性">
+        <template #icon>
+          <ToggleLeft />
+        </template>
+      </CardHeader>
           <template v-if="selectedNode && selectedSpec">
             <div class="mb-2 flex items-center gap-2">
               <component :is="TYPE_ICONS[selectedNode.type]" class="size-3.5 text-primary" />
@@ -868,7 +876,11 @@ function exitSourceMode(): void {
         </Card>
 
         <Card dense>
-          <CardHeader label="边（× 删除）" />
+          <CardHeader label="边（× 删除）">
+        <template #icon>
+          <GitMerge />
+        </template>
+      </CardHeader>
           <div v-if="bpEdges.length" class="flex flex-col gap-1">
             <div v-for="e in bpEdges" :key="`${e.from}>${e.to}`" class="flex items-center gap-1.5 text-[11px]">
               <Badge :variant="edgeFamily(typeOf(e.from) ?? '') === 'operand' ? 'info' : 'gold'" class="!px-1.5 !text-[10px]">
@@ -886,6 +898,9 @@ function exitSourceMode(): void {
     <!-- 底：Lua 预览 + 保存/导出 -->
     <Card dense>
       <CardHeader label="Lua 预览（内核 blueprint.compile 实时生成）">
+        <template #icon>
+          <Code2 />
+        </template>
         <template #action>
           <Badge v-if="compileOk" variant="up" dot>编译通过</Badge>
           <Badge v-else-if="compiling" variant="info">编译中…</Badge>

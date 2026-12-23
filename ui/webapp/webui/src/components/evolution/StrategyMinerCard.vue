@@ -129,6 +129,9 @@ watch(
 <template>
   <Card class="mb-3.5" dense>
     <CardHeader label="策略挖掘引擎（自挖掘 · Stone 回测验收 · 影子进化闭环）">
+      <template #icon>
+        <Sparkles />
+      </template>
       <template #action>
         <div class="flex items-center gap-2">
           <Badge :variant="running ? 'gold' : 'outline'" :dot="running">

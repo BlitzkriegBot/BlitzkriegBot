@@ -42,15 +42,18 @@ onUnmounted(() => { audit.stopWatching() })
 <template>
   <div class="rise-in">
     <Card dense>
-      <CardHeader class="flex-row items-center justify-between">
-        <span class="inline-flex items-center gap-2 font-semibold">
-          <Gavel class="size-4 text-primary/70" />
-          裁决流
+      <CardHeader label="裁决流">
+        <template #icon>
+          <Gavel />
+        </template>
+        <template #title>
           <span class="text-[11.5px] font-normal text-faint-fg">
             策略建议，内核裁决 — 每条建议都留痕
           </span>
-        </span>
-        <SegmentedControl v-model="filter" :segments="segments" />
+        </template>
+        <template #action>
+          <SegmentedControl v-model="filter" :segments="segments" />
+        </template>
       </CardHeader>
       <div v-if="error" class="px-3 pb-2 text-[12px] text-down">{{ error }}</div>
       <div class="px-3 pb-3">

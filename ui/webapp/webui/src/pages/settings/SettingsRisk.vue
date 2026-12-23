@@ -36,6 +36,7 @@ import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
 import ConfirmWordDialog from '@/components/ui/confirm/ConfirmWordDialog.vue'
 import SettingsRiskLimits from './SettingsRiskLimits.vue'
+import AccountGuardrailsCard from './AccountGuardrailsCard.vue'
 import TradingWindowCard from '@/components/TradingWindowCard.vue'
 import LiveDiagnosticsCard from '@/components/LiveDiagnosticsCard.vue'
 import PolicyRulesEditor from './PolicyRulesEditor.vue'
@@ -452,8 +453,8 @@ async function liftKillSwitch(): Promise<void> {
     <!-- issue 943 / issue 1044: 风控冻结账户（可从面板解冻；唯一来源是内核 freeze book stats.accountFreezes） -->
     <Card v-if="frozenAccounts.length" class="mt-3.5 mb-4">
       <CardHeader label="风控冻结中的账户">
-        <template #title>
-          <LockOpen class="size-4 shrink-0 text-down" />
+        <template #icon>
+          <LockOpen />
         </template>
       </CardHeader>
       <p class="mt-3 text-[11px] leading-snug text-muted-fg">
@@ -484,8 +485,8 @@ async function liftKillSwitch(): Promise<void> {
     <!-- 配置态停用账户（不可从面板解冻；来源 account.status === 'frozen'，与风控冻结是两回事） -->
     <Card v-if="configuredFrozenAccounts.length" class="mt-3.5 mb-4">
       <CardHeader label="配置停用的账户">
-        <template #title>
-          <Minus class="size-4 shrink-0 text-muted-fg" />
+        <template #icon>
+          <Minus />
         </template>
       </CardHeader>
       <p class="mt-3 text-[11px] leading-snug text-muted-fg">
@@ -510,8 +511,8 @@ async function liftKillSwitch(): Promise<void> {
          不可从面板解冻，只读呈现配置语义提示；改账户配置并重启即可恢复。 -->
     <Card v-if="configGateAccounts.length" class="mt-3.5 mb-4">
       <CardHeader label="配置态闸门（不可面板解冻）">
-        <template #title>
-          <Minus class="size-4 shrink-0 text-muted-fg" />
+        <template #icon>
+          <Minus />
         </template>
       </CardHeader>
       <p class="mt-3 text-[11px] leading-snug text-muted-fg">
@@ -607,8 +608,8 @@ async function liftKillSwitch(): Promise<void> {
     <!-- 全局急停开关（risk.kill / risk.resume）：与 TUI `:kill` / `:resume` 同源。 -->
     <Card class="mt-3.5" dense>
       <CardHeader label="全局急停开关（Kill Switch）">
-        <template #title>
-          <ShieldAlert class="size-4 shrink-0" :class="killSwitchActive ? 'text-down' : 'text-primary'" />
+        <template #icon>
+          <ShieldAlert />
         </template>
         <template #action>
           <Button
@@ -655,6 +656,7 @@ async function liftKillSwitch(): Promise<void> {
       :busy="killBusy"
       @confirm="engageKillSwitch"
     />
+    <AccountGuardrailsCard />
     <LiveDiagnosticsCard />
     <TradingWindowCard />
   </div>

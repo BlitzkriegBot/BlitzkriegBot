@@ -9,6 +9,7 @@
  * 接触原始快照 —— 行情面全部消费可见行（hft-venue-switch 门禁语义）。
  */
 import { computed } from 'vue'
+import { Layers } from 'lucide-vue-next'
 import type { AssetBook, BookSide } from '@/api/client'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
@@ -57,6 +58,9 @@ const depthMetrics = computed(() => {
 <template>
   <Card v-if="visibleBooks.length" class="mt-3.5">
     <CardHeader label="盘口深度">
+      <template #icon>
+        <Layers />
+      </template>
       <template #action>
         <div class="flex items-center gap-2">
           <select v-model="depthAsset" class="filter-select">

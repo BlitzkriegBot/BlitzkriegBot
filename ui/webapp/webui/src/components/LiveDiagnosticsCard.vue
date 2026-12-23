@@ -157,6 +157,9 @@ onMounted(() => {
 <template>
   <Card dense class="mt-3.5">
     <CardHeader label="实盘实时诊断（停单 / 拦截 / 行情健康）">
+      <template #icon>
+        <Activity />
+      </template>
       <template #action>
         <div class="flex items-center gap-2">
           <Badge :variant="activeBlocker ? 'gold' : 'up'" dot>

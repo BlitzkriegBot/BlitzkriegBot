@@ -310,6 +310,11 @@ pub mod method {
     /// unrestricted spelling, identical to an absent set at the next boot).
     pub const ACCOUNT_ROUNDS_SET: &str = "account.rounds.set";
     pub const ACCOUNT_ASSETS_SET: &str = "account.assets.set";
+    /// Read one account's effective runtime operational guardrails (SQLite > env fallback).
+    pub const ACCOUNT_RUNTIME_SETTINGS_GET: &str = "account.runtime_settings.get";
+    /// Update one account's runtime operational guardrails in SQLite `account_settings`
+    /// and hot-apply them in memory.
+    pub const ACCOUNT_RUNTIME_SETTINGS_SET: &str = "account.runtime_settings.set";
     /// The per-account trading switch (`account.trading.set`): `false` =
     /// this account's NEW ENTRIES are refused while its EXITS keep flowing
     /// (positions stay strategy-managed until flat). Persisted to the

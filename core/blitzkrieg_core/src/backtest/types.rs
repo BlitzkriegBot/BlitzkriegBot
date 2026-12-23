@@ -478,6 +478,48 @@ pub struct FillStats {
     pub size_fill_ratio_pct: Decimal,
 }
 
+/// Effective exit & stop-loss policy the replay ran under, derived from the
+/// active panel configuration (or panel factory defaults).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExitPolicyReport {
+    #[serde(with = "crate::decimal")]
+    pub holder_stop_pct: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub stop_loss_pct: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub take_profit_pct: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub floor_stop_price: Decimal,
+    #[serde(with = "crate::decimal")]
+    pub ceiling_tp_price: Decimal,
+    pub force_exit_sec: i64,
+    pub min_time_left_sec: i64,
+    pub hedge_exit_enabled: bool,
+    #[serde(with = "crate::decimal")]
+    pub stop_max_spread: Decimal,
+    pub stop_require_spot_flip: bool,
+    pub trailing_enabled: bool,
+}
+
+impl From<&crate::exit_policy::ExitConfig> for ExitPolicyReport {
+    fn from(e: &crate::exit_policy::ExitConfig) -> Self {
+        Self {
+            holder_stop_pct: e.holder_stop_pct,
+            stop_loss_pct: e.stop_loss_pct,
+            take_profit_pct: e.take_profit_pct,
+            floor_stop_price: e.floor_stop_price,
+            ceiling_tp_price: e.ceiling_tp_price,
+            force_exit_sec: e.force_exit_sec,
+            min_time_left_sec: e.min_time_left_sec,
+            hedge_exit_enabled: e.hedge_exit_enabled,
+            stop_max_spread: e.stop_max_spread,
+            stop_require_spot_flip: e.stop_require_spot_flip,
+            trailing_enabled: e.trailing_enabled,
+        }
+    }
+}
+
 /// The replay result. Serializable so a run can be filed next to the archive.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -497,6 +539,8 @@ pub struct BacktestReport {
     pub mode: String,
     /// The taker-fee schedule this replay charged (#203). See [`FeeScheduleReport`].
     pub fee_schedule: FeeScheduleReport,
+    /// Effective stop-loss and exit discipline applied during the replay.
+    pub exit_policy: ExitPolicyReport,
     /// #388: wallet-level venue cash credited from the stream (MAKER_REBATE /
     /// REWARD ledger rows). See [`CashflowReport`].
     pub cashflows: CashflowReport,
@@ -585,6 +629,15 @@ impl BacktestReport {
         s.push_str(&format!(
             "  taker fee        : {} rate={} exponent={} (#203)\n",
             self.fee_schedule.name, self.fee_schedule.rate, self.fee_schedule.exponent
+        ));
+        s.push_str(&format!(
+            "  exit policy      : holder_stop {}%, stop_loss {}%, floor {}, ceiling {}, hedge_exit {}, spot_flip {}\n",
+            self.exit_policy.holder_stop_pct,
+            self.exit_policy.stop_loss_pct,
+            self.exit_policy.floor_stop_price,
+            self.exit_policy.ceiling_tp_price,
+            self.exit_policy.hedge_exit_enabled,
+            self.exit_policy.stop_require_spot_flip
         ));
         // #388: show the wallet-level cash the venue paid. Always named, so a
         // reader can tell "no cash rows in the corpus" from "cash not shown".

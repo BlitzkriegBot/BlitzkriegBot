@@ -53,7 +53,7 @@ pub mod tx;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 /// Default database path, resolved against the process working directory.
 ///
@@ -206,6 +206,20 @@ impl Database {
         let conn = Connection::open(&path)?;
         configure(&conn)?;
         migrations::run(&conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            path,
+        })
+    }
+
+    /// Open an existing database in read-only mode without running migrations
+    /// or mutating PRAGMA/WAL state. Safe for offline readers (such as CLI
+    /// backtests) while a live or dry kernel holds the writer connection.
+    pub fn open_readonly(path: impl AsRef<Path>) -> anyhow::Result<Self> {
+        let path = path.as_ref().to_path_buf();
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(&path, flags)?;
+        conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             path,

@@ -123,6 +123,14 @@ impl AccountRiskDb {
         })
     }
 
+    /// Open an existing store in read-only mode without creating files or
+    /// running migrations.
+    pub fn open_readonly(path: impl Into<std::path::PathBuf>) -> anyhow::Result<Self> {
+        Ok(Self {
+            db: Database::open_readonly(path.into())?,
+        })
+    }
+
     pub fn path(&self) -> &std::path::Path {
         self.db.path()
     }
@@ -814,6 +822,43 @@ fn dec_bound(raw: &str) -> Result<Bound, String> {
         .map_err(|e| format!("account risk value unparseable (fail-closed): raw={raw}, error={e}"))
 }
 
+/// Load the active panel account's persisted exit policy from an existing
+/// SQLite database without modifying or creating the file.
+///
+/// Resolves `kernel_meta.display_account` first and falls back to the default
+/// account row when the display account has no explicit `account_exit_policy`
+/// row. Returns `Ok(None)` when the database file does not exist or carries no
+/// matching exit-policy row so callers can fall back cleanly to
+/// `ExitConfig::default()` (the panel factory default).
+pub fn load_panel_exit_policy_readonly(
+    path: &std::path::Path,
+) -> Result<Option<(String, ExitConfig)>, String> {
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let store = AccountRiskDb::open_readonly(path)
+        .map_err(|e| format!("open readonly db {}: {e}", path.display()))?;
+    let default_id = crate::model::default_account_id();
+    let default_str = default_id.as_str();
+    let display_id = store
+        .db()
+        .with_connection(|conn| crate::db::kernel_meta_get(conn, crate::db::META_DISPLAY_ACCOUNT))
+        .map_err(|e| format!("read display_account failed: {e}"))?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| default_str.to_string());
+    let exits = store.load_exits()?;
+    if let Some(cfg) = exits.get(&display_id).cloned() {
+        return Ok(Some((display_id, cfg)));
+    }
+    if display_id != default_str
+        && let Some(cfg) = exits.get(default_str).cloned()
+    {
+        return Ok(Some((default_str.to_string(), cfg)));
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -942,6 +987,77 @@ mod tests {
             err.contains("account_exit_policy"),
             "the error must name the failing query: {err}"
         );
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn panel_exit_policy_readonly_missing_file_returns_none_without_creating_db() {
+        let dir = std::env::temp_dir().join(format!(
+            "bk-panel-exit-missing-{}-{}",
+            std::process::id(),
+            crate::db::now_ms()
+        ));
+        let path = dir.join("absent.sqlite");
+        assert!(!path.exists());
+        let loaded = load_panel_exit_policy_readonly(&path).expect("missing file is Ok(None)");
+        assert!(loaded.is_none());
+        assert!(
+            !path.exists(),
+            "readonly loader must never create a db file"
+        );
+    }
+
+    #[test]
+    fn panel_exit_policy_readonly_prefers_display_account_and_falls_back_to_default() {
+        let (db, dir) = temp_db();
+        let path = db.path().to_path_buf();
+        let default_exit = ExitConfig {
+            holder_stop_pct: dec!(58),
+            stop_loss_pct: dec!(14),
+            ..Default::default()
+        };
+        let paper_exit = ExitConfig {
+            holder_stop_pct: dec!(52),
+            stop_loss_pct: dec!(9),
+            ..Default::default()
+        };
+        db.save_exit("default", &default_exit).unwrap();
+        db.save_exit("paper", &paper_exit).unwrap();
+
+        // No display_account set -> resolves default account row.
+        let (acct, cfg) = load_panel_exit_policy_readonly(&path)
+            .unwrap()
+            .expect("default row exists");
+        assert_eq!(acct, "default");
+        assert_eq!(cfg.holder_stop_pct, dec!(58));
+        assert_eq!(cfg.stop_loss_pct, dec!(14));
+
+        // display_account points to paper -> resolves paper's panel row.
+        db.db()
+            .with_connection(|conn| {
+                crate::db::kernel_meta_set(conn, crate::db::META_DISPLAY_ACCOUNT, "paper")
+            })
+            .unwrap();
+        let (acct, cfg) = load_panel_exit_policy_readonly(&path)
+            .unwrap()
+            .expect("paper row exists");
+        assert_eq!(acct, "paper");
+        assert_eq!(cfg.holder_stop_pct, dec!(52));
+        assert_eq!(cfg.stop_loss_pct, dec!(9));
+
+        // display_account has no custom row -> falls back to default row.
+        db.db()
+            .with_connection(|conn| {
+                crate::db::kernel_meta_set(conn, crate::db::META_DISPLAY_ACCOUNT, "other")
+            })
+            .unwrap();
+        let (acct, cfg) = load_panel_exit_policy_readonly(&path)
+            .unwrap()
+            .expect("falls back to default row");
+        assert_eq!(acct, "default");
+        assert_eq!(cfg.holder_stop_pct, dec!(58));
+
         drop(db);
         let _ = std::fs::remove_dir_all(dir);
     }

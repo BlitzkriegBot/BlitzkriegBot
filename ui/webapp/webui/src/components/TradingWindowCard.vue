@@ -367,6 +367,9 @@ onMounted(() => {
 <template>
   <Card dense class="mt-3.5">
     <CardHeader label="交易时段风控（账户级 + 时间策略组 + 单策略）">
+      <template #icon>
+        <Clock />
+      </template>
       <template #action>
         <div class="flex items-center gap-2">
           <Badge

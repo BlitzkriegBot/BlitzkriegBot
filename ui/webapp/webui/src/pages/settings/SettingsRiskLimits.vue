@@ -293,8 +293,8 @@ onMounted(() => void loadRisk())
 <template>
   <Card>
     <CardHeader label="生效风控">
-      <template #title>
-        <ShieldCheck class="size-4 text-faint-fg" />
+      <template #icon>
+        <ShieldCheck />
       </template>
       <template #action>
         <Badge :variant="riskBadge.variant" dot>{{ riskBadge.text }}</Badge>

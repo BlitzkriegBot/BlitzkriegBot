@@ -95,8 +95,8 @@ const netBadge = computed(() => {
     <!-- ── Gateway 指令台 ──────────────────────────────────────────────── -->
     <Card>
       <CardHeader label="Gateway 指令台">
-        <template #title>
-          <TerminalSquare class="size-4 text-faint-fg" />
+        <template #icon>
+          <TerminalSquare />
         </template>
         <template #action>
           <Badge :variant="engineUp ? 'up' : 'down'" dot>{{ engineUp ? '内核在线' : '内核离线' }}</Badge>
@@ -196,8 +196,8 @@ const netBadge = computed(() => {
     <!-- ── 网络诊断 ────────────────────────────────────────────────────── -->
     <Card class="mt-3.5">
       <CardHeader label="网络诊断">
-        <template #title>
-          <Network class="size-4 text-faint-fg" />
+        <template #icon>
+          <Network />
         </template>
         <template #action>
           <Badge :variant="netBadge.variant" dot>{{ netBadge.text }}</Badge>

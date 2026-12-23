@@ -350,6 +350,9 @@ async function resetShadowStats(): Promise<void> {
     <!-- 顶部控制条与预设选择 -->
     <Card dense>
       <CardHeader label="抗延迟做市（Slow-MM · 实盘控制与影子验证）">
+        <template #icon>
+          <Gauge />
+        </template>
         <template #action>
           <div class="flex flex-wrap items-center gap-2">
             <Badge :variant="status?.liveEntriesAllowed ? 'up' : 'gold'" dot>
@@ -593,6 +596,9 @@ async function resetShadowStats(): Promise<void> {
       <!-- 实盘做市执行与风控工作台 -->
       <Card v-if="live" dense>
         <CardHeader label="实盘做市执行与风控状态">
+          <template #icon>
+            <ShieldCheck />
+          </template>
           <template #action>
             <div class="flex flex-wrap items-center gap-2">
               <Badge :variant="live.strategyEnabled ? 'up' : 'outline'">
@@ -820,6 +826,9 @@ async function resetShadowStats(): Promise<void> {
       <!-- 各盘口实时做市与 Markout 诊断表 -->
       <Card dense>
         <CardHeader label="影子盘口报价与 Markout 审计">
+          <template #icon>
+            <Activity />
+          </template>
           <template #action>
             <div class="flex items-center gap-2 text-[11.5px] text-faint-fg">
               <Activity class="size-3.5" />

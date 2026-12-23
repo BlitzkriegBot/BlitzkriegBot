@@ -261,6 +261,9 @@ onUnmounted(() => {
     <!-- 概览与防抖冷却 -->
     <Card>
       <CardHeader label="告警广播与防抖">
+        <template #icon>
+          <Bell />
+        </template>
         <template #action>
           <div class="flex items-center gap-2">
             <Badge :variant="status?.active ? 'up' : 'default'" dot>
@@ -319,6 +322,9 @@ onUnmounted(() => {
     <!-- Telegram 通道 -->
     <Card>
       <CardHeader label="Telegram Bot 推送">
+        <template #icon>
+          <Send />
+        </template>
         <template #action>
           <div class="flex items-center gap-2">
             <Badge :variant="status?.telegram.mounted ? 'up' : status?.telegram.enabled ? 'gold' : 'default'" dot>
@@ -389,6 +395,9 @@ onUnmounted(() => {
     <!-- 微信 ClawBot 通道 -->
     <Card>
       <CardHeader label="微信 ClawBot 推送">
+        <template #icon>
+          <QrCode />
+        </template>
         <template #action>
           <div class="flex items-center gap-2">
             <Badge :variant="status?.clawbot.mounted ? 'up' : status?.clawbot.enabled ? 'gold' : 'default'" dot>

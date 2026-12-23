@@ -215,6 +215,9 @@ const segments = computed(() => {
 
     <Card v-for="s in visible" :key="s.key" class="mt-3.5" dense>
       <CardHeader :label="KIND_META[s.key].label">
+        <template #icon>
+          <Puzzle />
+        </template>
         <template #action>
           <!-- 绑定即启用后没有全局「活跃源」概念（行情按账户绑定派生）；
                徽标只报个数。 -->
@@ -287,6 +290,9 @@ const segments = computed(() => {
     <!-- 工具插件（ToolPlugin API 只读清单与健康探测） -->
     <Card v-if="showTools" class="mt-3.5" dense>
       <CardHeader label="工具插件（ToolPlugin API）">
+        <template #icon>
+          <Wrench />
+        </template>
         <template #action>
           <Badge variant="default"><RollingNumber :value="toolPlugins.length" /></Badge>
         </template>

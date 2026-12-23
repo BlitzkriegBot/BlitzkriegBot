@@ -6,6 +6,7 @@
  * and small-laptop widths. Pure presentation: rows and computed readouts in,
  * no store access.
  */
+import { BarChart3, Calendar, PieChart } from 'lucide-vue-next'
 import type { TradeRow } from '@/api/client'
 import type { CumStats } from './types'
 import Card from '@/components/ui/card/Card.vue'
@@ -52,7 +53,11 @@ defineProps<{
       <PnLCurveCard />
 
       <Card>
-        <CardHeader label="胜率分布" />
+        <CardHeader label="胜率分布">
+          <template #icon>
+            <PieChart />
+          </template>
+        </CardHeader>
         <!-- 操作者裁决 2026-11-14：胜率只有一个读数，永不出现「未知」——
              总览页「已平仓交易」卡是基准口径（0 笔 = 0.0%）。分母是已知盈亏
              的已平仓笔数，0 笔时比值为 0.0%，而不是一个形容词；未知盈亏的
@@ -83,7 +88,11 @@ defineProps<{
     </Card>
 
     <Card>
-      <CardHeader label="交易统计" />
+      <CardHeader label="交易统计">
+        <template #icon>
+          <BarChart3 />
+        </template>
+      </CardHeader>
       <div class="grid grid-cols-2 gap-x-4 gap-y-3">
         <div>
           <div class="label-micro">笔数</div>
@@ -118,7 +127,11 @@ defineProps<{
     </Card>
 
     <Card>
-      <CardHeader label="今日表现" />
+      <CardHeader label="今日表现">
+        <template #icon>
+          <Calendar />
+        </template>
+      </CardHeader>
       <StatRow label="最佳单笔" :value="signedMoney(cumStats.bestTradePnl)" tone="up" />
       <StatRow label="最差单笔" :value="signedMoney(cumStats.worstTradePnl)" tone="down" />
       <StatRow label="持仓浮动" :value="signedMoney(positionUnrealized)" :tone="positionUnrealized >= 0 ? 'up' : 'down'" />

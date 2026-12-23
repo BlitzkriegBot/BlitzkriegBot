@@ -13,7 +13,7 @@
  * account-rounds、history-tab 等门禁按逐字源码形状钉住 —— 搬走即门禁红灯，
  * 不是瘦身。页面仍是这些读数的唯一出口，模板绑定逐字未动。
  */
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useIntervalFn, useIntersectionObserver } from '@vueuse/core'
 import { Activity, Play, Square, Bell, BellOff, X, Clock, Filter, Info, Timer, RefreshCw, Download, Coins } from 'lucide-vue-next'
 import { api, marketTypeLabel, type MarketPrice, type Position, type TradeRow, type AssetBook, type OrderRow, type NetCheckDoc } from '@/api/client'
@@ -45,6 +45,7 @@ import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
 import Tooltip from '@/components/ui/tooltip/Tooltip.vue'
 import RollingNumber from '@/components/ui/roll/RollingNumber.vue'
 import ConfirmWordDialog from '@/components/ui/confirm/ConfirmWordDialog.vue'
+import TradingAssetsDialog from '@/components/TradingAssetsDialog.vue'
 import PriceGrid from '@/components/hft/PriceGrid.vue'
 import DepthCard from '@/components/hft/DepthCard.vue'
 import KlineCard from '@/components/hft/KlineCard.vue'
@@ -509,40 +510,19 @@ const visibleBooks = computed<AssetBook[]>(() => {
   return rows.filter((r) => allow.includes((r.asset ?? '').toUpperCase()))
 })
 
-// ── 行情页快速币对勾选（参考套利 UI 复选框多选，SQLite account_settings.trading_assets 为唯一来源）──
-const HFT_ASSET_PRESETS = ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'BNB', 'HYPE']
-const hftAssetOptions = computed<string[]>(() => {
-  const merged = new Set<string>(HFT_ASSET_PRESETS)
-  for (const r of currentRound.value?.prices ?? []) {
-    if (r.asset) merged.add(r.asset.toUpperCase())
-  }
-  for (const s of activeAccountAssets.value) merged.add(s)
-  return [...merged]
-})
+// ── 行情页交易币对弹窗（复用 TradingAssetsDialog，SQLite 为唯一来源）────────
 const hftAssetsSupported = computed(() => store.activeAccountRow?.assets !== undefined)
-const hftAssetsBusy = ref(false)
-const hftAssetsErr = ref<string | null>(null)
-
-async function onToggleHftAsset(sym: string, ev?: Event): Promise<void> {
-  const acct = store.activeAccountRow
-  if (!acct || hftAssetsBusy.value) return
-  const cur = [...activeAccountAssets.value]
-  const next = cur.includes(sym) ? cur.filter((s) => s !== sym) : [...cur, sym]
-  if (next.length === 0) {
-    if (ev?.target instanceof HTMLInputElement) ev.target.checked = true
-    hftAssetsErr.value = '至少勾选 1 个交易币对（SQLite 为唯一来源，不支持清空）。'
-    return
-  }
-  hftAssetsBusy.value = true
-  hftAssetsErr.value = null
-  try {
-    await store.setAccountAssets(acct.id, next)
-  } catch (e) {
-    hftAssetsErr.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    hftAssetsBusy.value = false
-  }
-}
+const hftAssetsDialogOpen = shallowRef(false)
+const hftExtraAssets = computed<string[]>(() =>
+  (currentRound.value?.prices ?? [])
+    .map((r) => (r.asset ?? '').trim().toUpperCase())
+    .filter(Boolean),
+)
+const hftAssetsTooltip = computed(() =>
+  activeAccountAssets.value.length > 0
+    ? `当前交易币对：${activeAccountAssets.value.join('、')}；点击打开弹窗配置`
+    : '当前未勾选任何交易币对（不订阅行情、不开仓）；点击打开弹窗配置',
+)
 
 /** 未绑定态（''/undefined）：显示「该账户未绑定交易所」空态，不显示任何
  *  行情数据（旧行清空，指引去账户切换器绑定）。老面板/单账户（无账户读
@@ -1370,38 +1350,39 @@ async function downloadTradeAnalysis(): Promise<void> {
           <RefreshCw class="size-3.5" />清除
         </Button>
 
-        <!-- 交易币对勾选（参考套利 UI 复选框多选，SQLite 为唯一来源，至少选 1） -->
-        <div v-if="hftAssetsSupported" class="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span class="hidden items-center gap-1 text-[11.5px] text-faint-fg sm:inline-flex">
-            <Coins class="size-3.5" />
-            <span class="label-micro">交易币对</span>
-          </span>
-          <label
-            v-for="sym in hftAssetOptions"
-            :key="sym"
-            class="flex h-7 cursor-pointer select-none items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors"
-            :class="[
-              activeAccountAssets.includes(sym)
-                ? 'border-primary/55 bg-primary/8 text-fg'
-                : 'border-line bg-panel-2/40 text-faint-fg hover:text-fg',
-              hftAssetsBusy ? 'pointer-events-none opacity-60' : '',
-            ]"
-            title="勾选以配置当前账户订阅与交易的币对（持久化至 SQLite，至少保留 1 个）"
+        <!-- 交易币对按钮：点击弹出复用组件 TradingAssetsDialog 配置 -->
+        <Tooltip v-if="hftAssetsSupported" :content="hftAssetsTooltip">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="shrink-0"
+            @click="hftAssetsDialogOpen = true"
           >
-            <input
-              type="checkbox"
-              class="accent-[var(--primary)]"
-              :checked="activeAccountAssets.includes(sym)"
-              :disabled="hftAssetsBusy"
-              @change="onToggleHftAsset(sym, $event)"
-            />
-            <span>{{ sym }}</span>
-          </label>
-          <span
-            v-if="activeAccountAssets.length === 0"
-            class="text-[11px] font-medium text-warn"
-          >未勾选币对（不订阅行情、不开仓），请至少勾选 1 个</span>
-        </div>
+            <Coins class="size-3.5" />
+            <span>交易币对</span>
+            <Badge
+              v-if="activeAccountAssets.length > 0"
+              variant="gold"
+              class="num px-1.5 py-0 text-[10.5px]"
+            ><RollingNumber :value="String(activeAccountAssets.length)" /></Badge>
+            <Badge
+              v-else
+              variant="down"
+              dot
+              class="px-1.5 py-0 text-[10.5px]"
+            >未选</Badge>
+          </Button>
+        </Tooltip>
+
+        <TradingAssetsDialog
+          v-if="hftAssetsSupported && store.activeAccountRow"
+          v-model:open="hftAssetsDialogOpen"
+          :account-id="store.activeAccountRow.id"
+          :account-label="store.activeAccountRow.name || store.activeAccountRow.id"
+          :selected-assets="activeAccountAssets"
+          :extra-assets="hftExtraAssets"
+        />
 
         <!-- 写入与清除共用同一确认门：有在途仓位时必弹，N 仓位 + 滑点警告 +
              挂单一并撤销；kind 区分 set/reset 文案；账户 id 冻结进确认态。 -->
@@ -1437,7 +1418,9 @@ async function downloadTradeAnalysis(): Promise<void> {
 
       <!-- 轮次周期切换的落定反馈（与设置 · 通用 卡同一组横幅；next_session
            写入后 10s 自动重启，可立即/取消）。 -->
-      <AlertBanner v-if="hftAssetsErr" class="mt-3" tone="warn" dismissible @dismiss="hftAssetsErr = null">{{ hftAssetsErr }}</AlertBanner>
+      <AlertBanner v-if="hftAssetsSupported && activeAccountAssets.length === 0" class="mt-3" tone="warn">
+        当前账户未配置交易币对（不订阅行情、不开仓），请点击上方「交易币对」按钮至少勾选 1 个币对。
+      </AlertBanner>
       <AlertBanner v-if="roundSwitch.err.value" class="mt-3" tone="warn">{{ roundSwitch.err.value }}（再点档位可重试）</AlertBanner>
       <AlertBanner v-if="roundSwitch.msg.value" class="mt-3" tone="info">{{ roundSwitch.msg.value }}</AlertBanner>
 

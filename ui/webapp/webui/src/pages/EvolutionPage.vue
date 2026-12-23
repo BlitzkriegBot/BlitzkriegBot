@@ -13,7 +13,7 @@
  *      实时读数 —— 卡内脚注必须写明这一点，别把「记录」说成「现在生效」。
  */
 import { computed, onMounted, ref } from 'vue'
-import { FlaskConical, RotateCcw, Clock, History, RefreshCw } from 'lucide-vue-next'
+import { CheckCircle2, ClipboardList, FlaskConical, ListFilter, RotateCcw, Clock, History, RefreshCw } from 'lucide-vue-next'
 import {
   api,
   type EvolutionProposalRow,
@@ -420,7 +420,11 @@ onMounted(() => { void loadHistory() })
     <!-- 开关 + 周期钟 -->
     <div class="grid gap-3.5 sm:grid-cols-3">
       <Card dense>
-        <CardHeader label="进化引擎与托管模式" />
+        <CardHeader label="进化引擎与托管模式">
+          <template #icon>
+            <FlaskConical />
+          </template>
+        </CardHeader>
         <div class="space-y-2.5 px-1">
           <div class="flex items-center justify-between">
             <div>
@@ -464,7 +468,11 @@ onMounted(() => { void loadHistory() })
         </div>
       </Card>
       <Card dense>
-        <CardHeader label="进化周期" />
+        <CardHeader label="进化周期">
+          <template #icon>
+            <Clock />
+          </template>
+        </CardHeader>
         <div class="px-1 text-[13px]">
           <div class="font-semibold" :class="engineOn ? '' : 'text-faint-fg'">
             <Clock class="mr-1 inline size-3.5 text-primary" />距下轮深度进化
@@ -476,7 +484,11 @@ onMounted(() => { void loadHistory() })
         </div>
       </Card>
       <Card dense>
-        <CardHeader label="待决提案" />
+        <CardHeader label="待决提案">
+          <template #icon>
+            <ListFilter />
+          </template>
+        </CardHeader>
         <div class="px-1 text-[13px]">
           <div class="text-[22px] font-bold num"><RollingNumber :value="pending.length" /></div>
           <p class="mt-0.5 text-[11.5px] text-faint-fg">
@@ -509,6 +521,9 @@ onMounted(() => { void loadHistory() })
     <!-- 现在生效的是什么 —— 回答「当前策略是哪一版、谁改的、何时改的」 -->
     <Card class="mt-3.5" dense>
       <CardHeader label="已采纳的变异（最近一次，改了什么 / 谁改的 / 何时）">
+        <template #icon>
+          <CheckCircle2 />
+        </template>
         <template #action>
           <Badge :variant="liveRows.length ? 'gold' : 'outline'">{{ liveRows.length }} 个策略有采纳记录</Badge>
         </template>
@@ -590,6 +605,9 @@ onMounted(() => { void loadHistory() })
     <!-- 待决提案 -->
     <Card class="mt-3.5" dense>
       <CardHeader label="待决提案（变异 vs 现行）">
+        <template #icon>
+          <ListFilter />
+        </template>
         <template #action>
           <Badge variant="gold" dot>{{ pending.length }} 个</Badge>
         </template>
@@ -701,7 +719,11 @@ onMounted(() => { void loadHistory() })
 
     <!-- 处理台账 -->
     <Card class="mt-3.5" dense>
-      <CardHeader label="处理台账（只读：已采纳 / 已拒绝 / 已过期 / 被取代）" />
+      <CardHeader label="处理台账（只读：已采纳 / 已拒绝 / 已过期 / 被取代）">
+        <template #icon>
+          <ClipboardList />
+        </template>
+      </CardHeader>
       <EmptyState v-if="!ledger.length" text="暂无处理记录" />
       <div v-else class="-mx-2 overflow-x-auto">
         <table class="w-full min-w-[820px] text-[12.5px]">
@@ -746,8 +768,8 @@ onMounted(() => { void loadHistory() })
     <!-- 参数进化审计历史（shadow_evolution.history） -->
     <Card class="mt-3.5" dense>
       <CardHeader label="参数进化审计历史（shadow_evolution.history）">
-        <template #title>
-          <History class="size-4 shrink-0 text-primary" />
+        <template #icon>
+          <History />
         </template>
         <template #action>
           <Button variant="outline" size="sm" :disabled="historyBusy" @click="loadHistory">

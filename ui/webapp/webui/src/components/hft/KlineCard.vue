@@ -6,6 +6,7 @@
  * them (or the market type has no OHLC concept). Shares the depth card's
  * asset/token pickers via defineModel — one selection drives both charts.
  */
+import { TrendingUp } from 'lucide-vue-next'
 import type { AssetBook } from '@/api/client'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
@@ -28,6 +29,9 @@ const depthToken = defineModel<'up' | 'down'>('token', { required: true })
 <template>
   <Card class="mt-3.5">
     <CardHeader label="K线">
+      <template #icon>
+        <TrendingUp />
+      </template>
       <template #action>
         <div class="flex items-center gap-2">
           <select v-model="depthAsset" class="filter-select">

@@ -6,7 +6,7 @@
  */
 import { computed, ref } from 'vue'
 import {
-  ShieldCheck, ArrowUpRight, ArrowDownRight, CircleDot,
+  Activity, Layers, ShieldCheck, ArrowUpRight, ArrowDownRight, CircleDot,
 } from 'lucide-vue-next'
 import { usePanelStore } from '@/stores/panel'
 import AlertBanner from '@/components/ui/alert/AlertBanner.vue'
@@ -529,6 +529,9 @@ const needsStrategyHint = computed(() => {
 
       <Card>
         <CardHeader :label="engineCounterLabel">
+          <template #icon>
+            <Activity />
+          </template>
           <!-- 引擎计数是内核进程级事实（feed/评估/信号自 boot 起累计），无
                账户切片 —— 与余额/持仓的账户自有读数不同源，如实标注归属
                （engineCounterScope：显示账户在场时点名账户，免得读成该账
@@ -578,6 +581,9 @@ const needsStrategyHint = computed(() => {
     <div class="mt-3.5 grid gap-3.5 xl:grid-cols-2">
       <Card>
         <CardHeader label="策略拒单原因分布">
+          <template #icon>
+            <ShieldCheck />
+          </template>
           <template #action>
             <Badge variant="default"><RollingNumber :value="activeAccountEnabledStrategyCount" /> 策略</Badge>
           </template>
@@ -587,6 +593,9 @@ const needsStrategyHint = computed(() => {
 
       <Card dense>
         <CardHeader label="当前持仓">
+          <template #icon>
+            <Layers />
+          </template>
           <template #action>
             <Badge :variant="positions.length ? 'gold' : 'default'"><RollingNumber :value="positions.length" /></Badge>
           </template>

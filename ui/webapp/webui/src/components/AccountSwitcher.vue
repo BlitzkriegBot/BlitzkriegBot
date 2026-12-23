@@ -14,13 +14,14 @@
  * presence fact `credentialsLoaded` — there is no field in the wire to leak
  * and this component would not render one if there were.
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { Wallet, ChevronDown, Check, RefreshCw, Link2, Plus, Trash2, Timer, Coins } from 'lucide-vue-next'
 import { api } from '../api/client'
 import { money } from '../lib/format'
 import { isOrdinaryStrategy } from '../lib/strategy-modes'
 import { usePanelStore, type PanelAccountRow } from '../stores/panel'
 import AddAccountDialog from './AddAccountDialog.vue'
+import TradingAssetsDialog from './TradingAssetsDialog.vue'
 import ConfirmWordDialog from './ui/confirm/ConfirmWordDialog.vue'
 import Button from './ui/button/Button.vue'
 
@@ -440,92 +441,42 @@ async function saveRounds(a: AccountRow): Promise<void> {
   }
 }
 
-// ── 账户交易币对白名单（account.assets.set，持久化 SQLite）──────────────────
-// SQLite 是交易币对的唯一来源，必须至少勾选一个；空 = 未选择（该账户不发现、不交易）；
-// undefined = 老内核缺字段，降级只读提示。
-const DEFAULT_ASSET_OPTIONS = ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'BNB', 'HYPE']
-const assetsOpenFor = ref<string | null>(null)
-const assetsDraft = ref<string[]>([])
-const assetsBusy = ref<string | null>(null)
-const assetsErr = ref<string | null>(null)
-const assetsMsg = ref<string | null>(null)
+// ── 账户交易币对白名单（复用 TradingAssetsDialog，持久化 SQLite）──────────────
+// undefined = 老内核缺字段，降级只读提示；点击「交易币对」按钮弹出设置框。
+const assetsDialogOpen = shallowRef(false)
+const assetsDialogTarget = shallowRef<AccountRow | null>(null)
+const assetsMsg = shallowRef<string | null>(null)
 
 const assetsUnsupported = (a: AccountRow): boolean => a.assets === undefined
 
-function assetOptionsFor(a: AccountRow): string[] {
-  const merged = new Set<string>(DEFAULT_ASSET_OPTIONS)
-  for (const p of store.snapshot?.round?.prices ?? []) {
-    if (p.asset) merged.add(p.asset.toUpperCase())
-  }
-  for (const s of a.assets ?? []) {
-    if (s) merged.add(s.toUpperCase())
-  }
-  return [...merged]
-}
+const switcherExtraAssets = computed<string[]>(() =>
+  (store.snapshot?.round?.prices ?? [])
+    .map((p) => (p.asset ?? '').trim().toUpperCase())
+    .filter(Boolean),
+)
 
-function assetChecked(a: AccountRow, sym: string): boolean {
-  const set = assetsOpenFor.value === a.id ? assetsDraft.value : a.assets ?? []
-  return set.includes(sym)
-}
-
-function toggleAsset(a: AccountRow, sym: string): void {
-  if (assetsOpenFor.value !== a.id) return
-  assetsDraft.value = assetsDraft.value.includes(sym)
-    ? assetsDraft.value.filter((s) => s !== sym)
-    : [...assetsDraft.value, sym]
-  assetsErr.value = null
-  assetsMsg.value = null
-}
-
-function toggleAssetsEditor(a: AccountRow): void {
-  assetsErr.value = null
-  assetsMsg.value = null
-  if (assetsOpenFor.value === a.id) {
-    assetsOpenFor.value = null
-    return
-  }
+function openAssetsDialog(a: AccountRow): void {
   if (assetsUnsupported(a)) return
-  assetsDraft.value = [...(a.assets ?? [])]
-  assetsOpenFor.value = a.id
-}
-
-function assetsDirty(a: AccountRow): boolean {
-  if (assetsOpenFor.value !== a.id) return false
-  const cur = [...(a.assets ?? [])].sort()
-  const next = [...assetsDraft.value].sort()
-  return cur.length !== next.length || cur.some((s, i) => s !== next[i])
-}
-
-const assetsDraftEmpty = computed(() => assetsOpenFor.value !== null && assetsDraft.value.length === 0)
-
-async function saveAssets(a: AccountRow): Promise<void> {
-  if (assetsBusy.value || assetsOpenFor.value !== a.id) return
-  assetsBusy.value = a.id
-  assetsErr.value = null
   assetsMsg.value = null
-  try {
-    await store.setAccountAssets(a.id, assetsDraft.value)
-    assetsMsg.value =
-      assetsDraft.value.length === 0
-        ? `账户 ${a.id} 的交易币对未选择。`
-        : `账户 ${a.id} 只交易 ${assetsDraft.value.join('、')}。`
-    assetsOpenFor.value = null
-    await refresh()
-    store.refresh()
-  } catch (e) {
-    assetsErr.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    assetsBusy.value = null
-    setTimeout(() => { assetsMsg.value = null }, 6000)
-  }
+  assetsDialogTarget.value = a
+  assetsDialogOpen.value = true
+}
+
+async function onAssetsSaved(assets: string[]): Promise<void> {
+  const id = assetsDialogTarget.value?.id ?? ''
+  assetsMsg.value = id ? `账户 ${id} 已保存交易币对：${assets.join('、')}。` : null
+  await refresh()
+  store.refresh()
+  setTimeout(() => { assetsMsg.value = null }, 6000)
 }
 
 const root = ref<HTMLElement | null>(null)
 function onOutside(e: MouseEvent): void {
+  if (assetsDialogOpen.value) return
   if (open.value && root.value && !root.value.contains(e.target as Node)) open.value = false
 }
 function onKey(e: KeyboardEvent): void {
-  if (e.key === 'Escape') open.value = false
+  if (e.key === 'Escape' && !assetsDialogOpen.value) open.value = false
 }
 onMounted(() => {
   document.addEventListener('click', onOutside)
@@ -725,7 +676,7 @@ onBeforeUnmount(() => {
             <span v-if="roundsErr" class="mt-1 block text-[10.5px] text-down">{{ roundsErr }}</span>
             <span v-else-if="roundsMsg" class="mt-1 block text-[10.5px] text-up">{{ roundsMsg }}</span>
           </span>
-          <!-- 交易币对白名单行（持久化 SQLite account_settings.trading_assets） -->
+          <!-- 交易币对白名单行（点击弹出复用组件 TradingAssetsDialog） -->
           <span class="mt-1 flex items-center gap-1.5 text-[11px]">
             <Coins class="size-3 shrink-0 text-faint-fg" />
             <span
@@ -733,60 +684,21 @@ onBeforeUnmount(() => {
               class="min-w-0 flex-1 truncate text-faint-fg"
               title="当前内核不支持按账户配置交易币对"
             >当前内核不支持币对集</span>
-            <button
-              v-else
-              class="min-w-0 flex-1 truncate text-left"
-              :class="a.assets && a.assets.length ? 'text-fg' : 'text-faint-fg'"
-              :title="a.assets && a.assets.length ? `只交易 ${a.assets.join('、')}；点击编辑` : '未选择币对（不发现、不交易）；点击勾选'"
-              @click.stop="toggleAssetsEditor(a)"
-            >{{ a.assets && a.assets.length ? a.assets.join('、') : '未选择币对' }}</button>
-            <button
-              v-if="!assetsUnsupported(a)"
-              class="shrink-0 rounded px-1 text-[10.5px] text-faint-fg transition-colors hover:text-fg"
-              :title="assetsOpenFor === a.id ? '收起币对集编辑' : '编辑该账户的交易币对'"
-              @click.stop="toggleAssetsEditor(a)"
-            ><ChevronDown class="size-3 transition-transform" :class="assetsOpenFor === a.id ? 'rotate-180' : ''" /></button>
+            <template v-else>
+              <span
+                class="min-w-0 flex-1 truncate"
+                :class="a.assets && a.assets.length ? 'text-fg' : 'text-faint-fg'"
+                :title="a.assets && a.assets.length ? `只交易 ${a.assets.join('、')}` : '未选择币对（不发现、不交易）'"
+              >{{ a.assets && a.assets.length ? a.assets.join('、') : '未选择币对' }}</span>
+              <button
+                type="button"
+                class="shrink-0 rounded border border-line bg-panel-2 px-1.5 py-0.5 text-[10.5px] font-medium text-fg transition-colors hover:border-line-strong hover:bg-panel-solid"
+                title="弹窗配置该账户的交易币对"
+                @click.stop="openAssetsDialog(a)"
+              >交易币对</button>
+            </template>
           </span>
-          <span
-            v-if="assetsOpenFor === a.id && !assetsUnsupported(a)"
-            class="mt-1.5 block rounded-lg border border-line bg-panel-2 p-2"
-            @click.stop
-          >
-            <span class="label-micro">交易币对（多选，至少选 1；SQLite 为唯一来源）</span>
-            <span class="mt-1.5 flex flex-wrap gap-1.5">
-              <label
-                v-for="sym in assetOptionsFor(a)"
-                :key="sym"
-                class="flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition-colors"
-                :class="assetChecked(a, sym) ? 'border-primary/55 bg-primary/8 text-fg' : 'border-line bg-panel-2/40 text-faint-fg hover:text-fg'"
-              >
-                <input
-                  type="checkbox"
-                  class="accent-[var(--primary)]"
-                  :checked="assetChecked(a, sym)"
-                  @change="toggleAsset(a, sym)"
-                />
-                <span class="num">{{ sym }}</span>
-              </label>
-            </span>
-            <span v-if="assetsDraftEmpty" class="mt-1.5 block text-[10.5px] text-warn">
-              至少勾选 1 个币对才能保存（未选择 = 该账户不订阅行情、不开仓）。
-            </span>
-            <span v-else class="mt-1 block text-[10.5px] text-faint-fg">
-              已选 {{ assetsDraft.length }} 个币对。
-            </span>
-            <span class="mt-1.5 flex items-center justify-end gap-2">
-              <Button variant="ghost" size="sm" :disabled="assetsBusy !== null" @click="toggleAssetsEditor(a)">取消</Button>
-              <Button
-                size="sm"
-                :disabled="assetsBusy !== null || !assetsDirty(a) || assetsDraftEmpty"
-                title="把勾选的交易币对写入内核 SQLite（account.assets.set）——移除有敞口的币对会被内核拒绝"
-                @click="saveAssets(a)"
-              >保存</Button>
-            </span>
-            <span v-if="assetsErr" class="mt-1 block text-[10.5px] text-down">{{ assetsErr }}</span>
-            <span v-else-if="assetsMsg" class="mt-1 block text-[10.5px] text-up">{{ assetsMsg }}</span>
-          </span>
+          <span v-if="assetsMsg && assetsDialogTarget?.id === a.id" class="mt-0.5 block text-[10.5px] text-up">{{ assetsMsg }}</span>
           <span v-if="tradingErr" class="mt-0.5 block text-[10.5px] text-down">{{ tradingErr }}</span>
           <span v-else-if="tradingMsg" class="mt-0.5 block text-[10.5px] text-up">{{ tradingMsg }}</span>
           <span v-if="freezeErr" class="mt-0.5 block text-[10.5px] text-down">{{ freezeErr }}</span>
@@ -813,6 +725,15 @@ onBeforeUnmount(() => {
       :venues="registeredVenues"
       @created="onCreated"
     />
+    <TradingAssetsDialog
+      v-if="assetsDialogTarget"
+      v-model:open="assetsDialogOpen"
+      :account-id="assetsDialogTarget.id"
+      :account-label="assetsDialogTarget.name || assetsDialogTarget.id"
+      :selected-assets="assetsDialogTarget.assets ?? []"
+      :extra-assets="switcherExtraAssets"
+      @saved="onAssetsSaved"
+    />
     <ConfirmWordDialog
       v-model:open="removeOpen"
       :word="removeTarget?.id ?? ''"
@@ -833,7 +754,7 @@ onBeforeUnmount(() => {
       title="停止交易"
       :lines="[
         `账户 ${tradingConfirmTarget?.id ?? ''} 将停止开仓——已有的挂单与持仓继续由策略管理到平完（关 = 拒开仓、放平仓）。`,
-        '恢复交易随时可点同一开关；开关状态持久化进内核的 SQLite 存储，重启后保持。',
+        '恢复交易随时可点同一开关；开关状态由内核持久化保存，重启后保持。',
       ]"
       action-label="确认停止"
       :busy="tradingConfirmBusy"

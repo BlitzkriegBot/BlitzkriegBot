@@ -9,7 +9,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { EChartsOption } from 'echarts'
-import { Download, HardDriveDownload, Play, RefreshCw, Shuffle, Trash2 } from 'lucide-vue-next'
+import { BarChart3, Download, HardDriveDownload, PieChart, Play, RefreshCw, Shuffle, SlidersHorizontal, Trash2, TrendingUp } from 'lucide-vue-next'
 import { api, ApiError } from '@/api/client'
 import type { BacktestDataset } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'
@@ -400,6 +400,9 @@ onMounted(() => {
     <!-- 第一步 · 数据源 -->
     <Card>
       <CardHeader label="第一步 · 拉数据">
+        <template #icon>
+          <HardDriveDownload />
+        </template>
         <template #action>
           <Button variant="ghost" size="sm" :disabled="loadingList" @click="refreshDatasets">
             <RefreshCw class="size-3.5" />刷新
@@ -494,7 +497,11 @@ onMounted(() => {
 
     <!-- 第二步 · 跑回测 -->
     <Card>
-      <CardHeader label="第二步 · 跑回测" />
+      <CardHeader label="第二步 · 跑回测">
+        <template #icon>
+          <Play />
+        </template>
+      </CardHeader>
       <div class="space-y-3">
         <div>
           <span class="label-micro">回测模式</span>
@@ -569,6 +576,9 @@ onMounted(() => {
     <template v-if="report">
       <Card>
         <CardHeader label="回测结果">
+          <template #icon>
+            <BarChart3 />
+          </template>
           <template #action>
             <Button variant="ghost" size="sm" :disabled="exporting || lastBtId === null" @click="exportReport">
               <Download class="size-3.5" />导出 JSON
@@ -659,6 +669,9 @@ onMounted(() => {
     <div v-show="report" class="space-y-3">
       <Card>
         <CardHeader label="资金曲线">
+          <template #icon>
+            <TrendingUp />
+          </template>
           <template #action>
             <span class="text-[11.5px] text-faint-fg">逐笔累计净盈亏（已扣手续费）</span>
           </template>
@@ -671,6 +684,9 @@ onMounted(() => {
       <div class="grid gap-3 md:grid-cols-2">
         <Card>
           <CardHeader label="平仓原因分布">
+            <template #icon>
+              <PieChart />
+            </template>
             <template #action>
               <span class="text-[11.5px] text-faint-fg">绿 = 平均赚钱 · 红 = 平均亏钱</span>
             </template>
@@ -679,6 +695,9 @@ onMounted(() => {
         </Card>
         <Card>
           <CardHeader label="入场价格带分布">
+            <template #icon>
+              <SlidersHorizontal />
+            </template>
             <template #action>
               <span class="text-[11.5px] text-faint-fg">按入场价分桶 · 桶色 = 该桶平均盈亏</span>
             </template>

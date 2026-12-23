@@ -403,8 +403,8 @@ onBeforeUnmount(() => {
       <!-- 左侧：聪明钱雷达候选池 -->
       <Card class="lg:col-span-7">
         <CardHeader label="聪明钱雷达候选池">
-          <template #title>
-            <SlidersHorizontal class="size-4 text-faint-fg" />
+          <template #icon>
+            <SlidersHorizontal />
           </template>
           <template #action>
             <div class="flex items-center gap-2 text-[11.5px] text-faint-fg num">
@@ -512,8 +512,8 @@ onBeforeUnmount(() => {
       <div class="space-y-4 lg:col-span-5">
         <Card>
           <CardHeader label="单钱包逆向与蓝图合成">
-            <template #title>
-              <Cpu class="size-4 text-faint-fg" />
+            <template #icon>
+              <Cpu />
             </template>
             <template #action>
               <Badge v-if="analysis" :variant="archetypeVariant(analysis.archetype)">
@@ -630,8 +630,8 @@ onBeforeUnmount(() => {
         <!-- 区块 C：样本外带延迟回测验真 -->
         <Card>
           <CardHeader label="样本外回测验真 (verify · 1 tick 滑点)">
-            <template #title>
-              <FlaskConical class="size-4 text-faint-fg" />
+            <template #icon>
+              <FlaskConical />
             </template>
             <template #action>
               <Button variant="ghost" size="sm" :disabled="loadingDatasets" @click="refreshDatasets">

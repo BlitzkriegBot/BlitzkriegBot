@@ -261,7 +261,7 @@ onMounted(() => {
                 → 点击右上角头像 → <strong>Profile / Deposit</strong> 复制你的 Polymarket 代理钱包地址（<code class="font-mono text-fg">0x...</code>）；若使用 0 余额空钱包测试，直接填写该钱包自身的 <code class="font-mono text-fg">0x</code> 公钥地址即可。
               </li>
               <li>
-                点击下方「保存并配置 default 账户」后，系统将加密保存至本地 SQLite 并热加载，<strong>2 秒内自动接入官方 PolyBolt Chainlink 60s TWAP</strong>。
+                点击下方「保存并配置 default 账户」后，系统将本地加密持久化保存并热加载，<strong>2 秒内自动接入官方 PolyBolt Chainlink 60s TWAP</strong>。
               </li>
             </ol>
           </div>

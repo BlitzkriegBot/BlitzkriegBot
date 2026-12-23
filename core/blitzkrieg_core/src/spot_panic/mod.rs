@@ -826,6 +826,8 @@ impl SpotPanicGuard {
         "elevated_vol_breakout_maker",
         "elevated_range_expand_maker",
         "mined_panic_flight_winner_g1_1",
+        "sol_xrp_conviction_drift",
+        "sol_xrp_late_confirm_taker",
         "spot_pm_lead_lag",
         "late_spot_drift",
     ];
@@ -2005,6 +2007,7 @@ impl SpotPanicGuard {
             || strategy == "atomic_batch"
             || strategy == "passive_market_maker"
             || strategy == "mined_panic_flight_winner_g1_1"
+            || strategy == "sol_xrp_late_confirm_taker"
             || strategy.contains("market_maker")
             || strategy.contains("slow_mm")
         {

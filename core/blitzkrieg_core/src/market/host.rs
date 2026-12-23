@@ -1026,6 +1026,19 @@ impl MarketHost for CoreHost {
         })
     }
 
+    fn discovery_assets<'a>(&'a self, venue: &str) -> BoxFuture<'a, Option<Vec<String>>> {
+        let venue = venue.to_string();
+        Box::pin(async move {
+            let c = self.core.lock().await;
+            let assets = c.effective_discovery_assets(&venue);
+            if assets.is_empty() {
+                None
+            } else {
+                Some(assets)
+            }
+        })
+    }
+
     fn install_subscription_control<'a>(
         &'a self,
         plugin: &str,

@@ -178,6 +178,34 @@ impl Core {
         out
     }
 
+    /// Resolve the live spot-feed asset universe (`binance_spot` / `chainlink`).
+    /// Combines `config.spot_assets` with every account's SQLite `trading_assets`
+    /// and any configured `arb_leg_config.pairs` so adding new pairs (e.g.
+    /// `DOGE`/`BNB`/`HYPE`) in WebUI automatically subscribes their spot feeds.
+    pub fn effective_spot_assets(&self) -> Vec<String> {
+        fn push_unique(out: &mut Vec<String>, raw: &str) {
+            let upper = raw.trim().to_ascii_uppercase();
+            if !upper.is_empty() && !out.iter().any(|existing| existing == &upper) {
+                out.push(upper);
+            }
+        }
+        let mut out: Vec<String> = Vec::new();
+        for a in &self.config.spot_assets {
+            push_unique(&mut out, a);
+        }
+        for acct in self.accounts.account_list() {
+            for a in &acct.assets {
+                push_unique(&mut out, a);
+            }
+        }
+        if let Some(arb) = &self.arb_leg_config {
+            for p in &arb.pairs {
+                push_unique(&mut out, p);
+            }
+        }
+        out
+    }
+
     /// Log each account's SQLite trading-asset posture on durable boot so an
     /// empty selection is never silent and never silently replaced by CLI/env.
     pub(super) fn warn_empty_trading_assets_on_boot(&self) {
@@ -319,5 +347,33 @@ mod discovery_assets_tests {
             "trading_assets must remain unset until the operator ticks assets in WebUI"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn effective_spot_assets_includes_seven_pair_defaults_and_sqlite_trading_assets() {
+        let mut core = Core::new(CoreConfig::default());
+        core.accounts
+            .set_assets(
+                &AccountId::from("default"),
+                vec![
+                    "BTC".into(),
+                    "ETH".into(),
+                    "SOL".into(),
+                    "XRP".into(),
+                    "DOGE".into(),
+                    "BNB".into(),
+                    "HYPE".into(),
+                    "AVAX".into(),
+                ],
+                1,
+            )
+            .expect("set_assets");
+        let spot = core.effective_spot_assets();
+        for sym in ["BTC", "ETH", "SOL", "XRP", "DOGE", "BNB", "HYPE", "AVAX"] {
+            assert!(
+                spot.iter().any(|s| s == sym),
+                "effective_spot_assets must include {sym}, got {spot:?}"
+            );
+        }
     }
 }

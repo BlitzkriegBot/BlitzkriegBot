@@ -243,9 +243,10 @@ function bk_evaluate()
     local max_px = num_param(params, "max_px", 0.92)
     local min_tl = int_param_num(params, "min_time_left", 45)
     local max_tl = int_param_num(params, "max_time_left", 240)
-    local max_spread = num_param(params, "max_spread", 0.04)
+    local max_spread = num_param(params, "max_spread", 0.015)
+    local min_ask_depth = num_param(params, "min_ask_depth", 200.0)
     local min_sop = num_param(params, "min_spot_open_bps", 30.0)
-    local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "BTC,ETH"
+    local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "ALL"
 
     local markets = bk.markets() or {}
     local spot_now = {}
@@ -280,7 +281,8 @@ function bk_evaluate()
                         if b ~= nil and b.fresh == true then
                             local bb = tonumber(b.best_bid)
                             local ba = tonumber(b.best_ask)
-                            if bb ~= nil and ba ~= nil and bb > 0 and ba >= bb then
+                            local ad = tonumber(b.ask_depth) or 0.0
+                            if bb ~= nil and ba ~= nil and bb > 0 and ba >= bb and ad >= min_ask_depth then
                                 local spread = ba - bb
                                 local dir_sign = is_up and 1.0 or -1.0
                                 local s_open = ((sp - osp) / osp) * 10000.0 * dir_sign

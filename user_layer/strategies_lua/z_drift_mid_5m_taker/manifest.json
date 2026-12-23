@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "18e764e8f6d2bd03c657d6fa2e9fb85aeb76f77ca214d7b8c0f7ac218ba69071",
+  "sha256": "5eadc2dfeef238f055b89e98537a82e5d3ae99f4015648c94e141f54a28d6e40",
   "author": "BlitzkriegBot",
   "description": "Volatility-Normalized Brownian Z-Score Mid-Band 5m Taker: captures high-payoff 0.60-0.78 drift across BTC/ETH/SOL/XRP (|z| >= 1.15, tl 25-160s) with -6 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,ETH,SOL,XRP"
+      "default": "ALL"
     },
     "min_tl": {
       "type": "int",
@@ -48,6 +48,12 @@
       "min": "-50.0",
       "max": "40.0"
     },
+    "btc_align_bps": {
+      "type": "decimal",
+      "default": "1.5",
+      "min": "-20.0",
+      "max": "30.0"
+    },
     "vol_floor_bps": {
       "type": "decimal",
       "default": "10.0",
@@ -77,6 +83,24 @@
       "default": "0.04",
       "min": "0.01",
       "max": "0.12"
+    },
+    "deep_ask_depth": {
+      "type": "decimal",
+      "default": "60.0",
+      "min": "0.0",
+      "max": "2000.0"
+    },
+    "thin_z_scale": {
+      "type": "decimal",
+      "default": "1.35",
+      "min": "1.0",
+      "max": "3.0"
+    },
+    "thin_btc_align_bps": {
+      "type": "decimal",
+      "default": "4.0",
+      "min": "-20.0",
+      "max": "30.0"
     },
     "td_min_tl": {
       "type": "int",

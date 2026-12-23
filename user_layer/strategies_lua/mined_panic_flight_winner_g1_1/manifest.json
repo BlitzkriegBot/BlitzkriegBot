@@ -11,7 +11,7 @@
   },
   "holds_to_settlement": true,
   "name": "mined_panic_flight_winner_g1_1",
-  "sha256": "fb09b097b6d72fdca613bc4931c580a7fb792aecb608c1a60bb5159dda990ebd",
+  "sha256": "aaef658a86eb872ebe02f3540e5bd4f5271b319fb2458d147846980be1dd457c",
   "tunables": {
     "max_px": {
       "default": "0.92",
@@ -20,9 +20,15 @@
       "type": "decimal"
     },
     "max_spread": {
-      "default": "0.04",
+      "default": "0.015",
       "max": "0.15",
-      "min": "0.01",
+      "min": "0.005",
+      "type": "decimal"
+    },
+    "min_ask_depth": {
+      "default": "200.0",
+      "max": "2000.0",
+      "min": "0.0",
       "type": "decimal"
     },
     "max_time_left": {
@@ -51,7 +57,7 @@
     },
     "assets": {
       "type": "string",
-      "default": "BTC,ETH"
+      "default": "ALL"
     }
   },
   "version": "0.2.0"

@@ -1,0 +1,70 @@
+{
+  "version": 2,
+  "name": "early_impulse_5m_taker",
+  "id": "early_impulse_5m_taker",
+  "description": "Early-Round Opening Impulse 5m Taker: captures strong BTC-aligned opening breakouts across all subscribed assets (tl 155-265s, sop >= 10 bps, imp >= 5 bps, ba 0.60-0.86) with -8 bps spot-reversal thesis-death exit.",
+  "meta": {
+    "description": "Early-Round Opening Impulse 5m Taker: captures strong BTC-aligned opening breakouts across all subscribed assets (tl 155-265s, sop >= 10 bps, imp >= 5 bps, ba 0.60-0.86) with -8 bps spot-reversal thesis-death exit.",
+    "holds_to_settlement": true,
+    "entry_maker": false,
+    "once_per_round": true,
+    "thesis_death": true
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 155
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 265
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.6
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.86
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.05
+      }
+    }
+  ],
+  "edges": [
+    { "from": "c_tl_min", "to": "gate_and", "when": true },
+    { "from": "c_tl_max", "to": "gate_and", "when": true },
+    { "from": "c_px_min", "to": "gate_and", "when": true },
+    { "from": "c_px_max", "to": "gate_and", "when": true },
+    { "from": "gate_and", "to": "act_buy", "when": true }
+  ]
+}

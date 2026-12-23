@@ -55,8 +55,8 @@ fn make_market(asset: &str, expires_at_ms: i64) -> CryptoMarket {
 fn make_book(token: &str, bid: Decimal, ask: Decimal, ts: i64) -> OrderbookSnapshot {
     OrderbookSnapshot::from_levels(
         token.to_string(),
-        vec![(bid, dec!(200))],
-        vec![(ask, dec!(200))],
+        vec![(bid, dec!(400))],
+        vec![(ask, dec!(400))],
         ts,
     )
 }
@@ -338,9 +338,20 @@ fn hf_5m_orthogonal_specialists_fire_on_signal_and_honor_thesis_death() {
             "tok-btc-up",
             "up",
             120i64,
-            dec!(0.78),
+            dec!(0.79),
             dec!(0.80),
             dec!(100_200.00), // +20 bps -> v3 >= 14, sop >= 10, imp >= 4
+            dec!(99_880.00),  // -12 bps -> <= -8 bps thesis death
+        ),
+        (
+            "early_impulse_5m_taker",
+            "BTC",
+            "tok-btc-up",
+            "up",
+            220i64,
+            dec!(0.71),
+            dec!(0.72),
+            dec!(100_180.00), // +18 bps -> sop >= 10, imp >= 5
             dec!(99_880.00),  // -12 bps -> <= -8 bps thesis death
         ),
     ];
@@ -438,4 +449,64 @@ fn hf_5m_orthogonal_specialists_fire_on_signal_and_honor_thesis_death() {
             "{pkg}: expected thesis_death_exit on reversal, got {exits:?}"
         );
     }
+}
+
+#[test]
+fn unified_seven_pair_strategy_enforces_btc_macro_alignment_on_altcoins() {
+    let mut a = load_optional_adapter("btc_vol_breakout_5m_taker")
+        .expect("btc_vol_breakout_5m_taker must load");
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("BTC", exp), make_market("DOGE", exp)];
+    let ts0 = BASE_MS + 30_000;
+    a.on_round(SLOT, 270, ts0);
+
+    let mut books = HashMap::new();
+    books.insert(
+        "tok-doge-up".into(),
+        make_book("tok-doge-up", dec!(0.79), dec!(0.80), ts0),
+    );
+    books.insert(
+        "tok-doge-down".into(),
+        make_book("tok-doge-down", dec!(0.20), dec!(0.21), ts0),
+    );
+    a.on_spot("BTC:RAW", dec!(100_000.00), ts0);
+    a.on_spot("DOGE:RAW", dec!(0.2000), ts0);
+    feed_books(&mut a, &books, ts0);
+    let fresh0 = |t: &str| books.get(t).cloned();
+    assert!(
+        a.find_candidates(&StrategyCtx::new(&markets, SLOT, 270, ts0, &fresh0))
+            .is_empty()
+    );
+
+    // DOGE surges +25 bps while BTC stays flat (+0 bps < btc_align_bps=3.0) -> blocked!
+    let ts1 = exp - 120_000;
+    a.on_spot("BTC:RAW", dec!(100_000.00), ts1);
+    a.on_spot("DOGE:RAW", dec!(0.2005), ts1);
+    books.insert(
+        "tok-doge-up".into(),
+        make_book("tok-doge-up", dec!(0.79), dec!(0.80), ts1),
+    );
+    feed_books(&mut a, &books, ts1);
+    let fresh1 = |t: &str| books.get(t).cloned();
+    assert!(
+        a.find_candidates(&StrategyCtx::new(&markets, SLOT, 120, ts1, &fresh1))
+            .is_empty(),
+        "DOGE breakout must wait for BTC macro alignment"
+    );
+
+    // BTC aligns (+5 bps >= 3.0) -> unified parameterized strategy fires on DOGE without copy-pasting!
+    let ts2 = exp - 110_000;
+    a.on_spot("BTC:RAW", dec!(100_050.00), ts2);
+    a.on_spot("DOGE:RAW", dec!(0.2005), ts2);
+    books.insert(
+        "tok-doge-up".into(),
+        make_book("tok-doge-up", dec!(0.79), dec!(0.80), ts2),
+    );
+    feed_books(&mut a, &books, ts2);
+    let fresh2 = |t: &str| books.get(t).cloned();
+    let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 110, ts2, &fresh2));
+    assert!(
+        cands.iter().any(|c| c.token_id == "tok-doge-up"),
+        "expected unified strategy to fire on DOGE once BTC aligns: {cands:?}"
+    );
 }

@@ -64,6 +64,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "mined_panic_flight_winner_g1_1",
             "sol_xrp_late_confirm_taker",
             "btc_vol_breakout_5m_taker",
+            "early_impulse_5m_taker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.85),
@@ -82,6 +83,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "sol_xrp_late_confirm_taker",
             "z_drift_mid_5m_taker",
             "btc_vol_breakout_5m_taker",
+            "early_impulse_5m_taker",
             "spot_pm_lead_lag",
             "late_spot_drift",
         ],
@@ -117,6 +119,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "sol_xrp_late_confirm_taker",
             "z_drift_mid_5m_taker",
             "btc_vol_breakout_5m_taker",
+            "early_impulse_5m_taker",
             "spot_pm_lead_lag",
         ],
         blocked_strategies: &[],
@@ -192,8 +195,11 @@ pub const TARGET_DAILY_TRADES: u32 = 500;
 pub fn asset_window_stagger_offset_ms(asset: &str) -> i64 {
     match asset.trim().to_ascii_uppercase().as_str() {
         "BTC" => 0,
+        "DOGE" => 125,
         "ETH" => 250,
+        "BNB" => 375,
         "SOL" => 500,
+        "HYPE" => 625,
         "XRP" => 750,
         _ => 0,
     }
@@ -391,10 +397,11 @@ mod tests {
     }
 
     #[test]
-    fn asset_window_stagger_offsets_are_unique_for_core_four() {
+    fn asset_window_stagger_offsets_are_unique_for_seven_pairs() {
         assert_eq!(TARGET_DAILY_TRADES, 500);
-        let offsets = ["BTC", "ETH", "sol", "XRP"].map(asset_window_stagger_offset_ms);
-        assert_eq!(offsets, [0, 250, 500, 750]);
+        let offsets =
+            ["BTC", "ETH", "sol", "XRP", "DOGE", "bnb", "HYPE"].map(asset_window_stagger_offset_ms);
+        assert_eq!(offsets, [0, 250, 500, 750, 125, 375, 625]);
         assert_eq!(asset_window_stagger_offset_ms("UNKNOWN"), 0);
     }
 
@@ -436,5 +443,34 @@ mod tests {
                 "verified strategy `{s}` must not be blocked at 0.86 by 0.65 cap"
             );
         }
+
+        let early = "early_impulse_5m_taker";
+        assert!(SpotPanicGuard::is_canonical_managed_strategy(early));
+        assert!(strategy_allowed_in_pattern(
+            early,
+            MarketPattern::Balanced,
+            false
+        ));
+        assert!(strategy_allowed_in_pattern(
+            early,
+            MarketPattern::Trending,
+            false
+        ));
+        assert!(strategy_allowed_in_pattern(
+            early,
+            MarketPattern::VolSqueeze,
+            false
+        ));
+        assert!(!strategy_allowed_in_pattern(
+            early,
+            MarketPattern::Trending,
+            true
+        ));
+        assert!(
+            guard
+                .blocks_smart_route_entry_price(dec!(0.84), early)
+                .is_none(),
+            "early_impulse_5m_taker must not be blocked at 0.84 by 0.65 cap"
+        );
     }
 }

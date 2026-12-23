@@ -818,6 +818,32 @@ impl Core {
         reason: &str,
         now_ms: i64,
     ) -> CoreResult<Vec<String>> {
+        self.set_account_strategies_persisting_inner(id, strategies, actor, reason, now_ms, false)
+    }
+
+    /// Persist an account's routed strategy set to SQLite while soft-gating
+    /// resident engine scopes in place (no VM teardown / disk reload on
+    /// regime transitions).
+    pub fn set_account_strategies_soft_gated(
+        &mut self,
+        id: &crate::account::AccountId,
+        strategies: Vec<String>,
+        actor: &str,
+        reason: &str,
+        now_ms: i64,
+    ) -> CoreResult<Vec<String>> {
+        self.set_account_strategies_persisting_inner(id, strategies, actor, reason, now_ms, true)
+    }
+
+    fn set_account_strategies_persisting_inner(
+        &mut self,
+        id: &crate::account::AccountId,
+        strategies: Vec<String>,
+        actor: &str,
+        reason: &str,
+        now_ms: i64,
+        soft_gate: bool,
+    ) -> CoreResult<Vec<String>> {
         use crate::schema::ACCOUNT_STRATEGIES_SET_NOTE;
         self.accounts.require(id)?;
         // Dedupe + order-stable: an assignment that names a strategy twice
@@ -967,7 +993,11 @@ impl Core {
         // rebuild then drops every flat scope of the account (the INHERIT
         // reading this used to carry was retired: per-account assignments
         // are the only truth, the default account included).
-        let kept_exits_only = self.rebuild_account_scopes(id, &requested, &held);
+        let kept_exits_only = if soft_gate {
+            self.apply_route_admission(id, &requested, &held)
+        } else {
+            self.rebuild_account_scopes(id, &requested, &held)
+        };
         for name in &new_names {
             self.lifecycle_registry.admit(name);
         }
@@ -977,11 +1007,34 @@ impl Core {
             account = %id,
             strategies = ?requested,
             exits_only = ?kept_exits_only,
+            soft_gate,
             reason = %reason,
-            "account strategy assignment written — engine scopes rebuilt, \
+            "account strategy assignment written — engine scopes synced, \
              re-read at next boot ({ACCOUNT_STRATEGIES_SET_NOTE})",
         );
         Ok(kept_exits_only)
+    }
+
+    /// Soft-gated engine half of Smart Routing: toggles `route_admitted` on
+    /// resident scopes in place without destroying Lua VMs or re-reading disk.
+    pub(crate) fn apply_route_admission(
+        &mut self,
+        id: &crate::account::AccountId,
+        admitted: &[String],
+        held: &[String],
+    ) -> Vec<String> {
+        let account = id.as_str().to_string();
+        let kept = {
+            let Some(engine) = self.engine.as_mut() else {
+                return Vec::new();
+            };
+            let sources: std::collections::HashMap<String, String> =
+                engine.scope_sources().into_iter().collect();
+            let mut build = |name: &str, account: &str| build_lua_scope(&sources, name, account);
+            engine.apply_route_admission(&account, admitted, held, &mut build)
+        };
+        self.rewire_hot_params(blitzkrieg_market_api::net::now_ms());
+        kept
     }
 
     /// The engine half of an enablement-set write: delegate to the engine's

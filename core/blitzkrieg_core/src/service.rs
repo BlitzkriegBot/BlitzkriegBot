@@ -995,21 +995,83 @@ pub(super) fn build_lua_scope(
     use crate::strategy_engine::lua_loader::{
         LuaEngineAdapter, load_lua_package, try_load_native_blueprint_package,
     };
-    let source = sources.get(name)?;
+    let Some(source) = sources.get(name) else {
+        tracing::warn!(
+            strategy = %name,
+            account = %account,
+            "build_lua_scope: strategy missing from package_sources"
+        );
+        return None;
+    };
     if let Some(dir) = source.strip_prefix("blueprint:") {
-        let loaded = try_load_native_blueprint_package(std::path::Path::new(dir))?.ok()?;
+        let Some(res) = try_load_native_blueprint_package(std::path::Path::new(dir)) else {
+            tracing::warn!(
+                strategy = %name,
+                account = %account,
+                dir = %dir,
+                "build_lua_scope: blueprint package not found on disk"
+            );
+            return None;
+        };
+        let loaded = match res {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(
+                    strategy = %name,
+                    account = %account,
+                    dir = %dir,
+                    error = %e,
+                    "build_lua_scope: blueprint reload failed"
+                );
+                return None;
+            }
+        };
         if loaded.name != name {
+            tracing::warn!(
+                strategy = %name,
+                loaded = %loaded.name,
+                account = %account,
+                dir = %dir,
+                "build_lua_scope: blueprint manifest name drifted"
+            );
             return None;
         }
         return Some(Box::new(
             loaded.strategy.with_account_id(account.to_string()),
         ));
     }
-    let dir = source.strip_prefix("lua:")?;
-    let loaded = load_lua_package(std::path::Path::new(dir)).ok()?;
+    let Some(dir) = source.strip_prefix("lua:") else {
+        tracing::warn!(
+            strategy = %name,
+            account = %account,
+            source = %source,
+            "build_lua_scope: non-lua source cannot be instantiated per account"
+        );
+        return None;
+    };
+    let loaded = match load_lua_package(std::path::Path::new(dir)) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                strategy = %name,
+                account = %account,
+                dir = %dir,
+                error = %e,
+                "build_lua_scope: load_lua_package failed"
+            );
+            return None;
+        }
+    };
     if loaded.name != name {
         // The dir drifted (another package now lives there): refuse — a
         // scope must host the strategy the assignment names.
+        tracing::warn!(
+            strategy = %name,
+            loaded = %loaded.name,
+            account = %account,
+            dir = %dir,
+            "build_lua_scope: lua package name drifted"
+        );
         return None;
     }
     let mut adapter = LuaEngineAdapter::scoped_new(

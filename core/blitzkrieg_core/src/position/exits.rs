@@ -263,6 +263,81 @@ impl PositionManager {
         Some(samples[samples.len() / 2])
     }
 
+    /// Compute the effective `ExitConfig` for one open position, matching the
+    /// exact per-account override, CLI override, round-family scaling,
+    /// heavy-position / risk-symmetry stop caps, holder view, and trailing
+    /// override applied by [`Self::check_exits`].
+    pub fn effective_exit_config_for(&self, pos: &OpenPosition) -> ExitConfig {
+        let heavy_mode = crate::exit_policy::HeavyPositionStopMode::active();
+        let sym_mode = crate::exit_policy::RiskSymmetryStopMode::active();
+        let base_notional = if heavy_mode != crate::exit_policy::HeavyPositionStopMode::Off {
+            self.recent_median_notional_usd()
+        } else {
+            None
+        };
+        let mut cfg = self
+            .config
+            .account_exit
+            .get(pos.account_id.as_str())
+            .cloned()
+            .unwrap_or_else(|| self.config.exit.clone());
+        self.config.apply_cli_exit_overrides(&mut cfg);
+        if pos.round_duration_sec > 0
+            && pos.round_duration_sec < 900
+            && cfg.min_time_left_sec > 0
+            && cfg.min_time_left_sec * 2 >= pos.round_duration_sec
+        {
+            cfg.min_time_left_sec = (cfg.min_time_left_sec * pos.round_duration_sec / 900).max(1);
+        }
+        let mut tightened_cap: Option<Decimal> = None;
+        if let Some(base) = base_notional
+            && base > Decimal::ZERO
+            && pos.cost_usd > Decimal::ZERO
+            && let Some(cap) = heavy_mode.stop_cap_pct(pos.cost_usd / base)
+        {
+            tightened_cap = Some(tightened_cap.map_or(cap, |prev| prev.min(cap)));
+        }
+        if let Some(&acct_eq) = self.account_equities.get(&pos.account_id)
+            && let Some(cap) =
+                heavy_mode.equity_anchor_stop_cap_pct(pos.cost_usd, pos.shares, acct_eq)
+        {
+            tightened_cap = Some(tightened_cap.map_or(cap, |prev| prev.min(cap)));
+        }
+        if let Some(cap) = sym_mode.stop_cap_pct(pos.entry_price) {
+            tightened_cap = Some(tightened_cap.map_or(cap, |prev| prev.min(cap)));
+        }
+        if let Some(cap) = tightened_cap {
+            if cfg.holder_stop_pct > Decimal::ZERO {
+                cfg.holder_stop_pct = cfg.holder_stop_pct.min(cap);
+            }
+            if cfg.stop_loss_pct > Decimal::ZERO {
+                cfg.stop_loss_pct = cfg.stop_loss_pct.min(cap);
+            }
+            if cfg.stop_min_pct > Decimal::ZERO {
+                cfg.stop_min_pct = cfg.stop_min_pct.min(cap);
+            }
+            if cfg.tight_stop_pct > Decimal::ZERO {
+                cfg.tight_stop_pct = cfg.tight_stop_pct.min(cap);
+            }
+        }
+        let holder = self.holder_stop_overrides.contains_key(&pos.strategy);
+        let trailing = self.trailing_overrides.get(&pos.strategy).copied();
+        match (holder, trailing) {
+            (false, None) => cfg,
+            (false, Some(on)) => ExitConfig {
+                trailing_enabled: on,
+                ..cfg
+            },
+            (true, trailing_on) => {
+                let holder_cfg = cfg.holder_view();
+                ExitConfig {
+                    trailing_enabled: trailing_on.unwrap_or(holder_cfg.trailing_enabled),
+                    ..holder_cfg
+                }
+            }
+        }
+    }
+
     fn check_exits_inner(
         &mut self,
         books: &dyn Fn(&str) -> Option<BookView>,

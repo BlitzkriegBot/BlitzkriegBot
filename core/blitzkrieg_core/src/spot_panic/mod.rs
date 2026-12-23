@@ -1103,6 +1103,37 @@ impl SpotPanicGuard {
         }
     }
 
+    /// True if `strategy` is permitted under the active macro regime,
+    /// microstructure `MarketPattern`, and causal `high_vol_gated` state.
+    pub fn is_strategy_allowed_in_current_pattern(&self, strategy: &str) -> bool {
+        if matches!(self.level(), SpotPanicLevel::Unsure | SpotPanicLevel::Panic) {
+            return false;
+        }
+        policy::strategy_allowed_in_pattern(
+            strategy,
+            self.market_pattern(),
+            self.pattern_state.high_vol_gated,
+        )
+    }
+
+    /// Dynamic Smart Routing target pool: uses `active_strategy_pool()` (which
+    /// honors `set_registered_strategies` when configured and falls back to
+    /// `CANONICAL_MANAGED_STRATEGIES`), filtered by macro fail-closed regimes
+    /// and the declarative `PATTERN_POLICY` matrix.
+    pub fn smart_route_active_pool(&self, _now_ms: i64) -> Vec<String> {
+        match self.level() {
+            SpotPanicLevel::Unsure | SpotPanicLevel::Panic => Vec::new(),
+            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
+                let pattern = self.market_pattern();
+                let high_vol_gated = self.pattern_state.high_vol_gated;
+                self.active_strategy_pool()
+                    .into_iter()
+                    .filter(|s| policy::strategy_allowed_in_pattern(s, pattern, high_vol_gated))
+                    .collect()
+            }
+        }
+    }
+
     /// Surgical malignant-order admission gate for Smart-Routed high-probability
     /// directional entries (`price >= 0.80`, non-pair):
     /// Preserves full healthy entry frequency and per-trade profit while suppressing

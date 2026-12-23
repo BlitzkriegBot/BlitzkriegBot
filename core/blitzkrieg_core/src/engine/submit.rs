@@ -48,6 +48,8 @@ impl Engine {
                 "scope_frozen"
             } else if self.scope_exits_only(&sig.strategy, &sig.account_id) {
                 "scope_exits_only"
+            } else if self.scope_route_paused(&sig.strategy, &sig.account_id) {
+                "scope_route_paused"
             } else if !self.scope_admits_token(&sig.account_id, &sig.token_id) {
                 "scope_admits_token"
             } else {
@@ -167,6 +169,10 @@ impl Engine {
             // NEW entries, per (strategy, account) — the same strategy on a
             // still-assigned account keeps trading normally.
             if self.scope_exits_only(&sig.strategy, &sig.account_id) {
+                self.funnel.dropped_scope += 1;
+                continue;
+            }
+            if self.scope_route_paused(&sig.strategy, &sig.account_id) {
                 self.funnel.dropped_scope += 1;
                 continue;
             }
@@ -1234,7 +1240,7 @@ impl Engine {
         let mut v: Vec<String> = self
             .strategies
             .iter()
-            .filter(|s| s.enabled)
+            .filter(|s| s.enabled && s.route_admitted)
             .map(|s| s.strategy.name().to_string())
             .collect();
         v.sort();
@@ -1306,9 +1312,40 @@ impl Engine {
             if s.strategy.name() == name {
                 let was = s.enabled;
                 s.enabled = enabled;
+                if enabled {
+                    s.route_admitted = true;
+                }
                 found = true;
                 if enabled && !was {
                     newly_enabled.push(idx);
+                }
+            }
+        }
+        for idx in newly_enabled {
+            self.reseed_strategy_at(idx);
+        }
+        found
+    }
+
+    /// Soft-gate a strategy for Smart Routing without disabling its VM:
+    /// `admitted = true` enables and admits entries (reseeding if previously
+    /// disabled); `admitted = false` pauses opening entries while keeping
+    /// `s.enabled = true` so the VM remains resident and fed by market data.
+    pub fn set_strategy_route_admitted(&mut self, name: &str, admitted: bool) -> bool {
+        self.bump_inputs();
+        let mut found = false;
+        let mut newly_enabled = Vec::new();
+        for (idx, s) in self.strategies.iter_mut().enumerate() {
+            if s.strategy.name() == name {
+                found = true;
+                let was_enabled = s.enabled;
+                s.route_admitted = admitted;
+                if admitted {
+                    s.exits_only = false;
+                    s.enabled = true;
+                    if !was_enabled {
+                        newly_enabled.push(idx);
+                    }
                 }
             }
         }
@@ -1371,6 +1408,7 @@ impl Engine {
             source,
             account_id: account_id.to_string(),
             exits_only: false,
+            route_admitted: true,
             // #1170 (方案 A): stamp this scope's round-family binding from the
             // host's table at BIRTH — every registration path (initial load,
             // reload, account-scope rebuild) funnels through here, so a
@@ -1461,7 +1499,7 @@ impl Engine {
             .iter()
             .position(|s| s.strategy.name() == name)
         {
-            if self.strategies[idx].enabled {
+            if self.strategies[idx].enabled && self.strategies[idx].route_admitted {
                 return Err(format!(
                     "strategy {name} is ENABLED — disable it first (strategy.enable {name} false)"
                 ));
@@ -1486,7 +1524,7 @@ impl Engine {
         if self
             .strategies
             .iter()
-            .any(|s| s.strategy.name() == name && s.enabled)
+            .any(|s| s.strategy.name() == name && s.enabled && s.route_admitted)
         {
             return Err(format!(
                 "strategy {name} is ENABLED — disable it first (strategy.enable {name} false)"
@@ -1628,6 +1666,7 @@ impl Engine {
                     // enablement set names it.
                     let was_enabled = existing.enabled;
                     existing.exits_only = false;
+                    existing.route_admitted = true;
                     existing.enabled = true;
                     if !was_enabled
                         && let Some(idx) = self
@@ -1680,6 +1719,95 @@ impl Engine {
                         self.reseed_strategy_at(idx);
                     }
                 }
+            }
+        }
+        kept_exits_only
+    }
+
+    /// Resident-VM Smart Routing admission update for one account:
+    /// toggles `route_admitted` in place without dropping existing scopes or
+    /// tearing down Lua VMs. Strategies paused by routing keep `enabled = true`
+    /// so `on_book`/`on_spot`/`on_round` stay warm and open positions keep
+    /// receiving `bk_thesis_death` exit intents; newly requested strategies
+    /// without a resident scope yet are instantiated once via `build`.
+    pub fn apply_route_admission(
+        &mut self,
+        account: &str,
+        admitted: &[String],
+        held: &[String],
+        build: &mut ScopeBuilder<'_>,
+    ) -> Vec<String> {
+        self.bump_inputs();
+        let mut kept_exits_only: Vec<String> = Vec::new();
+        let mut newly_enabled: Vec<usize> = Vec::new();
+        // 1. Update every existing resident scope of this account in place.
+        for (idx, s) in self.strategies.iter_mut().enumerate() {
+            if s.account_id != account {
+                continue;
+            }
+            let name = s.strategy.name().to_string();
+            if admitted.iter().any(|a| a == &name) {
+                let was_enabled = s.enabled;
+                s.route_admitted = true;
+                s.exits_only = false;
+                s.enabled = true;
+                if !was_enabled {
+                    newly_enabled.push(idx);
+                }
+            } else {
+                s.route_admitted = false;
+                if held.iter().any(|h| h == &name) {
+                    s.exits_only = true;
+                    kept_exits_only.push(name);
+                } else {
+                    s.exits_only = false;
+                }
+            }
+        }
+        for idx in newly_enabled {
+            self.reseed_strategy_at(idx);
+        }
+        // 2. Instantiate only admitted strategies that have no resident scope yet.
+        for name in admitted {
+            let exists = self
+                .strategies
+                .iter()
+                .any(|s| s.account_id == account && s.strategy.name() == *name);
+            if exists {
+                continue;
+            }
+            let Some(built) = build(name, account) else {
+                self.funnel.scope_rebuild_skipped += 1;
+                tracing::warn!(
+                    strategy = %name,
+                    account = %account,
+                    "route admission: source not rebuildable — scope skipped"
+                );
+                continue;
+            };
+            if let Err(reason) =
+                self.register_scoped_strategy(built, format!("lua:scope:{account}"), account)
+            {
+                self.funnel.scope_rebuild_skipped += 1;
+                tracing::warn!(
+                    strategy = %name,
+                    account = %account,
+                    %reason,
+                    "route admission: scope registration refused"
+                );
+                continue;
+            }
+            let mut added = Vec::new();
+            for (idx, s) in self.strategies.iter_mut().enumerate() {
+                if s.account_id == account && s.strategy.name() == *name {
+                    s.enabled = true;
+                    s.route_admitted = true;
+                    s.exits_only = false;
+                    added.push(idx);
+                }
+            }
+            for idx in added {
+                self.reseed_strategy_at(idx);
             }
         }
         kept_exits_only

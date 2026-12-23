@@ -351,6 +351,11 @@ pub struct HostedStrategy {
     /// flat, then the next enablement write (or boot) drops the scope.
     /// `false` on every normally-registered instance.
     pub exits_only: bool,
+    /// Smart Routing soft-gate flag: `true` admits new entries; `false`
+    /// pauses opening entries while keeping the strategy VM resident and warm
+    /// (`on_book` / `on_spot` / `on_round` continue flowing) and preserving
+    /// exit intents (`bk_thesis_death`) for any open position.
+    pub route_admitted: bool,
     /// #1170 (方案 A): the round FAMILY this instance trades — the declared
     /// round duration (sec) binding, or `None` = unbound (the legacy
     /// whole-table posture). A bound instance is family-scoped three ways:

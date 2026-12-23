@@ -574,7 +574,7 @@ impl Core {
     /// on the same `(account_id, condition_id)` awaiting `auto_merge_hedge_exit_pairs`.
     /// Prevents a subsequent exit tick from falling through to a direct Taker SELL
     /// and tearing apart the locked `$1.00` complete set.
-    fn is_already_paired_hedge_exit_position(&self, pos: &OpenPosition) -> bool {
+    pub(super) fn is_already_paired_hedge_exit_position(&self, pos: &OpenPosition) -> bool {
         if pos.condition_id.is_empty()
             || crate::position::is_hedge_strategy(&pos.strategy)
             || pos.strategy.starts_with("pair_")
@@ -599,7 +599,7 @@ impl Core {
 
     /// Resolve the opposite binary token ID for an open position (preferring
     /// `pos.partner_token_id`, falling back to the engine's live market pair).
-    fn resolve_partner_token_for_position(&self, pos: &OpenPosition) -> Option<String> {
+    pub(super) fn resolve_partner_token_for_position(&self, pos: &OpenPosition) -> Option<String> {
         if !pos.partner_token_id.is_empty() && pos.partner_token_id != pos.token_id {
             return Some(pos.partner_token_id.clone());
         }

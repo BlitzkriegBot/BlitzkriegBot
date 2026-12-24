@@ -94,11 +94,6 @@ impl Core {
         for account_id in target_ids {
             let acct_key = account_id.as_str().to_string();
             let is_active = account_id == active_id;
-            let account_venue = self
-                .accounts
-                .account(&account_id)
-                .map(|a| a.venue.clone())
-                .unwrap_or_default();
             let input = self.build_audit_input_for(&account_id, now_ms);
             let report = crate::reconcile::audit_accounting(&input, None);
 
@@ -109,80 +104,53 @@ impl Core {
                 self.audit.failures += 1;
             }
 
-            let should_halt =
-                !report.ok && report.structural_failure && self.config.audit_halt_entries;
-            let was_halted = self.audit.halted_accounts.contains_key(&acct_key);
-            let mut resumed = false;
-
-            if should_halt && !was_halted {
-                self.audit
-                    .halted_accounts
-                    .insert(acct_key.clone(), report.note.clone());
-                let _ = self.set_account_gate(
-                    &acct_key,
-                    format!("accounting audit halted: {}", report.note),
-                    crate::service::GateReason::AuditHalt,
-                    None,
-                    "audit",
-                    now_ms,
-                    (!account_venue.is_empty()).then_some(account_venue.as_str()),
-                );
-                let message = format!(
-                    "accounting audit FAILED [{}] — new entries blocked until it passes: {}",
-                    acct_key, report.note
-                );
-                tracing::error!(account = %acct_key, drift = %report.drift_usd, "{}", message);
-                eprintln!("core: accounting audit FAILED — see the error log line above");
-                self.note_error(
-                    &CoreError::new(CoreErrorCode::Internal, message.clone()),
-                    now_ms,
-                );
-                self.emit(Event::RiskAlert {
-                    code: CoreErrorCode::Internal,
-                    message,
-                });
-            } else if should_halt {
-                self.audit
-                    .halted_accounts
-                    .insert(acct_key.clone(), report.note.clone());
-            } else if was_halted {
-                self.audit.halted_accounts.remove(&acct_key);
-                if self
+            // Clear any pre-existing audit halt state: accounting audit drift
+            // is surfaced via logs and RiskAlert only and never freezes entries.
+            let was_halted = self.audit.halted_accounts.remove(&acct_key).is_some();
+            if was_halted
+                && self
                     .account_gate(&acct_key)
                     .is_some_and(|g| g.reason_kind == crate::service::GateReason::AuditHalt)
-                {
-                    self.clear_account_gate(&acct_key);
+            {
+                self.clear_account_gate(&acct_key);
+            }
+
+            if !report.ok {
+                if report.structural_failure {
+                    let message = format!(
+                        "accounting audit FAILED [{}] (alert-only, trading not frozen): {}",
+                        acct_key, report.note
+                    );
+                    tracing::error!(account = %acct_key, drift = %report.drift_usd, "{}", message);
+                    eprintln!("core: accounting audit FAILED — see the error log line above");
+                    self.note_error(
+                        &CoreError::new(CoreErrorCode::Internal, message.clone()),
+                        now_ms,
+                    );
+                    self.emit(Event::RiskAlert {
+                        code: CoreErrorCode::Internal,
+                        message,
+                    });
+                } else {
+                    let message = format!("accounting audit drift [{}]: {}", acct_key, report.note);
+                    tracing::warn!(account = %acct_key, drift = %report.drift_usd, "{}", message);
+                    eprintln!("core: accounting audit drift — see the warn log line above");
+                    self.emit(Event::RiskAlert {
+                        code: CoreErrorCode::Internal,
+                        message,
+                    });
                 }
-                resumed = true;
-                let message = format!(
-                    "accounting audit recovered [{}] — new entries resumed ({})",
-                    acct_key, report.note
-                );
-                tracing::info!(account = %acct_key, "{message}");
-                eprintln!("core: accounting audit recovered — see the info log line above");
-                self.emit(Event::RiskAlert {
-                    code: CoreErrorCode::Internal,
-                    message,
-                });
-            } else if !report.ok {
-                let message = format!("accounting audit drift [{}]: {}", acct_key, report.note);
-                tracing::warn!(account = %acct_key, drift = %report.drift_usd, "{}", message);
-                eprintln!("core: accounting audit drift — see the warn log line above");
-                self.emit(Event::RiskAlert {
-                    code: CoreErrorCode::Internal,
-                    message,
-                });
             }
 
             if is_active {
                 let heartbeat = self.audit.last_heartbeat_ms == 0
                     || now_ms - self.audit.last_heartbeat_ms >= AUDIT_HEARTBEAT_MS;
-                if !report.ok || should_halt || was_halted || resumed || heartbeat {
+                if !report.ok || was_halted || heartbeat {
                     self.audit.last_heartbeat_ms = now_ms;
                     self.persist_audit_report(&report);
                 }
                 active_report = Some(report);
-            } else if !report.ok || should_halt || resumed {
+            } else if !report.ok || was_halted {
                 self.persist_audit_report(&report);
             }
         }

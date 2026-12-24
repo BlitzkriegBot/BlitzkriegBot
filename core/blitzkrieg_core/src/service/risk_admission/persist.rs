@@ -268,35 +268,16 @@ impl Core {
     /// for the `RiskStateLoad::Corrupt` case; a missing file and a clean
     /// parse freeze nobody (#928).
     pub(crate) fn freeze_all_accounts_corrupt_boot(&mut self) {
-        let reason = "risk-state file unreadable — risk posture unverifiable until resumed \
-                      (fail-closed, issue #861)"
+        let reason = "risk-state file unreadable — risk posture unverifiable (alert-only, trading not frozen)"
             .to_string();
-        let now_ms = now_ms();
-        let accounts: Vec<String> = self
-            .accounts
-            .account_list()
-            .iter()
-            .map(|a| a.id.as_str().to_string())
-            .collect();
-        for id in &accounts {
-            // #861 corrupt-boot: a dedicated, independent reason/actor — never
-            // `Manual` + `operator:{id}`, which would look like an operator
-            // verdict and be wrongly attributable/self-healable.
-            let _ = self.set_account_gate(
-                id,
-                reason.clone(),
-                GateReason::BootUnverifiable,
-                None,
-                "system",
-                now_ms,
-                None,
-            );
-            tracing::error!(
-                account = %id,
-                reason = %reason,
-                "corrupt-boot fail-closed freeze (risk state unverifiable, restart-clear)"
-            );
-        }
+        tracing::error!(
+            reason = %reason,
+            "risk-state file unreadable — alert-only, trading not frozen"
+        );
+        self.emit(Event::RiskAlert {
+            code: CoreErrorCode::Internal,
+            message: reason,
+        });
         self.persist_risk_state();
     }
 }

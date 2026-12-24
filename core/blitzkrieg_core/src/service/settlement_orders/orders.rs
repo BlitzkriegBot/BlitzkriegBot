@@ -640,26 +640,16 @@ impl Core {
             backoff_ms,
             err.message
         );
-        // The freeze is per ACCOUNT: the rejections came from one venue, so
-        // only the accounts that trade it stop entering. The global counter
-        // survives for the legacy readout; the trip decision is the
-        // account-scoped one.
-        if account_streak >= FREEZE_ON_REJECTS {
-            let venue_opt: Option<String> = self
-                .accounts
-                .account(&crate::model::AccountId::from(account_id))
-                .map(|a| a.venue.clone())
-                .filter(|v| !v.is_empty());
-            let venue = venue_opt.as_deref();
-            self.freeze_account_auto(
-                account_id,
-                format!(
-                    "{account_streak} consecutive venue rejections on account {account_id}; last: {}",
+        // Loss-only freeze policy: consecutive venue rejections emit a RiskAlert
+        // without freezing the account.
+        if account_streak == FREEZE_ON_REJECTS {
+            self.emit(Event::RiskAlert {
+                code: err.code,
+                message: format!(
+                    "{account_streak} consecutive venue rejections on account {account_id} (alert-only, trading not frozen); last: {}",
                     err.message
                 ),
-                venue,
-                now_ms,
-            );
+            });
         } else if attempts >= MAX_PLACE_ATTEMPTS {
             // One intent keeps bouncing. Entries stop here; closing intents
             // keep retrying past the cap (unhedged exposure may not be

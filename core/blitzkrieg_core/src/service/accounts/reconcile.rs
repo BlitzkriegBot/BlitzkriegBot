@@ -77,25 +77,12 @@ impl Core {
                 ),
                 ts,
             );
-            // The freeze lands on the venue's bound accounts (multi-account
-            // #532 routing): same contract as `freeze_account` — new entries
-            // refused, closes keep flowing.
-            let bound = self.accounts.account_ids_bound_to_venue(venue);
-            if bound.is_empty() {
-                // #187: NO account carries this venue's failure. The old code
-                // escalated to `freeze_trading` → `risk.kill` +
-                // `GLOBAL_KILL_ACCOUNT`, so one venue's network blip stopped
-                // every account on every venue (the audit's P1-7). A venue
-                // failure may only ever produce a VENUE-scoped halt, so it
-                // lands on the venue axis and stays unattributed — the alert
-                // names the venue and says no account is bound, instead of
-                // quietly pretending the whole kernel is broken.
-                self.halt_venue_unattributed(venue, message, ts);
-                return;
-            }
-            for account in bound {
-                self.freeze_account_auto(&account, message.clone(), Some(venue), ts);
-            }
+            // Loss-only freeze policy: self-check failures emit a RiskAlert
+            // without freezing accounts or halting venues.
+            self.emit(Event::RiskAlert {
+                code: blitzkrieg_market_api::CoreErrorCode::VenueError,
+                message,
+            });
         }
     }
 
@@ -149,55 +136,17 @@ impl Core {
             &crate::model::CoreError::new(err.code, message.clone()),
             now_ms,
         );
-        if streak >= SWEEP_FAILURE_FREEZE {
-            let message = format!(
-                "reconciliation sweep failed {streak} times in a row on {venue}: {}",
-                err.message
-            );
-            let accounts = self.accounts.account_ids_bound_to_venue(venue);
-            if accounts.is_empty() {
-                // #187: same narrowing as the self-check path above — a venue
-                // with nobody bound to it gets a VENUE halt and an unattributed
-                // alert, never a process-level kill switch.
-                self.halt_venue_unattributed(venue, message, now_ms);
-                return;
-            }
-            for account in accounts {
-                self.freeze_account_auto(&account, message.clone(), Some(venue), now_ms);
-            }
+        // Loss-only freeze policy: reconciliation sweep failures are alert-only
+        // and never freeze accounts or halt venues.
+        if streak == SWEEP_FAILURE_FREEZE {
+            self.emit(Event::RiskAlert {
+                code: err.code,
+                message: format!(
+                    "reconciliation sweep failed {streak} times in a row on {venue} (alert-only, trading not frozen): {}",
+                    err.message
+                ),
+            });
         }
-    }
-
-    /// #187: a venue health failure with **no account bound to it**. The venue
-    /// axis takes the halt; the operator gets an unattributed alert that says so
-    /// in words. It does NOT touch `risk.kill` / `GLOBAL_KILL_ACCOUNT` — that
-    /// is the operator's lever alone (`HaltScope::GlobalOperator`).
-    ///
-    /// Returns `true` when this transitioned the venue from healthy to halted
-    /// (the 0 → 1 edge) — the alert fires once per outage, not once per probe.
-    fn halt_venue_unattributed(&mut self, venue: &str, message: String, now_ms: i64) -> bool {
-        let is_new = self.venue_halts.halt(venue, message.clone(), now_ms);
-        if !is_new {
-            return false;
-        }
-        tracing::error!(
-            venue = %venue,
-            "{}",
-            format!(
-                "venue `{venue}` halted (venue scope, NO account bound): {message}"
-            )
-        );
-        // An unattributed alert, not a silent drop and not an escalation: the
-        // panel's risk-alert lane shows the venue and the fact that nobody is
-        // bound to it, so the operator can bind an account or fix the venue.
-        self.emit(Event::RiskAlert {
-            code: blitzkrieg_market_api::CoreErrorCode::VenueError,
-            message: format!(
-                "场馆 {venue} 已停止新入场（venue 作用域）：没有任何账户绑定该 venue，\
-                 因此无法落到账户闸门；未升级为全局熔断。原因：{message}"
-            ),
-        });
-        true
     }
 
     /// Legacy global form kept for callers with no venue attribution. The
@@ -224,14 +173,14 @@ impl Core {
             &crate::model::CoreError::new(err.code, message.clone()),
             now_ms,
         );
-        if streak >= SWEEP_FAILURE_FREEZE {
-            self.freeze_trading(
-                format!(
-                    "reconciliation sweep failed {streak} times in a row: {}",
+        if streak == SWEEP_FAILURE_FREEZE {
+            self.emit(Event::RiskAlert {
+                code: err.code,
+                message: format!(
+                    "reconciliation sweep failed {streak} times in a row (alert-only, trading not frozen): {}",
                     err.message
                 ),
-                now_ms,
-            );
+            });
         }
     }
 

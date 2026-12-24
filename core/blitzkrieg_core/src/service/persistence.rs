@@ -213,10 +213,8 @@ impl Core {
         Some(parts.join(", "))
     }
 
-    /// 禁止幽灵冻结：把任何持久化落盘故障（账本/订单/成交幂等日志写入失败）
-    /// 同步升格为账户冻结门（`GateReason::PersistenceFault`），确保面板清晰展示
-    /// 冻结状态，而非账户表面正常却静默拒单。
-    pub(crate) fn sync_persistence_fault_gates(&mut self, now_ms: i64) {
+    /// Log and alert on persistence write faults without freezing accounts.
+    pub(crate) fn sync_persistence_fault_gates(&mut self, _now_ms: i64) {
         let ids: Vec<String> = self
             .accounts
             .account_list()
@@ -225,15 +223,14 @@ impl Core {
             .collect();
         for acct in ids {
             if let Some(fault) = self.persistence_fault_reason(&acct) {
-                let _ = self.set_account_gate(
-                    &acct,
-                    format!("{fault} write failed"),
-                    crate::service::GateReason::PersistenceFault,
-                    None,
-                    "persistence",
-                    now_ms,
-                    None,
+                let message = format!(
+                    "account `{acct}` persistence fault ({fault} write failed) — alert-only, trading not frozen"
                 );
+                tracing::error!(account = %acct, fault = %fault, "{message}");
+                self.emit(Event::RiskAlert {
+                    code: CoreErrorCode::Internal,
+                    message,
+                });
             }
         }
     }

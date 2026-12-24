@@ -56,6 +56,20 @@ const TERMINAL_CURSOR: &str = "LTE=";
 /// so a broken cursor stream neither loops forever nor returns a partial snapshot.
 const MAX_SWEEP_PAGES: usize = 100;
 
+/// Rolling lookback window (seconds) for `/data/trades` reconciliation sweeps.
+/// Polymarket's CLOB frequently returns HTTP 500 on unbounded full-history
+/// `/data/trades` queries for active accounts; bounding by `after` keeps the
+/// backend query indexed and fast.
+const TRADES_SWEEP_WINDOW_SECS: i64 = 86_400;
+
+/// Narrower fallback lookback window (seconds) when a 24h `/data/trades` sweep
+/// hits an upstream HTTP 5xx error.
+const TRADES_SWEEP_RETRY_WINDOW_SECS: i64 = 3_600;
+
+fn is_http_5xx_err(err: &CoreError) -> bool {
+    err.message.contains("-> status 5")
+}
+
 pub(crate) const DEFAULT_WS_URL: &str = "wss://ws-subscriptions-clob.polymarket.com";
 
 /// The CLOB REST base: orderbook polling, order placement, balance self-check
@@ -1193,15 +1207,53 @@ async fn sdk_snapshot(
         }
     }
 
-    let trade_pages = l2_get_all_pages(
+    let now_sec = local_now_ms() / 1_000;
+    let after_24h = now_sec.saturating_sub(TRADES_SWEEP_WINDOW_SECS);
+    let trade_pages = match l2_get_all_pages_after(
         http,
         host_url,
         creds,
         signer_checksum,
         "/data/trades",
         MAX_SWEEP_PAGES,
+        Some(after_24h),
     )
-    .await?;
+    .await
+    {
+        Ok(pages) => pages,
+        Err(err) if is_http_5xx_err(&err) => {
+            let after_1h = now_sec.saturating_sub(TRADES_SWEEP_RETRY_WINDOW_SECS);
+            tracing::warn!(
+                after_24h,
+                after_1h,
+                error = %err.message,
+                "polymarket /data/trades 24h sweep returned 5xx; retrying with 1h window"
+            );
+            match l2_get_all_pages_after(
+                http,
+                host_url,
+                creds,
+                signer_checksum,
+                "/data/trades",
+                MAX_SWEEP_PAGES,
+                Some(after_1h),
+            )
+            .await
+            {
+                Ok(pages) => pages,
+                Err(retry_err) if is_http_5xx_err(&retry_err) => {
+                    tracing::warn!(
+                        after_1h,
+                        error = %retry_err.message,
+                        "polymarket /data/trades 1h retry still returned 5xx; degrading gracefully to empty trades while preserving /data/orders"
+                    );
+                    Vec::new()
+                }
+                Err(retry_err) => return Err(retry_err),
+            }
+        }
+        Err(err) => return Err(err),
+    };
     let our_key = creds.key().to_string();
     let mut trades = Vec::new();
     let mut seen_trades = HashSet::new();
@@ -1276,6 +1328,27 @@ async fn l2_get_all_pages(
     path: &str,
     max_pages: usize,
 ) -> CoreResult<Vec<serde_json::Value>> {
+    l2_get_all_pages_after(
+        http,
+        host_url,
+        creds,
+        signer_checksum,
+        path,
+        max_pages,
+        None,
+    )
+    .await
+}
+
+async fn l2_get_all_pages_after(
+    http: &reqwest::Client,
+    host_url: &str,
+    creds: &Credentials,
+    signer_checksum: &str,
+    path: &str,
+    max_pages: usize,
+    after: Option<i64>,
+) -> CoreResult<Vec<serde_json::Value>> {
     let mut pages = Vec::new();
     let mut cursor: Option<String> = None;
     let mut seen_cursors: HashSet<String> = HashSet::new();
@@ -1287,6 +1360,7 @@ async fn l2_get_all_pages(
             signer_checksum,
             path,
             cursor.as_deref(),
+            after,
         )
         .await?;
         let next = next_page_cursor(&page, path)?;
@@ -1443,15 +1517,15 @@ async fn l2_get_json(
     signer_checksum: &str,
     path: &str,
 ) -> CoreResult<serde_json::Value> {
-    l2_get_json_page(http, host_url, creds, signer_checksum, path, None).await
+    l2_get_json_page(http, host_url, creds, signer_checksum, path, None, None).await
 }
 
-/// One L2-signed GET against the CLOB with an optional `next_cursor` query param.
+/// One L2-signed GET against the CLOB with optional `next_cursor` and `after` query params.
 ///
 /// Uses the calibrated local clock via `CLOCK_GUARD` when within skew bounds,
 /// falling back to `GET /time` only when server-time signing is required.
 /// Per Polymarket L2 auth spec, `POLY_SIGNATURE` signs ONLY the bare request
-/// `path` (e.g. `/data/orders`), never the `?next_cursor=...` query string.
+/// `path` (e.g. `/data/orders`), never query parameters.
 async fn l2_get_json_page(
     http: &reqwest::Client,
     host_url: &str,
@@ -1459,6 +1533,7 @@ async fn l2_get_json_page(
     signer_checksum: &str,
     path: &str,
     cursor: Option<&str>,
+    after: Option<i64>,
 ) -> CoreResult<serde_json::Value> {
     let ts = if !crate::clock_guard::CLOCK_GUARD.use_server_time()
         && let Some(offset_ms) = crate::clock_guard::CLOCK_GUARD.last_offset_ms()
@@ -1510,6 +1585,9 @@ async fn l2_get_json_page(
     let mut req = http.get(sweep_url(host_url, path)).headers(headers);
     if let Some(c) = cursor {
         req = req.query(&[("next_cursor", c)]);
+    }
+    if let Some(after_ts) = after {
+        req = req.query(&[("after", after_ts.to_string())]);
     }
     let resp = req
         .send()
@@ -2169,6 +2247,7 @@ mod tests {
     struct RecordedReq {
         path: String,
         cursor: Option<String>,
+        after: Option<i64>,
         signature: Option<String>,
         timestamp: Option<String>,
     }
@@ -2193,11 +2272,19 @@ mod tests {
         String::from_utf8_lossy(&out).into_owned()
     }
 
-    fn parse_next_cursor(query: Option<&str>) -> Option<String> {
+    fn parse_query_param(query: Option<&str>, key: &str) -> Option<String> {
         query?.split('&').find_map(|pair| {
             let (k, v) = pair.split_once('=')?;
-            (k == "next_cursor").then(|| percent_decode(v))
+            (k == key).then(|| percent_decode(v))
         })
+    }
+
+    fn parse_next_cursor(query: Option<&str>) -> Option<String> {
+        parse_query_param(query, "next_cursor")
+    }
+
+    fn parse_after(query: Option<&str>) -> Option<i64> {
+        parse_query_param(query, "after")?.parse().ok()
     }
 
     fn expected_l2_sig(secret_b64: &str, ts: &str, bare_path: &str) -> String {
@@ -2268,6 +2355,7 @@ mod tests {
                         None => (target.to_string(), None),
                     };
                     let cursor = parse_next_cursor(query);
+                    let after = parse_after(query);
                     let mut signature = None;
                     let mut timestamp = None;
                     for line in lines {
@@ -2285,6 +2373,7 @@ mod tests {
                     recorded_req.lock().unwrap().push(RecordedReq {
                         path: path.clone(),
                         cursor: cursor.clone(),
+                        after,
                         signature,
                         timestamp,
                     });
@@ -2570,5 +2659,109 @@ mod tests {
             .expect("terminal cursor on page 3 with max_pages=3 must succeed");
         server.abort();
         assert_eq!(pages.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn sdk_snapshot_bounds_trades_with_after_and_retries_500_with_1h_window() {
+        let (creds, secret) = test_credentials();
+        let trade_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let trade_calls_bg = trade_calls.clone();
+        let (host_url, recorded, server) = spawn_mock_clob(move |path, _cursor| match path {
+            "/data/orders" => (
+                200,
+                serde_json::json!({
+                    "data": [{ "id": "ord-open-1", "status": "LIVE" }],
+                    "next_cursor": "LTE="
+                })
+                .to_string(),
+            ),
+            "/data/trades" => {
+                let n = trade_calls_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    (500, r#"{"error":"Internal server error"}"#.to_string())
+                } else {
+                    (
+                        200,
+                        serde_json::json!({
+                            "data": [{
+                                "id": "tr-1",
+                                "taker_order_id": "ord-filled-1",
+                                "owner": OUR_KEY,
+                                "side": "BUY",
+                                "size": "5",
+                                "price": "0.55",
+                                "status": "CONFIRMED"
+                            }],
+                            "next_cursor": "LTE="
+                        })
+                        .to_string(),
+                    )
+                }
+            }
+            _ => (404, "{}".to_string()),
+        })
+        .await;
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (open_ids, trades) = sdk_snapshot(&http, &host_url, &creds, FUNDER, FUNDER)
+            .await
+            .expect("1h retry after 24h 500 must succeed");
+        server.abort();
+
+        assert_eq!(open_ids, vec!["ord-open-1".to_string()]);
+        assert_eq!(trades.len(), 1);
+        assert_eq!(trades[0].trade_id, "tr-1");
+
+        let reqs = recorded.lock().unwrap();
+        let trade_reqs: Vec<_> = reqs.iter().filter(|r| r.path == "/data/trades").collect();
+        assert_eq!(trade_reqs.len(), 2, "expected 24h attempt + 1h retry");
+        let after_24h = trade_reqs[0].after.expect("first attempt must send after");
+        let after_1h = trade_reqs[1].after.expect("retry attempt must send after");
+        assert!(
+            after_1h > after_24h + 70_000,
+            "1h retry window must be narrower than 24h window: {after_24h} vs {after_1h}"
+        );
+        for req in trade_reqs {
+            let ts = req.timestamp.as_deref().expect("POLY_TIMESTAMP");
+            let sig = req.signature.as_deref().expect("POLY_SIGNATURE");
+            assert_eq!(
+                sig,
+                expected_l2_sig(&secret, ts, "/data/trades"),
+                "POLY_SIGNATURE must sign bare /data/trades without ?after=..."
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sdk_snapshot_degrades_gracefully_when_trades_500_persists() {
+        let (creds, _secret) = test_credentials();
+        let (host_url, recorded, server) = spawn_mock_clob(|path, _cursor| match path {
+            "/data/orders" => (
+                200,
+                serde_json::json!({
+                    "data": [{ "id": "ord-open-9", "status": "LIVE" }],
+                    "next_cursor": "LTE="
+                })
+                .to_string(),
+            ),
+            "/data/trades" => (500, r#"{"error":"Internal server error"}"#.to_string()),
+            _ => (404, "{}".to_string()),
+        })
+        .await;
+
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (open_ids, trades) = sdk_snapshot(&http, &host_url, &creds, FUNDER, FUNDER)
+            .await
+            .expect("persistent /data/trades 500 must degrade gracefully instead of failing sweep");
+        server.abort();
+
+        assert_eq!(open_ids, vec!["ord-open-9".to_string()]);
+        assert!(trades.is_empty());
+        let reqs = recorded.lock().unwrap();
+        let trade_reqs = reqs.iter().filter(|r| r.path == "/data/trades").count();
+        assert_eq!(
+            trade_reqs, 2,
+            "expected 24h attempt + 1h retry before graceful degrade"
+        );
     }
 }

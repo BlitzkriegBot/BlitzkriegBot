@@ -181,62 +181,14 @@ fn sweep_failure_on_unbound_venue_halts_only_that_venue() {
         c.on_venue_reconcile_failed("broken-venue", sweep_err(), 2_000 + i as i64);
     }
 
-    // The halt exists, and it says which venue and which scope.
-    let halts = c.active_venue_halts(3_000);
-    assert_eq!(
-        halts.len(),
-        1,
-        "exactly one venue is halted (the broken one): {halts:?}"
-    );
-    match &halts[0].scope {
-        crate::contracts::HaltScope::Venue(v) => assert_eq!(
-            v.0, "broken-venue",
-            "the halt names the venue that failed: {:?}",
-            halts[0]
-        ),
-        other => panic!("the venue axis holds venue scopes only, got {other:?}"),
-    }
+    // Loss-only freeze policy: sweep failures are alert-only and never halt venues.
     assert!(
-        halts[0].reason.contains("sweep failed"),
-        "the halt carries the producer's own reason: {:?}",
-        halts[0]
+        c.active_venue_halts(3_000).is_empty(),
+        "sweep failure must not halt the venue"
     );
-    let stats = c.engine_stats();
-
-    // THE HEADLINE: no global gate. This is the assertion the old code fails.
-    assert!(
-        !c.is_killed(),
-        "an unbound venue's failure must not engage the process-level kill switch"
-    );
-    assert_eq!(
-        stats["tradingFrozen"]["active"], false,
-        "the operator's global switch stays down: {stats}"
-    );
-    assert!(
-        !stats["accountGates"]
-            .as_array()
-            .map(|arr| arr
-                .iter()
-                .any(|g| g.get("account").and_then(|a| a.as_str()) == Some("global")))
-            .unwrap_or(false),
-        "no global row in the account gate book either: {stats}"
-    );
-
-    // Admission teeth: the halted venue refuses, the healthy one admits.
-    // Same account, same size — only the routing differs, so a refusal here
-    // can only come from the venue axis.
-    let e = c
-        .place_pending(entry_req("broken-tok", "corpus", "on-broken"), 3_000)
-        .unwrap_err();
-    assert_eq!(
-        e.code,
-        blitzkrieg_market_api::CoreErrorCode::MarketHalted,
-        "a new entry routed to the halted venue is refused as halted, not as a kill switch: {e}"
-    );
-    assert!(
-        e.message.contains("broken-venue"),
-        "the refusal names the halted venue: {e}"
-    );
+    assert!(!c.is_killed(), "must not engage the global kill switch");
+    c.place_pending(entry_req("broken-tok", "corpus", "on-broken"), 3_000)
+        .unwrap_or_else(|e| panic!("sweep failure must not block entries: {e}"));
     c.place_pending(entry_req("healthy-tok", "corpus", "on-healthy"), 3_000)
         .unwrap_or_else(|e| panic!("the healthy venue's account must keep trading: {e}"));
 }
@@ -369,46 +321,11 @@ fn self_check_on_unbound_venue_halts_then_lifts_on_recovery() {
 
     c.on_venue_self_check("lonely-venue", failing_self_check(2_000));
 
+    // Loss-only freeze policy: self-check failures emit RiskAlert without halting the venue.
+    assert!(!c.is_killed(), "the self-check path must not escalate");
     assert!(
-        !c.is_killed(),
-        "the self-check path must not escalate either"
-    );
-    assert!(c.venue_halts.is_halted("lonely-venue", 2_000));
-    assert!(
-        c.venue_halt("lonely-venue", 2_000)
-            .is_some_and(|h| h.reason.contains("self-check failed")),
-        "the halt names the venue's own failure reason"
-    );
-
-    // A sweep that RUNS is evidence the transport works. Inside the debounce
-    // the halt holds (a flapping venue must not reopen every cycle).
-    c.reconcile(crate::reconcile::VenueSnapshot {
-        open_order_ids: vec![],
-        trades: vec![],
-        now_ms: 2_000 + crate::service::FREEZE_AUTO_LIFT_MIN_MS / 2,
-    })
-    .unwrap();
-    assert!(
-        c.venue_halts.is_halted("lonely-venue", 2_000),
-        "an ack inside the debounce must not lift the venue halt"
-    );
-
-    // Past the debounce, the same evidence lifts it.
-    c.reconcile_for_venue(
-        crate::reconcile::VenueSnapshot {
-            open_order_ids: vec![],
-            trades: vec![],
-            now_ms: 2_000 + crate::service::FREEZE_AUTO_LIFT_MIN_MS + 1,
-        },
-        "lonely-venue",
-    )
-    .unwrap();
-    assert!(
-        !c.venue_halts.is_halted(
-            "lonely-venue",
-            2_000 + crate::service::FREEZE_AUTO_LIFT_MIN_MS + 1
-        ),
-        "the venue halt lifts once the venue has proved healthy past the debounce"
+        !c.venue_halts.is_halted("lonely-venue", 2_000),
+        "failed self-check must not halt the venue"
     );
 }
 

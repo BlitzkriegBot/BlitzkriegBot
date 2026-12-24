@@ -499,3 +499,154 @@ fn unified_seven_pair_strategy_enforces_btc_macro_alignment_on_altcoins() {
         "expected unified strategy to fire on DOGE once BTC aligns: {cands:?}"
     );
 }
+
+#[test]
+fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
+    let mut a =
+        load_optional_adapter("early_impulse_5m_taker").expect("early_impulse_5m_taker must load");
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("BTC", exp), make_market("SOL", exp)];
+    let ts0 = BASE_MS + 30_000; // tl = 270s
+    a.on_round(SLOT, 270, ts0);
+
+    let mut books = HashMap::new();
+    let set_pair = |books: &mut HashMap<String, OrderbookSnapshot>,
+                    asset_lc: &str,
+                    bid: Decimal,
+                    ask: Decimal,
+                    ts: i64| {
+        books.insert(
+            format!("tok-{asset_lc}-up"),
+            make_book(&format!("tok-{asset_lc}-up"), bid, ask, ts),
+        );
+        books.insert(
+            format!("tok-{asset_lc}-down"),
+            make_book(
+                &format!("tok-{asset_lc}-down"),
+                Decimal::ONE - ask,
+                Decimal::ONE - bid,
+                ts,
+            ),
+        );
+    };
+    set_pair(&mut books, "btc", dec!(0.50), dec!(0.51), ts0);
+    set_pair(&mut books, "sol", dec!(0.50), dec!(0.51), ts0);
+    a.on_spot("BTC:RAW", dec!(100_000.00), ts0);
+    a.on_spot("SOL:RAW", dec!(100.00), ts0);
+    feed_books(&mut a, &books, ts0);
+    let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 270, ts0, &|t| {
+        books.get(t).cloned()
+    }));
+
+    // 1) Choppy/whipsaw BTC token mid (step jumps >= 7c -> MAD > max_tok_mad=0.025) must block entry.
+    for (i, (bid, ask, spot_px)) in [
+        (dec!(0.65), dec!(0.66), dec!(100_000.00)),
+        (dec!(0.73), dec!(0.74), dec!(100_000.00)),
+        (dec!(0.66), dec!(0.67), dec!(100_160.00)),
+        (dec!(0.75), dec!(0.76), dec!(100_180.00)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ts = BASE_MS + 50_000 + (i as i64) * 2_000; // tl = 250..244s
+        let tl = (exp - ts) / 1_000;
+        a.on_spot("BTC:RAW", spot_px, ts);
+        a.on_spot("SOL:RAW", dec!(100.05), ts);
+        set_pair(&mut books, "btc", bid, ask, ts);
+        feed_books(&mut a, &books, ts);
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, tl, ts, &|t| {
+            books.get(t).cloned()
+        }));
+        assert!(
+            cands.is_empty(),
+            "whipsaw BTC book (step {i}, MAD > 0.025) must block early_impulse entry, got {cands:?}"
+        );
+    }
+
+    // 2) Fresh round: fading impulse (r60 = +16 bps, but r30 = -4 bps < min_r30=2.0) must be blocked.
+    let slot2 = SLOT + 1;
+    let exp2 = exp + 300_000;
+    let markets2 = vec![make_market("BTC", exp2), make_market("SOL", exp2)];
+    let s2_t0 = exp + 10_000; // tl = 290s
+    a.on_round(slot2, 290, s2_t0);
+    a.on_spot("BTC:RAW", dec!(100_000.00), s2_t0);
+    a.on_spot("SOL:RAW", dec!(100.00), s2_t0);
+    set_pair(&mut books, "btc", dec!(0.50), dec!(0.51), s2_t0);
+    set_pair(&mut books, "sol", dec!(0.50), dec!(0.51), s2_t0);
+    feed_books(&mut a, &books, s2_t0);
+    let _ = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 290, s2_t0, &|t| {
+        books.get(t).cloned()
+    }));
+
+    // Spike +20 bps at tl=275s (outside max_tl=265s), then fade to +15 bps at tl=240s (r30 = -5 bps).
+    let s2_t1 = exp + 25_000; // tl = 275s
+    a.on_spot("BTC:RAW", dec!(100_200.00), s2_t1);
+    set_pair(&mut books, "btc", dec!(0.78), dec!(0.79), s2_t1);
+    feed_books(&mut a, &books, s2_t1);
+    let _ = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 275, s2_t1, &|t| {
+        books.get(t).cloned()
+    }));
+
+    let s2_t2 = exp + 60_000; // tl = 240s (35s after peak)
+    a.on_spot("BTC:RAW", dec!(100_150.00), s2_t2); // sop=+15 bps, r60=+15 bps, r30=-5 bps
+    set_pair(&mut books, "btc", dec!(0.78), dec!(0.79), s2_t2);
+    feed_books(&mut a, &books, s2_t2);
+    let cands_fade = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 240, s2_t2, &|t| {
+        books.get(t).cloned()
+    }));
+    assert!(
+        cands_fade.is_empty(),
+        "fading impulse (r30 = -5 bps < min_r30) must be blocked, got {cands_fade:?}"
+    );
+
+    // 3) Price > px_max (0.85 > 0.84) must be blocked even when momentum resumes.
+    let s2_t3 = exp + 95_000; // tl = 205s
+    a.on_spot("BTC:RAW", dec!(100_220.00), s2_t3); // r30 = +7 bps
+    set_pair(&mut books, "btc", dec!(0.84), dec!(0.85), s2_t3);
+    feed_books(&mut a, &books, s2_t3);
+    let cands_hi = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 205, s2_t3, &|t| {
+        books.get(t).cloned()
+    }));
+    assert!(
+        cands_hi.is_empty(),
+        "ask 0.85 > px_max=0.84 must be blocked, got {cands_hi:?}"
+    );
+
+    // 4) Valid calm persistent entry at 0.82 fires, and prompt -2.5 bps reversal triggers thesis_death_exit.
+    let s2_t4 = exp + 97_000; // tl = 203s
+    a.on_spot("BTC:RAW", dec!(100_220.00), s2_t4);
+    set_pair(&mut books, "btc", dec!(0.81), dec!(0.82), s2_t4);
+    feed_books(&mut a, &books, s2_t4);
+    let cands_ok = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 203, s2_t4, &|t| {
+        books.get(t).cloned()
+    }));
+    assert_eq!(
+        cands_ok.len(),
+        1,
+        "valid persistent calm BTC impulse must fire"
+    );
+
+    let held = vec![HeldPosition {
+        strategy: "early_impulse_5m_taker".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-btc".into(),
+        token_id: "tok-btc-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.82".into(),
+        round_slot: slot2,
+    }];
+    let s2_t5 = exp + 110_000; // tl = 190s
+    a.on_spot("BTC:RAW", dec!(99_975.00), s2_t5); // -2.5 bps <= td_rev_bps (-2.0)
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets2, slot2, 190, s2_t5, &|t| books.get(t).cloned())
+            .with_positions(&held),
+    );
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-btc-up"),
+        "expected prompt thesis_death_exit at -2.5 bps (<= -2.0), got {exits:?}"
+    );
+}

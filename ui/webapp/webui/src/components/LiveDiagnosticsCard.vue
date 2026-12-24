@@ -10,6 +10,7 @@ import {
   Activity,
   Check,
   Copy,
+  Download,
   RefreshCw,
   ShieldAlert,
   Wrench,
@@ -87,6 +88,8 @@ const fixBusyCode = shallowRef<string | null>(null)
 const fixErr = shallowRef<string | null>(null)
 const fixMsg = shallowRef<string | null>(null)
 const copied = shallowRef(false)
+const exportingSignals = shallowRef(false)
+const exportSignalMsg = shallowRef<string | null>(null)
 const diag = ref<EngineDiagDoc | null>(null)
 const updatedAt = shallowRef('')
 
@@ -264,7 +267,43 @@ async function copyDiagnosticJson(): Promise<void> {
       copied.value = false
     }, 2000)
   } catch {
-    err.value = '浏览器未授予剪贴板权限，请手动导出分析包'
+    err.value = '浏览器未授予剪贴板权限，请点击「导出信号/拒单日志」下载文件'
+  }
+}
+
+async function downloadSignalLog(): Promise<void> {
+  if (exportingSignals.value) return
+  exportingSignals.value = true
+  err.value = null
+  exportSignalMsg.value = null
+  try {
+    const accountId = currentAccount.value
+    const payload = await api.exportSignalLog({ accountId, limit: 2000 })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    const scope = accountId.replace(/[^a-zA-Z0-9_-]/g, '_')
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `blitzkrieg-signal-log-${scope}-${stamp}.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    const events = Array.isArray(payload.events) ? payload.events.length : 0
+    const placeRej = Array.isArray(payload.recentPlaceRejections)
+      ? payload.recentPlaceRejections.length
+      : 0
+    exportSignalMsg.value = `已导出信号/拒单日志（${events} 条信号流水，${placeRej} 条下单拒单记录，不含凭证）`
+    setTimeout(() => {
+      exportSignalMsg.value = null
+    }, 6000)
+  } catch (e) {
+    err.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    exportingSignals.value = false
   }
 }
 
@@ -299,6 +338,16 @@ onMounted(() => {
           <Button
             variant="outline"
             size="sm"
+            :disabled="exportingSignals"
+            title="导出脱敏信号与拒单明细 JSON（含小资金跳单、定寸缩减、风控/路由/流动性/交易所拒单与成功挂单，不含凭证）"
+            @click="downloadSignalLog"
+          >
+            <Download class="size-3.5" />
+            {{ exportingSignals ? '导出中…' : '导出信号/拒单日志' }}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
             :disabled="!diag"
             @click="copyDiagnosticJson"
           >
@@ -324,6 +373,15 @@ onMounted(() => {
 
     <AlertBanner v-if="fixMsg" tone="info" title="配置已修复并实时生效" class="mb-3">
       {{ fixMsg }}
+    </AlertBanner>
+
+    <AlertBanner
+      v-if="exportSignalMsg"
+      tone="info"
+      title="信号/拒单日志导出成功"
+      class="mb-3"
+    >
+      {{ exportSignalMsg }}
     </AlertBanner>
 
     <!-- Legacy fallback banner for older cores without structured diagnostics -->

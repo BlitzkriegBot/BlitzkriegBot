@@ -999,4 +999,20 @@ export const snapshotApi = {
       accountId: params?.accountId,
       limit: params?.limit,
     }),
+  /**
+   * Read-only credential-free concrete signal & rejection audit log export
+   * (`GET /api/signal-log-export`, proxied from kernel `engine.signal_log`).
+   */
+  exportSignalLog: (params?: {
+    accountId?: string
+    strategy?: string
+    outcome?: string
+    limit?: number
+  }) =>
+    request<Record<string, unknown>>('/signal-log-export', {}, {
+      accountId: params?.accountId,
+      strategy: params?.strategy,
+      outcome: params?.outcome,
+      limit: params?.limit,
+    }),
 }

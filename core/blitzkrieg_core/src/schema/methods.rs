@@ -142,6 +142,8 @@ pub mod method {
     pub const ENGINE_BOOKS: &str = "engine.books";
     /// Diagnostic snapshot: feed counters + confirmed trend tokens.
     pub const ENGINE_STATS: &str = "engine.stats";
+    /// Read-only credential-free export of concrete signal decisions & rejections.
+    pub const ENGINE_SIGNAL_LOG: &str = "engine.signal_log";
     /// List strategies registered in the kernel's strategy engine.
     pub const STRATEGY_LIST: &str = "strategy.list";
     /// v0.4.5 Step 1: unified per-strategy EV attribution & rolling daily-return

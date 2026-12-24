@@ -3,7 +3,7 @@
  * BlitzkriegBot 一键实盘/VPS 全链路零交易与拒单诊断脚本。
  *
  * 用法：
- *   node scripts/diagnose.mjs [--account default] [--socket /path/to.sock] [--json]
+ *   node scripts/diagnose.mjs [--account default] [--socket /path/to.sock] [--json] [--export-signals [out.json]]
  *
  * 零外部依赖（仅用 Node.js 内置模块），自动探测运行中的内核 Unix Socket，
  * 读取 `engine.stats`（含内核权威 `diagnostics`、`funnel`、`lastError`、`probe`）
@@ -19,6 +19,7 @@ const args = process.argv.slice(2);
 let accountId = null;
 let explicitSocket = process.env.BLITZKRIEG_SOCKET || process.env.BK_CORE_SOCKET || null;
 let jsonOut = false;
+let exportSignalsPath = null;
 
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--account' && args[i + 1]) {
@@ -27,6 +28,12 @@ for (let i = 0; i < args.length; i += 1) {
     explicitSocket = args[++i];
   } else if (args[i] === '--json') {
     jsonOut = true;
+  } else if (args[i] === '--export-signals') {
+    if (args[i + 1] && !args[i + 1].startsWith('--')) {
+      exportSignalsPath = args[++i];
+    } else {
+      exportSignalsPath = 'AUTO';
+    }
   }
 }
 
@@ -135,6 +142,7 @@ async function main() {
   const sockets = findSocketCandidates();
   let connectedSock = null;
   let stats = null;
+  let signalLog = null;
   let accountsDoc = null;
   let rpcErr = null;
 
@@ -147,6 +155,14 @@ async function main() {
         accountsDoc?.activeAccount ||
         'default';
       stats = await rpcCall(sock, 'engine.stats', { accountId: targetAcct });
+      try {
+        signalLog = await rpcCall(sock, 'engine.signal_log', {
+          accountId: targetAcct,
+          limit: exportSignalsPath ? 2000 : 30,
+        });
+      } catch {
+        signalLog = null;
+      }
       accountId = targetAcct;
       connectedSock = sock;
       break;
@@ -177,8 +193,22 @@ async function main() {
           venueRejected: stats.venueRejected,
         }
       : null,
+    signalLog,
     sqliteFallback: sqlite,
   };
+
+  if (exportSignalsPath && signalLog) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const scope = (accountId || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const outFile =
+      exportSignalsPath === 'AUTO'
+        ? path.resolve(process.cwd(), `blitzkrieg-signal-log-${scope}-${stamp}.json`)
+        : path.resolve(process.cwd(), exportSignalsPath);
+    fs.writeFileSync(outFile, JSON.stringify(signalLog, null, 2) + '\n', 'utf8');
+    if (!jsonOut) {
+      console.log(`[EXPORT] 已导出脱敏信号/拒单日志 -> ${outFile} (${signalLog.events?.length ?? 0} 条)`);
+    }
+  }
 
   if (jsonOut) {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
@@ -250,6 +280,17 @@ async function main() {
   if (report.lastError?.message) {
     console.log('\n--- [5] 最近错误 ---');
     console.log(`  [${report.lastError.code || 'ERROR'}] ${report.lastError.message}`);
+  }
+  if (signalLog?.events?.length) {
+    const tail = signalLog.events.slice(-15);
+    console.log(`\n--- [6] 近期信号 / 拒单明细 (最新 ${tail.length} / 缓冲 ${signalLog.summary?.bufferedCount ?? tail.length} 条) ---`);
+    for (const ev of tail) {
+      const ts = new Date(ev.tsMs).toISOString().slice(11, 23);
+      const rep = ev.repeatCount > 1 ? ` x${ev.repeatCount}` : '';
+      console.log(
+        `  [${ts}] ${ev.outcome.toUpperCase().padEnd(8)} ${ev.stage.padEnd(14)} ${ev.strategy} ${ev.asset} ${ev.direction} @${ev.price} sz=${ev.requestedSize} | ${ev.cause}${rep}: ${ev.detail}`,
+      );
+    }
   }
   console.log('============================================================');
 }

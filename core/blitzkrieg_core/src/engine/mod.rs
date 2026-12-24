@@ -426,6 +426,23 @@ pub struct EngineFunnelStats {
 /// rebuildable (the name is skipped with a warning, never a panic).
 pub type ScopeBuilder<'a> = dyn FnMut(&str, &str) -> Option<Box<dyn EngineStrategy>> + 'a;
 
+/// One concrete engine-stage sizing skip (equity budget or share band below
+/// the venue's minimum lot), drained by `Core` into `signal_audit`.
+#[derive(Debug, Clone)]
+pub struct EngineSizingSkip {
+    pub ts_ms: i64,
+    pub account_id: String,
+    pub strategy: String,
+    pub asset: String,
+    pub direction: String,
+    pub token_id: String,
+    pub price: Decimal,
+    pub requested_size: Decimal,
+    pub time_left_sec: i64,
+    pub cause: String,
+    pub detail: String,
+}
+
 pub struct Engine {
     cfg: EngineConfig,
     scanner: Scanner,
@@ -590,10 +607,14 @@ pub struct Engine {
     /// IN THE ENGINE — cheaper than a place-time refusal and it keeps the
     /// rejection-cooldown book free of entries that were never tradable.
     venue_by_account: HashMap<String, String>,
-    /// Signals the equity-relative sizing produced NO ticket for (#202) —
-    /// a budget that cannot buy one whole share. Counted rather than silent:
-    /// "why is nothing trading?" must be answerable from the stats snapshot.
+    /// Signals the equity-relative sizing produced NO ticket for —
+    /// a budget that cannot buy one whole share or falls under the venue
+    /// minimum lot. Counted rather than silent so diagnostics can answer
+    /// why nothing traded.
     size_pct_skipped: u64,
+    /// Per-cycle concrete sizing-skip diagnostics drained by `Core` into
+    /// `signal_audit` for live/VPS export.
+    sizing_skips: Vec<EngineSizingSkip>,
     /// E29 (§10.3): the K-line aggregator. Fed from the SAME data path that
     /// already reaches `on_data` (book mids — the venue publishes no trade
     /// tape this deployment can read; §10.3's "input source" is the existing

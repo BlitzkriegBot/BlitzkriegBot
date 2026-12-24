@@ -49,6 +49,7 @@ impl Engine {
             frozen_by_account: HashMap::new(),
             venue_by_account: HashMap::new(),
             size_pct_skipped: 0,
+            sizing_skips: Vec::new(),
             klines: crate::kline::KlineAggregator::with_default_intervals(),
             unified_mappings: std::collections::BTreeMap::new(),
             arb_leg_config: None,
@@ -85,6 +86,11 @@ impl Engine {
     /// 后消费；每次真实评估前由 evaluate 清空）。
     pub fn take_pair_declarations(&mut self) -> Vec<PairDeclaration> {
         std::mem::take(&mut self.pair_declarations)
+    }
+
+    /// Drain per-cycle engine sizing skips for structured diagnostic export.
+    pub fn take_sizing_skips(&mut self) -> Vec<EngineSizingSkip> {
+        std::mem::take(&mut self.sizing_skips)
     }
 
     /// RFC 568 阶段一：排空本周期 A≠B 校验的拒绝回执（补钉 5；Core 转
@@ -1468,6 +1474,7 @@ impl Engine {
         // 拒绝回执经 take_pair_refusals 转 APPLICATION 事件）。
         self.pair_declarations.clear();
         self.pair_refusals.clear();
+        self.sizing_skips.clear();
 
         // E3: the cycle's round clock reads the TABLE's own family (the
         // legacy venue fold, duration refined) instead of the configured

@@ -317,10 +317,71 @@ impl Core {
         // 借用结束后 —— 与 poison_alerts 的先收后发同一模式）。
         let pair_refusals = engine.take_pair_refusals();
         let pair_declarations = engine.take_pair_declarations();
+        let sizing_skips = engine.take_sizing_skips();
+        let blocked_candidates: Vec<_> = engine.last_blocked().to_vec();
         self.fast_path.live_force_eval = !drained_exits.is_empty()
             || !pending_breaks.is_empty()
             || !pair_refusals.is_empty()
             || !pair_declarations.is_empty();
+        for skip in sizing_skips {
+            self.signal_audit
+                .record(crate::service::signal_audit::SignalAuditEvent {
+                    ts_ms: skip.ts_ms,
+                    account_id: skip.account_id,
+                    strategy: skip.strategy,
+                    asset: skip.asset,
+                    direction: skip.direction,
+                    token_id: skip.token_id,
+                    mode: "auto".into(),
+                    stage: "engine_sizing".into(),
+                    outcome: "skipped".into(),
+                    cause: skip.cause,
+                    detail: skip.detail,
+                    price: skip.price,
+                    requested_size: skip.requested_size,
+                    final_size: None,
+                    time_left_sec: Some(skip.time_left_sec),
+                    repeat_count: 1,
+                });
+        }
+        for blk in blocked_candidates {
+            let (cause, detail) = match blk.reason {
+                crate::engine::BlockReason::Timing => (
+                    "engine.blocked_timing",
+                    format!("blocked by timing gate (time_left={}s)", blk.time_left_sec),
+                ),
+                crate::engine::BlockReason::Momentum => (
+                    "engine.blocked_momentum",
+                    format!(
+                        "blocked by momentum filter (time_left={}s)",
+                        blk.time_left_sec
+                    ),
+                ),
+                crate::engine::BlockReason::TradingWindow => (
+                    "engine.blocked_window",
+                    "blocked by trading time window".to_string(),
+                ),
+            };
+            self.signal_audit
+                .record(crate::service::signal_audit::SignalAuditEvent {
+                    ts_ms: now_ms,
+                    account_id: blk.account_id,
+                    strategy: blk.strategy,
+                    asset: blk.asset,
+                    direction: blk.direction.as_str().to_string(),
+                    token_id: blk.token_id,
+                    mode: "auto".into(),
+                    stage: "engine_gate".into(),
+                    outcome: "rejected".into(),
+                    cause: cause.into(),
+                    detail,
+                    price: blk.price,
+                    requested_size: Decimal::ZERO,
+                    final_size: None,
+                    time_left_sec: Some(blk.time_left_sec),
+                    repeat_count: 1,
+                });
+        }
         for (name, alert) in poison_alerts {
             self.emit(Event::RiskAlert {
                 code: CoreErrorCode::Internal,
@@ -564,6 +625,16 @@ impl Core {
                     req.token_id, req.price);
                 self.stats
                     .note_illegal_price_rejected(req.account_id.as_str());
+                self.record_signal_audit_req(
+                    &req,
+                    "preflight",
+                    "rejected",
+                    "illegal.price",
+                    format!("non-positive entry price {}", req.price),
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -592,6 +663,19 @@ impl Core {
                         "entry rejected: strategy={name} cause=policy.cooldown account={} \
                          {}s left", req.account_id, (until - now_ms + 999) / 1000);
                     self.stats.note_place_rejected(req.account_id.as_str());
+                    self.record_signal_audit_req(
+                        &req,
+                        "policy",
+                        "rejected",
+                        "policy.cooldown",
+                        format!(
+                            "account policy cooldown {}s left",
+                            (until - now_ms + 999) / 1000
+                        ),
+                        None,
+                        Some(time_left_sec),
+                        now_ms,
+                    );
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -749,6 +833,19 @@ impl Core {
                              budget {budget_usd} USD cannot buy one share at {}",
                             req.price);
                         self.stats.note_place_rejected(req.account_id.as_str());
+                        self.record_signal_audit_req(
+                            &req,
+                            "policy",
+                            "rejected",
+                            crate::execution_policy::PolicyOutput::SKIP_BUCKET,
+                            format!(
+                                "policy budget ${budget_usd:.2} cannot buy 1 share at {}",
+                                req.price
+                            ),
+                            None,
+                            Some(time_left_sec),
+                            now_ms,
+                        );
                         let acc = self
                             .strategy_accounting
                             .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -768,6 +865,16 @@ impl Core {
                         "entry refused: strategy={name} account={} policy refusal: {}",
                         req.account_id, refusal.reason);
                     self.stats.note_place_rejected(req.account_id.as_str());
+                    self.record_signal_audit_req(
+                        &req,
+                        "policy",
+                        "rejected",
+                        crate::execution_policy::PolicyOutput::SKIP_BUCKET,
+                        refusal.reason.clone(),
+                        None,
+                        Some(time_left_sec),
+                        now_ms,
+                    );
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -804,9 +911,19 @@ impl Core {
                 });
             if !is_hedge_taker_rescue
                 && !is_account_breaker_only
-                && self.account_gate_permits(&req, now_ms).is_err()
+                && let Err(e) = self.account_gate_permits(&req, now_ms)
             {
                 self.stats.note_place_rejected(req.account_id.as_str());
+                self.record_signal_audit_req(
+                    &req,
+                    "account_gate",
+                    "rejected",
+                    classify_rejection(&e),
+                    e.message.clone(),
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 continue;
             }
             // Smart Routing anti-adverse-selection execution upgrade:
@@ -886,6 +1003,16 @@ impl Core {
                     }
                 }
                 self.stats.note_place_rejected(req.account_id.as_str());
+                self.record_signal_audit_req(
+                    &req,
+                    "market_making_gate",
+                    "rejected",
+                    "market_making.shadow_only",
+                    e.message.clone(),
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -910,6 +1037,16 @@ impl Core {
                     reason = %e.message,
                     "entry refused by risk bulkhead isolation");
                 self.stats.note_place_rejected(req.account_id.as_str());
+                self.record_signal_audit_req(
+                    &req,
+                    "risk_bulkhead",
+                    "rejected",
+                    classify_rejection(&e),
+                    e.message.clone(),
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 continue;
             }
             let intent = crate::arbitration::StrategyIntent::from_request(req);
@@ -991,7 +1128,17 @@ impl Core {
                     crate::arbitration::reason_code(*reason),
                     detail.clone(),
                 ));
-                *acc.rejection_causes.entry(cause).or_default() += 1;
+                *acc.rejection_causes.entry(cause.clone()).or_default() += 1;
+                self.record_signal_audit_req(
+                    &intent.request,
+                    "arbitration",
+                    "rejected",
+                    cause,
+                    format!("gate={gate:?} reason={reason:?} detail={detail}"),
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 // 2026-11-08 pre-release find: while a gate holds (loss
                 // breaker, capacity, …) the strategy re-emits candidates every
                 // tick and this identical INFO line ran at ~34-100 lines/s for
@@ -1041,6 +1188,16 @@ impl Core {
                 *acc.rejection_causes
                     .entry("limit.portfolioNotionalCap".into())
                     .or_default() += 1;
+                self.record_signal_audit_req(
+                    &req,
+                    "strategy_limit",
+                    "rejected",
+                    "limit.portfolioNotionalCap",
+                    reason.clone(),
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 tracing::info!(target: "strategy", "entry rejected: strategy={name} cause=limit.portfolioNotionalCap reason={reason}");
                 continue;
             }
@@ -1066,6 +1223,16 @@ impl Core {
                     .or_default();
                 acc.limit_rejected += 1;
                 *acc.rejection_causes.entry(bucket.into()).or_default() += 1;
+                self.record_signal_audit_req(
+                    &req,
+                    "strategy_limit",
+                    "rejected",
+                    bucket,
+                    reason,
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 continue;
             }
             // E-VA: the batch pre-check passed — HOLD this leg's virtual
@@ -1114,8 +1281,27 @@ impl Core {
             } else {
                 self.config.entry_maker_timeout_ms
             };
+            let audit_req = req.clone();
             match self.place(req, maker_timeout, now_ms) {
-                Ok((_id, status)) => {
+                Ok((order_id, status)) => {
+                    self.record_signal_audit_req(
+                        &audit_req,
+                        "placed",
+                        if status == OrderStatus::Rejected {
+                            "rejected"
+                        } else {
+                            "admitted"
+                        },
+                        if status == OrderStatus::Rejected {
+                            "venue.rejected"
+                        } else {
+                            "order.placed"
+                        },
+                        format!("orderId={order_id} status={status:?}"),
+                        Some(audit_req.size),
+                        Some(time_left_sec),
+                        now_ms,
+                    );
                     if status != OrderStatus::Rejected {
                         self.strategy_accounting
                             .entry(strategy_acc_key(&name, placed_account.as_str()))
@@ -1153,6 +1339,16 @@ impl Core {
                     }
                     self.stats.note_place_rejected(placed_account.as_str());
                     let bucket = classify_rejection(&err);
+                    self.record_signal_audit_req(
+                        &audit_req,
+                        "place_gate",
+                        "rejected",
+                        bucket.clone(),
+                        format!("[{:?}] {}", err.code, err.message),
+                        None,
+                        Some(time_left_sec),
+                        now_ms,
+                    );
                     // E9-c: attach the live reason text verbatim to the receipt
                     // log line so per-strategy accounting and logs tell the
                     // same story.
@@ -1287,6 +1483,7 @@ impl Core {
             .as_ref()
             .map(|e| e.last_time_left_sec())
             .unwrap_or(0);
+        let time_left_sec = policy_time_left_sec;
         let mut placed = 0;
         // #966 seam: per-account cycle-local placement tally so N same-millisecond
         // intents from one account see each other's placements in `open_positions`
@@ -1410,6 +1607,19 @@ impl Core {
                              budget {budget_usd} USD cannot buy one share at {}",
                             req.price);
                         self.stats.note_place_rejected(req.account_id.as_str());
+                        self.record_signal_audit_req(
+                            &req,
+                            "policy",
+                            "rejected",
+                            crate::execution_policy::PolicyOutput::SKIP_BUCKET,
+                            format!(
+                                "policy budget ${budget_usd:.2} cannot buy 1 share at {}",
+                                req.price
+                            ),
+                            None,
+                            Some(time_left_sec),
+                            now_ms,
+                        );
                         let acc = self
                             .strategy_accounting
                             .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -1426,6 +1636,16 @@ impl Core {
                         "entry refused: strategy={name} account={} policy refusal: {}",
                         req.account_id, refusal.reason);
                     self.stats.note_place_rejected(req.account_id.as_str());
+                    self.record_signal_audit_req(
+                        &req,
+                        "policy",
+                        "rejected",
+                        crate::execution_policy::PolicyOutput::SKIP_BUCKET,
+                        refusal.reason.clone(),
+                        None,
+                        Some(time_left_sec),
+                        now_ms,
+                    );
                     let acc = self
                         .strategy_accounting
                         .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -1532,6 +1752,16 @@ impl Core {
                     }
                 }
                 self.stats.note_place_rejected(req.account_id.as_str());
+                self.record_signal_audit_req(
+                    &req,
+                    "market_making_gate",
+                    "rejected",
+                    "market_making.shadow_only",
+                    e.message.clone(),
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 let acc = self
                     .strategy_accounting
                     .entry(strategy_acc_key(&name, req.account_id.as_str()))
@@ -1628,7 +1858,17 @@ impl Core {
                     crate::arbitration::reason_code(*reason),
                     detail.clone(),
                 ));
-                *acc.rejection_causes.entry(cause).or_default() += 1;
+                *acc.rejection_causes.entry(cause.clone()).or_default() += 1;
+                self.record_signal_audit_req(
+                    &intent.request,
+                    "arbitration",
+                    "rejected",
+                    cause,
+                    format!("gate={gate:?} reason={reason:?} detail={detail}"),
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 // 2026-11-08 pre-release find: while a gate holds (loss
                 // breaker, capacity, …) the strategy re-emits candidates every
                 // tick and this identical INFO line ran at ~34-100 lines/s for
@@ -1669,6 +1909,16 @@ impl Core {
                 *acc.rejection_causes
                     .entry("limit.portfolioNotionalCap".into())
                     .or_default() += 1;
+                self.record_signal_audit_req(
+                    &req,
+                    "strategy_limit",
+                    "rejected",
+                    "limit.portfolioNotionalCap",
+                    reason.clone(),
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 tracing::info!(target: "strategy", "entry rejected: strategy={name} cause=limit.portfolioNotionalCap reason={reason}");
                 continue;
             }
@@ -1691,6 +1941,16 @@ impl Core {
                     .or_default();
                 acc.limit_rejected += 1;
                 *acc.rejection_causes.entry(bucket.into()).or_default() += 1;
+                self.record_signal_audit_req(
+                    &req,
+                    "strategy_limit",
+                    "rejected",
+                    bucket,
+                    reason,
+                    None,
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 continue;
             }
             // E-VA: the batch pre-check passed — HOLD this leg's virtual
@@ -1739,8 +1999,27 @@ impl Core {
             } else {
                 self.config.entry_maker_timeout_ms
             };
+            let audit_req = req.clone();
             match self.place(req, maker_timeout, now_ms) {
-                Ok((_id, status)) => {
+                Ok((order_id, status)) => {
+                    self.record_signal_audit_req(
+                        &audit_req,
+                        "placed",
+                        if status == OrderStatus::Rejected {
+                            "rejected"
+                        } else {
+                            "admitted"
+                        },
+                        if status == OrderStatus::Rejected {
+                            "venue.rejected"
+                        } else {
+                            "order.placed"
+                        },
+                        format!("orderId={order_id} status={status:?}"),
+                        Some(audit_req.size),
+                        Some(time_left_sec),
+                        now_ms,
+                    );
                     if status != OrderStatus::Rejected {
                         self.strategy_accounting
                             .entry(strategy_acc_key(&name, placed_account.as_str()))
@@ -2036,6 +2315,19 @@ impl Core {
             .size_scale_for(strategy_name)
             .min(self.spot_panic_guard.pattern_size_weight());
         if regime_scale <= Decimal::ZERO {
+            self.record_signal_audit_req(
+                req,
+                "quant_sizing",
+                "skipped",
+                "sizing.regime_zero",
+                format!(
+                    "regime_scale=0 (regime={})",
+                    self.spot_panic_guard.regime_wire_name()
+                ),
+                None,
+                Some(time_left_sec),
+                now_ms,
+            );
             return false;
         }
         let orthogonal_scale =
@@ -2050,6 +2342,16 @@ impl Core {
             Decimal::ONE
         };
         if probation_scale <= Decimal::ZERO {
+            self.record_signal_audit_req(
+                req,
+                "quant_sizing",
+                "skipped",
+                "sizing.probation_zero",
+                "lifecycle probation_scale=0 (strategy quarantined/retired)".to_string(),
+                None,
+                Some(time_left_sec),
+                now_ms,
+            );
             return false;
         }
         let early_scale =
@@ -2354,6 +2656,31 @@ impl Core {
                         "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
                     );
                 }
+                self.record_signal_audit_req(
+                    req,
+                    "quant_sizing",
+                    "skipped",
+                    "sizing.tiered_quant_below_venue_floor",
+                    format!(
+                        "req_size={} * combined_scale={} = {} < venue_floor={} (payoff={} kelly={} regime={} dd={} corr={} obi={} depth={} prob={} calib={})",
+                        req.size,
+                        combined_scale,
+                        scaled,
+                        venue_floor,
+                        payoff_scale,
+                        kelly_scale,
+                        regime_scale,
+                        dd_scale,
+                        corr_scale,
+                        obi_scale,
+                        depth_scale,
+                        probation_scale,
+                        calib_scale
+                    ),
+                    Some(scaled),
+                    Some(time_left_sec),
+                    now_ms,
+                );
                 return false;
             }
             let adjusted = scaled.max(venue_floor).min(req.size);

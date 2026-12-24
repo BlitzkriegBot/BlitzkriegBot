@@ -74,6 +74,18 @@ pub(crate) async fn handle_engine(
                 }
             }
         }
+        method::ENGINE_SIGNAL_LOG => {
+            let account = params.get("accountId").and_then(|v| v.as_str());
+            let strategy = params.get("strategy").and_then(|v| v.as_str());
+            let outcome = params.get("outcome").and_then(|v| v.as_str());
+            let limit = match params.get("limit").and_then(|v| v.as_u64()) {
+                None | Some(0) => crate::service::signal_audit::SIGNAL_LOG_DEFAULT_LIMIT,
+                Some(n) => (n as usize).min(crate::service::signal_audit::SIGNAL_LOG_MAX_LIMIT),
+            };
+            let now = now_ms();
+            let c = core.lock().await;
+            Ok(c.signal_log_export(account, strategy, outcome, limit, now))
+        }
         method::ENGINE_ROUND => {
             let now = now_ms();
             if let Some(cached) = session.read_cache.get_round(now) {

@@ -52,6 +52,7 @@ mod pricing;
 mod risk_admission;
 mod round_duration;
 mod settlement_orders;
+pub(crate) mod signal_audit;
 mod slow_mm_control;
 mod strategies;
 mod trading_exit;
@@ -461,6 +462,7 @@ pub struct Core {
     last_error: Option<LastError>,
     pub(crate) order_amend_log: crate::orderflow_obs::OrderAmendLog,
     pub(crate) rejection_log: crate::risk::rejection_log::RejectionLog,
+    pub(crate) signal_audit: signal_audit::SignalAuditRing,
     /// Consecutive `StoreApi::save_positions` failures (fail-visible alert at >= 2).
     pub(super) persist_positions_failures: Arc<std::sync::atomic::AtomicU32>,
     /// Per-`(venue, account)` external-fill deduplication state persisted next

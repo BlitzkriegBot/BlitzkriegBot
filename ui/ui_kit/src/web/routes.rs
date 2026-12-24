@@ -806,6 +806,27 @@ impl WebServer {
                 }
                 self.proxy_read("trades.export", serde_json::Value::Object(params))
             }
+            ("GET", "/api/signal-log-export") => {
+                // Read-only, credential-free concrete signal & rejection audit
+                // export proxied from kernel `engine.signal_log`.
+                let mut params = serde_json::Map::new();
+                if let Some(v) = req.query_param("accountId") {
+                    params.insert("accountId".into(), serde_json::json!(v));
+                }
+                if let Some(v) = req.query_param("strategy") {
+                    params.insert("strategy".into(), serde_json::json!(v));
+                }
+                if let Some(v) = req.query_param("outcome") {
+                    params.insert("outcome".into(), serde_json::json!(v));
+                }
+                if let Some(n) = req
+                    .query_param("limit")
+                    .and_then(|v| v.parse::<usize>().ok())
+                {
+                    params.insert("limit".into(), serde_json::json!(n));
+                }
+                self.proxy_read("engine.signal_log", serde_json::Value::Object(params))
+            }
             ("GET", "/api/strategy-stats") => {
                 // PR H (账户筛选修复)：策略页的 per-NAME 计数 ——
                 // `engine.stats` 的薄代理换成按账户切片的读数。

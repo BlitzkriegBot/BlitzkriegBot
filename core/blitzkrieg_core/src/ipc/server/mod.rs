@@ -671,6 +671,9 @@ async fn handle_line(
         method::ENGINE_STATS => {
             handlers::engine::handle_engine(method, core, registry, session, params).await
         }
+        method::ENGINE_SIGNAL_LOG => {
+            handlers::engine::handle_engine(method, core, registry, session, params).await
+        }
         method::STRATEGY_LIST => {
             let now = now_ms();
             if let Some(cached) = session.read_cache.get(CacheSlot::StrategyList, now) {

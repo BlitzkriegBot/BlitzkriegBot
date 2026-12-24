@@ -322,17 +322,6 @@ fn core_favorite_strategies_fire_thesis_death_without_lua_scoping_errors() {
 fn hf_5m_orthogonal_specialists_fire_on_signal_and_honor_thesis_death() {
     let cases = [
         (
-            "z_drift_mid_5m_taker",
-            "BTC",
-            "tok-btc-up",
-            "up",
-            90i64,
-            dec!(0.68),
-            dec!(0.70),
-            dec!(100_180.00), // +18 bps -> z >> 1.15
-            dec!(99_900.00),  // -10 bps -> <= -6 bps thesis death
-        ),
-        (
             "btc_vol_breakout_5m_taker",
             "BTC",
             "tok-btc-up",

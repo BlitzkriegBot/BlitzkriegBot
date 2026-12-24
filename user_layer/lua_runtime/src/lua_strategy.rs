@@ -258,13 +258,18 @@ impl LuaStrategy {
     ///     thesis-death-check.mjs` reports the gap, and new packages must
     ///     declare per the template in `docs/thesis_death.md`).
     fn force_thesis_death_exits(&mut self, intents: &mut Intents) {
-        let holdings: Vec<HoldingView> = match self.state.lock() {
-            Ok(st) => st.holdings.clone(),
+        let (holdings, markets, now_ms, round) = match self.state.lock() {
+            Ok(st) => (st.holdings.clone(), st.markets.clone(), st.now_ms, st.round),
             Err(_) => return,
         };
         if holdings.is_empty() {
             return;
         }
+        let eval_now_ms = if now_ms > 0 {
+            now_ms
+        } else {
+            round.map(|(_, _, ts)| ts).unwrap_or(0)
+        };
         // Declaration lookup, once per cycle: the package's own predicate
         // wins; the boolean global opts into the stdlib default; neither
         // declared = nothing to enforce.
@@ -284,6 +289,42 @@ impl LuaStrategy {
             return;
         }
         for h in &holdings {
+            // Never evaluate `bk_thesis_death` on an already-expired or
+            // rolled-over holding: once a binary round ends, `bk.round()` rolls
+            // to the next round (`time_left_sec` resets to ~300s and spot open
+            // resets to the new round's open), which would falsely trigger
+            // thesis death on a winning position awaiting settlement.
+            let market = markets.iter().find(|m| {
+                (!h.condition_id.is_empty() && m.condition_id == h.condition_id)
+                    || m.up_token == h.token_id
+                    || m.down_token == h.token_id
+            });
+            if let Some(m) = market {
+                if m.expires_at_ms > 0 && eval_now_ms > 0 && eval_now_ms >= m.expires_at_ms {
+                    continue;
+                }
+            } else if h.round_slot > 0
+                && !markets.is_empty()
+                && let Some((cur_slot, _, _)) = round
+            {
+                let h_is_unix = h.round_slot >= 1_000_000_000;
+                let cur_is_unix = cur_slot >= 1_000_000_000;
+                let rolled_over = if h_is_unix == cur_is_unix {
+                    h.round_slot < cur_slot
+                } else if h_is_unix {
+                    let dur = markets
+                        .first()
+                        .map(|m| m.round_duration_sec)
+                        .filter(|&d| d > 0)
+                        .unwrap_or(300);
+                    (h.round_slot / dur) < cur_slot
+                } else {
+                    false
+                };
+                if rolled_over {
+                    continue;
+                }
+            }
             let verdict = if let Some(f) = &predicate {
                 self.sandbox.invoke("bk_thesis_death", |lua| {
                     let t = holding_to_lua(lua, h)?;
@@ -1048,5 +1089,81 @@ mod tests {
         assert_eq!(fresh_intents.entries[0].reason, "fresh:91000.00");
         let stale_intents = s.evaluate(&eval_ctx(15_000, 50));
         assert_eq!(stale_intents.entries[0].reason, "stale:91000.00");
+    }
+
+    /// Regression: after `bk.round()` rolls to the next round (`time_left_sec`
+    /// resets to 298s), a holding from an expired previous round must NEVER be
+    /// passed to `bk_thesis_death` — otherwise a winning position awaiting
+    /// settlement triggers a post-expiry `thesis_death_exit`.
+    #[test]
+    fn force_thesis_death_exits_skips_expired_and_rolled_over_holdings() {
+        let mut s = strategy(
+            "function bk_evaluate() return {} end\n\
+             function bk_thesis_death(h)\n\
+               local r = bk.round()\n\
+               return r ~= nil and r.time_left_sec >= 25\n\
+             end",
+        );
+        s.on_holdings(&[HoldingView {
+            strategy: "early_impulse_5m_taker".into(),
+            condition_id: "cond-old".into(),
+            token_id: "tok-old-dn".into(),
+            direction: "down".into(),
+            shares: "5".into(),
+            entry_price: "0.80".into(),
+            round_slot: 1_798_131_600,
+        }]);
+        // Case 1: old market is still in `markets`, but `now_ms >= expires_at_ms`
+        // while `round` has rolled over to the next 5m slot (`time_left_sec = 298`).
+        let ctx_expired_market = RoundContext {
+            round: RoundInfo {
+                slot: 1_798_131_900,
+                time_left_sec: 298,
+                now_ms: 1_798_131_901_318,
+            },
+            markets: vec![blitzkrieg_strategy_api::MarketInfo {
+                asset: "BTC".into(),
+                condition_id: "cond-old".into(),
+                up_token: "tok-old-up".into(),
+                down_token: "tok-old-dn".into(),
+                expires_at_ms: 1_798_131_900_000,
+                slot: 1_798_131_600,
+                round_duration_sec: 300,
+                neg_risk: false,
+                venue: "polymarket".into(),
+            }],
+        };
+        let intents = s.evaluate(&ctx_expired_market);
+        assert!(
+            intents.exits.is_empty(),
+            "expired holding must never trigger thesis_death_exit after round rollover: {:?}",
+            intents.exits
+        );
+
+        // Case 2: old market already rolled out of `markets`, replaced by the new slot's market.
+        let ctx_rolled_markets = RoundContext {
+            round: RoundInfo {
+                slot: 1_798_131_900,
+                time_left_sec: 298,
+                now_ms: 1_798_131_901_318,
+            },
+            markets: vec![blitzkrieg_strategy_api::MarketInfo {
+                asset: "BTC".into(),
+                condition_id: "cond-new".into(),
+                up_token: "tok-new-up".into(),
+                down_token: "tok-new-dn".into(),
+                expires_at_ms: 1_798_132_200_000,
+                slot: 1_798_131_900,
+                round_duration_sec: 300,
+                neg_risk: false,
+                venue: "polymarket".into(),
+            }],
+        };
+        let intents2 = s.evaluate(&ctx_rolled_markets);
+        assert!(
+            intents2.exits.is_empty(),
+            "rolled-over holding from earlier slot must not trigger thesis_death_exit: {:?}",
+            intents2.exits
+        );
     }
 }

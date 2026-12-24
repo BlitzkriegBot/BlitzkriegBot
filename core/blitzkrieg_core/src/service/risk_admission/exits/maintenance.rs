@@ -389,7 +389,9 @@ impl Core {
                         || p.strategy == crate::service::helpers::ARB_STRATEGY
                         || p.shares <= Decimal::ZERO
                         || p.partner_token_id.is_empty()
-                        || (p.expires_at_ms > 0 && p.expires_at_ms <= now_ms)
+                        || (p.expires_at_ms > 0
+                            && p.expires_at_ms.saturating_sub(now_ms)
+                                < crate::service::risk_admission::exit_jobs::HEDGE_EXIT_MIN_TIME_LEFT_MS)
                     {
                         continue;
                     }
@@ -443,7 +445,7 @@ impl Core {
                     }) else {
                         continue;
                     };
-                    if opp_ask <= Decimal::ZERO {
+                    if opp_ask < crate::risk::MIN_BUY_PRICE_FLOOR {
                         continue;
                     }
                     let adverse_bid =

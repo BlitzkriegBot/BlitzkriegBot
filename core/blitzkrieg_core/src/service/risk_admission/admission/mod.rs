@@ -442,6 +442,12 @@ impl Core {
                 return Err(e);
             }
         };
+        if let Err(e) = self.check_taker_buy_share_amplification(&ctx, &req) {
+            if track_entry {
+                self.stats.funnel.rejected_stage3_risk_route += 1;
+            }
+            return Err(e);
+        }
         match self.stage_sell_liquidity_and_gap_fill(&ctx, &req, now_ms) {
             Ok(Some(standing)) => {
                 if track_entry {

@@ -27,8 +27,9 @@ use hmac::{Hmac, Mac as _};
 use polymarket_client_sdk_v2::auth::state::Authenticated;
 use polymarket_client_sdk_v2::auth::{ApiKey, Credentials, ExposeSecret, Kind, Normal};
 use polymarket_client_sdk_v2::clob::types::request::BalanceAllowanceRequest;
+use polymarket_client_sdk_v2::clob::types::response::PostOrderResponse;
 use polymarket_client_sdk_v2::clob::types::{
-    AssetType, OrderType as SdkOrderType, Side as SdkSide, SignatureType, TraderSide,
+    AssetType, OrderType as SdkOrderType, Side as SdkSide, SignatureType, SignedOrder, TraderSide,
 };
 use polymarket_client_sdk_v2::clob::ws::types::response::{
     TradeMessage, TradeMessageStatus, WsMessage,
@@ -36,7 +37,7 @@ use polymarket_client_sdk_v2::clob::ws::types::response::{
 use polymarket_client_sdk_v2::clob::ws::{ChannelType, Client as WsClient};
 use polymarket_client_sdk_v2::clob::{Client, Config};
 use polymarket_client_sdk_v2::types::{Address, B256, Decimal as SdkDecimal, U256};
-use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE};
+use reqwest::header::{ACCEPT, ACCEPT_LANGUAGE, CONTENT_TYPE};
 use rust_decimal::Decimal;
 use sha2::Sha256;
 use std::collections::HashSet;
@@ -440,9 +441,37 @@ pub async fn spawn_from_env(
         .salt_generator(crate::fingerprint::salt_generator)
         .authenticate()
         .await?;
+    // Sweep & fast-taker HTTP transport: our own L2-signed client returning raw
+    // JSON so empty decimal strings on /data/* rows never break sweeps and
+    // matched FAK taker POSTs return immediately with `orderID` instead of
+    // blocking up to 30s inside the SDK's `resolve_transaction_hashes` poll.
+    let sweep_http = crate::proxy::apply_reqwest(reqwest::Client::builder())
+        .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?
+        .http1_only()
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(12))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .tcp_keepalive(std::time::Duration::from_secs(15))
+        .user_agent(SWEEP_UA)
+        .default_headers({
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert(ACCEPT, "application/json".parse().unwrap());
+            h.insert(ACCEPT_LANGUAGE, "en-US,en;q=0.9".parse().unwrap());
+            h
+        })
+        .build()
+        .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?;
+    let signer_checksum = signer_address.to_checksum(None);
+    let post_ctx = L2PostCtx {
+        http: sweep_http.clone(),
+        host_url: url.clone(),
+        creds: ws_credentials.clone(),
+        signer_checksum: signer_checksum.clone(),
+    };
     let trade_clients = TradeClients {
         local_clock,
         server_time: client.clone(),
+        post_ctx,
     };
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<VenueCmd>(64);
@@ -477,26 +506,6 @@ pub async fn spawn_from_env(
     // on every 5s tick (default ON) so Settings UI toggles apply within 5s without
     // restarting the process.
     spawn_heartbeat_loop(client.clone());
-
-    // Sweep transport: our own L2-signed client returning raw JSON so empty
-    // decimal strings on /data/* rows never break reconciliation sweeps.
-    let sweep_http = crate::proxy::apply_reqwest(reqwest::Client::builder())
-        .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?
-        .http1_only()
-        .connect_timeout(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(12))
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
-        .tcp_keepalive(std::time::Duration::from_secs(15))
-        .user_agent(SWEEP_UA)
-        .default_headers({
-            let mut h = reqwest::header::HeaderMap::new();
-            h.insert(ACCEPT, "application/json".parse().unwrap());
-            h.insert(ACCEPT_LANGUAGE, "en-US,en;q=0.9".parse().unwrap());
-            h
-        })
-        .build()
-        .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?;
-    let signer_checksum = signer_address.to_checksum(None);
 
     tokio::spawn(async move {
         actor_loop(
@@ -624,7 +633,13 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
             | VenueCmd::CancelAll { .. }) => {
                 // `LiveVenue` routes these to the trade lane; serve a stray one
                 // anyway so its caller can never hang on a dropped reply.
-                serve_trade_cmd(&client, &signer, cmd).await;
+                let post_ctx = L2PostCtx {
+                    http: sweep_http.clone(),
+                    host_url: host_url.clone(),
+                    creds: ws_credentials.clone(),
+                    signer_checksum: signer_checksum.clone(),
+                };
+                serve_trade_cmd(&client, &signer, &post_ctx, cmd).await;
             }
             VenueCmd::Balance { reply } => {
                 let res = sdk_balance(&client).await;
@@ -677,6 +692,18 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     }
 }
 
+/// L2 credentials + HTTP transport for direct `POST /order` submission of
+/// SDK-signed Taker (`FAK`) orders, avoiding the SDK's 30-second
+/// `resolve_transaction_hashes` polling loop that otherwise hits
+/// `TRADE_CMD_TIMEOUT` on every matched Taker fill.
+#[derive(Clone)]
+struct L2PostCtx {
+    http: reqwest::Client,
+    host_url: String,
+    creds: Credentials,
+    signer_checksum: String,
+}
+
 /// The order-egress lane: place and cancel only, served in arrival order.
 /// The trade lane's two signing clocks over one identity. Which one signs is
 /// [`crate::clock_guard::CLOCK_GUARD`]'s call, per request.
@@ -684,6 +711,7 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
 struct TradeClients {
     local_clock: Client<Authenticated<Normal>>,
     server_time: Client<Authenticated<Normal>>,
+    post_ctx: L2PostCtx,
 }
 
 impl TradeClients {
@@ -714,9 +742,10 @@ async fn trade_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                         // Urgent cancels bypass the placement concurrency semaphore so
                         // Quote Fade / CancelAll never head-of-line block behind slow Places.
                         let client = clients.pick(&crate::clock_guard::CLOCK_GUARD).clone();
+                        let post_ctx = clients.post_ctx.clone();
                         let signer = signer.clone();
                         tokio::spawn(async move {
-                            serve_trade_cmd(&client, &signer, cmd).await;
+                            serve_trade_cmd(&client, &signer, &post_ctx, cmd).await;
                         });
                     }
                     None => cancel_open = false,
@@ -729,10 +758,11 @@ async fn trade_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                             break;
                         };
                         let client = clients.pick(&crate::clock_guard::CLOCK_GUARD).clone();
+                        let post_ctx = clients.post_ctx.clone();
                         let signer = signer.clone();
                         tokio::spawn(async move {
                             let _permit = permit;
-                            serve_trade_cmd(&client, &signer, cmd).await;
+                            serve_trade_cmd(&client, &signer, &post_ctx, cmd).await;
                         });
                     }
                     None => trade_open = false,
@@ -803,23 +833,26 @@ fn local_now_ms() -> i64 {
 async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
     client: &Client<Authenticated<Normal>>,
     signer: &S,
+    post_ctx: &L2PostCtx,
     cmd: VenueCmd,
 ) {
     match cmd {
         VenueCmd::Place { order, reply } => {
-            let res =
-                match tokio::time::timeout(TRADE_CMD_TIMEOUT, sdk_place(client, signer, &order))
-                    .await
-                {
-                    Ok(r) => r,
-                    Err(_) => Err(CoreError::new(
-                        CoreErrorCode::Timeout,
-                        format!(
-                            "venue place timed out after {}s",
-                            TRADE_CMD_TIMEOUT.as_secs()
-                        ),
-                    )),
-                };
+            let res = match tokio::time::timeout(
+                TRADE_CMD_TIMEOUT,
+                sdk_place(client, signer, post_ctx, &order),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(_) => Err(CoreError::new(
+                    CoreErrorCode::Timeout,
+                    format!(
+                        "venue place timed out after {}s",
+                        TRADE_CMD_TIMEOUT.as_secs()
+                    ),
+                )),
+            };
             let _ = reply.send(res);
         }
         VenueCmd::Cancel {
@@ -977,6 +1010,7 @@ fn resolution_of(market: &GammaMarketRecord, condition_id: &str) -> Option<Marke
 async fn sdk_place<S: alloy::signers::Signer + Sync>(
     client: &Client<Authenticated<Normal>>,
     signer: &S,
+    post_ctx: &L2PostCtx,
     order: &PendingOrder,
 ) -> CoreResult<VenuePlace> {
     use crate::nex::PolymarketOrderRouter as _;
@@ -1021,15 +1055,55 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
         PositionSystem::V2Position => client.limit_order().position_id(token),
         PositionSystem::CtfToken => client.limit_order().token_id(token),
     };
-    let resp = builder
+    let builder = builder
         .side(side)
         .price(price)
         .size(size)
         .order_type(order_type)
-        .post_only(post_only)
-        .build_sign_and_post(signer)
-        .await
-        .map_err(|e| map_sdk_err(&e.to_string()))?;
+        .post_only(post_only);
+
+    let resp = if order.fill_policy == FillPolicy::Taker {
+        // Taker (`FAK`) orders match immediately and return `trade_ids` without
+        // on-chain `transaction_hashes`. The SDK's `post_order` blocks up to 30s
+        // polling `GET /data/trades` inside `resolve_transaction_hashes` (which
+        // trips our 10s `TRADE_CMD_TIMEOUT` and leaves `venue_order_id = None`).
+        // Build + EIP-712 sign via the official SDK, then POST directly with L2
+        // HMAC headers so `orderID` is returned and bound in one HTTP RTT.
+        let retry_builder = builder.clone();
+        let signable = builder
+            .build()
+            .await
+            .map_err(|e| map_sdk_err(&e.to_string()))?;
+        let signed = client
+            .sign(signer, signable)
+            .await
+            .map_err(|e| map_sdk_err(&e.to_string()))?;
+        match l2_post_order(post_ctx, &signed).await {
+            Ok(r) => r,
+            Err(e)
+                if e.message
+                    .to_ascii_lowercase()
+                    .contains("order_version_mismatch")
+                    || e.raw
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .contains("order_version_mismatch") =>
+            {
+                // Let the SDK refresh its cached exchange version and retry once.
+                retry_builder
+                    .build_sign_and_post(signer)
+                    .await
+                    .map_err(|err| map_sdk_err(&err.to_string()))?
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        builder
+            .build_sign_and_post(signer)
+            .await
+            .map_err(|e| map_sdk_err(&e.to_string()))?
+    };
 
     if !resp.success {
         let raw = resp.error_msg.unwrap_or_default();
@@ -1040,6 +1114,117 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
         success: resp.success,
         status: format!("{:?}", resp.status),
     })
+}
+
+/// Compute Polymarket L2 HMAC-SHA256 signature for `POST /order` over
+/// `"{ts}POST/order{body}"` (single quotes normalized to double quotes, matching
+/// the official SDK's `to_message` / `body_to_string`).
+fn l2_post_order_signature(
+    secret_b64url: &str,
+    ts: i64,
+    path: &str,
+    body_json: &str,
+) -> CoreResult<String> {
+    let decoded_secret = URL_SAFE
+        .decode(secret_b64url)
+        .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("api secret: {e}")))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&decoded_secret)
+        .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("hmac key: {e}")))?;
+    let sign_body = body_json.replace('\'', "\"");
+    mac.update(format!("{ts}POST{path}{sign_body}").as_bytes());
+    Ok(URL_SAFE.encode(mac.finalize().into_bytes()))
+}
+
+/// Parse a raw `POST /order` HTTP response into `PostOrderResponse` without
+/// secondary trade-resolution polling.
+fn parse_post_order_response(
+    status: reqwest::StatusCode,
+    body: &[u8],
+) -> CoreResult<PostOrderResponse> {
+    if !status.is_success() {
+        let text = String::from_utf8_lossy(body);
+        let head = &text[..text.len().min(400)];
+        return Err(map_sdk_err(&format!(
+            "POST /order -> status {status}: {head}"
+        )));
+    }
+    serde_json::from_slice::<PostOrderResponse>(body).map_err(|e| {
+        let text = String::from_utf8_lossy(body);
+        let head = &text[..text.len().min(300)];
+        CoreError::new(
+            CoreErrorCode::VenueError,
+            format!("POST /order decode: {e} (body={head})"),
+        )
+    })
+}
+
+/// Submit an SDK-signed order via L2-authenticated `POST /order`, returning the
+/// venue's immediate `PostOrderResponse` (with `orderID`) in one HTTP RTT.
+async fn l2_post_order(ctx: &L2PostCtx, signed: &SignedOrder) -> CoreResult<PostOrderResponse> {
+    const PATH: &str = "/order";
+    let ts = if !crate::clock_guard::CLOCK_GUARD.use_server_time()
+        && let Some(offset_ms) = crate::clock_guard::CLOCK_GUARD.last_offset_ms()
+    {
+        local_now_ms().saturating_sub(offset_ms) / 1_000
+    } else {
+        ctx.http
+            .get(sweep_url(&ctx.host_url, "/time"))
+            .send()
+            .await
+            .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time fetch: {e}")))?
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time body: {e}")))?
+            .as_i64()
+            .ok_or_else(|| CoreError::new(CoreErrorCode::VenueError, "/time: not a number"))?
+    };
+
+    let body_json = serde_json::to_string(signed).map_err(|e| {
+        CoreError::new(
+            CoreErrorCode::InvalidParams,
+            format!("encode signed order: {e}"),
+        )
+    })?;
+    let sig = l2_post_order_signature(ctx.creds.secret().expose_secret(), ts, PATH, &body_json)?;
+
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "POLY_ADDRESS",
+        ctx.signer_checksum.parse().expect("POLY_ADDRESS"),
+    );
+    headers.insert(
+        "POLY_API_KEY",
+        ctx.creds.key().to_string().parse().expect("POLY_API_KEY"),
+    );
+    headers.insert(
+        "POLY_PASSPHRASE",
+        ctx.creds
+            .passphrase()
+            .expose_secret()
+            .parse()
+            .expect("POLY_PASSPHRASE"),
+    );
+    headers.insert("POLY_SIGNATURE", sig.parse().expect("POLY_SIGNATURE"));
+    headers.insert(
+        "POLY_TIMESTAMP",
+        ts.to_string().parse().expect("POLY_TIMESTAMP"),
+    );
+    headers.insert(CONTENT_TYPE, "application/json".parse().unwrap());
+
+    let resp = ctx
+        .http
+        .post(sweep_url(&ctx.host_url, PATH))
+        .headers(headers)
+        .body(body_json)
+        .send()
+        .await
+        .map_err(|e| map_sdk_err(&format!("POST {PATH}: {e}")))?;
+    let status = resp.status();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("POST {PATH} body: {e}")))?;
+    parse_post_order_response(status, &bytes)
 }
 
 /// Trading-capability self-check: exercise the venue paths trading actually
@@ -2687,6 +2872,9 @@ mod tests {
                                 "id": "tr-1",
                                 "taker_order_id": "ord-filled-1",
                                 "owner": OUR_KEY,
+                                "trader_side": "TAKER",
+                                "asset_id": "tok-1",
+                                "match_time": "1700000000",
                                 "side": "BUY",
                                 "size": "5",
                                 "price": "0.55",
@@ -2763,5 +2951,33 @@ mod tests {
             trade_reqs, 2,
             "expected 24h attempt + 1h retry before graceful degrade"
         );
+    }
+
+    #[test]
+    fn l2_post_order_signature_and_response_parser_handle_immediate_fak_match() {
+        let secret = URL_SAFE.encode(b"0123456789abcdef0123456789abcdef");
+        let body = r#"{"order":{"salt":1},"orderType":"FAK","owner":"k"}"#;
+        let sig = l2_post_order_signature(&secret, 1_700_000_000, "/order", body)
+            .expect("signature must succeed");
+        let mut mac = Hmac::<Sha256>::new_from_slice(&URL_SAFE.decode(&secret).unwrap()).unwrap();
+        mac.update(format!("1700000000POST/order{body}").as_bytes());
+        let expected = URL_SAFE.encode(mac.finalize().into_bytes());
+        assert_eq!(sig, expected);
+
+        // Matched FAK response carrying tradeIDs without transactionHashes must
+        // decode immediately with orderID intact (never stalling for tx hashes).
+        let raw_ok = br#"{"success":true,"errorMsg":"","orderID":"0xvenue_fak_99","status":"matched","makingAmount":"4.00","takingAmount":"5","tradeIDs":["tr-1"],"transactionsHashes":[]}"#;
+        let parsed = parse_post_order_response(reqwest::StatusCode::OK, raw_ok)
+            .expect("matched FAK response must decode");
+        assert!(parsed.success);
+        assert_eq!(parsed.order_id, "0xvenue_fak_99");
+        assert_eq!(parsed.trade_ids, vec!["tr-1".to_string()]);
+
+        // Non-2xx FAK no-match response maps cleanly to WouldCross.
+        let raw_err =
+            br#"{"error":"order couldn't be fully filled. FOK orders are fully filled or killed"}"#;
+        let err = parse_post_order_response(reqwest::StatusCode::BAD_REQUEST, raw_err)
+            .expect_err("HTTP 400 must map to error");
+        assert_eq!(err.code, CoreErrorCode::WouldCross);
     }
 }

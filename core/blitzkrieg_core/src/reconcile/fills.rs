@@ -18,6 +18,14 @@ pub(super) fn repair_missed_fills(
 ) -> CoreResult<()> {
     for t in &snap.trades {
         let Some(order) = ome.by_venue_or_id(&t.venue_order_id).cloned() else {
+            let trade_id_ref = (!t.trade_id.is_empty()).then_some(t.trade_id.as_str());
+            let tx_hash_ref = t.tx_hash.as_deref().filter(|s| !s.is_empty());
+            if ome.has_applied_trade(trade_id_ref, tx_hash_ref) {
+                // Already booked on the live fill channel (e.g. WS fill beat
+                // the POST acknowledgement or the order aged out): never re-fold
+                // as an unknown external fill and double-count shares.
+                continue;
+            }
             // Not one of our orders (manual close on the venue): hand it to
             // the caller for position-book reconciliation.
             report.unknown_fills.push(t.clone());

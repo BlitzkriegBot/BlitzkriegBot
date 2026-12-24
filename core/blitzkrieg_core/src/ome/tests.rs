@@ -1103,3 +1103,41 @@ fn live_for_account_scopes_strictly_by_account() {
     assert_eq!(b_ids, ["ob"]);
     assert!(c_ids.is_empty());
 }
+
+#[test]
+fn ws_fill_before_bind_venue_auto_binds_venue_order_id_and_tracks_applied_trade() {
+    let mut ome = Ome::new();
+    submit_at(&mut ome, "live_11", req("early:BTC:down:1", dec!(5)), 1_000);
+    assert_eq!(ome.get("live_11").unwrap().venue_order_id, None);
+
+    // User-WS fill arrives carrying the venue order id BEFORE POST /order acks.
+    let f = Fill {
+        order_id: "0xvenue_taker_11".into(),
+        trade_id: Some("tr-live-11".into()),
+        token_id: "tok".into(),
+        side: Side::Buy,
+        price: dec!(0.80),
+        size: dec!(5),
+        status: FillStatus::Matched,
+        ts_ms: 1_500,
+        tx_hash: Some("0xtx11".into()),
+        maker: Some(false),
+        account_id: crate::model::default_account_id(),
+        venue_fee_usd: None,
+    };
+    let delta = ome.apply_fill(f, 1_500).unwrap().expect("fill applied");
+    assert_eq!(delta.order_id, "live_11");
+    let ord = ome.get("live_11").unwrap();
+    assert_eq!(ord.status, OrderStatus::Filled);
+    assert_eq!(
+        ord.venue_order_id.as_deref(),
+        Some("0xvenue_taker_11"),
+        "fallback WS fill must immediately bind venue_order_id so reconcile recognizes it"
+    );
+    assert!(
+        ome.by_venue_or_id("0xvenue_taker_11").is_some(),
+        "venue order id lookup must succeed immediately after WS fill"
+    );
+    assert!(ome.has_applied_trade(Some("tr-live-11"), None));
+    assert!(!ome.has_applied_trade(Some("tr-other"), None));
+}

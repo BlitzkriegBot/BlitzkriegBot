@@ -1,0 +1,106 @@
+{
+  "name": "thin_book_spread_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "c78e907b2fd1688bfd28c57a908f4bbeb9a795556617ffc8479b4b9eb60b2170",
+  "author": "BlitzkriegBot",
+  "description": "Thin-Book Wide-Spread 5m Maker: purely microstructure-triggered (spread 0.02-0.07) inside-spread post-only Maker with vol-normalized spot drift (sop >= max(8, 3*vol30), BTC align >= 3 bps, px 0.80-0.93, tl 25-140s) and -12 bps spot-reversal thesis-death exit.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 25
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "ALL"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "15",
+      "max": "90"
+    },
+    "max_tl": {
+      "type": "int",
+      "default": "140",
+      "min": "60",
+      "max": "240"
+    },
+    "min_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.05"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.07",
+      "min": "0.03",
+      "max": "0.12"
+    },
+    "px_min": {
+      "type": "decimal",
+      "default": "0.80",
+      "min": "0.65",
+      "max": "0.90"
+    },
+    "px_max": {
+      "type": "decimal",
+      "default": "0.93",
+      "min": "0.80",
+      "max": "0.95"
+    },
+    "min_sop": {
+      "type": "decimal",
+      "default": "8.0",
+      "min": "4.0",
+      "max": "30.0"
+    },
+    "vol_mult": {
+      "type": "decimal",
+      "default": "3.0",
+      "min": "1.0",
+      "max": "5.0"
+    },
+    "vol_floor_bps": {
+      "type": "decimal",
+      "default": "2.0",
+      "min": "1.0",
+      "max": "10.0"
+    },
+    "min_r30": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "-5.0",
+      "max": "15.0"
+    },
+    "btc_align_bps": {
+      "type": "decimal",
+      "default": "3.0",
+      "min": "-10.0",
+      "max": "20.0"
+    },
+    "min_ask_depth": {
+      "type": "decimal",
+      "default": "20.0",
+      "min": "0.0",
+      "max": "500.0"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "10",
+      "max": "90"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-12.0",
+      "min": "-40.0",
+      "max": "-4.0"
+    }
+  }
+}

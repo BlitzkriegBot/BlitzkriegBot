@@ -393,6 +393,38 @@ mod tests {
 
         let now_ms = 1_700_000_200_000_i64;
         let slot = (now_ms / 300_000) * 300;
+        // Engage an active correlation risk throttle in LIVE mode so the
+        // below-floor skip path fires legitimately under the loss-only policy.
+        core.positions.restore_open(
+            vec![crate::position::OpenPosition {
+                id: "pos-btc-corr".into(),
+                strategy: "btc_vol_breakout_5m_taker".into(),
+                asset: "BTC".into(),
+                direction: crate::model::SignalDirection::Up,
+                token_id: "tok-btc-open".into(),
+                condition_id: "cond-btc-open".into(),
+                entry_price: dec!(0.50),
+                price_state: crate::price_state::PriceState::observed_bid(dec!(0.50), 0),
+                shares: dec!(5),
+                cost_usd: dec!(2.50),
+                was_maker_entry: false,
+                entry_fee_pct: Decimal::ZERO,
+                entry_role: crate::model::OrderRole::Taker,
+                exit_role: crate::model::OrderRole::Taker,
+                target_exit_price: None,
+                entered_at_ms: now_ms - 5_000,
+                expires_at_ms: now_ms + 240_000,
+                account_id: default_account_id(),
+                venue: "polymarket".into(),
+                partner_token_id: String::new(),
+                last_book_ts: 0,
+                round_duration_sec: 300,
+                round_slot: slot,
+                state: crate::exit_policy::ExitState::new(dec!(0.50), 0),
+                flows: crate::position::CashFlows::default(),
+            }],
+            None,
+        );
         let mut req = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),
             asset: "ETH".into(),
@@ -425,11 +457,9 @@ mod tests {
         assert_eq!(ev["stage"], "quant_sizing");
         assert_eq!(ev["outcome"], "skipped");
         assert_eq!(ev["cause"], "sizing.tiered_quant_below_venue_floor");
-        assert!(
-            ev["detail"]
-                .as_str()
-                .unwrap_or("")
-                .contains("venue_floor=5")
-        );
+        let detail = ev["detail"].as_str().unwrap_or("");
+        assert!(detail.contains("venue_floor=5"), "detail={detail}");
+        assert!(detail.contains("turbulence="), "detail={detail}");
+        assert!(detail.contains("early="), "detail={detail}");
     }
 }

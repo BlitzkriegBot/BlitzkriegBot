@@ -2754,11 +2754,20 @@ impl Core {
                 || calib_scale < Decimal::ONE
                 || corr_scale < Decimal::ONE
                 || depth_scale < Decimal::ONE;
+            // In LIVE mode, soft pricing/regime/turbulence/OBI multipliers alone must not
+            // starve a small account's 5-share Polymarket minimum-lot orders into zero trades;
+            // only hard-skip in LIVE when an active risk throttle (probation / calibration /
+            // correlation / depth) is engaged.
+            let should_skip_below_floor = if self.config.mode == Mode::Live {
+                severe_risk_throttle && scaled_non_dd < venue_floor / Decimal::TWO
+            } else {
+                non_dd_scale <= rust_decimal_macros::dec!(0.50)
+                    || (severe_risk_throttle && scaled_non_dd < venue_floor / Decimal::TWO)
+            };
             if is_poly
                 && non_dd_scale < Decimal::ONE
                 && scaled_non_dd < venue_floor
-                && (non_dd_scale <= rust_decimal_macros::dec!(0.50)
-                    || (severe_risk_throttle && scaled_non_dd < venue_floor / Decimal::TWO))
+                && should_skip_below_floor
             {
                 if self.config.low_spec_mode || self.config.mode == Mode::Live {
                     tracing::warn!(
@@ -2767,6 +2776,9 @@ impl Core {
                         req_size = %req.size,
                         scaled = %scaled,
                         venue_floor = %venue_floor,
+                        payoff_scale = %payoff_scale,
+                        regime_scale = %regime_scale,
+                        turbulence_scale = %turbulence_scale,
                         dd_scale = %dd_scale,
                         probation_scale = %probation_scale,
                         calib_scale = %calib_scale,
@@ -2780,6 +2792,9 @@ impl Core {
                         req_size = %req.size,
                         scaled = %scaled,
                         venue_floor = %venue_floor,
+                        payoff_scale = %payoff_scale,
+                        regime_scale = %regime_scale,
+                        turbulence_scale = %turbulence_scale,
                         dd_scale = %dd_scale,
                         probation_scale = %probation_scale,
                         calib_scale = %calib_scale,
@@ -2793,7 +2808,7 @@ impl Core {
                     "skipped",
                     "sizing.tiered_quant_below_venue_floor",
                     format!(
-                        "req_size={} * combined_scale={} = {} < venue_floor={} (payoff={} kelly={} regime={} dd={} corr={} obi={} depth={} prob={} calib={})",
+                        "req_size={} * combined_scale={} = {} < venue_floor={} (payoff={} kelly={} regime={} turbulence={} early={} dd={} corr={} obi={} depth={} prob={} calib={})",
                         req.size,
                         combined_scale,
                         scaled,
@@ -2801,6 +2816,8 @@ impl Core {
                         payoff_scale,
                         kelly_scale,
                         regime_scale,
+                        turbulence_scale,
+                        early_scale,
                         dd_scale,
                         corr_scale,
                         obi_scale,
@@ -4465,5 +4482,63 @@ mod startup_warmup_tests {
             Some(dec!(21.35)),
             "flat LIVE fold_venue_free must self-heal poisoned peak equity"
         );
+    }
+
+    #[test]
+    fn live_polymarket_soft_multipliers_do_not_skip_minimum_lot_order() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut cfg = crate::service::CoreConfig::default();
+        cfg.mode = Mode::Live;
+        let mut core = crate::service::Core::new(cfg);
+        core.accounts
+            .account_mut(&default_account_id())
+            .expect("default")
+            .venue = "polymarket".to_string();
+        core.fold_venue_free("polymarket", dec!(21.36));
+
+        // Simulate elevated volatility / whipsaw so payoff * regime * turbulence <= 0.50.
+        let slot = 1_700_000_100_i64;
+        let t_now = slot * 1_000 + 61_000;
+        for (i, px) in [
+            dec!(100.0),
+            dec!(100.4),
+            dec!(99.9),
+            dec!(100.45),
+            dec!(99.85),
+            dec!(100.4),
+        ]
+        .iter()
+        .enumerate()
+        {
+            core.spot_panic_guard
+                .on_spot("SOL", *px, t_now - (60_000 - i as i64 * 10_000));
+        }
+        let mut req = OrderRequest {
+            token_id: "tok_live_soft_floor".into(),
+            condition_id: "cond_live_soft_floor".into(),
+            side: Side::Buy,
+            mode: FillPolicy::Maker,
+            price: dec!(0.92),
+            size: dec!(5),
+            internal_key: "k_soft_floor_1".into(),
+            strategy: "mined_panic_flight_winner_g1_1".into(),
+            asset: "SOL".into(),
+            direction: "up".into(),
+            round_slot: slot,
+            account_id: default_account_id(),
+        };
+        assert!(
+            core.apply_tiered_quant_sizing(
+                &mut req,
+                "mined_panic_flight_winner_g1_1",
+                239,
+                true,
+                t_now,
+            ),
+            "LIVE Polymarket must clamp to the 5-share floor instead of skipping on soft multipliers"
+        );
+        assert_eq!(req.size, dec!(5));
     }
 }

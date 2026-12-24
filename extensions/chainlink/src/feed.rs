@@ -600,18 +600,68 @@ impl TwapWindow {
     }
 }
 
+/// How often to poll `MarketHost::spot_assets()` so changing trading pairs in
+/// WebUI dynamically re-subscribes the Chainlink TWAP and companion raw spot
+/// streams without restarting the kernel.
+const ASSET_POLL_SEC: u64 = 2;
+
+/// Canonicalize a spot-asset list: trim, uppercase, deduplicate, and sort so
+/// order-only differences never trigger spurious WS reconnects.
+pub fn normalize_spot_assets(assets: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = assets
+        .iter()
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Resolve the active spot asset universe from the host's live query.
+/// `Some(list)` is authoritative even when empty; `None` keeps `fallback`.
+pub fn resolve_active_spot_assets(
+    dynamic: Option<Vec<String>>,
+    fallback: &[String],
+) -> Vec<String> {
+    match dynamic {
+        Some(list) => normalize_spot_assets(&list),
+        None => normalize_spot_assets(fallback),
+    }
+}
+
 /// Run the Chainlink 60s TWAP feed loop forever.
 ///
 /// Emits each 60-second average price update to `MarketHost::on_spot` with the
-/// oracle timestamp as `trade_time`.
-pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec<String>) -> ! {
+/// oracle timestamp as `trade_time`. Subscribed assets dynamically track
+/// `MarketHost::spot_assets()` (falling back to `initial_assets` only when the
+/// host returns `None`).
+pub async fn chainlink_twap_loop(
+    host: std::sync::Arc<dyn MarketHost>,
+    initial_assets: Vec<String>,
+) -> ! {
     let mut attempt: u32 = 0;
     let mut public_source_idx: usize = 0;
     let mut polybolt_backoff_until: Option<Instant> = None;
     let mut last_rejected_creds: Option<ClobCreds> = None;
     let mut last_rejected_pk: Option<String> = None;
     let mut derived_cache: Option<(String, ClobCreds)> = None;
+    let mut logged_idle = false;
     loop {
+        let assets = resolve_active_spot_assets(host.spot_assets().await, &initial_assets);
+        if assets.is_empty() {
+            if !logged_idle {
+                tracing::info!(
+                    target: "chainlink",
+                    "no trading assets selected — TWAP feed idling until assets are enabled"
+                );
+                logged_idle = true;
+            }
+            tokio::time::sleep(Duration::from_secs(ASSET_POLL_SEC)).await;
+            continue;
+        }
+        logged_idle = false;
+
         if polybolt_backoff_until.is_some_and(|until| Instant::now() >= until) {
             polybolt_backoff_until = None;
             last_rejected_pk = None;
@@ -683,7 +733,7 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                     run_raw_cex_companion_loop(h, a).await;
                 })
             });
-            let res = run_polybolt_session(&host, &url, &assets, c).await;
+            let res = run_polybolt_session(&host, &url, &assets, &initial_assets, c).await;
             if let Some(handle) = companion {
                 handle.abort();
             }
@@ -696,7 +746,7 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                 target: "chainlink",
                 "using explicit CHAINLINK_RTDS_URL ({rtds_url})"
             );
-            run_rtds_session(&host, &rtds_url, &assets).await
+            run_rtds_session(&host, &rtds_url, &assets, &initial_assets).await
         } else {
             let source = if public_source_idx.is_multiple_of(2) {
                 PublicSpotSource::Binance
@@ -711,6 +761,7 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
                 &host,
                 source,
                 &assets,
+                &initial_assets,
                 last_rejected_creds.as_ref(),
                 last_rejected_pk.as_deref(),
                 polybolt_backoff_until,
@@ -723,6 +774,9 @@ pub async fn chainlink_twap_loop(host: std::sync::Arc<dyn MarketHost>, assets: V
         };
 
         match outcome {
+            SessionEnd::AssetsChanged => {
+                attempt = 0;
+            }
             SessionEnd::CredentialsHotReloaded => {
                 polybolt_backoff_until = None;
                 last_rejected_creds = None;
@@ -783,6 +837,7 @@ async fn run_public_spot_session(
     host: &std::sync::Arc<dyn MarketHost>,
     source: PublicSpotSource,
     assets: &[String],
+    fallback_assets: &[String],
     rejected_creds: Option<&ClobCreds>,
     rejected_pk: Option<&str>,
     polybolt_backoff_until: Option<Instant>,
@@ -839,6 +894,16 @@ async fn run_public_spot_session(
         let idle = watchdog.remaining_idle();
         tokio::select! {
             _ = cred_poll.tick() => {
+                let latest = resolve_active_spot_assets(host.spot_assets().await, fallback_assets);
+                if latest.as_slice() != assets {
+                    tracing::info!(
+                        target: "chainlink",
+                        old = ?assets,
+                        new = ?latest,
+                        "trading assets changed — reconnecting public spot ({source:?}) TWAP fallback"
+                    );
+                    return SessionEnd::AssetsChanged;
+                }
                 let fresh_pk = private_key_from_env();
                 let backoff_expired =
                     polybolt_backoff_until.is_some_and(|until| Instant::now() >= until);
@@ -1049,6 +1114,7 @@ async fn run_raw_cex_session(
 }
 
 enum SessionEnd {
+    AssetsChanged,
     CredentialsHotReloaded,
     AuthRejected(String),
     ServerDrain,
@@ -1070,6 +1136,7 @@ async fn run_polybolt_session(
     host: &std::sync::Arc<dyn MarketHost>,
     url: &str,
     assets: &[String],
+    fallback_assets: &[String],
     creds: &ClobCreds,
 ) -> SessionEnd {
     let started = Instant::now();
@@ -1148,11 +1215,27 @@ async fn run_polybolt_session(
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
 
+    let mut asset_poll = tokio::time::interval(Duration::from_secs(ASSET_POLL_SEC));
+    asset_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    asset_poll.tick().await;
+
     let mut watchdog = SpotDataWatchdog::new(POLYBOLT_DATA_IDLE_TIMEOUT_SEC, "polybolt");
 
     loop {
         let idle = watchdog.remaining_idle();
         tokio::select! {
+            _ = asset_poll.tick() => {
+                let latest = resolve_active_spot_assets(host.spot_assets().await, fallback_assets);
+                if latest.as_slice() != assets {
+                    tracing::info!(
+                        target: "chainlink",
+                        old = ?assets,
+                        new = ?latest,
+                        "trading assets changed — reconnecting PolyBolt TWAP stream"
+                    );
+                    return SessionEnd::AssetsChanged;
+                }
+            }
             _ = ping.tick() => {
                 if let Err(e) = write.send(Message::text(r#"{"op":"ping"}"#)).await {
                     tracing::warn!(target: "chainlink", "polybolt ping failed: {e}");
@@ -1252,6 +1335,7 @@ async fn run_rtds_session(
     host: &std::sync::Arc<dyn MarketHost>,
     url: &str,
     assets: &[String],
+    fallback_assets: &[String],
 ) -> SessionEnd {
     let started = Instant::now();
     let (ws, _) = match crate::proxy::connect(url).await {
@@ -1279,6 +1363,10 @@ async fn run_rtds_session(
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     ping.tick().await;
 
+    let mut asset_poll = tokio::time::interval(Duration::from_secs(ASSET_POLL_SEC));
+    asset_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    asset_poll.tick().await;
+
     let mut watchdog = SpotDataWatchdog::new(RTDS_DATA_IDLE_TIMEOUT_SEC, "rtds");
     let allowed_assets = rtds_allowed_assets(assets);
     let mut twap_windows: HashMap<String, TwapWindow> = HashMap::new();
@@ -1287,6 +1375,18 @@ async fn run_rtds_session(
     loop {
         let idle = watchdog.remaining_idle();
         tokio::select! {
+            _ = asset_poll.tick() => {
+                let latest = resolve_active_spot_assets(host.spot_assets().await, fallback_assets);
+                if latest.as_slice() != assets {
+                    tracing::info!(
+                        target: "chainlink",
+                        old = ?assets,
+                        new = ?latest,
+                        "trading assets changed — reconnecting RTDS stream"
+                    );
+                    return SessionEnd::AssetsChanged;
+                }
+            }
             _ = ping.tick() => {
                 if let Err(e) = write.send(Message::text("PING")).await {
                     tracing::warn!(target: "chainlink", "rtds PING failed: {e}");
@@ -1569,5 +1669,22 @@ mod tests {
             now - MAX_SPOT_TRADE_TIME_LAG_MS - 1,
             now
         ));
+    }
+
+    #[test]
+    fn dynamic_spot_assets_are_authoritative_normalized_and_order_independent() {
+        let fallback = vec!["BTC".into(), "ETH".into()];
+        assert_eq!(
+            resolve_active_spot_assets(None, &fallback),
+            vec!["BTC", "ETH"]
+        );
+        assert_eq!(
+            resolve_active_spot_assets(
+                Some(vec!["doge".into(), "BTC".into(), "DOGE".into()]),
+                &fallback
+            ),
+            vec!["BTC", "DOGE"]
+        );
+        assert!(resolve_active_spot_assets(Some(Vec::new()), &fallback).is_empty());
     }
 }

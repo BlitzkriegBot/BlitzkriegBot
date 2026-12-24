@@ -16,6 +16,10 @@ use tokio_tungstenite::tungstenite::Message;
 /// How long to wait before dialing Binance again after a transport blip.
 const RECONNECT_PAUSE_SEC: u64 = 5;
 
+/// How often to poll `MarketHost::spot_assets()` so adding or removing trading
+/// pairs in WebUI dynamically updates the live Binance stream without restart.
+const ASSET_POLL_SEC: u64 = 2;
+
 /// Read-side idle timeout. If `read.next()` yields nothing (no frame, not even
 /// a Ping/Pong) for this long, the socket is half-dead (proxy tunnel silent,
 /// or the peer stopped forwarding). We break out and reconnect rather than
@@ -59,28 +63,82 @@ pub fn build_ws_url(base: &str, streams: &[String]) -> String {
     format!("{}/{}", base.trim_end_matches('/'), streams.join("/"))
 }
 
+/// Canonicalize a spot-asset list: trim, uppercase, deduplicate, and sort so
+/// order-only differences never trigger spurious WS reconnects.
+pub fn normalize_spot_assets(assets: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = assets
+        .iter()
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Resolve the active spot asset universe from the host's live query.
+/// `Some(list)` is authoritative even when empty; `None` keeps `fallback`.
+pub fn resolve_active_spot_assets(
+    dynamic: Option<Vec<String>>,
+    fallback: &[String],
+) -> Vec<String> {
+    match dynamic {
+        Some(list) => normalize_spot_assets(&list),
+        None => normalize_spot_assets(fallback),
+    }
+}
+
+/// Build Binance `@trade` combined-stream identifiers from normalized assets.
+pub fn build_binance_streams(assets: &[String]) -> Vec<String> {
+    assets
+        .iter()
+        .map(|a| format!("{}@trade", a.to_lowercase() + "usdt"))
+        .collect()
+}
+
 /// Run the Binance spot feed loop forever. Each trade tick is forwarded to the
 /// host via `MarketHost::on_spot` carrying the upstream trade stamp `T` as
 /// `trade_time`, so downstream can measure `now_ms - trade_time` for staleness.
 ///
+/// The subscribed asset set follows `MarketHost::spot_assets()` dynamically
+/// (falling back to boot-time `initial_assets` only when the host returns
+/// `None`). Adding or removing trading pairs reconnects immediately with the
+/// updated stream list.
+///
 /// Endpoints are rotated: a failed dial (e.g. HTTP 451 geo-block) or a session
 /// that ended without a single trade moves to the next endpoint at once, and the
 /// reconnect pause is only taken after every endpoint has failed in a row.
-pub async fn binance_spot_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec<String>) -> ! {
-    let streams: Vec<String> = assets
-        .iter()
-        .map(|a| format!("{}@trade", a.to_lowercase() + "usdt"))
-        .collect();
+pub async fn binance_spot_loop(
+    host: std::sync::Arc<dyn MarketHost>,
+    initial_assets: Vec<String>,
+) -> ! {
     let bases = parse_ws_bases(std::env::var(ENV_WS_BASES).ok().as_deref());
 
     let mut last_rx = std::time::Instant::now();
     let mut saw_trade = false;
     let mut idx: usize = 0;
     let mut dial_failures: usize = 0;
+    let mut logged_idle = false;
     loop {
+        let active_assets = resolve_active_spot_assets(host.spot_assets().await, &initial_assets);
+        if active_assets.is_empty() {
+            if !logged_idle {
+                tracing::info!(
+                    target: "binance_spot",
+                    "no trading assets selected — spot feed idling until assets are enabled"
+                );
+                logged_idle = true;
+            }
+            tokio::time::sleep(Duration::from_secs(ASSET_POLL_SEC)).await;
+            continue;
+        }
+        logged_idle = false;
+
+        let streams = build_binance_streams(&active_assets);
         let url = build_ws_url(&bases[idx], &streams);
         let mut session_trades: u64 = 0;
         let mut connected = false;
+        let mut assets_changed = false;
         match crate::proxy::connect(&url).await {
             Ok((ws, _)) => {
                 connected = true;
@@ -94,64 +152,41 @@ pub async fn binance_spot_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec
                 .await;
                 // Marker event so the host knows the socket (re)connected. The
                 // engine ignores unknown assets in the spot buffer.
-                tracing::info!(target: "binance_spot", endpoint = %bases[idx], "connected");
+                tracing::info!(
+                    target: "binance_spot",
+                    endpoint = %bases[idx],
+                    assets = ?active_assets,
+                    "connected"
+                );
                 let (_write, mut read) = ws.split();
+                let mut asset_poll = tokio::time::interval(Duration::from_secs(ASSET_POLL_SEC));
+                asset_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                asset_poll.tick().await;
+                let mut last_frame_at = std::time::Instant::now();
+                let idle_budget = Duration::from_secs(READ_IDLE_TIMEOUT_SEC);
                 loop {
                     // READ-SIDE IDLE TIMEOUT: if no frame arrives within the
                     // budget, the socket is half-dead. Reconnect instead of
                     // hanging until the TCP stack times out (minutes).
-                    let next = tokio::time::timeout(
-                        Duration::from_secs(READ_IDLE_TIMEOUT_SEC),
-                        read.next(),
-                    );
-                    match next.await {
-                        Ok(Some(Ok(Message::Text(txt)))) => {
-                            if let Some((symbol, price, trade_time)) = parse_binance_trade(&txt) {
-                                let silence_ms = last_rx.elapsed().as_millis();
-                                if saw_trade && silence_ms >= WS_SILENCE_LOG_MS {
-                                    tracing::warn!(
-                                        target: "binance_spot",
-                                        "ws gap silence_ms={silence_ms} asset={symbol}"
-                                    );
-                                }
-                                saw_trade = true;
-                                session_trades += 1;
-                                last_rx = std::time::Instant::now();
-                                let asset = symbol
-                                    .trim_end_matches("USDT")
-                                    .trim_end_matches("USD")
-                                    .to_string();
-                                let now = blitzkrieg_bk_contract::net::now_ms();
-                                host.on_spot(SpotUpdate {
-                                    asset,
-                                    price,
-                                    ts_ms: now,
-                                    trade_time: Some(trade_time),
-                                })
-                                .await;
+                    let idle_remaining = idle_budget.saturating_sub(last_frame_at.elapsed());
+                    tokio::select! {
+                        _ = asset_poll.tick() => {
+                            let latest = resolve_active_spot_assets(
+                                host.spot_assets().await,
+                                &initial_assets,
+                            );
+                            if latest != active_assets {
+                                tracing::info!(
+                                    target: "binance_spot",
+                                    old = ?active_assets,
+                                    new = ?latest,
+                                    "trading assets changed — reconnecting spot stream"
+                                );
+                                assets_changed = true;
+                                break;
                             }
                         }
-                        Ok(Some(Ok(Message::Ping(_)))) | Ok(Some(Ok(Message::Pong(_)))) => {}
-                        Ok(Some(Ok(Message::Close(_)))) => {
-                            tracing::warn!(
-                                target: "binance_spot",
-                                "ws close after {}ms silence",
-                                last_rx.elapsed().as_millis()
-                            );
-                            break;
-                        }
-                        Ok(Some(Err(e))) => {
-                            tracing::warn!(
-                                target: "binance_spot",
-                                "ws error: {e}"
-                            );
-                            break;
-                        }
-                        Ok(None) => {
-                            // Stream ended cleanly.
-                            break;
-                        }
-                        Err(_elapsed) => {
+                        _ = tokio::time::sleep(idle_remaining) => {
                             // Read idle timeout fired — socket half-dead.
                             tracing::warn!(
                                 target: "binance_spot",
@@ -159,7 +194,62 @@ pub async fn binance_spot_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec
                             );
                             break;
                         }
-                        Ok(Some(Ok(_))) => {}
+                        next = read.next() => {
+                            match next {
+                                Some(Ok(Message::Text(txt))) => {
+                                    last_frame_at = std::time::Instant::now();
+                                    if let Some((symbol, price, trade_time)) = parse_binance_trade(&txt) {
+                                        let silence_ms = last_rx.elapsed().as_millis();
+                                        if saw_trade && silence_ms >= WS_SILENCE_LOG_MS {
+                                            tracing::warn!(
+                                                target: "binance_spot",
+                                                "ws gap silence_ms={silence_ms} asset={symbol}"
+                                            );
+                                        }
+                                        saw_trade = true;
+                                        session_trades += 1;
+                                        last_rx = std::time::Instant::now();
+                                        let asset = symbol
+                                            .trim_end_matches("USDT")
+                                            .trim_end_matches("USD")
+                                            .to_string();
+                                        let now = blitzkrieg_bk_contract::net::now_ms();
+                                        host.on_spot(SpotUpdate {
+                                            asset,
+                                            price,
+                                            ts_ms: now,
+                                            trade_time: Some(trade_time),
+                                        })
+                                        .await;
+                                    }
+                                }
+                                Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {
+                                    last_frame_at = std::time::Instant::now();
+                                }
+                                Some(Ok(Message::Close(_))) => {
+                                    tracing::warn!(
+                                        target: "binance_spot",
+                                        "ws close after {}ms silence",
+                                        last_rx.elapsed().as_millis()
+                                    );
+                                    break;
+                                }
+                                Some(Err(e)) => {
+                                    tracing::warn!(
+                                        target: "binance_spot",
+                                        "ws error: {e}"
+                                    );
+                                    break;
+                                }
+                                None => {
+                                    // Stream ended cleanly.
+                                    break;
+                                }
+                                Some(Ok(_)) => {
+                                    last_frame_at = std::time::Instant::now();
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -176,6 +266,10 @@ pub async fn binance_spot_loop(host: std::sync::Arc<dyn MarketHost>, assets: Vec
                     continue;
                 }
             }
+        }
+        if assets_changed {
+            // Re-subscribe immediately with the new asset set — no transport backoff.
+            continue;
         }
         if connected && session_trades == 0 && bases.len() > 1 {
             // Connected but silent: do not stay pinned to a dead endpoint.
@@ -247,5 +341,28 @@ mod tests {
     fn missing_trade_time_is_rejected() {
         // Binance trade frames always carry T; a frame without it is malformed.
         assert!(parse_binance_trade(r#"{"e":"trade","s":"BTCUSDT","p":"60000.50"}"#).is_none());
+    }
+
+    #[test]
+    fn dynamic_spot_assets_are_authoritative_normalized_and_order_independent() {
+        let fallback = vec!["BTC".into(), "ETH".into()];
+        // `None` keeps boot fallback (normalized + sorted).
+        assert_eq!(
+            resolve_active_spot_assets(None, &fallback),
+            vec!["BTC", "ETH"]
+        );
+        // `Some` overrides fallback cleanly, even when narrowed or emptied.
+        assert_eq!(
+            resolve_active_spot_assets(
+                Some(vec!["sol".into(), "BTC".into(), "sol".into()]),
+                &fallback
+            ),
+            vec!["BTC", "SOL"]
+        );
+        assert!(resolve_active_spot_assets(Some(Vec::new()), &fallback).is_empty());
+        assert_eq!(
+            build_binance_streams(&["BTC".into(), "DOGE".into()]),
+            vec!["btcusdt@trade", "dogeusdt@trade"]
+        );
     }
 }

@@ -753,15 +753,10 @@ impl Default for CoreConfig {
             spread_arb_entry_bounce_window_sec: None,
             feed_ws_enabled: false,
             market_plugin: None,
-            spot_assets: vec![
-                "BTC".into(),
-                "ETH".into(),
-                "SOL".into(),
-                "XRP".into(),
-                "DOGE".into(),
-                "BNB".into(),
-                "HYPE".into(),
-            ],
+            // Dynamic spot subscriptions follow accounts' SQLite trading_assets
+            // via `Core::effective_spot_assets()` and `MarketHost::spot_assets()`;
+            // never hardcode a static coin list here.
+            spot_assets: Vec::new(),
             near_miss_path: None,
             // #363: default to the shipped config spelling; the loader treats
             // a MISSING file as the zero-config deployment (code defaults).

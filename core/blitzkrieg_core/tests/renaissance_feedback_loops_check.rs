@@ -669,6 +669,17 @@ fn execution_friction_trackers_survive_sqlite_restart() {
     {
         let mut core = Core::new(mk_cfg());
         core.set_balance(dec!(2_000));
+        let synthetic_assets: Vec<String> = (0..5)
+            .flat_map(|i| [format!("TAKER{i}"), format!("MAKER{i}")])
+            .collect();
+        core.set_account_assets_persisting(
+            &default_account_id(),
+            synthetic_assets,
+            "test",
+            "allow synthetic test assets",
+            now,
+        )
+        .expect("subscribe synthetic test assets");
 
         for i in 0..5_i64 {
             let t_tok = format!("tok-persist-taker-{i}");

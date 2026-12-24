@@ -124,6 +124,16 @@ pub trait MarketHost: Send + Sync {
     fn discovery_assets<'a>(&'a self, _venue: &str) -> BoxFuture<'a, Option<Vec<String>>> {
         Box::pin(async { None })
     }
+    /// The live spot-feed asset universe (`binance_spot` / `chainlink`),
+    /// derived dynamically from accounts' SQLite `trading_assets` (plus any
+    /// cross-venue arb pairs) rather than hardcoded coin lists. Returning
+    /// `None` (the default) tells the spot feed plugin to keep its boot-time
+    /// `DataFeedConfig::spot_assets`, preserving full backward compatibility
+    /// with existing tests and third-party hosts. `Some(list)` is
+    /// authoritative, even when empty (feed idles until an asset is selected).
+    fn spot_assets<'a>(&'a self) -> BoxFuture<'a, Option<Vec<String>>> {
+        Box::pin(async { None })
+    }
     /// A [`DataFeed`] of the NAMED plugin registers its control handle here at
     /// start-up so later `subscribe_tokens` calls reach it (and only it).
     /// `plugin` is the market-plugin name; one control slot per name.

@@ -179,9 +179,9 @@ impl Core {
     }
 
     /// Resolve the live spot-feed asset universe (`binance_spot` / `chainlink`).
-    /// Combines `config.spot_assets` with every account's SQLite `trading_assets`
-    /// and any configured `arb_leg_config.pairs` so adding new pairs (e.g.
-    /// `DOGE`/`BNB`/`HYPE`) in WebUI automatically subscribes their spot feeds.
+    /// Derived solely from every account's SQLite `trading_assets` plus any
+    /// configured `arb_leg_config.pairs` so spot subscriptions follow operator
+    /// pair selection dynamically without any hardcoded coin list.
     pub fn effective_spot_assets(&self) -> Vec<String> {
         fn push_unique(out: &mut Vec<String>, raw: &str) {
             let upper = raw.trim().to_ascii_uppercase();
@@ -190,9 +190,6 @@ impl Core {
             }
         }
         let mut out: Vec<String> = Vec::new();
-        for a in &self.config.spot_assets {
-            push_unique(&mut out, a);
-        }
         for acct in self.accounts.account_list() {
             for a in &acct.assets {
                 push_unique(&mut out, a);
@@ -317,63 +314,71 @@ mod discovery_assets_tests {
     }
 
     #[test]
-    fn db_boot_does_not_seed_legacy_config_assets_into_sql() {
+    fn db_boot_seeds_seven_pair_defaults_and_ignores_legacy_config_assets() {
         let dir = std::env::temp_dir().join(format!("bk-sql-assets-only-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("t.sqlite");
         let cfg = CoreConfig {
-            assets: vec!["BTC".into(), "ETH".into()],
+            assets: vec!["AVAX".into(), "LINK".into()],
             db_path: Some(db.clone()),
             ..Default::default()
         };
         let core = Core::new(cfg);
         let id = AccountId::from("default");
-        assert!(
-            core.accounts.account(&id).unwrap().assets.is_empty(),
-            "legacy CLI/env config.assets must not be silently copied into SQL"
+        let expected = crate::risk::account_store::default_trading_assets();
+        assert_eq!(
+            core.accounts.account(&id).unwrap().assets,
+            expected,
+            "fresh DB boot must default to all 7 trading pairs and ignore legacy CLI/env config.assets"
         );
-        assert!(core.effective_discovery_assets("polymarket").is_empty());
+        assert_eq!(core.effective_discovery_assets("polymarket"), expected);
+        assert_eq!(core.effective_spot_assets(), expected);
         let rows = core
             .account_risk_db
             .clone()
             .unwrap()
             .load_settings()
             .unwrap();
-        assert!(
+        assert_eq!(
             rows.get("default")
                 .and_then(|m| m.get(crate::risk::account_store::TRADING_ASSETS_SETTING))
-                .is_none(),
-            "trading_assets must remain unset until the operator ticks assets in WebUI"
+                .map(String::as_str),
+            Some("[\"BTC\",\"ETH\",\"SOL\",\"XRP\",\"DOGE\",\"BNB\",\"HYPE\"]"),
+            "default 7-pair trading_assets must be persisted in SQLite"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn effective_spot_assets_includes_seven_pair_defaults_and_sqlite_trading_assets() {
+    fn effective_spot_assets_follows_account_trading_assets_without_hardcoded_defaults() {
         let mut core = Core::new(CoreConfig::default());
+        assert!(
+            core.effective_spot_assets().is_empty(),
+            "store-less core with no account assets must not leak hardcoded spot coins"
+        );
         core.accounts
             .set_assets(
                 &AccountId::from("default"),
-                vec![
-                    "BTC".into(),
-                    "ETH".into(),
-                    "SOL".into(),
-                    "XRP".into(),
-                    "DOGE".into(),
-                    "BNB".into(),
-                    "HYPE".into(),
-                    "AVAX".into(),
-                ],
+                vec!["btc".into(), "ETH".into()],
                 1,
             )
             .expect("set_assets");
-        let spot = core.effective_spot_assets();
-        for sym in ["BTC", "ETH", "SOL", "XRP", "DOGE", "BNB", "HYPE", "AVAX"] {
-            assert!(
-                spot.iter().any(|s| s == sym),
-                "effective_spot_assets must include {sym}, got {spot:?}"
-            );
-        }
+        assert_eq!(
+            core.effective_spot_assets(),
+            vec!["BTC", "ETH"],
+            "spot feed must mirror selected trading assets only"
+        );
+        core.accounts
+            .set_assets(
+                &AccountId::from("default"),
+                vec!["BTC".into(), "ETH".into(), "DOGE".into(), "HYPE".into()],
+                2,
+            )
+            .expect("expand set_assets");
+        assert_eq!(
+            core.effective_spot_assets(),
+            vec!["BTC", "ETH", "DOGE", "HYPE"]
+        );
     }
 }

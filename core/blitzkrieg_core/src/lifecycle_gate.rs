@@ -791,7 +791,16 @@ impl StrategyLifecycleRegistry {
                 || self.overrides.contains_key(strat)
         });
         let purged_degraded = before_degraded.saturating_sub(self.degraded_since_ms.len());
-        purged_strategies.len() + purged_degraded
+        let before_prob = self.states.len();
+        self.states.retain(|strat, state| {
+            let accidental_canonical_probation = *state == LifecycleState::Probation
+                && crate::spot_panic::SpotPanicGuard::is_canonical_managed_strategy(strat)
+                && !is_mined_strategy(strat)
+                && !self.overrides.contains_key(strat);
+            !accidental_canonical_probation
+        });
+        let purged_prob = before_prob.saturating_sub(self.states.len());
+        purged_strategies.len() + purged_degraded + purged_prob
     }
 
     /// Returns true if `strategy` has been explicitly admitted or pinned with an
@@ -1461,6 +1470,48 @@ mod tests {
         );
         assert_eq!(reg.degraded_since("custom_zombie"), Some(1_700_000_000_000));
         assert_eq!(reg.archived_records().len(), 2);
+    }
+
+    #[test]
+    fn purge_canonical_auto_retirements_clears_accidental_canonical_probation_but_keeps_mined() {
+        let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
+        reg.admit("early_impulse_5m_taker");
+        reg.admit("thin_book_spread_5m_maker");
+        reg.admit("mined_panic_flight_winner_g1_1");
+        reg.admit("mined_probe_candidate");
+        assert_eq!(reg.active_size_scale("early_impulse_5m_taker"), dec!(0.25));
+        assert_eq!(
+            reg.active_size_scale("thin_book_spread_5m_maker"),
+            dec!(0.25)
+        );
+        assert_eq!(
+            reg.active_size_scale("mined_panic_flight_winner_g1_1"),
+            dec!(0.25)
+        );
+        assert_eq!(reg.active_size_scale("mined_probe_candidate"), dec!(0.25));
+
+        let purged = reg.purge_canonical_auto_retirements();
+        assert_eq!(purged, 3);
+        assert_eq!(
+            reg.active_size_scale("early_impulse_5m_taker"),
+            Decimal::ONE,
+            "canonical non-mined strategy must not remain stuck at 0.25x probation"
+        );
+        assert_eq!(
+            reg.active_size_scale("thin_book_spread_5m_maker"),
+            Decimal::ONE,
+            "canonical thin_book_spread_5m_maker must not remain stuck at 0.25x probation"
+        );
+        assert_eq!(
+            reg.active_size_scale("mined_panic_flight_winner_g1_1"),
+            Decimal::ONE,
+            "promoted canonical mined_panic_flight_winner_g1_1 must not remain stuck at 0.25x probation"
+        );
+        assert_eq!(
+            reg.active_size_scale("mined_probe_candidate"),
+            dec!(0.25),
+            "unpromoted mined_* strategies must remain governed by probation"
+        );
     }
 
     #[test]

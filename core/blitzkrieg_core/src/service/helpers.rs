@@ -32,6 +32,29 @@ impl crate::extension::ExtensionContext for CoreExtensionContext {
     }
 }
 
+/// Mode-isolated `account_settings` key for persisted quant runtime state
+/// (`peak_equity`, `lifecycle_graveyard`, `fair_value_calibration`,
+/// `realized_slippage`, `maker_markout`).
+///
+/// Keeping LIVE on dedicated `*.live` keys guarantees a prior DRY-run session
+/// (e.g. `$1,000+` simulated bankroll, DRY probation/graveyard entries, or DRY
+/// simulated friction/calibration) can NEVER poison a real LIVE wallet, while
+/// DRY retains the existing unsuffixed keys for full backwards compatibility.
+pub(crate) fn mode_scoped_setting_key(base: &str, mode: crate::model::Mode) -> String {
+    match mode {
+        crate::model::Mode::Live => format!("{base}.live"),
+        crate::model::Mode::Dry | crate::model::Mode::ReadOnly => base.to_string(),
+    }
+}
+
+/// Mode-isolated `account_settings` key for persisted drawdown high-water equity.
+pub(crate) fn peak_equity_setting_key(mode: crate::model::Mode) -> &'static str {
+    match mode {
+        crate::model::Mode::Live => "quant.peak_equity_usd.live",
+        crate::model::Mode::Dry | crate::model::Mode::ReadOnly => "quant.peak_equity_usd",
+    }
+}
+
 /// Decimal → JSON number for the diagnostics payloads, matching the `crate::decimal`
 /// wire convention (Node sees a plain number, not a string).
 pub(super) fn dec_json(d: Decimal) -> serde_json::Value {

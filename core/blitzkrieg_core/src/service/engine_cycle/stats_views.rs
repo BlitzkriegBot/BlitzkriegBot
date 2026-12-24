@@ -1069,7 +1069,7 @@ impl Core {
                 format!("max_shares={max_shares} < min_shares={min_shares}，无法构造合法订单"),
                 Some((
                     "fix_share_band",
-                    "一键修复仓位参数（max_shares=100000，10% 权益）",
+                    "一键修复仓位参数（min_shares=5，max_shares=100000，25% 权益）",
                 )),
             );
         } else if auto_route && max_shares > Decimal::ZERO {
@@ -1086,7 +1086,7 @@ impl Core {
                     ),
                     Some((
                         "fix_share_band",
-                        "一键解除死锁（max_shares=100000，10% 权益）",
+                        "一键解除死锁（min_shares=5，max_shares=100000，25% 权益）",
                     )),
                 );
             }

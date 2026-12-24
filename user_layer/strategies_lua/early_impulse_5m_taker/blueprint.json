@@ -2,9 +2,9 @@
   "version": 2,
   "name": "early_impulse_5m_taker",
   "id": "early_impulse_5m_taker",
-  "description": "Early-Round Opening Impulse 5m Taker: captures strong BTC-aligned opening breakouts across all subscribed assets (tl 155-265s, sop >= 10 bps, imp >= 5 bps, ba 0.60-0.86) with -8 bps spot-reversal thesis-death exit.",
+  "description": "Early-Round Opening Impulse 5m Taker: captures persistent BTC-aligned opening breakouts in non-whipsaw books (tl 155-265s, sop >= 12 bps, imp >= 5 bps, r30 >= 2 bps, v3 <= 85 bps, 20s token-mid MAD <= 0.025, alt 2.5x + BTC >= 12 bps, ba 0.60-0.84) with -2 bps spot-reversal thesis-death exit.",
   "meta": {
-    "description": "Early-Round Opening Impulse 5m Taker: captures strong BTC-aligned opening breakouts across all subscribed assets (tl 155-265s, sop >= 10 bps, imp >= 5 bps, ba 0.60-0.86) with -8 bps spot-reversal thesis-death exit.",
+    "description": "Early-Round Opening Impulse 5m Taker: captures persistent BTC-aligned opening breakouts in non-whipsaw books (tl 155-265s, sop >= 12 bps, imp >= 5 bps, r30 >= 2 bps, v3 <= 85 bps, 20s token-mid MAD <= 0.025, alt 2.5x + BTC >= 12 bps, ba 0.60-0.84) with -2 bps spot-reversal thesis-death exit.",
     "holds_to_settlement": true,
     "entry_maker": false,
     "once_per_round": true,
@@ -44,7 +44,7 @@
       "params": {
         "field": "tick.price",
         "op": "<=",
-        "value": 0.86
+        "value": 0.84
       }
     },
     {

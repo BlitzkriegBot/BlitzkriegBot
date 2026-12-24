@@ -166,15 +166,18 @@ end
 -- END common/decimal.lua
 
 -- Thesis:
---   entry premise: strong opening-window directional impulse (sop >= 10 bps, impulse >= 5 bps,
---                  BTC macro alignment >= 4 bps for non-BTC assets, tl 155-265s, ask 0.60-0.86)
---   death cond 1 : spot reverses <= td_rev_bps (-8.0 bps) against held direction with >= td_min_tl (25s) remaining
---   enforcement  : exits on spot reversal >= 25s before expiry; final 25s rides to 0%-fee settlement
+--   entry premise: strong opening-window directional impulse that is STILL pushing in a non-whipsaw book
+--                  (sop >= 12 bps, imp >= 5 bps, r30 >= 2 bps persistence, v3 <= 85 bps calm/trend cap,
+--                  20s token-mid MAD <= 0.025 anti-whipsaw, BTC macro alignment >= 12 bps + 2.5x alt sop scaling
+--                  for non-BTC assets, tl 155-265s, ask 0.60-0.84)
+--   death cond 1 : spot reverses <= td_rev_bps (-2.0 bps) against held direction with >= td_min_tl (25s) remaining
+--   enforcement  : exits promptly when opening impulse fails across round open; final 25s rides to 0%-fee settlement
 
 local slot_seen = nil
 local filled_cond = {}
 local spot_open = {}
 local spot_hist = {}
+local tok_mid_hist = {}
 
 local function num_param(params, key, fallback)
     local raw = params[key]
@@ -279,10 +282,46 @@ local function spot_vol3_bps(asset, now_ms)
     return ((hi - lo) / lo) * 10000.0
 end
 
+local function record_tok_mid(tok, now_ms, bb, ba)
+    if tok == nil or bb == nil or ba == nil or bb <= 0 or ba < bb then return end
+    local mid = 0.5 * (bb + ba)
+    local h = tok_mid_hist[tok]
+    if h == nil then h = {}; tok_mid_hist[tok] = h end
+    local n = #h
+    if n == 0 or (now_ms - h[n].t) >= 1000 then
+        h[n + 1] = { t = now_ms, p = mid }
+        if #h > 35 then table.remove(h, 1) end
+    else
+        h[n].p = mid
+    end
+end
+
+local function tok_mid_mad(tok, now_ms, win_ms)
+    local h = tok_mid_hist[tok]
+    if h == nil or #h < 3 then return 0.0 end
+    local cutoff = now_ms - win_ms
+    local prev = nil
+    local sum_d = 0.0
+    local cnt = 0
+    for i = 1, #h do
+        local pt = h[i]
+        if pt.t >= cutoff then
+            if prev ~= nil then
+                sum_d = sum_d + math.abs(pt.p - prev)
+                cnt = cnt + 1
+            end
+            prev = pt.p
+        end
+    end
+    if cnt < 2 then return 0.0 end
+    return sum_d / cnt
+end
+
 local function reset_slot(slot)
     if slot_seen ~= slot then
         filled_cond = {}
         spot_open = {}
+        tok_mid_hist = {}
         slot_seen = slot
     end
 end
@@ -315,13 +354,16 @@ function bk_evaluate()
     local assets_csv = str_param(params, "assets", "ALL")
     local min_tl = int_param_num(params, "min_tl", 155)
     local max_tl = int_param_num(params, "max_tl", 265)
-    local min_sop = num_param(params, "min_sop", 10.0)
+    local min_sop = num_param(params, "min_sop", 12.0)
     local min_imp = num_param(params, "min_imp", 5.0)
-    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.25)
-    local btc_align_bps = num_param(params, "btc_align_bps", 4.0)
-    local max_v3 = num_param(params, "max_v3", 220.0)
+    local min_r30 = num_param(params, "min_r30", 2.0)
+    local alt_sop_scale = num_param(params, "alt_sop_scale", 2.5)
+    local btc_align_bps = num_param(params, "btc_align_bps", 12.0)
+    local max_v3 = num_param(params, "max_v3", 85.0)
+    local min_snr = num_param(params, "min_snr", 0.0)
+    local max_tok_mad = num_param(params, "max_tok_mad", 0.025)
     local px_min = num_param(params, "px_min", 0.60)
-    local px_max = num_param(params, "px_max", 0.86)
+    local px_max = num_param(params, "px_max", 0.84)
     local max_spread = num_param(params, "max_spread", 0.015)
     local min_ask_depth = num_param(params, "min_ask_depth", 300.0)
 
@@ -330,6 +372,14 @@ function bk_evaluate()
     record_spot("BTC", now_ms)
     for _, m in ipairs(markets) do
         if m.asset ~= nil then record_spot(string.upper(tostring(m.asset)), now_ms) end
+        for _, tok in ipairs({ m.up_token, m.down_token }) do
+            if tok ~= nil then
+                local bk_m = bk.book(tok)
+                if bk_m ~= nil and bk_m.fresh == true then
+                    record_tok_mid(tok, now_ms, tonumber(bk_m.best_bid), tonumber(bk_m.best_ask))
+                end
+            end
+        end
     end
     local btc_sop = spot_from_open_bps("BTC")
 
@@ -348,13 +398,14 @@ function bk_evaluate()
                 local scale = (asset == "BTC") and 1.0 or alt_sop_scale
                 local req_sop = min_sop * scale
                 local req_imp = min_imp * scale
-                if sop ~= nil and v3 ~= nil and v3 <= max_v3 and math.abs(sop) >= req_sop then
+                local snr_ok = (min_snr <= 0.0) or ((math.abs(sop or 0.0) / math.max(v3 or 0.0, 10.0)) >= min_snr)
+                if sop ~= nil and v3 ~= nil and v3 <= max_v3 and math.abs(sop) >= req_sop and snr_ok then
                     local is_up = sop > 0
                     local dir_sign = is_up and 1.0 or -1.0
-                    local btc_ok = (asset == "BTC") or (btc_sop == nil) or ((btc_sop * dir_sign) >= btc_align_bps)
+                    local btc_ok = (asset == "BTC") or (btc_sop ~= nil and (btc_sop * dir_sign) >= btc_align_bps)
                     local r30 = spot_ret_bps(asset, now_ms, 30000) * dir_sign
                     local r60 = spot_ret_bps(asset, now_ms, 60000) * dir_sign
-                    if btc_ok and math.max(r30, r60) >= req_imp then
+                    if btc_ok and math.max(r30, r60) >= req_imp and r30 >= min_r30 then
                         local tok = is_up and market.up_token or market.down_token
                         if tok ~= nil then
                             local b = bk.book(tok)
@@ -364,6 +415,7 @@ function bk_evaluate()
                                 local ad = tonumber(b.ask_depth) or 0.0
                                 if bb ~= nil and ba ~= nil and bb > 0 and ba >= bb
                                     and (ba - bb) <= max_spread and ad >= min_ask_depth
+                                    and tok_mid_mad(tok, now_ms, 20000) <= max_tok_mad
                                 then
                                     if ba >= px_min and ba <= px_max then
                                         filled_cond[cid] = true
@@ -390,7 +442,7 @@ function bk_thesis_death(h)
     end
     local params = bk.params() or {}
     local td_min_tl = int_param_num(params, "td_min_tl", 25)
-    local td_rev_bps = num_param(params, "td_rev_bps", -8.0)
+    local td_rev_bps = num_param(params, "td_rev_bps", -2.0)
     local round = bk.round()
     if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < td_min_tl then
         return false

@@ -18,20 +18,25 @@
 //! and the retry schedule; this module only classifies whether a retry could
 //! ever help (`manual`).
 
-use alloy::primitives::Bytes;
+use alloy::primitives::{Bytes, keccak256};
 use alloy::providers::{Provider, ProviderBuilder};
 use alloy::rpc::types::Log;
 use alloy::signers::Signer as _;
 use alloy::signers::local::{LocalSigner, PrivateKeySigner};
 use alloy::sol_types::SolCall as _;
 use anyhow::Context as _;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE;
 use blitzkrieg_bk_contract::{RedemptionFailure, RedemptionRequest, RedemptionResult};
+use hmac::{Hmac, Mac as _};
 use polymarket_client_sdk_v2::ctf::Client as CtfClient;
 use polymarket_client_sdk_v2::ctf::types::{RedeemNegRiskRequest, RedeemPositionsRequest};
 use polymarket_client_sdk_v2::types::{Address, B256, U256};
 use polymarket_client_sdk_v2::{ContractConfig, POLYGON, contract_config};
 use rust_decimal::Decimal;
+use sha2::Sha256;
 use std::str::FromStr;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[allow(clippy::too_many_arguments)]
 mod sol_bindings {
@@ -82,13 +87,45 @@ mod sol_bindings {
             function redeemPositions(bytes32 conditionId, uint256[] calldata amounts) external;
         }
 
+        /// Polymarket Magic Link Proxy Wallet Factory (CallType: INVALID=0, CALL=1, DELEGATECALL=2).
+        #[sol(rpc)]
+        interface IProxyWalletFactory {
+            struct ProxyCall {
+                uint8 typeCode;
+                address to;
+                uint256 value;
+                bytes data;
+            }
+
+            function proxy(ProxyCall[] calldata calls) external payable returns (bytes[] memory returnValues);
+        }
+
         /// The collateral transfer a successful redemption emits. Decoded from the
         /// receipt so "the transaction mined" can be told apart from "the wallet
         /// was paid".
         event Transfer(address indexed from, address indexed to, uint256 value);
     }
 }
-use sol_bindings::{IConditionalTokens, IERC1155Positions, IGnosisSafe, INegRiskAdapter, Transfer};
+use sol_bindings::{
+    IConditionalTokens, IERC1155Positions, IGnosisSafe, INegRiskAdapter, IProxyWalletFactory,
+    Transfer,
+};
+
+/// Canonical Polymarket Proxy Wallet Factory on Polygon mainnet (Google/Magic Link wallets).
+pub const PROXY_WALLET_FACTORY_ADDRESS: &str = "0xaB45c5A4B0c941a2F231C04C3f49182e1A254052";
+/// `ProxyCall.typeCode` for a standard `CALL` (1 = CALL, 2 = DELEGATECALL).
+pub const PROXY_CALL_TYPE_CALL: u8 = 1;
+/// Default Polymarket Builder Relayer v2 endpoint (Option B gasless fallback).
+pub const DEFAULT_RELAYER_URL: &str = "https://relayer-v2.polymarket.com";
+pub const RELAYER_URL_VAR: &str = "POLYMARKET_RELAYER_URL";
+pub const BUILDER_API_KEY_VAR: &str = "POLYMARKET_BUILDER_API_KEY";
+pub const BUILDER_KEY_ALIAS_VAR: &str = "POLYMARKET_BUILDER_KEY";
+pub const BUILDER_SECRET_VAR: &str = "POLYMARKET_BUILDER_SECRET";
+pub const BUILDER_PASSPHRASE_VAR: &str = "POLYMARKET_BUILDER_PASSPHRASE";
+/// Canonical Polygon RelayHub address used by Polymarket Magic Link GSN-style proxy payloads.
+const POLYGON_RELAY_HUB: &str = "0xD216153c06E857cD7f7266770aF1d1C8b77eA691";
+const RELAYER_POLL_ATTEMPTS: usize = 20;
+const RELAYER_POLL_INTERVAL_MS: u64 = 2_000;
 
 /// Redemption is an extra on-chain subsystem, so it is opt-out by environment:
 /// an operator on a shared RPC or one who redeems by hand can switch it off.
@@ -184,6 +221,99 @@ pub fn encode_ctf_merge_calldata(collateral: Address, condition_id: B256, amount
         amount,
     };
     Bytes::from(call.abi_encode())
+}
+
+/// ABI-encode a single `CALL` batch through Polymarket's `ProxyWalletFactory::proxy`.
+pub fn encode_magic_proxy_calldata(target: Address, inner_calldata: Bytes) -> Bytes {
+    let call = IProxyWalletFactory::proxyCall {
+        calls: vec![IProxyWalletFactory::ProxyCall {
+            typeCode: PROXY_CALL_TYPE_CALL,
+            to: target,
+            value: U256::ZERO,
+            data: inner_calldata,
+        }],
+    };
+    Bytes::from(call.abi_encode())
+}
+
+/// Optional Polymarket Builder Relayer configuration (Option B gasless fallback).
+#[derive(Debug, Clone)]
+pub struct RelayerConfig {
+    pub url: String,
+    pub api_key: String,
+    pub secret: String,
+    pub passphrase: String,
+}
+
+impl RelayerConfig {
+    pub fn from_env() -> Option<Self> {
+        let url = std::env::var(RELAYER_URL_VAR)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_RELAYER_URL.to_string());
+        let api_key = std::env::var(BUILDER_API_KEY_VAR)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                std::env::var(BUILDER_KEY_ALIAS_VAR)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })?;
+        let secret = std::env::var(BUILDER_SECRET_VAR)
+            .ok()
+            .filter(|s| !s.trim().is_empty())?;
+        let passphrase = std::env::var(BUILDER_PASSPHRASE_VAR)
+            .ok()
+            .filter(|s| !s.trim().is_empty())?;
+        Some(Self {
+            url: url.trim().trim_end_matches('/').to_string(),
+            api_key: api_key.trim().to_string(),
+            secret: secret.trim().to_string(),
+            passphrase: passphrase.trim().to_string(),
+        })
+    }
+}
+
+/// Compute Polymarket Builder HMAC-SHA256 signature (`ts + method + path + body`).
+pub fn builder_hmac_signature(
+    secret_b64: &str,
+    timestamp: i64,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> Result<String, RedemptionFailure> {
+    let decoded = URL_SAFE
+        .decode(secret_b64)
+        .map_err(|e| manual(format!("invalid POLYMARKET_BUILDER_SECRET base64: {e}")))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&decoded)
+        .map_err(|e| manual(format!("invalid POLYMARKET_BUILDER_SECRET HMAC key: {e}")))?;
+    let msg = format!("{timestamp}{}{path}{body}", method.to_ascii_uppercase());
+    mac.update(msg.as_bytes());
+    Ok(URL_SAFE.encode(mac.finalize().into_bytes()))
+}
+
+/// Whether an Option A direct on-chain failure should automatically fall back to Option B
+/// (Polymarket Builder Relayer gasless submission). Permanent contract reverts such as
+/// "already redeemed" or "not resolved" never fall back.
+pub fn should_fallback_to_relayer(message: &str) -> bool {
+    if looks_permanent(message) {
+        return false;
+    }
+    let m = message.to_ascii_lowercase();
+    [
+        "insufficient funds",
+        "insufficient balance",
+        "zero pol",
+        "no pol",
+        "gas",
+        "rpc",
+        "timeout",
+        "connect",
+        "transient",
+        "does not respond as a gnosis safe",
+    ]
+    .iter()
+    .any(|k| m.contains(k))
 }
 
 impl RedeemConfig {
@@ -295,6 +425,284 @@ pub fn signer_from_env() -> anyhow::Result<PrivateKeySigner> {
 /// proxy wallet owned by `owner`. Fails closed to `manual: true` before sending
 /// any gas if `safe` is not a Gnosis Safe, `threshold != 1`, or `owner` is not
 /// an owner of `safe`.
+/// Option A (preferred): execute a call through Polymarket's Magic Link
+/// `ProxyWalletFactory::proxy` (`typeCode = 1`) using the EOA `signer`'s POL for gas.
+async fn exec_magic_proxy_call<P: Provider + Clone>(
+    provider: P,
+    proxy_wallet: Address,
+    target: Address,
+    calldata: Bytes,
+) -> Result<(B256, u64), RedemptionFailure> {
+    let factory_addr = Address::from_str(PROXY_WALLET_FACTORY_ADDRESS)
+        .map_err(|e| manual(format!("invalid ProxyWalletFactory address: {e}")))?;
+    let factory = IProxyWalletFactory::new(factory_addr, provider);
+    let calls = vec![IProxyWalletFactory::ProxyCall {
+        typeCode: PROXY_CALL_TYPE_CALL,
+        to: target,
+        value: U256::ZERO,
+        data: calldata,
+    }];
+    tracing::info!(
+        proxy = %proxy_wallet,
+        factory = %factory_addr,
+        target = %target,
+        "redeem: executing via Option A (ProxyWalletFactory::proxy)"
+    );
+    let pending = factory.proxy(calls).send().await.map_err(|e| {
+        let raw = e.to_string();
+        RedemptionFailure {
+            manual: looks_permanent(&raw),
+            message: format!(
+                "ProxyWalletFactory::proxy send failed: {}",
+                classify_message(&raw)
+            ),
+        }
+    })?;
+    let receipt = pending.get_receipt().await.map_err(|e| RedemptionFailure {
+        manual: false,
+        message: format!("ProxyWalletFactory::proxy receipt wait failed: {e}"),
+    })?;
+    if !receipt.status() {
+        return Err(RedemptionFailure {
+            manual: true,
+            message: format!(
+                "ProxyWalletFactory::proxy {:#x} reverted on-chain",
+                receipt.transaction_hash
+            ),
+        });
+    }
+    Ok((receipt.transaction_hash, receipt.block_number.unwrap_or(0)))
+}
+
+/// Build the Polymarket Relayer v2 GSN-style `rlx:` struct hash for Magic Link PROXY wallets.
+fn relayer_proxy_struct_hash(
+    from: Address,
+    to: Address,
+    data: &[u8],
+    relayer_fee: U256,
+    gas_price: U256,
+    gas_limit: U256,
+    nonce: U256,
+    relay_hub: Address,
+    proxy_wallet: Address,
+) -> B256 {
+    let mut preimage = Vec::with_capacity(4 + 20 + 20 + data.len() + 32 * 4 + 20 + 20);
+    preimage.extend_from_slice(b"rlx:");
+    preimage.extend_from_slice(from.as_slice());
+    preimage.extend_from_slice(to.as_slice());
+    preimage.extend_from_slice(data);
+    preimage.extend_from_slice(&relayer_fee.to_be_bytes::<32>());
+    preimage.extend_from_slice(&gas_price.to_be_bytes::<32>());
+    preimage.extend_from_slice(&gas_limit.to_be_bytes::<32>());
+    preimage.extend_from_slice(&nonce.to_be_bytes::<32>());
+    preimage.extend_from_slice(relay_hub.as_slice());
+    preimage.extend_from_slice(proxy_wallet.as_slice());
+    keccak256(&preimage)
+}
+
+/// Option B (fallback): submit a gasless Magic Link `PROXY` transaction through
+/// Polymarket Builder Relayer v2 (`GET /relay-payload`, `POST /submit`, poll `GET /transaction`).
+async fn exec_relayer_proxy_call<P: Provider + Clone>(
+    provider: P,
+    relayer: &RelayerConfig,
+    signer: &PrivateKeySigner,
+    proxy_wallet: Address,
+    target: Address,
+    inner_calldata: Bytes,
+) -> Result<(B256, u64), RedemptionFailure> {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| RedemptionFailure {
+            manual: false,
+            message: format!("relayer HTTP client init failed: {e}"),
+        })?;
+    let from = signer.address();
+    let factory_addr = Address::from_str(PROXY_WALLET_FACTORY_ADDRESS)
+        .map_err(|e| manual(format!("invalid ProxyWalletFactory address: {e}")))?;
+    let relay_hub = Address::from_str(POLYGON_RELAY_HUB)
+        .map_err(|e| manual(format!("invalid Polygon RelayHub address: {e}")))?;
+
+    let payload_url = format!("{}/relay-payload?address={from:#x}&type=PROXY", relayer.url);
+    let payload_resp: serde_json::Value = http
+        .get(&payload_url)
+        .send()
+        .await
+        .map_err(|e| RedemptionFailure {
+            manual: false,
+            message: format!("relayer /relay-payload request failed: {e}"),
+        })?
+        .error_for_status()
+        .map_err(|e| RedemptionFailure {
+            manual: false,
+            message: format!("relayer /relay-payload HTTP error: {e}"),
+        })?
+        .json()
+        .await
+        .map_err(|e| RedemptionFailure {
+            manual: false,
+            message: format!("relayer /relay-payload JSON parse failed: {e}"),
+        })?;
+    let nonce_str = payload_resp
+        .get("nonce")
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
+        .ok_or_else(|| RedemptionFailure {
+            manual: false,
+            message: format!("relayer /relay-payload missing nonce: {payload_resp}"),
+        })?;
+    let nonce = U256::from_str(&nonce_str).map_err(|e| RedemptionFailure {
+        manual: false,
+        message: format!("relayer nonce parse failed ({nonce_str}): {e}"),
+    })?;
+
+    let proxy_calldata = encode_magic_proxy_calldata(target, inner_calldata);
+    let gas_limit = U256::from(500_000u64);
+    let struct_hash = relayer_proxy_struct_hash(
+        from,
+        factory_addr,
+        proxy_calldata.as_ref(),
+        U256::ZERO,
+        U256::ZERO,
+        gas_limit,
+        nonce,
+        relay_hub,
+        proxy_wallet,
+    );
+    let sig = signer
+        .sign_message(struct_hash.as_slice())
+        .await
+        .map_err(|e| manual(format!("relayer proxy signature failed: {e}")))?;
+
+    let submit_path = "/submit";
+    let body = serde_json::json!({
+        "from": format!("{from:#x}"),
+        "to": format!("{factory_addr:#x}"),
+        "proxyWallet": format!("{proxy_wallet:#x}"),
+        "data": format!("{proxy_calldata:#x}"),
+        "nonce": nonce_str,
+        "signature": format!("{sig}"),
+        "signatureParams": {
+            "gasPrice": "0",
+            "gasLimit": gas_limit.to_string(),
+            "relayerFee": "0",
+            "relayHub": format!("{relay_hub:#x}"),
+            "nonce": nonce_str,
+        },
+        "type": "PROXY",
+    });
+    let body_str = serde_json::to_string(&body)
+        .map_err(|e| manual(format!("relayer JSON encode failed: {e}")))?;
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let builder_sig = builder_hmac_signature(&relayer.secret, ts, "POST", submit_path, &body_str)?;
+
+    tracing::info!(
+        proxy = %proxy_wallet,
+        target = %target,
+        nonce = %nonce_str,
+        "redeem: executing via Option B (Polymarket Builder Relayer v2)"
+    );
+    let submit_resp: serde_json::Value = http
+        .post(format!("{}{submit_path}", relayer.url))
+        .header("Content-Type", "application/json")
+        .header("POLY_BUILDER_API_KEY", &relayer.api_key)
+        .header("POLY_BUILDER_SIGNATURE", &builder_sig)
+        .header("POLY_BUILDER_TIMESTAMP", ts.to_string())
+        .header("POLY_BUILDER_PASSPHRASE", &relayer.passphrase)
+        .body(body_str)
+        .send()
+        .await
+        .map_err(|e| RedemptionFailure {
+            manual: false,
+            message: format!("relayer /submit request failed: {e}"),
+        })?
+        .error_for_status()
+        .map_err(|e| RedemptionFailure {
+            manual: false,
+            message: format!("relayer /submit HTTP error: {e}"),
+        })?
+        .json()
+        .await
+        .map_err(|e| RedemptionFailure {
+            manual: false,
+            message: format!("relayer /submit JSON parse failed: {e}"),
+        })?;
+
+    let mut tx_hash_opt = submit_resp
+        .get("transactionHash")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let tx_id = submit_resp
+        .get("transactionID")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    if tx_hash_opt.is_none() && !tx_id.is_empty() {
+        for _ in 0..RELAYER_POLL_ATTEMPTS {
+            tokio::time::sleep(Duration::from_millis(RELAYER_POLL_INTERVAL_MS)).await;
+            let poll_url = format!("{}/transaction?id={tx_id}", relayer.url);
+            let Ok(resp) = http.get(&poll_url).send().await else {
+                continue;
+            };
+            let Ok(json) = resp.json::<serde_json::Value>().await else {
+                continue;
+            };
+            let entry = json.as_array().and_then(|a| a.first()).unwrap_or(&json);
+            let state = entry.get("state").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(h) = entry
+                .get("transactionHash")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                tx_hash_opt = Some(h.to_string());
+                if matches!(state, "STATE_MINED" | "STATE_CONFIRMED") {
+                    break;
+                }
+            }
+            if matches!(state, "STATE_FAILED" | "STATE_INVALID") {
+                return Err(RedemptionFailure {
+                    manual: true,
+                    message: format!("relayer transaction {tx_id} ended in {state}: {entry}"),
+                });
+            }
+        }
+    }
+
+    let tx_hash_str = tx_hash_opt.ok_or_else(|| RedemptionFailure {
+        manual: false,
+        message: format!("relayer submission {tx_id} did not return a transactionHash yet"),
+    })?;
+    let tx_hash = B256::from_str(tx_hash_str.trim()).map_err(|e| RedemptionFailure {
+        manual: false,
+        message: format!("relayer returned invalid transactionHash ({tx_hash_str}): {e}"),
+    })?;
+    let receipt = provider
+        .get_transaction_receipt(tx_hash)
+        .await
+        .map_err(|e| RedemptionFailure {
+            manual: false,
+            message: format!("relayer receipt fetch failed for {tx_hash:#x}: {e}"),
+        })?
+        .ok_or_else(|| RedemptionFailure {
+            manual: false,
+            message: format!("relayer transaction {tx_hash:#x} receipt not available yet"),
+        })?;
+    if !receipt.status() {
+        return Err(RedemptionFailure {
+            manual: true,
+            message: format!("relayer transaction {tx_hash:#x} reverted on-chain"),
+        });
+    }
+    Ok((tx_hash, receipt.block_number.unwrap_or(0)))
+}
+
 async fn exec_safe_1of1_call<P: Provider + Clone>(
     provider: P,
     safe: Address,
@@ -302,23 +710,23 @@ async fn exec_safe_1of1_call<P: Provider + Clone>(
     target: Address,
     calldata: Bytes,
 ) -> Result<(B256, u64), RedemptionFailure> {
-    let safe_contract = IGnosisSafe::new(safe, provider);
+    let safe_contract = IGnosisSafe::new(safe, provider.clone());
     let threshold = match safe_contract.getThreshold().call().await {
         Ok(t) => t,
         Err(e) => {
             let raw = e.to_string();
-            let is_revert = raw.to_ascii_lowercase().contains("revert")
-                || raw.to_ascii_lowercase().contains("empty");
+            let lower = raw.to_ascii_lowercase();
+            let is_non_safe = lower.contains("revert") || lower.contains("empty");
+            if is_non_safe {
+                // Magic Link proxy wallets do not expose Gnosis Safe `getThreshold()`;
+                // proceed via Option A (direct `ProxyWalletFactory::proxy`).
+                return exec_magic_proxy_call(provider, safe, target, calldata).await;
+            }
             return Err(RedemptionFailure {
-                manual: is_revert,
+                manual: false,
                 message: format!(
-                    "holder {safe} does not respond as a Gnosis Safe (getThreshold failed: {}); {}",
+                    "holder {safe} does not respond as a Gnosis Safe (getThreshold failed: {}); transient RPC error — will retry",
                     classify_message(&raw),
-                    if is_revert {
-                        "redeem manually or use a Gnosis Safe / EOA wallet"
-                    } else {
-                        "transient RPC error — will retry"
-                    }
                 ),
             });
         }
@@ -428,7 +836,11 @@ pub async fn redeem_claim(config: &RedeemConfig, request: &RedemptionRequest) ->
         ));
     }
 
-    let provider = match ProviderBuilder::new().wallet(signer).connect(rpc_url).await {
+    let provider = match ProviderBuilder::new()
+        .wallet(signer.clone())
+        .connect(rpc_url)
+        .await
+    {
         Ok(p) => p,
         Err(e) => {
             return failed(RedemptionFailure {
@@ -532,11 +944,59 @@ pub async fn redeem_claim(config: &RedeemConfig, request: &RedemptionRequest) ->
                     encode_ctf_redeem_calldata(chain.collateral, condition_id),
                 )
             };
-            match exec_safe_1of1_call(client.provider().clone(), safe, owner, target, calldata)
-                .await
+            match exec_safe_1of1_call(
+                client.provider().clone(),
+                safe,
+                owner,
+                target,
+                calldata.clone(),
+            )
+            .await
             {
                 Ok(v) => v,
-                Err(f) => return failed(f),
+                Err(primary_err) => {
+                    if should_fallback_to_relayer(&primary_err.message) {
+                        if let Some(relayer) = RelayerConfig::from_env() {
+                            tracing::warn!(
+                                claim = %request.id,
+                                proxy = %safe,
+                                error = %primary_err.message,
+                                "redeem: Option A failed; falling back to Option B (Builder Relayer v2)"
+                            );
+                            match exec_relayer_proxy_call(
+                                client.provider().clone(),
+                                &relayer,
+                                &signer,
+                                safe,
+                                target,
+                                calldata,
+                            )
+                            .await
+                            {
+                                Ok(v) => v,
+                                Err(relayer_err) => {
+                                    return failed(RedemptionFailure {
+                                        manual: primary_err.manual && relayer_err.manual,
+                                        message: format!(
+                                            "Option A failed ({}) and Option B relayer fallback failed ({})",
+                                            primary_err.message, relayer_err.message
+                                        ),
+                                    });
+                                }
+                            }
+                        } else {
+                            return failed(RedemptionFailure {
+                                manual: primary_err.manual,
+                                message: format!(
+                                    "{} (Option B gasless fallback inactive: set {BUILDER_API_KEY_VAR}, {BUILDER_SECRET_VAR}, {BUILDER_PASSPHRASE_VAR} or fund signer with POL)",
+                                    primary_err.message
+                                ),
+                            });
+                        }
+                    } else {
+                        return failed(primary_err);
+                    }
+                }
             }
         }
     };
@@ -1060,5 +1520,53 @@ mod tests {
             &neg_data[..4],
             &INegRiskAdapter::redeemPositionsCall::SELECTOR
         );
+    }
+
+    #[test]
+    fn encodes_magic_proxy_factory_calldata_with_type_code_call() {
+        let target = addr(0x44);
+        let cond = B256::from([0x55; 32]);
+        let inner = encode_ctf_redeem_calldata(addr(0x11), cond);
+        let wrapped = encode_magic_proxy_calldata(target, inner.clone());
+        assert_eq!(&wrapped[..4], &IProxyWalletFactory::proxyCall::SELECTOR);
+        let decoded = IProxyWalletFactory::proxyCall::abi_decode(&wrapped).unwrap();
+        assert_eq!(decoded.calls.len(), 1);
+        assert_eq!(decoded.calls[0].typeCode, PROXY_CALL_TYPE_CALL);
+        assert_eq!(decoded.calls[0].to, target);
+        assert_eq!(decoded.calls[0].value, U256::ZERO);
+        assert_eq!(decoded.calls[0].data, inner);
+    }
+
+    #[test]
+    fn builder_hmac_signature_is_deterministic_url_safe_base64() {
+        let secret = URL_SAFE.encode(b"test-builder-secret-key-32-bytes");
+        let s1 = builder_hmac_signature(&secret, 1_700_000_000, "POST", "/submit", "{}").unwrap();
+        let s2 = builder_hmac_signature(&secret, 1_700_000_000, "post", "/submit", "{}").unwrap();
+        let s3 = builder_hmac_signature(&secret, 1_700_000_001, "POST", "/submit", "{}").unwrap();
+        assert_eq!(s1, s2);
+        assert_ne!(s1, s3);
+        assert!(!s1.contains("+") && !s1.contains("/"));
+    }
+
+    #[test]
+    fn relayer_fallback_triggers_only_on_gas_rpc_or_non_safe_errors() {
+        assert!(should_fallback_to_relayer(
+            "ProxyWalletFactory::proxy send failed: insufficient funds for gas * price + value"
+        ));
+        assert!(should_fallback_to_relayer(
+            "holder 0x123 does not respond as a Gnosis Safe (getThreshold failed: reverted)"
+        ));
+        assert!(should_fallback_to_relayer(
+            "RPC timeout while submitting tx"
+        ));
+        assert!(!should_fallback_to_relayer(
+            "execution reverted: condition not resolved"
+        ));
+        assert!(!should_fallback_to_relayer(
+            "execution reverted: already redeemed"
+        ));
+        assert!(!should_fallback_to_relayer(
+            "ERC1155: insufficient balance for transfer"
+        ));
     }
 }

@@ -933,8 +933,132 @@ impl Core {
             );
         }
 
-        // 3. Share-band deadlock check (exact VPS failure mode: max_shares=10 * 0.30 < min_shares=5).
+        // 3. LIVE-mode readiness & balance diagnostics (L3 hard checks + safe small-equity remediation).
         let effective_floor = min_shares.max(Decimal::from(5));
+        let ledger_snap = self.accounts.ledger_of(&acct_id).ok();
+        let venue_reported = ledger_snap.is_some_and(|l| l.venue_reported());
+        let cash_balance = ledger_snap.map(|l| l.balance()).unwrap_or(Decimal::ZERO);
+        let cash_available = ledger_snap.map(|l| l.available()).unwrap_or(Decimal::ZERO);
+        let account_equity = self.account_total_equity(&acct_id);
+        let opening_equity = acct.and_then(|a| a.opening_equity);
+        let size_pct_skips = self
+            .engine
+            .as_ref()
+            .map(|e| e.size_pct_skip_count())
+            .unwrap_or(0);
+
+        if self.config.mode == Mode::Live {
+            if let Some(sc) = self.last_self_check.as_ref()
+                && !sc.ok
+            {
+                let failed_items: Vec<String> = sc
+                    .items
+                    .iter()
+                    .filter(|i| !i.ok)
+                    .map(|i| format!("{}: {}", i.name, i.detail))
+                    .collect();
+                let detail = if failed_items.is_empty() {
+                    "交易所启动自检未通过，实盘开仓已暂停".to_string()
+                } else {
+                    format!("交易所实盘自检失败：{}", failed_items.join("；"))
+                };
+                push_item(
+                    &mut items,
+                    "live_self_check_failed",
+                    "account",
+                    "blocker",
+                    "实盘交易所自检未通过",
+                    detail,
+                    None,
+                );
+            }
+            if acct.is_some_and(|a| !a.credential_keys.loaded) && !venue_reported {
+                push_item(
+                    &mut items,
+                    "live_credentials_missing",
+                    "account",
+                    "blocker",
+                    "实盘凭证未加载",
+                    format!(
+                        "账户 `{account_id}` 处于 LIVE 模式但未检测到已加载的交易所凭证，无法签名下单，请在插件/凭证配置中检查私钥与 API 密钥"
+                    ),
+                    None,
+                );
+            } else if !venue_reported {
+                push_item(
+                    &mut items,
+                    "live_balance_unreported",
+                    "account",
+                    "blocker",
+                    "实盘钱包余额尚未同步",
+                    "尚未收到交易所真实 USDC 余额回报，请检查代理连通性、API 认证或合约授权（Allowance）".to_string(),
+                    None,
+                );
+            } else {
+                let min_lot_floor_usd = effective_floor * rust_decimal_macros::dec!(0.90);
+                if cash_available < min_lot_floor_usd && open_positions == 0 {
+                    push_item(
+                        &mut items,
+                        "live_balance_below_venue_min",
+                        "sizing",
+                        "blocker",
+                        "实盘可用余额低于交易所最低下单门槛",
+                        format!(
+                            "当前可用余额 ${cash_available:.2}，低于最低 {effective_floor} 股所需约 ${min_lot_floor_usd:.2}，无法构造合法实盘订单"
+                        ),
+                        None,
+                    );
+                }
+                if cash_balance > Decimal::ZERO
+                    && opening_equity.is_some_and(|oe| oe <= Decimal::ZERO)
+                {
+                    push_item(
+                        &mut items,
+                        "live_opening_equity_zero",
+                        "ledger",
+                        "warn",
+                        "期初本金锚点为 0（等待下拍余额同步自动校准）",
+                        format!(
+                            "当前余额 ${cash_balance:.2} 但期初本金记录为 0，内核将在下一次余额同步时自动校准为当前真实本金"
+                        ),
+                        None,
+                    );
+                }
+            }
+        }
+
+        // 3b. Share-band & small-equity sizing deadlock checks.
+        let min_lot_92_usd = effective_floor * rust_decimal_macros::dec!(0.92);
+        if size_pct > Decimal::ZERO && account_equity > Decimal::ZERO {
+            let budget_usd = account_equity * size_pct / Decimal::ONE_HUNDRED;
+            if budget_usd < min_lot_92_usd {
+                let fix = if account_equity >= rust_decimal_macros::dec!(18.50) {
+                    Some((
+                        "fix_small_equity_sizing",
+                        "一键适配小资金定寸（25% 权益 + $6 单笔硬顶）",
+                    ))
+                } else {
+                    None
+                };
+                push_item(
+                    &mut items,
+                    "live_small_equity_sizing_deadlock",
+                    "sizing",
+                    "blocker",
+                    "小资金按比例定寸低于最低 5 股门槛（静默跳过）",
+                    format!(
+                        "当前账户权益 ${account_equity:.2} × 单笔占比 {size_pct}% = 预算 ${budget_usd:.2} < 最低 {effective_floor} 股成本约 ${min_lot_92_usd:.2}（已静默跳过 {size_pct_skips} 次信号）；{}",
+                        if fix.is_some() {
+                            "可点击一键适配为 25% 权益 + $6 单笔硬顶以安全满足最低 5 股门槛"
+                        } else {
+                            "建议充值至 $20 以上或按最低 5 股成本调整单笔权益占比"
+                        }
+                    ),
+                    fix,
+                );
+            }
+        }
+
         if max_shares > Decimal::ZERO && max_shares < min_shares {
             push_item(
                 &mut items,
@@ -1852,5 +1976,99 @@ mod diagnostics_view_tests {
             .expect("must flag 900s round mismatch under LowSpec auto_route");
         assert_eq!(mismatch["severity"], "blocker");
         assert_eq!(mismatch["fixAction"]["kind"], "switch_round_5m");
+    }
+
+    #[test]
+    fn live_opening_equity_never_latches_zero_and_self_heals_principal() {
+        let mut cfg = CoreConfig {
+            mode: Mode::Live,
+            ..Default::default()
+        };
+        cfg.default_round_duration_sec = 300;
+        let mut core = Core::new(cfg);
+
+        // Initial $0 balance sync must NOT lock opening_equity = 0.
+        core.realign_venue_cash("polymarket", Decimal::ZERO);
+        assert_eq!(
+            core.accounts
+                .account(&crate::model::default_account_id())
+                .and_then(|a| a.opening_equity),
+            None
+        );
+
+        // First positive deposit/sync ($20.97) anchors opening_equity = 20.97 -> PnL = 0.00.
+        core.fold_venue_free("polymarket", dec!(20.97));
+        let views = core.account_views(1_000_000);
+        assert_eq!(views[0].balance, dec!(20.97));
+        assert_eq!(views[0].cumulative_net_pnl, Some(Decimal::ZERO));
+
+        // Simulate legacy corrupted opening_equity = Some(0) in SQLite: next fold auto-heals!
+        core.accounts
+            .account_mut(&crate::model::default_account_id())
+            .unwrap()
+            .opening_equity = Some(Decimal::ZERO);
+        core.fold_venue_free("polymarket", dec!(20.97));
+        let healed = core.account_views(1_000_001);
+        assert_eq!(
+            healed[0].cumulative_net_pnl,
+            Some(Decimal::ZERO),
+            "corrupted zero opening_equity must auto-heal to venue balance so principal is not phantom PnL"
+        );
+    }
+
+    #[test]
+    fn live_diagnostics_detects_small_equity_sizing_deadlock_and_offers_safe_fix() {
+        let mut cfg = CoreConfig {
+            mode: Mode::Live,
+            min_shares: dec!(5),
+            max_shares: dec!(100_000),
+            size_pct: dec!(10),
+            low_spec_mode: true,
+            ..Default::default()
+        };
+        cfg.default_round_duration_sec = 300;
+        let mut core = Core::new(cfg);
+        core.accounts
+            .set_assets(
+                &crate::model::default_account_id(),
+                crate::risk::account_store::default_trading_assets(),
+                1,
+            )
+            .unwrap();
+        core.spot_panic_guard.set_auto_route(true);
+
+        // Before balance sync -> live_credentials_missing or live_balance_unreported blocker.
+        let pre = core.diagnostics_view("default", 1_000_000);
+        let pre_items = pre["items"].as_array().expect("items");
+        assert!(
+            pre_items
+                .iter()
+                .any(|i| i["code"] == "live_credentials_missing"
+                    || i["code"] == "live_balance_unreported"),
+            "must flag unreported live balance before first sync: {pre_items:?}"
+        );
+
+        // Sync $20.97 real wallet balance -> 10% = $2.10 < $4.60 min lot -> small equity deadlock!
+        core.fold_venue_free("polymarket", dec!(20.97));
+        let diag = core.diagnostics_view("default", 1_000_001);
+        let items = diag["items"].as_array().expect("items");
+        let small_eq = items
+            .iter()
+            .find(|i| i["code"] == "live_small_equity_sizing_deadlock")
+            .expect("must detect $20.97 * 10% < 5-share floor deadlock");
+        assert_eq!(small_eq["severity"], "blocker");
+        assert_eq!(small_eq["fixAction"]["kind"], "fix_small_equity_sizing");
+        assert_eq!(small_eq["fixAction"]["safeLevel"], "L2_CONFIRM");
+
+        // After applying 25% sizing ($5.24 >= $4.60), the deadlock clears.
+        core.config.size_pct = dec!(25);
+        let fixed = core.diagnostics_view("default", 1_000_002);
+        let fixed_items = fixed["items"].as_array().expect("items");
+        assert!(
+            !fixed_items
+                .iter()
+                .any(|i| i["code"] == "live_small_equity_sizing_deadlock"),
+            "small-equity deadlock must clear after 25% sizing: {fixed_items:?}"
+        );
     }
 }

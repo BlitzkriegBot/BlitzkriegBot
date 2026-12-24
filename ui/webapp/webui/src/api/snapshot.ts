@@ -65,6 +65,7 @@ export interface StrategyStatsRow {
 
 export type DiagnosticFixKind =
   | 'fix_share_band'
+  | 'fix_small_equity_sizing'
   | 'seed_default_assets'
   | 'enable_auto_route'
   | 'enable_trading'

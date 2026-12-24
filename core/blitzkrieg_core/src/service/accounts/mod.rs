@@ -129,21 +129,17 @@ impl Core {
             // the seeding report matched the book, and the next real delta
             // was then judged against nothing.
             self.report_venue_cash_move(venue, &target, previous, b, ts);
-            // issue 1046: record the venue's first reported equity as this
-            // account's opening equity — exactly once, never overwritten by
-            // later reports. Persisted to the account file and mirrored into
-            // runtime so `LEDGER_BALANCE` can compute cumulative net PnL.
-            if self
+            // Record the venue's first POSITIVE reported equity as this account's
+            // opening equity — write-once for positive principals. Never anchor
+            // on $0 (pre-deposit or initial boot zero), and auto-repair an
+            // already-corrupted `opening_equity <= 0` row on the first positive
+            // balance sync so principal is never misreported as phantom profit.
+            let opening_unanchored = self
                 .accounts
                 .account(&target)
                 .and_then(|a| a.opening_equity)
-                .is_none()
-                && let Some(store) = self.store.as_deref()
-            {
-                // Opening equity is TOTAL equity (venue cash + open position cost
-                // basis), not bare cash. Anchoring to bare cash while positions are
-                // open omits the deployed principal and fabricates phantom profit
-                // equal to the position cost as soon as those positions close.
+                .is_none_or(|oe| oe <= Decimal::ZERO);
+            if opening_unanchored {
                 let open_cost: Decimal = self
                     .positions
                     .open_positions()
@@ -152,14 +148,27 @@ impl Core {
                     .map(|p| p.cost_usd)
                     .sum();
                 let opening_eq = b + open_cost;
-                if let Err(e) = store.save_account_opening_equity(target.as_str(), opening_eq, ts) {
-                    tracing::warn!(
-                        account = %target.as_str(),
-                        %e,
-                        "failed to persist opening equity"
-                    );
-                } else if let Some(a) = self.accounts.account_mut(&target) {
-                    a.opening_equity = Some(opening_eq);
+                if opening_eq > Decimal::ZERO {
+                    let persisted_ok = match self.store.as_deref() {
+                        Some(store) => {
+                            if let Err(e) =
+                                store.save_account_opening_equity(target.as_str(), opening_eq, ts)
+                            {
+                                tracing::warn!(
+                                    account = %target.as_str(),
+                                    %e,
+                                    "failed to persist opening equity"
+                                );
+                                false
+                            } else {
+                                true
+                            }
+                        }
+                        None => true,
+                    };
+                    if persisted_ok && let Some(a) = self.accounts.account_mut(&target) {
+                        a.opening_equity = Some(opening_eq);
+                    }
                 }
             }
             if previous != b {
@@ -550,11 +559,12 @@ impl Core {
             (ledger.balance(), ledger.reserved(), ledger.venue_reported());
         let needs_reanchor = !venue_reported
             || (self.config.mode == Mode::Live
+                && free > Decimal::ZERO
                 && self
                     .accounts
                     .account(&target)
                     .and_then(|a| a.opening_equity)
-                    .is_none());
+                    .is_none_or(|oe| oe <= Decimal::ZERO));
         if reserved == Decimal::ZERO {
             if needs_reanchor || balance != free {
                 self.realign_venue_cash(venue, free);

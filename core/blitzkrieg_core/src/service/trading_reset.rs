@@ -475,11 +475,13 @@ impl Core {
         };
         if let Some(store) = self.store.as_deref() {
             let scope = crate::store::AccountScope::new(&account_id);
-            if let Err(e) = store.put_setting(scope, "quant.peak_equity_usd", peak_val.as_deref()) {
+            let peak_key = crate::service::peak_equity_setting_key(self.config.mode);
+            if let Err(e) = store.put_setting(scope, peak_key, peak_val.as_deref()) {
                 tracing::warn!(
                     account = %account_id,
+                    key = peak_key,
                     error = ?e,
-                    "quant.peak_equity_usd reset persistence failed"
+                    "quant peak equity reset persistence failed"
                 );
             }
         }

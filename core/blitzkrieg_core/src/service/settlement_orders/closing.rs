@@ -660,15 +660,15 @@ impl Core {
                 self.account_peak_equity.insert(acct, total_equity);
                 if let Some(store) = self.store.as_deref() {
                     let scope = crate::store::AccountScope::new(&closed.account_id);
-                    if let Err(e) = store.put_setting(
-                        scope,
-                        "quant.peak_equity_usd",
-                        Some(&total_equity.to_string()),
-                    ) {
+                    let peak_key = crate::service::peak_equity_setting_key(self.config.mode);
+                    if let Err(e) =
+                        store.put_setting(scope, peak_key, Some(&total_equity.to_string()))
+                    {
                         tracing::warn!(
                             account = %closed.account_id,
+                            key = peak_key,
                             error = ?e,
-                            "quant.peak_equity_usd persistence failed"
+                            "quant peak equity persistence failed"
                         );
                     }
                 }
@@ -684,11 +684,11 @@ impl Core {
         if let Ok(json) = serde_json::to_string(&state) {
             let default_acct = blitzkrieg_market_api::default_account_id();
             let scope = crate::store::AccountScope::new(&default_acct);
-            if let Err(e) = store.put_setting(
-                scope,
+            let key = crate::service::mode_scoped_setting_key(
                 crate::fair_value::FAIR_VALUE_CALIBRATION_SETTING,
-                Some(&json),
-            ) {
+                self.config.mode,
+            );
+            if let Err(e) = store.put_setting(scope, &key, Some(&json)) {
                 tracing::warn!(
                     error = ?e,
                     "fair_value calibration persistence failed"
@@ -734,11 +734,11 @@ impl Core {
         if let Some(store) = self.store.as_deref() {
             let default_acct = blitzkrieg_market_api::default_account_id();
             let scope = crate::store::AccountScope::new(&default_acct);
-            match store.put_setting(
-                scope,
+            let key = crate::service::mode_scoped_setting_key(
                 crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING,
-                Some(&json),
-            ) {
+                self.config.mode,
+            );
+            match store.put_setting(scope, &key, Some(&json)) {
                 Ok(crate::store::WriteOutcome::Persisted) => Ok(true),
                 Ok(crate::store::WriteOutcome::MemoryOnly { reason }) => Err(format!(
                     "lifecycle graveyard store refused durable write ({reason:?})"
@@ -775,9 +775,11 @@ impl Core {
         if let Ok(json) = serde_json::to_string(&state) {
             let default_acct = blitzkrieg_market_api::default_account_id();
             let scope = crate::store::AccountScope::new(&default_acct);
-            if let Err(e) =
-                store.put_setting(scope, crate::sre::REALIZED_SLIPPAGE_SETTING, Some(&json))
-            {
+            let key = crate::service::mode_scoped_setting_key(
+                crate::sre::REALIZED_SLIPPAGE_SETTING,
+                self.config.mode,
+            );
+            if let Err(e) = store.put_setting(scope, &key, Some(&json)) {
                 tracing::warn!(
                     error = ?e,
                     "realized slippage persistence failed"
@@ -794,8 +796,11 @@ impl Core {
         if let Ok(json) = serde_json::to_string(&state) {
             let default_acct = blitzkrieg_market_api::default_account_id();
             let scope = crate::store::AccountScope::new(&default_acct);
-            if let Err(e) = store.put_setting(scope, crate::sre::MAKER_MARKOUT_SETTING, Some(&json))
-            {
+            let key = crate::service::mode_scoped_setting_key(
+                crate::sre::MAKER_MARKOUT_SETTING,
+                self.config.mode,
+            );
+            if let Err(e) = store.put_setting(scope, &key, Some(&json)) {
                 tracing::warn!(
                     error = ?e,
                     "maker markout persistence failed"

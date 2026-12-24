@@ -999,7 +999,9 @@ impl Core {
             self.rebuild_account_scopes(id, &requested, &held)
         };
         for name in &new_names {
-            self.lifecycle_registry.admit(name);
+            if crate::lifecycle_gate::is_mined_strategy(name) {
+                self.lifecycle_registry.admit(name);
+            }
         }
         tracing::info!(
             target: "risk",

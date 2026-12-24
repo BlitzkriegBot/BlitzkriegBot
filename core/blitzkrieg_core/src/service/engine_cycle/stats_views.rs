@@ -1092,6 +1092,35 @@ impl Core {
             }
         }
 
+        // 3c. Drawdown high-water throttle visibility: surface when peak equity
+        // is actively compressing order size (`dd_scale < 1.0`) so small-equity
+        // LIVE accounts never silently deadlock on stale or post-withdrawal peaks.
+        if account_equity > Decimal::ZERO
+            && let Some(&peak_eq) = self.account_peak_equity.get(account_id)
+            && peak_eq > account_equity
+        {
+            let dd_scale = crate::fair_value::drawdown_size_scale(peak_eq, account_equity);
+            if dd_scale < Decimal::ONE {
+                let dd_pct = ((peak_eq - account_equity) * Decimal::ONE_HUNDRED) / peak_eq;
+                let sev = if dd_scale <= rust_decimal_macros::dec!(0.25) {
+                    "blocker"
+                } else {
+                    "warn"
+                };
+                push_item(
+                    &mut items,
+                    "drawdown_throttle_active",
+                    "sizing",
+                    sev,
+                    "回撤缩仓正在压缩开仓份额",
+                    format!(
+                        "当前权益 ${account_equity:.2} 低于记录高点 ${peak_eq:.2}（回撤 {dd_pct:.1}%），回撤系数 dd_scale={dd_scale}；若为提现或旧模拟盘残留高点，请重置高点或补充资金"
+                    ),
+                    None,
+                );
+            }
+        }
+
         // 4. Round-family mismatch check (especially fatal on LowSpec soft-unload).
         let has_5m_strategies = enabled_strategies.iter().any(|s| {
             s.contains("_5m_")
@@ -2070,5 +2099,87 @@ mod diagnostics_view_tests {
                 .any(|i| i["code"] == "live_small_equity_sizing_deadlock"),
             "small-equity deadlock must clear after 25% sizing: {fixed_items:?}"
         );
+    }
+
+    #[test]
+    fn live_boot_ignores_dry_peak_equity_setting_and_surfaces_drawdown_throttle() {
+        let dir = std::env::temp_dir().join(format!(
+            "bk-live-dd-iso-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("live-dd-isolation.sqlite");
+
+        // Simulate a prior DRY session persisting a $1,130.36 high-water equity
+        // and a DRY-mode retired/probation strategy lifecycle entry.
+        let store = crate::store::SqliteStore::open(&db_path).expect("open sqlite store");
+        let default_id = crate::model::default_account_id();
+        let default_scope = crate::store::AccountScope::new(&default_id);
+        crate::store::StoreApi::put_setting(
+            &store,
+            default_scope,
+            "quant.peak_equity_usd",
+            Some("1130.36"),
+        )
+        .expect("seed dry peak");
+        let mut dry_reg = crate::lifecycle_gate::StrategyLifecycleRegistry::new(
+            crate::lifecycle_gate::LifecycleGateConfig::default(),
+        );
+        dry_reg.blacklist_strategy(
+            "custom_dry_loser",
+            Some("dry_mode_test_retire"),
+            1_700_000_000_000,
+        );
+        let dry_lc = dry_reg.export_persistence_state();
+        crate::store::StoreApi::put_setting(
+            &store,
+            default_scope,
+            crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING,
+            Some(&serde_json::to_string(&dry_lc).expect("serialize dry lc")),
+        )
+        .expect("seed dry lifecycle");
+        drop(store);
+
+        // Boot a LIVE core against the same SQLite DB with a $20.96 real wallet.
+        let mut live_core = Core::new(CoreConfig {
+            mode: Mode::Live,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        live_core.accounts.seed_all(dec!(20.96));
+        live_core
+            .open_account_risk_db(&db_path)
+            .expect("open live risk db");
+        assert!(
+            !live_core.account_peak_equity.contains_key("default"),
+            "LIVE mode must ignore DRY quant.peak_equity_usd rather than inheriting phantom 98% drawdown"
+        );
+        assert_eq!(
+            live_core
+                .lifecycle_registry
+                .active_size_scale("custom_dry_loser"),
+            Decimal::ONE,
+            "LIVE mode must not inherit DRY-mode Retired graveyard state"
+        );
+
+        // When LIVE genuinely has a high-water peak above current equity, diagnostics surfaces it.
+        live_core
+            .account_peak_equity
+            .insert("default".to_string(), dec!(100.00));
+        let diag = live_core.diagnostics_view("default", 1_000_000);
+        let items = diag["items"].as_array().expect("items array");
+        assert!(
+            items
+                .iter()
+                .any(|i| i["code"] == "drawdown_throttle_active"),
+            "active drawdown throttle must surface in diagnostics, got: {items:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

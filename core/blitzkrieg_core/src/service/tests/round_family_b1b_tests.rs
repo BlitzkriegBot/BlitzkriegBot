@@ -76,7 +76,7 @@ fn family_core(families: &[(&str, &str, i64)]) -> Core {
         down_token_id: down.into(),
         up_price: dec!(0.6),
         down_price: dec!(0.4),
-        expires_at_ms: now / 1000 / dur * dur + dur * 1000,
+        expires_at_ms: (now / 1000 / dur + 1) * dur * 1000,
         round_slot: now / 1000 / dur,
         round_duration_sec: dur,
         archive_verdict: false,

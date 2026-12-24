@@ -499,3 +499,199 @@ fn unified_seven_pair_strategy_enforces_btc_macro_alignment_on_altcoins() {
         "expected unified strategy to fire on DOGE once BTC aligns: {cands:?}"
     );
 }
+
+#[test]
+fn thin_book_spread_5m_maker_blocks_whipsaw_falling_and_high_price_books() {
+    let mut a = load_optional_adapter("thin_book_spread_5m_maker")
+        .expect("thin_book_spread_5m_maker must load");
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("BTC", exp), make_market("BNB", exp)];
+    let ts0 = BASE_MS + 100_000; // tl = 200s
+    a.on_round(SLOT, 200, ts0);
+
+    let mut books = HashMap::new();
+    let set_pair = |books: &mut HashMap<String, OrderbookSnapshot>,
+                    asset_lc: &str,
+                    bid: Decimal,
+                    ask: Decimal,
+                    ts: i64| {
+        books.insert(
+            format!("tok-{asset_lc}-up"),
+            make_book(&format!("tok-{asset_lc}-up"), bid, ask, ts),
+        );
+        books.insert(
+            format!("tok-{asset_lc}-down"),
+            make_book(
+                &format!("tok-{asset_lc}-down"),
+                Decimal::ONE - ask,
+                Decimal::ONE - bid,
+                ts,
+            ),
+        );
+    };
+    a.on_spot("BTC:RAW", dec!(100_000.00), ts0);
+    a.on_spot("BNB:RAW", dec!(600.00), ts0);
+    set_pair(&mut books, "btc", dec!(0.50), dec!(0.51), ts0);
+    set_pair(&mut books, "bnb", dec!(0.50), dec!(0.52), ts0);
+    feed_books(&mut a, &books, ts0);
+    let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 200, ts0, &|t| {
+        books.get(t).cloned()
+    }));
+
+    // Seed 30s-ago spot baseline at tl=150s so r30 is well-defined and spot drift is calm (v3 <= 35 bps).
+    let ts_pre = BASE_MS + 150_000; // tl = 150s
+    a.on_spot("BTC:RAW", dec!(100_050.00), ts_pre);
+    a.on_spot("BNB:RAW", dec!(600.60), ts_pre); // +10 bps
+    set_pair(&mut books, "bnb", dec!(0.82), dec!(0.84), ts_pre);
+    feed_books(&mut a, &books, ts_pre);
+    let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 150, ts_pre, &|t| {
+        books.get(t).cloned()
+    }));
+
+    // 1) Whipsaw BNB book (step jumps of 5c -> MAD > 0.015) must block passive Maker entry.
+    for (i, (bid, ask)) in [
+        (dec!(0.78), dec!(0.80)),
+        (dec!(0.86), dec!(0.88)),
+        (dec!(0.81), dec!(0.83)),
+        (dec!(0.85), dec!(0.87)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ts = BASE_MS + 180_000 + (i as i64) * 2_000; // tl = 120..114s
+        let tl = (exp - ts) / 1_000;
+        a.on_spot("BTC:RAW", dec!(100_090.00), ts); // +9 bps >= 6
+        a.on_spot("BNB:RAW", dec!(600.90), ts); // +15 bps >= max(10, 3*4=12)
+        set_pair(&mut books, "bnb", bid, ask, ts);
+        feed_books(&mut a, &books, ts);
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, tl, ts, &|t| {
+            books.get(t).cloned()
+        }));
+        assert!(
+            cands.is_empty(),
+            "whipsaw BNB book (step {i}, MAD >= 0.015) must block thin_book_spread_5m_maker, got {cands:?}"
+        );
+    }
+
+    // 2) Fresh round: calm steady BNB book (MAD < 0.015), calm 180s spot baseline (vol30 = 3.75 bps -> req_sop = 11.25 bps),
+    //    valid quote at 0.85 fires inside-spread Maker BUY, and -5 bps reversal triggers thesis_death_exit.
+    let slot2 = SLOT + 1;
+    let exp2 = exp + 300_000;
+    let markets2 = vec![make_market("BTC", exp2), make_market("BNB", exp2)];
+    a.on_round(slot2, 240, exp + 60_000);
+    for offset_ms in [60_000i64, 90_000, 120_000] {
+        let ts = exp + offset_ms;
+        let tl = (exp2 - ts) / 1_000;
+        a.on_spot("BTC:RAW", dec!(100_000.00), ts);
+        a.on_spot("BNB:RAW", dec!(600.00), ts);
+        set_pair(&mut books, "btc", dec!(0.50), dec!(0.51), ts);
+        set_pair(&mut books, "bnb", dec!(0.83), dec!(0.85), ts);
+        feed_books(&mut a, &books, ts);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets2, slot2, tl, ts, &|t| {
+            books.get(t).cloned()
+        }));
+    }
+
+    // Build 3 calm book samples (1c gentle rise, MAD < 0.015) before entering window.
+    for (i, (bid, ask)) in [
+        (dec!(0.83), dec!(0.85)),
+        (dec!(0.84), dec!(0.86)),
+        (dec!(0.84), dec!(0.86)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ts = exp + 150_000 + (i as i64) * 2_000; // tl = 150..146s (outside max_tl=140s)
+        let tl = (exp2 - ts) / 1_000;
+        a.on_spot("BTC:RAW", dec!(100_020.00), ts);
+        a.on_spot("BNB:RAW", dec!(600.18), ts); // +3 bps
+        set_pair(&mut books, "bnb", bid, ask, ts);
+        feed_books(&mut a, &books, ts);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets2, slot2, tl, ts, &|t| {
+            books.get(t).cloned()
+        }));
+    }
+
+    // Valid calm quote inside [0.80, 0.89] (best_bid=0.84, best_ask=0.86 -> qpx=0.85) fires!
+    let ts_ok = exp + 185_000; // tl = 115s
+    a.on_spot("BTC:RAW", dec!(100_090.00), ts_ok); // +9 bps >= 6
+    a.on_spot("BNB:RAW", dec!(600.90), ts_ok); // +15 bps >= req_sop=11.25 bps, r30=+12 bps >= 0, v3=15 <= 35
+    set_pair(&mut books, "bnb", dec!(0.84), dec!(0.86), ts_ok);
+    feed_books(&mut a, &books, ts_ok);
+    let cands_ok = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 115, ts_ok, &|t| {
+        books.get(t).cloned()
+    }));
+    assert_eq!(
+        cands_ok.len(),
+        1,
+        "calm thin-book BNB setup must fire inside-spread Maker quote, got {cands_ok:?}"
+    );
+    assert_eq!(cands_ok[0].token_id, "tok-bnb-up");
+    assert_eq!(cands_ok[0].price, dec!(0.85));
+
+    // Prompt -5 bps spot reversal (<= td_rev_bps=-4.0) triggers thesis_death_exit.
+    let held = vec![HeldPosition {
+        strategy: "thin_book_spread_5m_maker".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-bnb".into(),
+        token_id: "tok-bnb-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.85".into(),
+        round_slot: slot2,
+    }];
+    let ts_rev = exp + 210_000; // tl = 90s >= 25s
+    a.on_spot("BNB:RAW", dec!(599.70), ts_rev); // -5 bps <= -4.0
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets2, slot2, 90, ts_rev, &|t| books.get(t).cloned())
+            .with_positions(&held),
+    );
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-bnb-up"),
+        "expected prompt thesis_death_exit at -5 bps (<= -4.0), got {exits:?}"
+    );
+
+    // 3) Fresh calm round at 0.89/0.91 (qpx = 0.90 > px_max = 0.89) must be blocked.
+    let slot3 = SLOT + 2;
+    let exp3 = exp2 + 300_000;
+    let markets3 = vec![make_market("BTC", exp3), make_market("BNB", exp3)];
+    a.on_round(slot3, 240, exp2 + 60_000);
+    for offset_ms in [60_000i64, 90_000, 120_000] {
+        let ts = exp2 + offset_ms;
+        let tl = (exp3 - ts) / 1_000;
+        a.on_spot("BTC:RAW", dec!(100_000.00), ts);
+        a.on_spot("BNB:RAW", dec!(600.00), ts);
+        set_pair(&mut books, "btc", dec!(0.50), dec!(0.51), ts);
+        set_pair(&mut books, "bnb", dec!(0.89), dec!(0.91), ts);
+        feed_books(&mut a, &books, ts);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets3, slot3, tl, ts, &|t| {
+            books.get(t).cloned()
+        }));
+    }
+    for i in 0..3 {
+        let ts = exp2 + 150_000 + i * 2_000;
+        let tl = (exp3 - ts) / 1_000;
+        a.on_spot("BTC:RAW", dec!(100_020.00), ts);
+        a.on_spot("BNB:RAW", dec!(600.18), ts);
+        set_pair(&mut books, "bnb", dec!(0.89), dec!(0.91), ts);
+        feed_books(&mut a, &books, ts);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets3, slot3, tl, ts, &|t| {
+            books.get(t).cloned()
+        }));
+    }
+    let ts_hi = exp2 + 185_000;
+    a.on_spot("BTC:RAW", dec!(100_090.00), ts_hi);
+    a.on_spot("BNB:RAW", dec!(600.90), ts_hi);
+    set_pair(&mut books, "bnb", dec!(0.89), dec!(0.91), ts_hi);
+    feed_books(&mut a, &books, ts_hi);
+    let cands_hi = a.find_candidates(&StrategyCtx::new(&markets3, slot3, 115, ts_hi, &|t| {
+        books.get(t).cloned()
+    }));
+    assert!(
+        cands_hi.is_empty(),
+        "qpx 0.90 > px_max=0.89 must be blocked even on calm book, got {cands_hi:?}"
+    );
+}

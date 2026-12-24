@@ -577,6 +577,61 @@ impl Core {
                     );
                 }
             }
+            // Self-heal poisoned LIVE peak equity on a flat book: when no orders are
+            // reserved and no positions are open, a stored peak above
+            // `max(opening_equity, free) + positive_realized_pnl` can only come from
+            // prior double-counting or stale state, not genuine trading profits.
+            if self.config.mode == Mode::Live && free > Decimal::ZERO {
+                let has_open = self
+                    .positions
+                    .open_positions()
+                    .iter()
+                    .any(|p| p.account_id == target && p.shares > Decimal::ZERO);
+                if !has_open {
+                    let acct_key = target.as_str().to_string();
+                    let opening = self
+                        .accounts
+                        .account(&target)
+                        .and_then(|a| a.opening_equity)
+                        .filter(|oe| *oe > Decimal::ZERO);
+                    let anchor = opening.map_or(free, |oe| oe.max(free));
+                    let realized_pos: Decimal = self
+                        .positions
+                        .closed_positions()
+                        .iter()
+                        .filter(|p| p.account_id == target && p.net_pnl_usd > Decimal::ZERO)
+                        .map(|p| p.net_pnl_usd)
+                        .sum();
+                    if let Some(&peak) = self.account_peak_equity.get(&acct_key)
+                        && peak > anchor + realized_pos
+                    {
+                        tracing::warn!(
+                            account = %target,
+                            stale_peak = %peak,
+                            reanchored_peak = %free,
+                            anchor = %anchor,
+                            realized_pos = %realized_pos,
+                            "self-healing poisoned LIVE peak equity on flat venue balance sync"
+                        );
+                        self.account_peak_equity.insert(acct_key, free);
+                        if let Some(store) = self.store.as_deref() {
+                            let scope = crate::store::AccountScope::new(&target);
+                            let peak_key =
+                                crate::service::peak_equity_setting_key(self.config.mode);
+                            if let Err(e) =
+                                store.put_setting(scope, peak_key, Some(&free.to_string()))
+                            {
+                                tracing::warn!(
+                                    account = %target,
+                                    key = peak_key,
+                                    error = ?e,
+                                    "failed to persist self-healed LIVE peak equity"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             let expected_free = balance - reserved;
             if (expected_free - free).abs() > Decimal::new(2, 2) {

@@ -656,7 +656,9 @@ impl Core {
                 .get(&acct)
                 .copied()
                 .unwrap_or(Decimal::ZERO);
-            if total_equity > prev_peak {
+            if total_equity > prev_peak
+                && (self.config.mode != Mode::Live || open_basis == Decimal::ZERO)
+            {
                 self.account_peak_equity.insert(acct, total_equity);
                 if let Some(store) = self.store.as_deref() {
                     let scope = crate::store::AccountScope::new(&closed.account_id);

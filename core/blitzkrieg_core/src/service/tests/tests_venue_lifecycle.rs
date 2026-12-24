@@ -173,11 +173,14 @@ fn three_consecutive_sweep_failures_freeze_trading() {
         "one or two failures are noise, not a freeze"
     );
     c.on_reconcile_failed(err, 3);
-    assert!(c.risk.is_killed());
-    let e = c
-        .place(order(FillPolicy::Taker, dec!(0.4), dec!(1), "k1"), 0, 4)
-        .unwrap_err();
-    assert_eq!(e.code, CoreErrorCode::KillSwitchActive);
+    // Loss-only freeze policy: reconciliation sweep failures are alert-only
+    // and never trip the kill switch or block orders.
+    assert!(!c.risk.is_killed());
+    assert!(
+        c.place(order(FillPolicy::Taker, dec!(0.4), dec!(1), "k1"), 0, 4)
+            .is_ok(),
+        "sweep failures must not block order placement"
+    );
 }
 
 #[test]

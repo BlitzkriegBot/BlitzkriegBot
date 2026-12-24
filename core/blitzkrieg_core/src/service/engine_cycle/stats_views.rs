@@ -1102,11 +1102,7 @@ impl Core {
             let dd_scale = crate::fair_value::drawdown_size_scale(peak_eq, account_equity);
             if dd_scale < Decimal::ONE {
                 let dd_pct = ((peak_eq - account_equity) * Decimal::ONE_HUNDRED) / peak_eq;
-                let sev = if dd_scale <= rust_decimal_macros::dec!(0.25) {
-                    "blocker"
-                } else {
-                    "warn"
-                };
+                let sev = "warn";
                 push_item(
                     &mut items,
                     "drawdown_throttle_active",
@@ -2174,11 +2170,13 @@ mod diagnostics_view_tests {
             .insert("default".to_string(), dec!(100.00));
         let diag = live_core.diagnostics_view("default", 1_000_000);
         let items = diag["items"].as_array().expect("items array");
-        assert!(
-            items
-                .iter()
-                .any(|i| i["code"] == "drawdown_throttle_active"),
-            "active drawdown throttle must surface in diagnostics, got: {items:?}"
+        let dd_item = items
+            .iter()
+            .find(|i| i["code"] == "drawdown_throttle_active")
+            .expect("active drawdown throttle must surface in diagnostics");
+        assert_eq!(
+            dd_item["severity"], "warn",
+            "drawdown_throttle_active must be warn, never blocker: {dd_item:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

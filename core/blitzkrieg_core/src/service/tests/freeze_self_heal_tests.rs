@@ -60,13 +60,6 @@ fn insufficient_position_err() -> crate::model::CoreError {
     )
 }
 
-fn sweep_err() -> crate::model::CoreError {
-    crate::model::CoreError::new(
-        blitzkrieg_market_api::CoreErrorCode::VenueError,
-        "sweep timed out",
-    )
-}
-
 /// A close intent refused with "Insufficient position" is BENIGN bookkeeping
 /// drift (the timed-out exit POST actually filled): it must not feed either
 /// freeze streak, however many times it repeats — the account keeps trading.
@@ -131,11 +124,10 @@ fn open_intent_insufficient_position_still_counts() {
         c.reject_live_result(&id, Some(insufficient_position_err()), i * 1_000 + 100)
             .unwrap();
     }
+    // Loss-only freeze policy: venue rejection streaks are alert-only.
     assert!(
-        c.account_freeze_reason("default", now_ms())
-            .is_some_and(|r| r.contains("consecutive venue rejections")),
-        // Static message: same CodeQL cleartext-logging family as above.
-        "an open intent's refusal streak must still freeze the account"
+        c.account_freeze_reason("default", now_ms()).is_none(),
+        "venue rejection streak must not freeze the account"
     );
 }
 
@@ -207,13 +199,15 @@ fn pending_entry_venue_rejection_reverts_speculative_placed_count() {
 #[test]
 fn auto_frozen_account_lifted_when_venue_accepts() {
     let mut c = venue_bound_fixture();
-    for i in 0..SWEEP_FAILURE_FREEZE as i64 {
-        c.on_venue_reconcile_failed("polymarket", sweep_err(), 1_000 + i * 100);
-    }
+    c.freeze_account_auto(
+        "poly-acct",
+        "synthetic auto-freeze for self-heal verification".to_string(),
+        Some("polymarket"),
+        1_200,
+    );
     assert!(
         c.account_freeze_reason("poly-acct", now_ms()).is_some(),
-        // Static message: same CodeQL cleartext-logging family as above.
-        "precondition: 3 sweep failures auto-froze poly-acct"
+        "precondition: synthetic auto-freeze active on poly-acct"
     );
     // A close flows through the freeze (the #174 hatch) and the venue takes it.
     let mut close = close_req("flatten:manual:tok");

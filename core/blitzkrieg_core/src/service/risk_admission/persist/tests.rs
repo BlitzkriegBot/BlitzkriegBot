@@ -277,25 +277,17 @@ fn a_corrupt_risk_state_file_boots_fail_closed() {
         dec!(100),
         "a corrupt file must not restore caps the boot cannot vouch for"
     );
-    // Every account comes up frozen — a kernel that cannot read its own risk
-    // posture must not quietly resume trading (the corrupt-boot clause that
-    // survives the #928 retirement of the restart default freeze).
-    assert_eq!(
-        c2.account_freeze_reason("default", now_ms()).as_deref(),
-        Some(
-            "risk-state file unreadable — risk posture unverifiable until resumed \
-                      (fail-closed, issue #861)"
-        )
+    // Loss-only freeze policy: corrupt risk-state file logs/alerts and rewrites
+    // a clean file without freezing accounts.
+    assert!(
+        c2.account_freeze_reason("default", now_ms()).is_none(),
+        "corrupt boot must alert without freezing the account"
     );
-    // #1060: the corrupt-boot freeze carries a dedicated, independent
-    // reasonKind/actor — never `Manual` + `operator:{id}`.
-    let gate = c2
-        .account_gates()
-        .get("default")
-        .expect("default account frozen on corrupt boot");
-    assert_eq!(gate.reason_kind, GateReason::BootUnverifiable);
-    assert_eq!(gate.actor, "system");
-    // The boot's persist rewrote a valid file (the frozen boot state).
+    assert!(
+        c2.account_gates().get("default").is_none(),
+        "corrupt boot must not install a BootUnverifiable gate"
+    );
+    // The boot's persist rewrote a valid file.
     assert!(
         matches!(load_risk_state_file(&path), RiskStateLoad::Ok(_)),
         "the boot re-lands a parseable file after the loud error"

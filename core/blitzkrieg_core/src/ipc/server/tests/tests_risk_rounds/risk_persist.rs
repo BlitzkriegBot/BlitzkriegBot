@@ -748,7 +748,7 @@ async fn non_default_account_risk_set_systemic_takes_effect_immediately_on_order
 #[tokio::test]
 async fn issue_277_persistence_write_failures_fail_closed_and_surface_in_risk_and_stats() {
     use crate::model::{Fill, FillPolicy, FillStatus, OrderRequest, Side};
-    use blitzkrieg_market_api::{AccountId, CoreErrorCode};
+    use blitzkrieg_market_api::AccountId;
     use rust_decimal_macros::dec;
 
     let make_entry = |key: &str, tok: &str| OrderRequest {
@@ -809,17 +809,13 @@ async fn issue_277_persistence_write_failures_fail_closed_and_surface_in_risk_an
             c.ledger().journal_write_failed(),
             "ledger journal write failure must latch"
         );
-        // Next entry must be refused fail-closed with RiskRejected.
-        let err = c
-            .place_pending(make_entry("k2", "tok2"), now_ms + 1)
-            .expect_err("new entry must fail-closed after journal write failure");
-        assert_eq!(err.code, CoreErrorCode::RiskRejected);
+        // Loss-only freeze policy: persistence faults surface in stats/RPC
+        // without freezing new entries or exits.
         assert!(
-            err.message.contains("ledger journal") && err.message.contains("non-durable"),
-            "diagnostic error message expected, got: {}",
-            err.message
+            c.place_pending(make_entry("k2", "tok2"), now_ms + 1)
+                .is_ok(),
+            "new entries stay open under alert-only persistence fault"
         );
-        // Exits must NOT be blocked by persistence fault.
         assert!(
             c.account_gate_permits(&make_close("k1", "tok1"), now_ms + 1)
                 .is_ok(),
@@ -876,14 +872,10 @@ async fn issue_277_persistence_write_failures_fail_closed_and_surface_in_risk_an
         c.set_balance(dec!(100));
         let _ = c.place_pending(make_entry("ok1", "otok1"), now_ms);
 
-        let err = c
-            .place_pending(make_entry("ok2", "otok2"), now_ms + 1)
-            .expect_err("new entry must fail-closed after order log write failure");
-        assert_eq!(err.code, CoreErrorCode::RiskRejected);
         assert!(
-            err.message.contains("order log"),
-            "error must name order log: {}",
-            err.message
+            c.place_pending(make_entry("ok2", "otok2"), now_ms + 1)
+                .is_ok(),
+            "order log write failure surfaces in stats without freezing entries"
         );
         assert_eq!(
             c.engine_stats()["persistenceFault"]["orderLogWriteFailed"],
@@ -959,15 +951,11 @@ async fn issue_277_persistence_write_failures_fail_closed_and_surface_in_risk_an
             bal_before,
             "ledger balance must NOT move when applied-fill idempotency log write fails"
         );
-        // Subsequent entries must be rejected with RiskRejected.
-        let err = c
-            .place_pending(make_entry("ak2", "atok2"), now_ms + 20)
-            .expect_err("next entry must fail-closed after applied-fill log write failure");
-        assert_eq!(err.code, CoreErrorCode::RiskRejected);
+        // Loss-only freeze policy: applied-fill write failure surfaces in stats without freezing entries.
         assert!(
-            err.message.contains("applied-fill idempotency log"),
-            "error must name applied-fill idempotency log: {}",
-            err.message
+            c.place_pending(make_entry("ak2", "atok2"), now_ms + 20)
+                .is_ok(),
+            "applied-fill write failure must not freeze subsequent entries"
         );
         assert_eq!(
             c.engine_stats()["persistenceFault"]["appliedFillLogWriteFailed"],

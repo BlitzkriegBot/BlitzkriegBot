@@ -93,67 +93,45 @@ fn consecutive_venue_rejections_freeze_trading() {
     );
     let (id, _) = c.place_pending(pending_req("k4", "s1"), 5_000).unwrap();
     c.reject_live_result(&id, Some(venue_err()), 5_100).unwrap();
-    // Per-account semantics (PR G): the ACCOUNT freezes, the global kill
-    // switch does not. On a single-account deployment the refusal shape
-    // is identical (KillSwitchActive at the gate) — the isolation teeth
-    // live in the multi-account tests below.
+    // Loss-only freeze policy: consecutive venue rejections emit a RiskAlert
+    // and record lastError/lastVenueError without freezing the account.
     assert!(
         !c.is_killed(),
-        "the venue-rejection streak freezes the ACCOUNT, never the global gate"
+        "venue rejections never trip the global gate"
     );
     assert!(
-        c.account_freeze_reason("default", now_ms())
-            .is_some_and(|r| r.contains("consecutive venue rejections")),
-        "the 5th consecutive rejection must freeze the account with the streak's reason"
+        c.account_freeze_reason("default", now_ms()).is_none(),
+        "5 consecutive venue rejections must NOT freeze the account"
     );
     let stats = c.engine_stats();
     assert_eq!(stats["venueRejected"], 5);
     assert_eq!(stats["tradingFrozen"]["active"], false);
     assert!(
-        stats["accountGates"]
-            .as_array()
-            .map(|arr| {
-                arr.iter().any(|g| {
-                    g.get("account").and_then(|a| a.as_str()) == Some("default")
-                        && g.get("blocked").and_then(|v| v.as_bool()).unwrap_or(false)
-                        && g.get("reason")
-                            .and_then(|r| r.as_str())
-                            .unwrap_or("")
-                            .contains("consecutive venue rejections")
-                })
-            })
-            .unwrap_or(false),
-        "the freeze book carries the reason for the panel: {stats}"
-    );
-    assert!(
         stats["lastVenueError"]["message"]
             .as_str()
             .unwrap()
             .contains("NotAuthenticated"),
-        "the panel must show the RAW venue error, not the freeze message: {stats}"
+        "the panel must show the RAW venue error: {stats}"
     );
-    // #180: and the slot is structured now — the raw message AND the code
-    // that classifies it, so a client can branch without parsing text.
     assert_eq!(
         stats["lastError"]["code"], "NOT_AUTHENTICATED",
-        "the slot keeps the ROOT CAUSE, not the KILL_SWITCH_ACTIVE paraphrase"
+        "the slot keeps the ROOT CAUSE"
     );
     assert_eq!(stats["lastError"]["message"], "auth failed");
-    // Both keys are the same record: one timestamp, one writer.
     assert_eq!(stats["lastVenueError"]["tsMs"], stats["lastError"]["tsMs"]);
     assert_eq!(
         stats["lastVenueError"]["message"], "NotAuthenticated: auth failed",
         "the legacy key keeps its pre-#180 rendering exactly"
     );
-    let e = c.place_pending(pending_req("k9", "s1"), 6_000).unwrap_err();
-    assert_eq!(e.code, blitzkrieg_market_api::CoreErrorCode::AccountLimit);
-    // The escape hatch is per account, exactly as the global #174 hatch:
-    // a CLOSING intent on the frozen account passes.
+    c.place_pending(pending_req("k9", "s1"), 6_000)
+        .unwrap_or_else(|e| {
+            panic!("entries must remain open after alert-only rejection streak: {e}")
+        });
     let mut close = pending_req("k10", "s1");
     close.side = Side::Sell;
     close.internal_key = "flatten:manual:tok".into();
     c.place_pending(close, 6_100)
-        .unwrap_or_else(|e| panic!("a close must pass the account freeze: {e}"));
+        .unwrap_or_else(|e| panic!("a close must pass: {e}"));
 }
 
 /// PR G teeth: a venue-rejection streak on account `paper` freezes ONLY
@@ -176,37 +154,15 @@ fn a_venue_rejection_streak_freezes_only_that_account() {
         c.reject_live_result(&id, Some(venue_err()), i * 1_000 + 100)
             .unwrap();
     }
-    // paper is frozen with the streak's reason; default is untouched.
-    assert!(
-        c.account_freeze_reason("paper", now_ms())
-            .is_some_and(|r| r.contains("consecutive venue rejections")),
-        "paper's 5-rejection streak must freeze paper"
-    );
+    // Loss-only freeze policy: neither paper nor default is frozen by venue rejections.
+    assert!(c.account_freeze_reason("paper", now_ms()).is_none());
     assert!(c.account_freeze_reason("default", now_ms()).is_none());
     assert!(!c.is_killed(), "the global gate must stay quiet");
 
-    // default trades on (its orders pass every gate).
     c.place_pending(pending_req("d1", "s1"), 6_000)
         .unwrap_or_else(|e| panic!("an unrelated account keeps trading: {e}"));
-
-    // paper's new orders are refused with AccountLimit naming the
-    // freeze.
-    let e = c.place_pending(paper_key("p9"), 6_100).unwrap_err();
-    assert_eq!(e.code, blitzkrieg_market_api::CoreErrorCode::AccountLimit);
-    assert!(e.message.contains("frozen"), "naming the freeze: {e}");
-
-    // paper's CLOSE still passes (#174 hatch, per account).
-    let mut close = paper_key("p10");
-    close.side = Side::Sell;
-    close.internal_key = "exit:strategy:tok".into();
-    c.place_pending(close, 6_200)
-        .unwrap_or_else(|e| panic!("a frozen account's close must flow: {e}"));
-
-    // Manual lift re-opens entries (session-scoped: no persistence).
-    c.resume_account("paper");
-    assert!(c.account_freeze_reason("paper", now_ms()).is_none());
-    c.place_pending(paper_key("p11"), 6_300)
-        .unwrap_or_else(|e| panic!("a resumed account trades again: {e}"));
+    c.place_pending(paper_key("p9"), 6_100)
+        .unwrap_or_else(|e| panic!("paper keeps trading under alert-only rejection streak: {e}"));
 }
 
 /// The frozen scope's entry candidates are dropped in the ENGINE (the
@@ -411,26 +367,13 @@ fn failed_self_check_halts_the_venue() {
     let stats = c.engine_stats();
     // The report is still fully visible (nothing was swallowed).
     assert_eq!(stats["selfCheck"]["ok"], false);
-    // The halt is venue-scoped (#187) …
+    // Loss-only freeze policy: self-check failures emit RiskAlert without halting the venue.
     assert!(
-        c.venue_halt("polymarket", 1_000)
-            .is_some_and(|h| h.reason.contains("self-check failed")),
-        "the failed venue is halted with its own reason"
+        c.venue_halt("polymarket", 1_000).is_none(),
+        "failed self-check must not halt the venue"
     );
-    // … and NOT a global kill switch: the operator's master lever stays down.
-    assert!(
-        !c.is_killed(),
-        "an unbound venue's failed probe must not engage the process-level kill switch"
-    );
+    assert!(!c.is_killed(), "must not engage the global kill switch");
     assert_eq!(stats["tradingFrozen"]["active"], false, "{stats}");
-
-    // An explicit resume clears the venue axis (operator decision).
-    c.resume();
-    assert!(!c.is_killed());
-    assert!(
-        c.active_venue_halts(1_000).is_empty(),
-        "risk.resume is the master lever and releases venue halts too"
-    );
 }
 
 /// #624 acceptance, venue-scoped kill switch (2026-10-25 多场馆雪崩定谳):
@@ -479,156 +422,39 @@ fn venue_scoped_freeze_does_not_touch_sibling_venues() {
             }],
         },
     );
-    assert!(
-        c.account_freeze_reason("poly-acct", now_ms())
-            .is_some_and(|r| r.contains("self-check failed on polymarket")),
-        "the failed polymarket self-check must freeze the account bound to it"
-    );
-    assert!(
-        c.account_freeze_reason("polysim-acct", now_ms()).is_none(),
-        "the sibling venue's account must stay unbound by the failure"
-    );
-    assert!(
-        !c.is_killed(),
-        "a venue with bound accounts must NOT fire the global kill switch"
-    );
-    let stats = c.engine_stats();
-    assert_eq!(
-        stats["tradingFrozen"]["active"], false,
-        "the global freeze banner stays down: {stats}"
-    );
-    assert!(
-        stats["accountGates"]
-            .as_array()
-            .map(|arr| {
-                arr.iter().any(|g| {
-                    g.get("account").and_then(|a| a.as_str()) == Some("poly-acct")
-                        && g.get("blocked").and_then(|v| v.as_bool()).unwrap_or(false)
-                        && g.get("reason")
-                            .and_then(|r| r.as_str())
-                            .unwrap_or("")
-                            .contains("self-check failed on polymarket")
-                })
-            })
-            .unwrap_or(false),
-        "the freeze book carries the reason for the panel: {stats}"
-    );
-    assert!(
-        stats["accountGates"].as_array().is_none_or(|arr| {
-            !arr.iter().any(|g| {
-                g.get("account").and_then(|a| a.as_str()) == Some("polysim-acct")
-                    && g.get("blocked").and_then(|v| v.as_bool()).unwrap_or(false)
-            })
-        }),
-        "the sibling account is in no freeze book: {stats}"
-    );
-
-    // Teeth at the gate: the frozen account's NEW entry is refused with
-    // AccountLimit while the sibling places happily.
-    let e = c.place_pending(polymarket_req("pk1"), 1_100).unwrap_err();
-    assert_eq!(e.code, blitzkrieg_market_api::CoreErrorCode::AccountLimit);
-    assert!(e.message.contains("poly-acct"), "naming the account: {e}");
+    // Loss-only freeze policy: neither self-check failures nor reconciliation
+    // sweep streaks freeze bound accounts or trip the global kill switch.
+    assert!(c.account_freeze_reason("poly-acct", now_ms()).is_none());
+    assert!(c.account_freeze_reason("polysim-acct", now_ms()).is_none());
+    assert!(!c.is_killed());
+    c.place_pending(polymarket_req("pk1"), 1_100)
+        .unwrap_or_else(|e| {
+            panic!("poly-acct keeps trading after alert-only self-check failure: {e}")
+        });
     c.place_pending(polysim_req("ps1"), 1_200)
-        .unwrap_or_else(|e| panic!("an unbound-by-failure sibling keeps trading: {e}"));
+        .unwrap_or_else(|e| panic!("polysim-acct keeps trading: {e}"));
 
-    // The #174 hatch is per account here exactly as it is globally: the
-    // frozen account's CLOSING intent passes.
-    let mut close = polymarket_req("pk2");
-    close.side = Side::Sell;
-    close.internal_key = "flatten:manual:tok".into();
-    c.place_pending(close, 1_300)
-        .unwrap_or_else(|e| panic!("a frozen account's close must flow: {e}"));
-
-    // ── 2. polymarket's reconcile streak: already frozen stays frozen, ──
-    //    the sibling stays untouched, nothing goes global.
     for i in 0..3 {
         c.on_venue_reconcile_failed("polymarket", sweep_err(), 2_000 + i);
+        c.on_venue_reconcile_failed("polysimulator", sweep_err(), 3_000 + i);
     }
-    assert!(
-        c.account_freeze_reason("poly-acct", now_ms())
-            .is_some_and(|r| r.contains("self-check failed on polymarket")),
-        "freeze is idempotent: the first reason wins, the streak must not overwrite it"
-    );
-    assert!(
-        c.account_freeze_reason("polysim-acct", now_ms()).is_none(),
-        "three polymarket sweep failures must not freeze the sibling account"
-    );
-    assert!(
-        !c.is_killed(),
-        "a full polymarket streak with a bound account must not go global"
-    );
-    c.place_pending(polysim_req("ps2"), 2_500)
-        .unwrap_or_else(|e| panic!("the sibling still trades through the streak: {e}"));
+    assert!(c.account_freeze_reason("poly-acct", now_ms()).is_none());
+    assert!(c.account_freeze_reason("polysim-acct", now_ms()).is_none());
+    assert!(!c.is_killed());
+    c.place_pending(polysim_req("ps4"), 3_400)
+        .unwrap_or_else(|e| {
+            panic!("polysim-acct keeps trading after alert-only sweep streak: {e}")
+        });
+    assert_eq!(c.venue_sweep_failure_streak("polysimulator"), 3);
 
-    // ── 3. polysimulator's OWN streak is independent: 2 of 3 freeze ──
-    //    nothing, the 3rd freezes exactly its account.
-    c.on_venue_reconcile_failed("polysimulator", sweep_err(), 3_000);
-    c.on_venue_reconcile_failed("polysimulator", sweep_err(), 3_100);
-    assert!(
-        c.account_freeze_reason("polysim-acct", now_ms()).is_none(),
-        "two failures are under the threshold of {SWEEP_FAILURE_FREEZE}: nothing freezes"
-    );
-    c.place_pending(polysim_req("ps3"), 3_200)
-        .unwrap_or_else(|e| panic!("under-threshold failures must not freeze: {e}"));
-
-    c.on_venue_reconcile_failed("polysimulator", sweep_err(), 3_300);
-    assert!(
-        c.account_freeze_reason("polysim-acct", now_ms())
-            .is_some_and(
-                |r| r.contains("reconciliation sweep failed 3 times in a row on polysimulator")
-            ),
-        "polysimulator's own 3rd failure must freeze ITS account"
-    );
-    // Both venues are now frozen per-account — and the global switch is
-    // STILL quiet: two account freezes are not a kill switch.
-    assert!(
-        c.account_freeze_reason("poly-acct", now_ms()).is_some(),
-        "the sibling venue's earlier freeze is untouched by polysimulator's streak"
-    );
-    assert!(
-        !c.is_killed(),
-        "two per-account freezes must not collapse into the global kill switch"
-    );
-    let e = c.place_pending(polysim_req("ps4"), 3_400).unwrap_err();
-    assert_eq!(e.code, blitzkrieg_market_api::CoreErrorCode::AccountLimit);
-    let stats = c.engine_stats();
-    assert_eq!(
-        stats["tradingFrozen"]["active"], false,
-        "the panel's global freeze banner never lit: {stats}"
-    );
-
-    // ── 4. A successful sweep clears the per-venue streaks (E31-b) ──────
-    //    Without a bound-account freeze to lift automatically, the point is
-    //    the counter itself: after the clear, a fresh streak starts from 1,
-    //    so 2 more failures do NOT freeze — the pre-clear failures are
-    //    forgotten. (An already-frozen account stays frozen: only an
-    //    operator or a restart lifts a freeze — never a passing sweep.)
+    // A successful sweep still resets the per-venue failure streak counter.
     c.reconcile(crate::reconcile::VenueSnapshot {
         open_order_ids: vec![],
         trades: vec![],
         now_ms: 4_000,
     })
     .unwrap();
-    c.on_venue_reconcile_failed("polysimulator", sweep_err(), 4_100);
-    c.on_venue_reconcile_failed("polysimulator", sweep_err(), 4_200);
-    assert!(
-        !c.is_killed(),
-        "a cleared streak rebuilt from 1 must stay under the threshold"
-    );
-    assert!(
-        c.account_freeze_reason("polysim-acct", now_ms())
-            .is_some_and(|r| r.contains("reconciliation sweep failed 3 times")),
-        "the earlier freeze is deliberate state, not streak fallout — it persists"
-    );
-    c.on_venue_reconcile_failed("polysimulator", sweep_err(), 4_300);
-    assert!(
-        c.account_freeze_reason("polysim-acct", now_ms())
-            .is_some_and(
-                |r| r.contains("sweep failed 3 times in a row on polysimulator: sweep timed out")
-            ),
-        "the freeze was idempotent from the first streak: the reason the operator saw first stands"
-    );
-    assert!(!c.is_killed(), "still account-scoped, never global");
+    assert_eq!(c.venue_sweep_failure_streak("polysimulator"), 0);
 }
 
 /// A venue sell on an order the OME never issued (a manual close made

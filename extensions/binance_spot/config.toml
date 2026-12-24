@@ -19,7 +19,7 @@ blitzkrieg_core = ">=0.1.0"
 # Primary endpoint; the feed falls back to wss://data-stream.binance.vision/ws when this
 # one is unreachable or geo-blocked (HTTP 451). Override the list with BK_BINANCE_WS_BASES.
 data_endpoint = "wss://stream.binance.com:9443/ws"
-symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"]
+symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "DOGEUSDT", "BNBUSDT", "HYPEUSDT"]
 trading_enabled = false
 
 [risk]

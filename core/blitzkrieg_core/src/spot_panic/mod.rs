@@ -830,6 +830,7 @@ impl SpotPanicGuard {
         "sol_xrp_late_confirm_taker",
         "z_drift_mid_5m_taker",
         "btc_vol_breakout_5m_taker",
+        "early_impulse_5m_taker",
         "spot_pm_lead_lag",
         "late_spot_drift",
     ];
@@ -2043,6 +2044,7 @@ impl SpotPanicGuard {
             || strategy == "sol_xrp_late_confirm_taker"
             || strategy == "z_drift_mid_5m_taker"
             || strategy == "btc_vol_breakout_5m_taker"
+            || strategy == "early_impulse_5m_taker"
             || strategy.contains("market_maker")
             || strategy.contains("slow_mm")
         {
@@ -2193,7 +2195,10 @@ impl SpotPanicGuard {
     pub fn payoff_size_scale(&self, strategy: &str, price: Decimal) -> Decimal {
         let is_canonical_taker = matches!(
             strategy,
-            "sol_xrp_late_confirm_taker" | "btc_vol_breakout_5m_taker" | "z_drift_mid_5m_taker"
+            "sol_xrp_late_confirm_taker"
+                | "btc_vol_breakout_5m_taker"
+                | "z_drift_mid_5m_taker"
+                | "early_impulse_5m_taker"
         );
         let is_managed_directional =
             (strategy.ends_with("_maker") || strategy.starts_with("mined_") || is_canonical_taker)

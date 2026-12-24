@@ -337,8 +337,9 @@ function bk_evaluate()
     local max_px = num_param(params, "max_px", 0.94)
     local min_tl = int_param(params, "min_time_left", 60)
     local max_tl = int_param(params, "max_time_left", 230)
-    local max_spread = num_param(params, "max_spread", 0.03)
-    local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "BTC,ETH"
+    local max_spread = num_param(params, "max_spread", 0.015)
+    local min_ask_depth = num_param(params, "min_ask_depth", 200.0)
+    local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "ALL"
     local max_entries = int_param(params, "max_entries_per_round", 1)
 
     local markets = bk.markets()
@@ -380,7 +381,8 @@ function bk_evaluate()
                         local bid = tonumber(book.best_bid)
                         local ask = tonumber(book.best_ask)
                         local mid = tonumber(book.mid)
-                        if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= max_px then
+                        local ad = tonumber(book.ask_depth) or 0.0
+                        if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= max_px and ad >= min_ask_depth then
                             local spread = ask - bid
                             if spread >= 0 and spread <= max_spread then
                                 local dir_sign = is_up and 1 or -1

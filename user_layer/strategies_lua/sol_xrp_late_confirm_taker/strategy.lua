@@ -317,22 +317,30 @@ function bk_evaluate()
     end
 
     local params = bk.params() or {}
-    local assets_csv = str_param(params, "assets", "SOL,XRP")
+    local assets_csv = str_param(params, "assets", "ALL")
     local min_tl = int_param_num(params, "min_tl", 20)
-    local max_tl = int_param_num(params, "max_tl", 130)
+    local max_tl = int_param_num(params, "max_tl", 120)
     local min_sop = num_param(params, "min_sop", 15.0)
     local min_d30 = num_param(params, "min_d30", 1.0)
+    local btc_align_bps = num_param(params, "btc_align_bps", 3.0)
     local min_v3 = num_param(params, "min_v3", 0.0)
     local max_v3 = num_param(params, "max_v3", 260.0)
-    local px_min = num_param(params, "px_min", 0.8)
-    local px_max = num_param(params, "px_max", 0.94)
+    local px_min = num_param(params, "px_min", 0.80)
+    local px_max = num_param(params, "px_max", 0.93)
     local max_spread = num_param(params, "max_spread", 0.04)
+    local deep_ask_depth = num_param(params, "deep_ask_depth", 120.0)
+    local thin_min_sop = num_param(params, "thin_min_sop", 20.0)
+    local thin_btc_align_bps = num_param(params, "thin_btc_align_bps", 6.0)
+    local thin_px_min = num_param(params, "thin_px_min", 0.80)
+    local thin_max_tl = int_param_num(params, "thin_max_tl", 90)
 
     local markets = bk.markets()
     if markets == nil then return out end
+    record_spot("BTC", now_ms)
     for _, m in ipairs(markets) do
         if m.asset ~= nil then record_spot(string.upper(tostring(m.asset)), now_ms) end
     end
+    local btc_sop = spot_from_open_bps("BTC")
 
     for _, market in ipairs(markets) do
         local asset = market.asset and string.upper(tostring(market.asset)) or nil
@@ -351,16 +359,24 @@ function bk_evaluate()
                     if abs_sop >= min_sop then
                         local is_up = sop > 0
                         local dir_sign = is_up and 1.0 or -1.0
+                        local btc_ok = (asset == "BTC") or (btc_sop == nil) or ((btc_sop * dir_sign) >= btc_align_bps)
                         local d30 = spot_ret_bps(asset, now_ms, 30000) * dir_sign
-                        if d30 >= min_d30 then
+                        if btc_ok and d30 >= min_d30 then
                             local tok = is_up and market.up_token or market.down_token
                             if tok ~= nil then
                                 local b = bk.book(tok)
                                 if b ~= nil and b.fresh == true then
                                     local bb = tonumber(b.best_bid)
                                     local ba = tonumber(b.best_ask)
+                                    local ad = tonumber(b.ask_depth) or 0.0
                                     if bb ~= nil and ba ~= nil and bb > 0 and ba >= bb and (ba - bb) <= max_spread then
-                                        if ba >= px_min and ba <= px_max then
+                                        local is_thin = ((ba - bb) > 0.015) or (ad < deep_ask_depth)
+                                        local eff_sop = is_thin and math.max(min_sop, thin_min_sop) or min_sop
+                                        local eff_btc = is_thin and math.max(btc_align_bps, thin_btc_align_bps) or btc_align_bps
+                                        local eff_px_min = is_thin and math.max(px_min, thin_px_min) or px_min
+                                        local eff_max_tl = is_thin and math.min(max_tl, thin_max_tl) or max_tl
+                                        local eff_btc_ok = (asset == "BTC") or (btc_sop == nil) or ((btc_sop * dir_sign) >= eff_btc)
+                                        if abs_sop >= eff_sop and eff_btc_ok and m_tl <= eff_max_tl and ba >= eff_px_min and ba <= px_max then
                                             filled_cond[cid] = true
                                             out.entries[#out.entries + 1] = {
                                                 token = tok,

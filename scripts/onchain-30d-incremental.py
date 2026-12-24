@@ -21,7 +21,15 @@ OUT_FILE = os.path.join(OUT_DIR, "pm5m_30d.jsonl")
 SPOT_FILE = os.path.join(OUT_DIR, "binance_spot_30d_1m.json")
 STATUS_FILE = os.path.join(OUT_DIR, "pull_status.json")
 ASSETS = ["btc", "eth", "sol", "xrp"]
-BINANCE_SYMS = {"btc": "BTCUSDT", "eth": "ETHUSDT", "sol": "SOLUSDT", "xrp": "XRPUSDT"}
+BINANCE_SYMS = {
+    "btc": "BTCUSDT",
+    "eth": "ETHUSDT",
+    "sol": "SOLUSDT",
+    "xrp": "XRPUSDT",
+    "doge": "DOGEUSDT",
+    "bnb": "BNBUSDT",
+    "hype": "HYPEUSDT",
+}
 
 try:
     import requests
@@ -83,7 +91,7 @@ def parse_list(v):
     return []
 
 
-def update_binance_spot(start_ms, end_ms):
+def update_binance_spot(start_ms, end_ms, assets=None):
     spot = {}
     if os.path.exists(SPOT_FILE):
         try:
@@ -92,7 +100,11 @@ def update_binance_spot(start_ms, end_ms):
         except Exception:
             spot = {}
     cutoff_ms = start_ms - 5 * 86400 * 1000
-    for asset, sym in BINANCE_SYMS.items():
+    selected = assets or ASSETS
+    for asset in selected:
+        sym = BINANCE_SYMS.get(asset.lower())
+        if not sym:
+            continue
         key = asset.upper()
         candles = [c for c in spot.get(key, []) if c[0] >= cutoff_ms]
         cur = (candles[-1][0] + 60000) if candles else start_ms
@@ -179,14 +191,20 @@ def main():
     ap.add_argument("--gamma-workers", type=int, default=16)
     ap.add_argument("--batch-size", type=int, default=30)
     ap.add_argument("--max-new", type=int, default=40000, help="Max new markets per run")
+    ap.add_argument(
+        "--assets",
+        default=",".join(ASSETS),
+        help="Comma-separated 5m asset symbols (default: btc,eth,sol,xrp; supports doge,bnb,hype)",
+    )
     args = ap.parse_args()
+    assets = [a.strip().lower() for a in args.assets.split(",") if a.strip()]
 
     os.makedirs(OUT_DIR, exist_ok=True)
     t0 = time.time()
     now = int(time.time())
     end_slot = ((now - 600) // 300) * 300
     start_slot = ((end_slot - int(args.days * 86400)) // 300) * 300
-    spot_counts = update_binance_spot(start_slot * 1000, (end_slot + 300) * 1000)
+    spot_counts = update_binance_spot(start_slot * 1000, (end_slot + 300) * 1000, assets=assets)
 
     done = set()
     if os.path.exists(OUT_FILE):
@@ -200,7 +218,7 @@ def main():
 
     slugs = []
     for slot in range(end_slot - 300, start_slot - 300, -300):
-        for a in ASSETS:
+        for a in assets:
             if (a, slot) not in done:
                 slugs.append(f"{a}-updown-5m-{slot}")
                 if len(slugs) >= args.max_new:

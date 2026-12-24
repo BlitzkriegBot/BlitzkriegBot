@@ -744,8 +744,12 @@ pub async fn run(
         .map(str::to_string)
         .collect();
     if config.feed_ws_enabled {
+        let spot_assets = {
+            let guard = core.lock().await;
+            guard.effective_spot_assets()
+        };
         let cfg = blitzkrieg_market_api::DataFeedConfig {
-            spot_assets: config.spot_assets.clone(),
+            spot_assets: spot_assets.clone(),
         };
         // RFC-661 M2: a consumer's own feed NEVER starts (its upstream is the
         // source's stream — a second feed would be the second connection the
@@ -759,7 +763,7 @@ pub async fn run(
             &actives,
             &reused_sources,
             &registry,
-            !config.spot_assets.is_empty(),
+            !spot_assets.is_empty(),
         );
         // Mount-count discipline: every mount attempt of a REUSED stream
         // (a source some consumer declares) counts once — N consumers of the

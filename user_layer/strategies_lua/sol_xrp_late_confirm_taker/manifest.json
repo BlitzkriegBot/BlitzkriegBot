@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "bdeb89d24979f4677eacdfe67eeb6a2a5c8fc9bf822e77d0b06b361c7e1d4df2",
+  "sha256": "722ccd300668cb0ab69b09bfa632c76d8c1c7b3c663882572872a2f2d9263503",
   "author": "BlitzkriegBot",
   "description": "SOL/XRP Late-Window Confirmed Drift Taker: immediate taker fill at best_ask on strong SOL/XRP spot drift (tl 20-130s, sop >= 15 bps, d30 >= 1 bps, ba 0.80-0.94).",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "SOL,XRP"
+      "default": "ALL"
     },
     "min_tl": {
       "type": "int",
@@ -26,7 +26,7 @@
     },
     "max_tl": {
       "type": "int",
-      "default": "130",
+      "default": "120",
       "min": "30",
       "max": "290"
     },
@@ -41,6 +41,12 @@
       "default": "1.0",
       "min": "-999.0",
       "max": "50.0"
+    },
+    "btc_align_bps": {
+      "type": "decimal",
+      "default": "3.0",
+      "min": "-20.0",
+      "max": "30.0"
     },
     "min_v3": {
       "type": "decimal",
@@ -62,7 +68,7 @@
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.94",
+      "default": "0.93",
       "min": "0.10",
       "max": "0.98"
     },
@@ -71,6 +77,36 @@
       "default": "0.04",
       "min": "0.01",
       "max": "0.15"
+    },
+    "deep_ask_depth": {
+      "type": "decimal",
+      "default": "120.0",
+      "min": "0.0",
+      "max": "2000.0"
+    },
+    "thin_min_sop": {
+      "type": "decimal",
+      "default": "20.0",
+      "min": "2.0",
+      "max": "80.0"
+    },
+    "thin_btc_align_bps": {
+      "type": "decimal",
+      "default": "6.0",
+      "min": "-20.0",
+      "max": "30.0"
+    },
+    "thin_px_min": {
+      "type": "decimal",
+      "default": "0.80",
+      "min": "0.05",
+      "max": "0.95"
+    },
+    "thin_max_tl": {
+      "type": "int",
+      "default": "90",
+      "min": "20",
+      "max": "290"
     },
     "td_min_tl": {
       "type": "int",

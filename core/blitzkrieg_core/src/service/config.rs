@@ -753,7 +753,15 @@ impl Default for CoreConfig {
             spread_arb_entry_bounce_window_sec: None,
             feed_ws_enabled: false,
             market_plugin: None,
-            spot_assets: vec!["BTC".into(), "ETH".into(), "SOL".into(), "XRP".into()],
+            spot_assets: vec![
+                "BTC".into(),
+                "ETH".into(),
+                "SOL".into(),
+                "XRP".into(),
+                "DOGE".into(),
+                "BNB".into(),
+                "HYPE".into(),
+            ],
             near_miss_path: None,
             // #363: default to the shipped config spelling; the loader treats
             // a MISSING file as the zero-config deployment (code defaults).

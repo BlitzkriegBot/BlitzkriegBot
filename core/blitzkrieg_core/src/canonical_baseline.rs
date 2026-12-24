@@ -181,7 +181,25 @@ mod tests {
         assert!(!b.graveyard_enabled);
         assert_eq!(
             b.default_settings.get("BK_SIZE_PCT").map(String::as_str),
-            Some("10")
+            Some("25")
+        );
+        assert_eq!(
+            b.default_settings
+                .get("POLICY_BUDGET_RATIO_DEFAULT")
+                .map(String::as_str),
+            Some("0.25")
+        );
+        assert_eq!(
+            b.default_settings
+                .get("engine.min_shares")
+                .map(String::as_str),
+            Some("5")
+        );
+        assert_eq!(
+            b.default_settings
+                .get("engine.max_shares")
+                .map(String::as_str),
+            Some("100000")
         );
         assert_eq!(
             b.default_settings

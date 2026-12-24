@@ -1,5 +1,5 @@
 {
-  "version": "2026-12-18-v1",
+  "version": "2026-12-24-v2",
   "fairValueCalibration": {
     "samples": [
       [
@@ -634,15 +634,15 @@
   },
   "graveyardEnabled": false,
   "defaultSettings": {
-    "BK_SIZE_PCT": "10",
-    "POLICY_BUDGET_RATIO_DEFAULT": "0.1",
+    "BK_SIZE_PCT": "25",
+    "POLICY_BUDGET_RATIO_DEFAULT": "0.25",
     "POLICY_MAX_BUDGET_USD_DEFAULT": "10000",
     "POLICY_MAX_POSITIONS_PER_ASSET_DEFAULT": "4",
     "POLICY_MIN_BUDGET_USD_DEFAULT": "0",
     "POLICY_MIN_EQUITY_USD_DEFAULT": "0",
     "POLICY_RULES_DEFAULT": "[]",
     "positions.max_positions": "20",
-    "engine.min_shares": "1",
+    "engine.min_shares": "5",
     "engine.max_shares": "100000",
     "strategy.auto_route": "true"
   }

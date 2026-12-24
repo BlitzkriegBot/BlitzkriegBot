@@ -1372,9 +1372,10 @@ impl Core {
                     ),
                 )
             })?;
+        let acct_scope = crate::store::AccountScope::new(&id);
         store
             .put_setting(
-                crate::store::AccountScope::new(&id),
+                acct_scope,
                 crate::risk::account_store::TRADING_ASSETS_SETTING,
                 Some(&default_assets_json),
             )
@@ -1384,6 +1385,36 @@ impl Core {
                     format!("account.create: default trading_assets persist failed ({e})"),
                 )
             })?;
+        for (k, v) in [
+            (crate::risk::account_store::SIZE_PCT_SETTING, "25"),
+            (crate::risk::account_store::MIN_SHARES_SETTING, "5"),
+            (crate::risk::account_store::MAX_SHARES_SETTING, "100000"),
+        ] {
+            if let Err(e) = store.put_setting(acct_scope, k, Some(v)) {
+                tracing::warn!(
+                    account = %id,
+                    key = k,
+                    error = %e,
+                    "account.create: default sizing setting persist failed"
+                );
+            }
+        }
+        let default_size_pct = rust_decimal_macros::dec!(25);
+        let default_min_shares = rust_decimal_macros::dec!(5);
+        let default_max_shares = rust_decimal_macros::dec!(100000);
+        self.config
+            .account_size_pct
+            .insert(id.as_str().to_string(), default_size_pct);
+        self.config
+            .account_min_shares
+            .insert(id.as_str().to_string(), default_min_shares);
+        self.config
+            .account_max_shares
+            .insert(id.as_str().to_string(), default_max_shares);
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_account_size_pct(id.as_str(), default_size_pct);
+            engine.set_account_share_band(id.as_str(), default_min_shares, default_max_shares);
+        }
         self.accounts.insert(crate::account::Account {
             id: id.clone(),
             name: name.unwrap_or(id.as_str()).to_string(),

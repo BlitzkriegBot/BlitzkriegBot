@@ -1302,53 +1302,55 @@ async function downloadTradeAnalysis(): Promise<void> {
         </div>
       </div>
 
-      <!-- 底栏：轮次周期切换与清除（与主读数分区，全控件严格 h-8 等高） -->
+      <!-- 底栏：左侧轮次周期切换与清除为一组，右侧交易币对按钮（全控件严格 h-8 等高） -->
       <div class="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-3">
-        <!-- 轮次时间周期切换（2026-10-24 操作者指令：入口从设置 · 通用 挪到
-             倒计时卡 —— 盯盘时切周期不离开监视语境；与设置卡共享
-             lib/round-duration.ts 同一份读数与写路径）。 -->
-        <Tooltip
-          v-if="!switcherLocked"
-          :content="roundSwitch.flagLocked.value
-            ? `轮次由启动参数（--round-sec / BK_ROUND_SEC）显式指定，面板切换不会赢。当前档位 ${roundDurLabel}。`
-            : `轮次周期坐标系：切换立即撤单该账户在途单、按市价真实强平其仓位，再切入新网格；其他账户的周期族在账户卡配置。`"
-        >
-          <div class="flex min-w-0 items-center gap-2">
-            <span class="hidden items-center gap-1.5 text-[11.5px] text-faint-fg sm:inline-flex">
-              <Timer class="size-3.5" />
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <!-- 轮次时间周期切换（2026-10-24 操作者指令：入口从设置 · 通用 挪到
+               倒计时卡 —— 盯盘时切周期不离开监视语境；与设置卡共享
+               lib/round-duration.ts 同一份读数与写路径）。 -->
+          <Tooltip
+            v-if="!switcherLocked"
+            :content="roundSwitch.flagLocked.value
+              ? `轮次由启动参数（--round-sec / BK_ROUND_SEC）显式指定，面板切换不会赢。当前档位 ${roundDurLabel}。`
+              : `轮次周期坐标系：切换立即撤单该账户在途单、按市价真实强平其仓位，再切入新网格；其他账户的周期族在账户卡配置。`"
+          >
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="hidden items-center gap-1.5 text-[11.5px] text-faint-fg sm:inline-flex">
+                <Timer class="size-3.5" />
+                <span class="label-micro">轮次周期</span>
+              </span>
+              <SegmentedControl
+                :model-value="roundSwitch.value.value"
+                :segments="switcherSegments"
+                size="sm"
+                :disabled="roundSwitch.busy.value || roundSwitch.flagLocked.value"
+                @update:model-value="onPickRound"
+              />
+            </div>
+          </Tooltip>
+          <Tooltip
+            v-else
+            :content="`该交易所（${activeVenue}）只支持 ${roundDurLabel} 轮次，已锁定 —— 轮次网格与账户实时周期族由声明面决定，无档可切。`"
+          >
+            <div class="flex items-center gap-1.5">
+              <Timer class="size-3.5 text-faint-fg" />
               <span class="label-micro">轮次周期</span>
-            </span>
-            <SegmentedControl
-              :model-value="roundSwitch.value.value"
-              :segments="switcherSegments"
-              size="sm"
-              :disabled="roundSwitch.busy.value || roundSwitch.flagLocked.value"
-              @update:model-value="onPickRound"
-            />
-          </div>
-        </Tooltip>
-        <Tooltip
-          v-else
-          :content="`该交易所（${activeVenue}）只支持 ${roundDurLabel} 轮次，已锁定 —— 轮次网格与账户实时周期族由声明面决定，无档可切。`"
-        >
-          <div class="flex items-center gap-1.5">
-            <Timer class="size-3.5 text-faint-fg" />
-            <span class="label-micro">轮次周期</span>
-            <span class="text-[12px] font-medium tabular-nums text-faint-fg">{{ roundDurLabel }}</span>
-          </div>
-        </Tooltip>
+              <span class="text-[12px] font-medium tabular-nums text-faint-fg">{{ roundDurLabel }}</span>
+            </div>
+          </Tooltip>
 
-        <Button
-          v-if="!roundSwitch.flagLocked.value"
-          variant="outline"
-          size="sm"
-          class="shrink-0"
-          :disabled="roundSwitch.busy.value || roundSwitch.doc.value?.perAccount?.[store.activeAccount ?? 'default'] === undefined"
-          title="清除该账户的轮次设置，回落 default 网格；立即撤单该账户在途单、按市价真实强平其仓位（有在途仓位时先弹此确认）"
-          @click="doClearRound"
-        >
-          <RefreshCw class="size-3.5" />清除
-        </Button>
+          <Button
+            v-if="!roundSwitch.flagLocked.value"
+            variant="outline"
+            size="sm"
+            class="shrink-0"
+            :disabled="roundSwitch.busy.value || roundSwitch.doc.value?.perAccount?.[store.activeAccount ?? 'default'] === undefined"
+            title="清除该账户的轮次设置，回落 default 网格；立即撤单该账户在途单、按市价真实强平其仓位（有在途仓位时先弹此确认）"
+            @click="doClearRound"
+          >
+            <RefreshCw class="size-3.5" />清除
+          </Button>
+        </div>
 
         <!-- 交易币对按钮：点击弹出复用组件 TradingAssetsDialog 配置 -->
         <Tooltip v-if="hftAssetsSupported" :content="hftAssetsTooltip">

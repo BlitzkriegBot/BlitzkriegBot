@@ -195,10 +195,19 @@ impl Book {
         let levels = self.crossing_levels(side, limit);
         let mut remaining = size;
         let mut notional = Decimal::ZERO;
+        let mut worst: Option<Decimal> = None;
         for (price, level_size) in levels.iter() {
+            if *level_size <= Decimal::ZERO {
+                continue;
+            }
             let take = (*level_size).min(remaining);
             notional += *price * take;
             remaining -= take;
+            worst = Some(match worst {
+                Some(prev) if side == Side::Buy => prev.max(*price),
+                Some(prev) => prev.min(*price),
+                None => *price,
+            });
             if remaining <= Decimal::ZERO {
                 break;
             }
@@ -207,17 +216,6 @@ impl Book {
             return None;
         }
         let vwap = notional / size;
-        let worst = levels
-            .iter()
-            .filter(|(_, s)| *s > Decimal::ZERO)
-            .map(|(p, _)| *p)
-            .reduce(|a, b| {
-                if side == Side::Buy {
-                    a.max(b)
-                } else {
-                    a.min(b)
-                }
-            });
         Some((vwap, worst?))
     }
 
@@ -680,6 +678,37 @@ mod tests {
             (dec!(4) * dec!(0.35) + dec!(6) * dec!(0.70)) / dec!(10)
         );
         assert_eq!(worst3, dec!(0.70));
+    }
+
+    #[test]
+    fn walk_marketable_worst_tracks_only_consumed_levels_not_unreached_tail_asks() {
+        // Live incident regression: when an opposite book has deep asks at $0.05
+        // AND a resting tail ask at $0.99, walking 10 shares with limit 0.99 must
+        // return worst = 0.05 (the last level actually consumed), NEVER 0.99.
+        let book = Book {
+            bids: vec![(dec!(0.95), dec!(500)), (dec!(0.01), dec!(500))],
+            asks: vec![(dec!(0.05), dec!(500)), (dec!(0.99), dec!(500))],
+            ..Default::default()
+        };
+        let (buy_vwap, buy_worst) = book
+            .walk_marketable(Side::Buy, dec!(0.99), dec!(10))
+            .expect("10 shares covered by 0.05 ask");
+        assert_eq!(buy_vwap, dec!(0.05));
+        assert_eq!(
+            buy_worst,
+            dec!(0.05),
+            "unreached 0.99 tail ask must not inflate worst touched ask"
+        );
+
+        let (sell_vwap, sell_worst) = book
+            .walk_marketable(Side::Sell, dec!(0.01), dec!(10))
+            .expect("10 shares covered by 0.95 bid");
+        assert_eq!(sell_vwap, dec!(0.95));
+        assert_eq!(
+            sell_worst,
+            dec!(0.95),
+            "unreached 0.01 tail bid must not drag down worst touched bid"
+        );
     }
 
     #[test]

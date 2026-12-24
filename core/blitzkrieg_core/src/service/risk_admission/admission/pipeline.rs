@@ -82,6 +82,49 @@ impl Core {
             })
     }
 
+    /// Universal Polymarket CLOB share-amplification guard for ALL Taker BUY
+    /// orders (entries, hedge exits, rescues, escalations, pair chases):
+    /// Polymarket FAK/FOK BUY orders sign `makerAmount = size * limit` USDC and
+    /// spend up to that USDC budget when price-improved, filling
+    /// `(size * limit) / best_ask` shares. Runs after account/breaker/collapse
+    /// gates and before any reservation or venue submission.
+    pub(super) fn check_taker_buy_share_amplification(
+        &self,
+        ctx: &AdmissionContext,
+        req: &OrderRequest,
+    ) -> CoreResult<()> {
+        if req.side == Side::Buy
+            && req.mode == FillPolicy::Taker
+            && let Some(best_ask) = self
+                .books
+                .get(&req.token_id)
+                .and_then(|b| b.best_ask())
+                .filter(|px| *px > Decimal::ZERO)
+        {
+            let implied_max_shares = (req.size * req.price) / best_ask;
+            let (max_over_ask, max_share_mult) = if ctx.is_hedge_exit {
+                (Decimal::new(5, 2), Decimal::new(125, 2))
+            } else {
+                (Decimal::new(15, 2), Decimal::from(3))
+            };
+            if req.price > best_ask + max_over_ask && implied_max_shares > req.size * max_share_mult
+            {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "taker_buy_share_amplification_guard: refusing Taker BUY on {} with limit {} vs best_ask {} (size {} could amplify to {} shares on FAK BUY)",
+                        req.token_id,
+                        req.price,
+                        best_ask,
+                        req.size,
+                        implied_max_shares.round_dp(2)
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Stage 1: read-only mode, maintenance window, microstructure toxicity,
     /// latency decay, entry slippage, and rejection cooldown.
     pub(super) fn stage_pre_flight_guards(
@@ -328,6 +371,45 @@ impl Core {
         self.refuse_unsubscribed_duration(req)?;
         self.refuse_unsubscribed_asset(req)?;
         self.align_order_size_for_venue(req)?;
+        // Hard 1:1 share-match invariant for every synthetic hedge-exit BUY
+        // (`exit-hedge:`, `exit-hedge-maker:`, `exit-hedge-escape:`): a hedge
+        // leg must strictly match an open, non-expired opposite-leg position on
+        // the same `(account_id, condition_id)` and may NEVER buy more shares
+        // than the held leg it is hedging.
+        if ctx.is_hedge_exit {
+            let held_opposite_shares: Decimal = self
+                .positions
+                .open_positions()
+                .iter()
+                .filter(|p| {
+                    p.account_id == req.account_id
+                        && !req.condition_id.is_empty()
+                        && p.condition_id == req.condition_id
+                        && p.token_id != req.token_id
+                        && p.shares > Decimal::ZERO
+                        && (p.expires_at_ms == 0 || now_ms < p.expires_at_ms)
+                })
+                .map(|p| p.shares)
+                .sum();
+            if held_opposite_shares <= Decimal::ZERO {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "hedge_exit_no_held_leg: refusing hedge BUY for {} (condition={}, account={}) with no open non-expired opposite leg",
+                        req.token_id, req.condition_id, req.account_id
+                    ),
+                ));
+            }
+            if req.size > held_opposite_shares {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "hedge_exit_size_exceeds_held_shares: refusing hedge BUY size {} > held opposite shares {} (token={}, condition={})",
+                        req.size, held_opposite_shares, req.token_id, req.condition_id
+                    ),
+                ));
+            }
+        }
         // #202: the equity-relative per-order cap is a percentage of the account
         // AT SUBMISSION, so the gate is handed the live balance rather than a
         // remembered copy of it. E28: the account is the one the request names —
@@ -1481,5 +1563,126 @@ mod tests {
         let sell_ctx = core.build_admission_context(&close_sell, false);
         core.stage_pre_flight_guards(&sell_ctx, &close_sell, post_expiry_ms)
             .expect("closing SELL must not be blocked by market_expired_no_buy");
+    }
+
+    #[test]
+    fn taker_buy_share_amplification_guard_blocks_wide_limit_over_live_ask() {
+        let mut core = Core::new(crate::service::CoreConfig::default());
+        core.book_snapshot(
+            "tok_btc_up",
+            vec![(Decimal::new(4, 2), Decimal::from(50))],
+            vec![(Decimal::new(5, 2), Decimal::from(500))],
+            10_000,
+        );
+        // Limit 0.99 on a 0.05 ask would let Polymarket FAK spend $9.90 / $0.05 = 198 shares
+        // for a 10-share order — must be hard-rejected even for hedge exits.
+        let wide_hedge = OrderRequest {
+            token_id: "tok_btc_up".into(),
+            condition_id: "cond_btc".into(),
+            side: Side::Buy,
+            mode: FillPolicy::Taker,
+            price: Decimal::new(99, 2),
+            size: Decimal::from(10),
+            internal_key: "exit-hedge:default:tok_btc_dn:ThesisDeathExit".into(),
+            strategy: "early_impulse_5m_taker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            round_slot: 0,
+            account_id: AccountId::from("default"),
+        };
+        let ctx = core.build_admission_context(&wide_hedge, true);
+        let err = core
+            .check_taker_buy_share_amplification(&ctx, &wide_hedge)
+            .unwrap_err();
+        assert_eq!(err.code, CoreErrorCode::RiskRejected);
+        assert!(
+            err.message.contains("taker_buy_share_amplification_guard"),
+            "expected share amplification refusal, got: {}",
+            err.message
+        );
+
+        // Tight limit ($0.07 on $0.05 ask -> +2c <= 5c) passes the guard.
+        let tight_hedge = OrderRequest {
+            price: Decimal::new(7, 2),
+            ..wide_hedge
+        };
+        core.check_taker_buy_share_amplification(&ctx, &tight_hedge)
+            .expect("tight Taker BUY limit within 5c of ask must pass");
+    }
+
+    #[test]
+    fn hedge_exit_enforces_strict_1_to_1_share_match_against_held_opposite_leg() {
+        let mut core = Core::new(crate::service::CoreConfig::default());
+        core.accounts.active_ledger_mut().seed(Decimal::from(100));
+        let mut req = OrderRequest {
+            token_id: "tok_btc_up".into(),
+            condition_id: "cond_btc".into(),
+            side: Side::Buy,
+            mode: FillPolicy::Taker,
+            price: Decimal::new(20, 2),
+            size: Decimal::from(5),
+            internal_key: "exit-hedge:default:tok_btc_dn:StopLoss".into(),
+            strategy: "early_impulse_5m_taker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            round_slot: 0,
+            account_id: AccountId::from("default"),
+        };
+        let ctx = core.build_admission_context(&req, true);
+        // No open opposite leg -> refused.
+        let err = core
+            .stage_account_and_venue_gates(&ctx, &mut req, 10_000)
+            .unwrap_err();
+        assert!(
+            err.message.contains("hedge_exit_no_held_leg"),
+            "expected hedge_exit_no_held_leg, got: {}",
+            err.message
+        );
+
+        // Open 5 shares of Down on cond_btc.
+        let pos = core.positions.open(
+            crate::position::OpenParams {
+                strategy: "early_impulse_5m_taker".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Down,
+                token_id: "tok_btc_dn".into(),
+                partner_token_id: "tok_btc_up".into(),
+                condition_id: "cond_btc".into(),
+                entry_price: Decimal::new(80, 2),
+                was_maker: false,
+                expires_at_ms: 300_000,
+                round_slot: 0,
+                round_duration_sec: 300,
+                target_exit_price: None,
+                account_id: AccountId::from("default"),
+                venue: "polymarket".into(),
+            },
+            1_000,
+        );
+        core.positions.apply_entry_fill(
+            &pos.id,
+            Decimal::from(5),
+            Decimal::new(80, 2),
+            Decimal::ZERO,
+            OrderRole::Taker,
+        );
+
+        // Requesting 10 hedge shares against 5 held shares -> refused.
+        let mut oversized = OrderRequest {
+            size: Decimal::from(10),
+            ..req.clone()
+        };
+        let err2 = core
+            .stage_account_and_venue_gates(&ctx, &mut oversized, 10_000)
+            .unwrap_err();
+        assert!(
+            err2.message.contains("hedge_exit_size_exceeds_held_shares"),
+            "expected hedge_exit_size_exceeds_held_shares, got: {}",
+            err2.message
+        );
+
+        // Requesting exact 5 hedge shares against 5 held shares -> admitted.
+        core.stage_account_and_venue_gates(&ctx, &mut req, 10_000)
+            .expect("1:1 share-matched hedge BUY must pass");
     }
 }

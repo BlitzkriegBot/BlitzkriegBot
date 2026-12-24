@@ -515,6 +515,22 @@ impl Ome {
         self.applied.len()
     }
 
+    /// True when `trade_id` or `tx_hash` has already been applied with positive
+    /// filled size in the OME idempotency table.
+    pub fn has_applied_trade(&self, trade_id: Option<&str>, tx_hash: Option<&str>) -> bool {
+        for key in [trade_id, tx_hash].into_iter().flatten() {
+            if !key.is_empty()
+                && self
+                    .applied
+                    .get(key)
+                    .is_some_and(|a| a.applied > Decimal::ZERO)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Order ids the applied-fill table references (issue #701: evidence
     /// attribution — a caller that needs to know WHICH book a fill belongs to
     /// walks these through [`Self::all`]; the raw table length is global and
@@ -1244,6 +1260,14 @@ impl Ome {
                 });
             }
         };
+        let incoming_order_id = fill.order_id.clone();
+        if !incoming_order_id.is_empty()
+            && incoming_order_id != order_id
+            && let Some(order) = self.orders.get_mut(&order_id)
+            && order.venue_order_id.is_none()
+        {
+            order.venue_order_id = Some(incoming_order_id);
+        }
         fill.order_id = order_id.clone();
         let trade_key = fill
             .trade_id

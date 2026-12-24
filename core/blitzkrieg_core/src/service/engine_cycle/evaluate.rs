@@ -2430,18 +2430,33 @@ impl Core {
                 && (combined_scale <= rust_decimal_macros::dec!(0.50)
                     || (severe_risk_throttle && scaled < venue_floor / Decimal::TWO))
             {
-                tracing::info!(
-                    target: "strategy",
-                    strategy = %strategy_name,
-                    req_size = %req.size,
-                    scaled = %scaled,
-                    venue_floor = %venue_floor,
-                    dd_scale = %dd_scale,
-                    probation_scale = %probation_scale,
-                    calib_scale = %calib_scale,
-                    scale = %combined_scale,
-                    "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
-                );
+                if self.config.low_spec_mode || self.config.mode == Mode::Live {
+                    tracing::warn!(
+                        target: "strategy",
+                        strategy = %strategy_name,
+                        req_size = %req.size,
+                        scaled = %scaled,
+                        venue_floor = %venue_floor,
+                        dd_scale = %dd_scale,
+                        probation_scale = %probation_scale,
+                        calib_scale = %calib_scale,
+                        scale = %combined_scale,
+                        "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
+                    );
+                } else {
+                    tracing::info!(
+                        target: "strategy",
+                        strategy = %strategy_name,
+                        req_size = %req.size,
+                        scaled = %scaled,
+                        venue_floor = %venue_floor,
+                        dd_scale = %dd_scale,
+                        probation_scale = %probation_scale,
+                        calib_scale = %calib_scale,
+                        scale = %combined_scale,
+                        "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
+                    );
+                }
                 return false;
             }
             let adjusted = scaled.max(venue_floor).min(req.size);

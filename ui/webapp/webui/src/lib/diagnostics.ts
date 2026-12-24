@@ -39,6 +39,17 @@ export async function runSafeDiagnosticFix(
       if (res.error) throw new Error(res.error)
       return '已更新最大股数上限为 100000 且单笔权益比例为 10%，仓位死锁已解除。'
     }
+    case 'fix_small_equity_sizing': {
+      const res = await api.riskSetSystemic({
+        accountId,
+        sizePct: 25,
+        maxShares: 100000,
+        maxOrderNotionalUsd: 6,
+        reason: 'diagnostics_fix_small_equity_sizing',
+      })
+      if (res.error) throw new Error(res.error)
+      return '已适配小资金安全定寸：单笔权益 25%、单笔硬顶 $6、最大股数 100000。'
+    }
     case 'seed_default_assets': {
       await setAccountAssets(accountId, [...DEFAULT_SEVEN_ASSETS])
       return '已为当前账户启用全部 7 个默认交易币对。'

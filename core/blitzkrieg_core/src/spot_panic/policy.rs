@@ -65,6 +65,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "sol_xrp_late_confirm_taker",
             "btc_vol_breakout_5m_taker",
             "early_impulse_5m_taker",
+            "thin_book_spread_5m_maker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.85),
@@ -83,6 +84,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "sol_xrp_late_confirm_taker",
             "btc_vol_breakout_5m_taker",
             "early_impulse_5m_taker",
+            "thin_book_spread_5m_maker",
             "spot_pm_lead_lag",
             "late_spot_drift",
         ],
@@ -100,6 +102,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "elevated_vol_breakout_maker",
             "mined_panic_flight_winner_g1_1",
             "sol_xrp_late_confirm_taker",
+            "thin_book_spread_5m_maker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.65),
@@ -118,6 +121,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "sol_xrp_late_confirm_taker",
             "btc_vol_breakout_5m_taker",
             "early_impulse_5m_taker",
+            "thin_book_spread_5m_maker",
             "spot_pm_lead_lag",
         ],
         blocked_strategies: &[],
@@ -132,6 +136,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_pressure_5m_passive_maker",
             "mined_panic_flight_winner_g1_1",
             "sol_xrp_late_confirm_taker",
+            "thin_book_spread_5m_maker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.50),
@@ -150,6 +155,7 @@ pub const HIGH_VOL_ALLOWED_STRATEGIES: &[&str] = &[
     "mined_panic_flight_winner_g1_1",
     "sol_xrp_late_confirm_taker",
     "btc_vol_breakout_5m_taker",
+    "thin_book_spread_5m_maker",
 ];
 
 /// Lookup the static [`PatternPolicySpec`] for `pattern`.
@@ -469,6 +475,88 @@ mod tests {
                 .blocks_smart_route_entry_price(dec!(0.84), early)
                 .is_none(),
             "early_impulse_5m_taker must not be blocked at 0.84 by 0.65 cap"
+        );
+
+        let thin = "thin_book_spread_5m_maker";
+        assert!(SpotPanicGuard::is_canonical_managed_strategy(thin));
+        for pat in [
+            MarketPattern::Balanced,
+            MarketPattern::VolSqueeze,
+            MarketPattern::Trending,
+            MarketPattern::ChopWhipsaw,
+            MarketPattern::Divergence,
+            MarketPattern::ThinBookStress,
+        ] {
+            assert!(
+                strategy_allowed_in_pattern(thin, pat, false),
+                "thin_book_spread_5m_maker must be allowed in {pat:?}"
+            );
+        }
+        assert!(
+            guard
+                .blocks_smart_route_entry_price(dec!(0.88), thin)
+                .is_none(),
+            "thin_book_spread_5m_maker must not be blocked at 0.88 by 0.65 cap"
+        );
+        // Wide spread (5c) is allowed for post-only thin_book_spread_5m_maker (<= 7c),
+        // while standard tight-book directional makers remain blocked past 2c/4c.
+        assert!(
+            guard
+                .blocks_smart_route_ev_quality(
+                    "BNB",
+                    thin,
+                    true,
+                    dec!(0.85),
+                    Some(dec!(0.84)),
+                    Some(dec!(0.89)),
+                    80,
+                    10_000,
+                )
+                .is_none(),
+            "thin_book_spread_5m_maker must pass 5c spread in ev quality gate"
+        );
+        assert!(
+            guard
+                .blocks_smart_route_ev_quality(
+                    "BNB",
+                    "elevated_vol_breakout_maker",
+                    true,
+                    dec!(0.85),
+                    Some(dec!(0.84)),
+                    Some(dec!(0.89)),
+                    80,
+                    10_000,
+                )
+                .is_some(),
+            "tight-book directional makers must still be blocked past 2c spread"
+        );
+        assert!(
+            guard
+                .blocks_smart_route_l2_quality(
+                    thin,
+                    false,
+                    Some(dec!(0.84)),
+                    Some(dec!(0.89)),
+                    Some(dec!(50)),
+                    None,
+                    Some(dec!(0.10)),
+                )
+                .is_none(),
+            "post-only thin_book_spread_5m_maker must pass 5c spread in L2 gate when bid depth & OBI are healthy"
+        );
+        assert!(
+            guard
+                .blocks_smart_route_l2_quality(
+                    thin,
+                    false,
+                    Some(dec!(0.80)),
+                    Some(dec!(0.90)),
+                    Some(dec!(50)),
+                    None,
+                    Some(dec!(0.10)),
+                )
+                .is_some(),
+            "thin_book_spread_5m_maker must still be blocked on vacuum 10c spreads (> 7c)"
         );
     }
 }

@@ -1,0 +1,70 @@
+{
+  "version": 2,
+  "name": "thin_book_spread_5m_maker",
+  "id": "thin_book_spread_5m_maker",
+  "description": "Thin-Book Wide-Spread 5m Maker: purely microstructure-triggered (spread 0.02-0.07) inside-spread post-only Maker with vol-normalized spot drift (sop >= max(8, 3*vol30), BTC align >= 3 bps, px 0.80-0.93, tl 25-140s) and -12 bps spot-reversal thesis-death exit.",
+  "meta": {
+    "description": "Thin-Book Wide-Spread 5m Maker: purely microstructure-triggered (spread 0.02-0.07) inside-spread post-only Maker with vol-normalized spot drift (sop >= max(8, 3*vol30), BTC align >= 3 bps, px 0.80-0.93, tl 25-140s) and -12 bps spot-reversal thesis-death exit.",
+    "holds_to_settlement": true,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": true
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 25
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 140
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.8
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.93
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.05
+      }
+    }
+  ],
+  "edges": [
+    { "from": "c_tl_min", "to": "gate_and", "when": true },
+    { "from": "c_tl_max", "to": "gate_and", "when": true },
+    { "from": "c_px_min", "to": "gate_and", "when": true },
+    { "from": "c_px_max", "to": "gate_and", "when": true },
+    { "from": "gate_and", "to": "act_buy", "when": true }
+  ]
+}

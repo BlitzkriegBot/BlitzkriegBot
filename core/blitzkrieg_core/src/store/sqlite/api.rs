@@ -262,16 +262,19 @@ impl crate::store::StoreApi for SqliteStore {
         equity: Decimal,
         at_ms: i64,
     ) -> Result<(), CoreError> {
+        if equity <= Decimal::ZERO {
+            return Ok(());
+        }
         self.ensure_account(account_id, None)?;
-        // Write-once: an already-recorded principal is authoritative and is
-        // never revised by a later venue report (the env face's rule, kept —
-        // the ledger's cash identity depends on it).
+        // Write-once for positive principals; allow repairing an unanchored
+        // NULL or non-positive ("0") opening_equity row so deposited principal
+        // is never miscounted as phantom profit.
         self.risk
             .db()
             .with_connection(|conn| {
                 conn.execute(
                     "UPDATE accounts SET opening_equity = ?2, updated_at_ms = ?3
-                     WHERE id = ?1 AND opening_equity IS NULL",
+                     WHERE id = ?1 AND (opening_equity IS NULL OR CAST(opening_equity AS REAL) <= 0)",
                     rusqlite::params![account_id, equity.to_string(), at_ms],
                 )
             })

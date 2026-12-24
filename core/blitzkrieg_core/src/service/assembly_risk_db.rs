@@ -501,7 +501,7 @@ impl Core {
                     ),
                 }
             }
-            // 订阅币对集合：空数组 = 不限制（全部币对）。
+            // 订阅币对集合：SQLite 唯一真相源；缺省由启动播种全部 7 个默认币对。
             if let Some(raw) = keys.get(TRADING_ASSETS_SETTING) {
                 match serde_json::from_str::<Vec<String>>(raw) {
                     Ok(list) => {
@@ -512,9 +512,10 @@ impl Core {
                                 normalized.push(upper);
                             }
                         }
-                        if let Err(e) =
-                            self.accounts
-                                .set_assets(&id, normalized, crate::db::now_ms())
+                        if !normalized.is_empty()
+                            && let Err(e) =
+                                self.accounts
+                                    .set_assets(&id, normalized, crate::db::now_ms())
                         {
                             tracing::warn!(
                                 account = %account_id,
@@ -637,6 +638,52 @@ impl Core {
                     self.config
                         .account_runtime_settings
                         .insert(account_id_owned.clone(), rt);
+                }
+            }
+        }
+        // Seed the canonical 7-pair default (`BTC..HYPE`) into SQLite for any
+        // account that has no persisted non-empty `trading_assets` row yet.
+        // Never reads legacy CLI/env `config.assets`, and never overwrites an
+        // existing operator selection.
+        let accounts_needing_default_assets: Vec<blitzkrieg_market_api::AccountId> = self
+            .accounts
+            .account_list()
+            .into_iter()
+            .filter(|acc| acc.assets.is_empty())
+            .map(|acc| acc.id.clone())
+            .collect();
+        if !accounts_needing_default_assets.is_empty() {
+            let defaults = crate::risk::account_store::default_trading_assets();
+            let rendered = serde_json::to_string(&defaults)
+                .map_err(|e| format!("failed to serialize default trading_assets JSON: {e}"))?;
+            let now = crate::db::now_ms();
+            for acc_id in accounts_needing_default_assets {
+                if let Some(store) = self.store.as_deref() {
+                    store
+                        .put_setting(
+                            crate::store::AccountScope::new(&acc_id),
+                            TRADING_ASSETS_SETTING,
+                            Some(&rendered),
+                        )
+                        .map_err(|e| {
+                            format!(
+                                "account_settings default trading_assets seed failed for `{acc_id}`: {e}"
+                            )
+                        })?;
+                }
+                if let Err(e) = self.accounts.set_assets(&acc_id, defaults.clone(), now) {
+                    tracing::warn!(
+                        account = %acc_id,
+                        error = %e.message,
+                        "default trading_assets could not be applied in memory"
+                    );
+                } else {
+                    tracing::info!(
+                        target: "risk",
+                        account = %acc_id,
+                        assets = ?defaults,
+                        "seeded default 7-pair trading_assets into SQLite"
+                    );
                 }
             }
         }

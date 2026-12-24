@@ -495,7 +495,10 @@ async fn execution_policy_set_writes_the_per_account_suffix_keys_and_the_reload_
         "the global default is untouched"
     );
     assert!(
-        !rows.contains_key("default"),
+        !rows
+            .get("default")
+            .map(|d| d.keys().any(|k| k.starts_with("POLICY_")))
+            .unwrap_or(false),
         "the default account's section is untouched"
     );
 
@@ -595,7 +598,33 @@ async fn account_assets_set_persists_to_sqlite_enforces_admission_and_guards_ope
         .find(|a| a["id"] == "default")
         .expect("default");
     assert_eq!(paper_view["assets"], serde_json::json!(["BTC", "ETH"]));
-    assert_eq!(default_view["assets"], serde_json::json!([]));
+    assert_eq!(
+        default_view["assets"],
+        serde_json::json!(["BTC", "ETH", "SOL", "XRP", "DOGE", "BNB", "HYPE"])
+    );
+
+    // 2b. Narrowing `default` as well proves `effective_spot_assets()` follows
+    //     active accounts' SQLite selections dynamically with no hardcoded pairs.
+    let reply_default = rpc(
+        &core,
+        &registry,
+        &peer,
+        r#"{"jsonrpc":"2.0","id":20,"method":"account.assets.set","params":{"accountId":"default","assets":["BTC","SOL"],"reason":"narrow default"}}"#.to_string(),
+    )
+    .await;
+    assert!(
+        reply_default.get("error").is_none(),
+        "default assets.set must land: {reply_default}"
+    );
+    {
+        let c = core.lock().await;
+        let spot = c.effective_spot_assets();
+        assert_eq!(
+            spot,
+            vec!["BTC".to_string(), "SOL".to_string(), "ETH".to_string()],
+            "effective_spot_assets must equal the union of accounts' SQLite trading_assets"
+        );
+    }
 
     // 3. Persisted in SQLite `account_settings.trading_assets`.
     let rows = account_settings_rows(&db_path);

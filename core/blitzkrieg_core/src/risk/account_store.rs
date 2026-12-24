@@ -43,8 +43,20 @@ pub const ROUND_DURATION_SETTING: &str = "round.duration_sec";
 /// as a JSON array of names — the `ACCOUNT_<ID>_STRATEGIES` key's DB twin.
 pub const STRATEGIES_SETTING: &str = "strategies";
 /// The `account_settings` key carrying an account's subscribed trading assets
-/// as a JSON array of uppercase symbols (e.g. `["BTC","ETH"]`; `[]` = all).
+/// as a JSON array of uppercase symbols (e.g. `["BTC","ETH"]`).
 pub const TRADING_ASSETS_SETTING: &str = "trading_assets";
+/// Default subscribed trading assets seeded for every account that has not yet
+/// customized `account_settings.trading_assets` (all 7 supported 5m crypto
+/// pairs checked by default).
+pub const DEFAULT_TRADING_ASSETS: &[&str] = &["BTC", "ETH", "SOL", "XRP", "DOGE", "BNB", "HYPE"];
+
+/// Render [`DEFAULT_TRADING_ASSETS`] as owned uppercase `Vec<String>`.
+pub fn default_trading_assets() -> Vec<String> {
+    DEFAULT_TRADING_ASSETS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
 /// Per-account automatic regime strategy routing on/off (`"true"` | `"false"`).
 pub const AUTO_ROUTE_SETTING: &str = "strategy.auto_route";
 /// Account + per-strategy trading-window risk policy JSON.

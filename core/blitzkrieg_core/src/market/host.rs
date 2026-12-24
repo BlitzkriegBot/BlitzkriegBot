@@ -1036,6 +1036,15 @@ impl MarketHost for CoreHost {
         })
     }
 
+    fn spot_assets<'a>(&'a self) -> BoxFuture<'a, Option<Vec<String>>> {
+        Box::pin(async move {
+            let c = self.core.lock().await;
+            // Spot subscriptions dynamically mirror accounts' SQLite
+            // trading_assets (plus configured arb pairs) — never hardcoded.
+            Some(c.effective_spot_assets())
+        })
+    }
+
     fn install_subscription_control<'a>(
         &'a self,
         plugin: &str,

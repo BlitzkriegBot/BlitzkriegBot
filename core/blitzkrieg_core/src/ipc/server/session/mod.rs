@@ -759,12 +759,7 @@ pub async fn run(
         // the data plane is self-sufficient, the executor is not invited).
         // The source is resolved through the DECLARED edges only — a plugin
         // whose feed_source names nothing compiled-in keeps its own feed.
-        let feeds_to_start = select_boot_feeds(
-            &actives,
-            &reused_sources,
-            &registry,
-            !spot_assets.is_empty(),
-        );
+        let feeds_to_start = select_boot_feeds(&actives, &reused_sources, &registry, true);
         // Mount-count discipline: every mount attempt of a REUSED stream
         // (a source some consumer declares) counts once — N consumers of the
         // same source still read 1. The consumer's own (skipped) start never

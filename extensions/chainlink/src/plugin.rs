@@ -87,9 +87,9 @@ impl DataFeed for ChainlinkDataFeed {
         _initial_tokens: Vec<TokenId>,
     ) -> BoxFuture<'a, CoreResult<()>> {
         Box::pin(async move {
-            if config.spot_assets.is_empty() {
-                return Ok(());
-            }
+            // Always spawn the background loop even if boot-time `spot_assets`
+            // is empty: the loop polls `host.spot_assets()` dynamically and
+            // idles cleanly until the operator selects trading assets.
             // `chainlink_twap_loop` never returns (reconnects forever). It must
             // run on a background task so kernel boot is never blocked before
             // the IPC socket is bound.

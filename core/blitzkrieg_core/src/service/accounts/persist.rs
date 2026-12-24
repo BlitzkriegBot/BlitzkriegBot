@@ -1354,6 +1354,13 @@ impl Core {
                     .to_string(),
             ));
         };
+        let default_assets = crate::risk::account_store::default_trading_assets();
+        let default_assets_json = serde_json::to_string(&default_assets).map_err(|e| {
+            CoreError::new(
+                CoreErrorCode::Internal,
+                format!("account.create: failed to serialize default trading_assets: {e}"),
+            )
+        })?;
         store
             .save_account_create(id.as_str(), name, venue, &credential_keys)
             .map_err(|e| {
@@ -1363,6 +1370,18 @@ impl Core {
                         "account.create: persist failed, nothing changed: {}",
                         e.message
                     ),
+                )
+            })?;
+        store
+            .put_setting(
+                crate::store::AccountScope::new(&id),
+                crate::risk::account_store::TRADING_ASSETS_SETTING,
+                Some(&default_assets_json),
+            )
+            .map_err(|e| {
+                CoreError::new(
+                    CoreErrorCode::Internal,
+                    format!("account.create: default trading_assets persist failed ({e})"),
                 )
             })?;
         self.accounts.insert(crate::account::Account {
@@ -1375,7 +1394,7 @@ impl Core {
             trading_enabled: true,
             strategies: Vec::new(),
             rounds: Vec::new(),
-            assets: Vec::new(),
+            assets: default_assets,
             opening_equity: None,
             updated_at_ms: now_ms,
         })?;

@@ -32,12 +32,13 @@ export async function runSafeDiagnosticFix(
     case 'fix_share_band': {
       const res = await api.riskSetSystemic({
         accountId,
+        minShares: 5,
         maxShares: 100000,
-        sizePct: 10,
+        sizePct: 25,
         reason: 'diagnostics_fix_share_band_deadlock',
       })
       if (res.error) throw new Error(res.error)
-      return '已更新最大股数上限为 100000 且单笔权益比例为 10%，仓位死锁已解除。'
+      return '已更新默认仓位参数：最小 5 股、最大 100000 股、单笔权益比例 25%，仓位死锁已解除。'
     }
     case 'fix_small_equity_sizing': {
       const res = await api.riskSetSystemic({

@@ -642,6 +642,10 @@ pub struct EngineStatsView {
     /// `admission`) emitted by `engine.stats`. Older cores omit this key.
     #[serde(default)]
     pub funnel: Option<serde_json::Value>,
+    /// Deterministic live/VPS zero-trade & rejection diagnostics payload
+    /// emitted by `engine.stats`. Older cores omit this key.
+    #[serde(default)]
+    pub diagnostics: Option<serde_json::Value>,
 }
 
 /// #1059: one account's entry gate, mirroring the kernel's `accountGates`

@@ -15,8 +15,9 @@
  */
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useIntervalFn, useIntersectionObserver } from '@vueuse/core'
-import { Activity, Play, Square, Bell, BellOff, X, Clock, Filter, Info, Timer, RefreshCw, Download, Coins } from 'lucide-vue-next'
-import { api, marketTypeLabel, type MarketPrice, type Position, type TradeRow, type AssetBook, type OrderRow, type NetCheckDoc } from '@/api/client'
+import { Activity, Play, Square, Bell, BellOff, X, Clock, Filter, Info, Timer, RefreshCw, Download, Coins, Wrench, ShieldAlert } from 'lucide-vue-next'
+import { api, marketTypeLabel, type MarketPrice, type Position, type TradeRow, type AssetBook, type OrderRow, type NetCheckDoc, type DiagnosticItem } from '@/api/client'
+import { runSafeDiagnosticFix } from '@/lib/diagnostics'
 import { accountFrozen, lastErrorBanner } from '@/lib/safety'
 import { usePanelStore } from '@/stores/panel'
 import { useCadenceStore } from '@/stores/cadence'
@@ -1150,6 +1151,52 @@ const cancelAllBusy = ref(false)
 const cancelAllErr = ref<string | null>(null)
 const cancelAllMsg = ref<string | null>(null)
 
+// Active-blocker diagnostics banner (only visible when kernel reports a blocker).
+const hftDiagFixBusy = shallowRef(false)
+const hftDiagFixErr = shallowRef<string | null>(null)
+const hftDiagFixMsg = shallowRef<string | null>(null)
+
+const hftDiagPrimaryBlocker = computed<DiagnosticItem | null>(() => {
+  const items = store.accountDiagnostics?.items ?? []
+  for (const item of items) {
+    if (item.severity !== 'blocker') continue
+    if (
+      item.code === 'empty_trading_assets' &&
+      hftAssetsSupported.value &&
+      activeAccountAssets.value.length === 0
+    ) {
+      continue
+    }
+    return item
+  }
+  return null
+})
+
+const hftDiagBlockerCount = computed(() =>
+  (store.accountDiagnostics?.items ?? []).filter((i) => i.severity === 'blocker').length,
+)
+
+async function runHftDiagFix(item: DiagnosticItem): Promise<void> {
+  if (!item.fixAction || hftDiagFixBusy.value) return
+  hftDiagFixBusy.value = true
+  hftDiagFixErr.value = null
+  hftDiagFixMsg.value = null
+  try {
+    const accountId = store.activeAccount || 'default'
+    hftDiagFixMsg.value = await runSafeDiagnosticFix(
+      item.fixAction.kind,
+      accountId,
+      store.setAccountAssets,
+    )
+    await store.refresh()
+    setTimeout(() => { hftDiagFixMsg.value = null }, 5000)
+  } catch (e) {
+    hftDiagFixErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    hftDiagFixBusy.value = false
+  }
+}
+
 async function runCancelAllOrders(): Promise<void> {
   if (cancelAllBusy.value) return
   cancelAllBusy.value = true
@@ -1423,6 +1470,44 @@ async function downloadTradeAnalysis(): Promise<void> {
       <AlertBanner v-if="hftAssetsSupported && activeAccountAssets.length === 0" class="mt-3" tone="warn">
         当前账户未配置交易币对（不订阅行情、不开仓），请点击上方「交易币对」按钮至少勾选 1 个币对。
       </AlertBanner>
+      <div
+        v-if="hftDiagPrimaryBlocker"
+        role="alert"
+        class="mt-3 flex flex-col gap-2 rounded-md border border-down/35 bg-down/10 px-3.5 py-2.5 text-[12.5px] sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div class="flex min-w-0 items-start gap-2">
+          <ShieldAlert class="mt-0.5 size-4 shrink-0 text-down" />
+          <div class="min-w-0">
+            <div class="font-semibold text-down">
+              开仓阻断：{{ hftDiagPrimaryBlocker.title }}
+              <span v-if="hftDiagBlockerCount > 1" class="ml-1 font-normal opacity-80">
+                （共 {{ hftDiagBlockerCount }} 项）
+              </span>
+            </div>
+            <div class="mt-0.5 break-words text-[12px] text-fg/85">
+              {{ hftDiagPrimaryBlocker.detail }}
+            </div>
+          </div>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <Button
+            v-if="hftDiagPrimaryBlocker.fixAction"
+            size="sm"
+            variant="outline"
+            :disabled="hftDiagFixBusy"
+            @click="runHftDiagFix(hftDiagPrimaryBlocker)"
+          >
+            <RefreshCw v-if="hftDiagFixBusy" class="size-3.5 animate-spin" />
+            <Wrench v-else class="size-3.5" />
+            {{ hftDiagPrimaryBlocker.fixAction.label }}
+          </Button>
+          <Button size="sm" variant="ghost" @click="store.requestNav('settings')">
+            查看诊断
+          </Button>
+        </div>
+      </div>
+      <AlertBanner v-if="hftDiagFixErr" class="mt-3" tone="error">{{ hftDiagFixErr }}</AlertBanner>
+      <AlertBanner v-if="hftDiagFixMsg" class="mt-3" tone="info">{{ hftDiagFixMsg }}</AlertBanner>
       <AlertBanner v-if="roundSwitch.err.value" class="mt-3" tone="warn">{{ roundSwitch.err.value }}（再点档位可重试）</AlertBanner>
       <AlertBanner v-if="roundSwitch.msg.value" class="mt-3" tone="info">{{ roundSwitch.msg.value }}</AlertBanner>
 

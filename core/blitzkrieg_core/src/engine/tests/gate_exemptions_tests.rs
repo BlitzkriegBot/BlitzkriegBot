@@ -830,4 +830,35 @@ fn directional_taker_reason_submits_direct_capped_taker_while_preserving_other_m
     assert_eq!(mtt_orders.len(), 1);
     assert_eq!(mtt_orders[0].mode, crate::model::FillPolicy::MakerThenTaker);
     assert_eq!(mtt_orders[0].price, dec!(0.40));
+
+    // 4. Regression: when live book best_ask is 0.62 and a `*-taker` Lua
+    //    strategy already quoted best_ask + 1c (0.63), submit must NOT
+    //    double-bump to 0.65 (+3c violates the 0.02 entry slippage guard).
+    e.on_data(DataEvent::TopOfBook {
+        token_id: "up".into(),
+        best_bid: Some(dec!(0.61)),
+        best_ask: Some(dec!(0.62)),
+        now_ms: now + 12_500,
+    });
+    let mut buffered_sig = scoped_signal("paper", "up");
+    buffered_sig.strategy = "obi_pressure_5m_maker".into();
+    buffered_sig.price = dec!(0.63);
+    buffered_sig.reason = "early-impulse-5m-taker".into();
+    let buffered_orders = e.submit_candidate_orders_for_test(vec![buffered_sig], now + 12_501);
+    assert_eq!(buffered_orders.len(), 1);
+    assert_eq!(buffered_orders[0].mode, crate::model::FillPolicy::Taker);
+    assert_eq!(
+        buffered_orders[0].price,
+        dec!(0.63),
+        "already-buffered taker signal must not double-stack +2c above best_ask"
+    );
+
+    // 5. Over-aggressive taker quote (> best_ask + 2c) is clamped to best_ask + 2c.
+    let mut wide_sig = scoped_signal("paper", "up");
+    wide_sig.strategy = "obi_pressure_5m_maker".into();
+    wide_sig.price = dec!(0.70);
+    wide_sig.reason = "btc-vol-breakout-5m-taker".into();
+    let wide_orders = e.submit_candidate_orders_for_test(vec![wide_sig], now + 12_502);
+    assert_eq!(wide_orders.len(), 1);
+    assert_eq!(wide_orders[0].price, dec!(0.64));
 }

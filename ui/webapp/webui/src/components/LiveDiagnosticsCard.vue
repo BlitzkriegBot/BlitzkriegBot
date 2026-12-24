@@ -1,13 +1,26 @@
 <script setup lang="ts">
 /**
- * 实盘实时停单诊断卡（v0.4.6 Phase 5.1）。
- *
- * 直接复用 `engine.stats`（已带账户级缓存），让运维人员无需 SSH 翻日志，
- * 在 5 秒内看清「行情健康 / 风控与账本门禁 / 最近拦截计数与错误」。
+ * Live / VPS end-to-end zero-trade, rejection funnel, and safe L2 remediation
+ * diagnostics card. Consumes `engine.stats` (`diagnostics` + `funnel` + `probe`)
+ * directly so operators can pinpoint why an account is idle or rejecting orders
+ * within seconds and apply explicitly whitelisted safe configuration fixes.
  */
-import { computed, onMounted, ref, watch } from 'vue'
-import { Activity, RefreshCw, ShieldAlert } from 'lucide-vue-next'
-import { api } from '@/api/client'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import {
+  Activity,
+  Check,
+  Copy,
+  RefreshCw,
+  ShieldAlert,
+  Wrench,
+} from 'lucide-vue-next'
+import {
+  api,
+  type DiagnosticItem,
+  type EngineDiagnosticsDoc,
+  type EngineFunnelDoc,
+} from '@/api/client'
+import { diagnosticLayerLabel, runSafeDiagnosticFix } from '@/lib/diagnostics'
 import { usePanelStore } from '@/stores/panel'
 import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
@@ -41,6 +54,7 @@ interface AccountGateEntry {
 interface EngineDiagDoc {
   books?: number
   spots?: number
+  rounds?: number
   evaluations?: number
   signals?: number
   placeRejected?: number
@@ -52,7 +66,10 @@ interface EngineDiagDoc {
   accountingAudit?: { halted?: boolean; summary?: string }
   accountGates?: AccountGateEntry[] | Record<string, AccountGateEntry>
   blocked?: { timing?: number; momentum?: number }
+  sizing?: { sizePctSkippedSignals?: number }
   lastError?: { tsMs?: number; code?: string; message?: string } | null
+  funnel?: EngineFunnelDoc
+  diagnostics?: EngineDiagnosticsDoc
   probe?: {
     tickHealth?: ProbeTicks
     ticks?: ProbeTicks
@@ -64,10 +81,14 @@ interface EngineDiagDoc {
 const store = usePanelStore()
 const currentAccount = computed(() => store.activeAccount || 'default')
 
-const loading = ref(false)
-const err = ref<string | null>(null)
+const loading = shallowRef(false)
+const err = shallowRef<string | null>(null)
+const fixBusyCode = shallowRef<string | null>(null)
+const fixErr = shallowRef<string | null>(null)
+const fixMsg = shallowRef<string | null>(null)
+const copied = shallowRef(false)
 const diag = ref<EngineDiagDoc | null>(null)
-const updatedAt = ref<string>('')
+const updatedAt = shallowRef('')
 
 async function refresh(): Promise<void> {
   loading.value = true
@@ -83,6 +104,14 @@ async function refresh(): Promise<void> {
   }
 }
 
+const structured = computed<EngineDiagnosticsDoc | null>(
+  () => diag.value?.diagnostics ?? null,
+)
+
+const diagnosticItems = computed<DiagnosticItem[]>(
+  () => structured.value?.items ?? [],
+)
+
 const tickHealth = computed<ProbeTicks | undefined>(
   () => diag.value?.probe?.tickHealth ?? diag.value?.probe?.ticks,
 )
@@ -96,7 +125,7 @@ const currentAccountGate = computed<AccountGateEntry | undefined>(() => {
   return gates[currentAccount.value]
 })
 
-const activeBlocker = computed<string | null>(() => {
+const legacyActiveBlocker = computed<string | null>(() => {
   const d = diag.value
   if (!d) return null
   if (d.tradingFrozen?.active) {
@@ -112,14 +141,44 @@ const activeBlocker = computed<string | null>(() => {
   if ((d.jsonlWriteFailures ?? 0) > 0) {
     return `持久化落盘故障（${d.jsonlWriteFailures} 次），已 fail-closed 暂停开仓`
   }
-  // 仅当整个统计窗口零盘口 tick 时才报阻断；多周期/多所并存时，未订阅族的
-  // 零 tick token 不代表当前交易流中断，避免误报停机。
   const windowTicks = tickHealth.value?.windowTicks ?? 0
   const zeroCount = tickHealth.value?.zeroTickTokens?.length ?? 0
   if (windowTicks === 0 && zeroCount > 0) {
     return `当前窗口无盘口行情（0 ticks，${zeroCount} 个零 tick token），行情可能尚未就绪或断流`
   }
   return null
+})
+
+const overallStatus = computed<'blocked' | 'warn' | 'ok'>(() => {
+  if (structured.value) {
+    if (structured.value.blockerCount > 0 || structured.value.status === 'blocked') {
+      return 'blocked'
+    }
+    if (structured.value.warnCount > 0 || structured.value.status === 'warn') {
+      return 'warn'
+    }
+    return 'ok'
+  }
+  return legacyActiveBlocker.value ? 'blocked' : 'ok'
+})
+
+const statusBadgeVariant = computed<'down' | 'gold' | 'up'>(() => {
+  if (overallStatus.value === 'blocked') return 'down'
+  if (overallStatus.value === 'warn') return 'gold'
+  return 'up'
+})
+
+const statusBadgeText = computed(() => {
+  if (structured.value) {
+    if (structured.value.blockerCount > 0) {
+      return `存在 ${structured.value.blockerCount} 项阻断`
+    }
+    if (structured.value.warnCount > 0) {
+      return `存在 ${structured.value.warnCount} 项告警`
+    }
+    return '全链路健康'
+  }
+  return legacyActiveBlocker.value ? '存在阻断项' : '链路与门禁正常'
 })
 
 const totalRejected = computed(() => {
@@ -145,7 +204,73 @@ const spotStaleLabel = computed(() => {
   return `${Math.round(ms)} ms`
 })
 
+const engineFunnel = computed(() => diag.value?.funnel?.engine ?? null)
+const admissionFunnel = computed(() => diag.value?.funnel?.admission ?? null)
+
+const stageRejectSummary = computed(() => {
+  const a = admissionFunnel.value
+  if (!a) return '—'
+  return `S1:${a.rejectedStage1Preflight ?? 0} · S2:${a.rejectedStage2AccountVenue ?? 0} · S3:${a.rejectedStage3RiskRoute ?? 0} · S4:${a.rejectedStage4Liquidity ?? 0} · S5:${a.rejectedStage5Submit ?? 0}`
+})
+
+const topRejectionCauses = computed(
+  () => structured.value?.topRejectionCauses ?? [],
+)
+
+const cfgSnap = computed(() => structured.value?.configSnapshot ?? null)
+
+async function applySafeFix(item: DiagnosticItem): Promise<void> {
+  if (!item.fixAction || fixBusyCode.value) return
+  fixBusyCode.value = item.code
+  fixErr.value = null
+  fixMsg.value = null
+  try {
+    const msg = await runSafeDiagnosticFix(
+      item.fixAction.kind,
+      currentAccount.value,
+      store.setAccountAssets,
+    )
+    fixMsg.value = msg
+    await Promise.allSettled([refresh(), store.refresh()])
+  } catch (e) {
+    fixErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    fixBusyCode.value = null
+  }
+}
+
+async function copyDiagnosticJson(): Promise<void> {
+  if (!diag.value) return
+  const payload = {
+    accountId: currentAccount.value,
+    capturedAt: new Date().toISOString(),
+    diagnostics: diag.value.diagnostics ?? null,
+    funnel: diag.value.funnel ?? null,
+    counters: {
+      books: diag.value.books ?? 0,
+      spots: diag.value.spots ?? 0,
+      rounds: diag.value.rounds ?? 0,
+      evaluations: diag.value.evaluations ?? 0,
+      signals: diag.value.signals ?? 0,
+      placeRejected: diag.value.placeRejected ?? 0,
+      venueRejected: diag.value.venueRejected ?? 0,
+    },
+    lastError: diag.value.lastError ?? null,
+  }
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(payload, null, 2))
+    copied.value = true
+    setTimeout(() => {
+      copied.value = false
+    }, 2000)
+  } catch {
+    err.value = '浏览器未授予剪贴板权限，请手动导出分析包'
+  }
+}
+
 watch(currentAccount, () => {
+  fixErr.value = null
+  fixMsg.value = null
   void refresh()
 })
 
@@ -156,15 +281,31 @@ onMounted(() => {
 
 <template>
   <Card dense class="mt-3.5">
-    <CardHeader label="实盘实时诊断（停单 / 拦截 / 行情健康）">
+    <CardHeader label="实盘实时诊断（停单 / 拦截漏斗 / 一键修复）">
       <template #icon>
         <Activity />
       </template>
       <template #action>
-        <div class="flex items-center gap-2">
-          <Badge :variant="activeBlocker ? 'gold' : 'up'" dot>
-            {{ activeBlocker ? '存在阻断项' : '链路与门禁正常' }}
+        <div class="flex flex-wrap items-center gap-2">
+          <Badge :variant="statusBadgeVariant" dot>
+            {{ statusBadgeText }}
           </Badge>
+          <Badge
+            v-if="structured?.hostProfile === 'low_spec'"
+            variant="outline"
+          >
+            VPS 低配模式
+          </Badge>
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="!diag"
+            @click="copyDiagnosticJson"
+          >
+            <Check v-if="copied" class="size-3.5 text-up" />
+            <Copy v-else class="size-3.5" />
+            {{ copied ? '已复制' : '复制诊断' }}
+          </Button>
           <Button variant="outline" size="sm" :disabled="loading" @click="refresh">
             <RefreshCw class="size-3.5" :class="{ 'animate-spin': loading }" />
             {{ updatedAt ? `刷新 (${updatedAt})` : '刷新诊断' }}
@@ -177,9 +318,150 @@ onMounted(() => {
       {{ err }}
     </AlertBanner>
 
-    <AlertBanner v-if="activeBlocker" tone="warn" title="检测到开仓阻断" class="mb-3">
-      {{ activeBlocker }}
+    <AlertBanner v-if="fixErr" tone="error" title="配置修复失败" class="mb-3">
+      {{ fixErr }}
     </AlertBanner>
+
+    <AlertBanner v-if="fixMsg" tone="info" title="配置已修复并实时生效" class="mb-3">
+      {{ fixMsg }}
+    </AlertBanner>
+
+    <!-- Legacy fallback banner for older cores without structured diagnostics -->
+    <AlertBanner
+      v-if="!structured && legacyActiveBlocker"
+      tone="warn"
+      title="检测到开仓阻断"
+      class="mb-3"
+    >
+      {{ legacyActiveBlocker }}
+    </AlertBanner>
+
+    <!-- Structured diagnostic items with L2 safe one-click remediation -->
+    <div v-if="diagnosticItems.length" class="mb-3 space-y-2">
+      <div
+        v-for="item in diagnosticItems"
+        :key="item.code"
+        class="flex flex-col gap-2 rounded-lg border px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+        :class="
+          item.severity === 'blocker'
+            ? 'border-down/35 bg-down/5'
+            : 'border-primary/35 bg-primary/5'
+        "
+      >
+        <div class="min-w-0 space-y-1">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Badge :variant="item.severity === 'blocker' ? 'down' : 'gold'">
+              {{ item.severity === 'blocker' ? '阻断' : '告警' }}
+            </Badge>
+            <Badge variant="outline">{{ diagnosticLayerLabel(item.layer) }}</Badge>
+            <span class="text-[12.5px] font-semibold text-fg">{{ item.title }}</span>
+          </div>
+          <p class="break-words text-[12px] leading-relaxed text-muted-fg">
+            {{ item.detail }}
+          </p>
+        </div>
+        <div class="flex shrink-0 items-center gap-2">
+          <Button
+            v-if="item.fixAction"
+            size="sm"
+            variant="outline"
+            :disabled="fixBusyCode !== null"
+            @click="applySafeFix(item)"
+          >
+            <RefreshCw
+              v-if="fixBusyCode === item.code"
+              class="size-3.5 animate-spin"
+            />
+            <Wrench v-else class="size-3.5" />
+            {{ item.fixAction.label }}
+          </Button>
+          <Badge v-else variant="outline">人工核查</Badge>
+        </div>
+      </div>
+    </div>
+
+    <!-- Full entry funnel strip -->
+    <div
+      v-if="engineFunnel || admissionFunnel"
+      class="mb-3 rounded-lg border border-line bg-panel-2 p-3"
+    >
+      <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+        <span class="font-semibold text-fg">全链路入场漏斗</span>
+        <span class="figures text-[11.5px] text-muted-fg">
+          5 阶段拒单：{{ stageRejectSummary }}
+        </span>
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-[11.5px] sm:grid-cols-4 lg:grid-cols-8">
+        <div class="rounded border border-line/70 bg-panel px-2 py-1.5">
+          <div class="text-faint-fg">评估周期</div>
+          <div class="figures mt-0.5 font-semibold text-fg">
+            {{ engineFunnel?.evalCycles ?? 0 }}
+          </div>
+        </div>
+        <div class="rounded border border-line/70 bg-panel px-2 py-1.5">
+          <div class="text-faint-fg">策略调用</div>
+          <div class="figures mt-0.5 font-semibold text-fg">
+            {{ engineFunnel?.strategyCalls ?? 0 }}
+          </div>
+        </div>
+        <div class="rounded border border-line/70 bg-panel px-2 py-1.5">
+          <div class="text-faint-fg">原始候选</div>
+          <div class="figures mt-0.5 font-semibold text-fg">
+            {{ engineFunnel?.rawCandidates ?? 0 }}
+          </div>
+        </div>
+        <div class="rounded border border-line/70 bg-panel px-2 py-1.5">
+          <div class="text-faint-fg">策略发单</div>
+          <div class="figures mt-0.5 font-semibold text-fg">
+            {{ engineFunnel?.ordersEmitted ?? 0 }}
+          </div>
+        </div>
+        <div class="rounded border border-line/70 bg-panel px-2 py-1.5">
+          <div class="text-faint-fg">定寸跳过</div>
+          <div class="figures mt-0.5 font-semibold text-fg">
+            {{ diag?.sizing?.sizePctSkippedSignals ?? 0 }}
+          </div>
+        </div>
+        <div class="rounded border border-line/70 bg-panel px-2 py-1.5">
+          <div class="text-faint-fg">尝试受理</div>
+          <div class="figures mt-0.5 font-semibold text-fg">
+            {{ admissionFunnel?.entryAttempts ?? 0 }}
+          </div>
+        </div>
+        <div class="rounded border border-line/70 bg-panel px-2 py-1.5">
+          <div class="text-faint-fg">已受理</div>
+          <div class="figures mt-0.5 font-semibold text-up">
+            {{ admissionFunnel?.entryAdmitted ?? 0 }}
+          </div>
+        </div>
+        <div class="rounded border border-line/70 bg-panel px-2 py-1.5">
+          <div class="text-faint-fg">成交 (M/T)</div>
+          <div class="figures mt-0.5 font-semibold text-fg">
+            {{ admissionFunnel?.entryMakerFills ?? 0 }} / {{ admissionFunnel?.entryTakerFills ?? 0 }}
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top rejection causes -->
+    <div
+      v-if="topRejectionCauses.length"
+      class="mb-3 rounded-lg border border-line bg-panel-2 p-3"
+    >
+      <div class="mb-1.5 text-[12px] font-semibold text-fg">高频拒单原因 Top</div>
+      <div class="flex flex-wrap gap-2">
+        <div
+          v-for="row in topRejectionCauses"
+          :key="`${row.cause}-${row.strategy}`"
+          class="flex items-center gap-1.5 rounded border border-line bg-panel px-2 py-1 text-[11.5px]"
+        >
+          <span class="font-medium text-down">{{ row.cause }}</span>
+          <span class="text-faint-fg">·</span>
+          <span class="text-muted-fg">{{ row.strategy }}</span>
+          <Badge variant="outline">{{ row.count }}</Badge>
+        </div>
+      </div>
+    </div>
 
     <div v-if="diag" class="grid grid-cols-1 gap-2.5 md:grid-cols-3">
       <div class="rounded-lg border border-line bg-panel-2 p-3">
@@ -212,7 +494,7 @@ onMounted(() => {
       <div class="rounded-lg border border-line bg-panel-2 p-3">
         <div class="mb-1.5 flex items-center gap-1.5 text-[12px] font-semibold">
           <ShieldAlert class="size-3.5 text-primary" />
-          <span>门禁与拒单计数</span>
+          <span>门禁与运行配置快照</span>
         </div>
         <div class="space-y-1 text-[12px] text-muted-fg">
           <div class="flex justify-between">
@@ -222,18 +504,28 @@ onMounted(() => {
             </span>
           </div>
           <div class="flex justify-between">
-            <span>下单 / 策略限额拒单</span>
-            <span class="figures font-medium text-fg">{{ totalRejected }}</span>
+            <span>累计拒单 / 落盘故障</span>
+            <span class="figures font-medium text-fg">
+              {{ totalRejected }} / {{ diag.jsonlWriteFailures ?? 0 }}
+            </span>
           </div>
-          <div class="flex justify-between">
+          <div v-if="cfgSnap" class="flex justify-between">
+            <span>份额带 / 权益占比</span>
+            <span class="figures font-medium text-fg">
+              {{ cfgSnap.minShares }}–{{ cfgSnap.maxShares }} / {{ cfgSnap.sizePct }}%
+            </span>
+          </div>
+          <div v-if="cfgSnap" class="flex justify-between">
+            <span>轮次 / 智能路由 / 币对数</span>
+            <span class="figures font-medium text-fg">
+              {{ cfgSnap.roundDurationSec }}s / {{ cfgSnap.autoRoute ? '开' : '关' }} / {{ cfgSnap.tradingAssets?.length ?? 0 }}
+            </span>
+          </div>
+          <div v-else class="flex justify-between">
             <span>账本审计</span>
             <span class="font-medium" :class="diag.accountingAudit?.halted ? 'text-down' : 'text-up'">
               {{ diag.accountingAudit?.halted ? '已暂停开仓' : '正常' }}
             </span>
-          </div>
-          <div class="flex justify-between">
-            <span>落盘故障计数</span>
-            <span class="figures font-medium text-fg">{{ diag.jsonlWriteFailures ?? 0 }}</span>
           </div>
         </div>
       </div>

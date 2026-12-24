@@ -650,6 +650,7 @@ pub fn render_json_full(
                 "dailyLoss": st.daily_loss,
                 "archive": st.archive,
                 "funnel": st.funnel,
+                "diagnostics": st.diagnostics,
             })
         }),
         "strategies": s.strategies.iter().map(|x| serde_json::json!(x.clone())).collect::<Vec<_>>(),

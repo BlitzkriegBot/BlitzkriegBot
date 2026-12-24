@@ -464,13 +464,31 @@ impl Engine {
             } else {
                 crate::model::FillPolicy::MakerThenTaker
             };
-            // Directional crossing taker signals quote at `best_ask`; submit
-            // directly as a capped Taker (signal price + 2c, max 0.99) to avoid
-            // a guaranteed post-only WouldCross round-trip while bounding entry
-            // slippage on thin books.
+            // Directional crossing taker signals submit directly as a capped
+            // Taker to avoid a guaranteed post-only WouldCross round-trip while
+            // staying inside the 2c entry slippage guardrail. When the strategy
+            // already quoted strictly above the live best ask (e.g. Lua
+            // `marketable_taker_px` adds +1c), keep its quote capped at
+            // `best_ask + 2c` instead of double-stacking +2c on top (+3c would
+            // violate `DEFAULT_MAX_SLIPPAGE_TOLERANCE = 0.02`).
             let order_price = if direct_crossing_taker {
-                (sig.price + rust_decimal::Decimal::new(2, 2))
-                    .min(rust_decimal::Decimal::new(99, 2))
+                let bump = rust_decimal::Decimal::new(2, 2);
+                let ceiling = rust_decimal::Decimal::new(99, 2);
+                let live_ask = self.books.get(&sig.token_id).and_then(|b| {
+                    let ba = b.best_ask();
+                    (ba > Decimal::ZERO && ba < Decimal::ONE).then_some(ba)
+                });
+                match live_ask {
+                    Some(ba) => {
+                        let ask_cap = (ba + bump).min(ceiling);
+                        if sig.price > ba {
+                            sig.price.min(ask_cap)
+                        } else {
+                            (sig.price + bump).min(ask_cap)
+                        }
+                    }
+                    None => (sig.price + bump).min(ceiling),
+                }
             } else {
                 sig.price
             };

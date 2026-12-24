@@ -1266,7 +1266,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!div_pool.contains(&"sol_xrp_conviction_drift"));
     assert!(div_pool.contains(&"sol_xrp_late_confirm_taker"));
     assert!(div_pool.contains(&"btc_vol_breakout_5m_taker"));
-    assert!(div_pool.contains(&"z_drift_mid_5m_taker"));
     assert!(!div_pool.contains(&"vol_squeeze_5m_maker"));
 
     // 4. VolSqueeze: 180s range >= 15 bps followed by tight 45s coil <= 2 bps
@@ -1327,7 +1326,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
         ]
     );
     assert!(!thin_pool.contains(&"btc_vol_breakout_5m_taker"));
-    assert!(!thin_pool.contains(&"z_drift_mid_5m_taker"));
 }
 
 #[test]

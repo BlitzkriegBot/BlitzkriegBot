@@ -52,6 +52,51 @@
     "trippedAtMs": 0
   },
   "dbEmpty": false,
+  "diagnostics": {
+    "accountId": "default",
+    "blockerCount": 1,
+    "configSnapshot": {
+      "autoRoute": true,
+      "closeOnly": false,
+      "enabledStrategiesCount": 0,
+      "maxShares": "10",
+      "maxSlippageTolerance": "0",
+      "minShares": "10",
+      "openPositions": 0,
+      "roundDurationSec": 300,
+      "roundDurationSource": "default",
+      "sizePct": "0",
+      "tradingAssets": [],
+      "tradingEnabled": true,
+      "venue": ""
+    },
+    "hostProfile": "standard",
+    "items": [
+      {
+        "code": "share_band_deadlock",
+        "detail": "max_shares=10 经智能路由高价带缩仓（0.30x）后仅 3.00 股 < 最低门槛 10 股（且 BK_SIZE_PCT=0%），0.85+ 信号会被定寸阶段静默丢弃",
+        "fixAction": {
+          "kind": "fix_share_band",
+          "label": "一键解除死锁（max_shares=100000，10% 权益）",
+          "safeLevel": "L2_CONFIRM"
+        },
+        "layer": "sizing",
+        "severity": "blocker",
+        "title": "最大股数上限过小，触发高价带缩仓死锁"
+      }
+    ],
+    "mode": "dry",
+    "status": "blocked",
+    "summary": "最大股数上限过小，触发高价带缩仓死锁：max_shares=10 经智能路由高价带缩仓（0.30x）后仅 3.00 股 < 最低门槛 10 股（且 BK_SIZE_PCT=0%），0.85+ 信号会被定寸阶段静默丢弃",
+    "topRejectionCauses": [
+      {
+        "cause": "venue.NotAuthenticated",
+        "count": 1,
+        "strategy": "spread_arb"
+      }
+    ],
+    "warnCount": 0
+  },
   "evaluations": 0,
   "exitReasons": {
     "capacity": 64,

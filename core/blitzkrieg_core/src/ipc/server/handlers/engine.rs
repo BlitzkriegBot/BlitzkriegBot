@@ -57,6 +57,7 @@ pub(crate) async fn handle_engine(
                     let c = core.lock().await;
                     let mut stats = c.engine_stats();
                     stats["strategies"] = serde_json::json!(c.strategy_stats_for_account(a));
+                    stats["diagnostics"] = c.diagnostics_view(a, now);
                     drop(c);
                     session
                         .read_cache

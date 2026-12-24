@@ -63,6 +63,101 @@ export interface StrategyStatsRow {
   arbActivePairs?: number
 }
 
+export type DiagnosticFixKind =
+  | 'fix_share_band'
+  | 'seed_default_assets'
+  | 'enable_auto_route'
+  | 'enable_trading'
+  | 'disable_close_only'
+  | 'switch_round_5m'
+
+export interface DiagnosticFixAction {
+  kind: DiagnosticFixKind | string
+  label: string
+  safeLevel: 'L2_CONFIRM' | string
+}
+
+export interface DiagnosticItem {
+  code: string
+  layer: string
+  severity: 'blocker' | 'warn' | 'info' | string
+  title: string
+  detail: string
+  fixAction: DiagnosticFixAction | null
+}
+
+export interface DiagnosticRejectionCause {
+  cause: string
+  strategy: string
+  count: number
+}
+
+export interface DiagnosticConfigSnapshot {
+  venue?: string
+  tradingEnabled?: boolean
+  autoRoute?: boolean
+  roundDurationSec?: number
+  roundDurationSource?: string
+  tradingAssets?: string[]
+  enabledStrategiesCount?: number
+  minShares?: string
+  maxShares?: string
+  sizePct?: string
+  maxSlippageTolerance?: string
+  closeOnly?: boolean
+  openPositions?: number
+}
+
+export interface EngineDiagnosticsDoc {
+  accountId: string
+  hostProfile?: 'low_spec' | 'standard' | string
+  mode?: string
+  status: 'ok' | 'warn' | 'blocked' | string
+  blockerCount: number
+  warnCount: number
+  summary: string
+  items: DiagnosticItem[]
+  topRejectionCauses?: DiagnosticRejectionCause[]
+  configSnapshot?: DiagnosticConfigSnapshot
+}
+
+export interface EngineFunnelCounters {
+  evalCycles?: number
+  zeroActiveStrategyCycles?: number
+  strategyCalls?: number
+  rawCandidates?: number
+  droppedScope?: number
+  droppedDedup?: number
+  blockedWindow?: number
+  blockedTiming?: number
+  blockedMomentum?: number
+  ordersEmitted?: number
+  scopeRebuildSkipped?: number
+}
+
+export interface AdmissionFunnelCounters {
+  entryAttempts?: number
+  rejectedStage1Preflight?: number
+  rejectedStage2AccountVenue?: number
+  rejectedStage3RiskRoute?: number
+  rejectedStage4Liquidity?: number
+  rejectedStage5Submit?: number
+  entryReplayed?: number
+  entrySubmittedRejected?: number
+  entryAdmitted?: number
+  entryMakerFills?: number
+  entryTakerFills?: number
+  makerCancelStaleTtl?: number
+  makerCancelAdverseDrift?: number
+  makerCancelQuoteFade?: number
+}
+
+export interface EngineFunnelDoc {
+  luaEvaluations?: number
+  engine?: EngineFunnelCounters | null
+  admission?: AdmissionFunnelCounters | null
+}
+
 export interface AccountEngineCounters {
   signals?: number
   placeRejected?: number
@@ -78,6 +173,8 @@ export interface EngineStats {
   rounds?: number
   evaluations?: number
   signals?: number
+  funnel?: EngineFunnelDoc
+  diagnostics?: EngineDiagnosticsDoc
   placeRejected?: number
   /** Per-account decision & rejection counters sliced by account id. */
   byAccount?: Record<string, AccountEngineCounters>

@@ -521,6 +521,7 @@ impl Core {
             "cashflowRewardsUsd": dec_json(self.stats.cashflow_rewards_usd),
             "evaluations": self.stats.evaluations,
             "funnel": self.funnel_view(),
+            "diagnostics": self.diagnostics_view(self.accounts.display_id(), as_of_ms),
             "signals": self.stats.signals,
             "placeRejected": self.stats.place_rejected,
             "strategyLimitRejected": self.stats.strategy_limit_rejected,
@@ -761,6 +762,437 @@ impl Core {
             "luaEvaluations": self.stats.lua_evaluations,
             "engine": engine,
             "admission": &self.stats.funnel,
+        })
+    }
+
+    /// Deterministic end-to-end live/dry zero-trade & rejection diagnostics
+    /// for one account, consumed by WebUI (`LiveDiagnosticsCard.vue` and
+    /// `HftPage.vue`) and `scripts/diagnose.mjs`. Strictly separates safe
+    /// configuration remediation (`L2_CONFIRM`) from hard risk/funding gates
+    /// (`L3_BLOCKED`, never auto-bypassed).
+    pub fn diagnostics_view(&self, account_id: &str, as_of_ms: i64) -> serde_json::Value {
+        let acct_id = crate::model::AccountId::from(account_id);
+        let acct = self.accounts.account(&acct_id);
+        let venue = acct.map(|a| a.venue.clone()).unwrap_or_default();
+        let trading_enabled = acct.is_some_and(|a| a.trading_enabled);
+        let trading_assets = acct.map(|a| a.assets.clone()).unwrap_or_default();
+        let enabled_strategies = acct.map(|a| a.strategies.clone()).unwrap_or_default();
+        let auto_route = self.spot_panic_guard.auto_route_enabled();
+        let (min_shares, max_shares) = self.config.share_band_for(account_id);
+        let size_pct = self
+            .config
+            .account_size_pct
+            .get(account_id)
+            .copied()
+            .unwrap_or(self.config.size_pct);
+        let max_slip = self.config.effective_max_slippage_tolerance(account_id);
+        let close_only = self.config.effective_close_only(account_id);
+        let (round_duration_sec, round_duration_source) =
+            match self.config.account_round_durations.get(account_id).copied() {
+                Some(sec) => (sec, "account_sql"),
+                None => (
+                    self.config.default_round_duration_sec,
+                    self.config.round_duration_source,
+                ),
+            };
+        let open_positions = self
+            .positions
+            .open_positions()
+            .iter()
+            .filter(|p| p.account_id.as_str() == account_id)
+            .count();
+
+        let mut items: Vec<serde_json::Value> = Vec::new();
+        let push_item = |items: &mut Vec<serde_json::Value>,
+                         code: &str,
+                         layer: &str,
+                         severity: &str,
+                         title: &str,
+                         detail: String,
+                         fix: Option<(&str, &str)>| {
+            let fix_json = fix.map(|(kind, label)| {
+                serde_json::json!({
+                    "kind": kind,
+                    "label": label,
+                    "safeLevel": "L2_CONFIRM",
+                })
+            });
+            items.push(serde_json::json!({
+                "code": code,
+                "layer": layer,
+                "severity": severity,
+                "title": title,
+                "detail": detail,
+                "fixAction": fix_json,
+            }));
+        };
+
+        // 1. Hard risk / durability blockers (L3: never auto-bypassed).
+        let kill_gate = self.account_gate(GLOBAL_KILL_ACCOUNT);
+        if kill_gate.is_some_and(|g| g.blocked && g.expires_at_ms.is_none_or(|exp| as_of_ms < exp))
+        {
+            let reason = kill_gate
+                .map(|g| g.reason.clone())
+                .unwrap_or_else(|| "已冻结新开仓".to_string());
+            push_item(
+                &mut items,
+                "global_kill_switch",
+                "risk",
+                "blocker",
+                "全局急停开关已触发",
+                reason,
+                None,
+            );
+        }
+
+        let audit_view = self.accounting_audit_view();
+        if audit_view
+            .get("halted")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            let summary = audit_view
+                .get("summary")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("本地账本不变量对账异常")
+                .to_string();
+            push_item(
+                &mut items,
+                "accounting_audit_halted",
+                "ledger",
+                "blocker",
+                "本地账本审计已暂停开仓",
+                summary,
+                None,
+            );
+        }
+
+        let jsonl_failures = crate::jsonl::append_failures();
+        if jsonl_failures > 0 {
+            push_item(
+                &mut items,
+                "persistence_fault",
+                "storage",
+                "blocker",
+                "持久化落盘故障",
+                format!("累计 {jsonl_failures} 次 JSONL 写失败，内核已 fail-closed 暂停开仓"),
+                None,
+            );
+        }
+
+        if self.account_gate_blocked(account_id, as_of_ms) {
+            let reason = self
+                .account_gate(account_id)
+                .map(|g| g.reason.clone())
+                .unwrap_or_else(|| "账户门禁拦截新开仓".to_string());
+            push_item(
+                &mut items,
+                "account_gate_blocked",
+                "risk",
+                "blocker",
+                "账户风控门禁已拦截",
+                reason,
+                None,
+            );
+        }
+
+        // 2. Account operational posture (L2 safe config fixes).
+        if acct.is_some() && !trading_enabled {
+            push_item(
+                &mut items,
+                "account_trading_disabled",
+                "account",
+                "blocker",
+                "账户交易开关已关闭",
+                format!("账户 `{account_id}` 的 trading_enabled=false，所有新开仓被拒绝"),
+                Some(("enable_trading", "开启账户交易开关")),
+            );
+        }
+
+        if close_only {
+            push_item(
+                &mut items,
+                "account_close_only",
+                "account",
+                "blocker",
+                "账户处于只平不开（Close-Only）模式",
+                format!("账户 `{account_id}` 启用了 runtime.close_only，只允许平仓退出"),
+                Some(("disable_close_only", "关闭只平不开模式")),
+            );
+        }
+
+        if self.account_risk_db.is_some() && acct.is_some() && trading_assets.is_empty() {
+            push_item(
+                &mut items,
+                "empty_trading_assets",
+                "config",
+                "blocker",
+                "交易币对集合为空",
+                "当前账户未配置交易币对，行情发现与现货订阅均保持空闲（0 信号）".to_string(),
+                Some(("seed_default_assets", "一键勾选全部 7 币对")),
+            );
+        }
+
+        // 3. Share-band deadlock check (exact VPS failure mode: max_shares=10 * 0.30 < min_shares=5).
+        let effective_floor = min_shares.max(Decimal::from(5));
+        if max_shares > Decimal::ZERO && max_shares < min_shares {
+            push_item(
+                &mut items,
+                "share_band_invalid",
+                "sizing",
+                "blocker",
+                "最大份额小于最小份额",
+                format!("max_shares={max_shares} < min_shares={min_shares}，无法构造合法订单"),
+                Some((
+                    "fix_share_band",
+                    "一键修复仓位参数（max_shares=100000，10% 权益）",
+                )),
+            );
+        } else if auto_route && max_shares > Decimal::ZERO {
+            let high_px_scaled = max_shares * rust_decimal_macros::dec!(0.30);
+            if high_px_scaled < effective_floor {
+                push_item(
+                    &mut items,
+                    "share_band_deadlock",
+                    "sizing",
+                    "blocker",
+                    "最大股数上限过小，触发高价带缩仓死锁",
+                    format!(
+                        "max_shares={max_shares} 经智能路由高价带缩仓（0.30x）后仅 {high_px_scaled:.2} 股 < 最低门槛 {effective_floor} 股（且 BK_SIZE_PCT={size_pct}%），0.85+ 信号会被定寸阶段静默丢弃"
+                    ),
+                    Some((
+                        "fix_share_band",
+                        "一键解除死锁（max_shares=100000，10% 权益）",
+                    )),
+                );
+            }
+        }
+
+        // 4. Round-family mismatch check (especially fatal on LowSpec soft-unload).
+        let has_5m_strategies = enabled_strategies.iter().any(|s| {
+            s.contains("_5m_")
+                || s == "sol_xrp_late_confirm_taker"
+                || s == "mined_panic_flight_winner_g1_1"
+                || s == "elevated_vol_breakout_maker"
+        });
+        if round_duration_sec != 300 && (has_5m_strategies || auto_route) {
+            let sev = if self.config.low_spec_mode {
+                "blocker"
+            } else {
+                "warn"
+            };
+            let fix = if open_positions == 0 {
+                Some(("switch_round_5m", "一键切换至 5m（300s）轮次"))
+            } else {
+                None
+            };
+            let source_label = match round_duration_source {
+                "account_sql" => "账户配置",
+                "flag" => "启动参数",
+                "env" => "环境变量",
+                "default" => "系统默认",
+                other => other,
+            };
+            push_item(
+                &mut items,
+                "round_family_mismatch",
+                "config",
+                sev,
+                "轮次周期与 5m 策略家族不匹配",
+                format!(
+                    "当前轮次为 {}s（来源: {source_label}），但活跃策略面向 5m（300s）市场{}；{}",
+                    round_duration_sec,
+                    if self.config.low_spec_mode {
+                        "，且 VPS 低配模式会软卸载非锚定 5m 市场"
+                    } else {
+                        ""
+                    },
+                    if open_positions > 0 {
+                        format!("当前有 {open_positions} 笔持仓，请先平仓后在行情页切至 5m")
+                    } else {
+                        "可在行情页或点击按钮切至 5m".to_string()
+                    }
+                ),
+                fix,
+            );
+        }
+
+        // 5. Strategy activation check.
+        let ef = self.engine.as_ref().map(|e| e.funnel_stats());
+        let zero_active_cycles = ef.as_ref().map_or(0, |x| x.zero_active_strategy_cycles);
+        if !auto_route && enabled_strategies.is_empty() {
+            push_item(
+                &mut items,
+                "zero_active_strategies",
+                "strategy",
+                "blocker",
+                "未启用任何策略且智能路由已关闭",
+                format!(
+                    "账户 `{account_id}` 启用策略数为 0（累计 {zero_active_cycles} 次空评估周期），不会产生任何信号"
+                ),
+                Some(("enable_auto_route", "一键开启智能路由")),
+            );
+        }
+
+        // 6. Market data & spot feed health (L3/Infra: observe & report).
+        let window_ticks = self.probe_health.probe_last_window_ticks;
+        let zero_tick_tokens = self.probe_health.probe_last_zero.len();
+        if self.stats.books == 0 && self.stats.rounds > 0 {
+            push_item(
+                &mut items,
+                "feed_books_empty",
+                "feed",
+                "blocker",
+                "尚未收到盘口订单簿数据",
+                "已发现轮次市场但 books=0，请检查交易所 WebSocket 连通性或代理配置".to_string(),
+                None,
+            );
+        } else if window_ticks == 0 && zero_tick_tokens > 0 {
+            push_item(
+                &mut items,
+                "feed_books_silent",
+                "feed",
+                "warn",
+                "当前窗口无盘口更新",
+                format!("窗口内 0 ticks（{zero_tick_tokens} 个零 tick token），行情流可能正在重连"),
+                None,
+            );
+        }
+
+        let spot_stale_ms = self.probe_health.probe_last_spot_stale_ms;
+        if self.stats.books > 0 && self.stats.spots == 0 {
+            push_item(
+                &mut items,
+                "feed_spot_missing",
+                "feed",
+                "blocker",
+                "现货流无数据（spots=0）",
+                "已有盘口但未收到任何现货价格，现货驱动型 5m 策略将全部 0 信号；请检查 Binance 现货 WS 是否被地理 451 拦截或代理设置".to_string(),
+                None,
+            );
+        } else if let Some(stale) = spot_stale_ms
+            && stale >= crate::probe::SPOT_STALE_WARN_MS
+        {
+            push_item(
+                &mut items,
+                "feed_spot_stale",
+                "feed",
+                "warn",
+                "现货行情停更",
+                format!("现货已静默 {stale} ms，超过告警阈值，现货信号可能失效"),
+                None,
+            );
+        }
+
+        // 7. Rejection storm check & top causes aggregation.
+        let mut cause_rows: Vec<(String, String, u64)> = Vec::new();
+        for (raw_key, acc) in &self.strategy_accounting {
+            let Some((strat, acct_key)) = raw_key.split_once('\u{1}') else {
+                continue;
+            };
+            if acct_key != account_id {
+                continue;
+            }
+            for (cause, &cnt) in &acc.rejection_causes {
+                if cnt > 0 {
+                    cause_rows.push((cause.clone(), strat.to_string(), cnt));
+                }
+            }
+        }
+        cause_rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        let top_rejection_causes: Vec<serde_json::Value> = cause_rows
+            .iter()
+            .take(8)
+            .map(|(cause, strat, cnt)| {
+                serde_json::json!({
+                    "cause": cause,
+                    "strategy": strat,
+                    "count": cnt,
+                })
+            })
+            .collect();
+
+        let af = &self.stats.funnel;
+        let total_stage_rej = af.rejected_stage1_preflight
+            + af.rejected_stage2_account_venue
+            + af.rejected_stage3_risk_route
+            + af.rejected_stage4_liquidity
+            + af.rejected_stage5_submit
+            + af.entry_submitted_rejected;
+        if af.entry_attempts >= 3 && af.entry_admitted == 0 && total_stage_rej > 0 {
+            let top_hint = cause_rows
+                .first()
+                .map(|(c, s, n)| format!("最高频原因：{c}（{s}，{n} 次）"))
+                .unwrap_or_else(|| "请查看最近错误与 5 阶段拦截计数".to_string());
+            push_item(
+                &mut items,
+                "high_rejection_rate",
+                "admission",
+                "warn",
+                "入场信号 100% 被拒单",
+                format!(
+                    "累计尝试下单 {} 次，已受理 0 次，拒单 {} 次（S1预检={} S2账户={} S3风控路由={} S4流动性={} S5提交={}）；{top_hint}",
+                    af.entry_attempts,
+                    total_stage_rej,
+                    af.rejected_stage1_preflight,
+                    af.rejected_stage2_account_venue,
+                    af.rejected_stage3_risk_route,
+                    af.rejected_stage4_liquidity,
+                    af.rejected_stage5_submit,
+                ),
+                None,
+            );
+        }
+
+        let blocker_count = items
+            .iter()
+            .filter(|i| i.get("severity").and_then(serde_json::Value::as_str) == Some("blocker"))
+            .count();
+        let warn_count = items
+            .iter()
+            .filter(|i| i.get("severity").and_then(serde_json::Value::as_str) == Some("warn"))
+            .count();
+        let status = if blocker_count > 0 {
+            "blocked"
+        } else if warn_count > 0 {
+            "warn"
+        } else {
+            "ok"
+        };
+        let summary = items
+            .first()
+            .and_then(|i| {
+                let t = i.get("title")?.as_str()?;
+                let d = i.get("detail")?.as_str()?;
+                Some(format!("{t}：{d}"))
+            })
+            .unwrap_or_else(|| "行情流、仓位配置、策略路由与风控门禁均正常".to_string());
+
+        serde_json::json!({
+            "accountId": account_id,
+            "hostProfile": if self.config.low_spec_mode { "low_spec" } else { "standard" },
+            "mode": format!("{:?}", self.config.mode).to_ascii_lowercase(),
+            "status": status,
+            "blockerCount": blocker_count,
+            "warnCount": warn_count,
+            "summary": summary,
+            "items": items,
+            "topRejectionCauses": top_rejection_causes,
+            "configSnapshot": {
+                "venue": venue,
+                "tradingEnabled": trading_enabled,
+                "autoRoute": auto_route,
+                "roundDurationSec": round_duration_sec,
+                "roundDurationSource": round_duration_source,
+                "tradingAssets": trading_assets,
+                "enabledStrategiesCount": enabled_strategies.len(),
+                "minShares": min_shares.to_string(),
+                "maxShares": max_shares.to_string(),
+                "sizePct": size_pct.to_string(),
+                "maxSlippageTolerance": max_slip.to_string(),
+                "closeOnly": close_only,
+                "openPositions": open_positions,
+            }
         })
     }
 
@@ -1335,4 +1767,90 @@ fn card_freshness(
     };
     let fetched = legs.iter().map(|f| f.fetched_at_ms).min().unwrap_or(0);
     (source.as_str().to_string(), fetched)
+}
+
+#[cfg(test)]
+mod diagnostics_view_tests {
+    use super::*;
+    use crate::service::CoreConfig;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn diagnostics_detects_vps_share_band_deadlock_and_clears_when_fixed() {
+        let mut cfg = CoreConfig {
+            min_shares: dec!(5),
+            max_shares: dec!(10),
+            size_pct: Decimal::ZERO,
+            low_spec_mode: true,
+            ..Default::default()
+        };
+        cfg.default_round_duration_sec = 300;
+        let mut core = Core::new(cfg);
+        core.accounts
+            .set_assets(
+                &crate::model::default_account_id(),
+                crate::risk::account_store::default_trading_assets(),
+                1,
+            )
+            .unwrap();
+        core.spot_panic_guard.set_auto_route(true);
+
+        let diag = core.diagnostics_view("default", 1_000_000);
+        assert_eq!(diag["status"], "blocked");
+        assert_eq!(diag["hostProfile"], "low_spec");
+        let items = diag["items"].as_array().expect("items");
+        let deadlock = items
+            .iter()
+            .find(|i| i["code"] == "share_band_deadlock")
+            .expect("must detect max_shares=10 * 0.30 < min_shares=5 deadlock");
+        assert_eq!(deadlock["fixAction"]["kind"], "fix_share_band");
+        assert_eq!(deadlock["fixAction"]["safeLevel"], "L2_CONFIRM");
+
+        // After lifting max_shares to 100000, the deadlock blocker disappears.
+        // Filter out process-global `persistence_fault` which sibling parallel
+        // JSONL fault-injection tests can bump in the same `cargo test` binary.
+        core.config.max_shares = dec!(100_000);
+        core.config.size_pct = dec!(10);
+        let fixed = core.diagnostics_view("default", 1_000_001);
+        let remaining: Vec<&str> = fixed["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter_map(|i| i["code"].as_str())
+            .filter(|code| *code != "persistence_fault")
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "deadlock must clear after lifting max_shares; remaining: {remaining:?}"
+        );
+    }
+
+    #[test]
+    fn diagnostics_detects_round_family_mismatch_and_zero_strategies() {
+        let mut cfg = CoreConfig {
+            min_shares: dec!(5),
+            max_shares: dec!(100_000),
+            low_spec_mode: true,
+            ..Default::default()
+        };
+        cfg.default_round_duration_sec = 900;
+        let mut core = Core::new(cfg);
+        core.spot_panic_guard.set_auto_route(false);
+
+        let diag = core.diagnostics_view("default", 1_000_000);
+        let items = diag["items"].as_array().expect("items");
+        assert!(
+            items.iter().any(|i| i["code"] == "zero_active_strategies"),
+            "must flag auto_route=false + 0 strategies: {items:?}"
+        );
+        core.spot_panic_guard.set_auto_route(true);
+        let diag2 = core.diagnostics_view("default", 1_000_001);
+        let items2 = diag2["items"].as_array().expect("items");
+        let mismatch = items2
+            .iter()
+            .find(|i| i["code"] == "round_family_mismatch")
+            .expect("must flag 900s round mismatch under LowSpec auto_route");
+        assert_eq!(mismatch["severity"], "blocker");
+        assert_eq!(mismatch["fixAction"]["kind"], "switch_round_5m");
+    }
 }

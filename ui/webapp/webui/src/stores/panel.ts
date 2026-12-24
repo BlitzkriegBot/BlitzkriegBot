@@ -6,7 +6,7 @@ import { ref, computed, watch } from 'vue'
 import {
   api, clearToken, hasToken,
   type Snapshot, type PluginsDoc, type StrategyStatsRow, type TradeRow,
-  type CumulativeTradeSummary,
+  type CumulativeTradeSummary, type EngineDiagnosticsDoc,
 } from '../api/client'
 import { dedupeTrades } from '../lib/trades'
 import { registryStrategyRows } from '../lib/strategy-source'
@@ -312,6 +312,7 @@ export const usePanelStore = defineStore('panel', () => {
    */
   const accountTradeSummary = ref<CumulativeTradeSummary | null>(null)
   const accountStrategyStats = ref<StrategyStatsRow[]>([])
+  const accountDiagnostics = ref<EngineDiagnosticsDoc | null>(null)
 
   /**
    * 切户残留窗口（issue 552 审计）：成功切换默认账户后、下一次 refresh 落
@@ -322,6 +323,7 @@ export const usePanelStore = defineStore('panel', () => {
   function clearAccountScoped(): void {
     accountTradeSummary.value = null
     accountStrategyStats.value = []
+    accountDiagnostics.value = null
   }
 
   // Prefer engine snapshot strategyStats (richer); fall back to /api/plugins.
@@ -577,6 +579,8 @@ export const usePanelStore = defineStore('panel', () => {
           acct && accSummary.status === 'fulfilled' ? accSummary.value.summary ?? null : null
         accountStrategyStats.value =
           acct && accStats.status === 'fulfilled' ? accStats.value.strategies ?? [] : []
+        accountDiagnostics.value =
+          accStats.status === 'fulfilled' ? accStats.value.diagnostics ?? null : null
         noteOutcome([snap, plug, accSummary, accStats])
         lastUpdated.value = Date.now()
       }
@@ -672,7 +676,7 @@ export const usePanelStore = defineStore('panel', () => {
     navRequest, blueprintPreload,
     activeAccount, accounts, setAccounts, setDisplayAccount, clearAccountScoped, refreshAccounts, activeAccountVenue, activeAccountRow, setAccountRounds, setAccountAssets,
     displayAccount, displayVenue,
-    accountTradeSummary, accountStrategyStats,
+    accountTradeSummary, accountStrategyStats, accountDiagnostics,
     refresh, acknowledgeSessionReset, applySseSnapshot, liveGeneration, reconnectLive,
     requestNav, clearNavRequest, requestBlueprintPreload, takeBlueprintPreload,
   }

@@ -205,6 +205,7 @@ const FORWARDED_STATS_KEYS: &[&str] = &[
     "archive",
     "selfCheck",
     "funnel",
+    "diagnostics",
 ];
 
 /// 豁免表：结构体里携带、但当前**不**在网关输出里的字段。
@@ -360,6 +361,7 @@ fn full_stats_view() -> EngineStatsView {
         }],
         db_empty: true,
         funnel: Some(serde_json::json!({ "luaEvaluations": 0 })),
+        diagnostics: Some(serde_json::json!({ "status": "ok", "blockerCount": 0 })),
     }
 }
 

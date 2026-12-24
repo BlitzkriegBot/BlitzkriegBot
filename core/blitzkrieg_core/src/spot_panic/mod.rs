@@ -830,6 +830,7 @@ impl SpotPanicGuard {
         "sol_xrp_late_confirm_taker",
         "btc_vol_breakout_5m_taker",
         "early_impulse_5m_taker",
+        "thin_book_spread_5m_maker",
         "spot_pm_lead_lag",
         "late_spot_drift",
     ];
@@ -1163,15 +1164,21 @@ impl SpotPanicGuard {
         {
             return None;
         }
-        // 1. Tight-book spread check (reject wide/vacuum books > 2c).
+        // 1. Tight-book spread check (reject wide/vacuum books > 2c; thin-book
+        //    wide-spread passive Maker quotes inside 2c-7c spreads by design).
         if let (Some(bid), Some(ask)) = (live_bid, live_ask)
             && bid > Decimal::ZERO
             && ask > Decimal::ZERO
         {
             let spread = ask - bid;
-            if spread > SMART_ROUTE_MAX_SPREAD {
+            let max_spread = if strategy == "thin_book_spread_5m_maker" {
+                rust_decimal_macros::dec!(0.07)
+            } else {
+                SMART_ROUTE_MAX_SPREAD
+            };
+            if spread > max_spread {
                 return Some(format!(
-                    "smart_route_wide_spread: book spread {spread} (> {SMART_ROUTE_MAX_SPREAD}) too wide for high-prob directional entry (strategy `{strategy}`)"
+                    "smart_route_wide_spread: book spread {spread} (> {max_spread}) too wide for high-prob directional entry (strategy `{strategy}`)"
                 ));
             }
         }
@@ -1248,15 +1255,21 @@ impl SpotPanicGuard {
             return None;
         }
 
-        // 1. Wide / vacuum bid-ask spread check (> 4c).
+        // 1. Wide / vacuum bid-ask spread check (> 4c; thin-book wide-spread
+        //    post-only Maker is bounded at 7c while keeping $15 bid depth & OBI guards).
         if let (Some(bid), Some(ask)) = (live_bid, live_ask)
             && bid > Decimal::ZERO
             && ask > Decimal::ZERO
         {
             let spread = ask - bid;
-            if spread > SMART_ROUTE_DIRECTIONAL_MAX_SPREAD {
+            let max_l2_spread = if !is_taker && strategy == "thin_book_spread_5m_maker" {
+                rust_decimal_macros::dec!(0.07)
+            } else {
+                SMART_ROUTE_DIRECTIONAL_MAX_SPREAD
+            };
+            if spread > max_l2_spread {
                 return Some(format!(
-                    "smart_route_l2_wide_spread: book spread {spread} (> {SMART_ROUTE_DIRECTIONAL_MAX_SPREAD}) too wide for directional entry (strategy `{strategy}`)"
+                    "smart_route_l2_wide_spread: book spread {spread} (> {max_l2_spread}) too wide for directional entry (strategy `{strategy}`)"
                 ));
             }
         }
@@ -2043,6 +2056,7 @@ impl SpotPanicGuard {
             || strategy == "sol_xrp_late_confirm_taker"
             || strategy == "btc_vol_breakout_5m_taker"
             || strategy == "early_impulse_5m_taker"
+            || strategy == "thin_book_spread_5m_maker"
             || strategy.contains("market_maker")
             || strategy.contains("slow_mm")
         {

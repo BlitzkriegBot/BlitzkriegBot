@@ -168,17 +168,22 @@ end
 -- END common/decimal.lua
 
 -- Thesis:
---   entry premise: wide-spread thin book (spread in [0.02, 0.07]) with vol-normalized spot drift
---                  (|sop| >= max(8 bps, 3.0 * vol30_bps), r30 >= 0 bps, BTC alignment >= 3 bps)
---                  quoting passive inside-spread Maker BUY at min(best_bid + 0.01, best_ask - 0.01)
---                  inside [0.80, 0.93] with 25-140s remaining
---   death cond 1 : spot reverses <= td_rev_bps (-12.0 bps) against held direction with >= td_min_tl (25s) remaining
---   enforcement  : exits on spot reversal >= 25s before expiry; final 25s rides to 0%-fee settlement
+--   entry premise: wide-spread thin book (spread in [0.02, 0.07]) in a calm or cleanly
+--                  uptrending binary book (MarketRegime-aligned causal check: TrendUp with
+--                  net >= +0.03 & eff >= 0.50, or Calm Range with 120s MAD < 0.015 and not
+--                  TrendDown; blocks Volatile whipsaw & TrendDown adverse selection), with
+--                  vol-normalized spot drift (|sop| >= max(10 bps, 3.0 * vol30_bps),
+--                  r30 >= 0 bps, fail-closed BTC alignment >= 6 bps), quoting passive
+--                  inside-spread Maker BUY at min(best_bid + 0.01, best_ask - 0.01)
+--                  inside [0.80, 0.89] with 25-140s remaining
+--   death cond 1 : spot reverses <= td_rev_bps (-4.0 bps) against held direction with >= td_min_tl (25s) remaining
+--   enforcement  : exits promptly on spot reversal >= 25s before expiry; final 25s rides to 0%-fee settlement
 
 local slot_seen = nil
 local filled_cond = {}
 local spot_open = {}
 local spot_hist = {}
+local tok_mid_hist = {}
 
 local function num_param(params, key, fallback)
     local raw = params[key]
@@ -299,11 +304,89 @@ local function spot_vol30_bps(asset, now_ms, vol_floor_bps)
     return avg
 end
 
+-- Rolling 180s spot range (high-low / low, in bps) to keep passive thin-book
+-- Maker bids out of high-volatility whipsaw storms (>= 30 bps).
+local function spot_vol3_bps(asset, now_ms)
+    local h = spot_hist[asset]
+    if h == nil or #h < 2 then return 0.0 end
+    local cutoff = now_ms - 180000
+    local lo, hi = nil, nil
+    for i = 1, #h do
+        local pt = h[i]
+        if pt.t >= cutoff and pt.p > 0 then
+            if lo == nil or pt.p < lo then lo = pt.p end
+            if hi == nil or pt.p > hi then hi = pt.p end
+        end
+    end
+    if lo == nil or hi == nil or lo <= 0 then return 0.0 end
+    return ((hi - lo) / lo) * 10000.0
+end
+
+local function record_tok_mid(tok, now_ms, bb, ba)
+    if tok == nil or bb == nil or ba == nil or bb <= 0 or ba < bb then return end
+    local mid = 0.5 * (bb + ba)
+    local h = tok_mid_hist[tok]
+    if h == nil then h = {}; tok_mid_hist[tok] = h end
+    local n = #h
+    if n == 0 or (now_ms - h[n].t) >= 1000 then
+        h[n + 1] = { t = now_ms, p = mid }
+        local cutoff = now_ms - 180000
+        while #h > 2 and h[1].t < cutoff do
+            table.remove(h, 1)
+        end
+    else
+        h[n].p = mid
+    end
+end
+
+-- Causal book-regime stability check:
+-- unconditionally requires calm step-to-step mid MAD < max_tok_mad AND non-falling
+-- drift (net >= -trend_net and not TrendDown). Never bypasses MAD on sharp spikes
+-- (which suffer toxic adverse selection when passive Maker bids get run over).
+local function book_regime_ok(tok, now_ms, win_ms, min_samples, max_tok_mad, trend_net, trend_eff)
+    local h = tok_mid_hist[tok]
+    if h == nil then return false end
+    local cutoff = now_ms - win_ms
+    local first_p = nil
+    local last_p = nil
+    local prev_p = nil
+    local path = 0.0
+    local cnt = 0
+    for i = 1, #h do
+        local pt = h[i]
+        if pt.t >= cutoff then
+            if first_p == nil then first_p = pt.p end
+            if prev_p ~= nil then
+                path = path + math.abs(pt.p - prev_p)
+            end
+            prev_p = pt.p
+            last_p = pt.p
+            cnt = cnt + 1
+        end
+    end
+    if cnt < min_samples or first_p == nil or last_p == nil then
+        return false
+    end
+    local steps = cnt - 1
+    if steps <= 0 then return false end
+    local net = last_p - first_p
+    local mad = path / steps
+    local eff = (path > 1e-12) and (net / path) or 0.0
+    if net <= -trend_net and eff <= -trend_eff then
+        return false
+    end
+    if net < -0.01 then
+        return false
+    end
+    return mad < max_tok_mad
+end
+
 local function reset_slot(slot)
     if slot ~= slot_seen then
         slot_seen = slot
         filled_cond = {}
         spot_open = {}
+        tok_mid_hist = {}
     end
 end
 
@@ -340,19 +423,32 @@ function bk_evaluate()
     local min_spread = num_param(params, "min_spread", 0.02)
     local max_spread = num_param(params, "max_spread", 0.07)
     local px_min = num_param(params, "px_min", 0.80)
-    local px_max = num_param(params, "px_max", 0.93)
-    local min_sop = num_param(params, "min_sop", 8.0)
+    local px_max = num_param(params, "px_max", 0.89)
+    local min_sop = num_param(params, "min_sop", 10.0)
     local vol_mult = num_param(params, "vol_mult", 3.0)
     local vol_floor_bps = num_param(params, "vol_floor_bps", 2.0)
     local min_r30 = num_param(params, "min_r30", 0.0)
-    local btc_align_bps = num_param(params, "btc_align_bps", 3.0)
+    local btc_align_bps = num_param(params, "btc_align_bps", 6.0)
     local min_ask_depth = num_param(params, "min_ask_depth", 20.0)
+    local max_v3 = num_param(params, "max_v3", 35.0)
+    local max_tok_mad = num_param(params, "max_tok_mad", 0.015)
+    local trend_net_min = num_param(params, "trend_net_min", 0.03)
+    local trend_eff_min = num_param(params, "trend_eff_min", 0.50)
+    local min_book_samples = int_param_num(params, "min_book_samples", 3)
 
     local markets = bk.markets()
     if markets == nil then return out end
     record_spot("BTC", now_ms)
     for _, m in ipairs(markets) do
         if m.asset ~= nil then record_spot(string.upper(tostring(m.asset)), now_ms) end
+        for _, tok in ipairs({ m.up_token, m.down_token }) do
+            if tok ~= nil then
+                local bk_m = bk.book(tok)
+                if bk_m ~= nil and bk_m.fresh == true then
+                    record_tok_mid(tok, now_ms, tonumber(bk_m.best_bid), tonumber(bk_m.best_ask))
+                end
+            end
+        end
     end
     local btc_sop = spot_from_open_bps("BTC")
 
@@ -367,20 +463,22 @@ function bk_evaluate()
                 or round.time_left_sec
             if m_tl >= min_tl and m_tl <= max_tl then
                 local sop = spot_from_open_bps(asset)
-                if sop ~= nil then
+                local v3 = spot_vol3_bps(asset, now_ms)
+                if sop ~= nil and v3 <= max_v3 then
                     local v30 = spot_vol30_bps(asset, now_ms, vol_floor_bps)
                     local req_sop = math.max(min_sop, vol_mult * v30)
                     if math.abs(sop) >= req_sop then
                         local is_up = sop > 0
                         local dir_sign = is_up and 1.0 or -1.0
                         local btc_ok = (asset == "BTC")
-                            or (btc_sop == nil)
-                            or ((btc_sop * dir_sign) >= btc_align_bps)
+                            or (btc_sop ~= nil and (btc_sop * dir_sign) >= btc_align_bps)
                         local r30 = spot_ret_bps(asset, now_ms, 30000)
                         local r30_ok = (r30 ~= nil) and ((r30 * dir_sign) >= min_r30)
                         if btc_ok and r30_ok then
                             local tok = is_up and market.up_token or market.down_token
-                            if tok ~= nil then
+                            if tok ~= nil
+                                and book_regime_ok(tok, now_ms, 120000, min_book_samples, max_tok_mad, trend_net_min, trend_eff_min)
+                            then
                                 local b = bk.book(tok)
                                 if b ~= nil and b.fresh == true then
                                     local bb = tonumber(b.best_bid)
@@ -418,7 +516,7 @@ function bk_thesis_death(h)
     end
     local params = bk.params() or {}
     local td_min_tl = int_param_num(params, "td_min_tl", 25)
-    local td_rev_bps = num_param(params, "td_rev_bps", -12.0)
+    local td_rev_bps = num_param(params, "td_rev_bps", -4.0)
     local round = bk.round()
     if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < td_min_tl then
         return false

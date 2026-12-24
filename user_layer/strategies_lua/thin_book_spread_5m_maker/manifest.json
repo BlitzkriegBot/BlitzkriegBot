@@ -1,11 +1,11 @@
 {
   "name": "thin_book_spread_5m_maker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c78e907b2fd1688bfd28c57a908f4bbeb9a795556617ffc8479b4b9eb60b2170",
+  "sha256": "f298dd6e0a91316a9a7d2b14d74f61e2ab4778445356866e8725f81c8edbbc64",
   "author": "BlitzkriegBot",
-  "description": "Thin-Book Wide-Spread 5m Maker: purely microstructure-triggered (spread 0.02-0.07) inside-spread post-only Maker with vol-normalized spot drift (sop >= max(8, 3*vol30), BTC align >= 3 bps, px 0.80-0.93, tl 25-140s) and -12 bps spot-reversal thesis-death exit.",
+  "description": "Thin-Book Wide-Spread 5m Maker: microstructure-triggered (spread 0.02-0.07) inside-spread post-only Maker gated unconditionally by calm book stability (120s MAD < 0.015, non-falling net >= -0.01, spot v3 <= 35 bps), vol-normalized spot drift (sop >= max(10, 3*vol30), fail-closed BTC align >= 6 bps, px 0.80-0.89, tl 25-140s) and -4 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -50,13 +50,13 @@
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.93",
+      "default": "0.89",
       "min": "0.80",
       "max": "0.95"
     },
     "min_sop": {
       "type": "decimal",
-      "default": "8.0",
+      "default": "10.0",
       "min": "4.0",
       "max": "30.0"
     },
@@ -80,7 +80,7 @@
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "3.0",
+      "default": "6.0",
       "min": "-10.0",
       "max": "20.0"
     },
@@ -90,6 +90,36 @@
       "min": "0.0",
       "max": "500.0"
     },
+    "max_v3": {
+      "type": "decimal",
+      "default": "35.0",
+      "min": "15.0",
+      "max": "200.0"
+    },
+    "max_tok_mad": {
+      "type": "decimal",
+      "default": "0.015",
+      "min": "0.005",
+      "max": "0.10"
+    },
+    "trend_net_min": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "trend_eff_min": {
+      "type": "decimal",
+      "default": "0.50",
+      "min": "0.20",
+      "max": "0.95"
+    },
+    "min_book_samples": {
+      "type": "int",
+      "default": "3",
+      "min": "2",
+      "max": "20"
+    },
     "td_min_tl": {
       "type": "int",
       "default": "25",
@@ -98,9 +128,9 @@
     },
     "td_rev_bps": {
       "type": "decimal",
-      "default": "-12.0",
+      "default": "-4.0",
       "min": "-40.0",
-      "max": "-4.0"
+      "max": "0.0"
     }
   }
 }

@@ -2366,6 +2366,8 @@ impl Core {
         let mut calib_scale = Decimal::ONE;
         let mut obi_scale = Decimal::ONE;
         let mut depth_scale = Decimal::ONE;
+        let mut turbulence_scale = Decimal::ONE;
+        let mut conviction_boost = Decimal::ONE;
         let mut cap_kelly_upside = false;
         if live_quant {
             let cur_eq = self.account_total_equity(&req.account_id);
@@ -2399,16 +2401,22 @@ impl Core {
                     depth_scale = (max_safe_shares / req.size).min(Decimal::ONE);
                 }
             }
-            if let Some(obi) =
-                book_ref.and_then(|b| b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS))
-            {
+            let obi_opt =
+                book_ref.and_then(|b| b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS));
+            if let Some(obi) = obi_opt {
                 if obi <= crate::spot_panic::SMART_ROUTE_ADVERSE_OBI_FLOOR {
                     cap_kelly_upside = true;
                 }
                 if obi <= crate::spot_panic::SMART_ROUTE_SEVERE_OBI_FLOOR {
                     obi_scale = rust_decimal_macros::dec!(0.75);
+                } else if self.spot_panic_guard.auto_route_enabled()
+                    && obi <= rust_decimal_macros::dec!(-0.50)
+                {
+                    obi_scale = rust_decimal_macros::dec!(0.85);
+                    cap_kelly_upside = true;
                 }
             }
+            let mut raw_kelly_non_positive = false;
             if let Some(est) = self.fair_value_engine.estimate_fair_prob_for_duration(
                 &req.asset,
                 is_up,
@@ -2449,6 +2457,7 @@ impl Core {
                 kelly_scale = if strategy_name == "reversion_fade_5m_maker" {
                     Decimal::ONE
                 } else if raw_kelly <= Decimal::ZERO {
+                    raw_kelly_non_positive = true;
                     rust_decimal_macros::dec!(0.40)
                 } else {
                     raw_kelly
@@ -2570,15 +2579,108 @@ impl Core {
             if fv_cap_upside {
                 cap_kelly_upside = true;
             }
+            // Asymmetric Conviction Sizing under Smart Routing (directional non-contrarian):
+            // 1. Compress high-variance mid-band (`0.60..0.78`) and turbulent/whipsaw
+            //    regimes where realized reversal stop-losses cluster (`PF < 0.5`).
+            // 2. Amplify clean, low-turbulence, microstructure-confirmed high-probability
+            //    winners (`0.78..=0.93`) toward the operator's full `1.00x` budget ceiling
+            //    without ever exceeding `1.00x` or overriding active drawdown/correlation caps.
+            if is_smart_routed_directional && strategy_name != "reversion_fade_5m_maker" {
+                let whipsaw_flips = self.spot_panic_guard.round_whipsaw_flips(
+                    &req.asset,
+                    req.round_slot,
+                    round_dur_sec,
+                    now_ms,
+                );
+                let asset_vol_180s_bps =
+                    self.spot_panic_guard.micro_vol_180s_bps(&req.asset, now_ms);
+                let (aligned_peers, tracked_peers) = self.spot_panic_guard.cross_asset_consensus(
+                    is_up,
+                    req.round_slot,
+                    round_dur_sec,
+                    now_ms,
+                );
+                let spot_30s_aligned = self
+                    .spot_panic_guard
+                    .spot_return_bps(&req.asset, 30_000, now_ms)
+                    .is_some_and(|r| if is_up { r >= 0.0 } else { r <= 0.0 });
+
+                if whipsaw_flips >= 2 || asset_vol_180s_bps >= 30.0 {
+                    turbulence_scale = rust_decimal_macros::dec!(0.55);
+                    cap_kelly_upside = true;
+                } else if whipsaw_flips == 1 || asset_vol_180s_bps >= 22.0 {
+                    turbulence_scale = rust_decimal_macros::dec!(0.75);
+                    cap_kelly_upside = true;
+                }
+
+                // Rule L1: High-variance mid-band (`0.60..0.78`) must never receive upward
+                // Kelly leverage from lagged BS spot-vol estimates; compress notional to
+                // contain early reversal stop-loss tails.
+                if req.price >= rust_decimal_macros::dec!(0.60)
+                    && req.price < rust_decimal_macros::dec!(0.78)
+                {
+                    payoff_scale = payoff_scale.min(rust_decimal_macros::dec!(0.35));
+                    cap_kelly_upside = true;
+                }
+
+                // Tighten non-positive Kelly scale in turbulent or mid-band setups so
+                // weak setups lose less than half as much as clean high-conviction trades.
+                if raw_kelly_non_positive
+                    && (turbulence_scale < Decimal::ONE
+                        || req.price < rust_decimal_macros::dec!(0.78))
+                {
+                    kelly_scale = rust_decimal_macros::dec!(0.25);
+                }
+
+                // Rule W1: Amplify clean high-conviction winners (`0.78..=0.93`) toward
+                // full `1.00x` configured budget when all risk/drawdown/correlation/
+                // turbulence throttles are completely clean and L2/cross-asset confirm.
+                let all_risk_clean = dd_scale == Decimal::ONE
+                    && probation_scale == Decimal::ONE
+                    && calib_scale == Decimal::ONE
+                    && corr_scale == Decimal::ONE
+                    && depth_scale == Decimal::ONE
+                    && turbulence_scale == Decimal::ONE
+                    && obi_scale == Decimal::ONE
+                    && !cap_kelly_upside;
+                let microstructure_supportive = obi_opt
+                    .is_none_or(|o| o >= rust_decimal_macros::dec!(-0.10))
+                    && (tracked_peers < 2 || aligned_peers >= 1);
+                if all_risk_clean
+                    && microstructure_supportive
+                    && req.price >= rust_decimal_macros::dec!(0.78)
+                    && req.price <= crate::spot_panic::SMART_ROUTE_EARLY_HIGH_PRICE_CAP
+                {
+                    let clean_floor = if req.price <= rust_decimal_macros::dec!(0.86)
+                        || kelly_scale >= Decimal::ONE
+                    {
+                        rust_decimal_macros::dec!(0.85)
+                    } else {
+                        rust_decimal_macros::dec!(0.70)
+                    };
+                    payoff_scale = payoff_scale.max(clean_floor);
+                    let momentum_confirmed = spot_30s_aligned
+                        || obi_opt.is_some_and(|o| o >= rust_decimal_macros::dec!(0.15))
+                        || aligned_peers >= 2;
+                    if raw_kelly_non_positive && momentum_confirmed {
+                        // Do not let lagged BS spot-vol crush a clean microstructure-confirmed
+                        // high-WR breakout down to 0.15x (or deadlock small-equity accounts).
+                        kelly_scale = kelly_scale.max(rust_decimal_macros::dec!(0.85));
+                    } else if kelly_scale >= Decimal::ONE && momentum_confirmed {
+                        conviction_boost = rust_decimal_macros::dec!(1.15);
+                    }
+                }
+            }
             if cap_kelly_upside {
                 kelly_scale = kelly_scale.min(Decimal::ONE);
+                conviction_boost = Decimal::ONE;
             }
             // Preserve per-trade profit on Smart-Routed high-confidence trades
-            // (`price > 0.70`) with confirmed positive Kelly edge (`kelly_scale >= 1.0`),
-            // while keeping the mid-high variance-zone throttle intact for `<= 0.70`.
+            // (`price >= 0.78`) with confirmed positive Kelly edge (`kelly_scale >= 1.0`),
+            // while keeping the mid-high variance-zone (`< 0.78`) compressed.
             if self.spot_panic_guard.auto_route_enabled()
                 && kelly_scale >= Decimal::ONE
-                && req.price > rust_decimal_macros::dec!(0.70)
+                && req.price >= rust_decimal_macros::dec!(0.78)
             {
                 let floor = if req.price <= crate::spot_panic::SMART_ROUTE_EARLY_HIGH_PRICE_CAP {
                     rust_decimal_macros::dec!(0.75)
@@ -2597,8 +2699,9 @@ impl Core {
             * corr_scale
             * calib_scale
             * obi_scale
-            * depth_scale;
-        let combined_scale = (downside_scale * kelly_scale)
+            * depth_scale
+            * turbulence_scale;
+        let combined_scale = (downside_scale * kelly_scale * conviction_boost)
             .clamp(rust_decimal_macros::dec!(0.15), Decimal::ONE)
             .round_dp(4);
         if combined_scale != Decimal::ONE {
@@ -4066,6 +4169,157 @@ mod startup_warmup_tests {
                 now_ms
             ),
             "Dry Polymarket must skip orders throttled to <= 50% below the 5-share floor"
+        );
+    }
+
+    #[test]
+    fn asymmetric_conviction_sizing_amplifies_clean_winners_and_compresses_midband_and_turbulence()
+    {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(1000),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(1000));
+        core.spot_panic_guard.set_auto_route(true);
+
+        let slot = 1_700_000_100_i64;
+        let t_open = slot * 1_000;
+        let t_now = t_open + 120_000;
+
+        // Seed calm upward spot drift (+8 bps across BTC & ETH, zero whipsaw flips, low vol).
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(100_000), t_open + 1_000);
+        core.spot_panic_guard
+            .on_spot("ETH", dec!(3_000), t_open + 1_000);
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(100_050), t_now - 25_000);
+        core.spot_panic_guard
+            .on_spot("ETH", dec!(3_002), t_now - 25_000);
+        core.spot_panic_guard.on_spot("BTC", dec!(100_080), t_now);
+        core.spot_panic_guard.on_spot("ETH", dec!(3_003), t_now);
+        core.fair_value_engine
+            .seed_official_strike("BTC", 300, slot, dec!(100_000));
+        core.fair_value_engine
+            .on_raw_spot("BTC", dec!(100_080), t_now);
+
+        // Supportive L2 book (positive OBI, ample ask depth).
+        core.book_snapshot(
+            "tok-asym-win",
+            vec![(dec!(0.81), dec!(500))],
+            vec![(dec!(0.82), dec!(500))],
+            t_now,
+        );
+
+        // 1. Clean high-conviction winner (`0.82`, calm vol, 0 flips, aligned peers, supportive OBI)
+        //    must amplify well above the legacy 0.15-0.20x floor while strictly staying <= 1.00x.
+        let mut clean_win = OrderRequest {
+            strategy: "btc_vol_breakout_5m_taker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-asym-win".into(),
+            condition_id: "cond-asym".into(),
+            side: Side::Buy,
+            price: dec!(0.82),
+            size: dec!(100),
+            mode: FillPolicy::Taker,
+            internal_key: "asym-win".into(),
+            round_slot: slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut clean_win,
+            "btc_vol_breakout_5m_taker",
+            120,
+            true,
+            t_now
+        ));
+        assert!(
+            clean_win.size >= dec!(70) && clean_win.size <= dec!(100),
+            "clean high-conviction winner must size into 0.70-1.00x budget, got {}",
+            clean_win.size
+        );
+
+        // 2. Small-equity Live/Dry safety: a 6-share clean high-conviction setup must NOT deadlock
+        //    below the 5-share Polymarket floor (combined_scale > 0.50).
+        let mut small_clean = clean_win.clone();
+        small_clean.size = dec!(6);
+        assert!(
+            core.apply_tiered_quant_sizing(
+                &mut small_clean,
+                "btc_vol_breakout_5m_taker",
+                120,
+                true,
+                t_now
+            ),
+            "clean high-conviction small-equity setup must clear the 5-share floor"
+        );
+        assert_eq!(small_clean.size, dec!(5));
+
+        // 3. Toxic mid-band (`0.65`) must be compressed <= 0.35x even with positive BS Kelly.
+        core.book_snapshot(
+            "tok-asym-mid",
+            vec![(dec!(0.64), dec!(500))],
+            vec![(dec!(0.65), dec!(500))],
+            t_now,
+        );
+        let mut mid_band = OrderRequest {
+            strategy: "early_impulse_5m_taker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-asym-mid".into(),
+            condition_id: "cond-asym".into(),
+            side: Side::Buy,
+            price: dec!(0.65),
+            size: dec!(100),
+            mode: FillPolicy::Taker,
+            internal_key: "asym-mid".into(),
+            round_slot: slot,
+            account_id: default_account_id(),
+        };
+        assert!(core.apply_tiered_quant_sizing(
+            &mut mid_band,
+            "early_impulse_5m_taker",
+            180,
+            true,
+            t_now
+        ));
+        assert!(
+            mid_band.size <= dec!(35),
+            "high-variance mid-band (0.65) must be compressed <= 35 shares, got {}",
+            mid_band.size
+        );
+
+        // 4. Turbulent/whipsaw setup (`>= 2` sign flips across round open) must compress size
+        //    far below the clean winner size.
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(99_950), t_now + 1_000);
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(100_050), t_now + 2_000);
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(99_950), t_now + 3_000);
+        core.spot_panic_guard
+            .on_spot("BTC", dec!(100_080), t_now + 4_000);
+        let mut turb = clean_win.clone();
+        turb.size = dec!(100);
+        assert!(core.apply_tiered_quant_sizing(
+            &mut turb,
+            "btc_vol_breakout_5m_taker",
+            116,
+            true,
+            t_now + 4_000
+        ));
+        assert!(
+            turb.size < clean_win.size / Decimal::TWO,
+            "whipsaw-turbulent setup ({}) must be cut to less than half of clean winner ({})",
+            turb.size,
+            clean_win.size
         );
     }
 }

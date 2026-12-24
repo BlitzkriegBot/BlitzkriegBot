@@ -157,10 +157,32 @@ impl Core {
             .load_settings()
             .map_err(|e| format!("account_settings read failed: {e}"))?;
         let default_id = crate::model::default_account_id();
+        let peak_key = crate::service::peak_equity_setting_key(self.config.mode);
+        let fv_key = crate::service::mode_scoped_setting_key(
+            crate::fair_value::FAIR_VALUE_CALIBRATION_SETTING,
+            self.config.mode,
+        );
+        let lifecycle_key = crate::service::mode_scoped_setting_key(
+            crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING,
+            self.config.mode,
+        );
+        let slippage_key = crate::service::mode_scoped_setting_key(
+            crate::sre::REALIZED_SLIPPAGE_SETTING,
+            self.config.mode,
+        );
+        let markout_key = crate::service::mode_scoped_setting_key(
+            crate::sre::MAKER_MARKOUT_SETTING,
+            self.config.mode,
+        );
+        let live_baseline = if self.config.mode == crate::model::Mode::Live {
+            crate::canonical_baseline::load_canonical_baseline().ok()
+        } else {
+            None
+        };
         for (account_id, keys) in &settings {
             let account_id_owned = account_id.clone();
             let id = blitzkrieg_market_api::AccountId::from(account_id.as_str());
-            if let Some(raw) = keys.get("quant.peak_equity_usd")
+            if let Some(raw) = keys.get(peak_key)
                 && let Ok(peak) = raw.trim().parse::<Decimal>()
                 && peak > Decimal::ZERO
             {
@@ -173,7 +195,7 @@ impl Core {
                 }
             }
             if account_id.as_str() == default_id.as_str() {
-                if let Some(raw) = keys.get(crate::fair_value::FAIR_VALUE_CALIBRATION_SETTING) {
+                if let Some(raw) = keys.get(&fv_key) {
                     match serde_json::from_str::<crate::fair_value::FairValueCalibrationState>(raw)
                     {
                         Ok(state) => self.fair_value_engine.import_calibration_state(state),
@@ -182,8 +204,13 @@ impl Core {
                             "account_settings fair_value calibration JSON is invalid — starting empty"
                         ),
                     }
+                } else if let Some(base) = &live_baseline {
+                    // Clean LIVE boot: seed from shipped soul_baseline priors
+                    // without inheriting DRY-mode runtime calibration drift.
+                    self.fair_value_engine
+                        .import_calibration_state(base.fair_value_calibration.clone());
                 }
-                if let Some(raw) = keys.get(crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING) {
+                if let Some(raw) = keys.get(&lifecycle_key) {
                     match serde_json::from_str::<crate::lifecycle_gate::LifecyclePersistenceState>(
                         raw,
                     ) {
@@ -210,8 +237,11 @@ impl Core {
                             "account_settings lifecycle graveyard JSON is invalid — starting empty"
                         ),
                     }
+                } else if let Some(base) = &live_baseline {
+                    self.lifecycle_registry
+                        .set_graveyard_enabled(base.graveyard_enabled);
                 }
-                if let Some(raw) = keys.get(crate::sre::REALIZED_SLIPPAGE_SETTING) {
+                if let Some(raw) = keys.get(&slippage_key) {
                     match serde_json::from_str::<crate::sre::ExecutionFrictionState>(raw) {
                         Ok(state) => self.realized_slippage.import_state(state),
                         Err(e) => tracing::warn!(
@@ -219,8 +249,11 @@ impl Core {
                             "account_settings realized slippage JSON is invalid — starting empty"
                         ),
                     }
+                } else if let Some(base) = &live_baseline {
+                    self.realized_slippage
+                        .import_state(base.realized_slippage.clone());
                 }
-                if let Some(raw) = keys.get(crate::sre::MAKER_MARKOUT_SETTING) {
+                if let Some(raw) = keys.get(&markout_key) {
                     match serde_json::from_str::<crate::sre::ExecutionFrictionState>(raw) {
                         Ok(state) => self.maker_markout.import_state(state),
                         Err(e) => tracing::warn!(
@@ -228,6 +261,8 @@ impl Core {
                             "account_settings maker markout JSON is invalid — starting empty"
                         ),
                     }
+                } else if let Some(base) = &live_baseline {
+                    self.maker_markout.import_state(base.maker_markout.clone());
                 }
                 if let Some(raw) = keys.get(crate::service::slow_mm_control::SLOW_MM_CONFIG_SETTING)
                 {

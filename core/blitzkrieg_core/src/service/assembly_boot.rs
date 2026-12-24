@@ -90,9 +90,13 @@ impl Core {
                 .load_settings()
                 .unwrap_or_else(|e| panic!("refusing to boot: account_settings read failed ({e})"));
             let default_id = crate::model::default_account_id();
+            let lifecycle_key = crate::service::mode_scoped_setting_key(
+                crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING,
+                config.mode,
+            );
             sql_has_persisted_lifecycle = settings
                 .get(default_id.as_str())
-                .and_then(|keys| keys.get(crate::lifecycle_gate::LIFECYCLE_PERSISTENCE_SETTING))
+                .and_then(|keys| keys.get(&lifecycle_key))
                 .is_some_and(|raw| {
                     serde_json::from_str::<crate::lifecycle_gate::LifecyclePersistenceState>(raw)
                         .is_ok()

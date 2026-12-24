@@ -97,6 +97,39 @@ impl Core {
                  simulated fill is booked and no position is opened",
             ));
         }
+        // Hard market-expiry cutoff for ALL BUY orders (including hedge exits
+        // and rescues): once a binary round has reached or passed expiry, its
+        // order book collapses to dead-token dust (e.g. $0.001) and no BUY may
+        // ever be sent to the venue. Closing SELLs remain unaffected.
+        if req.side == Side::Buy {
+            if let Some(market) = self.engine.as_ref().and_then(|e| {
+                e.market_for_account_token(req.account_id.as_str(), &req.token_id)
+                    .or_else(|| e.market_for_token(&req.token_id))
+            }) && market.expires_at_ms > 0
+                && now_ms >= market.expires_at_ms
+            {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "market_expired_no_buy: refusing BUY on expired market {} (expires_at_ms={}, now_ms={}, strategy={})",
+                        req.token_id, market.expires_at_ms, now_ms, req.strategy
+                    ),
+                ));
+            }
+            if req.round_slot >= crate::round_id::VENUE_TS_FLOOR {
+                let dur_sec = self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+                let round_end_ms = crate::round_id::round_end_ms(req.round_slot, dur_sec);
+                if round_end_ms > 0 && now_ms >= round_end_ms {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "market_expired_no_buy: refusing BUY on expired round_slot {} (round_end_ms={}, dur_sec={}s, now_ms={}, strategy={})",
+                            req.round_slot, round_end_ms, dur_sec, now_ms, req.strategy
+                        ),
+                    ));
+                }
+            }
+        }
         // Scheduled venue maintenance-window guard: block new opening BUY
         // entries during PreDrain / InWindow / PostCooldown; exits (SELL /
         // close intents) and hedge taker rescues are never blocked.
@@ -1400,5 +1433,53 @@ mod tests {
         assert!(ctx.is_hedge_exit);
         assert!(ctx.is_hedge_taker_rescue);
         assert!(ctx.is_pair_strategy);
+    }
+
+    #[test]
+    fn stage_pre_flight_guards_blocks_post_expiry_buys_including_hedge_exits() {
+        let mut core = Core::new(crate::service::CoreConfig::default());
+        // Incident fixture: BTC 5m round 12:00-12:05 ET (slot = 1_798_131_600,
+        // end = 1_798_131_900_000), order arrives 6s after expiry at 1_798_131_906_000.
+        let round_slot = 1_798_131_600_i64;
+        let post_expiry_ms = 1_798_131_906_000_i64;
+        let before_expiry_ms = 1_798_131_890_000_i64;
+
+        let hedge_buy = OrderRequest {
+            token_id: "tok_btc_dn".into(),
+            condition_id: "cond_btc_5m".into(),
+            side: Side::Buy,
+            mode: FillPolicy::Taker,
+            price: Decimal::new(50, 2),
+            size: Decimal::from(10),
+            internal_key: "exit-hedge:default:tok_btc_up:StopLoss".into(),
+            strategy: "trend_follow".into(),
+            asset: "BTC".into(),
+            direction: "down".into(),
+            round_slot,
+            account_id: AccountId::from("default"),
+        };
+        let ctx = core.build_admission_context(&hedge_buy, true);
+        let err = core
+            .stage_pre_flight_guards(&ctx, &hedge_buy, post_expiry_ms)
+            .unwrap_err();
+        assert_eq!(err.code, CoreErrorCode::RiskRejected);
+        assert!(
+            err.message.contains("market_expired_no_buy"),
+            "expected market_expired_no_buy, got: {}",
+            err.message
+        );
+        // Before expiry, the same hedge BUY passes stage 1.
+        core.stage_pre_flight_guards(&ctx, &hedge_buy, before_expiry_ms)
+            .expect("pre-expiry BUY must pass stage 1");
+
+        // Closing SELL after expiry is still allowed by stage 1.
+        let close_sell = OrderRequest {
+            side: Side::Sell,
+            internal_key: "exit:default:tok_btc_up:StopLoss".into(),
+            ..hedge_buy
+        };
+        let sell_ctx = core.build_admission_context(&close_sell, false);
+        core.stage_pre_flight_guards(&sell_ctx, &close_sell, post_expiry_ms)
+            .expect("closing SELL must not be blocked by market_expired_no_buy");
     }
 }

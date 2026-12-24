@@ -3455,12 +3455,14 @@ mod startup_warmup_tests {
         )
         .expect("btc up fill");
 
-        // Open an expired prior-round directional DOGE UP position — must NOT penalize current round.
+        // Open a prior-round directional DOGE UP position while its round was live,
+        // so by `now_ms` it is expired and must NOT penalize the current round.
+        let prior_round_ms = expired_slot * 1_000 + 10_000;
         core.book_snapshot(
             "tok-doge-up",
             vec![(dec!(0.50), dec!(100))],
             vec![(dec!(0.52), dec!(100))],
-            now_ms,
+            prior_round_ms,
         );
         core.place(
             OrderRequest {
@@ -3478,7 +3480,7 @@ mod startup_warmup_tests {
                 account_id: default_account_id(),
             },
             0,
-            now_ms,
+            prior_round_ms,
         )
         .expect("doge expired fill");
 
@@ -4373,8 +4375,10 @@ mod startup_warmup_tests {
         use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
         use rust_decimal_macros::dec;
 
-        let mut cfg = crate::service::CoreConfig::default();
-        cfg.mode = Mode::Live;
+        let cfg = crate::service::CoreConfig {
+            mode: Mode::Live,
+            ..Default::default()
+        };
         let mut core = crate::service::Core::new(cfg);
         core.accounts
             .account_mut(&default_account_id())
@@ -4489,8 +4493,10 @@ mod startup_warmup_tests {
         use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
         use rust_decimal_macros::dec;
 
-        let mut cfg = crate::service::CoreConfig::default();
-        cfg.mode = Mode::Live;
+        let cfg = crate::service::CoreConfig {
+            mode: Mode::Live,
+            ..Default::default()
+        };
         let mut core = crate::service::Core::new(cfg);
         core.accounts
             .account_mut(&default_account_id())

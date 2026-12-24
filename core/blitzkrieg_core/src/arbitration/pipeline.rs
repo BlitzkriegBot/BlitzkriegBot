@@ -709,8 +709,10 @@ mod tests {
     fn oversized_entry_is_refused_at_reservation_without_touching_the_ledger() {
         let (mut ledger, risk, breaker, exit_cfg, tokens) = setup();
         let mut c = ctx(&mut ledger, &risk, &breaker, &exit_cfg, &tokens);
+        // 3,000 shares @ $0.50 = $1,500 (> $1,000 balance) stays within Gate 2's
+        // share-explosion ceiling (max(1000*4, 50) = 4,000) so Gate 3 answers.
         let out = process_intent(
-            &StrategyIntent::from_request(request(dec!(0.40), dec!(100_000))),
+            &StrategyIntent::from_request(request(dec!(0.50), dec!(3_000))),
             &mut c,
         );
         assert!(matches!(

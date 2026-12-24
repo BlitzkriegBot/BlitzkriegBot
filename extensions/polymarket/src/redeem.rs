@@ -475,6 +475,7 @@ async fn exec_magic_proxy_call<P: Provider + Clone>(
 }
 
 /// Build the Polymarket Relayer v2 GSN-style `rlx:` struct hash for Magic Link PROXY wallets.
+#[allow(clippy::too_many_arguments)]
 fn relayer_proxy_struct_hash(
     from: Address,
     to: Address,

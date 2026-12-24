@@ -711,6 +711,9 @@ impl Core {
             .iter()
             .find(|p| p.id == job.position_id && p.account_id == job.account_id)?
             .clone();
+        if pos.expires_at_ms > 0 && now_ms >= pos.expires_at_ms {
+            return None;
+        }
         if pos.condition_id.is_empty()
             || crate::position::is_hedge_strategy(&pos.strategy)
             || pos.strategy.starts_with("pair_")
@@ -758,6 +761,11 @@ impl Core {
         let (opp_vwap, opp_worst_ask) =
             opp_book.walk_marketable(Side::Buy, Decimal::new(99, 2), size)?;
         if opp_worst_ask <= Decimal::ZERO || opp_worst_ask >= Decimal::ONE {
+            return None;
+        }
+        if opp_vwap < crate::risk::MIN_BUY_PRICE_FLOOR
+            || opp_worst_ask < crate::risk::MIN_BUY_PRICE_FLOOR
+        {
             return None;
         }
         let opp_best_ask = opp_book.best_ask().unwrap_or(opp_vwap);
@@ -933,6 +941,9 @@ impl Core {
             .iter()
             .find(|p| p.id == job.position_id && p.account_id == job.account_id)?
             .clone();
+        if pos.expires_at_ms > 0 && now_ms >= pos.expires_at_ms {
+            return None;
+        }
         if pos.condition_id.is_empty()
             || crate::position::is_hedge_strategy(&pos.strategy)
             || pos.strategy.starts_with("pair_")
@@ -3066,6 +3077,68 @@ mod hedge_exit_tests {
         assert!(
             core.ome.live_for("tok_dn", Side::Buy).is_empty(),
             "Maker escape must cancel immediately once position becomes paired"
+        );
+    }
+
+    #[test]
+    fn hedge_exit_and_maker_escape_reject_expired_positions_and_dust_opposite_books() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_open_up_position(&mut core, dec!(20));
+        // Position expires_at_ms is 300_000. At now_ms = 306_000 (+6s post-expiry),
+        // neither Taker hedge-exit nor Maker escape may build a BUY order.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.08), dec!(2))],
+            vec![(dec!(0.15), dec!(50))],
+            306_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.76), dec!(50))],
+            vec![(dec!(0.78), dec!(50))],
+            306_000,
+        );
+        let job = make_stop_job(&pos_id);
+        assert!(
+            core.try_build_hedge_exit_order(&job, dec!(20), 306_000)
+                .is_none(),
+            "expired position must never build a Taker hedge-exit BUY"
+        );
+        assert!(
+            core.try_build_hedge_maker_escape_order(&job, dec!(20), 306_000)
+                .is_none(),
+            "expired position must never build a Maker hedge-escape BUY"
+        );
+
+        // Before expiry (10_000), a dust opposite-leg ask ($0.001 or $0.02) must
+        // also be rejected by MIN_BUY_PRICE_FLOOR.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.10), dec!(2))],
+            vec![(dec!(0.20), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.001), dec!(50))],
+            vec![(dec!(0.001), dec!(5000))],
+            10_000,
+        );
+        assert!(
+            core.try_build_hedge_exit_order(&job, dec!(20), 10_000)
+                .is_none(),
+            "dust opposite ask ($0.001 < $0.03) must never build a Taker hedge-exit BUY"
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.01), dec!(50))],
+            vec![(dec!(0.02), dec!(5000))],
+            10_000,
+        );
+        assert!(
+            core.try_build_hedge_exit_order(&job, dec!(20), 10_000)
+                .is_none(),
+            "dust opposite ask ($0.02 < $0.03) must never build a Taker hedge-exit BUY"
         );
     }
 }

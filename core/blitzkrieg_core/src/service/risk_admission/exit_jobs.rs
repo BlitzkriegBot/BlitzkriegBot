@@ -882,6 +882,14 @@ impl Core {
             );
             return None;
         }
+        let is_emergency_stop = matches!(
+            job.reason,
+            ExitReason::StopLoss | ExitReason::ThesisDeathExit | ExitReason::ForceExit
+        );
+        let is_profit_lock = matches!(
+            job.reason,
+            ExitReason::TrailingStop | ExitReason::BreakevenLock | ExitReason::RatchetFloor
+        );
         let fees = crate::exit_policy::fee_schedule();
         let hedge_fee = fees.fee_per_share(opp_vwap);
         let hedge_net = Decimal::ONE - opp_vwap - hedge_fee;
@@ -897,44 +905,68 @@ impl Core {
             .and_then(|b| b.sell_sweep_vwap(size))
             .map(|(sell_vwap, _)| sell_vwap - fees.fee_per_share(sell_vwap));
         let combined_cost = pos.entry_price + opp_vwap + hedge_fee;
-        if combined_cost > crate::exit_policy::DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST
-            && (sell_net.is_none() || opp_vwap >= Decimal::new(90, 2))
-        {
-            tracing::debug!(
-                target: "exit",
-                position_id = %job.position_id,
-                partner_token = %partner_token,
-                entry_price = %pos.entry_price,
-                opp_vwap = %opp_vwap.round_dp(4),
-                combined_cost = %combined_cost.round_dp(4),
-                cap = %crate::exit_policy::DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST,
-                "hedge-exit taker rejected: combined cost exceeds cap"
-            );
-            return None;
+        if is_emergency_stop {
+            // Emergency stop-loss exits evaluate marginal recovery rather than
+            // sunk-cost `entry_price + opp_vwap` (`A + B` is naturally > 1.00
+            // on a stop-loss, and high-entry positions like 0.80 must not be
+            // trapped when rescuing at opp_vwap = 0.60).
+            if hedge_net < crate::exit_policy::DEFAULT_HEDGE_STOP_MIN_NET_RECOVERY {
+                tracing::debug!(
+                    target: "exit",
+                    position_id = %job.position_id,
+                    partner_token = %partner_token,
+                    opp_vwap = %opp_vwap.round_dp(4),
+                    hedge_net = %hedge_net.round_dp(4),
+                    floor = %crate::exit_policy::DEFAULT_HEDGE_STOP_MIN_NET_RECOVERY,
+                    "hedge-exit stop rejected: marginal net recovery below floor"
+                );
+                return None;
+            }
+            if sell_net.is_none()
+                && opp_vwap >= crate::exit_policy::DEFAULT_HEDGE_STOP_HOLLOW_TAKER_MAX_OPP_VWAP
+            {
+                tracing::debug!(
+                    target: "exit",
+                    position_id = %job.position_id,
+                    partner_token = %partner_token,
+                    opp_vwap = %opp_vwap.round_dp(4),
+                    cap = %crate::exit_policy::DEFAULT_HEDGE_STOP_HOLLOW_TAKER_MAX_OPP_VWAP,
+                    "hedge-exit stop deferred on hollow bid: extreme opposite spike yields to Maker escape"
+                );
+                return None;
+            }
+        } else {
+            if combined_cost > crate::exit_policy::DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST
+                && (sell_net.is_none() || opp_vwap >= Decimal::new(90, 2))
+            {
+                tracing::debug!(
+                    target: "exit",
+                    position_id = %job.position_id,
+                    partner_token = %partner_token,
+                    entry_price = %pos.entry_price,
+                    opp_vwap = %opp_vwap.round_dp(4),
+                    combined_cost = %combined_cost.round_dp(4),
+                    cap = %crate::exit_policy::DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST,
+                    "hedge-exit taker rejected: combined cost exceeds cap"
+                );
+                return None;
+            }
+            if sell_net.is_some()
+                && combined_cost > crate::exit_policy::DEFAULT_HEDGE_EXIT_LIQUID_MAX_COMBINED_COST
+            {
+                tracing::debug!(
+                    target: "exit",
+                    position_id = %job.position_id,
+                    partner_token = %partner_token,
+                    entry_price = %pos.entry_price,
+                    opp_vwap = %opp_vwap.round_dp(4),
+                    combined_cost = %combined_cost.round_dp(4),
+                    cap = %crate::exit_policy::DEFAULT_HEDGE_EXIT_LIQUID_MAX_COMBINED_COST,
+                    "hedge-exit taker rejected on liquid bid: combined cost exceeds cap"
+                );
+                return None;
+            }
         }
-        if sell_net.is_some()
-            && combined_cost > crate::exit_policy::DEFAULT_HEDGE_EXIT_LIQUID_MAX_COMBINED_COST
-        {
-            tracing::debug!(
-                target: "exit",
-                position_id = %job.position_id,
-                partner_token = %partner_token,
-                entry_price = %pos.entry_price,
-                opp_vwap = %opp_vwap.round_dp(4),
-                combined_cost = %combined_cost.round_dp(4),
-                cap = %crate::exit_policy::DEFAULT_HEDGE_EXIT_LIQUID_MAX_COMBINED_COST,
-                "hedge-exit taker rejected on liquid bid: loss-state reverse merge exceeds cap"
-            );
-            return None;
-        }
-        let is_emergency_stop = matches!(
-            job.reason,
-            ExitReason::StopLoss | ExitReason::ThesisDeathExit | ExitReason::ForceExit
-        );
-        let is_profit_lock = matches!(
-            job.reason,
-            ExitReason::TrailingStop | ExitReason::BreakevenLock | ExitReason::RatchetFloor
-        );
         if let Some(direct_sell_net) = sell_net {
             // Emergency stops route to opposite-leg BUY on a tie (>=) for
             // immediate fill certainty. Non-emergency pullback profit-locks
@@ -2361,6 +2393,79 @@ mod hedge_exit_tests {
             core.try_build_hedge_exit_order(&stop_job, dec!(20), 10_000)
                 .is_none(),
             "liquid loss-state reverse merge above 1.30 combined cost must fall back to direct SELL"
+        );
+    }
+
+    #[test]
+    fn emergency_stop_hedge_evaluates_marginal_recovery_even_when_a_plus_b_exceeds_138() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        // High-price binary entry at 0.80 (common winner-confirmation entry).
+        let pos = core.positions.open(
+            OpenParams {
+                strategy: "btc_vol_breakout_5m_taker".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_up".into(),
+                condition_id: "cond_high_entry".into(),
+                entry_price: dec!(0.80),
+                expires_at_ms: 300_000,
+                was_maker: false,
+                target_exit_price: None,
+                account_id: crate::model::default_account_id(),
+                venue: "polymarket".into(),
+                partner_token_id: "tok_dn".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            1_000,
+        );
+        core.positions.apply_entry_fill(
+            &pos.id,
+            dec!(10),
+            dec!(0.80),
+            Decimal::ZERO,
+            OrderRole::Taker,
+        );
+        // Flash crash: held UP bid is thin/worse (0.35), opposite DOWN ask is 0.60
+        // -> A + B = 0.80 + 0.60 = 1.40 > 1.38, but marginal hedge recovery (~0.39)
+        // strictly beats direct SELL (~0.34) and rescues capital cleanly 1:1.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.35), dec!(50))],
+            vec![(dec!(0.40), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.58), dec!(50))],
+            vec![(dec!(0.60), dec!(50))],
+            10_000,
+        );
+        let stop_job = make_stop_job(&pos.id);
+        let req = core
+            .try_build_hedge_exit_order(&stop_job, dec!(10), 10_000)
+            .expect("emergency stop hedge must rescue high-entry position when marginal recovery beats direct SELL");
+        assert_eq!(req.token_id, "tok_dn");
+        assert_eq!(req.side, Side::Buy);
+        assert_eq!(req.size, dec!(10));
+
+        // Near-zero opposite ask (0.99 -> marginal net recovery < 0.01) must still be rejected.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.01), dec!(1))],
+            vec![(dec!(0.05), dec!(50))],
+            11_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.98), dec!(50))],
+            vec![(dec!(0.99), dec!(50))],
+            11_000,
+        );
+        assert!(
+            core.try_build_hedge_exit_order(&stop_job, dec!(10), 11_000)
+                .is_none(),
+            "emergency stop hedge must reject 0.99 opposite ask recovering < 1c"
         );
     }
 

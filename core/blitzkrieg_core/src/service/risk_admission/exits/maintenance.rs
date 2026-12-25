@@ -1698,11 +1698,15 @@ impl Core {
                                 let pb = self.books.get(&ptok)?;
                                 let pview =
                                     crate::exit_policy::BookView::from_book(pb, pb.received_ms);
+                                let fees = crate::exit_policy::fee_schedule();
+                                let hedge_net = Decimal::ONE
+                                    - pview.best_ask
+                                    - fees.fee_per_share(pview.best_ask);
                                 if pview.has_asks
                                     && pview.best_ask > Decimal::ZERO
                                     && pview.best_ask < Decimal::ONE
-                                    && pos.entry_price + pview.best_ask
-                                        <= crate::exit_policy::DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST
+                                    && hedge_net
+                                        >= crate::exit_policy::DEFAULT_HEDGE_STOP_MIN_NET_RECOVERY
                                     && crate::exit_policy::book_is_fresh(&pview, now_ms, &pos_cfg)
                                 {
                                     Some(pview.best_ask)

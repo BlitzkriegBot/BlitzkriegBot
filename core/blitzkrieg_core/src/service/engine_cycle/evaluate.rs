@@ -2379,9 +2379,21 @@ impl Core {
         let mut obi_scale = Decimal::ONE;
         let mut depth_scale = Decimal::ONE;
         let mut turbulence_scale = Decimal::ONE;
+        let mut loss_streak_scale = Decimal::ONE;
         let mut conviction_boost = Decimal::ONE;
         let mut cap_kelly_upside = false;
         if live_quant {
+            if self.spot_panic_guard.is_enabled() && self.spot_panic_guard.auto_route_enabled() {
+                let (recent_losses, _, _) =
+                    self.recent_directional_loss_streak(&req.account_id, now_ms);
+                if recent_losses >= 2 {
+                    loss_streak_scale = rust_decimal_macros::dec!(0.50);
+                    cap_kelly_upside = true;
+                } else if recent_losses == 1 {
+                    loss_streak_scale = rust_decimal_macros::dec!(0.75);
+                    cap_kelly_upside = true;
+                }
+            }
             let cur_eq = self.account_total_equity(&req.account_id);
             if cur_eq > Decimal::ZERO {
                 let has_open = self
@@ -2661,7 +2673,9 @@ impl Core {
                 // Rule W1: Amplify clean high-conviction winners (`0.78..=0.93`) toward
                 // full `1.00x` configured budget when all risk/drawdown/correlation/
                 // turbulence throttles are completely clean and L2/cross-asset confirm.
-                let all_risk_clean = dd_scale == Decimal::ONE
+                let all_risk_clean = regime_scale == Decimal::ONE
+                    && loss_streak_scale == Decimal::ONE
+                    && dd_scale == Decimal::ONE
                     && probation_scale == Decimal::ONE
                     && calib_scale == Decimal::ONE
                     && corr_scale == Decimal::ONE
@@ -2677,12 +2691,12 @@ impl Core {
                     && req.price >= rust_decimal_macros::dec!(0.78)
                     && req.price <= crate::spot_panic::SMART_ROUTE_EARLY_HIGH_PRICE_CAP
                 {
-                    let clean_floor = if req.price <= rust_decimal_macros::dec!(0.86)
-                        || kelly_scale >= Decimal::ONE
-                    {
+                    let clean_floor = if req.price <= rust_decimal_macros::dec!(0.86) {
                         rust_decimal_macros::dec!(0.85)
+                    } else if kelly_scale >= Decimal::ONE {
+                        rust_decimal_macros::dec!(0.65)
                     } else {
-                        rust_decimal_macros::dec!(0.70)
+                        rust_decimal_macros::dec!(0.50)
                     };
                     payoff_scale = payoff_scale.max(clean_floor);
                     let momentum_confirmed = spot_30s_aligned
@@ -2726,7 +2740,8 @@ impl Core {
             * calib_scale
             * obi_scale
             * depth_scale
-            * turbulence_scale;
+            * turbulence_scale
+            * loss_streak_scale;
         let combined_scale = (downside_scale * kelly_scale * conviction_boost)
             .clamp(rust_decimal_macros::dec!(0.15), Decimal::ONE)
             .round_dp(4);
@@ -2756,6 +2771,7 @@ impl Core {
                 * obi_scale
                 * depth_scale
                 * turbulence_scale
+                * loss_streak_scale
                 * kelly_scale
                 * conviction_boost)
                 .clamp(rust_decimal_macros::dec!(0.15), Decimal::ONE)

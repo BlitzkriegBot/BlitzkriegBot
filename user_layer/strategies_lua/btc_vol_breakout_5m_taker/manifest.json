@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "0325554e8084b70c95b895eca7a44b0767fb4348afb699e6d3a14ce961fd694b",
+  "sha256": "d926b9db54e1f07b28d511eae8833a73b2b623065c529e5b98546d1363f72b0a",
   "author": "BlitzkriegBot",
   "description": "BTC Elevated-Volatility Momentum Breakout 5m Taker: captures delay-resilient BTC breakout continuations (v3 >= 14 bps, sop >= 8 bps, impulse >= 4 bps, ba 0.62-0.92) with -8 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
@@ -38,7 +38,7 @@
     },
     "max_v3": {
       "type": "decimal",
-      "default": "220.0",
+      "default": "160.0",
       "min": "40.0",
       "max": "500.0"
     },
@@ -56,25 +56,25 @@
     },
     "alt_sop_scale": {
       "type": "decimal",
-      "default": "1.35",
+      "default": "1.50",
       "min": "1.0",
       "max": "3.0"
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "3.0",
+      "default": "4.5",
       "min": "-20.0",
       "max": "30.0"
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.62",
+      "default": "0.80",
       "min": "0.45",
       "max": "0.90"
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.92",
+      "default": "0.91",
       "min": "0.60",
       "max": "0.96"
     },

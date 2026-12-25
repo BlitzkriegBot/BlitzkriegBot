@@ -587,9 +587,11 @@ fn payoff_size_scale_applies_bilateral_price_band_risk_parity() {
         // High-confidence band (0.75..=0.85): 0.50x
         assert_eq!(g.payoff_size_scale(strat, dec!(0.80)), dec!(0.50));
         assert_eq!(g.payoff_size_scale(strat, dec!(0.85)), dec!(0.50));
-        // Extreme negative-odds tail (> 0.85): 0.30x
+        // Extreme negative-odds tail (0.85..=0.90): 0.30x; super-tail (> 0.90): 0.18x
         assert_eq!(g.payoff_size_scale(strat, dec!(0.86)), dec!(0.30));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.94)), dec!(0.30));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.90)), dec!(0.30));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.91)), dec!(0.18));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.94)), dec!(0.18));
     }
     // Non-smart-routed legacy, market-maker, and pair strategies stay untouched.
     assert_eq!(
@@ -1101,7 +1103,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         .expect("wide spread >2c must be rejected");
     assert!(err_sp.contains("smart_route_wide_spread"));
 
-    // 2. Active 5s spot reversal (-3 bps in last 5s) -> REJECTED.
+    // 2. Active 5s spot reversal (-3 bps in last 5s) -> REJECTED for both Makers and Takers.
     let t2 = t1 + 4_000;
     g.on_spot("BTC", dec!(60012), t2);
     let err_rev = g
@@ -1117,6 +1119,19 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         )
         .expect("active 5s spot reversal must be rejected");
     assert!(err_rev.contains("smart_route_short_reversal"));
+    let err_taker_rev = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "btc_vol_breakout_5m_taker",
+            true,
+            dec!(0.88),
+            Some(dec!(0.87)),
+            Some(dec!(0.89)),
+            90,
+            t2,
+        )
+        .expect("active 5s spot reversal must also be rejected for directional Takers");
+    assert!(err_taker_rev.contains("smart_route_short_reversal"));
 
     // 3. Severe 60s counter-trend crash (< -15 bps against trade direction) -> REJECTED.
     let t3 = t2 + 65_000;

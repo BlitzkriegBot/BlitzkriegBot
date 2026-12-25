@@ -334,7 +334,7 @@ function bk_evaluate()
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.80)
-    local max_px = num_param(params, "max_px", 0.94)
+    local max_px = num_param(params, "max_px", 0.88)
     local min_tl = int_param(params, "min_time_left", 60)
     local max_tl = int_param(params, "max_time_left", 230)
     local max_spread = num_param(params, "max_spread", 0.015)
@@ -406,9 +406,10 @@ function bk_evaluate()
                                 local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
                                 local rebound25 = (lo25 ~= nil) and (mid - lo25) or 0
                                 local range25 = (hi25 ~= nil and lo25 ~= nil) and (hi25 - lo25) or 0
+                                local btc_ok = (market.asset == "BTC") or (spot_now["BTC"] ~= nil and btc_open >= 2)
                                 local signal_ok = false
                                 -- === STRATEGY SPECIFIC SIGNAL ===
-                                if vol60 >= 18 and sr15 >= 10 and sr5 >= 3 and s_open >= 8 then signal_ok = true end
+                                if vol60 >= 18 and vol60 <= 120 and sr15 >= 10 and sr5 >= 3 and s_open >= 8 and btc_ok then signal_ok = true end
                                 -- === END SIGNAL ===
                                 if signal_ok and bid >= 0.02 and bid < ask then
                                     round_entries[cond] = used + 1

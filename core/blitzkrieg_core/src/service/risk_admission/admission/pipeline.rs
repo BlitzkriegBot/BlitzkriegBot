@@ -52,6 +52,46 @@ impl Core {
                 .is_some_and(|e| e.strategy_atomic_batch(strategy))
     }
 
+    /// Count consecutive realized directional losses across ALL strategies for
+    /// `account_id` within a rolling 20-minute window, returning
+    /// `(consecutive_losses, distinct_strategies, latest_loss_exited_at_ms)`.
+    /// Ignores market-neutral pair/hedge collectors and `ExitReason::Merge`
+    /// accounting legs so normal pair merges never trip false loss streaks.
+    pub(crate) fn recent_directional_loss_streak(
+        &self,
+        account_id: &AccountId,
+        now_ms: i64,
+    ) -> (u32, usize, i64) {
+        const LOSS_STREAK_WINDOW_MS: i64 = 20 * 60 * 1_000;
+        let mut streak = 0u32;
+        let mut distinct_strategies: HashSet<&str> = HashSet::new();
+        let mut latest_loss_ms = 0i64;
+        for c in self.positions.closed_positions().iter().rev() {
+            if c.account_id != *account_id {
+                continue;
+            }
+            if c.exit_reason == ExitReason::Merge || self.is_pair_collector_strategy(&c.strategy) {
+                continue;
+            }
+            if now_ms > 0
+                && c.exited_at_ms > 0
+                && now_ms.saturating_sub(c.exited_at_ms) > LOSS_STREAK_WINDOW_MS
+            {
+                break;
+            }
+            if c.net_pnl_usd < Decimal::ZERO {
+                streak = streak.saturating_add(1);
+                distinct_strategies.insert(c.strategy.as_str());
+                if c.exited_at_ms > latest_loss_ms {
+                    latest_loss_ms = c.exited_at_ms;
+                }
+            } else {
+                break;
+            }
+        }
+        (streak, distinct_strategies.len(), latest_loss_ms)
+    }
+
     /// Single authoritative remaining-time helper for Smart-Routing & Fair-Value
     /// admission gates (prefers engine clock, falls back to round window).
     pub(super) fn round_time_left_sec(
@@ -919,7 +959,27 @@ impl Core {
                             && parse_direction(&o.direction) != direction
                     }))
             });
-        let same_dir_cap = self.config.positions.max_same_direction_per_round;
+        let (recent_loss_streak, distinct_loss_strategies, last_loss_at_ms) =
+            if !is_pair_or_arb && !is_operator_manual {
+                self.recent_directional_loss_streak(&req.account_id, now_ms)
+            } else {
+                (0, 0, 0)
+            };
+        let base_same_dir_cap = self.config.positions.max_same_direction_per_round;
+        let defensive_round_cap = self.spot_panic_guard.is_enabled()
+            && self.spot_panic_guard.auto_route_enabled()
+            && (self.spot_panic_guard.is_elevated()
+                || self.spot_panic_guard.market_pattern().is_defensive()
+                || self.spot_panic_guard.market_pattern()
+                    == crate::spot_panic::MarketPattern::Divergence
+                || self.spot_panic_guard.pattern_size_weight()
+                    <= crate::spot_panic::HIGH_VOL_WEIGHT_CAP
+                || recent_loss_streak >= 1);
+        let same_dir_cap = if base_same_dir_cap > 1 && defensive_round_cap {
+            1
+        } else {
+            base_same_dir_cap
+        };
         if same_dir_cap > 0 && !is_pair_or_arb && !is_operator_manual {
             let target_slot = if req.round_slot > 0 {
                 req.round_slot
@@ -1020,6 +1080,39 @@ impl Core {
                         req.account_id,
                         direction.as_str(),
                         req.strategy
+                    ),
+                ));
+            }
+        }
+        // Cross-strategy consecutive-loss cooldown under Smart Routing: halts
+        // market-wide whipsaw cascades when 3+ directional losses occur across
+        // >= 2 distinct strategies within 20m (preserving KI-10 single-strategy
+        // isolation), pausing new directional entries for at least 1 round (5m).
+        if !is_pair_or_arb
+            && !is_operator_manual
+            && !ctx.is_hedge_taker_rescue
+            && self.spot_panic_guard.is_enabled()
+            && self.spot_panic_guard.auto_route_enabled()
+            && (self.config.positions.stop_loss_cooldown_sec > 0
+                || self.config.positions.loss_cooldown_sec > 0)
+            && recent_loss_streak >= 3
+            && distinct_loss_strategies >= 2
+            && last_loss_at_ms > 0
+        {
+            let cooldown_ms = self
+                .config
+                .positions
+                .stop_loss_cooldown_sec
+                .max(300)
+                .saturating_mul(1_000);
+            let until_ms = last_loss_at_ms.saturating_add(cooldown_ms);
+            if now_ms < until_ms {
+                let rem_secs = (until_ms.saturating_sub(now_ms) + 999) / 1_000;
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!(
+                        "smart_route_loss_streak_cooldown: account `{}` hit {recent_loss_streak} consecutive directional losses across strategies — pausing directional entries for {rem_secs}s (strategy {})",
+                        req.account_id, req.strategy
                     ),
                 ));
             }
@@ -1679,5 +1772,325 @@ mod tests {
         // Requesting exact 5 hedge shares against 5 held shares -> admitted.
         core.stage_account_and_venue_gates(&ctx, &mut req, 10_000)
             .expect("1:1 share-matched hedge BUY must pass");
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_closed_directional_trade(
+        core: &mut Core,
+        strategy: &str,
+        asset: &str,
+        condition_id: &str,
+        entry_px: Decimal,
+        exit_px: Decimal,
+        reason: ExitReason,
+        exited_at_ms: i64,
+    ) {
+        let pos = core.positions.open(
+            crate::position::OpenParams {
+                strategy: strategy.into(),
+                asset: asset.into(),
+                direction: SignalDirection::Up,
+                token_id: format!("tok_{asset}_{condition_id}"),
+                partner_token_id: format!("tok_{asset}_{condition_id}_opp"),
+                condition_id: condition_id.into(),
+                entry_price: entry_px,
+                was_maker: false,
+                expires_at_ms: exited_at_ms + 300_000,
+                round_slot: 0,
+                round_duration_sec: 300,
+                target_exit_price: None,
+                account_id: AccountId::from("default"),
+                venue: "polymarket".into(),
+            },
+            exited_at_ms - 30_000,
+        );
+        core.positions.apply_entry_fill(
+            &pos.id,
+            Decimal::from(10),
+            entry_px,
+            Decimal::ZERO,
+            OrderRole::Taker,
+        );
+        core.positions
+            .close(&pos.id, exit_px, reason, false, exited_at_ms, "venue");
+    }
+
+    #[test]
+    fn smart_route_adaptive_round_cap_tightens_to_one_after_recent_loss() {
+        let mut cfg = crate::service::CoreConfig::default();
+        cfg.positions.max_same_direction_per_round = 2;
+        cfg.positions.stop_loss_cooldown_sec = 0;
+        cfg.positions.loss_cooldown_sec = 0;
+        cfg.positions.exit_cooldown_sec = 0;
+        cfg.positions.asset_cooldown_sec = 0;
+        let mut core = Core::new(cfg);
+        core.spot_panic_guard.set_auto_route(true);
+
+        let slot = 1_798_140_000_i64;
+        let now_ms = slot * 1_000 + 60_000;
+
+        // Open 1 active BTC UP position in this round.
+        let pos = core.positions.open(
+            crate::position::OpenParams {
+                strategy: "btc_vol_breakout_5m_taker".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_btc_up".into(),
+                partner_token_id: "tok_btc_dn".into(),
+                condition_id: "cond_btc_round".into(),
+                entry_price: Decimal::new(82, 2),
+                was_maker: false,
+                expires_at_ms: (slot + 300) * 1_000,
+                round_slot: slot,
+                round_duration_sec: 300,
+                target_exit_price: None,
+                account_id: AccountId::from("default"),
+                venue: "polymarket".into(),
+            },
+            now_ms - 5_000,
+        );
+        core.positions.apply_entry_fill(
+            &pos.id,
+            Decimal::from(10),
+            Decimal::new(82, 2),
+            Decimal::ZERO,
+            OrderRole::Taker,
+        );
+
+        let eth_req = OrderRequest {
+            token_id: "tok_eth_up".into(),
+            condition_id: "cond_eth_round".into(),
+            side: Side::Buy,
+            mode: FillPolicy::Taker,
+            price: Decimal::new(82, 2),
+            size: Decimal::from(10),
+            internal_key: "eth_up_test".into(),
+            strategy: "btc_vol_breakout_5m_taker".into(),
+            asset: "ETH".into(),
+            direction: "up".into(),
+            round_slot: slot,
+            account_id: AccountId::from("default"),
+        };
+        let ctx = core.build_admission_context(&eth_req, true, now_ms);
+
+        // Clean state (0 recent losses): base cap 2 allows 2nd same-direction position.
+        core.stage_entry_risk_and_smart_route(&ctx, &eth_req, now_ms)
+            .expect("clean state should allow 2nd same-direction entry under cap=2");
+
+        // Record 1 directional loss 2 minutes ago on SOL (earlier round).
+        record_closed_directional_trade(
+            &mut core,
+            "elevated_vol_breakout_maker",
+            "SOL",
+            "cond_sol_prev",
+            Decimal::new(85, 2),
+            Decimal::new(60, 2),
+            ExitReason::StopLoss,
+            now_ms - 120_000,
+        );
+
+        // Now adaptive cap tightens from 2 -> 1, blocking the 2nd correlated entry.
+        let err = core
+            .stage_entry_risk_and_smart_route(&ctx, &eth_req, now_ms)
+            .unwrap_err();
+        assert!(
+            err.message.contains("same_direction_round_cap"),
+            "expected adaptive same_direction_round_cap after recent loss, got: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn smart_route_cross_strategy_loss_streak_cooldown_halts_cascade_and_ignores_merges() {
+        let mut cfg = crate::service::CoreConfig::default();
+        cfg.positions.stop_loss_cooldown_sec = 60;
+        cfg.positions.loss_cooldown_sec = 0;
+        cfg.positions.exit_cooldown_sec = 0;
+        cfg.positions.asset_cooldown_sec = 0;
+        let mut core = Core::new(cfg);
+        core.spot_panic_guard.set_auto_route(true);
+
+        let base_ms = 1_798_150_000_000_i64;
+        // 3 consecutive directional losses across 3 different strategies within 6 minutes.
+        record_closed_directional_trade(
+            &mut core,
+            "btc_vol_breakout_5m_taker",
+            "BTC",
+            "cond_1",
+            Decimal::new(86, 2),
+            Decimal::new(60, 2),
+            ExitReason::StopLoss,
+            base_ms,
+        );
+        record_closed_directional_trade(
+            &mut core,
+            "elevated_vol_breakout_maker",
+            "ETH",
+            "cond_2",
+            Decimal::new(85, 2),
+            Decimal::new(58, 2),
+            ExitReason::StopLoss,
+            base_ms + 120_000,
+        );
+        record_closed_directional_trade(
+            &mut core,
+            "early_impulse_5m_taker",
+            "SOL",
+            "cond_3",
+            Decimal::new(78, 2),
+            Decimal::new(50, 2),
+            ExitReason::StopLoss,
+            base_ms + 240_000,
+        );
+        // A merge accounting leg must NOT reset or perturb the directional loss streak.
+        record_closed_directional_trade(
+            &mut core,
+            "pair_passive_5m_maker",
+            "XRP",
+            "cond_merge",
+            Decimal::new(60, 2),
+            Decimal::new(50, 2),
+            ExitReason::Merge,
+            base_ms + 250_000,
+        );
+
+        let check_ms = base_ms + 360_000; // 120s after 3rd loss (< 300s cross-strategy cooldown)
+        let (streak, distinct, latest_ms) =
+            core.recent_directional_loss_streak(&AccountId::from("default"), check_ms);
+        assert_eq!(streak, 3);
+        assert_eq!(distinct, 3);
+        assert_eq!(latest_ms, base_ms + 240_000);
+
+        let req = OrderRequest {
+            token_id: "tok_xrp_up".into(),
+            condition_id: "cond_xrp_next".into(),
+            side: Side::Buy,
+            mode: FillPolicy::Taker,
+            price: Decimal::new(82, 2),
+            size: Decimal::from(10),
+            internal_key: "xrp_next".into(),
+            strategy: "sol_xrp_late_confirm_taker".into(),
+            asset: "XRP".into(),
+            direction: "up".into(),
+            round_slot: (check_ms / 1_000 / 300) * 300,
+            account_id: AccountId::from("default"),
+        };
+        let ctx = core.build_admission_context(&req, true, check_ms);
+        let err = core
+            .stage_entry_risk_and_smart_route(&ctx, &req, check_ms)
+            .unwrap_err();
+        assert!(
+            err.message.contains("smart_route_loss_streak_cooldown"),
+            "expected smart_route_loss_streak_cooldown, got: {}",
+            err.message
+        );
+
+        // Once 300s elapse after the 3rd loss, cooldown expires and entries resume.
+        let after_cooldown_ms = base_ms + 240_000 + 301_000;
+        core.stage_entry_risk_and_smart_route(&ctx, &req, after_cooldown_ms)
+            .expect("entry should be admitted after 300s cross-strategy cooldown expires");
+
+        // A winning directional trade immediately resets the loss streak to 0.
+        record_closed_directional_trade(
+            &mut core,
+            "sol_xrp_late_confirm_taker",
+            "XRP",
+            "cond_win",
+            Decimal::new(82, 2),
+            Decimal::new(100, 2),
+            ExitReason::TakeProfit,
+            after_cooldown_ms + 10_000,
+        );
+        let (streak_after_win, _, _) = core.recent_directional_loss_streak(
+            &AccountId::from("default"),
+            after_cooldown_ms + 20_000,
+        );
+        assert_eq!(streak_after_win, 0);
+    }
+
+    #[test]
+    fn post_loss_sizing_throttle_scales_down_on_loss_streak() {
+        let mut core = Core::new(crate::service::CoreConfig::default());
+        core.set_balance(Decimal::from(1000));
+        core.spot_panic_guard.set_auto_route(true);
+
+        let now_ms = 1_798_160_000_000_i64;
+        let slot = (now_ms / 1_000 / 300) * 300;
+        let base_req = OrderRequest {
+            token_id: "tok_btc_scale".into(),
+            condition_id: "cond_btc_scale".into(),
+            side: Side::Buy,
+            mode: FillPolicy::Taker,
+            price: Decimal::new(82, 2),
+            size: Decimal::from(100),
+            internal_key: "scale_test".into(),
+            strategy: "btc_vol_breakout_5m_taker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            round_slot: slot,
+            account_id: AccountId::from("default"),
+        };
+
+        // 0 recent losses -> baseline size.
+        let mut r0 = base_req.clone();
+        assert!(core.apply_tiered_quant_sizing(
+            &mut r0,
+            "btc_vol_breakout_5m_taker",
+            100,
+            true,
+            now_ms
+        ));
+
+        // 1 recent loss -> strictly smaller than 0-loss size (0.75x throttle + disables clean floor boost).
+        record_closed_directional_trade(
+            &mut core,
+            "btc_vol_breakout_5m_taker",
+            "ETH",
+            "cond_l1",
+            Decimal::new(85, 2),
+            Decimal::new(60, 2),
+            ExitReason::StopLoss,
+            now_ms - 60_000,
+        );
+        let mut r1 = base_req.clone();
+        assert!(core.apply_tiered_quant_sizing(
+            &mut r1,
+            "btc_vol_breakout_5m_taker",
+            100,
+            true,
+            now_ms
+        ));
+        assert!(
+            r1.size < r0.size,
+            "1 recent loss must throttle size below clean baseline ({} vs {})",
+            r1.size,
+            r0.size
+        );
+
+        // 2 recent losses -> strictly smaller than 1-loss size (0.50x throttle).
+        record_closed_directional_trade(
+            &mut core,
+            "elevated_vol_breakout_maker",
+            "SOL",
+            "cond_l2",
+            Decimal::new(85, 2),
+            Decimal::new(60, 2),
+            ExitReason::StopLoss,
+            now_ms - 30_000,
+        );
+        let mut r2 = base_req;
+        assert!(core.apply_tiered_quant_sizing(
+            &mut r2,
+            "btc_vol_breakout_5m_taker",
+            100,
+            true,
+            now_ms
+        ));
+        assert!(
+            r2.size < r1.size,
+            "2 recent losses must throttle size below 1-loss size ({} vs {})",
+            r2.size,
+            r1.size
+        );
     }
 }

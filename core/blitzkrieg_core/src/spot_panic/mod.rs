@@ -117,8 +117,8 @@ pub const MICRO_VOL_PANIC_BPS: f64 = 28.0;
 /// and tight-spread immediate-execution anti-adverse-selection upgrade.
 pub const SMART_ROUTE_HIGH_PROB_FLOOR: Decimal = dec!(0.80);
 /// Asymmetric tail ceiling outside the terminal 45s TWAP lock-in window:
-/// above 0.93 with >45s remaining, a single reversal costs >= 14x a win.
-pub const SMART_ROUTE_EARLY_HIGH_PRICE_CAP: Decimal = dec!(0.93);
+/// above 0.91 with >45s remaining, a single reversal costs >= 10x a win.
+pub const SMART_ROUTE_EARLY_HIGH_PRICE_CAP: Decimal = dec!(0.91);
 /// Terminal TWAP lock-in horizon (seconds) within which prices up to 0.96 are admitted.
 pub const SMART_ROUTE_LATE_LOCKIN_SEC: i64 = 45;
 /// Maximum live bid-ask spread allowed for Smart-Routed high-probability directional entries.
@@ -1156,10 +1156,15 @@ impl SpotPanicGuard {
         time_left_sec: i64,
         now_ms: i64,
     ) -> Option<String> {
+        let is_smart_routed = strategy.ends_with("_maker")
+            || strategy.ends_with("_taker")
+            || strategy.starts_with("mined_");
         if !self.cfg.enabled
             || !self.auto_route
-            || !strategy.ends_with("_maker")
+            || !is_smart_routed
             || strategy.starts_with("pair_")
+            || strategy.contains("market_maker")
+            || strategy.contains("slow_mm")
             || price < SMART_ROUTE_HIGH_PROB_FLOOR
         {
             return None;
@@ -2174,10 +2179,15 @@ impl SpotPanicGuard {
         price: Decimal,
         time_left_sec: i64,
     ) -> Decimal {
+        let is_managed_directional = (strategy.ends_with("_maker")
+            || strategy.ends_with("_taker")
+            || strategy.starts_with("mined_"))
+            && !strategy.starts_with("pair_")
+            && !strategy.contains("market_maker")
+            && !strategy.contains("slow_mm");
         if !self.cfg.enabled
             || !self.auto_route
-            || !strategy.ends_with("_maker")
-            || strategy.starts_with("pair_")
+            || !is_managed_directional
             || price <= DEFAULT_SMART_ROUTE_MAX_ENTRY_PX
             || self.cfg.early_entry_cutoff_secs <= 0
             || self.cfg.early_entry_size_scale >= Decimal::ONE
@@ -2229,8 +2239,10 @@ impl SpotPanicGuard {
             dec!(0.60)
         } else if price <= dec!(0.85) {
             dec!(0.50)
-        } else {
+        } else if price <= dec!(0.90) {
             dec!(0.30)
+        } else {
+            dec!(0.18)
         }
     }
 

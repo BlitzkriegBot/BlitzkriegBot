@@ -105,7 +105,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "thin_book_spread_5m_maker",
         ],
         blocked_strategies: &[],
-        size_weight_scale: dec!(0.65),
+        size_weight_scale: dec!(0.50),
         allow_unlisted_mined: false,
         dormant_when_unmatched: true,
     },

@@ -596,8 +596,15 @@ impl CoreHost {
             let window = std::time::Duration::from_millis(interval_ms);
             loop {
                 coalescer.notify.notified().await;
-                // hft-allow-sleep: bounded coalescing flush window on dedicated background task
-                tokio::time::sleep(window).await;
+                // When open positions exist, flush immediately so protective
+                // TP/SL exits never sit behind the 20ms coalescing sleep.
+                let has_open = core
+                    .try_lock()
+                    .is_ok_and(|c| !c.positions().open_positions().is_empty());
+                if !has_open {
+                    // hft-allow-sleep: bounded coalescing flush window when flat
+                    tokio::time::sleep(window).await;
+                }
                 coalescer.flush(&core).await;
             }
         });
@@ -1202,9 +1209,12 @@ impl MarketHost for CoreHost {
 
     fn on_fill(&self, fill: api::MarketFill) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            eprintln!(
-                "core: ws fill: order={} size={} price={} maker={:?}",
-                fill.order_id, fill.size, fill.price, fill.maker
+            tracing::info!(
+                order = %fill.order_id,
+                size = %fill.size,
+                price = %fill.price,
+                maker = ?fill.maker,
+                "core: ws fill"
             );
             let mut c = self.core.lock().await;
             let now = now_ms();
@@ -1316,20 +1326,20 @@ impl MarketHost for CoreHost {
                 .iter()
                 .filter(|t| c.core_id_for_venue(&t.venue_order_id).is_some())
                 .count();
-            eprintln!(
-                "core: reconcile: trades={} tracked={} untracked/manual={} degraded={}",
-                snap.trades.len(),
+            tracing::debug!(
+                trades = snap.trades.len(),
                 tracked,
-                snap.trades.len() - tracked,
-                snapshot.trades_degraded,
+                untracked = snap.trades.len() - tracked,
+                degraded = snapshot.trades_degraded,
+                "core: reconcile snapshot"
             );
             match c.reconcile_for_venue_with_health(snap, &venue, snapshot.trades_degraded) {
                 Ok(report) => {
                     for a in &report.actions {
-                        eprintln!("core: reconcile action: {a:?}");
+                        tracing::info!(action = ?a, "core: reconcile action");
                     }
                     if !report.suspect_ghost_ids.is_empty() {
-                        eprintln!("core: reconcile ghosts: {:?}", report.suspect_ghost_ids);
+                        tracing::warn!(ghosts = ?report.suspect_ghost_ids, "core: reconcile ghosts");
                     }
                 }
                 Err(e) => c.emit_error(e),

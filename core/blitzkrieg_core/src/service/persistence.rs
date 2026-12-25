@@ -366,11 +366,20 @@ impl Core {
     /// wired (backtester / in-memory tests). Parked unattributed venue fills
     /// always ride along from `PositionManager`.
     pub fn unverified_exposure_report(&self) -> crate::position::UnverifiedExposureReport {
-        use crate::contracts::trades::{TradeRead, TradeScope};
-        let mut mem = self.positions.unverified_exposure_report();
+        let mem = self.positions.unverified_exposure_report();
         let Some(log) = self.trade_log.as_ref() else {
             return mem;
         };
+        Self::unverified_exposure_from_log(mem, log)
+    }
+
+    /// Execute `unverified_exposure_report`'s SQLite scan against a cloned
+    /// `TradeLog` handle without holding the global `Core` mutex.
+    pub fn unverified_exposure_from_log(
+        mut mem: crate::position::UnverifiedExposureReport,
+        log: &crate::db::trades::TradeLog,
+    ) -> crate::position::UnverifiedExposureReport {
+        use crate::contracts::trades::{TradeRead, TradeScope};
         match log.load_trades(TradeScope::AllAccounts, 0, std::num::NonZeroU32::MAX) {
             Ok(all_rows) => {
                 let total_closed_cost: Decimal = all_rows.iter().map(|r| r.cost_usd).sum();

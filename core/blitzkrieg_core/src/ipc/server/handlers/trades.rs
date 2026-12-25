@@ -92,8 +92,27 @@ pub(crate) async fn handle_trades(
             }))
         }
         method::TRADES_SUMMARY => {
-            let account = params.get("accountId").and_then(|v| v.as_str());
-            let summary = core.lock().await.trade_summary(account);
+            let account = params
+                .get("accountId")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            let (log_opt, mem_summary) = {
+                let guard = core.lock().await;
+                match guard.trade_log_handle() {
+                    Some(log) => (Some(log), serde_json::Value::Null),
+                    None => (None, guard.trade_summary(account.as_deref())),
+                }
+            };
+            let summary = if let Some(log) = log_opt {
+                let acct = account.clone();
+                tokio::task::spawn_blocking(move || {
+                    Core::trade_summary_from_log(&log, acct.as_deref())
+                })
+                .await
+                .unwrap_or(serde_json::Value::Null)
+            } else {
+                mem_summary
+            };
             Ok(serde_json::json!({
                 "version": crate::schema::PROTOCOL_VERSION,
                 "summary": summary,
@@ -126,7 +145,11 @@ pub(crate) async fn handle_trades(
                 let guard = core.lock().await;
                 let log_opt = guard.trade_log_handle();
                 let mode = format!("{:?}", guard.mode()).to_ascii_lowercase();
-                let summary = guard.trade_summary(account.as_deref());
+                let summary = if log_opt.is_some() {
+                    serde_json::Value::Null
+                } else {
+                    guard.trade_summary(account.as_deref())
+                };
                 let accounts = guard.account_views(now_ms);
                 let strategy_stats = match account.as_deref() {
                     Some(a) => guard.strategy_stats_for_account(a),
@@ -177,17 +200,32 @@ pub(crate) async fn handle_trades(
                 )
             };
 
-            let raw_trades = if let Some(log) = log_opt {
-                tokio::task::spawn_blocking(move || Core::read_trades_page_from_log(&log, limit, 0))
-                    .await
-                    .unwrap_or_else(|e| {
-                        tracing::error!(error = ?e, "spawn_blocking trade export read panicked");
-                        None
-                    })
+            let (summary, raw_trades) = if let Some(log) = log_opt {
+                let acct_for_summary = account.clone();
+                let log_for_summary = log.clone();
+                let summary_res = tokio::task::spawn_blocking(move || {
+                    Core::trade_summary_from_log(&log_for_summary, acct_for_summary.as_deref())
+                })
+                .await
+                .unwrap_or(serde_json::Value::Null);
+                let rows = tokio::task::spawn_blocking(move || {
+                    Core::read_trades_page_from_log(&log, limit, 0)
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::error!(error = ?e, "spawn_blocking trade export read panicked");
+                    None
+                })
+                .unwrap_or_default();
+                (summary_res, rows)
             } else {
-                core.lock().await.recent_trades_page(limit, 0)
-            }
-            .unwrap_or_default();
+                let rows = core
+                    .lock()
+                    .await
+                    .recent_trades_page(limit, 0)
+                    .unwrap_or_default();
+                (summary, rows)
+            };
 
             let truncated = raw_trades.len() >= limit;
             let trades: Vec<Value> = match account.as_deref() {

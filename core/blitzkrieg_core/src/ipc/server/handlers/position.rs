@@ -74,7 +74,21 @@ pub(crate) async fn handle_position(
         // `UnverifiedExposureReport` type is the schema (serde camelCase,
         // decimal-as-number-or-string, the same wire rules every view wears).
         method::POSITIONS_UNVERIFIED_EXPOSURE => {
-            let report = core.lock().await.unverified_exposure_report();
+            let (mem, log_opt) = {
+                let guard = core.lock().await;
+                (
+                    guard.positions().unverified_exposure_report(),
+                    guard.trade_log_handle(),
+                )
+            };
+            let report = if let Some(log) = log_opt {
+                let fallback = mem.clone();
+                tokio::task::spawn_blocking(move || Core::unverified_exposure_from_log(mem, &log))
+                    .await
+                    .unwrap_or(fallback)
+            } else {
+                mem
+            };
             Ok(serde_json::json!({
                 "version": crate::schema::PROTOCOL_VERSION,
                 "report": serde_json::to_value(report).unwrap_or(Value::Null),

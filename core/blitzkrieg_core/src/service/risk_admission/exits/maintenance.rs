@@ -780,50 +780,25 @@ impl Core {
 
         // Evaluate exits for every open position and place a closing SELL.
         self.run_exit_checks(now_ms)?;
-        // Replay fast path: the dirty-token set is consumed by this cycle's
-        // valuation — clear it here (not inside run_exit_checks, whose early
-        // returns would skip the clear) so it never becomes a permanent
-        // over-approximation. Inserts landing between here and the next
-        // tick's exit pass are events that arrive after this point by
-        // construction, so nothing is lost. #390 (nofast): the same set wakes
-        // the deadline-scheduled ladder, so it is cleared here on the nofast
-        // path too — after `run_exit_checks` had its look.
         self.fast_path.fast_dirty_tokens.clear();
         if self.replay_sched() && !self.config.backtest_fast {
-            // #390 (merged maintenance): re-arm the single maintenance
-            // deadline — the merged pass's own 1 s beat (report stamps are
-            // quantised here in the base) plus the earliest position expiry
-            // (time-to-expiry rules). Between these, a quiet grid re-observes
-            // the previous run's inputs; dirty tokens wake the pass early on
-            // their own.
             self.fast_path.fast_next_exit_deadline_ms = self
                 .positions
                 .next_maintenance_deadline_ms(now_ms, EXIT_REPORT_BEAT_MS)
                 .unwrap_or(i64::MAX);
         }
 
-        // #177: a protective stop the wick guard withheld is an event, not a
+        // A protective stop the wick guard withheld is an event, not a
         // silent no-op — review must be able to see "should have triggered".
         self.emit_suppressed_stops();
 
-        // #457: an order resting on an EXPIRED round can never fill — close it
+        // An order resting on an EXPIRED round can never fill — close it
         // BEFORE the escalation sweep, so a dead round is never chased.
-        // Live-clock only (see the sweep's own replay note).
         self.run_expiry_sweep(now_ms);
         // Cancel stale or runaway single-leg resting Maker opening BUY orders
         // before they get picked off by adverse selection on reversals.
         self.run_stale_maker_entry_sweep(now_ms);
-        // E-VA companion: a pair leg whose partner is gone (filled one way,
-        // cancelled the other) past the landing grace window is a naked leg —
-        // alert once, flatten it. Governed atomic scopes only; live path
-        // only (the nofast replay loop keeps its own shape).
         self.run_pair_orphan_sweep(now_ms);
-        // Escalate due maker_then_taker orders: cancel maker, cross as taker.
-        // Replay fast path: the sweep over every live order runs only when
-        // the order set changed, or when the earliest armed escalation
-        // deadline has arrived — between those, no `escalate_at_ms` can be
-        // due (arming never moves a deadline earlier than the sweep that
-        // would notice it recomputes the floor).
         if !self.replay_sched()
             || self.fast_path.fast_orders_dirty
             || now_ms >= self.fast_path.fast_next_escalation_ms
@@ -834,6 +809,15 @@ impl Core {
                 self.fast_path.fast_next_escalation_ms = self.ome.next_escalation_ms();
             }
         }
+        Ok(())
+    }
+
+    /// Event-driven TP/SL fast-path: evaluate protective exits immediately on
+    /// fresh book/spot arrival without waiting for the next housekeeping tick.
+    pub fn run_exit_checks_fast(&mut self, now_ms: i64) -> CoreResult<()> {
+        self.run_exit_checks(now_ms)?;
+        self.fast_path.fast_dirty_tokens.clear();
+        self.emit_suppressed_stops();
         Ok(())
     }
 
@@ -1618,6 +1602,21 @@ impl Core {
             // bleed at the configured panel stop threshold.
             if crate::exit_policy::spot_confirmed_stop_spread_relax_enabled() {
                 let open_snapshot = self.positions.open_positions().to_vec();
+                let heavy_mode = crate::exit_policy::HeavyPositionStopMode::active();
+                let base_notional = if heavy_mode != crate::exit_policy::HeavyPositionStopMode::Off
+                {
+                    self.positions.recent_median_notional_usd()
+                } else {
+                    None
+                };
+                // Pre-index condition_ids held more than once per account to avoid O(N^2) pair checks.
+                let mut cond_counts: std::collections::HashMap<(&AccountId, &str), usize> =
+                    std::collections::HashMap::with_capacity(open_snapshot.len());
+                for p in &open_snapshot {
+                    *cond_counts
+                        .entry((&p.account_id, p.condition_id.as_str()))
+                        .or_insert(0) += 1;
+                }
                 for pos in &open_snapshot {
                     if has_job.contains(&pos.id)
                         || pos.shares <= Decimal::ZERO
@@ -1631,21 +1630,21 @@ impl Core {
                         || self.is_already_paired_hedge_exit_position(pos)
                         || self
                             .ome
-                            .live_for(&pos.token_id, Side::Sell)
-                            .into_iter()
-                            .any(|o| o.status.is_live() && o.account_id == pos.account_id)
+                            .has_live_for_account(&pos.account_id, &pos.token_id, Side::Sell)
                     {
                         continue;
                     }
-                    let is_pair_leg = open_snapshot.iter().any(|other| {
-                        other.id != pos.id
-                            && other.account_id == pos.account_id
-                            && other.condition_id == pos.condition_id
-                    });
+                    let is_pair_leg = cond_counts
+                        .get(&(&pos.account_id, pos.condition_id.as_str()))
+                        .copied()
+                        .unwrap_or(0)
+                        > 1;
                     if is_pair_leg {
                         continue;
                     }
-                    let pos_cfg = self.positions.effective_exit_config_for(pos);
+                    let pos_cfg = self
+                        .positions
+                        .effective_exit_config_for_with_median(pos, base_notional);
                     if pos_cfg.stop_loss_pct <= Decimal::ZERO
                         || pos_cfg.stop_max_spread <= Decimal::ZERO
                     {

@@ -269,12 +269,24 @@ impl PositionManager {
     /// override applied by [`Self::check_exits`].
     pub fn effective_exit_config_for(&self, pos: &OpenPosition) -> ExitConfig {
         let heavy_mode = crate::exit_policy::HeavyPositionStopMode::active();
-        let sym_mode = crate::exit_policy::RiskSymmetryStopMode::active();
         let base_notional = if heavy_mode != crate::exit_policy::HeavyPositionStopMode::Off {
             self.recent_median_notional_usd()
         } else {
             None
         };
+        self.effective_exit_config_for_with_median(pos, base_notional)
+    }
+
+    /// Hot-path variant of [`Self::effective_exit_config_for`] that accepts a
+    /// precomputed `recent_median_notional_usd()` so per-tick position loops do
+    /// not re-allocate and re-sort closed history for every open position.
+    pub fn effective_exit_config_for_with_median(
+        &self,
+        pos: &OpenPosition,
+        base_notional: Option<Decimal>,
+    ) -> ExitConfig {
+        let heavy_mode = crate::exit_policy::HeavyPositionStopMode::active();
+        let sym_mode = crate::exit_policy::RiskSymmetryStopMode::active();
         let mut cfg = self
             .config
             .account_exit

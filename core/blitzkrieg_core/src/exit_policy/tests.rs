@@ -1233,15 +1233,33 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
 
 #[test]
 fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_stop() {
-    // Default holder_view uses 60% stop (floor=0, ceiling=0): holds through -47.1% dip, cuts at -81.2%.
+    // Default holder_view uses 60% stop (floor=0, ceiling=0), with asymmetric
+    // high-price stop caps (35% for entry >= 0.80, 45% for 0.70..0.80) so an
+    // 0.85 entry never bleeds -75% to 0.22 while cheap (<0.70) entries keep
+    // full 60% room.
     let default_hv = ExitConfig::default().holder_view();
     assert_eq!(default_hv.stop_loss_pct, dec!(60));
     assert_eq!(default_hv.floor_stop_price, Decimal::ZERO);
     let st_hi = ExitState::new(dec!(0.85), 0);
+    let b_68 = book(0.68, 0.69);
     let b_51 = book(0.51, 0.52);
     let b_45 = book(0.45, 0.46);
     let b_16 = book(0.16, 0.17);
     assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.85),
+            book: Some(&b_68),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st_hi,
+            now_ms: 20_000,
+            cfg: &default_hv,
+        })
+        .is_none(),
+        "0.85 entry must hold through -20% dip (inside 35% high-price cap)"
+    );
+    assert_eq!(
         decide_exit(ExitTickInput {
             entry_price: dec!(0.85),
             book: Some(&b_45),
@@ -1252,8 +1270,26 @@ fn floor_stop_price_cuts_tail_uniformly_and_zero_holder_stop_pct_disables_pct_st
             now_ms: 20_000,
             cfg: &default_hv,
         })
+        .map(|d| d.reason),
+        Some(ExitReason::StopLoss),
+        "0.85 entry must cut at -47.1% under 35% high-price stop cap instead of bleeding to -80%"
+    );
+    // Cheap convexity entry (<0.70) still holds through -48% under 60% holder_view.
+    let st_low = ExitState::new(dec!(0.50), 0);
+    let b_26 = book(0.26, 0.27);
+    assert!(
+        decide_exit(ExitTickInput {
+            entry_price: dec!(0.50),
+            book: Some(&b_26),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state: &st_low,
+            now_ms: 20_000,
+            cfg: &default_hv,
+        })
         .is_none(),
-        "default 60% holder_view must hold through -47.1% dip"
+        "cheap 0.50 entry must keep full 60% holder_view room through -48% dip"
     );
     assert_eq!(
         decide_exit(ExitTickInput {

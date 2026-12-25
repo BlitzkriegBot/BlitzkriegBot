@@ -126,7 +126,7 @@ fn an_over_cap_entry_is_clamped_to_the_cap_and_approved() {
     );
     let orders = c.list_orders();
     let o = orders.first().expect("the clamped entry is on the OME");
-    assert_eq!(o.size, dec!(2.56), "size == cap floored to the 2-dp grid");
+    assert_eq!(o.size, dec!(2), "size == cap floored to integer shares");
     assert_eq!(o.price, dec!(0.39));
     let notional = o.price * o.size;
     assert!(

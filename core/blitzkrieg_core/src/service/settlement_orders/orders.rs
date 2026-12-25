@@ -356,10 +356,20 @@ impl Core {
                 )
             });
             // Stamp the venue's own refusal text onto the row BEFORE
-            // emit_order so the journalled snapshot already names WHY (issue
-            // #930): a REJECTED line with no reason made every audit a grep
-            // across risk-state streak files.
-            self.ome.mark_rejected_with_reason(id, &e.message, now_ms)?;
+            // emit_order so the journalled snapshot already names WHY: when the
+            // adapter wrapped the raw venue text behind a generic message
+            // ("venue request failed"), surface the structured code + redacted
+            // raw reason instead of hiding why Polymarket rejected the order.
+            let display_reason = match e.raw.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) if e.message == "venue request failed" => {
+                    let clean = blitzkrieg_market_api::net::redact_secrets(raw);
+                    let clipped: String = clean.chars().take(220).collect();
+                    format!("{:?}: {clipped}", e.code)
+                }
+                _ => e.message.clone(),
+            };
+            self.ome
+                .mark_rejected_with_reason(id, &display_reason, now_ms)?;
             self.emit_order(id);
             // A `maker_then_taker` entry whose maker leg cannot even REST
             // (post-only would cross the book) never gets a turn to escalate

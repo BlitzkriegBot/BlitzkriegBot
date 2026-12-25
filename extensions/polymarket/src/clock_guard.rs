@@ -25,6 +25,7 @@ pub const CLOCK_PROBE_INTERVAL_MS: i64 = 300_000;
 pub struct ClockGuard {
     server_time: AtomicBool,
     last_offset_ms: AtomicI64,
+    last_rtt_ms: AtomicI64,
 }
 
 impl ClockGuard {
@@ -32,7 +33,16 @@ impl ClockGuard {
         Self {
             server_time: AtomicBool::new(true),
             last_offset_ms: AtomicI64::new(i64::MIN),
+            last_rtt_ms: AtomicI64::new(-1),
         }
+    }
+
+    /// Record one `/time` probe measurement (offset + HTTP RTT in ms).
+    pub fn record_probe(&self, offset_ms: i64, rtt_ms: i64) {
+        if rtt_ms >= 0 {
+            self.last_rtt_ms.store(rtt_ms, Ordering::Relaxed);
+        }
+        self.record_offset_ms(offset_ms);
     }
 
     /// Record one local-minus-venue offset (ms). Logs every switch.
@@ -66,6 +76,13 @@ impl ClockGuard {
         let v = self.last_offset_ms.load(Ordering::Relaxed);
         (v != i64::MIN).then_some(v)
     }
+
+    /// The last measured CLOB `/time` round-trip latency in ms, `None` before
+    /// the first successful probe.
+    pub fn last_rtt_ms(&self) -> Option<i64> {
+        let v = self.last_rtt_ms.load(Ordering::Relaxed);
+        (v >= 0).then_some(v)
+    }
 }
 
 impl Default for ClockGuard {
@@ -94,6 +111,16 @@ mod tests {
         let g = ClockGuard::new();
         assert!(g.use_server_time());
         assert_eq!(g.last_offset_ms(), None);
+        assert_eq!(g.last_rtt_ms(), None);
+    }
+
+    #[test]
+    fn record_probe_tracks_offset_and_rtt_ms() {
+        let g = ClockGuard::new();
+        g.record_probe(85, 290);
+        assert!(!g.use_server_time());
+        assert_eq!(g.last_offset_ms(), Some(85));
+        assert_eq!(g.last_rtt_ms(), Some(290));
     }
 
     #[test]

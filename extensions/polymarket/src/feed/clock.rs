@@ -25,9 +25,11 @@ pub(super) async fn clock_probe_loop(host: String) {
         .await
         {
             Ok(Ok(server_s)) => {
+                let recv_ms = now_ms();
+                let rtt_ms = recv_ms.saturating_sub(sent_ms).max(0);
                 let offset =
-                    crate::clock_guard::offset_from_server_time(sent_ms, now_ms(), server_s);
-                crate::clock_guard::CLOCK_GUARD.record_offset_ms(offset);
+                    crate::clock_guard::offset_from_server_time(sent_ms, recv_ms, server_s);
+                crate::clock_guard::CLOCK_GUARD.record_probe(offset, rtt_ms);
             }
             Ok(Err(e)) => {
                 tracing::debug!(error = %e, "periodic /time clock probe failed");

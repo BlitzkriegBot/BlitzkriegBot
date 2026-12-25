@@ -1033,6 +1033,87 @@ fn reject_live_result_preserves_raw_venue_error_when_message_is_generic() {
     );
 }
 
+#[test]
+fn live_mode_enforces_strict_integer_shares_and_closes_sub_unit_sell_dust() {
+    let mut c = live_core(dec!(20));
+    // Fractional BUY size in LIVE mode is strictly truncated to an integer.
+    let (buy_id, _) = c
+        .place(
+            order(FillPolicy::Taker, dec!(0.50), dec!(5.396824), "k-int-buy"),
+            0,
+            1,
+        )
+        .unwrap();
+    assert_eq!(c.ome().get(&buy_id).unwrap().size, dec!(5));
+
+    // Sub-1-share LIVE order is refused cleanly.
+    let sub_unit = c.place(
+        order(FillPolicy::Taker, dec!(0.50), dec!(0.39), "k-sub-unit"),
+        0,
+        2,
+    );
+    assert!(
+        sub_unit.is_err(),
+        "LIVE mode must refuse orders below 1 whole share"
+    );
+
+    // Simulate a Polymarket price-improved BUY fill returning 5.396824 shares,
+    // followed by an integer 5-share SELL: the 0.396824 residual dust must close
+    // the position cleanly instead of trapping the account.
+    c.bind_venue(&buy_id, "v-buy-1".into(), 3).unwrap();
+    c.ingest_fill(
+        Fill {
+            order_id: buy_id,
+            trade_id: Some("t-buy-1".into()),
+            token_id: "tok".into(),
+            side: Side::Buy,
+            price: dec!(0.50),
+            size: dec!(5.396824),
+            status: FillStatus::Confirmed,
+            ts_ms: 4,
+            tx_hash: None,
+            maker: Some(false),
+            account_id: crate::model::default_account_id(),
+            venue_fee_usd: None,
+        },
+        4,
+    )
+    .unwrap();
+    assert_eq!(c.positions().open_positions().len(), 1);
+
+    let mut sell_req = order(FillPolicy::Taker, dec!(0.40), dec!(5.396824), "k-int-sell");
+    sell_req.side = Side::Sell;
+    let (sell_id, _) = c.place(sell_req, 0, 5).unwrap();
+    assert_eq!(
+        c.ome().get(&sell_id).unwrap().size,
+        dec!(5),
+        "LIVE SELL must truncate fractional shares to integer"
+    );
+    c.bind_venue(&sell_id, "v-sell-1".into(), 6).unwrap();
+    c.ingest_fill(
+        Fill {
+            order_id: sell_id,
+            trade_id: Some("t-sell-1".into()),
+            token_id: "tok".into(),
+            side: Side::Sell,
+            price: dec!(0.40),
+            size: dec!(5),
+            status: FillStatus::Confirmed,
+            ts_ms: 7,
+            tx_hash: None,
+            maker: Some(false),
+            account_id: crate::model::default_account_id(),
+            venue_fee_usd: None,
+        },
+        7,
+    )
+    .unwrap();
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "sub-1-share residual dust after LIVE integer SELL must close the position"
+    );
+}
+
 /// #8/#18: the queue is capped so a stalled bridge cannot grow it for ever, but a
 /// full queue must NOT silently drop the oldest cancel. `queue_venue_cancel`
 /// returns `Err` (backpressure) instead; every enqueued up-to-cap cancel is

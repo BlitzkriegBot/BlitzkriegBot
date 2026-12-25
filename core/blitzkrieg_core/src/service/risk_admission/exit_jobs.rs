@@ -325,6 +325,10 @@ impl Core {
                 };
                 size
             };
+            let size = size.trunc();
+            if size < Decimal::ONE {
+                continue;
+            }
             // #963: a maker-first exit rests as `MakerThenTaker` under the
             // exit's OWN escalation clock (`exit_maker_timeout_ms`, shipped
             // 250 ms) — it used to rest as a pure `Maker` and NEVER escalate,
@@ -377,7 +381,15 @@ impl Core {
                 .unwrap_or_else(|| Decimal::new(1, 2));
             let mut walked_bid_px: Option<Decimal> = None;
             let price = if mode == FillPolicy::Taker {
-                let base = marketable_exit_price(job.price, self.config.exit_taker_slip_ticks);
+                let effective_slip_ticks = if matches!(
+                    job.reason,
+                    ExitReason::ThesisDeathExit | ExitReason::StopLoss | ExitReason::ForceExit
+                ) {
+                    self.config.exit_taker_slip_ticks.max(3)
+                } else {
+                    self.config.exit_taker_slip_ticks
+                };
+                let base = marketable_exit_price(job.price, effective_slip_ticks);
                 let is_ev_salvage = job.internal_key.starts_with("exit-ev:");
                 if !is_ev_salvage
                     && matches!(
@@ -394,7 +406,7 @@ impl Core {
                         self.marketable_walk(Side::Sell, &job.token, size, stub_bid_floor, now_ms)
                     {
                         walked_bid_px = Some(worst);
-                        marketable_exit_price(worst, self.config.exit_taker_slip_ticks)
+                        marketable_exit_price(worst, effective_slip_ticks)
                             .max(stub_bid_floor)
                             .min(base)
                     } else if let Some(lowest_safe_bid) = self.books.get(&job.token).and_then(|b| {
@@ -405,7 +417,7 @@ impl Core {
                             .min()
                     }) {
                         walked_bid_px = Some(lowest_safe_bid);
-                        marketable_exit_price(lowest_safe_bid, self.config.exit_taker_slip_ticks)
+                        marketable_exit_price(lowest_safe_bid, effective_slip_ticks)
                             .max(stub_bid_floor)
                             .min(base)
                     } else {
@@ -797,7 +809,7 @@ impl Core {
         {
             return None;
         }
-        let size = size.min(crate::position::floor_to_grid(pos.shares));
+        let size = size.min(pos.shares.trunc());
         if size <= Decimal::ZERO {
             return None;
         }
@@ -1036,7 +1048,7 @@ impl Core {
         {
             return None;
         }
-        let size = size.min(crate::position::floor_to_grid(pos.shares));
+        let size = size.min(pos.shares.trunc());
         if size <= Decimal::ZERO {
             return None;
         }
@@ -1547,7 +1559,11 @@ impl Core {
                 }
             }
 
-            let required_cash = target_px * pos.shares;
+            let hedge_size = pos.shares.trunc();
+            if hedge_size < Decimal::ONE {
+                continue;
+            }
+            let required_cash = target_px * hedge_size;
             let Ok(available_cash) = self
                 .accounts
                 .ledger_of(&pos.account_id)
@@ -1569,7 +1585,7 @@ impl Core {
                 side: Side::Buy,
                 mode: FillPolicy::Maker,
                 price: target_px,
-                size: pos.shares,
+                size: hedge_size,
                 internal_key: format!(
                     "exit-hedge-maker:{}:{}:{}",
                     pos.account_id.as_str(),
@@ -1593,12 +1609,14 @@ impl Core {
                         position_id = %pos.id,
                         partner_token = %partner_token,
                         target_px = %target_px,
-                        size = %pos.shares,
+                        size = %hedge_size,
                         pnl_pct = %pnl_pct.round_dp(2),
                         "profit-hedge maker escape hatch placed on opposite leg (0% fee)"
                     );
                 }
                 Err(e) => {
+                    self.hedge_exit_maker_cooldown_ms
+                        .insert(pos.id.clone(), now_ms);
                     tracing::debug!(
                         target: "exit",
                         position_id = %pos.id,

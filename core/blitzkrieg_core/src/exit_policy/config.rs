@@ -162,6 +162,24 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 /// `risk.setExit`.
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
+/// Asymmetric tail-risk stop cap for high-price binary entries (`>= 0.70`).
+///
+/// Buying a binary option at `0.83–0.85` caps upside at `+15..17%`, so letting
+/// a `60%` holder stop bleed down to `0.22–0.24` (`-74%` realized after fees)
+/// lets a single loss wipe out 4–5 wins. Capping the stop at `35%` for
+/// `entry >= 0.80` (exiting around `~0.54`, where the market already flips
+/// against the thesis) and `45%` for `0.70 <= entry < 0.80` cuts tail damage
+/// roughly in half while keeping full `60%` room for cheap `0.30–0.69` entries.
+pub fn high_price_entry_stop_cap(entry_price: Decimal) -> Option<Decimal> {
+    if entry_price >= dec!(0.80) {
+        Some(dec!(35))
+    } else if entry_price >= dec!(0.70) {
+        Some(dec!(45))
+    } else {
+        None
+    }
+}
+
 /// Default unrealized profit (%) that arms hold-to-settlement Taker
 /// breakeven-lock protection (`0` = disabled by default: on cheap 5m binary
 /// options, a fixed `+5%` taker breakeven trigger pays ~9-10% round-trip taker

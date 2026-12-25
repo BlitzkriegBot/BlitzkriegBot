@@ -1,5 +1,5 @@
 -- early_impulse_5m_taker — Early-Round Opening Impulse 5m Taker Specialist (7-Pair Unified).
--- Regime: Balanced / VolSqueeze / Trending / Divergence (155-265s Left, 0.60-0.86, ALL assets).
+-- Regime: Balanced / VolSqueeze / Trending / Divergence (155-235s Left, 0.60-0.84, ALL assets).
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -358,14 +358,14 @@ function bk_evaluate()
     local params = bk.params() or {}
     local assets_csv = str_param(params, "assets", "ALL")
     local min_tl = int_param_num(params, "min_tl", 155)
-    local max_tl = int_param_num(params, "max_tl", 265)
-    local min_sop = num_param(params, "min_sop", 12.0)
+    local max_tl = int_param_num(params, "max_tl", 235)
+    local min_sop = num_param(params, "min_sop", 15.0)
     local min_imp = num_param(params, "min_imp", 5.0)
-    local min_r30 = num_param(params, "min_r30", 2.0)
+    local min_r30 = num_param(params, "min_r30", 4.0)
     local alt_sop_scale = num_param(params, "alt_sop_scale", 2.5)
     local btc_align_bps = num_param(params, "btc_align_bps", 12.0)
-    local max_v3 = num_param(params, "max_v3", 85.0)
-    local min_snr = num_param(params, "min_snr", 0.0)
+    local max_v3 = num_param(params, "max_v3", 70.0)
+    local min_snr = num_param(params, "min_snr", 0.30)
     local max_tok_mad = num_param(params, "max_tok_mad", 0.025)
     local px_min = num_param(params, "px_min", 0.60)
     local px_max = num_param(params, "px_max", 0.84)

@@ -1146,9 +1146,26 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
     router.check_order_allowed_with_key(order.side, &order.internal_key)?;
     let token = U256::from_str(&order.token_id)
         .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, format!("bad token id: {e}")))?;
-    let price = SdkDecimal::from_str(&order.price.to_string())
+    let aligned_price = order
+        .price
+        .round_dp(2)
+        .clamp(Decimal::new(1, 2), Decimal::new(99, 2));
+    let price = SdkDecimal::from_str(&aligned_price.to_string())
         .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, format!("bad price: {e}")))?;
-    let size = SdkDecimal::from_str(&order.size.to_string())
+    // Live orders must strictly use whole integer shares (zero decimals) so
+    // venue lot-precision validation and residual fractional dust can never
+    // trigger rejections or stuck positions.
+    let floored_size = order.size.trunc();
+    if floored_size < Decimal::ONE {
+        return Err(CoreError::new(
+            CoreErrorCode::InvalidParams,
+            format!(
+                "order size {} floors below 1 integer share on Polymarket",
+                order.size
+            ),
+        ));
+    }
+    let size = SdkDecimal::from_str(&floored_size.to_string())
         .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, format!("bad size: {e}")))?;
     let side = match order.side {
         Side::Buy => SdkSide::Buy,

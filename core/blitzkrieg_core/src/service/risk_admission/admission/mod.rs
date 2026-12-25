@@ -310,31 +310,21 @@ impl Core {
         ))
     }
 
-    /// Align order size to integer shares for venues whose executors truncate
-    /// fractional shares before submission, preventing reservation/fill drift.
+    /// Align order size to whole integer shares across BOTH DRY and LIVE
+    /// modes (zero fractional shares permitted, zero DRY/LIVE divergence),
+    /// preventing fractional-lot venue rejections and reservation/fill drift.
     pub(crate) fn align_order_size_for_venue(&self, req: &mut OrderRequest) -> CoreResult<()> {
-        let exec_venue = self.execution_venue_of(req.account_id.as_str(), &req.token_id);
-        let venue = if !exec_venue.is_empty() {
-            exec_venue
-        } else {
-            self.accounts
-                .account(&req.account_id)
-                .map(|a| a.venue.clone())
-                .unwrap_or_default()
-        };
-        if matches!(venue.as_str(), "polysimulator" | "kalshi") {
-            let truncated = req.size.trunc();
-            if truncated < Decimal::ONE {
-                return Err(CoreError::new(
-                    CoreErrorCode::InvalidParams,
-                    format!(
-                        "order size {} rounds to zero on integer-share venue {venue}",
-                        req.size
-                    ),
-                ));
-            }
-            req.size = truncated;
+        let truncated = req.size.trunc();
+        if truncated < Decimal::ONE {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!(
+                    "order size {} rounds to zero under integer-share rule",
+                    req.size
+                ),
+            ));
         }
+        req.size = truncated;
         Ok(())
     }
 

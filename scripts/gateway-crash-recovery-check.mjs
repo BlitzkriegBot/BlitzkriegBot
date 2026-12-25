@@ -261,7 +261,11 @@ try {
   );
 
   // --- the replacement must WORK, not merely exist --------------------------
-  const st = await httpReq(PORT, 'GET', '/api/command?cmd=status', { headers: auth(), timeoutMs: 20000 });
+  const st = await httpReq(PORT, 'POST', '/api/command', {
+    headers: `Content-Type: text/plain\r\n${auth()}`,
+    body: 'status',
+    timeoutMs: 20000,
+  });
   const stDoc = parseJson(st);
   check(
     'the replaced core answers a real command',

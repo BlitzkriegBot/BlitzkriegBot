@@ -676,7 +676,6 @@ fn run_accounting_audit_catches_drift_on_non_active_account() {
             },
             dry_seed_balance: SEED,
             auto_exits_enabled: false,
-            audit_halt_entries: true,
             ..Default::default()
         },
         book,
@@ -701,20 +700,12 @@ fn run_accounting_audit_catches_drift_on_non_active_account() {
         "audit drift must be alert-only and never halt entries"
     );
     assert!(
-        c.audit_entry_gate_for(&poly_id).is_ok(),
-        "polysimulator entries must remain unblocked"
-    );
-    assert!(
         !c.account_gate_blocked("polysimulator", t0 + 1_100),
         "audit drift must not engage AccountGate"
     );
     assert!(
         !c.account_gate_blocked("default", t0 + 1_100),
         "clean default account stays unfrozen"
-    );
-    assert!(
-        c.audit_entry_gate_for(&default_id).is_ok(),
-        "clean default account stays unblocked"
     );
 }
 

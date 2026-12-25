@@ -601,10 +601,6 @@ impl Core {
             return Ok(None);
         }
         let mut fv_prob_for_calib: Option<Decimal> = None;
-        // A failing accounting audit blocks NEW entries for the affected
-        // account (issue #189, multi-account audit fix). Exits (SELL) are
-        // never blocked so a drifted ledger never traps a position.
-        self.audit_entry_gate_for(&req.account_id)?;
         // Market-Making Phase 0 shadow-only fail-closed gate: block opening
         // BUY entries for `StrategyCategory::MarketMaking` strategies (e.g.
         // `passive_market_maker`) on live cores and engine-driven dry cores

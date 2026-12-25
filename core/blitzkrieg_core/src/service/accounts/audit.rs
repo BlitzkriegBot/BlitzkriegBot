@@ -104,17 +104,6 @@ impl Core {
                 self.audit.failures += 1;
             }
 
-            // Clear any pre-existing audit halt state: accounting audit drift
-            // is surfaced via logs and RiskAlert only and never freezes entries.
-            let was_halted = self.audit.halted_accounts.remove(&acct_key).is_some();
-            if was_halted
-                && self
-                    .account_gate(&acct_key)
-                    .is_some_and(|g| g.reason_kind == crate::service::GateReason::AuditHalt)
-            {
-                self.clear_account_gate(&acct_key);
-            }
-
             if !report.ok {
                 if report.structural_failure {
                     let message = format!(
@@ -145,17 +134,15 @@ impl Core {
             if is_active {
                 let heartbeat = self.audit.last_heartbeat_ms == 0
                     || now_ms - self.audit.last_heartbeat_ms >= AUDIT_HEARTBEAT_MS;
-                if !report.ok || was_halted || heartbeat {
+                if !report.ok || heartbeat {
                     self.audit.last_heartbeat_ms = now_ms;
                     self.persist_audit_report(&report);
                 }
                 active_report = Some(report);
-            } else if !report.ok || was_halted {
+            } else if !report.ok {
                 self.persist_audit_report(&report);
             }
         }
-
-        self.sync_audit_halt_summary();
 
         let report = active_report.expect("active account is always audited");
         self.audit.report = Some(report.clone());
@@ -163,60 +150,19 @@ impl Core {
         report
     }
 
-    /// Sync process-level halt view with per-account halt map.
-    pub(crate) fn sync_audit_halt_summary(&mut self) {
-        let active_id = self.accounts.active_id().as_str().to_string();
-        if let Some(reason) = self.audit.halted_accounts.get(&active_id).cloned() {
-            self.audit.halted = true;
-            self.audit.halt_reason = reason;
-        } else if let Some((acct, reason)) = self.audit.halted_accounts.iter().next() {
-            self.audit.halted = true;
-            self.audit.halt_reason = format!("[{acct}] {reason}");
-        } else {
-            self.audit.halted = false;
-            self.audit.halt_reason.clear();
-        }
-    }
-
     /// The latest audit verdict, for the panel.
     pub fn accounting_audit(&self) -> Option<&AuditReport> {
         self.audit.report.as_ref()
     }
 
-    /// New entries are blocked by a failing local ledger/reservation audit.
+    /// Accounting audit is strictly alert-only and never blocks new entries.
     pub fn audit_blocks_entries(&self) -> bool {
-        self.audit.halted || !self.audit.halted_accounts.is_empty()
+        false
     }
 
-    /// Why new entries are blocked (empty when they are not).
+    /// Always empty: accounting audit is alert-only and never halts entries.
     pub fn audit_halt_reason(&self) -> &str {
-        &self.audit.halt_reason
-    }
-
-    /// Refuses a NEW entry for `account_id` while that account's local
-    /// ledger/reservation audit is failing. Exits (SELL) never consult this.
-    pub(crate) fn audit_entry_gate_for(&self, account_id: &AccountId) -> CoreResult<()> {
-        if let Some(reason) = self.audit.halted_accounts.get(account_id.as_str()) {
-            return Err(CoreError::new(
-                CoreErrorCode::RiskRejected,
-                format!("accounting audit halted new entries [{account_id}]: {reason}"),
-            ));
-        }
-        if self.audit.halted && self.audit.halted_accounts.is_empty() {
-            return Err(CoreError::new(
-                CoreErrorCode::RiskRejected,
-                format!(
-                    "accounting audit halted new entries: {}",
-                    self.audit.halt_reason
-                ),
-            ));
-        }
-        Ok(())
-    }
-
-    /// Active-account entry gate wrapper kept for existing callers/tests.
-    pub(crate) fn audit_entry_gate(&self) -> CoreResult<()> {
-        self.audit_entry_gate_for(self.accounts.active_id())
+        ""
     }
 
     /// Mutable ledger access, for tests that must put the books into the exact

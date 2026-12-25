@@ -52,7 +52,7 @@ fn calibrated_v3_thresholds_remain_pinned_and_monotonic() {
     assert_eq!(SMART_ROUTE_MIN_L2_BID_DEPTH_USD, dec!(15));
     assert_eq!(SMART_ROUTE_DIRECTIONAL_MAX_IMPACT, dec!(0.02));
     assert_eq!(SMART_ROUTE_HARD_ADVERSE_OBI_FLOOR, dec!(-0.80));
-    assert_eq!(SMART_ROUTE_EARLY_HIGH_PRICE_CAP, dec!(0.91));
+    assert_eq!(SMART_ROUTE_EARLY_HIGH_PRICE_CAP, dec!(0.85));
     assert_eq!(SMART_ROUTE_LATE_LOCKIN_SEC, 45);
 }
 

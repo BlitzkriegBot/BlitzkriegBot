@@ -506,9 +506,9 @@ mod tests {
                     "BNB",
                     thin,
                     true,
-                    dec!(0.85),
+                    dec!(0.80),
+                    Some(dec!(0.79)),
                     Some(dec!(0.84)),
-                    Some(dec!(0.89)),
                     80,
                     10_000,
                 )
@@ -521,9 +521,9 @@ mod tests {
                     "BNB",
                     "elevated_vol_breakout_maker",
                     true,
-                    dec!(0.85),
+                    dec!(0.80),
+                    Some(dec!(0.79)),
                     Some(dec!(0.84)),
-                    Some(dec!(0.89)),
                     80,
                     10_000,
                 )

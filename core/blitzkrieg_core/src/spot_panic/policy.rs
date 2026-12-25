@@ -99,6 +99,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "ask_exhaustion_5m_maker",
+            "elevated_vol_breakout_maker",
             "mined_panic_flight_winner_g1_1",
             "sol_xrp_late_confirm_taker",
             "thin_book_spread_5m_maker",

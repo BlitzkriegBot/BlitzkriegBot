@@ -315,13 +315,13 @@ function bk_evaluate()
     local min_tl = int_param_num(params, "min_tl", 25)
     local max_tl = int_param_num(params, "max_tl", 210)
     local min_v3 = num_param(params, "min_v3", 14.0)
-    local max_v3 = num_param(params, "max_v3", 110.0)
+    local max_v3 = num_param(params, "max_v3", 160.0)
     local min_sop = num_param(params, "min_sop", 10.0)
     local min_imp = num_param(params, "min_imp", 4.0)
-    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.85)
-    local btc_align_bps = num_param(params, "btc_align_bps", 6.0)
-    local px_min = num_param(params, "px_min", 0.62)
-    local px_max = num_param(params, "px_max", 0.89)
+    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.50)
+    local btc_align_bps = num_param(params, "btc_align_bps", 4.5)
+    local px_min = num_param(params, "px_min", 0.80)
+    local px_max = num_param(params, "px_max", 0.91)
     local max_spread = num_param(params, "max_spread", 0.015)
     local min_ask_depth = num_param(params, "min_ask_depth", 300.0)
 
@@ -355,7 +355,7 @@ function bk_evaluate()
                     local r15 = spot_ret_bps(asset, now_ms, 15000) * dir_sign
                     local r30 = spot_ret_bps(asset, now_ms, 30000) * dir_sign
                     local r60 = spot_ret_bps(asset, now_ms, 60000) * dir_sign
-                    if btc_ok and r30 >= 0.0 and r15 >= -2.0 and math.max(r30, r60) >= req_imp then
+                    if btc_ok and r30 >= 0.0 and r15 >= -3.0 and math.max(r30, r60) >= req_imp then
                         local tok = is_up and market.up_token or market.down_token
                         if tok ~= nil then
                             local b = bk.book(tok)
@@ -363,15 +363,14 @@ function bk_evaluate()
                                 local bb = tonumber(b.best_bid)
                                 local ba = tonumber(b.best_ask)
                                 local ad = tonumber(b.ask_depth) or 0.0
-                                local eff_px_max = (m_tl > 90) and math.min(px_max, 0.87) or px_max
                                 if bb ~= nil and ba ~= nil and bb > 0 and ba >= bb
                                     and (ba - bb) <= max_spread and ad >= min_ask_depth
                                 then
-                                    if ba >= px_min and ba <= eff_px_max then
+                                    if ba >= px_min and ba <= px_max then
                                         filled_cond[cid] = true
                                         out.entries[#out.entries + 1] = {
                                             token = tok,
-                                            price = marketable_taker_px(ba, eff_px_max),
+                                            price = marketable_taker_px(ba, px_max),
                                             reason = "btc-vol-breakout-5m-taker",
                                         }
                                     end

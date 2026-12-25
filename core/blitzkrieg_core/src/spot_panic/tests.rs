@@ -587,9 +587,11 @@ fn payoff_size_scale_applies_bilateral_price_band_risk_parity() {
         // High-confidence band (0.75..=0.85): 0.50x
         assert_eq!(g.payoff_size_scale(strat, dec!(0.80)), dec!(0.50));
         assert_eq!(g.payoff_size_scale(strat, dec!(0.85)), dec!(0.50));
-        // Extreme negative-odds tail (> 0.85): 0.30x
+        // Extreme negative-odds tail (0.85..=0.90): 0.30x; super-tail (> 0.90): 0.18x
         assert_eq!(g.payoff_size_scale(strat, dec!(0.86)), dec!(0.30));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.94)), dec!(0.30));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.90)), dec!(0.30));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.91)), dec!(0.18));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.94)), dec!(0.18));
     }
     // Non-smart-routed legacy, market-maker, and pair strategies stay untouched.
     assert_eq!(
@@ -1247,7 +1249,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!chop_pool.contains(&"volatile_obi_reversion_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_passive_maker"));
-    assert!(!chop_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(chop_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(!chop_pool.contains(&"sol_xrp_conviction_drift"));
     assert!(chop_pool.contains(&"sol_xrp_late_confirm_taker"));
     assert!(!chop_pool.contains(&"elevated_range_expand_maker"));

@@ -1871,7 +1871,7 @@ mod tests {
             round_slot: slot,
             account_id: AccountId::from("default"),
         };
-        let ctx = core.build_admission_context(&eth_req, true);
+        let ctx = core.build_admission_context(&eth_req, true, now_ms);
 
         // Clean state (0 recent losses): base cap 2 allows 2nd same-direction position.
         core.stage_entry_risk_and_smart_route(&ctx, &eth_req, now_ms)
@@ -1975,7 +1975,7 @@ mod tests {
             round_slot: (check_ms / 1_000 / 300) * 300,
             account_id: AccountId::from("default"),
         };
-        let ctx = core.build_admission_context(&req, true);
+        let ctx = core.build_admission_context(&req, true, check_ms);
         let err = core
             .stage_entry_risk_and_smart_route(&ctx, &req, check_ms)
             .unwrap_err();

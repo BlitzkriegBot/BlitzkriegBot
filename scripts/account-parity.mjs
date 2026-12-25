@@ -389,7 +389,7 @@ try {
   //    producers, paper's identity is its OWN seed + its own net, and no
   //    book moves a digit for the other account's trade.
   {
-    const asset = 'LINK';
+    const asset = 'DOGE';
     const token = 'tok-paper';
     const netPaper = expectedNet('taker', 'taker');
     try {
@@ -447,7 +447,7 @@ try {
       const token = 'tok-mtt';
       await rpc.bookSnapshot(c, token, [[ENTRY_PX - 0.05, 500]], [[ENTRY_PX + 0.05, 500]]);
       const entry = await rpc.placeOrder(c, {
-        ...order('buy', 'maker_then_taker', token, ENTRY_PX, SIZE, 'e-mtt', 'LINK'),
+        ...order('buy', 'maker_then_taker', token, ENTRY_PX, SIZE, 'e-mtt', 'DOGE'),
         makerTimeoutMs: 60_000,
       });
       await rpc.reconcile(c, {
@@ -462,7 +462,7 @@ try {
       await rpc.bookSnapshot(c, token, [[EXIT_PX - 0.05, 500]], [[EXIT_PX + 0.05, 500]]);
       const exit = await rpc.placeOrder(
         c,
-        order('sell', 'maker', token, EXIT_PX, SIZE, 'x-mtt', 'LINK'),
+        order('sell', 'maker', token, EXIT_PX, SIZE, 'x-mtt', 'DOGE'),
       );
       await rpc.reconcile(c, {
         openOrderIds: [exit.orderId],

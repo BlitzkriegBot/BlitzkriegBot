@@ -189,7 +189,7 @@ pub fn run_eval(archive: &Path, args: &RegimeEvalArgs) -> Result<Value, String> 
         0.0
     };
     let gated_accuracy_pct: Option<f64> =
-        (gated_total > 0).then(|| (gated_agree as f64 / gated_total as f64) * 100.0);
+        (gated_total > 0).then_some((gated_agree as f64 / gated_total as f64) * 100.0);
     let by_label_json = json!(
         by_label
             .into_iter()
@@ -222,14 +222,14 @@ pub fn run_eval(archive: &Path, args: &RegimeEvalArgs) -> Result<Value, String> 
         .filter(|r| r["label"] == r["machine"])
         .count() as u64;
     let in_sample_accuracy_pct: Option<f64> = (in_sample_windows > 0)
-        .then(|| (in_sample_agree as f64 / in_sample_windows as f64) * 100.0);
+        .then_some((in_sample_agree as f64 / in_sample_windows as f64) * 100.0);
     let out_of_sample_windows = out_slice.len() as u64;
     let out_of_sample_agree = out_slice
         .iter()
         .filter(|r| r["label"] == r["machine"])
         .count() as u64;
     let out_of_sample_accuracy_pct: Option<f64> = (out_of_sample_windows > 0)
-        .then(|| (out_of_sample_agree as f64 / out_of_sample_windows as f64) * 100.0);
+        .then_some((out_of_sample_agree as f64 / out_of_sample_windows as f64) * 100.0);
 
     let mut token_summaries = Vec::new();
     for token in &targets {

@@ -48,7 +48,7 @@ jobs:
         with:
           node-version: 22
       - name: Install Rust toolchain (metadata only)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
 
       - name: Classify changed files into lanes
         id: plan
@@ -122,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
       - name: Cache cargo
@@ -153,7 +153,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v6
@@ -189,7 +189,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.100.1
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v6

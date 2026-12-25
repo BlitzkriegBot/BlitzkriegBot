@@ -173,7 +173,7 @@ try {
   // duplicate reaches the intent ledger instead of being refused earlier by the
   // one-position-per-asset gate. Cancelled at the end so the reservation this
   // section takes never leaks into the balance assertion below.
-  const replayAsset = 'AVAX';
+  const replayAsset = 'DOGE';
   const first = await rpc.placeOrder(c, order('maker', 'rp1', 0.4, 5, 'k-rp1', replayAsset));
   check('the first submit of an intent is a real order', first.status === 'LIVE', JSON.stringify(first));
   const ordersBefore = (await rpc.listOrders(c)).orders.length;
@@ -259,7 +259,7 @@ try {
   //
   // (a) nothing on the opposing side at ANY price: a live FOK would be killed
   //     with nothing touched. REJECTED — not a fill at the limit, not an error.
-  const noBook = await rpc.placeOrder(c, order('taker', 'tk-nb', 0.4, 5, 'k-nb', 'LINK'));
+  const noBook = await rpc.placeOrder(c, order('taker', 'tk-nb', 0.4, 5, 'k-nb', 'BNB'));
   check('taker with no book on the opposing side -> REJECTED', noBook.status === 'REJECTED', JSON.stringify(noBook));
 
   // (b) depth exists but none of it is inside the limit (0.45 > our 0.40): the
@@ -273,7 +273,7 @@ try {
   //     best price and not the limit — that is the number the ledger must use.
   await rpc.bookSnapshot(c, 'tk-walk', [], [[0.39, 2], [0.40, 3]]);
   const before = await rpc.balance(c);
-  const walk = await rpc.placeOrder(c, order('taker', 'tk-walk', 0.4, 5, 'k-walk', 'DOT'));
+  const walk = await rpc.placeOrder(c, order('taker', 'tk-walk', 0.4, 5, 'k-walk', 'HYPE'));
   check('marketable taker fills across two levels', walk.status === 'FILLED', JSON.stringify(walk));
   // The event travels out-of-band (mpsc -> broadcast -> socket), so a fill is
   // allowed to arrive a moment after the response that announced it.
@@ -321,10 +321,10 @@ try {
   // 8. A BUY fill opens a position that a profitable book closes on tick.
   //    The FOK entry needs depth: mirror an ask at the entry price first.
   await rpc.bookSnapshot(pc, 'pos1', [], [[0.40, 100]]);
-  const opened = await rpc.placeOrder(pc, order('taker', 'pos1', 0.4, 5, 'kp1', 'ADA'));
+  const opened = await rpc.placeOrder(pc, order('taker', 'pos1', 0.4, 5, 'kp1', 'DOGE'));
   check('buy fills and opens a position', opened.status === 'FILLED');
   const posList = await rpc.positions(pc);
-  check('positions.list shows the open position', posList.positions.length === 1 && posList.positions[0].asset === 'ADA', JSON.stringify(posList.positions));
+  check('positions.list shows the open position', posList.positions.length === 1 && posList.positions[0].asset === 'DOGE', JSON.stringify(posList.positions));
 
   let positionClosed = null;
   pc.onEvent = (e) => { if (e.kind === 'POSITION_CLOSED') positionClosed = e; };
@@ -337,7 +337,7 @@ try {
 
   // 9. Manual flatten via positions.exit.
   await rpc.bookSnapshot(pc, 'pos2', [], [[0.40, 100]]);
-  await rpc.placeOrder(pc, order('taker', 'pos2', 0.4, 5, 'kp2', 'DOT'));
+  await rpc.placeOrder(pc, order('taker', 'pos2', 0.4, 5, 'kp2', 'BNB'));
   const flat = await rpc.exitPositions(pc);
   check('manual flatten closes open positions', flat.closed === 1, JSON.stringify(flat));
 } catch (e) {

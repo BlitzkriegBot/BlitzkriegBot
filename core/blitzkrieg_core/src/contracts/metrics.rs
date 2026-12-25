@@ -70,7 +70,7 @@ impl Tally {
     /// declaration.
     pub fn win_rate(&self) -> Option<f64> {
         let d = self.wins + self.losses;
-        (d > 0).then(|| self.wins as f64 / d as f64)
+        (d > 0).then_some(self.wins as f64 / d as f64)
     }
 }
 

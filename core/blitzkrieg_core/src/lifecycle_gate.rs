@@ -839,10 +839,9 @@ impl StrategyLifecycleRegistry {
     fn effective_probation_size_scale(&self, strategy: &str) -> Decimal {
         self.overrides
             .get(strategy)
-            .map_or_else(
-                || self.config.probation_size_scale,
-                |ov| ov.apply_tighten_only(&self.config).probation_size_scale,
-            )
+            .map_or(self.config.probation_size_scale, |ov| {
+                ov.apply_tighten_only(&self.config).probation_size_scale
+            })
             .clamp(Decimal::ZERO, Decimal::ONE)
     }
 

@@ -1101,7 +1101,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         .expect("wide spread >2c must be rejected");
     assert!(err_sp.contains("smart_route_wide_spread"));
 
-    // 2. Active 5s spot reversal (-3 bps in last 5s) -> REJECTED.
+    // 2. Active 5s spot reversal (-3 bps in last 5s) -> REJECTED for both Makers and Takers.
     let t2 = t1 + 4_000;
     g.on_spot("BTC", dec!(60012), t2);
     let err_rev = g
@@ -1117,6 +1117,19 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         )
         .expect("active 5s spot reversal must be rejected");
     assert!(err_rev.contains("smart_route_short_reversal"));
+    let err_taker_rev = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "btc_vol_breakout_5m_taker",
+            true,
+            dec!(0.88),
+            Some(dec!(0.87)),
+            Some(dec!(0.89)),
+            90,
+            t2,
+        )
+        .expect("active 5s spot reversal must also be rejected for directional Takers");
+    assert!(err_taker_rev.contains("smart_route_short_reversal"));
 
     // 3. Severe 60s counter-trend crash (< -15 bps against trade direction) -> REJECTED.
     let t3 = t2 + 65_000;
@@ -1234,7 +1247,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!chop_pool.contains(&"volatile_obi_reversion_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_passive_maker"));
-    assert!(chop_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(!chop_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(!chop_pool.contains(&"sol_xrp_conviction_drift"));
     assert!(chop_pool.contains(&"sol_xrp_late_confirm_taker"));
     assert!(!chop_pool.contains(&"elevated_range_expand_maker"));

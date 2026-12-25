@@ -467,7 +467,7 @@ fn unified_seven_pair_strategy_enforces_btc_macro_alignment_on_altcoins() {
             .is_empty()
     );
 
-    // DOGE surges +25 bps while BTC stays flat (+0 bps < btc_align_bps=3.0) -> blocked!
+    // DOGE surges +25 bps while BTC stays flat (+0 bps < btc_align_bps=6.0) -> blocked!
     let ts1 = exp - 120_000;
     a.on_spot("BTC:RAW", dec!(100_000.00), ts1);
     a.on_spot("DOGE:RAW", dec!(0.2005), ts1);
@@ -483,9 +483,9 @@ fn unified_seven_pair_strategy_enforces_btc_macro_alignment_on_altcoins() {
         "DOGE breakout must wait for BTC macro alignment"
     );
 
-    // BTC aligns (+5 bps >= 3.0) -> unified parameterized strategy fires on DOGE without copy-pasting!
+    // BTC aligns (+7 bps >= 6.0) -> unified parameterized strategy fires on DOGE without copy-pasting!
     let ts2 = exp - 110_000;
-    a.on_spot("BTC:RAW", dec!(100_050.00), ts2);
+    a.on_spot("BTC:RAW", dec!(100_070.00), ts2);
     a.on_spot("DOGE:RAW", dec!(0.2005), ts2);
     books.insert(
         "tok-doge-up".into(),

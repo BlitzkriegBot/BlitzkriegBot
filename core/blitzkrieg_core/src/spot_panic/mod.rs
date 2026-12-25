@@ -1156,10 +1156,15 @@ impl SpotPanicGuard {
         time_left_sec: i64,
         now_ms: i64,
     ) -> Option<String> {
+        let is_smart_routed = strategy.ends_with("_maker")
+            || strategy.ends_with("_taker")
+            || strategy.starts_with("mined_");
         if !self.cfg.enabled
             || !self.auto_route
-            || !strategy.ends_with("_maker")
+            || !is_smart_routed
             || strategy.starts_with("pair_")
+            || strategy.contains("market_maker")
+            || strategy.contains("slow_mm")
             || price < SMART_ROUTE_HIGH_PROB_FLOOR
         {
             return None;
@@ -2174,10 +2179,15 @@ impl SpotPanicGuard {
         price: Decimal,
         time_left_sec: i64,
     ) -> Decimal {
+        let is_managed_directional = (strategy.ends_with("_maker")
+            || strategy.ends_with("_taker")
+            || strategy.starts_with("mined_"))
+            && !strategy.starts_with("pair_")
+            && !strategy.contains("market_maker")
+            && !strategy.contains("slow_mm");
         if !self.cfg.enabled
             || !self.auto_route
-            || !strategy.ends_with("_maker")
-            || strategy.starts_with("pair_")
+            || !is_managed_directional
             || price <= DEFAULT_SMART_ROUTE_MAX_ENTRY_PX
             || self.cfg.early_entry_cutoff_secs <= 0
             || self.cfg.early_entry_size_scale >= Decimal::ONE

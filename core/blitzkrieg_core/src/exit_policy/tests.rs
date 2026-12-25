@@ -1047,7 +1047,7 @@ fn factory_default_exit_toggles_are_enabled() {
     assert!(cfg.trailing_enabled);
     assert!(cfg.strategy_exit_maker_first);
     assert_eq!(cfg.holder_stop_pct, dec!(60));
-    assert_eq!(cfg.exit_grace_sec, 15);
+    assert_eq!(cfg.exit_grace_sec, 5);
     assert_eq!(cfg.stop_max_spread, dec!(0.05));
     assert!(!cfg.stop_require_spot_flip);
     assert!(cfg.hedge_exit_enabled);
@@ -1162,13 +1162,13 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
         ..ExitConfig::default()
     };
     assert!(cfg.simple_exit_enabled);
-    assert_eq!(cfg.exit_grace_sec, 15);
+    assert_eq!(cfg.exit_grace_sec, 5);
     let st = ExitState::new(dec!(0.40), 0);
     // Initial bid-ask spread dip right after maker fill: entry 0.40, bid 0.35
     // (-12.5% <= -12% stop), ask 0.40 -> mid 0.375 (-6.25% > -12%), wick 6.67%
     // (< 8% wick guard so only the grace guard holds it).
     let dip = book(0.35, 0.40);
-    for hold_sec in [0, 1, 8, 14] {
+    for hold_sec in [0, 1, 3, 4] {
         assert!(
             decide_exit(ExitTickInput {
                 entry_price: dec!(0.40),
@@ -1190,9 +1190,9 @@ fn simple_mode_respects_exit_grace_sec_against_instant_spread_stop_loss() {
         book: Some(&dip),
         fallback_price: None,
         time_left_sec: 600,
-        hold_sec: 15,
+        hold_sec: 5,
         state: &st,
-        now_ms: 15_000,
+        now_ms: 5_000,
         cfg: &cfg,
     })
     .expect("StopLoss must fire once exit_grace_sec has elapsed");

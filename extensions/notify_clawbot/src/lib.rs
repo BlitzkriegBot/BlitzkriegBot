@@ -209,9 +209,18 @@ impl ClawBotNotifyPlugin {
     pub fn format_text(event: &SystemAlertEvent, suppressed: u64) -> String {
         let scope = event.account_id.as_deref().unwrap_or("global");
         let venue = event.venue.as_deref().unwrap_or("-");
+        let header = match event.event_type {
+            blitzkrieg_bk_contract::notify::AlertEventType::OrderPlaced => {
+                "[BlitzkriegBot] 下单通知".to_string()
+            }
+            blitzkrieg_bk_contract::notify::AlertEventType::PositionClosed => {
+                "[BlitzkriegBot] 平仓通知".to_string()
+            }
+            _ => format!("[BlitzkriegBot {:?}] {:?}", event.level, event.event_type),
+        };
         let mut out = format!(
-            "[BlitzkriegBot {:?}] {:?}\n账户: {scope} | 交易所: {venue}\n{}\n时间戳: {}",
-            event.level, event.event_type, event.message, event.timestamp_ms
+            "{header}\n账户: {scope} | 交易所: {venue}\n{}\n时间戳: {}",
+            event.message, event.timestamp_ms
         );
         if suppressed > 0 {
             out.push_str(&format!("\n（冷却期内已合并抑制 {suppressed} 条重复告警）"));
@@ -389,9 +398,14 @@ impl NotifyPlugin for ClawBotNotifyPlugin {
             if event.level < self.cfg.min_level {
                 return Ok(());
             }
-            let key = event.dedup_key();
-            let Some(suppressed) = self.acquire_slot(&key, Instant::now()) else {
-                return Ok(());
+            let suppressed = if event.event_type.is_trade_execution() {
+                0
+            } else {
+                let key = event.dedup_key();
+                let Some(s) = self.acquire_slot(&key, Instant::now()) else {
+                    return Ok(());
+                };
+                s
             };
             let context_token = self.resolve_context_token().await?;
             let text = Self::format_text(event, suppressed);
@@ -537,5 +551,32 @@ mod tests {
         assert!(text.contains("BlitzkriegBot Critical"));
         assert!(text.contains("live-1"));
         assert!(text.contains("合并抑制 2 条重复告警"));
+    }
+
+    #[test]
+    fn trade_execution_events_use_readable_titles() {
+        let placed = SystemAlertEvent {
+            level: AlertLevel::Warn,
+            event_type: AlertEventType::OrderPlaced,
+            account_id: Some("default".to_string()),
+            venue: Some("polymarket".to_string()),
+            message: "买入 BTC UP | 价格: $0.80 × 24.37 股".to_string(),
+            timestamp_ms: 1_796_000_000_001,
+        };
+        let placed_text = ClawBotNotifyPlugin::format_text(&placed, 0);
+        assert!(placed_text.contains("[BlitzkriegBot] 下单通知"));
+        assert!(placed_text.contains("买入 BTC UP"));
+
+        let closed = SystemAlertEvent {
+            level: AlertLevel::Warn,
+            event_type: AlertEventType::PositionClosed,
+            account_id: Some("default".to_string()),
+            venue: Some("polymarket".to_string()),
+            message: "平仓 BTC UP | 净盈亏: +$4.80".to_string(),
+            timestamp_ms: 1_796_000_000_002,
+        };
+        let closed_text = ClawBotNotifyPlugin::format_text(&closed, 0);
+        assert!(closed_text.contains("[BlitzkriegBot] 平仓通知"));
+        assert!(closed_text.contains("平仓 BTC UP"));
     }
 }

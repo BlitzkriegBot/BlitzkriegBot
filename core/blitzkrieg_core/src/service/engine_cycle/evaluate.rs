@@ -2890,15 +2890,16 @@ impl Core {
     /// later require buying the opposite leg to lock a `$1.00` complete set.
     /// Cap opening share size so the worst-case complete-set notional
     /// (`shares * $1.00`) stays coupled to the configured `size_pct`
-    /// (`min(4%, max(2.0 * size_pct, 2%))`, or `4%` in fixed-USD mode),
-    /// preventing inverse-price share inflation (`budget / price`) and
-    /// high-price oversized bets from producing asymmetric tail losses.
+    /// (`clamp(2.0 * size_pct, 2%, 80%)`, or `4%` in fixed-USD mode),
+    /// preventing inverse-price share inflation (`budget / price`) while
+    /// respecting operator-configured percentage budgets on small accounts.
     pub(crate) fn clamp_hedge_pair_share_cap(
         &self,
         req: &mut crate::model::OrderRequest,
         strategy_name: &str,
     ) {
-        const HEDGE_PAIR_MAX_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.04);
+        const HEDGE_PAIR_FIXED_USD_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.04);
+        const HEDGE_PAIR_MAX_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.80);
         const HEDGE_PAIR_MIN_EQUITY_FRAC: Decimal = rust_decimal_macros::dec!(0.02);
         const HEDGE_PAIR_SIZE_PCT_MULTIPLIER: Decimal = rust_decimal_macros::dec!(2.0);
 
@@ -2923,7 +2924,7 @@ impl Core {
             ((configured_size_pct / Decimal::ONE_HUNDRED) * HEDGE_PAIR_SIZE_PCT_MULTIPLIER)
                 .clamp(HEDGE_PAIR_MIN_EQUITY_FRAC, HEDGE_PAIR_MAX_EQUITY_FRAC)
         } else {
-            HEDGE_PAIR_MAX_EQUITY_FRAC
+            HEDGE_PAIR_FIXED_USD_EQUITY_FRAC
         };
         let max_shares_raw = total_equity * pair_cap_frac;
         let max_shares = (max_shares_raw * Decimal::from(100)).trunc() / Decimal::from(100);
@@ -3839,13 +3840,21 @@ mod startup_warmup_tests {
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
         assert_eq!(req.size, dec!(10));
 
-        // High size_pct (e.g. 10%) still hard-caps complete-set shares at 4% ($20 on $500).
+        // Higher size_pct (e.g. 10%) scales complete-set cap to 2.0 * 10% = 20% ($100 on $500).
         if let Some(eng) = core.engine.as_mut() {
             eng.set_size_pct(dec!(10));
         }
-        req.size = dec!(100);
+        req.size = dec!(150);
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
-        assert_eq!(req.size, dec!(20));
+        assert_eq!(req.size, dec!(100));
+
+        // Extreme size_pct (e.g. 50%) is bounded by the 80% complete-set safety ceiling ($400 on $500).
+        if let Some(eng) = core.engine.as_mut() {
+            eng.set_size_pct(dec!(50));
+        }
+        req.size = dec!(450);
+        core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
+        assert_eq!(req.size, dec!(400));
 
         // When auto_exits_enabled is false, hedge-exit cannot fire so share size is untouched.
         core.config.auto_exits_enabled = false;
@@ -3859,6 +3868,57 @@ mod startup_warmup_tests {
         req.size = dec!(100);
         core.clamp_hedge_pair_share_cap(&mut req, "reversion_fade_5m_maker");
         assert_eq!(req.size, dec!(100));
+    }
+
+    #[test]
+    fn small_account_high_size_pct_is_not_locked_to_five_shares_on_polymarket() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use rust_decimal_macros::dec;
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Live,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.accounts
+            .account_mut(&default_account_id())
+            .expect("default")
+            .venue = "polymarket".to_string();
+        core.fold_venue_free("polymarket", dec!(65));
+        core.config.auto_exits_enabled = true;
+        core.config.positions.exit.hedge_exit_enabled = true;
+        core.engine = Some(crate::engine::Engine::new(crate::engine::EngineConfig {
+            size_pct: dec!(30),
+            ..Default::default()
+        }));
+
+        // $65 equity * 30% = $19.50 budget. At $0.80/share -> 24.37 shares.
+        // Complete-set cap is 2 * 30% = 60% ($39 -> 39 shares), so 24.37 passes unclamped.
+        let mut normal = OrderRequest {
+            strategy: "late_drift_5m_maker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            token_id: "tok-poly-65".into(),
+            condition_id: "cond-poly-65".into(),
+            side: Side::Buy,
+            price: dec!(0.80),
+            size: dec!(24.37),
+            mode: FillPolicy::Maker,
+            internal_key: "poly-65-normal".into(),
+            round_slot: 100,
+            account_id: default_account_id(),
+        };
+        core.clamp_hedge_pair_share_cap(&mut normal, "late_drift_5m_maker");
+        assert_eq!(normal.size, dec!(24.37));
+
+        // Cheap $0.30 entry ($19.50 / $0.30 = 65 shares) is still bounded by the 60% complete-set cap (39 shares).
+        let mut cheap = normal.clone();
+        cheap.price = dec!(0.30);
+        cheap.size = dec!(65);
+        core.clamp_hedge_pair_share_cap(&mut cheap, "late_drift_5m_maker");
+        assert_eq!(cheap.size, dec!(39));
     }
 
     #[test]
@@ -3906,11 +3966,11 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        // Even with default kelly_scale = 1.0, <=0.70 must stay at 0.45x (212 * 0.45 = 95.40),
-        // then hedge-pair cap (4% of $1020 = 40.80) clamps it further to <= $19.58 notional.
+        // Even with default kelly_scale = 1.0, <=0.70 must stay at 0.45x (212 * 0.45 = 95.40);
+        // at size_pct = 10%, the 20% complete-set cap (204 shares on $1020) preserves 95.40.
         assert_eq!(coinflip.size, dec!(95.4));
         core.clamp_hedge_pair_share_cap(&mut coinflip, "elevated_vol_breakout_maker");
-        assert_eq!(coinflip.size, dec!(40.8));
+        assert_eq!(coinflip.size, dec!(95.4));
 
         let mut high_conf = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),

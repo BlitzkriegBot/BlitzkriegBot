@@ -81,6 +81,7 @@ impl Core {
             acc.fees_usd += entry_fee + exit_fee;
             acc.net_pnl_usd += closed.net_pnl_usd;
         }
+        let daily_pnl = self.positions.daily_pnl_for(closed.account_id.as_str());
         self.emit(Event::PositionClosed {
             id: closed.id.clone(),
             asset: closed.asset.clone(),
@@ -93,8 +94,36 @@ impl Core {
             account_id: closed.account_id.clone(),
             net_pnl_usd: closed.net_pnl_usd,
             net_pnl_pct: closed.net_pnl_pct,
-            daily_pnl_usd: self.positions.daily_pnl_for(closed.account_id.as_str()),
+            daily_pnl_usd: daily_pnl,
         });
+        if !self.replay_sched() {
+            let venue = self
+                .accounts
+                .account(&closed.account_id)
+                .map(|a| a.venue.clone())
+                .filter(|v| !v.is_empty());
+            let dir_upper = closed.direction.as_str().to_ascii_uppercase();
+            self.emit_alert(blitzkrieg_market_api::SystemAlertEvent {
+                level: blitzkrieg_market_api::AlertLevel::Warn,
+                event_type: blitzkrieg_market_api::AlertEventType::PositionClosed,
+                account_id: Some(closed.account_id.as_str().to_string()),
+                venue,
+                message: format!(
+                    "平仓 {} {} ({:?}) | 策略: {} | ${} → ${} × {} 股 | 净盈亏: ${:+.2} ({:+.1}%) | 当日累计: ${:+.2}",
+                    closed.asset,
+                    dir_upper,
+                    closed.exit_reason,
+                    closed.strategy,
+                    closed.entry_price.round_dp(4),
+                    closed.exit_price.round_dp(4),
+                    closed.shares.round_dp(2),
+                    closed.net_pnl_usd,
+                    closed.net_pnl_pct,
+                    daily_pnl,
+                ),
+                timestamp_ms: now_ms,
+            });
+        }
         if record_breaker {
             self.record_breaker_outcome(
                 &closed.strategy,

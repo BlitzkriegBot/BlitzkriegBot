@@ -1134,6 +1134,56 @@ async fn async_main(
         config.shadow_evolution_enabled = false;
         shed.push("shadow_engine=off".to_string());
     }
+    // Live-aligned DRY fill simulation: interactive DRY runs default to the
+    // realistic `live-vps` profile (300ms RTT + TradeThrough + 35% queue depth
+    // share) instead of zero-latency `identity` so local DRY exposes the same
+    // FOK drift and maker queue friction as live VPS. Operators can override
+    // via `BK_DRY_FILL_MODEL` (`live-vps`, `live-vps-400`, `live-vpn`,
+    // `l2-delay`, `l2-strict`, `identity`, or `live-measured` to auto-probe
+    // CLOB `/time` RTT at boot). Offline `--backtest` returns above and is
+    // untouched.
+    if config.mode == Mode::Dry && config.fill_model.is_identity() {
+        let dry_preset = std::env::var("BK_DRY_FILL_MODEL")
+            .ok()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "live-vps".to_string());
+        if dry_preset == "live-measured" {
+            let probed = probe_clob_rtt_ms().await;
+            config.fill_model = match probed {
+                Some(rtt_ms) => {
+                    eprintln!(
+                        "blitzkrieg-core: DRY fill model = live-measured (measured CLOB RTT={rtt_ms}ms, TradeThrough, 35% queue share)"
+                    );
+                    blitzkrieg_core::sim::FillModel::from_measured_rtt_ms(rtt_ms)
+                }
+                None => {
+                    eprintln!(
+                        "blitzkrieg-core: DRY fill model = live-vps fallback (CLOB /time probe unavailable)"
+                    );
+                    blitzkrieg_core::sim::fill_model_preset("live-vps")
+                        .expect("live-vps is a built-in preset")
+                }
+            };
+        } else if let Some(preset_model) = blitzkrieg_core::sim::fill_model_preset(&dry_preset) {
+            config.fill_model = preset_model;
+            eprintln!(
+                "blitzkrieg-core: DRY fill model = {dry_preset} (taker={}ms+{}ms, maker={}ms/{:?}/{}bps; override via BK_DRY_FILL_MODEL)",
+                config.fill_model.taker_latency_ms,
+                config.fill_model.taker_rtt_ms,
+                config.fill_model.maker_latency_ms,
+                config.fill_model.maker_fill_rule,
+                config.fill_model.maker_depth_share_bps,
+            );
+        } else {
+            eprintln!(
+                "blitzkrieg-core: unknown BK_DRY_FILL_MODEL={dry_preset:?} — falling back to live-vps (valid: {}, live-measured)",
+                blitzkrieg_core::sim::FILL_MODEL_PRESET_NAMES.join(", ")
+            );
+            config.fill_model = blitzkrieg_core::sim::fill_model_preset("live-vps")
+                .expect("live-vps is a built-in preset");
+        }
+    }
     if !perf.enable_ml_inference {
         shed.push("ml_inference=off".to_string());
     }
@@ -1678,6 +1728,18 @@ pub(crate) fn resolve_backtest_exit_policy(
                 cfg.positions.exit.holder_stop_pct,
             );
         }
+    }
+}
+
+/// One-shot CLOB `/time` RTT probe for `BK_DRY_FILL_MODEL=live-measured`.
+async fn probe_clob_rtt_ms() -> Option<i64> {
+    #[cfg(feature = "polymarket")]
+    {
+        polymarket_extension::probe_clob_rtt_ms().await
+    }
+    #[cfg(not(feature = "polymarket"))]
+    {
+        None
     }
 }
 

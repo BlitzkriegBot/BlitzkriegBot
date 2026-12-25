@@ -112,7 +112,17 @@ pub(crate) async fn handle_trades(
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(0);
 
-            let (log_opt, mode, summary, accounts, strategy_stats, risk_config, positions, orders) = {
+            let (
+                log_opt,
+                mode,
+                fill_model,
+                summary,
+                accounts,
+                strategy_stats,
+                risk_config,
+                positions,
+                orders,
+            ) = {
                 let guard = core.lock().await;
                 let log_opt = guard.trade_log_handle();
                 let mode = format!("{:?}", guard.mode()).to_ascii_lowercase();
@@ -153,9 +163,11 @@ pub(crate) async fn handle_trades(
                         None => true,
                     })
                     .collect();
+                let fill_model = guard.config().fill_model;
                 (
                     log_opt,
                     mode,
+                    fill_model,
                     summary,
                     accounts,
                     strategy_stats,
@@ -186,13 +198,47 @@ pub(crate) async fn handle_trades(
                 None => raw_trades,
             };
 
+            let merge_legs = trades
+                .iter()
+                .filter(|row| {
+                    row.get("exitReason")
+                        .and_then(Value::as_str)
+                        .is_some_and(|r| r == "merge")
+                })
+                .count();
+            let non_merge_legs = trades.len().saturating_sub(merge_legs);
+            let mut unique_rounds = std::collections::HashSet::<(&str, &str)>::new();
+            for row in &trades {
+                let cid = row.get("conditionId").and_then(Value::as_str).unwrap_or("");
+                let strat = row.get("strategy").and_then(Value::as_str).unwrap_or("");
+                if !cid.is_empty() {
+                    unique_rounds.insert((cid, strat));
+                }
+            }
+            let estimated_entry_cycles = non_merge_legs + merge_legs.div_ceil(2);
+
             Ok(serde_json::json!({
                 "version": crate::schema::PROTOCOL_VERSION,
                 "schema": "blitzkrieg.trade_analysis.v1",
                 "exportedAtMs": now_ms,
                 "mode": mode,
+                "fillModel": {
+                    "isIdentity": fill_model.is_identity(),
+                    "takerLatencyMs": fill_model.taker_latency_ms,
+                    "takerRttMs": fill_model.taker_rtt_ms,
+                    "makerLatencyMs": fill_model.maker_latency_ms,
+                    "makerFillRule": fill_model.maker_fill_rule.as_str(),
+                    "makerDepthShareBps": fill_model.maker_depth_share_bps,
+                },
                 "accountId": account,
                 "summary": summary,
+                "executionSummary": {
+                    "totalClosedLegs": trades.len(),
+                    "mergeLegs": merge_legs,
+                    "nonMergeLegs": non_merge_legs,
+                    "estimatedEntryCycles": estimated_entry_cycles,
+                    "uniqueRounds": unique_rounds.len(),
+                },
                 "accounts": accounts,
                 "strategyStats": strategy_stats,
                 "riskConfig": risk_config,

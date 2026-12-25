@@ -43,19 +43,11 @@ impl Core {
         if loaded.is_empty() {
             return 0;
         }
-        let live: Vec<crate::model::TrackedOrder> =
-            loaded.into_iter().filter(|o| o.status.is_live()).collect();
-        let n = live.len();
-        self.ome.restore(live.clone());
-        // The restored orders keep their ORIGINAL ids and stay in the OME
-        // registry, while a fresh process's id counter starts at 1. Without
-        // this, the first new placements walk straight into the restored ids
-        // and the dedup guard refuses the collision — production saw
-        // `order already registered: dry_6` right after a restart that
-        // recovered one live order. Same rule the position recovery already
-        // applies (advance `next_id` past the restored ids).
+        // Advance `next_id` past ALL loaded orders (including terminal rows)
+        // before filtering to `live`, so a restart with zero live orders never
+        // resets `next_id = 1` and collides with historical `applied-fills.jsonl`.
         let mut max_restored: Option<u64> = None;
-        for o in &live {
+        for o in &loaded {
             if let Some((_, n)) = o.order_id.rsplit_once('_')
                 && let Ok(v) = n.parse::<u64>()
             {
@@ -67,13 +59,12 @@ impl Core {
         {
             self.next_id = max_id + 1;
         }
+        let live: Vec<crate::model::TrackedOrder> =
+            loaded.into_iter().filter(|o| o.status.is_live()).collect();
+        let n = live.len();
+        self.ome.restore(live.clone());
         db.compact(&live);
         if n > 0 {
-            // A re-adopted order still commits its unfilled notional. The local
-            // reservation table is empty on a fresh process, so without this the
-            // reserve gate would believe the whole balance is free and the next
-            // entries would over-commit against cash the venue has already
-            // spoken for (issue #181).
             let mut restored_notional = Decimal::ZERO;
             for o in &live {
                 if o.side != Side::Buy {
@@ -81,10 +72,16 @@ impl Core {
                 }
                 let remaining = (o.size - o.filled_size).max(Decimal::ZERO);
                 let notional = o.price * remaining;
-                // E28: the reservation re-commits cash in the ORDER'S OWN book —
-                // a restored order must never spend from another account.
                 if let Ok(l) = self.accounts.get_mut(&o.account_id) {
                     l.sync_buy_reservation(&o.order_id, notional);
+                }
+                if notional > Decimal::ZERO {
+                    let _ = self.virtual_accounts.reserve_batch(
+                        o.account_id.as_str(),
+                        &o.strategy,
+                        &[(o.internal_key.clone(), notional)],
+                        Decimal::ZERO,
+                    );
                 }
                 restored_notional += notional;
             }
@@ -479,6 +476,21 @@ impl Core {
     /// honestly — refused or failed is a log line, never a silent success — and it
     /// never aborts the round: the in-memory book stays the source of truth either
     /// way.
+    /// Synchronously persist open positions to both `position_db` and `store`
+    /// (bypassing `AsyncPersistWorker`), used on Live fill booking so a crash
+    /// right after `AppliedFillLog` cannot lose a newly opened real position.
+    pub(super) fn persist_positions_sync(&self) {
+        let positions = self.positions.open_positions();
+        if let Some((_streak, msg)) = crate::async_persist::write_positions_sync(
+            self.position_db.as_deref(),
+            self.store.as_deref(),
+            positions,
+            &self.persist_positions_failures,
+        ) {
+            self.emit_risk_alert(CoreErrorCode::Internal, msg);
+        }
+    }
+
     pub(super) fn persist_positions(&self) {
         let positions = self.positions.open_positions();
         if let Some(worker) = self.async_persist.as_ref() {

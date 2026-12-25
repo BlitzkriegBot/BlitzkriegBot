@@ -651,9 +651,15 @@ impl Core {
             // out (the clock is the caller's — the rule states a duration,
             // the kernel owns the time). Expired entries are dropped on
             // sight, and nothing about exits is slowed: only entries.
-            let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req);
-            if is_hedge_taker_rescue {
-                self.retire_resting_maker_for_hedge_rescue(&req, now_ms);
+            let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req, now_ms);
+            if is_hedge_taker_rescue && self.retire_resting_maker_for_hedge_rescue(&req, now_ms) {
+                tracing::info!(
+                    target: "strategy",
+                    strategy = %name,
+                    token = %req.token_id,
+                    "hedge taker rescue waiting for resting maker cancel ack before placing"
+                );
+                continue;
             }
             if !is_hedge_taker_rescue
                 && let Some(&until) = self.policy_cooldowns.get(req.account_id.as_str())
@@ -1491,9 +1497,15 @@ impl Core {
         let mut cycle_placed: HashMap<(String, bool), u32> = HashMap::new();
         for (token, mut req) in tokens {
             let name = req.strategy.clone();
-            let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req);
-            if is_hedge_taker_rescue {
-                self.retire_resting_maker_for_hedge_rescue(&req, now_ms);
+            let is_hedge_taker_rescue = self.is_hedge_taker_rescue(&req, now_ms);
+            if is_hedge_taker_rescue && self.retire_resting_maker_for_hedge_rescue(&req, now_ms) {
+                tracing::info!(
+                    target: "strategy",
+                    strategy = %name,
+                    token = %req.token_id,
+                    "hedge taker rescue waiting for resting maker cancel ack before placing"
+                );
+                continue;
             }
             let req_is_hedge = crate::position::is_hedge_strategy(&req.strategy);
             let already_placed = cycle_placed

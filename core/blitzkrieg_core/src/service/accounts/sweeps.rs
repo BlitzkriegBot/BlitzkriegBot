@@ -20,21 +20,24 @@ impl Core {
         // rides the grid resolves eff == cfg here, byte-for-byte the old
         // filter. The expired ids are collected BEFORE the mutation pass (the
         // market lookup reads the engine).
-        let mut expired: Vec<(String, i64, bool)> = Vec::new();
+        let mut expired: Vec<(String, i64, bool, bool, i64)> = Vec::new();
         for o in self.ome.live_orders() {
             if o.round_slot <= 0 {
                 continue;
             }
             let eff = self.order_eff_round_sec(o.account_id.as_str(), o);
             if eff > 0 && now_ms >= crate::round_id::round_end_ms(o.round_slot, eff) {
-                expired.push((o.order_id.clone(), eff, o.venue_order_id.is_some()));
+                expired.push((
+                    o.order_id.clone(),
+                    eff,
+                    o.venue_order_id.is_some(),
+                    o.place_uncertain,
+                    o.submitted_at_ms,
+                ));
             }
         }
         let live_mode = !self.config.mode.settles_locally();
-        for (id, eff, has_venue_id) in expired {
-            // Segment 2 of the wiring template: the lazy idempotent stamp —
-            // a `0` family is written once from the resolution the expiry
-            // judgment just made; a non-0 stamp is never touched.
+        for (id, eff, has_venue_id, place_uncertain, submitted_at_ms) in expired {
             self.ome.backfill_round_duration(&id, eff);
             if live_mode && has_venue_id {
                 // In live mode, keep cash/virtual reservations locked until
@@ -48,6 +51,20 @@ impl Core {
                         "expiry sweep live cancel failed (reservations kept locked)"
                     );
                 }
+            } else if live_mode
+                && (place_uncertain || now_ms.saturating_sub(submitted_at_ms) < 60_000)
+            {
+                // In live mode, an unbound order (`venue_order_id == None`)
+                // whose POST is still in flight or timed out (`place_uncertain`)
+                // must NOT be force-closed here: releasing its cash early lets
+                // a subsequent `bind_venue` attach a live exchange order onto a
+                // ForceClosed row while its cash was already re-spent. Let
+                // `resolve_place_timeouts` / reconcile decide once outcome is known.
+                tracing::debug!(
+                    order = %id,
+                    place_uncertain,
+                    "expiry sweep deferred unbound live order until place outcome or reconcile settles"
+                );
             } else {
                 self.force_close_order(&id, now_ms, "round expired").ok();
             }
@@ -958,40 +975,18 @@ impl Core {
                 return Err(e);
             }
         }
-        if order.side == Side::Buy
-            && let Ok(l) = self.accounts.get_mut(&order.account_id)
-        {
-            let released = l.release(id);
-            // The released notional must equal the order's outstanding
-            // commitment; over-release creates cash, under-release leaves a
-            // stray hold the audit halts on.
-            let remaining = (order.size - order.filled_size).max(Decimal::ZERO);
-            let expected = order.price.checked_mul(remaining).ok_or_else(|| {
-                CoreError::new(
-                    CoreErrorCode::InvalidParams,
-                    format!("order {id} reservation notional overflow"),
-                )
-            })?;
-            if released != expected {
-                return Err(CoreError::new(
-                    CoreErrorCode::InvalidParams,
-                    format!(
-                        "order {id} release mismatch: ledger released {released}, outstanding commitment {expected}"
-                    ),
-                ));
-            }
-        }
-        // E-VA: expiry/force-close releases the virtual hold too.
-        self.virtual_release_order(&order);
-        // Evidence is written together with the terminal status transition.
+        // Pre-flight exact reservation match BEFORE mutating OME or ledger so
+        // a mismatch or failed terminal transition never releases cash while
+        // leaving the order live.
+        self.ensure_release_exact(&order)?;
         self.ome.mark_terminal_with_evidence(
             id,
             OrderStatus::ForceClosed,
             crate::model::TerminalEvidenceSource::KernelForcedClose,
             now_ms,
         )?;
-        // RFC 568 阶段一：死亡事实（过期强平）喂配对簿。
-        self.pair_on_order_event(&order.internal_key, Decimal::ZERO, true);
+        self.clear_pending_escalation(id);
+        self.release_order_bookkeeping(&order, was_live, "force close")?;
         if let Some(engine) = self.engine.as_mut() {
             engine.release_pending_token_for_strategy(
                 order.account_id.as_str(),

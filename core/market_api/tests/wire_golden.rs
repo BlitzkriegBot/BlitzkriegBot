@@ -419,8 +419,10 @@ fn reconcile_and_self_check_golden() {
             account: None,
 
             venue_fee_usd: None,
+            status: None,
         }],
         now_ms: TS,
+        trades_degraded: false,
     };
     // VenueTradeInfo's size/price carry #[serde(with = "decimal")] → numbers.
     assert_round_trip(

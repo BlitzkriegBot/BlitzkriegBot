@@ -215,6 +215,7 @@ pub(crate) type EscalationTarget = (
     String,
     Side,
     Decimal,
+    Decimal,
     String,
     String,
     String,

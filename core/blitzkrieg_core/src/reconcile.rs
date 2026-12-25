@@ -48,6 +48,19 @@ pub fn reconcile_scoped(
     snap: &VenueSnapshot,
     skip: &std::collections::HashSet<OrderId>,
 ) -> CoreResult<ReconcileReport> {
+    reconcile_scoped_with_health(core, snap, skip, false)
+}
+
+/// [`reconcile_scoped`] carrying whether the venue's trade-history endpoint
+/// degraded (`trades_degraded = true`). When degraded, ghost force-closing is
+/// suppressed so orders that actually filled during the 5xx window are never
+/// prematurely force-closed.
+pub fn reconcile_scoped_with_health(
+    core: &mut Core,
+    snap: &VenueSnapshot,
+    skip: &std::collections::HashSet<OrderId>,
+    trades_degraded: bool,
+) -> CoreResult<ReconcileReport> {
     let mut report = ReconcileReport::default();
     fills::repair_missed_fills(&mut core.ome, snap, &mut report)?;
     // Apply ledger and position effects for gap fills before ghost detection
@@ -63,6 +76,6 @@ pub fn reconcile_scoped(
     for gap in gaps {
         core.apply_delta_effects(gap, snap.now_ms);
     }
-    ghosts::detect_ghosts(core, snap, skip, &mut report)?;
+    ghosts::detect_ghosts(core, snap, skip, trades_degraded, &mut report)?;
     Ok(report)
 }

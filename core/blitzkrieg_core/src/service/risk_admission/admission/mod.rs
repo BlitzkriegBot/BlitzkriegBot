@@ -241,8 +241,7 @@ impl Core {
     /// ledger. The call convention, the order and the semantics of every
     /// existing gate are untouched.
     pub(crate) fn refuse_unsubscribed_duration(&self, req: &OrderRequest) -> CoreResult<()> {
-        // The #174 hatch: closing intents are never family-gated.
-        if crate::risk::is_close_intent(&req.internal_key) {
+        if crate::risk::is_close_order(req) {
             return Ok(());
         }
         let subs = self.account_duration_subscriptions(&req.account_id);
@@ -281,7 +280,7 @@ impl Core {
     /// `AccountLimit`. Close intents are always exempt, and an empty
     /// `Account::assets` (or blank `req.asset`) means unrestricted.
     pub(crate) fn refuse_unsubscribed_asset(&self, req: &OrderRequest) -> CoreResult<()> {
-        if crate::risk::is_close_intent(&req.internal_key) {
+        if crate::risk::is_close_order(req) {
             return Ok(());
         }
         let Some(account) = self.accounts.account(&req.account_id) else {
@@ -390,7 +389,7 @@ impl Core {
         now_ms: i64,
     ) -> CoreResult<()> {
         if req.side == Side::Buy
-            && !crate::risk::is_close_intent(&req.internal_key)
+            && !crate::risk::is_close_order(req)
             && let Some(reason) = self.maintenance_guard.blocks_new_entries(now_ms)
         {
             return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
@@ -405,19 +404,9 @@ impl Core {
         now_ms: i64,
         entry_gates: bool,
     ) -> CoreResult<PlaceOutcome> {
-        // #177 second layer, first enforcement point: a read-only core does not
-        // EXECUTE, and execution starts here. Refusing before `reserve` /
-        // `ome.submit` is what keeps read-only free of side effects — an order
-        // registered and then rejected would still write a row into the shared
-        // order log (a persistent write in the very mode that must not write),
-        // and an engine-driven intent in read-only mode would do that every
-        // tick. The IPC gate refuses these verbs already; this guard is the
-        // kernel-side fact for callers that never pass the gate (the strategy
-        // engine's `Core::place`, an in-process embedder).
-        let ctx = self.build_admission_context(&req, entry_gates);
-        let track_entry = ctx.entry_gates
-            && !ctx.is_hedge_taker_rescue
-            && !crate::risk::is_close_intent(&req.internal_key);
+        let ctx = self.build_admission_context(&req, entry_gates, now_ms);
+        let track_entry =
+            ctx.entry_gates && !ctx.is_hedge_taker_rescue && !crate::risk::is_close_order(&req);
         if track_entry {
             self.stats.funnel.entry_attempts += 1;
         }

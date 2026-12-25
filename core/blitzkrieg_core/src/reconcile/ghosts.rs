@@ -22,8 +22,15 @@ pub(super) fn detect_ghosts(
     core: &mut Core,
     snap: &VenueSnapshot,
     skip: &std::collections::HashSet<OrderId>,
+    trades_degraded: bool,
     report: &mut ReconcileReport,
 ) -> CoreResult<()> {
+    if trades_degraded {
+        tracing::warn!(
+            "reconcile ghost sweep skipped: venue trade history degraded (5xx); keeping live orders intact until trades recover"
+        );
+        return Ok(());
+    }
     let open: std::collections::HashSet<&str> =
         snap.open_order_ids.iter().map(String::as_str).collect();
     let candidates: Vec<(OrderId, Option<OrderId>)> = core
@@ -33,16 +40,20 @@ pub(super) fn detect_ghosts(
         .map(|o| (o.order_id.clone(), o.venue_order_id.clone()))
         .collect();
 
-    // Guard against degraded/truncated empty venue snapshots:
-    // - When >= 2 venue-backed live orders exist locally yet the snapshot reports
-    //   zero open orders AND zero trades, skip mass ghost-cancellation.
-    // - In Live mode, also protect a single newly-submitted unfilled resting order
-    //   (common on small/serial accounts) against transient post-submit REST
-    //   indexing lag returning an empty snapshot within 15s of submission.
-    let live_venue_orders = candidates
+    // Guard against degraded/truncated empty `/data/orders` snapshots.
+    // `/data/trades` carries 24h history so `snap.trades` is normally non-empty
+    // in production; check whether ANY of our currently live venue orders
+    // traded in this snapshot instead of checking `snap.trades.is_empty()`.
+    let live_venue_ids: std::collections::HashSet<&str> = candidates
         .iter()
-        .filter(|(cid, vid)| !skip.contains(cid) && vid.is_some())
-        .count();
+        .filter(|(cid, _)| !skip.contains(cid))
+        .filter_map(|(_, vid)| vid.as_deref())
+        .collect();
+    let live_venue_orders = live_venue_ids.len();
+    let any_live_order_in_trades = snap
+        .trades
+        .iter()
+        .any(|t| live_venue_ids.contains(t.venue_order_id.as_str()));
     let single_live_order_in_grace = core.config().mode == Mode::Live
         && live_venue_orders == 1
         && candidates
@@ -55,30 +66,26 @@ pub(super) fn detect_ghosts(
                 })
             });
     if open.is_empty()
-        && snap.trades.is_empty()
+        && !any_live_order_in_trades
         && (live_venue_orders >= 2 || single_live_order_in_grace)
     {
         tracing::warn!(
             live_venue_orders,
-            "reconcile ghost sweep skipped: venue returned empty open_order_ids and trades while live venue order(s) exist"
+            "reconcile ghost sweep skipped: venue returned empty open_order_ids with no matching live-order fills"
         );
         return Ok(());
     }
 
     for (core_id, venue_id) in candidates {
         if skip.contains(&core_id) {
-            // Another venue's executor owns this order: this snapshot cannot
-            // speak for it (its own sweep decides).
             continue;
         }
         let Some(venue_id) = venue_id else {
-            // Dry orders have no venue id; never touch them from a venue snapshot.
             continue;
         };
         if open.contains(venue_id.as_str()) {
-            continue; // venue still has it open — fine
+            continue;
         }
-        // Gone from the venue. Refresh: a fill may have completed it in step 1.
         let fresh_status = core
             .ome
             .get(&core_id)
@@ -86,17 +93,6 @@ pub(super) fn detect_ghosts(
         match fresh_status {
             Some((status, filled, size)) if status == OrderStatus::Filled || filled >= size => {
                 if status != OrderStatus::Filled {
-                    // Venue reports a full fill the OME hasn't absorbed yet.
-                    // #184: stamp with `VenueFill` evidence and release with
-                    // `?` — FAIL-CLOSED. The old `let _ =` here could leave a
-                    // terminal `Filled` row whose reservation was never
-                    // released (a stray hold the audit halts on).
-                    //
-                    // The release is PRE-FLIGHTED first (`ensure_release_exact`):
-                    // if the book disagrees with the order's commitment, the
-                    // sweep aborts with the order still live and the next pass
-                    // retries the whole transition — never a half-completed
-                    // pair (terminal row / un-released hold).
                     let order = core
                         .ome
                         .get(&core_id)
@@ -113,24 +109,31 @@ pub(super) fn detect_ghosts(
                         snap.now_ms,
                     )?;
                     core.release_order_bookkeeping(&order, was_live, "reconcile")?;
+                    core.clear_pending_escalation(&core_id);
                 }
                 report.actions.push(ReconcileAction::MarkedFilled {
                     core_order_id: core_id,
                 });
             }
             Some((_, filled, _)) if filled > Decimal::ZERO => {
-                // Partial fill but the venue dropped the order. The snapshot
-                // proves the venue no longer holds it, so the withdrawal the
-                // kernel wanted has taken effect — that absence IS the
-                // evidence. Stamp first, release second (#184); the old shape
-                // routed this through `Core::cancel`, whose new semantics
-                // correctly refuse to terminalise without an ack, so the two
-                // had to be separated.
                 let order = core
                     .ome
                     .get(&core_id)
                     .cloned()
                     .expect("ghost order just observed live");
+                // Guard partially-filled live orders against transient REST
+                // indexing lag with the same 10s grace window unless we
+                // explicitly requested cancellation.
+                if core.config().mode == Mode::Live
+                    && !order.cancel_requested
+                    && snap.now_ms.saturating_sub(order.submitted_at_ms) < 10_000
+                {
+                    continue;
+                }
+                if core.config().mode == Mode::Live && !order.cancel_requested {
+                    let venue = core.execution_venue_of(order.account_id.as_str(), &order.token_id);
+                    let _ = core.queue_venue_cancel(venue, venue_id.clone());
+                }
                 core.ensure_release_exact(&order)?;
                 let was_live = order.status.is_live();
                 core.ome.mark_terminal_with_evidence(
@@ -142,6 +145,7 @@ pub(super) fn detect_ghosts(
                     snap.now_ms,
                 )?;
                 core.release_order_bookkeeping(&order, was_live, "reconcile")?;
+                core.clear_pending_escalation(&core_id);
                 core.emit_order(&core_id);
                 report.actions.push(ReconcileAction::MarkedCancelled {
                     core_order_id: core_id,
@@ -156,25 +160,25 @@ pub(super) fn detect_ghosts(
                 if snap.now_ms - submitted_at_ms < 10_000 {
                     continue;
                 }
-                // A ghost: the venue has neither the order nor any fill for it.
-                // #457 + #184: the kernel is closing an order nobody else
-                // closed — `ForceClosed` with `ReconciledGhost` evidence (no
-                // venue receipt is claimed). The sweep's MarkedForceClosed arm
-                // runs the release with `?` exactly once, so the release is
-                // pre-flighted here first: a book that disagrees aborts with
-                // the order still live rather than half-completing the pair.
                 let order = core
                     .ome
                     .get(&core_id)
                     .cloned()
                     .expect("ghost order just observed live");
+                if core.config().mode == Mode::Live && !order.cancel_requested {
+                    let venue = core.execution_venue_of(order.account_id.as_str(), &order.token_id);
+                    let _ = core.queue_venue_cancel(venue, venue_id.clone());
+                }
                 core.ensure_release_exact(&order)?;
+                let was_live = order.status.is_live();
                 core.ome.mark_terminal_with_evidence(
                     &core_id,
                     OrderStatus::ForceClosed,
                     crate::model::TerminalEvidenceSource::ReconciledGhost,
                     snap.now_ms,
                 )?;
+                core.release_order_bookkeeping(&order, was_live, "reconcile")?;
+                core.clear_pending_escalation(&core_id);
                 report.suspect_ghost_ids.push(core_id.clone());
                 report.actions.push(ReconcileAction::MarkedForceClosed {
                     core_order_id: core_id,

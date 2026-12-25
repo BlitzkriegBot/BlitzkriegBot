@@ -1271,24 +1271,59 @@ impl MarketHost for CoreHost {
             // and then a trade the plugin did not attribute itself stays
             // unattributed: the fold parks it instead of picking a book.
             let cash_owner = c.account_owning_venue_cash(&venue);
-            // Trades for KNOWN orders go through the OME reconcile; trades for
-            // orders the core never issued (manual closes on the venue) ride
-            // through as well — the core folds them into the position book, by
-            // (account, token), instead of dropping them (the ghost-position
-            // bug).
-            let snap = snapshot_from_api(&snapshot, cash_owner.as_ref());
+            // Route any `FillStatus::Failed` trades from REST `/data/trades`
+            // through `ingest_fill` so provisional fills whose User-WS revert
+            // was missed are rolled back cleanly.
+            for t in snapshot
+                .trades
+                .iter()
+                .filter(|t| t.status == Some(m::FillStatus::Failed))
+            {
+                if let Some(core_id) = c.core_id_for_venue(&t.venue_order_id) {
+                    let account_id = c
+                        .ome()
+                        .get(&core_id)
+                        .map(|o| o.account_id.clone())
+                        .or_else(|| t.account.clone())
+                        .or_else(|| cash_owner.clone())
+                        .unwrap_or_else(m::default_account_id);
+                    let fill = m::Fill {
+                        order_id: core_id,
+                        trade_id: (!t.trade_id.is_empty()).then(|| t.trade_id.clone()),
+                        token_id: t.token_id.clone(),
+                        account_id,
+                        side: t.side,
+                        price: t.price,
+                        size: t.size,
+                        status: m::FillStatus::Failed,
+                        ts_ms: t.ts_ms,
+                        tx_hash: t.tx_hash.clone(),
+                        maker: t.maker,
+                        venue_fee_usd: t.venue_fee_usd,
+                    };
+                    if let Err(e) = c.ingest_fill(fill, snapshot.now_ms) {
+                        c.emit_error(e);
+                    }
+                }
+            }
+            let mut filtered_api = snapshot.clone();
+            filtered_api
+                .trades
+                .retain(|t| t.status != Some(m::FillStatus::Failed));
+            let snap = snapshot_from_api(&filtered_api, cash_owner.as_ref());
             let tracked = snap
                 .trades
                 .iter()
                 .filter(|t| c.core_id_for_venue(&t.venue_order_id).is_some())
                 .count();
             eprintln!(
-                "core: reconcile: trades={} tracked={} untracked/manual={}",
+                "core: reconcile: trades={} tracked={} untracked/manual={} degraded={}",
                 snap.trades.len(),
                 tracked,
-                snap.trades.len() - tracked
+                snap.trades.len() - tracked,
+                snapshot.trades_degraded,
             );
-            match c.reconcile_for_venue(snap, &venue) {
+            match c.reconcile_for_venue_with_health(snap, &venue, snapshot.trades_degraded) {
                 Ok(report) => {
                     for a in &report.actions {
                         eprintln!("core: reconcile action: {a:?}");

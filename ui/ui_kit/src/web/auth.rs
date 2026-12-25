@@ -590,7 +590,7 @@ impl WebServer {
         // exists" was never true for them. Every state-changing route is a
         // POST; on this surface all of them are refused at the gate.
         if !self.auth_required && self.panel_user.is_none() {
-            if req.method == "POST" {
+            if req.method == "POST" || req.path() == "/api/command" {
                 return 403;
             }
             return 200;

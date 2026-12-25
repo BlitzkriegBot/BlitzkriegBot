@@ -553,3 +553,57 @@ fn unfreeze_does_not_emit_risk_rejected_alert() {
         "unfreeze must not emit RiskRejected: {codes:?}"
     );
 }
+
+#[test]
+fn expired_timed_gate_never_blocks_subsequent_gates() {
+    let mut c = core();
+    let t0 = 1_700_000_000_000;
+    let expires = t0 + 60_000;
+    assert!(c.set_account_gate(
+        "default",
+        "daily loss cap".into(),
+        GateReason::DailyLoss,
+        Some(expires),
+        "risk",
+        t0,
+        None,
+    ));
+    // Once the timed gate has expired (`now_ms >= expires`), BOTH lower-priority
+    // (`VenueRejection`) and higher-priority (`Manual`) gates must be writable.
+    assert!(
+        c.set_account_gate(
+            "default",
+            "venue rejecting".into(),
+            GateReason::VenueRejection,
+            None,
+            "auto",
+            expires + 1_000,
+            Some("polymarket"),
+        ),
+        "expired DailyLoss must not swallow subsequent VenueRejection gate"
+    );
+    assert!(
+        c.set_account_gate(
+            "default",
+            "operator freeze".into(),
+            GateReason::Manual,
+            None,
+            "operator",
+            expires + 2_000,
+            None,
+        ),
+        "Manual gate must override VenueRejection after expired gate"
+    );
+}
+
+#[test]
+fn forged_buy_with_exit_prefix_cannot_bypass_kill_switch() {
+    let mut c = core();
+    c.freeze_account_manual("default", "manual pause".into());
+    let mut forged_buy = close_req("flatten:forged");
+    forged_buy.side = Side::Buy;
+    let err = c
+        .place(forged_buy, 0, now_ms())
+        .expect_err("Side::Buy with flatten: prefix must NOT bypass manual account freeze");
+    assert_eq!(err.code, blitzkrieg_market_api::CoreErrorCode::AccountLimit);
+}

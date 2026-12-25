@@ -27,14 +27,20 @@ pub(crate) const CANCEL_LATENCY_WARN_MS: u64 = 100;
 pub(crate) struct CancelIsolationGate {
     order_to_token: HashMap<String, String>,
     order_fifo: VecDeque<String>,
-    blocked_tokens: HashMap<String, i64>,
+    /// Per-token map of failed `venue_order_id -> blocked_until_ms`. Tracking
+    /// per order ensures a successful cancel of sibling `ord-2` on the same
+    /// token never clears the block held by failed `ord-1`.
+    blocked_tokens: HashMap<String, HashMap<String, i64>>,
     global_hold_this_tick: bool,
 }
 
 impl CancelIsolationGate {
     pub(crate) fn begin_tick(&mut self, now_ms: i64) {
         self.global_hold_this_tick = false;
-        self.blocked_tokens.retain(|_, until| *until > now_ms);
+        self.blocked_tokens.retain(|_, orders| {
+            orders.retain(|_, until| *until > now_ms);
+            !orders.is_empty()
+        });
     }
 
     pub(crate) fn register_placed(&mut self, venue_order_id: &str, token_id: &str) {
@@ -56,15 +62,20 @@ impl CancelIsolationGate {
     }
 
     pub(crate) fn record_cancel_ok(&mut self, venue_order_id: &str) {
-        if let Some(token_id) = self.order_to_token.remove(venue_order_id) {
-            self.blocked_tokens.remove(&token_id);
+        if let Some(token_id) = self.order_to_token.remove(venue_order_id)
+            && let Some(orders) = self.blocked_tokens.get_mut(&token_id)
+        {
+            orders.remove(venue_order_id);
+            if orders.is_empty() {
+                self.blocked_tokens.remove(&token_id);
+            }
         }
     }
 
     pub(crate) fn record_cancel_failed(&mut self, venue_order_id: &str, now_ms: i64) {
         if let Some(token_id) = self.order_to_token.get(venue_order_id).cloned() {
-            self.blocked_tokens.insert(
-                token_id,
+            self.blocked_tokens.entry(token_id).or_default().insert(
+                venue_order_id.to_string(),
                 now_ms.saturating_add(CANCEL_ISOLATION_COOLDOWN_MS),
             );
         } else {
@@ -82,7 +93,7 @@ impl CancelIsolationGate {
         }
         self.blocked_tokens
             .get(token_id)
-            .is_some_and(|until| *until > now_ms)
+            .is_some_and(|orders| orders.values().any(|until| *until > now_ms))
     }
 }
 
@@ -163,6 +174,28 @@ mod tests {
         assert!(gate.is_token_blocked("tok-a", 3_000 + CANCEL_ISOLATION_COOLDOWN_MS - 1));
         gate.begin_tick(3_000 + CANCEL_ISOLATION_COOLDOWN_MS);
         assert!(!gate.is_token_blocked("tok-a", 3_000 + CANCEL_ISOLATION_COOLDOWN_MS));
+    }
+
+    #[test]
+    fn cancel_ok_on_sibling_order_does_not_clear_failed_order_on_same_token() {
+        let mut gate = CancelIsolationGate::default();
+        gate.register_placed("ord-1", "tok-a");
+        gate.register_placed("ord-2", "tok-a");
+
+        gate.begin_tick(5_000);
+        gate.record_cancel_failed("ord-1", 5_000);
+        assert!(gate.is_token_blocked("tok-a", 5_000));
+
+        // Sibling ord-2 succeeding must NOT unlock tok-a while ord-1 is still failed.
+        gate.record_cancel_ok("ord-2");
+        assert!(
+            gate.is_token_blocked("tok-a", 5_000),
+            "tok-a must stay blocked until ord-1 itself cancels or expires"
+        );
+
+        // Once ord-1 itself cancels cleanly, tok-a unlocks.
+        gate.record_cancel_ok("ord-1");
+        assert!(!gate.is_token_blocked("tok-a", 5_000));
     }
 
     #[test]

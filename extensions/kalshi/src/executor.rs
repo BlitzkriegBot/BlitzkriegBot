@@ -173,6 +173,7 @@ fn to_venue_trade(fill: &crate::rest::KalshiFill) -> Option<VenueTradeInfo> {
         // by the venue's cash owner or parks it for reconciliation.
         account: None,
         venue_fee_usd: Some(kalshi_taker_fee_usd(prob, size)),
+        status: None,
     })
 }
 
@@ -517,6 +518,7 @@ async fn sweep(
         open_order_ids: open.iter().map(|o| o.order_id.clone()).collect(),
         trades: trades.clone(),
         now_ms: now_ms(),
+        trades_degraded: false,
     };
     host.on_reconcile(snapshot).await;
     for trade in &trades {

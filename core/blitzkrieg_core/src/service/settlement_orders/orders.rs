@@ -697,16 +697,17 @@ impl Core {
     /// same idempotent ledger + OME path the dry matcher uses, then project the
     /// resulting delta onto the position book.
     pub fn ingest_fill(&mut self, fill: Fill, now_ms: i64) -> CoreResult<()> {
+        let fill_side = fill.side;
+        let fill_size = fill.size;
+        let fill_price = fill.price;
+        let fill_status = fill.status;
+        let fill_trade_id = fill.trade_id.clone();
+        let fill_maker = fill.maker;
         let order_before = self
             .ome
             .get(&fill.order_id)
             .map(|o| (o.status, o.venue_order_id.clone()));
         let outcome = self.ome.apply_fill_report(fill, now_ms)?;
-        // #184: a fill that completed the order is terminal, and the proof is
-        // the fill itself. `record_delta` attaches `VenueFill` when the order
-        // carries a venue id; a DRY order has no venue, so its completion is a
-        // simulation and must be labelled as one — never as a venue receipt
-        // (R7.1 L2).
         if let Some((_, venue_id)) = order_before
             && venue_id.is_none()
             && let Some(d) = outcome.delta.as_ref()
@@ -722,7 +723,76 @@ impl Core {
                 now_ms,
             )?;
         }
+        // In Live mode, Polymarket FAK BUY price improvement can deliver more
+        // real on-chain shares than `order.size`. OME caps `filled_size` at
+        // `order.size` and emits `LateFill { overfill: true }`; book the
+        // uncapped excess shares into PositionManager + cash ledger so real
+        // on-chain inventory is never stranded outside stop-loss or redemption.
+        let live_overfill_delta = if !self.config.mode.settles_locally()
+            && fill_side == Side::Buy
+            && fill_status != FillStatus::Failed
+            && outcome.late_fill.as_ref().is_some_and(|l| l.overfill)
+        {
+            let booked = outcome
+                .delta
+                .as_ref()
+                .map(|d| d.delta)
+                .unwrap_or(Decimal::ZERO);
+            let excess = (fill_size - booked).max(Decimal::ZERO);
+            let order_id = outcome
+                .late_fill
+                .as_ref()
+                .map(|l| l.order_id.clone())
+                .unwrap_or_default();
+            if excess > Decimal::ZERO
+                && let Some(o) = self.ome.get(&order_id).cloned()
+            {
+                let role = match fill_maker {
+                    Some(true) => OrderRole::Maker,
+                    Some(false) => OrderRole::Taker,
+                    None => {
+                        if o.mode == FillPolicy::Taker {
+                            OrderRole::Taker
+                        } else {
+                            OrderRole::Maker
+                        }
+                    }
+                };
+                Some(crate::ome::FillDelta {
+                    order_id: o.order_id,
+                    token_id: o.token_id,
+                    account_id: o.account_id,
+                    side: Side::Buy,
+                    delta: excess,
+                    price: fill_price,
+                    cumulative: o.filled_size + excess,
+                    strategy: o.strategy,
+                    asset: o.asset,
+                    direction: o.direction,
+                    condition_id: o.condition_id,
+                    round_slot: o.round_slot,
+                    mode: o.mode,
+                    role,
+                    venue_fee_usd: None,
+                    limit_price: Decimal::ZERO,
+                    trade_id: fill_trade_id.unwrap_or_default(),
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         self.report_fill_outcome(outcome, now_ms);
+        if let Some(excess_delta) = live_overfill_delta {
+            tracing::warn!(
+                order = %excess_delta.order_id,
+                excess_shares = %excess_delta.delta,
+                price = %excess_delta.price,
+                "live BUY overfill excess booked into position book and cash ledger"
+            );
+            self.apply_delta_effects(excess_delta, now_ms);
+        }
         Ok(())
     }
 
@@ -1009,6 +1079,18 @@ impl Core {
         // fill is dropped rather than silently minting an implicit book
         // (reverse acceptance C) — the position projection and the event
         // emission below are skipped with it.
+        let rollback_fee_usd = if d.delta < Decimal::ZERO && !d.role.is_maker() {
+            if let Some(vf) = d.venue_fee_usd.filter(|v| *v >= Decimal::ZERO) {
+                vf
+            } else {
+                self.live_taker_fee_pct(px)
+                    .checked_div(Decimal::ONE_HUNDRED)
+                    .and_then(|rate| rate.checked_mul(-notional))
+                    .unwrap_or(Decimal::ZERO)
+            }
+        } else {
+            Decimal::ZERO
+        };
         let Ok(ledger) = self.accounts.get_mut(&d.account_id) else {
             tracing::error!(
                 order = %d.order_id,
@@ -1057,15 +1139,20 @@ impl Core {
                 self.stats.modeled_maker_rebate_usd += maker_rebate_usd;
             }
         } else {
-            // Rollback/correction: revert the cash with no fee.
+            // Rollback/correction: revert both cash notional and any taker fee
+            // that was charged on the reverted fill.
             match d.side {
                 Side::Buy => {
                     ledger.settle_sell_fill(-notional, Decimal::ZERO);
+                    if rollback_fee_usd > Decimal::ZERO {
+                        ledger.credit_cashflow(rollback_fee_usd, "failed_fill_fee_refund");
+                    }
                 }
-                // A reversed SELL gives the cash back to the venue; no reservation
-                // is involved (SELLs never reserve), so the release is zero.
                 Side::Sell => {
                     ledger.settle_buy_fill(&d.order_id, -notional, Decimal::ZERO);
+                    if rollback_fee_usd > Decimal::ZERO {
+                        ledger.credit_cashflow(rollback_fee_usd, "failed_fill_fee_refund");
+                    }
                 }
             }
         }
@@ -1108,6 +1195,12 @@ impl Core {
             }
         }
         self.project_fill_delta(&d, fee_usd, maker_rebate_usd, now_ms);
+        // In Live mode, persist positions synchronously after every fill so a
+        // crash/OOM right after `AppliedFillLog` sync-write cannot leave the
+        // trade_key recorded on disk without the corresponding position.
+        if !self.config.mode.settles_locally() {
+            self.persist_positions_sync();
+        }
         self.emit_fill(d);
     }
 

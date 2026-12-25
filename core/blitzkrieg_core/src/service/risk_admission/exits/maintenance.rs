@@ -451,6 +451,9 @@ impl Core {
                     let adverse_bid =
                         current_bid.is_some_and(|bid| entry_px - bid >= adverse_threshold);
                     let pair_cost = entry_px + opp_ask;
+                    if pair_cost > crate::exit_policy::DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST {
+                        continue;
+                    }
                     let confirmed_adverse = (adverse_bid && pair_cost >= pair_cost_threshold)
                         || pair_cost >= severe_pair_cost_threshold;
                     if !confirmed_adverse {
@@ -483,7 +486,15 @@ impl Core {
                 }
 
                 for (req, entry_px, opp_ask, age_ms) in rescues {
-                    self.retire_resting_maker_for_hedge_rescue(&req, now_ms);
+                    if self.retire_resting_maker_for_hedge_rescue(&req, now_ms) {
+                        tracing::info!(
+                            asset = %req.asset,
+                            strategy = %req.strategy,
+                            token = %req.token_id,
+                            "hedge_regime_early_rescue: waiting for resting maker cancel ack before placing taker rescue"
+                        );
+                        continue;
+                    }
                     match self.place(req.clone(), 0, now_ms) {
                         Ok((order_id, status)) => {
                             let msg = format!(
@@ -918,6 +929,7 @@ impl Core {
                 (
                     o.order_id.clone(),
                     o.side,
+                    o.price,
                     o.size - o.filled_size,
                     o.token_id.clone(),
                     o.condition_id.clone(),
@@ -950,6 +962,7 @@ impl Core {
         for (
             id,
             side,
+            orig_price,
             remaining,
             token,
             condition,
@@ -966,15 +979,25 @@ impl Core {
                 continue;
             }
             // Reprice the taker leg from the CURRENT book before touching the
-            // maker: the resting limit is a passive price — a live FOK stated
-            // there would be killed, so escalating to it just moves the
-            // failure. If the book cannot cover the remaining size even at
-            // the extreme of the grid, leave the maker resting and re-arm the
-            // clock: no venue traffic, the entry intent stays alive.
-            let cap = if side == Side::Buy {
-                Decimal::new(99, 2)
+            // maker. Close legs retain full sweep range so exits are never
+            // trapped, while opening entries bound chase slippage in Live mode
+            // (or whenever `max_slippage_tolerance > 0` is configured) so a thin
+            // or dislocated book cannot sweep a live entry up to 0.99.
+            let configured_slip = self
+                .config
+                .effective_max_slippage_tolerance(account_id.as_str());
+            let entry_slip_cap = if configured_slip > Decimal::ZERO {
+                Some(configured_slip)
+            } else if self.config.mode == Mode::Live {
+                Some(Decimal::new(8, 2))
             } else {
-                Decimal::new(1, 2)
+                None
+            };
+            let cap = match (side, close_leg, entry_slip_cap) {
+                (Side::Buy, false, Some(slip)) => (orig_price + slip).min(Decimal::new(99, 2)),
+                (Side::Buy, _, _) => Decimal::new(99, 2),
+                (Side::Sell, false, Some(slip)) => (orig_price - slip).max(Decimal::new(1, 2)),
+                (Side::Sell, _, _) => Decimal::new(1, 2),
             };
             let Some((_, worst)) = self.marketable_walk(side, &token, remaining, cap, now_ms)
             else {
@@ -1057,7 +1080,7 @@ impl Core {
                     strategy = %req.strategy,
                     "escalation waiting for venue cancel ack before placing taker leg"
                 );
-                self.pending_escalations.insert(id.clone(), req);
+                self.pending_escalations.insert(id.clone(), (req, cap));
                 self.ome.set_escalation(&id, now_ms + timeout)?;
                 continue;
             }
@@ -1714,8 +1737,15 @@ impl Core {
                     }
                     let exec_px = if view.best_bid > Decimal::ZERO {
                         view.best_bid
+                    } else if partner_ask.is_some() {
+                        // Bid book is empty, but a live opposite ask exists so
+                        // `submit_exit_jobs` can route through synthetic 1:1
+                        // hedge exit without ever dumping at `$0.01`.
+                        judge_px.max(Decimal::new(5, 2))
                     } else {
-                        rust_decimal_macros::dec!(0.01)
+                        // Neither a resting bid nor a partner ask exists: do
+                        // not fire a blind `$0.01` FAK SELL into an empty book.
+                        continue;
                     };
                     tracing::warn!(
                         target: "exit",

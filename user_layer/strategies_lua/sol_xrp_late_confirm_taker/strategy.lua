@@ -171,6 +171,7 @@ end
 
 local slot_seen = nil
 local filled_cond = {}
+local attempt_cond = {}
 local spot_open = {}
 local spot_hist = {}
 
@@ -209,9 +210,12 @@ local function fmt_px(v)
     return string.format("%.2f", c)
 end
 
-local function marketable_taker_px(ba, px_max)
+local function marketable_taker_px(ba, px_max, slip_ticks)
     local ceil_c = math.ceil(ba * 100.0 - 1e-9) / 100.0
-    local lim = ceil_c + 0.01
+    local ticks = tonumber(slip_ticks) or 2
+    if ticks < 0 then ticks = 0 end
+    if ticks > 5 then ticks = 5 end
+    local lim = ceil_c + (ticks * 0.01)
     if lim > px_max then lim = px_max end
     if lim < 0.01 then lim = 0.01 end
     if lim > 0.99 then lim = 0.99 end
@@ -287,6 +291,7 @@ end
 local function reset_slot(slot)
     if slot_seen ~= slot then
         filled_cond = {}
+        attempt_cond = {}
         spot_open = {}
         slot_seen = slot
     end
@@ -333,6 +338,9 @@ function bk_evaluate()
     local thin_btc_align_bps = num_param(params, "thin_btc_align_bps", 6.0)
     local thin_px_min = num_param(params, "thin_px_min", 0.80)
     local thin_max_tl = int_param_num(params, "thin_max_tl", 90)
+    local taker_slip_ticks = int_param_num(params, "taker_slip_ticks", 2)
+    local retry_cooldown_ms = int_param_num(params, "retry_cooldown_ms", 4000)
+    local max_round_attempts = int_param_num(params, "max_round_attempts", 3)
 
     local markets = bk.markets()
     if markets == nil then return out end
@@ -345,8 +353,11 @@ function bk_evaluate()
     for _, market in ipairs(markets) do
         local asset = market.asset and string.upper(tostring(market.asset)) or nil
         local cid = market.condition_id
+        local att = cid ~= nil and attempt_cond[cid] or nil
+        local retry_ok = (att == nil)
+            or (att.count < max_round_attempts and (now_ms - att.last_ms) >= retry_cooldown_ms)
         if asset_allowed(asset, assets_csv) and cid ~= nil
-            and not filled_cond[cid] and not held_map[cid]
+            and not filled_cond[cid] and not held_map[cid] and retry_ok
         then
             local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0)
                 and ((market.expires_at_ms - now_ms) / 1000)
@@ -377,10 +388,13 @@ function bk_evaluate()
                                         local eff_max_tl = is_thin and math.min(max_tl, thin_max_tl) or max_tl
                                         local eff_btc_ok = (asset == "BTC") or (btc_sop == nil) or ((btc_sop * dir_sign) >= eff_btc)
                                         if abs_sop >= eff_sop and eff_btc_ok and m_tl <= eff_max_tl and ba >= eff_px_min and ba <= px_max then
-                                            filled_cond[cid] = true
+                                            attempt_cond[cid] = {
+                                                count = (att and att.count or 0) + 1,
+                                                last_ms = now_ms,
+                                            }
                                             out.entries[#out.entries + 1] = {
                                                 token = tok,
-                                                price = marketable_taker_px(ba, px_max),
+                                                price = marketable_taker_px(ba, px_max, taker_slip_ticks),
                                                 reason = "late-taker-sol-xrp",
                                             }
                                         end

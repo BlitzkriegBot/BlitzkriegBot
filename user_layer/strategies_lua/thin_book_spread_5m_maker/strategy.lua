@@ -181,6 +181,7 @@ end
 
 local slot_seen = nil
 local filled_cond = {}
+local attempt_cond = {}
 local spot_open = {}
 local spot_hist = {}
 local tok_mid_hist = {}
@@ -385,6 +386,7 @@ local function reset_slot(slot)
     if slot ~= slot_seen then
         slot_seen = slot
         filled_cond = {}
+        attempt_cond = {}
         spot_open = {}
         tok_mid_hist = {}
     end
@@ -435,6 +437,8 @@ function bk_evaluate()
     local trend_net_min = num_param(params, "trend_net_min", 0.03)
     local trend_eff_min = num_param(params, "trend_eff_min", 0.50)
     local min_book_samples = int_param_num(params, "min_book_samples", 3)
+    local retry_cooldown_ms = int_param_num(params, "retry_cooldown_ms", 6000)
+    local max_round_attempts = int_param_num(params, "max_round_attempts", 3)
 
     local markets = bk.markets()
     if markets == nil then return out end
@@ -455,8 +459,11 @@ function bk_evaluate()
     for _, market in ipairs(markets) do
         local asset = market.asset and string.upper(tostring(market.asset)) or nil
         local cid = market.condition_id
+        local att = cid ~= nil and attempt_cond[cid] or nil
+        local retry_ok = (att == nil)
+            or (att.count < max_round_attempts and (now_ms - att.last_ms) >= retry_cooldown_ms)
         if asset_allowed(asset, assets_csv) and cid ~= nil
-            and not filled_cond[cid] and not held_map[cid]
+            and not filled_cond[cid] and not held_map[cid] and retry_ok
         then
             local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0)
                 and ((market.expires_at_ms - now_ms) / 1000)
@@ -490,7 +497,10 @@ function bk_evaluate()
                                             local qpx = math.min(bb + 0.01, ba - 0.01)
                                             qpx = math.floor(qpx * 100.0 + 0.5) / 100.0
                                             if qpx < (ba - 1e-9) and qpx >= (px_min - 1e-9) and qpx <= (px_max + 1e-9) then
-                                                filled_cond[cid] = true
+                                                attempt_cond[cid] = {
+                                                    count = (att and att.count or 0) + 1,
+                                                    last_ms = now_ms,
+                                                }
                                                 out.entries[#out.entries + 1] = {
                                                     token = tok,
                                                     price = fmt_px(qpx),

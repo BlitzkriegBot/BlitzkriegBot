@@ -950,4 +950,93 @@ mod tests {
             .expect("the cooldown key is present");
         assert_eq!(update.cooldown_secs, None);
     }
+
+    #[tokio::test]
+    async fn core_emits_order_placed_and_position_closed_notifications() {
+        use crate::model::{FillPolicy, Mode, OrderRequest, Side, default_account_id};
+        use crate::service::{Core, CoreConfig};
+        use rust_decimal_macros::dec;
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let plugin: Arc<dyn NotifyPlugin> = Arc::new(RecordingPlugin {
+            plugin_name: "recording",
+            min: AlertLevel::Warn,
+            seen: Arc::clone(&seen),
+        });
+        let disp = Arc::new(NotifyDispatcher::spawn(vec![plugin]));
+
+        let mut core = Core::new(CoreConfig {
+            mode: Mode::Dry,
+            dry_seed_balance: dec!(500),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        });
+        core.set_balance(dec!(500));
+        core.set_notify_dispatcher(Arc::clone(&disp));
+
+        let now_ms = 1_700_000_200_000_i64;
+        core.book_snapshot(
+            "tok-notify-btc",
+            vec![(dec!(0.54), dec!(100))],
+            vec![(dec!(0.56), dec!(100))],
+            now_ms,
+        );
+        core.place(
+            OrderRequest {
+                strategy: "late_drift_5m_maker".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                token_id: "tok-notify-btc".into(),
+                condition_id: "cond-notify-btc".into(),
+                side: Side::Buy,
+                price: dec!(0.56),
+                size: dec!(20),
+                mode: FillPolicy::Taker,
+                internal_key: "notify-buy-1".into(),
+                round_slot: 100,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms,
+        )
+        .expect("buy fills");
+
+        core.place(
+            OrderRequest {
+                strategy: "late_drift_5m_maker".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                token_id: "tok-notify-btc".into(),
+                condition_id: "cond-notify-btc".into(),
+                side: Side::Sell,
+                price: dec!(0.54),
+                size: dec!(20),
+                mode: FillPolicy::Taker,
+                internal_key: "close:notify-sell-1".into(),
+                round_slot: 100,
+                account_id: default_account_id(),
+            },
+            0,
+            now_ms + 5_000,
+        )
+        .expect("sell closes position");
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let recorded = seen.lock().unwrap();
+        let placed: Vec<_> = recorded
+            .iter()
+            .filter(|e| e.event_type == AlertEventType::OrderPlaced)
+            .collect();
+        let closed: Vec<_> = recorded
+            .iter()
+            .filter(|e| e.event_type == AlertEventType::PositionClosed)
+            .collect();
+        assert_eq!(placed.len(), 2, "expected buy + sell OrderPlaced alerts");
+        assert!(placed[0].message.contains("买入 BTC UP"));
+        assert!(placed[1].message.contains("卖出 BTC UP"));
+        assert_eq!(closed.len(), 1, "expected 1 PositionClosed alert");
+        assert!(closed[0].message.contains("平仓 BTC UP"));
+    }
 }

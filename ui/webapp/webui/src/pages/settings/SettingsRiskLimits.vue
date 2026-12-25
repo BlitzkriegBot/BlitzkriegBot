@@ -153,7 +153,10 @@ function currentSizePct(): number | null {
 const liveBudgetPreview = computed<string>(() => {
   const pct = currentSizePct()
   if (pct === null || pct <= 0) return '0 = 关闭比例下单（走固定预算）'
-  const bal = finiteNumber(panel.activeAccountRow?.available ?? panel.activeAccountRow?.balance)
+  const targetRow = effectiveAccountId.value
+    ? (panel.accounts.find((a) => a.id === effectiveAccountId.value) ?? panel.activeAccountRow)
+    : panel.activeAccountRow
+  const bal = finiteNumber(targetRow?.available ?? targetRow?.balance)
   if (bal === null || bal <= 0) return `占可用余额 ${pct}%`
   let est = (bal * pct) / 100
   const minUsd = finiteNumber(props.minBudgetUsd)
@@ -161,8 +164,8 @@ const liveBudgetPreview = computed<string>(() => {
   if (minUsd !== null && minUsd > 0 && est < minUsd) est = minUsd
   if (maxUsd !== null && maxUsd > 0 && est > maxUsd) est = maxUsd
   if (riskDoc.value?.exit.hedgeExitEnabled === true) {
-    const eq = finiteNumber(panel.activeAccountRow?.balance) ?? bal
-    const pairCapPct = Math.min(10, Math.max(pct * 2, 4))
+    const eq = finiteNumber(targetRow?.balance) ?? bal
+    const pairCapPct = Math.min(80, Math.max(pct * 2, 2))
     const pairMaxUsd = (eq * pairCapPct) / 100
     const pairCapLabel = Number.isInteger(pairCapPct) ? String(pairCapPct) : pairCapPct.toFixed(1)
     return `≈ $${est.toFixed(2)} / 单（对冲完整对上限 $${pairMaxUsd.toFixed(2)} / ${pairCapLabel}%，余额 $${bal.toFixed(2)}）`

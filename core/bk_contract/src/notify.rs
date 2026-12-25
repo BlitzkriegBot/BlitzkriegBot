@@ -28,7 +28,17 @@ pub enum AlertEventType {
     DbMismatch,
     SlippageRejected,
     WatchdogTripped,
+    OrderPlaced,
+    PositionClosed,
     Custom(String),
+}
+
+impl AlertEventType {
+    /// Trade execution lifecycle events (order placements and position closes)
+    /// bypass anti-spam alert cooldowns so every trade is reported promptly.
+    pub fn is_trade_execution(&self) -> bool {
+        matches!(self, Self::OrderPlaced | Self::PositionClosed)
+    }
 }
 
 /// Immutable alert payload emitted by the core kernel.
@@ -130,9 +140,26 @@ mod tests {
             timestamp_ms: 1_796_000_000_000,
         };
         assert_eq!(ev.dedup_key(), "LossBreaker:acct-a:polymarket");
+        assert!(!ev.event_type.is_trade_execution());
 
         let json = serde_json::to_string(&ev).expect("serialize alert event");
         let back: SystemAlertEvent = serde_json::from_str(&json).expect("deserialize alert event");
         assert_eq!(back, ev);
+
+        assert!(AlertEventType::OrderPlaced.is_trade_execution());
+        assert!(AlertEventType::PositionClosed.is_trade_execution());
+        let trade_ev = SystemAlertEvent {
+            level: AlertLevel::Warn,
+            event_type: AlertEventType::OrderPlaced,
+            account_id: Some("default".to_string()),
+            venue: Some("polymarket".to_string()),
+            message: "order placed".to_string(),
+            timestamp_ms: 1_796_000_000_123,
+        };
+        let trade_json = serde_json::to_string(&trade_ev).expect("serialize trade alert");
+        assert!(trade_json.contains("order_placed"));
+        let trade_back: SystemAlertEvent =
+            serde_json::from_str(&trade_json).expect("deserialize trade alert");
+        assert_eq!(trade_back, trade_ev);
     }
 }

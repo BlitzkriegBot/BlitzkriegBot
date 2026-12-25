@@ -158,7 +158,7 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 /// Calibrated across 45.77h (6 multi-day 5m blocks): cuts tail bleed and MaxDD
 /// vs `80%` without the premature winner shakeout seen at `50%`. Paired with
 /// `exit_grace_sec = 5`, `stop_max_spread = 0.05`, and
-/// `stop_require_spot_flip = true`; operators can tune any field hot via
+/// `stop_require_spot_flip = false`; operators can tune any field hot via
 /// `risk.setExit`.
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
@@ -391,7 +391,7 @@ impl Default for ExitConfig {
             max_book_age_sec: BOOK_TRUST_SEC,
             stop_min_time_left_sec: 0,
             stop_max_spread: dec!(0.05),
-            stop_require_spot_flip: true,
+            stop_require_spot_flip: false,
             // Default ON ("用对冲来止损"): protective and profit-lock exits compare
             // direct SELL against buying the opposite leg to lock `$1.00` settlement,
             // routing to whichever yields higher net proceeds (or hedging when bids

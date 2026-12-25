@@ -74,7 +74,6 @@ pub fn classify_nex_error(raw: &str) -> NexVenueState {
         || lower.contains("close_only")
         || lower.contains("reduce-only")
         || lower.contains("reduce_only")
-        || lower.contains("post-only")
     {
         return NexVenueState::CloseOnlyWindow;
     }
@@ -184,6 +183,26 @@ impl NexEngineAdapter {
 
     pub fn is_close_only(&self) -> bool {
         self.close_only
+    }
+
+    /// Like [`PolymarketOrderRouter::check_order_allowed`], but exempts
+    /// synthetic hedge-exit BUY orders (`exit-hedge:*`) so close-only mode
+    /// never traps losing positions when direct bid liquidity is empty.
+    pub fn check_order_allowed_with_key(
+        &self,
+        side: Side,
+        internal_key: &str,
+    ) -> Result<(), CoreError> {
+        let is_hedge_exit = internal_key.starts_with("exit-hedge:")
+            || internal_key.starts_with("exit-hedge-maker:")
+            || internal_key.starts_with("exit-hedge-escape:");
+        if self.close_only && matches!(side, Side::Buy) && !is_hedge_exit {
+            return Err(CoreError::new(
+                CoreErrorCode::VenueError,
+                "polymarket close-only mode active (POLYMARKET_CLOSE_ONLY=1): blocking new BUY entry while allowing SELL and hedge exits",
+            ));
+        }
+        Ok(())
     }
 }
 

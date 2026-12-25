@@ -909,11 +909,31 @@ fn vanished_partial_sweep_releases_the_remaining_reservation() {
         "0.40 × 3 unfilled shares stay committed"
     );
 
-    let report = c
+    // Inside the 10s REST indexing grace window, a partially-filled live order
+    // is protected against premature cancellation.
+    let early = c
         .reconcile(VenueSnapshot {
             open_order_ids: vec![],
             trades: vec![],
             now_ms: 4,
+        })
+        .unwrap();
+    assert!(
+        early.actions.is_empty(),
+        "partially-filled live order must survive inside the 10s grace window"
+    );
+    assert_eq!(
+        c.ome().get(&id).unwrap().status,
+        OrderStatus::PartiallyFilled
+    );
+
+    // Past the 10s grace window, the vanished partial order is marked Cancelled
+    // and its remaining unfilled reservation is released.
+    let report = c
+        .reconcile(VenueSnapshot {
+            open_order_ids: vec![],
+            trades: vec![],
+            now_ms: 20_000,
         })
         .unwrap();
     assert!(
@@ -928,7 +948,7 @@ fn vanished_partial_sweep_releases_the_remaining_reservation() {
         Decimal::ZERO,
         "the remaining hold leaves with the cancelled order"
     );
-    assert!(c.run_accounting_audit(5).ok);
+    assert!(c.run_accounting_audit(20_001).ok);
 }
 
 /// issue #930: the venue's own refusal text (e.g. the 5-share minimum

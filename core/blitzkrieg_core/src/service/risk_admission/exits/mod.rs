@@ -277,6 +277,10 @@ impl Core {
     /// gone is a no-op; a confirm for an order that reached an HONEST terminal
     /// status first (Filled, most importantly) is refused — the fill is the
     /// truth and the late confirm must not rewrite it (#7).
+    pub(crate) fn clear_pending_escalation(&mut self, id: &str) {
+        self.pending_escalations.remove(id);
+    }
+
     pub fn confirm_venue_cancel(
         &mut self,
         id: &str,
@@ -312,11 +316,35 @@ impl Core {
         self.release_order_bookkeeping(&order, was_live, "venue cancel confirm")?;
         self.emit_order(id);
         // Now that the venue confirmed the maker is off the book, dispatch any
-        // deferred taker escalation for the final unfilled remainder.
-        if let Some(mut req) = self.pending_escalations.remove(id) {
+        // deferred taker escalation for the final unfilled remainder using a
+        // fresh book walk and risk-guard check (never a stale pre-cancel price).
+        if let Some((mut req, cap)) = self.pending_escalations.remove(id) {
             let fresh = self.ome.remaining(id);
             if fresh > Decimal::ZERO {
                 req.size = fresh;
+                let fresh_worst = self
+                    .marketable_walk(req.side, &req.token_id, fresh, cap, now_ms)
+                    .map(|(_, worst)| worst);
+                let Some(worst) = fresh_worst else {
+                    tracing::warn!(
+                        order = %id,
+                        strategy = %req.strategy,
+                        cap = %cap,
+                        "deferred escalated leg skipped after cancel ack: live book no longer covers remainder within cap"
+                    );
+                    return Ok(());
+                };
+                req.price = worst;
+                if let Err(reason) = self.escalation_guard(&req, worst) {
+                    tracing::warn!(
+                        order = %id,
+                        strategy = %req.strategy,
+                        price = %worst,
+                        reason = %reason,
+                        "deferred escalated leg refused by fresh risk guard after cancel ack"
+                    );
+                    return Ok(());
+                }
                 if let Err(e) = self.place_escalated(req, now_ms) {
                     tracing::warn!(
                         order = %id,

@@ -542,6 +542,7 @@ async fn sweep(
                         maker: None,
                         account: None,
                         venue_fee_usd: None,
+                        status: None,
                     });
                 }
             }
@@ -598,6 +599,7 @@ async fn sweep(
         open_order_ids: open_ids,
         trades: trades.clone(),
         now_ms: now_ms(),
+        trades_degraded: false,
     };
     host.on_reconcile(snapshot).await;
     for t in &trades {

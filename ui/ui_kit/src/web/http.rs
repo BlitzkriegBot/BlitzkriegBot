@@ -23,6 +23,7 @@ impl HttpRequest {
             .map(|(_, v)| v.as_str())
     }
     /// First `cmd` value from the query string, percent-decoded (`+` → space).
+    #[cfg(test)]
     pub(super) fn query_cmd(&self) -> Option<String> {
         let q = self.target.split_once('?')?.1;
         for pair in q.split('&') {

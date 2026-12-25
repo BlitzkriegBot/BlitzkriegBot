@@ -109,7 +109,8 @@ pub async fn spawn_if_configured(
     // it before trading resumes so the bot can never walk away from a resting
     // order it does not track. Runs exactly once, at start.
     match venue.snapshot().await {
-        Ok((venue_open, _trades)) => {
+        Ok(snap) => {
+            let venue_open = snap.open_order_ids;
             let known: std::collections::HashSet<String> =
                 host.known_venue_order_ids().await.into_iter().collect();
             let orphans: Vec<String> = venue_open
@@ -119,11 +120,33 @@ pub async fn spawn_if_configured(
             let mut cancelled = 0usize;
             if orphans.len() >= 2 {
                 match venue.cancel_batch(orphans.clone()).await {
-                    Ok(()) => {
-                        for id in &orphans {
+                    Ok(outcome) => {
+                        for id in &outcome.canceled {
                             cancelled += 1;
                             host.note_orphan_cancelled(id).await;
                             eprintln!("polymarket-extension: batch-cancelled orphan order {id}");
+                        }
+                        for (id, reason) in outcome.not_canceled {
+                            eprintln!(
+                                "polymarket-extension: startup batch orphan cancel did not cancel {id} ({reason}), retrying single cancel"
+                            );
+                            match venue.cancel(id.clone()).await {
+                                Ok(()) => {
+                                    cancelled += 1;
+                                    host.note_orphan_cancelled(&id).await;
+                                    eprintln!("polymarket-extension: cancelled orphan order {id}");
+                                }
+                                Err(e) => {
+                                    eprintln!(
+                                        "polymarket-extension: failed to cancel orphan {id}: {e}"
+                                    );
+                                    host.report_error(CoreError::new(
+                                        CoreErrorCode::VenueError,
+                                        format!("orphan cancel failed for {id}: {e}"),
+                                    ))
+                                    .await;
+                                }
+                            }
                         }
                     }
                     Err(batch_err) => {
@@ -184,6 +207,7 @@ pub async fn spawn_if_configured(
 
     let recent_placements: Arc<std::sync::Mutex<Vec<(String, i64)>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
+    let placements_in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     // Decouple periodic REST reconciliation, settlements, redemptions, and merges
     // onto a dedicated background task so order egress never stalls behind slow GETs.
@@ -191,6 +215,7 @@ pub async fn spawn_if_configured(
         Arc::clone(&host),
         Arc::clone(&venue),
         Arc::clone(&recent_placements),
+        Arc::clone(&placements_in_flight),
         redeem_cfg,
     ));
 
@@ -227,6 +252,7 @@ pub async fn spawn_if_configured(
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut place_failures: u32 = 0;
+        let mut rate_limit_streak: u32 = 0;
         let mut next_probe_ok_ms: i64 = 0;
         let mut rate_limit_until_ms: i64 = 0;
         let mut cancel_gate = CancelIsolationGate::default();
@@ -269,10 +295,22 @@ pub async fn spawn_if_configured(
                     }
                 } else {
                     match venue.cancel_batch(cancel_ids.clone()).await {
-                        Ok(()) => {
-                            for id in &cancel_ids {
+                        Ok(outcome) => {
+                            for id in &outcome.canceled {
                                 cancel_gate.record_cancel_ok(id);
                                 host.note_orphan_cancelled(id).await;
+                            }
+                            for (id, reason) in outcome.not_canceled {
+                                cancel_strikes += 1;
+                                cancel_gate.record_cancel_failed(&id, now_ms());
+                                let err = CoreError::new(
+                                    CoreErrorCode::VenueError,
+                                    format!("venue batch cancel refused {id}: {reason}"),
+                                );
+                                eprintln!(
+                                    "polymarket-extension: venue batch cancel did not cancel {id}: {reason}"
+                                );
+                                host.report_error(err).await;
                             }
                         }
                         Err(batch_err) => {
@@ -324,14 +362,23 @@ pub async fn spawn_if_configured(
                 }
             }
 
-            // 1b) Submit locally-accepted orders (non-blocking 429 cooldown).
+            // 1b) Submit locally-accepted orders (exponential 429 cooldown that
+            //     NEVER throttles urgent closing SELLs or synthetic hedge exits).
             //     Failed cancels on known tokens isolate ONLY those tokens instead
             //     of freezing sibling markets across the entire tick.
             let place_now = now_ms();
-            if !cancel_gate.is_globally_held() && place_now >= rate_limit_until_ms {
+            if !cancel_gate.is_globally_held() {
                 let pending = host.take_pending_orders("polymarket").await;
+                let rate_limited = place_now < rate_limit_until_ms;
                 let mut allowed = Vec::with_capacity(pending.len());
                 for order in pending {
+                    let is_urgent_exit = order.side == blitzkrieg_bk_contract::Side::Sell
+                        || order.internal_key.starts_with("exit-hedge:")
+                        || order.internal_key.starts_with("exit-hedge-maker:")
+                        || order.internal_key.starts_with("exit-hedge-escape:");
+                    if rate_limited && !is_urgent_exit {
+                        continue;
+                    }
                     if cancel_gate.is_token_blocked(&order.token_id, place_now) {
                         let err = CoreError::new(
                             CoreErrorCode::VenueError,
@@ -346,69 +393,86 @@ pub async fn spawn_if_configured(
                         allowed.push(order);
                     }
                 }
-                let mut outcomes = Vec::with_capacity(allowed.len());
-                if allowed.len() <= 1 {
-                    for order in allowed {
-                        let core_order_id = order.core_order_id.clone();
-                        let token_id = order.token_id.clone();
-                        let res = venue.place(order).await;
-                        outcomes.push((core_order_id, token_id, res));
-                    }
-                } else {
-                    let mut place_set = tokio::task::JoinSet::new();
-                    for order in allowed {
-                        let venue = Arc::clone(&venue);
-                        let core_order_id = order.core_order_id.clone();
-                        let token_id = order.token_id.clone();
-                        place_set.spawn(async move {
+                if !allowed.is_empty() {
+                    placements_in_flight
+                        .fetch_add(allowed.len(), std::sync::atomic::Ordering::SeqCst);
+                    let submitted_ids: Vec<String> =
+                        allowed.iter().map(|o| o.core_order_id.clone()).collect();
+                    let mut completed_ids: std::collections::HashSet<String> =
+                        std::collections::HashSet::with_capacity(allowed.len());
+                    if allowed.len() <= 1 {
+                        for order in allowed {
+                            let core_order_id = order.core_order_id.clone();
+                            let token_id = order.token_id.clone();
                             let res = venue.place(order).await;
-                            (core_order_id, token_id, res)
-                        });
-                    }
-                    while let Some(joined) = place_set.join_next().await {
-                        match joined {
-                            Ok(triple) => outcomes.push(triple),
-                            Err(e) => {
-                                eprintln!("polymarket-extension: place task join error: {e}");
-                            }
+                            placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                            completed_ids.insert(core_order_id.clone());
+                            handle_place_outcome(
+                                &host,
+                                &venue,
+                                &mut cancel_gate,
+                                &recent_placements,
+                                &mut place_failures,
+                                &mut rate_limit_streak,
+                                &mut next_probe_ok_ms,
+                                &mut rate_limit_until_ms,
+                                core_order_id,
+                                token_id,
+                                res,
+                            )
+                            .await;
                         }
-                    }
-                }
-
-                for (core_order_id, token_id, res) in outcomes {
-                    match res {
-                        Ok(p) => {
-                            place_failures = 0;
-                            cancel_gate.register_placed(&p.venue_order_id, &token_id);
-                            if let Ok(mut guard) = recent_placements.lock() {
-                                guard.push((p.venue_order_id.clone(), now_ms()));
-                            }
-                            host.on_order_accepted(&core_order_id, &p.venue_order_id)
-                                .await
+                    } else {
+                        let mut place_set = tokio::task::JoinSet::new();
+                        for order in allowed {
+                            let venue = Arc::clone(&venue);
+                            let core_order_id = order.core_order_id.clone();
+                            let token_id = order.token_id.clone();
+                            place_set.spawn(async move {
+                                let res = venue.place(order).await;
+                                (core_order_id, token_id, res)
+                            });
                         }
-                        Err(e) if e.code == CoreErrorCode::Timeout => {
-                            place_failures = place_failures.saturating_add(1);
-                            host.on_place_timeout(&core_order_id).await;
-                            host.report_error(e).await;
-                        }
-                        Err(e) if e.code == CoreErrorCode::RateLimited => {
-                            host.on_order_rejected(&core_order_id, Some(e.clone()))
-                                .await;
-                            host.report_error(e).await;
-                            rate_limit_until_ms = now_ms() + 250;
-                        }
-                        Err(e) => {
-                            place_failures = place_failures.saturating_add(1);
-                            host.on_order_rejected(&core_order_id, Some(e.clone()))
-                                .await;
-                            host.report_error(e).await;
-                            if place_failures >= 3 && now_ms() >= next_probe_ok_ms {
-                                next_probe_ok_ms = now_ms() + PROBE_COOLDOWN_MS;
-                                match venue.self_check().await {
-                                    Ok(report) => host.on_self_check("polymarket", report).await,
-                                    Err(e) => host.report_error(e).await,
+                        while let Some(joined) = place_set.join_next().await {
+                            placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                            match joined {
+                                Ok((core_order_id, token_id, res)) => {
+                                    completed_ids.insert(core_order_id.clone());
+                                    handle_place_outcome(
+                                        &host,
+                                        &venue,
+                                        &mut cancel_gate,
+                                        &recent_placements,
+                                        &mut place_failures,
+                                        &mut rate_limit_streak,
+                                        &mut next_probe_ok_ms,
+                                        &mut rate_limit_until_ms,
+                                        core_order_id,
+                                        token_id,
+                                        res,
+                                    )
+                                    .await;
+                                }
+                                Err(e) => {
+                                    eprintln!("polymarket-extension: place task join error: {e}");
                                 }
                             }
+                        }
+                    }
+                    // Any order whose spawned task panicked never reported an
+                    // outcome; mark it place-uncertain (`on_place_timeout`) so
+                    // `take_pending_orders` never re-submits it in an infinite
+                    // 500ms loop.
+                    for id in submitted_ids {
+                        if !completed_ids.contains(&id) {
+                            host.on_place_timeout(&id).await;
+                            host.report_error(CoreError::new(
+                                CoreErrorCode::Timeout,
+                                format!(
+                                    "place task panicked for order {id} — holding reservation until reconcile"
+                                ),
+                            ))
+                            .await;
                         }
                     }
                 }
@@ -430,6 +494,60 @@ async fn sync_venue_balance(host: &Arc<dyn MarketHost>, venue: &Arc<crate::venue
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn handle_place_outcome(
+    host: &Arc<dyn MarketHost>,
+    venue: &Arc<crate::venue::LiveVenue>,
+    cancel_gate: &mut CancelIsolationGate,
+    recent_placements: &Arc<std::sync::Mutex<Vec<(String, i64)>>>,
+    place_failures: &mut u32,
+    rate_limit_streak: &mut u32,
+    next_probe_ok_ms: &mut i64,
+    rate_limit_until_ms: &mut i64,
+    core_order_id: String,
+    token_id: String,
+    res: blitzkrieg_bk_contract::CoreResult<crate::venue::VenuePlace>,
+) {
+    match res {
+        Ok(p) => {
+            *place_failures = 0;
+            *rate_limit_streak = 0;
+            cancel_gate.register_placed(&p.venue_order_id, &token_id);
+            if let Ok(mut guard) = recent_placements.lock() {
+                guard.push((p.venue_order_id.clone(), now_ms()));
+            }
+            host.on_order_accepted(&core_order_id, &p.venue_order_id)
+                .await;
+        }
+        Err(e) if e.code == CoreErrorCode::Timeout => {
+            *place_failures = place_failures.saturating_add(1);
+            host.on_place_timeout(&core_order_id).await;
+            host.report_error(e).await;
+        }
+        Err(e) if e.code == CoreErrorCode::RateLimited => {
+            *rate_limit_streak = rate_limit_streak.saturating_add(1).min(5);
+            let backoff_ms = (250i64 << (*rate_limit_streak - 1)).min(5_000);
+            *rate_limit_until_ms = now_ms().saturating_add(backoff_ms);
+            host.on_order_rejected(&core_order_id, Some(e.clone()))
+                .await;
+            host.report_error(e).await;
+        }
+        Err(e) => {
+            *place_failures = place_failures.saturating_add(1);
+            host.on_order_rejected(&core_order_id, Some(e.clone()))
+                .await;
+            host.report_error(e).await;
+            if *place_failures >= 3 && now_ms() >= *next_probe_ok_ms {
+                *next_probe_ok_ms = now_ms() + PROBE_COOLDOWN_MS;
+                match venue.self_check().await {
+                    Ok(report) => host.on_self_check("polymarket", report).await,
+                    Err(e) => host.report_error(e).await,
+                }
+            }
+        }
+    }
+}
+
 async fn dispatch_venue_event(
     host: &Arc<dyn MarketHost>,
     balance_sync_notify: &Arc<tokio::sync::Notify>,
@@ -446,7 +564,9 @@ async fn dispatch_venue_event(
         VenueEvent::OrderCancelled { venue_order_id } => {
             host.on_order_cancelled(&venue_order_id).await
         }
-        VenueEvent::ReconcileReport(_) => {}
+        VenueEvent::ReconcileReport(msg) => {
+            tracing::warn!(target: "polymarket", "{msg}");
+        }
         VenueEvent::Fatal(msg) => {
             eprintln!("polymarket-extension: venue fatal: {msg}");
             host.report_error(CoreError::new(CoreErrorCode::VenueError, msg))
@@ -459,13 +579,16 @@ async fn polymarket_reconcile_loop(
     host: Arc<dyn MarketHost>,
     venue: Arc<crate::venue::LiveVenue>,
     recent_placements: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
+    placements_in_flight: Arc<std::sync::atomic::AtomicUsize>,
     redeem_cfg: Result<RedeemConfig, RedemptionFailure>,
 ) {
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut since_reconcile = 0u32;
     let mut sweep_failures: u32 = 0;
-    let mut redeems: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+    let mut redeems: tokio::task::JoinSet<String> = tokio::task::JoinSet::new();
+    let mut in_flight_claim_ids: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     let mut redeem_queue: std::collections::VecDeque<RedemptionRequest> =
         std::collections::VecDeque::new();
     let mut merge_queue: std::collections::VecDeque<blitzkrieg_bk_contract::MergeRequest> =
@@ -493,17 +616,30 @@ async fn polymarket_reconcile_loop(
             }
         }
 
-        while redeems.len() < REDEEM_MAX_IN_FLIGHT && redeem_queue.is_empty() {
-            let due = host.take_pending_redemptions().await;
-            if due.is_empty() {
-                break;
+        while let Some(done) = redeems.try_join_next() {
+            if let Ok(finished_id) = done {
+                in_flight_claim_ids.remove(&finished_id);
             }
-            redeem_queue.extend(due);
+            sync_balance_now = true;
+        }
+
+        if redeems.len() < REDEEM_MAX_IN_FLIGHT && redeem_queue.is_empty() {
+            let due = host.take_pending_redemptions().await;
+            for req in due {
+                let key = format!("redeem:{}", req.id);
+                if !in_flight_claim_ids.contains(&key)
+                    && !redeem_queue.iter().any(|q| q.id == req.id)
+                {
+                    redeem_queue.push_back(req);
+                }
+            }
         }
         while redeems.len() < REDEEM_MAX_IN_FLIGHT {
             let Some(request) = redeem_queue.pop_front() else {
                 break;
             };
+            let key = format!("redeem:{}", request.id);
+            in_flight_claim_ids.insert(key.clone());
             let host = Arc::clone(&host);
             let redeem_cfg = redeem_cfg.clone();
             redeems.spawn(async move {
@@ -516,23 +652,27 @@ async fn polymarket_reconcile_loop(
                 };
                 let result = redeem::to_result(&request, outcome, now_ms());
                 host.on_redemption_result(result).await;
+                key
             });
         }
-        while redeems.try_join_next().is_some() {
-            sync_balance_now = true;
-        }
 
-        while redeems.len() < REDEEM_MAX_IN_FLIGHT && merge_queue.is_empty() {
+        if redeems.len() < REDEEM_MAX_IN_FLIGHT && merge_queue.is_empty() {
             let due = host.take_pending_merges().await;
-            if due.is_empty() {
-                break;
+            for req in due {
+                let key = format!("merge:{}", req.id);
+                if !in_flight_claim_ids.contains(&key)
+                    && !merge_queue.iter().any(|q| q.id == req.id)
+                {
+                    merge_queue.push_back(req);
+                }
             }
-            merge_queue.extend(due);
         }
         while redeems.len() < REDEEM_MAX_IN_FLIGHT {
             let Some(request) = merge_queue.pop_front() else {
                 break;
             };
+            let key = format!("merge:{}", request.id);
+            in_flight_claim_ids.insert(key.clone());
             let host = Arc::clone(&host);
             let redeem_cfg = redeem_cfg.clone();
             redeems.spawn(async move {
@@ -559,9 +699,13 @@ async fn polymarket_reconcile_loop(
                     ),
                 };
                 host.on_merge_result(result).await;
+                key
             });
         }
-        while redeems.try_join_next().is_some() {
+        while let Some(done) = redeems.try_join_next() {
+            if let Ok(finished_id) = done {
+                in_flight_claim_ids.remove(&finished_id);
+            }
             sync_balance_now = true;
         }
 
@@ -574,16 +718,26 @@ async fn polymarket_reconcile_loop(
             since_reconcile = 0;
             let (snap_res, bal_res) = tokio::join!(venue.snapshot(), venue.balance());
             match snap_res {
-                Ok((open_order_ids, trades)) => {
-                    sweep_failures = 0;
+                Ok(snap) => {
+                    let open_order_ids = snap.open_order_ids;
+                    let trades = snap.trades;
+                    let trades_degraded = snap.trades_degraded;
+                    if !trades_degraded {
+                        sweep_failures = 0;
+                    }
                     let known: std::collections::HashSet<String> =
                         host.known_venue_order_ids().await.into_iter().collect();
                     let now = now_ms();
-                    let orphans: Vec<String> = {
+                    let grace_ms = host.orphan_grace_ms().max(15_000);
+                    let in_flight =
+                        placements_in_flight.load(std::sync::atomic::Ordering::SeqCst) > 0;
+                    let orphans: Vec<String> = if in_flight {
+                        Vec::new()
+                    } else {
                         let mut guard = recent_placements
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        guard.retain(|(_, at)| now - *at < host.orphan_grace_ms());
+                        guard.retain(|(_, at)| now - *at < grace_ms);
                         open_order_ids
                             .iter()
                             .filter(|id| {
@@ -594,12 +748,35 @@ async fn polymarket_reconcile_loop(
                     };
                     if orphans.len() >= 2 {
                         match venue.cancel_batch(orphans.clone()).await {
-                            Ok(()) => {
-                                for id in &orphans {
+                            Ok(outcome) => {
+                                for id in &outcome.canceled {
                                     eprintln!(
                                         "polymarket-extension: batch-cancelled orphan order {id}"
                                     );
                                     host.note_orphan_cancelled(id).await;
+                                }
+                                for (id, reason) in outcome.not_canceled {
+                                    eprintln!(
+                                        "polymarket-extension: periodic batch orphan cancel did not cancel {id} ({reason}), retrying single cancel"
+                                    );
+                                    match venue.cancel(id.clone()).await {
+                                        Ok(()) => {
+                                            eprintln!(
+                                                "polymarket-extension: cancelled orphan order {id}"
+                                            );
+                                            host.note_orphan_cancelled(&id).await;
+                                        }
+                                        Err(e) => {
+                                            eprintln!(
+                                                "polymarket-extension: failed to cancel orphan {id}: {e}"
+                                            );
+                                            host.report_error(CoreError::new(
+                                                CoreErrorCode::VenueError,
+                                                format!("orphan cancel failed for {id}: {e}"),
+                                            ))
+                                            .await;
+                                        }
+                                    }
                                 }
                             }
                             Err(batch_err) => {
@@ -652,6 +829,7 @@ async fn polymarket_reconcile_loop(
                         open_order_ids,
                         trades,
                         now_ms: now_ms(),
+                        trades_degraded,
                     })
                     .await;
                 }

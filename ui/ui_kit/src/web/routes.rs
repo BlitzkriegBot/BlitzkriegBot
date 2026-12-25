@@ -1015,12 +1015,14 @@ impl WebServer {
                         .into_bytes(),
                 )
             }
-            ("GET", "/api/command") | ("POST", "/api/command") => {
-                let cmd = if req.method == "POST" {
-                    body_to_command(&req.body)
-                } else {
-                    req.query_cmd().unwrap_or_default()
-                };
+            ("GET", "/api/command") => (
+                405,
+                "application/json",
+                br#"{"ok":false,"error":"GET /api/command is not allowed; use POST /api/command"}"#
+                    .to_vec(),
+            ),
+            ("POST", "/api/command") => {
+                let cmd = body_to_command(&req.body);
                 (200, "application/json", self.run_command(&cmd).into_bytes())
             }
             ("POST", "/api/login") => {

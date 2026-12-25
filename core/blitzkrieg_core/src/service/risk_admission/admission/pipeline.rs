@@ -22,12 +22,11 @@ impl Core {
         &self,
         req: &OrderRequest,
         entry_gates: bool,
+        now_ms: i64,
     ) -> AdmissionContext {
-        let is_hedge_exit = req.side == Side::Buy
-            && (req.internal_key.starts_with("exit-hedge:")
-                || req.internal_key.starts_with("exit-hedge-maker:")
-                || req.internal_key.starts_with("exit-hedge-escape:"));
-        let is_hedge_taker_rescue = self.is_hedge_taker_rescue(req) || is_hedge_exit;
+        let is_hedge_exit =
+            req.side == Side::Buy && crate::risk::is_hedge_exit_key(&req.internal_key);
+        let is_hedge_taker_rescue = self.is_hedge_taker_rescue(req, now_ms) || is_hedge_exit;
         let is_pair_strategy = req.strategy.starts_with("pair_")
             || self
                 .engine
@@ -174,18 +173,16 @@ impl Core {
             }
         }
         // Scheduled venue maintenance-window guard: block new opening BUY
-        // entries during PreDrain / InWindow / PostCooldown; exits (SELL /
-        // close intents) and hedge taker rescues are never blocked.
-        if ctx.entry_gates && !ctx.is_hedge_taker_rescue {
+        // entries during PreDrain / InWindow / PostCooldown (including
+        // escalated opening entries); exits and hedge taker rescues are exempt.
+        if !ctx.is_hedge_taker_rescue {
             self.refuse_maintenance_entry(req, now_ms)?;
         }
-        // Microstructure Toxicity Guard & Latency Decay Penalty (Dec 14 CLOB
-        // anti-bagholder defense): opening BUY entries only — closes and
-        // market-neutral pair collectors (`pair_*` / `atomic_batch`) are NEVER
-        // blocked here.
+        // Microstructure Toxicity Guard & Latency Decay Penalty: opening BUY
+        // entries only — closes and market-neutral pair collectors are exempt.
         if ctx.entry_gates
             && req.side == Side::Buy
-            && !crate::risk::is_close_intent(&req.internal_key)
+            && !crate::risk::is_close_order(req)
             && !ctx.is_pair_strategy
             && let Some(book) = self.books.get(&req.token_id)
         {
@@ -233,12 +230,11 @@ impl Core {
             }
         }
         // Per-account close-only guardrail (SQLite `runtime.close_only`):
-        // blocks opening BUY entries while allowing SELL exits and hedge
-        // rescues.
-        if ctx.entry_gates
-            && req.side == Side::Buy
+        // blocks opening BUY entries (including escalated opening entries)
+        // while allowing SELL exits and verified hedge rescues.
+        if req.side == Side::Buy
             && !ctx.is_hedge_taker_rescue
-            && !crate::risk::is_close_intent(&req.internal_key)
+            && !crate::risk::is_close_order(req)
             && self.config.effective_close_only(req.account_id.as_str())
         {
             return Err(CoreError::new(
@@ -260,7 +256,7 @@ impl Core {
             .effective_max_slippage_tolerance(req.account_id.as_str());
         if ctx.entry_gates
             && !ctx.is_hedge_taker_rescue
-            && !crate::risk::is_close_intent(&req.internal_key)
+            && !crate::risk::is_close_order(req)
             && effective_max_slip > Decimal::ZERO
         {
             let ref_price = self
@@ -345,10 +341,9 @@ impl Core {
         // Gate 2: runtime account gate (single verb). Config posture is derived
         // into AccountGates at boot and on every config write
         // (`reconcile_config_gate_for`); `account_gate_permits` is the sole
-        // entry enforcement.
-        if !ctx.is_hedge_taker_rescue {
-            self.account_gate_permits(req, now_ms)?;
-        }
+        // entry enforcement. Verified hedge rescues still pass through here so
+        // `ConfigReadOnly` is never bypassed.
+        self.account_gate_permits(req, now_ms)?;
         // G5: a close settles into the book that PAID for the shares — a
         // close order naming another account is refused, never re-routed.
         self.refuse_cross_account_close(req)?;
@@ -693,7 +688,7 @@ impl Core {
         if live_or_auto_route
             && is_hedge_req
             && !ctx.is_hedge_taker_rescue
-            && !self.is_naked_leg_requote(req)
+            && !self.is_naked_leg_requote(req, now_ms)
             && !crate::risk::is_close_intent(&req.internal_key)
         {
             if let Some(reason) = self
@@ -749,7 +744,7 @@ impl Core {
             && !is_atomic_batch
             && req.strategy != crate::service::helpers::ARB_STRATEGY
             && !ctx.is_hedge_taker_rescue
-            && !self.is_naked_leg_requote(req)
+            && !self.is_naked_leg_requote(req, now_ms)
             && !crate::risk::is_close_intent(&req.internal_key)
             && !req.condition_id.is_empty()
         {
@@ -883,7 +878,7 @@ impl Core {
                         .engine
                         .as_ref()
                         .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy)))
-                && (self.is_naked_leg_requote(req)
+                && (self.is_naked_leg_requote(req, now_ms)
                     || self.positions.open_positions().iter().any(|p| {
                         p.asset == req.asset
                             && p.condition_id == req.condition_id
@@ -1419,7 +1414,7 @@ impl Core {
                             || o.mode != req.mode
                     })
                     .unwrap_or(true);
-                if self.is_naked_leg_requote(req) {
+                if self.is_naked_leg_requote(req, now_ms) {
                     if differs {
                         // Debounce passive Maker gap-fill price-jitter churn:
                         // keep the resting Maker order (and its queue priority)
@@ -1472,7 +1467,7 @@ impl Core {
                         }));
                     }
                 }
-            } else if self.is_naked_leg_requote(req) {
+            } else if self.is_naked_leg_requote(req, now_ms) {
                 tracing::info!(
                     strategy = %req.strategy,
                     token = %req.token_id,
@@ -1510,7 +1505,7 @@ mod tests {
             round_slot: 100,
             account_id: AccountId::from("default"),
         };
-        let ctx = core.build_admission_context(&req, true);
+        let ctx = core.build_admission_context(&req, true, 10_000);
         assert!(ctx.entry_gates);
         assert!(ctx.is_hedge_exit);
         assert!(ctx.is_hedge_taker_rescue);
@@ -1540,7 +1535,7 @@ mod tests {
             round_slot,
             account_id: AccountId::from("default"),
         };
-        let ctx = core.build_admission_context(&hedge_buy, true);
+        let ctx = core.build_admission_context(&hedge_buy, true, before_expiry_ms);
         let err = core
             .stage_pre_flight_guards(&ctx, &hedge_buy, post_expiry_ms)
             .unwrap_err();
@@ -1560,7 +1555,7 @@ mod tests {
             internal_key: "exit:default:tok_btc_up:StopLoss".into(),
             ..hedge_buy
         };
-        let sell_ctx = core.build_admission_context(&close_sell, false);
+        let sell_ctx = core.build_admission_context(&close_sell, false, post_expiry_ms);
         core.stage_pre_flight_guards(&sell_ctx, &close_sell, post_expiry_ms)
             .expect("closing SELL must not be blocked by market_expired_no_buy");
     }
@@ -1590,7 +1585,7 @@ mod tests {
             round_slot: 0,
             account_id: AccountId::from("default"),
         };
-        let ctx = core.build_admission_context(&wide_hedge, true);
+        let ctx = core.build_admission_context(&wide_hedge, true, 10_000);
         let err = core
             .check_taker_buy_share_amplification(&ctx, &wide_hedge)
             .unwrap_err();
@@ -1628,7 +1623,7 @@ mod tests {
             round_slot: 0,
             account_id: AccountId::from("default"),
         };
-        let ctx = core.build_admission_context(&req, true);
+        let ctx = core.build_admission_context(&req, true, 10_000);
         // No open opposite leg -> refused.
         let err = core
             .stage_account_and_venue_gates(&ctx, &mut req, 10_000)

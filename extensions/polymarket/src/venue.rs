@@ -193,7 +193,7 @@ pub enum VenueCmd {
     /// so SpotPanic / QuoteFade flushes do not serialize behind single-cancel slots.
     CancelBatch {
         venue_order_ids: Vec<String>,
-        reply: oneshot::Sender<CoreResult<()>>,
+        reply: oneshot::Sender<CoreResult<CancelBatchOutcome>>,
     },
     /// Emergency account-wide cancel (`DELETE /cancel-all`) in a single HTTP RTT.
     CancelAll {
@@ -202,9 +202,9 @@ pub enum VenueCmd {
     Balance {
         reply: oneshot::Sender<CoreResult<Decimal>>,
     },
-    /// Open order ids + recent trades for the reconciliation sweep.
+    /// Open order ids + recent trades + degraded flag for the reconciliation sweep.
     Snapshot {
-        reply: oneshot::Sender<CoreResult<(Vec<String>, Vec<VenueTradeInfo>)>>,
+        reply: oneshot::Sender<CoreResult<VenueSnapshotData>>,
     },
     /// Exercise the venue paths trading actually needs (authenticated balance +
     /// L2-signed sweep GET) and report capability.
@@ -219,6 +219,21 @@ pub enum VenueCmd {
         queries: Vec<SettlementQuery>,
         reply: oneshot::Sender<CoreResult<Vec<MarketResolution>>>,
     },
+}
+
+/// Per-order result of a batch cancel (`DELETE /orders`).
+#[derive(Debug, Clone, Default)]
+pub struct CancelBatchOutcome {
+    pub canceled: Vec<String>,
+    pub not_canceled: Vec<(String, String)>,
+}
+
+/// Snapshot payload returned by the periodic REST reconciliation sweep.
+#[derive(Debug, Clone, Default)]
+pub struct VenueSnapshotData {
+    pub open_order_ids: Vec<String>,
+    pub trades: Vec<VenueTradeInfo>,
+    pub trades_degraded: bool,
 }
 
 /// Result of posting an order to the venue.
@@ -268,9 +283,12 @@ impl LiveVenue {
             .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor dropped reply"))?
     }
 
-    pub async fn cancel_batch(&self, venue_order_ids: Vec<String>) -> CoreResult<()> {
+    pub async fn cancel_batch(
+        &self,
+        venue_order_ids: Vec<String>,
+    ) -> CoreResult<CancelBatchOutcome> {
         if venue_order_ids.is_empty() {
-            return Ok(());
+            return Ok(CancelBatchOutcome::default());
         }
         let (tx, rx) = oneshot::channel();
         self.cancel_tx
@@ -304,7 +322,7 @@ impl LiveVenue {
             .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor dropped reply"))?
     }
 
-    pub async fn snapshot(&self) -> CoreResult<(Vec<String>, Vec<VenueTradeInfo>)> {
+    pub async fn snapshot(&self) -> CoreResult<VenueSnapshotData> {
         let (tx, rx) = oneshot::channel();
         self.tx
             .send(VenueCmd::Snapshot { reply: tx })
@@ -570,12 +588,14 @@ fn spawn_heartbeat_loop(client: Client<Authenticated<Normal>>) {
                     heartbeat_id = Some(resp.heartbeat_id);
                 }
                 Ok(Err(e)) => {
-                    tracing::warn!(error = %e, "polymarket CLOB heartbeat failed");
+                    heartbeat_id = None;
+                    tracing::warn!(error = %e, "polymarket CLOB heartbeat failed; resetting heartbeat_id");
                 }
                 Err(_) => {
+                    heartbeat_id = None;
                     tracing::warn!(
                         timeout_secs = HEARTBEAT_TIMEOUT.as_secs(),
-                        "polymarket CLOB heartbeat timed out"
+                        "polymarket CLOB heartbeat timed out; resetting heartbeat_id"
                     );
                 }
             }
@@ -646,7 +666,7 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                 let _ = reply.send(res);
             }
             VenueCmd::Snapshot { reply } => {
-                let res = sdk_snapshot(
+                let res = sdk_snapshot_checked(
                     &sweep_http,
                     &host_url,
                     &ws_credentials,
@@ -654,13 +674,13 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                     &funder_checksum,
                 )
                 .await;
-                if let Ok((open, trades)) = &res {
-                    let maker = trades.iter().filter(|t| t.maker == Some(true)).count();
-                    let key = (open.len(), trades.len(), maker);
+                if let Ok(snap) = &res {
+                    let maker = snap.trades.iter().filter(|t| t.maker == Some(true)).count();
+                    let key = (snap.open_order_ids.len(), snap.trades.len(), maker);
                     if last_sweep != Some(key) {
                         eprintln!(
-                            "polymarket-extension: sweep: open={} trades={} maker_entries={}",
-                            key.0, key.1, key.2
+                            "polymarket-extension: sweep: open={} trades={} maker_entries={} degraded={}",
+                            key.0, key.1, key.2, snap.trades_degraded
                         );
                         last_sweep = Some(key);
                     }
@@ -863,7 +883,7 @@ async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
                 match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_order(&venue_order_id))
                     .await
                 {
-                    Ok(Ok(_)) => Ok(()),
+                    Ok(Ok(resp)) => check_single_cancel_response(&venue_order_id, &resp),
                     Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
                     Err(_) => Err(CoreError::new(
                         CoreErrorCode::Timeout,
@@ -882,7 +902,7 @@ async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
             let refs: Vec<&str> = venue_order_ids.iter().map(String::as_str).collect();
             let res =
                 match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_orders(&refs)).await {
-                    Ok(Ok(_)) => Ok(()),
+                    Ok(Ok(resp)) => Ok(classify_batch_cancel_response(&venue_order_ids, &resp)),
                     Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
                     Err(_) => Err(CoreError::new(
                         CoreErrorCode::Timeout,
@@ -895,18 +915,34 @@ async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
             let _ = reply.send(res);
         }
         VenueCmd::CancelAll { reply } => {
-            let res =
-                match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_all_orders()).await {
-                    Ok(Ok(_)) => Ok(()),
-                    Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
-                    Err(_) => Err(CoreError::new(
-                        CoreErrorCode::Timeout,
-                        format!(
-                            "venue cancel-all timed out after {}s",
-                            TRADE_CMD_TIMEOUT.as_secs()
-                        ),
-                    )),
-                };
+            let res = match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_all_orders())
+                .await
+            {
+                Ok(Ok(resp)) => {
+                    let failed: Vec<String> = resp
+                        .not_canceled
+                        .iter()
+                        .filter(|(_, reason)| !is_already_terminal_cancel_reason(reason))
+                        .map(|(id, reason)| format!("{id}: {reason}"))
+                        .collect();
+                    if failed.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(CoreError::new(
+                            CoreErrorCode::VenueError,
+                            format!("cancel-all left uncancelled orders: {}", failed.join("; ")),
+                        ))
+                    }
+                }
+                Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
+                Err(_) => Err(CoreError::new(
+                    CoreErrorCode::Timeout,
+                    format!(
+                        "venue cancel-all timed out after {}s",
+                        TRADE_CMD_TIMEOUT.as_secs()
+                    ),
+                )),
+            };
             let _ = reply.send(res);
         }
         other => reject_misrouted(other),
@@ -926,9 +962,10 @@ fn reject_misrouted(cmd: VenueCmd) {
         VenueCmd::Place { reply, .. } => {
             let _ = reply.send(Err(err()));
         }
-        VenueCmd::Cancel { reply, .. }
-        | VenueCmd::CancelBatch { reply, .. }
-        | VenueCmd::CancelAll { reply } => {
+        VenueCmd::Cancel { reply, .. } | VenueCmd::CancelAll { reply } => {
+            let _ = reply.send(Err(err()));
+        }
+        VenueCmd::CancelBatch { reply, .. } => {
             let _ = reply.send(Err(err()));
         }
         VenueCmd::Balance { reply } => {
@@ -1015,7 +1052,7 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
 ) -> CoreResult<VenuePlace> {
     use crate::nex::PolymarketOrderRouter as _;
     let router = crate::nex::NexEngineAdapter::from_env();
-    router.check_order_allowed(order.side)?;
+    router.check_order_allowed_with_key(order.side, &order.internal_key)?;
     let token = U256::from_str(&order.token_id)
         .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, format!("bad token id: {e}")))?;
     let price = SdkDecimal::from_str(&order.price.to_string())
@@ -1090,11 +1127,21 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
                         .to_ascii_lowercase()
                         .contains("order_version_mismatch") =>
             {
-                // Let the SDK refresh its cached exchange version and retry once.
-                retry_builder
-                    .build_sign_and_post(signer)
+                // The stale-version order was rejected before matching; feed it
+                // once through `client.post_order` so the SDK invalidates and
+                // refreshes its cached exchange version, then re-sign and post
+                // directly via `l2_post_order` without blocking 30s in
+                // `resolve_transaction_hashes`.
+                let _ = client.post_order(signed).await;
+                let fresh_signable = retry_builder
+                    .build()
                     .await
-                    .map_err(|err| map_sdk_err(&err.to_string()))?
+                    .map_err(|err| map_sdk_err(&err.to_string()))?;
+                let fresh_signed = client
+                    .sign(signer, fresh_signable)
+                    .await
+                    .map_err(|err| map_sdk_err(&err.to_string()))?;
+                l2_post_order(post_ctx, &fresh_signed).await?
             }
             Err(e) => return Err(e),
         }
@@ -1144,6 +1191,16 @@ fn parse_post_order_response(
     if !status.is_success() {
         let text = String::from_utf8_lossy(body);
         let head = &text[..text.len().min(400)];
+        // Ambiguous upstream/gateway 5xx on POST /order: the exchange may have
+        // accepted or matched the order before the proxy timed out or dropped
+        // the response. Classify as Timeout so core holds the cash reservation
+        // until reconciliation decides instead of releasing cash and double-buying.
+        if matches!(status.as_u16(), 408 | 502 | 503 | 504 | 520 | 522 | 524) {
+            return Err(CoreError::new(
+                CoreErrorCode::Timeout,
+                format!("POST /order ambiguous status {status}: {head}"),
+            ));
+        }
         return Err(map_sdk_err(&format!(
             "POST /order -> status {status}: {head}"
         )));
@@ -1151,9 +1208,11 @@ fn parse_post_order_response(
     serde_json::from_slice::<PostOrderResponse>(body).map_err(|e| {
         let text = String::from_utf8_lossy(body);
         let head = &text[..text.len().min(300)];
+        // HTTP 2xx body failed to parse: the venue already accepted the POST.
+        // Treat as Timeout so reservations remain locked until reconcile confirms.
         CoreError::new(
-            CoreErrorCode::VenueError,
-            format!("POST /order decode: {e} (body={head})"),
+            CoreErrorCode::Timeout,
+            format!("POST /order decode after 2xx: {e} (body={head})"),
         )
     })
 }
@@ -1218,13 +1277,93 @@ async fn l2_post_order(ctx: &L2PostCtx, signed: &SignedOrder) -> CoreResult<Post
         .body(body_json)
         .send()
         .await
-        .map_err(|e| map_sdk_err(&format!("POST {PATH}: {e}")))?;
+        .map_err(|e| map_post_transport_err(PATH, &e))?;
     let status = resp.status();
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("POST {PATH} body: {e}")))?;
+    let bytes = resp.bytes().await.map_err(|e| {
+        CoreError::new(
+            CoreErrorCode::Timeout,
+            format!("POST {PATH} body read interrupted (outcome uncertain): {e}"),
+        )
+    })?;
     parse_post_order_response(status, &bytes)
+}
+
+fn map_post_transport_err(path: &str, err: &reqwest::Error) -> CoreError {
+    if err.is_timeout() || err.is_request() || err.is_body() || err.is_decode() {
+        // Once HTTP bytes may have reached the venue, treat transport/reset
+        // errors as Timeout so the kernel keeps the reservation locked until
+        // reconciliation proves whether the order landed.
+        if !err.is_connect() {
+            return CoreError::new(
+                CoreErrorCode::Timeout,
+                format!("POST {path} uncertain transport error: {err}"),
+            );
+        }
+    }
+    map_sdk_err(&format!("POST {path}: {err}"))
+}
+
+fn is_already_terminal_cancel_reason(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("already canceled")
+        || lower.contains("already cancelled")
+        || lower.contains("already matched")
+        || lower.contains("already filled")
+        || lower.contains("not found")
+        || lower.contains("invalid order")
+}
+
+fn check_single_cancel_response(
+    venue_order_id: &str,
+    resp: &polymarket_client_sdk_v2::clob::types::response::CancelOrdersResponse,
+) -> CoreResult<()> {
+    if let Some(reason) = resp.not_canceled.get(venue_order_id) {
+        if is_already_terminal_cancel_reason(reason) {
+            return Ok(());
+        }
+        return Err(map_sdk_err(&format!(
+            "venue refused cancel for {venue_order_id}: {reason}"
+        )));
+    }
+    if !resp.not_canceled.is_empty() && !resp.canceled.iter().any(|id| id == venue_order_id) {
+        let details: Vec<String> = resp
+            .not_canceled
+            .iter()
+            .filter(|(_, r)| !is_already_terminal_cancel_reason(r))
+            .map(|(id, r)| format!("{id}: {r}"))
+            .collect();
+        if !details.is_empty() {
+            return Err(map_sdk_err(&format!(
+                "venue did not cancel {venue_order_id}: {}",
+                details.join("; ")
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn classify_batch_cancel_response(
+    requested: &[String],
+    resp: &polymarket_client_sdk_v2::clob::types::response::CancelOrdersResponse,
+) -> CancelBatchOutcome {
+    let canceled_set: HashSet<&str> = resp.canceled.iter().map(String::as_str).collect();
+    let mut outcome = CancelBatchOutcome::default();
+    for id in requested {
+        if let Some(reason) = resp.not_canceled.get(id) {
+            if is_already_terminal_cancel_reason(reason) {
+                outcome.canceled.push(id.clone());
+            } else {
+                outcome.not_canceled.push((id.clone(), reason.clone()));
+            }
+        } else if canceled_set.contains(id.as_str()) || resp.not_canceled.is_empty() {
+            outcome.canceled.push(id.clone());
+        } else {
+            outcome
+                .not_canceled
+                .push((id.clone(), "missing from canceled response".to_string()));
+        }
+    }
+    outcome
 }
 
 /// Trading-capability self-check: exercise the venue paths trading actually
@@ -1366,6 +1505,7 @@ async fn sdk_balance(client: &Client<Authenticated<Normal>>) -> CoreResult<Decim
 /// `/data/*` rows, breaking every reconciliation sweep and tripping
 /// `SWEEP_FAILURE_FREEZE = 3`. Lenient parsing tolerates empty strings instead
 /// of failing the sweep.
+#[cfg_attr(not(test), allow(dead_code))]
 async fn sdk_snapshot(
     http: &reqwest::Client,
     host_url: &str,
@@ -1373,6 +1513,18 @@ async fn sdk_snapshot(
     signer_checksum: &str,
     funder_checksum: &str,
 ) -> CoreResult<(Vec<String>, Vec<VenueTradeInfo>)> {
+    let data =
+        sdk_snapshot_checked(http, host_url, creds, signer_checksum, funder_checksum).await?;
+    Ok((data.open_order_ids, data.trades))
+}
+
+async fn sdk_snapshot_checked(
+    http: &reqwest::Client,
+    host_url: &str,
+    creds: &Credentials,
+    signer_checksum: &str,
+    funder_checksum: &str,
+) -> CoreResult<VenueSnapshotData> {
     let order_pages = l2_get_all_pages(
         http,
         host_url,
@@ -1394,6 +1546,7 @@ async fn sdk_snapshot(
 
     let now_sec = local_now_ms() / 1_000;
     let after_24h = now_sec.saturating_sub(TRADES_SWEEP_WINDOW_SECS);
+    let mut trades_degraded = false;
     let trade_pages = match l2_get_all_pages_after(
         http,
         host_url,
@@ -1427,10 +1580,11 @@ async fn sdk_snapshot(
             {
                 Ok(pages) => pages,
                 Err(retry_err) if is_http_5xx_err(&retry_err) => {
+                    trades_degraded = true;
                     tracing::warn!(
                         after_1h,
                         error = %retry_err.message,
-                        "polymarket /data/trades 1h retry still returned 5xx; degrading gracefully to empty trades while preserving /data/orders"
+                        "polymarket /data/trades 1h retry still returned 5xx; marking snapshot trades_degraded=true to suppress ghost force-closes"
                     );
                     Vec::new()
                 }
@@ -1466,7 +1620,11 @@ async fn sdk_snapshot(
              (owner matched neither our API key nor the funder) — dropped, not booked"
         );
     }
-    Ok((open_ids, trades))
+    Ok(VenueSnapshotData {
+        open_order_ids: open_ids,
+        trades,
+        trades_degraded,
+    })
 }
 
 /// Whether a Polymarket CLOB `next_cursor` marks end-of-pagination.
@@ -1610,17 +1768,28 @@ fn parse_trades(
     let mut trades = Vec::new();
     let mut unattributed = 0usize;
     for t in as_slice(page.get("data")) {
-        if str_field(t, "status").is_some_and(|s| s.eq_ignore_ascii_case("FAILED")) {
-            continue;
-        }
+        let trade_status = match str_field(t, "status")
+            .map(str::to_ascii_uppercase)
+            .as_deref()
+        {
+            Some("FAILED") => Some(blitzkrieg_bk_contract::FillStatus::Failed),
+            Some("CONFIRMED") => Some(blitzkrieg_bk_contract::FillStatus::Confirmed),
+            Some("MATCHED" | "MINED") => Some(blitzkrieg_bk_contract::FillStatus::Matched),
+            _ => None,
+        };
         let Some(side) = side_field(t) else { continue };
+        let t_asset = str_field(t, "asset_id").unwrap_or_default();
         let ts_ms = match t.get("match_time") {
             Some(serde_json::Value::String(s)) => s.trim().parse::<i64>().ok(),
             Some(serde_json::Value::Number(n)) => n.as_i64(),
             _ => None,
         };
         let Some(ts_ms) = ts_ms else { continue };
-        let ts_ms = ts_ms.saturating_mul(1000);
+        let ts_ms = if ts_ms >= 1_000_000_000_000 {
+            ts_ms
+        } else {
+            ts_ms.saturating_mul(1000)
+        };
         let trade_id = str_field(t, "id").unwrap_or_default().to_string();
         let tx_hash = str_field(t, "transaction_hash")
             .map(str::trim)
@@ -1642,7 +1811,7 @@ fn parse_trades(
             trades.push(VenueTradeInfo {
                 venue_order_id: taker_id.to_string(),
                 trade_id: trade_id.clone(),
-                token_id: str_field(t, "asset_id").unwrap_or_default().to_string(),
+                token_id: t_asset.to_string(),
                 side,
                 size,
                 price,
@@ -1651,6 +1820,7 @@ fn parse_trades(
                 maker: Some(false),
                 account: None,
                 venue_fee_usd: explicit_fee_usd,
+                status: trade_status,
             });
         }
         for m in as_slice(t.get("maker_orders")) {
@@ -1670,11 +1840,23 @@ fn parse_trades(
             let Some(price) = dec_field(m, "price") else {
                 continue;
             };
+            let m_asset = str_field(m, "asset_id").unwrap_or_default();
+            // On Polymarket's unified CTF binary book, a MINT/MERGE match spans
+            // complementary tokens (`m_asset != t_asset`) with IDENTICAL sides
+            // (both BUY or both SELL). Prefer explicit `maker_orders[].side`
+            // and only invert `side` for same-token NORMAL matches.
+            let maker_side = side_field(m).unwrap_or_else(|| {
+                if !m_asset.is_empty() && !t_asset.is_empty() && m_asset != t_asset {
+                    side
+                } else {
+                    side.invert()
+                }
+            });
             trades.push(VenueTradeInfo {
                 venue_order_id: order_id.to_string(),
                 trade_id: format!("{trade_id}:{order_id}"),
-                token_id: str_field(m, "asset_id").unwrap_or_default().to_string(),
-                side: side.invert(),
+                token_id: m_asset.to_string(),
+                side: maker_side,
                 size: matched,
                 price,
                 ts_ms,
@@ -1684,6 +1866,7 @@ fn parse_trades(
                 venue_fee_usd: dec_field(m, "fee_usd")
                     .or_else(|| dec_field(m, "fee"))
                     .filter(|v| *v >= Decimal::ZERO),
+                status: trade_status,
             });
         }
     }
@@ -1855,29 +2038,25 @@ fn start_user_ws(
         // own connection task dialling (see `crate::sdk_ws`), so rebuilding per
         // retry would stack orphaned DNS lookups onto the blocking pool the
         // trading loop runs on.
-        let mut client: Option<WsClient<Authenticated<Normal>>> = None;
         loop {
             if events.is_closed() {
                 return;
             }
-            let ws = match client.take() {
-                Some(c) if !crate::sdk_ws::is_exhausted(c.connection_state(ChannelType::User)) => c,
-                _ => match WsClient::new(&ws_url, crate::sdk_ws::bounded_config())
-                    .and_then(|c| c.authenticate(ws_credentials.clone(), funder))
-                {
-                    Ok(fresh) => fresh,
-                    Err(e) => {
-                        let _ = events
-                            .send(VenueEvent::ReconcileReport(format!(
-                                "user ws setup failed (retry in {}ms): {e}",
-                                backoff.as_millis()
-                            )))
-                            .await;
-                        tokio::time::sleep(backoff).await;
-                        backoff = user_ws_next_backoff(backoff);
-                        continue;
-                    }
-                },
+            let ws = match WsClient::new(&ws_url, crate::sdk_ws::bounded_config())
+                .and_then(|c| c.authenticate(ws_credentials.clone(), funder))
+            {
+                Ok(fresh) => fresh,
+                Err(e) => {
+                    let _ = events
+                        .send(VenueEvent::ReconcileReport(format!(
+                            "user ws setup failed (retry in {}ms): {e}",
+                            backoff.as_millis()
+                        )))
+                        .await;
+                    tokio::time::sleep(backoff).await;
+                    backoff = user_ws_next_backoff(backoff);
+                    continue;
+                }
             };
             // Subscribe to the account-wide user stream (empty market filter = all
             // user events). Rounds roll every few minutes and each is a NEW market
@@ -1898,19 +2077,39 @@ fn start_user_ws(
             };
 
             const USER_WS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+            const USER_WS_HEALTH_POLL: std::time::Duration = std::time::Duration::from_secs(5);
             let mut stream = Box::pin(stream);
+            let mut last_activity = tokio::time::Instant::now();
+            let mut health_tick = tokio::time::interval(USER_WS_HEALTH_POLL);
+            health_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                let item = match tokio::time::timeout(USER_WS_IDLE_TIMEOUT, stream.next()).await {
-                    Ok(Some(item)) => item,
-                    Ok(None) => break,
-                    Err(_) => {
-                        let _ = events
-                            .send(VenueEvent::ReconcileReport(format!(
-                                "user ws idle timeout after {}s; reconnecting to guard against half-open TCP",
-                                USER_WS_IDLE_TIMEOUT.as_secs()
-                            )))
-                            .await;
-                        break;
+                let item = tokio::select! {
+                    next_item = stream.next() => match next_item {
+                        Some(item) => {
+                            last_activity = tokio::time::Instant::now();
+                            item
+                        }
+                        None => break,
+                    },
+                    _ = health_tick.tick() => {
+                        if crate::sdk_ws::is_exhausted(ws.connection_state(ChannelType::User)) {
+                            tracing::warn!("user ws connection exhausted; tearing down and rebuilding fresh WS client");
+                            break;
+                        }
+                        if last_activity.elapsed() >= USER_WS_IDLE_TIMEOUT {
+                            tracing::warn!(
+                                idle_secs = USER_WS_IDLE_TIMEOUT.as_secs(),
+                                "user ws idle timeout; dropping potentially half-open TCP client"
+                            );
+                            let _ = events
+                                .send(VenueEvent::ReconcileReport(format!(
+                                    "user ws idle timeout after {}s; rebuilding fresh WS client to clear half-open TCP",
+                                    USER_WS_IDLE_TIMEOUT.as_secs()
+                                )))
+                                .await;
+                            break;
+                        }
+                        continue;
                     }
                 };
                 match item {
@@ -1938,6 +2137,7 @@ fn start_user_ws(
                         backoff = USER_WS_BACKOFF_INIT;
                     }
                     Err(e) => {
+                        tracing::warn!(error = %e, backoff_ms = backoff.as_millis(), "user ws stream error; dropping client");
                         let _ = events
                             .send(VenueEvent::ReconcileReport(format!(
                                 "user ws error (reconnecting in {}ms): {e}",
@@ -1952,11 +2152,11 @@ fn start_user_ws(
             if events.is_closed() {
                 return;
             }
-            // Keep the client unless the SDK gave up on the connection; a dead
-            // one is dropped so the next pass authenticates a fresh client.
-            if !crate::sdk_ws::is_exhausted(ws.connection_state(ChannelType::User)) {
-                client = Some(ws);
-            }
+            // Always drop `ws` when the stream loop exits (EOF, stream error,
+            // exhausted reconnects, or idle timeout) so a half-open zombie TCP
+            // socket is never preserved across reconnect cycles.
+            drop(stream);
+            drop(ws);
             tokio::time::sleep(backoff).await;
             backoff = user_ws_next_backoff(backoff);
         }
@@ -1981,7 +2181,12 @@ fn trade_fills(t: &TradeMessage, our_key: &ApiKey) -> Vec<MarketFill> {
         TradeMessageStatus::Failed => blitzkrieg_bk_contract::FillStatus::Failed,
         _ => blitzkrieg_bk_contract::FillStatus::Matched,
     };
-    let ts = t.timestamp.unwrap_or(0);
+    let raw_ts = t.timestamp.unwrap_or(0);
+    let ts = if raw_ts > 0 && raw_ts < 10_000_000_000 {
+        raw_ts.saturating_mul(1_000)
+    } else {
+        raw_ts
+    };
     let tx = t.transaction_hash.as_ref().map(|h| format!("{h}"));
     let mut fills = Vec::new();
 
@@ -1993,7 +2198,7 @@ fn trade_fills(t: &TradeMessage, our_key: &ApiKey) -> Vec<MarketFill> {
         _ => t
             .trade_owner
             .map(|o| o == *our_key)
-            .unwrap_or(!any_maker_ours),
+            .unwrap_or(!any_maker_ours && t.maker_orders.is_empty()),
     };
 
     if taker_ours && let Some(taker_id) = &t.taker_order_id {
@@ -2016,11 +2221,19 @@ fn trade_fills(t: &TradeMessage, our_key: &ApiKey) -> Vec<MarketFill> {
         if !ours {
             continue;
         }
+        // Complementary MINT/MERGE matches (`m.asset_id != t.asset_id`) share
+        // the same side (`BUY`/`BUY` or `SELL`/`SELL`); same-token NORMAL
+        // matches invert the taker side.
+        let maker_side = if m.asset_id != t.asset_id {
+            map_side(t.side)
+        } else {
+            map_side(t.side).invert()
+        };
         fills.push(MarketFill {
             order_id: m.order_id.clone(),
             trade_id: Some(format!("{}:{}", t.id, m.order_id)),
             token_id: format!("{}", m.asset_id),
-            side: map_side(t.side).invert(),
+            side: maker_side,
             price: m.price,
             size: m.matched_amount,
             status,
@@ -2069,7 +2282,8 @@ pub fn map_sdk_err(raw: &str) -> CoreError {
         || lower.contains("too many requests")
     {
         CoreErrorCode::RateLimited
-    } else if lower.contains("timeout") {
+    } else if lower.contains("timeout") || lower.contains("timed out") || lower.contains("time-out")
+    {
         CoreErrorCode::Timeout
     } else {
         CoreErrorCode::VenueError
@@ -2979,5 +3193,87 @@ mod tests {
         let err = parse_post_order_response(reqwest::StatusCode::BAD_REQUEST, raw_err)
             .expect_err("HTTP 400 must map to error");
         assert_eq!(err.code, CoreErrorCode::WouldCross);
+
+        // Ambiguous 504 gateway timeout or 2xx decode error on POST /order MUST
+        // map to Timeout so core preserves cash reservations until reconcile.
+        let err_504 = parse_post_order_response(reqwest::StatusCode::GATEWAY_TIMEOUT, b"timeout")
+            .expect_err("HTTP 504 must error");
+        assert_eq!(err_504.code, CoreErrorCode::Timeout);
+        let err_decode = parse_post_order_response(reqwest::StatusCode::OK, b"{bad-json")
+            .expect_err("2xx bad json must error");
+        assert_eq!(err_decode.code, CoreErrorCode::Timeout);
+    }
+
+    #[test]
+    fn parse_trades_preserves_complementary_mint_maker_side_and_failed_status() {
+        let page = serde_json::json!({
+            "data": [{
+                "id": "tr-mint-1",
+                "status": "CONFIRMED",
+                "asset_id": "tok-up",
+                "side": "BUY",
+                "size": "10",
+                "price": "0.60",
+                "match_time": "1700000000",
+                "trader_side": "MAKER",
+                "maker_orders": [{
+                    "order_id": "ord-dn",
+                    "owner": "our-key",
+                    "asset_id": "tok-dn",
+                    "matched_amount": "10",
+                    "price": "0.40"
+                }]
+            }, {
+                "id": "tr-fail-1",
+                "status": "FAILED",
+                "asset_id": "tok-up",
+                "side": "BUY",
+                "size": "5",
+                "price": "0.55",
+                "match_time": "1700000005",
+                "trader_side": "TAKER",
+                "taker_order_id": "ord-fail",
+                "maker_orders": []
+            }]
+        });
+        let (trades, unattr) = parse_trades(&page, "our-key", "0x0");
+        assert_eq!(unattr, 0);
+        assert_eq!(trades.len(), 2);
+        assert_eq!(
+            trades[0].side,
+            Side::Buy,
+            "complementary MINT match (tok-dn vs tok-up) must keep BUY side, never invert to SELL"
+        );
+        assert_eq!(
+            trades[1].status,
+            Some(blitzkrieg_bk_contract::FillStatus::Failed),
+            "FAILED REST trade must propagate for rollback instead of being dropped"
+        );
+    }
+
+    #[test]
+    fn cancel_response_surfaces_not_canceled_orders() {
+        use polymarket_client_sdk_v2::clob::types::response::CancelOrdersResponse;
+        let mut resp = CancelOrdersResponse::default();
+        resp.canceled.push("ord-ok".to_string());
+        resp.not_canceled
+            .insert("ord-stuck".to_string(), "matching engine busy".to_string());
+        resp.not_canceled
+            .insert("ord-gone".to_string(), "order already canceled".to_string());
+
+        assert!(check_single_cancel_response("ord-stuck", &resp).is_err());
+        assert!(check_single_cancel_response("ord-gone", &resp).is_ok());
+
+        let batch = classify_batch_cancel_response(
+            &[
+                "ord-ok".to_string(),
+                "ord-stuck".to_string(),
+                "ord-gone".to_string(),
+            ],
+            &resp,
+        );
+        assert_eq!(batch.canceled, vec!["ord-ok", "ord-gone"]);
+        assert_eq!(batch.not_canceled.len(), 1);
+        assert_eq!(batch.not_canceled[0].0, "ord-stuck");
     }
 }

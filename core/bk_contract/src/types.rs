@@ -528,6 +528,15 @@ pub struct VenueTradeInfo {
         with = "decimal::opt"
     )]
     pub venue_fee_usd: Option<Decimal>,
+    /// Execution status when reported by the venue (`None` = `Confirmed`).
+    /// Carrying `Some(FillStatus::Failed)` lets REST reconciliation roll back
+    /// provisional fills whose User-WS revert update was missed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<FillStatus>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Authoritative venue snapshot for the periodic reconciliation sweep.
@@ -537,6 +546,12 @@ pub struct ReconcileSnapshot {
     pub open_order_ids: Vec<String>,
     pub trades: Vec<VenueTradeInfo>,
     pub now_ms: i64,
+    /// True when the venue's trade-history endpoint failed/degraded during
+    /// this sweep and `trades` may be incomplete. Ghost force-closing must be
+    /// suppressed when `trades_degraded` is true so recently filled orders are
+    /// never force-closed as ghosts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub trades_degraded: bool,
 }
 
 /// One probe of the venue's trading capability (trading self-check).

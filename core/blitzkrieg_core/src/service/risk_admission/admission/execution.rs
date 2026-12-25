@@ -17,16 +17,18 @@ impl Core {
     /// a same-direction request is stacking, never completion — the OME's
     /// internal-key dedup keeps refusing those byte-identically, so the
     /// replace path cannot be ridden into doubling a filled pair.
-    pub(super) fn is_naked_leg_requote(&self, req: &OrderRequest) -> bool {
+    pub(super) fn is_naked_leg_requote(&self, req: &OrderRequest, now_ms: i64) -> bool {
         let direction = parse_direction(&req.direction);
         let held_shares = |dir: SignalDirection| -> Decimal {
             self.positions
                 .open_positions()
                 .iter()
                 .filter(|p| {
-                    p.strategy == req.strategy
+                    p.account_id == req.account_id
+                        && p.strategy == req.strategy
                         && p.condition_id == req.condition_id
                         && p.direction == dir
+                        && (p.expires_at_ms == 0 || now_ms < p.expires_at_ms)
                 })
                 .map(|p| p.shares)
                 .sum()
@@ -36,31 +38,39 @@ impl Core {
             SignalDirection::Up => held_shares(SignalDirection::Down),
             SignalDirection::Down => held_shares(SignalDirection::Up),
         };
+        let unpaired = opp_shares - my_shares;
         (crate::position::is_hedge_strategy(&req.strategy)
             || self
                 .engine
                 .as_ref()
                 .is_some_and(|e| e.strategy_holds_to_settlement(&req.strategy)))
-            && opp_shares > my_shares
+            && unpaired > Decimal::ZERO
+            && req.size > Decimal::ZERO
+            && req.size <= unpaired
     }
 
     /// True when `req` is an immediate Taker stop-loss hedge buying the
     /// counterpart leg of an already-held naked pair position.
-    pub(crate) fn is_hedge_taker_rescue(&self, req: &OrderRequest) -> bool {
+    pub(crate) fn is_hedge_taker_rescue(&self, req: &OrderRequest, now_ms: i64) -> bool {
         req.side == Side::Buy
             && req.mode == FillPolicy::Taker
             && crate::position::is_hedge_strategy(&req.strategy)
-            && self.is_naked_leg_requote(req)
+            && self.is_naked_leg_requote(req, now_ms)
     }
 
     /// Retire any live resting Maker BUY order on the counterpart leg BEFORE
     /// arbitration and quota checks run, so its reserved cash and OME slot
     /// are freed immediately for the Taker rescue order.
+    ///
+    /// Returns `true` when at least one cancelled resting Maker order is still
+    /// non-terminal (LIVE mode awaiting venue cancel ACK); callers must defer
+    /// placing the replacement Taker rescue order until cancel confirmation so
+    /// we never double-fill the hedge leg.
     pub(crate) fn retire_resting_maker_for_hedge_rescue(
         &mut self,
         req: &OrderRequest,
         now_ms: i64,
-    ) {
+    ) -> bool {
         let mut to_cancel: Vec<String> = Vec::new();
         if let Some(resting_id) = self.ome.live_id_for(&req.internal_key)
             && self
@@ -82,9 +92,10 @@ impl Core {
             }
         }
         if to_cancel.is_empty() {
-            return;
+            return false;
         }
         self.supersede_intent(req, now_ms);
+        let mut pending_ack = false;
         for resting_id in to_cancel {
             tracing::info!(
                 strategy = %req.strategy,
@@ -103,7 +114,15 @@ impl Core {
                     "hedge taker stop-loss: failed to cancel resting maker order before arbitration"
                 );
             }
+            if self
+                .ome
+                .get(&resting_id)
+                .is_some_and(|o| !o.status.is_terminal())
+            {
+                pending_ack = true;
+            }
         }
+        pending_ack
     }
 
     /// The price a taker leg must state to guarantee a full fill of `size` on

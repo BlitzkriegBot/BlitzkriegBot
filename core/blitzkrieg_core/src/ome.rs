@@ -665,6 +665,22 @@ impl Ome {
     /// fill. This is safe for the orphan sweep: a terminal order is not
     /// venue-open, so its id never appears in the venue's open list — and if
     /// it did, cancelling it would be correct anyway.
+    /// Record an externally folded reconciliation trade (e.g. a timed-out BUY
+    /// or manual venue SELL) in `applied` so a late WS fill or `bind_venue`
+    /// for the same `trade_id` is deduplicated instead of double-booked.
+    pub fn remember_external_trade(
+        &mut self,
+        trade_key: &str,
+        order_id: &str,
+        size: Decimal,
+        price: Decimal,
+    ) {
+        if trade_key.is_empty() || self.applied.contains_key(trade_key) {
+            return;
+        }
+        self.remember(trade_key.to_string(), order_id, size, price);
+    }
+
     pub fn known_venue_ids(&self) -> std::collections::HashSet<String> {
         self.orders
             .values()

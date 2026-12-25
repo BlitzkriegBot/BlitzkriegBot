@@ -47,24 +47,36 @@ pub fn is_close_intent(internal_key: &str) -> bool {
         // a re-keyed leg must not lose the close-intent status the original
         // exit key carried.
         || internal_key.starts_with("exit-escalated:")
-        // Smart Synthetic Hedge Exit ("用对冲来止损"): BUYing the opposite
-        // binary leg (either Taker `exit-hedge:` or resting 0%-fee profit-side
-        // Maker `exit-hedge-maker:`) to lock `$1.00` settlement reduces
-        // directional exposure to zero just like a closing SELL, so it keeps
-        // every close hatch.
+        // Smart Synthetic Hedge Exit: BUYing the opposite binary leg
+        // (Taker `exit-hedge:`, profit Maker `exit-hedge-maker:`, or hollow-book
+        // Maker escape `exit-hedge-escape:`) to lock settlement reduces
+        // directional exposure to zero just like a closing SELL.
         || internal_key.starts_with("exit-hedge:")
         || internal_key.starts_with("exit-hedge-maker:")
+        || internal_key.starts_with("exit-hedge-escape:")
+        || internal_key.starts_with("exit-ev:")
 }
 
-/// True when this request only REDUCES exposure. The kernel cannot see the
-/// book from here, so a SELL is only trusted as a close when its intent key
-/// says so; a synthetic hedge-exit BUY (`exit-hedge:` / `exit-hedge-maker:`)
-/// likewise locks a complete binary set and reduces directional exposure to zero.
-fn closes_exposure(req: &OrderRequest) -> bool {
+/// True when `internal_key` belongs to a synthetic hedge-exit BUY leg.
+pub fn is_hedge_exit_key(internal_key: &str) -> bool {
+    internal_key.starts_with("exit-hedge:")
+        || internal_key.starts_with("exit-hedge-maker:")
+        || internal_key.starts_with("exit-hedge-escape:")
+}
+
+/// True when `req` is a valid exposure-reducing close order: either a closing
+/// `Side::Sell` with a close-intent key, or a synthetic hedge-exit `Side::Buy`
+/// (which is independently verified against an open opposite leg in the
+/// admission pipeline). Prevents forged `Side::Buy` orders carrying `exit:` or
+/// `flatten:` prefixes from bypassing entry gates.
+pub fn is_close_order(req: &OrderRequest) -> bool {
     (req.side == Side::Sell && is_close_intent(&req.internal_key))
-        || (req.side == Side::Buy
-            && (req.internal_key.starts_with("exit-hedge:")
-                || req.internal_key.starts_with("exit-hedge-maker:")))
+        || (req.side == Side::Buy && is_hedge_exit_key(&req.internal_key))
+}
+
+/// True when this request only REDUCES exposure.
+fn closes_exposure(req: &OrderRequest) -> bool {
+    is_close_order(req)
 }
 
 #[derive(Debug, Clone)]

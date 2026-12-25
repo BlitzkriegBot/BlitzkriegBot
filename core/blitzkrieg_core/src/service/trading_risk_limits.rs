@@ -96,11 +96,13 @@ impl Core {
         for c in &changes {
             match c.field {
                 "maxOrderNotional" => {
-                    self.risk
-                        .config_mut()
-                        .systemic
-                        .account
-                        .max_order_notional_usd = Bound::new(c.to, LimitSource::Flag)
+                    let bound = Bound::new(c.to, LimitSource::Flag);
+                    let default_acct = crate::model::default_account_id().to_string();
+                    let cfg = self.risk.config_mut();
+                    cfg.systemic.account.max_order_notional_usd = bound.clone();
+                    if let Some(row) = cfg.systemic.accounts.get_mut(&default_acct) {
+                        row.max_order_notional_usd = bound;
+                    }
                 }
                 "maxOrderNotionalPct" => self.risk.config_mut().max_order_notional_pct = c.to,
                 "maxOpenNotionalUsd" => self.risk.config_mut().max_open_notional_usd = c.to,
@@ -459,22 +461,23 @@ impl Core {
             }
         }
 
+        let default_id = crate::model::default_account_id().to_string();
+        let is_default_target = target.as_str() == default_id.as_str();
+
         // Memory install phase: only reached once every durable write succeeded
         // (or when this core intentionally runs without a backing store).
         if !risk_changes.is_empty() {
             let row = self.install_account_risk_row(&target, &matrix, patch);
-            if risk_changes
-                .iter()
-                .any(|c| c.field == "maxDailyDrawdownUsd")
+            if is_default_target
+                && risk_changes
+                    .iter()
+                    .any(|c| c.field == "maxDailyDrawdownUsd")
             {
                 self.config.positions.max_daily_loss_usd = row.max_daily_drawdown_usd.value();
                 let positions = self.config.positions.clone();
                 self.positions.set_config(positions);
             }
         }
-
-        let default_id = crate::model::default_account_id().to_string();
-        let is_default_target = target.as_str() == default_id.as_str();
         // Update per-account maps AND live execution mirrors (Engine +
         // PositionManager) for every target account; only mirror into
         // process-wide globals when target is `default`.

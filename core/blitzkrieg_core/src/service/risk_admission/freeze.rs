@@ -353,7 +353,7 @@ impl Core {
                 let existing_live = existing
                     .expires_at_ms
                     .is_none_or(|expires| now_ms < expires);
-                existing_live && reason_kind.priority() > existing.reason_kind.priority()
+                !existing_live || reason_kind.priority() > existing.reason_kind.priority()
             }
         };
         if !should_set {
@@ -463,7 +463,7 @@ impl Core {
     /// 删读时重闩、重启/解冻后当日不再自动重触发」。
     pub(crate) fn account_gate_permits(&self, req: &OrderRequest, now_ms: i64) -> CoreResult<()> {
         let account_id = req.account_id.as_str();
-        let is_close = crate::risk::is_close_intent(&req.internal_key);
+        let is_close = crate::risk::is_close_order(req) || self.is_hedge_taker_rescue(req, now_ms);
 
         // 进程级全局熔断：对每个账户的新单都拒，平仓永远放行。
         if let Some(gate) = self.account_gate(GLOBAL_KILL_ACCOUNT)

@@ -1074,32 +1074,26 @@ pub async fn run(
                 }
                 let now = now_ms();
                 watchdog.beat(now);
-                if run_housekeeping {
-                    let tick_start = std::time::Instant::now();
-                    let core_tick = core.clone();
-                    let tick_res = tokio::task::spawn_blocking(move || {
-                        let mut c = core_tick.blocking_lock();
-                        let res = c.tick(now);
+                let cycle_start = std::time::Instant::now();
+                let core_cycle = core.clone();
+                let cycle_out = tokio::task::spawn_blocking(move || {
+                    let mut c = core_cycle.blocking_lock();
+                    if run_housekeeping {
+                        if let Err(e) = c.tick(now) {
+                            tracing::warn!(error = %e, "core tick failed");
+                        }
                         // Tell polled feeds how fresh the books must be;
                         // an unchanged tier is dropped by the feed.
                         c.publish_feed_poll_urgency(now);
-                        res
-                    })
-                    .await;
-                    match tick_res {
-                        Ok(Err(e)) => tracing::warn!(error = %e, "core tick failed"),
-                        Err(e) => tracing::warn!(error = %e, "core tick blocking task panicked"),
-                        Ok(Ok(())) => {}
+                    } else if !c.positions().open_positions().is_empty() {
+                        // Event-driven TP/SL fast-path: whenever fresh book/spot
+                        // data arrives while positions are open, evaluate exits
+                        // immediately BEFORE placing new entries instead of
+                        // waiting for the next housekeeping timer.
+                        if let Err(e) = c.run_exit_checks_fast(now) {
+                            tracing::warn!(error = %e, "fast exit check failed");
+                        }
                     }
-                    tracing::debug!(
-                        elapsed_ms = tick_start.elapsed().as_millis(),
-                        "maintenance tick housekeeping (offloaded via spawn_blocking)"
-                    );
-                }
-                let eval_start = std::time::Instant::now();
-                let core_eval = core.clone();
-                let eval_out = tokio::task::spawn_blocking(move || {
-                    let mut c = core_eval.blocking_lock();
                     let placed = if c.has_engine() {
                         c.engine_evaluate(now)
                     } else {
@@ -1109,18 +1103,18 @@ pub async fn run(
                     // kernel's own deadline; after a data wake that left the
                     // kernel busy, never sleep past one plain cadence step.
                     let wake = c.next_live_maintenance_ms(now);
-                    let urgent_fast_path = c.spot_panic_guard.level()
-                        == crate::spot_panic::SpotPanicLevel::Panic
+                    let urgent_fast_path = !c.positions().open_positions().is_empty()
+                        || c.spot_panic_guard.level() == crate::spot_panic::SpotPanicLevel::Panic
                         || c.pending_cancels_len()
                             .load(std::sync::atomic::Ordering::Acquire)
                             > 0;
                     (placed, wake, urgent_fast_path)
                 })
                 .await;
-                let (placed, wake, urgent_fast_path) = match eval_out {
+                let (placed, wake, urgent_fast_path) = match cycle_out {
                     Ok(v) => v,
                     Err(e) => {
-                        tracing::error!(error = %e, "engine_evaluate blocking task panicked");
+                        tracing::error!(error = %e, "engine cycle blocking task panicked");
                         (0, None, false)
                     }
                 };
@@ -1129,11 +1123,9 @@ pub async fn run(
                 }
                 last_eval_at = Some(tokio::time::Instant::now());
                 // Adaptive lock-relief pacing: never stall behind a sleep when
-                // Panic or pending venue cancels (Quote Fade / Stop Loss) are
-                // active; otherwise bound lock-relief yield to <= 40ms with a
-                // uniform threshold across Standard and LowSpec so trading
-                // responsiveness never diverges by host hardware.
-                let eval_elapsed_ms = eval_start.elapsed().as_millis() as u64;
+                // positions are open, Panic is active, or pending venue cancels
+                // exist; otherwise bound lock-relief yield to <= 40ms.
+                let eval_elapsed_ms = cycle_start.elapsed().as_millis() as u64;
                 let relief_ms = adaptive_lock_relief_ms(eval_elapsed_ms, urgent_fast_path);
                 if relief_ms > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(relief_ms)).await;
@@ -1149,8 +1141,9 @@ pub async fn run(
                         next_housekeeping.min(at + std::time::Duration::from_millis(tick));
                 }
                 tracing::debug!(
-                    elapsed_ms = eval_start.elapsed().as_millis(),
-                    "engine evaluate (decide + place, offloaded via spawn_blocking)"
+                    elapsed_ms = cycle_start.elapsed().as_millis(),
+                    run_housekeeping,
+                    "engine cycle (maintenance + exits + evaluate, single spawn_blocking)"
                 );
             }
         });

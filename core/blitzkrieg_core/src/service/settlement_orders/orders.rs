@@ -57,16 +57,18 @@ impl Core {
     /// unbounded table answered by a page means the caller MUST be able to tell
     /// a complete answer from a truncated one.
     pub fn list_orders_window(&self, limit: usize, offset: usize) -> (Vec<TrackedOrder>, usize) {
-        let rows: Vec<TrackedOrder> = self
-            .ome
-            .all()
+        let all = self.ome.all();
+        let total = all.len();
+        let window = orders_page_window(total, limit, offset);
+        // One pass in the table's own order: filter FIRST so we only clone
+        // and resolve venue bindings for the `<= limit` rows kept on this page
+        // (avoiding cloning thousands of historical orders under `core.lock()`).
+        let page: Vec<TrackedOrder> = all
             .into_iter()
-            .map(|o| {
+            .enumerate()
+            .filter(|(i, o)| orders_page_keeps(*i, window, o.status.is_live()))
+            .map(|(_, o)| {
                 let mut o = o.clone();
-                // The order's venue tag is the venue binding of the account it
-                // was placed from — the same fact `account.list` reports (the
-                // execution routes by it too). Unknown account / unbound → empty
-                // (the field is skipped on the wire, the panel keeps the row).
                 o.venue = self
                     .accounts
                     .account(&o.account_id)
@@ -74,17 +76,6 @@ impl Core {
                     .unwrap_or_default();
                 o
             })
-            .collect();
-        let total = rows.len();
-        let window = orders_page_window(total, limit, offset);
-        // One pass in the table's own order: filtering (rather than splicing
-        // the live rows in) preserves the oldest-first wire ordering the panel
-        // and the TUI both index into.
-        let page: Vec<TrackedOrder> = rows
-            .into_iter()
-            .enumerate()
-            .filter(|(i, o)| orders_page_keeps(*i, window, o.status.is_live()))
-            .map(|(_, o)| o)
             .collect();
         (page, total)
     }
@@ -1469,14 +1460,21 @@ impl Core {
                                             },
                                         );
                                     }
-                                    self.persist_positions();
+                                    if self.policies.persistence.position_durability
+                                        != crate::service::policies::PositionDurability::SyncAfterFill
+                                    {
+                                        self.persist_positions();
+                                    }
                                     self.on_position_closed(&closed, now_ms);
                                 }
                             }
-                            Some(_) => {
+                            Some(_)
+                                if self.policies.persistence.position_durability
+                                    != crate::service::policies::PositionDurability::SyncAfterFill =>
+                            {
                                 self.persist_positions();
                             }
-                            None => {}
+                            Some(_) | None => {}
                         }
                     }
                     None if d.delta < Decimal::ZERO => {

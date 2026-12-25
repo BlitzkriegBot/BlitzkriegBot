@@ -1425,8 +1425,10 @@ impl Core {
             Some(r) => serde_json::to_value(r).unwrap_or(serde_json::Value::Null),
             None => serde_json::json!({ "ok": true, "note": "audit not run yet" }),
         };
-        v["halted"] = serde_json::json!(self.audit.halted);
-        v["haltReason"] = serde_json::json!(self.audit.halt_reason);
+        // Wire contract keys retained for panel compatibility; accounting audit
+        // is strictly alert-only and never halts entries.
+        v["halted"] = serde_json::json!(false);
+        v["haltReason"] = serde_json::json!("");
         v["runs"] = serde_json::json!(self.audit.runs);
         v["failures"] = serde_json::json!(self.audit.failures);
         v["anchored"] = serde_json::json!(false);

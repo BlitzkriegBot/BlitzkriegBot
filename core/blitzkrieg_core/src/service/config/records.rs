@@ -4,7 +4,6 @@
 
 use crate::ome::AppliedFillRecord;
 use crate::reconcile::AuditReport;
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// Append-only journal of the OME's applied-fill idempotency table (issue #178).
@@ -113,11 +112,6 @@ pub struct AuditRuntime {
     /// Last audit that was written to the log even though it passed (heartbeat).
     pub last_heartbeat_ms: i64,
     pub report: Option<AuditReport>,
-    /// New entries are currently blocked by a failing local audit (any account).
-    pub halted: bool,
-    pub halt_reason: String,
-    /// Per-account audit halts (`account_id -> halt_reason`).
-    pub halted_accounts: HashMap<String, String>,
     pub runs: u64,
     pub failures: u64,
     /// Where each audit appends its verdict (None = no persistence).

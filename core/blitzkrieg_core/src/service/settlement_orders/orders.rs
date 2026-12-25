@@ -98,8 +98,7 @@ impl Core {
     ) -> CoreResult<(OrderId, OrderStatus)> {
         self.align_order_size_for_venue(&mut req)?;
         if req.side == Side::Buy {
-            // Same entry gate as `place`, plus maintenance-window guard.
-            self.audit_entry_gate()?;
+            // Maintenance-window entry guard.
             self.refuse_maintenance_entry(&req, now_ms)?;
         }
         // The #202 equity-relative cap is a percentage of the account as it is

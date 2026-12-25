@@ -430,11 +430,6 @@ pub struct CoreConfig {
     /// derive `applied-fills.jsonl` beside the order log; `order_log_path: None`
     /// means no persistence, i.e. the table is per-session.
     pub applied_log_path: Option<String>,
-    /// Whether a failing audit blocks NEW entries (default true; issue #189).
-    /// Exits are never blocked — a drifted ledger must not be able to trap the
-    /// bot in a position (the #174 failure mode). Turning this off keeps the
-    /// alert and the persisted record while leaving the gates alone.
-    pub audit_halt_entries: bool,
     /// Where to persist the SETTLEMENT journal (issue #175). None = derive
     /// `settlements.jsonl` beside the order log; `order_log_path: None` means no
     /// persistence, i.e. settlement idempotency is per-session.
@@ -806,7 +801,6 @@ impl Default for CoreConfig {
             audit_log_path: None,
             applied_log_path: None,
             ledger_journal_dir: None,
-            audit_halt_entries: true,
             settlement_log_path: None,
             dry_redeem_fail: 0,
             dry_redeem_manual: false,

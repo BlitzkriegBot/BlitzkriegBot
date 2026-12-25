@@ -20,9 +20,9 @@
 //!  * **#181** — a price-improved fill and a partial-fill-then-cancel each leave
 //!    `reserved` at exactly zero, and the ledger identity
 //!    `available + reserved == balance` holds on every path, including restart.
-//!  * **#189** — in-kernel periodic active reconciliation: artificially created
-//!    drift is alerted, persisted and blocks NEW entries within one interval
-//!    (30s default), while exits stay possible; healing resumes entries.
+//!  * In-kernel periodic active reconciliation: artificially created drift is
+//!    alerted and persisted within one interval (30s default), and stays
+//!    strictly alert-only without halting or freezing entries.
 
 use blitzkrieg_core::model::{Fill, FillPolicy, FillStatus, Mode, OrderRequest, OrderStatus, Side};
 use blitzkrieg_core::ome::APPLIED_CAP;
@@ -623,24 +623,28 @@ fn venue_balance_realign_never_freezes_entries() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A reservation stranded in the ledger (a phantom hold nothing can release) is a
-/// STRUCTURAL failure: it halts on the first audit rather than after a strike.
+/// A reservation stranded in the ledger (a phantom hold nothing can release) is
+/// detected and alerted as a STRUCTURAL failure on the first audit, while
+/// staying alert-only (never halting or freezing entries).
 #[test]
-fn a_stranded_reservation_halts_immediately() {
+fn a_stranded_reservation_alerts_without_halting() {
     let dir = tmp_dir("audit-residue");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut c = Core::new(CoreConfig {
         audit_interval_sec: 30,
         ..persistent_config(&dir)
     });
+    c.set_event_sink(tx);
     c.set_balance(SEED);
 
-    // The residue the pre-#181 settle path used to leave: cash reserved for an
-    // order that no longer exists.
+    // A phantom reservation for an order that no longer exists.
     c.ledger_mut().reserve("ghost-order", dec!(7)).unwrap();
 
     c.tick(1_000).unwrap();
-    assert!(c.audit_blocks_entries());
+    assert!(!c.audit_blocks_entries());
     let report = c.accounting_audit().unwrap();
+    assert!(!report.ok);
+    assert!(report.structural_failure);
     let check = report
         .checks
         .iter()
@@ -651,6 +655,12 @@ fn a_stranded_reservation_halts_immediately() {
     assert!(
         check.offenders.iter().any(|o| o.contains("ghost-order")),
         "{check:?}"
+    );
+    let msgs = alerts(&mut rx);
+    assert!(
+        msgs.iter()
+            .any(|m| m.contains("accounting audit FAILED") && m.contains("alert-only")),
+        "structural audit failure must emit a RiskAlert: {msgs:?}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -197,9 +197,22 @@ try {
     status(await httpGet('/api/snapshot', `Origin: http://127.0.0.1.evil.example\r\n${auth}`)) === 403);
 
   // ── Command surface ───────────────────────────────────────────────────────
-  const st = await httpGet(`/api/command?cmd=${encodeURIComponent('status')}`, auth);
+  const st = await httpReq(PORT, 'POST', '/api/command', {
+    headers: `Content-Type: text/plain\r\n${auth}`,
+    body: 'status',
+  });
   check('command with session → 200', status(st) === 200);
-  check('command without session → 401', status(await httpGet('/api/command?cmd=status')) === 401);
+  check(
+    'command without session → 401',
+    status(await httpReq(PORT, 'POST', '/api/command', {
+      headers: 'Content-Type: text/plain\r\n',
+      body: 'status',
+    })) === 401,
+  );
+  check(
+    'GET /api/command with session → 405',
+    status(await httpGet(`/api/command?cmd=${encodeURIComponent('status')}`, auth)) === 405,
+  );
 
   // The CSRF fix: a bare cross-site GET — the shape `<img src="…/api/command
   // ?cmd=stop">` produces — must not reach a lifecycle verb.

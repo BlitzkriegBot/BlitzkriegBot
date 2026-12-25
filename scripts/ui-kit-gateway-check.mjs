@@ -37,8 +37,13 @@ for (const p of [BIN, WEB]) {
 }
 
 async function cmd(text) {
-  const url = `${BASE}/api/command?cmd=${encodeURIComponent(text)}`;
-  const res = await fetch(url, { headers: TOKEN ? { 'X-Auth-Token': TOKEN } : {} });
+  const headers = { 'Content-Type': 'text/plain' };
+  if (TOKEN) headers['X-Auth-Token'] = TOKEN;
+  const res = await fetch(`${BASE}/api/command`, {
+    method: 'POST',
+    headers,
+    body: text,
+  });
   return res.json();
 }
 

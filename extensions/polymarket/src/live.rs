@@ -255,11 +255,24 @@ pub async fn spawn_if_configured(
         let mut rate_limit_streak: u32 = 0;
         let mut next_probe_ok_ms: i64 = 0;
         let mut rate_limit_until_ms: i64 = 0;
+        let self_check_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut cancel_gate = CancelIsolationGate::default();
         let mut cancel_latency = CancelLatencyTracker::default();
+        let mut rate_limited_idle = false;
 
         loop {
-            if let Some(wake) = host.wait_order_activity_for("polymarket") {
+            if rate_limited_idle {
+                // Avoid 100% CPU `core.lock()` busy-spin during HTTP 429 backoff
+                // when only throttled non-urgent BUY entries remain pending.
+                let remaining_ms =
+                    rate_limit_until_ms.saturating_sub(now_ms()).clamp(10, 250) as u64;
+                tokio::select! {
+                    // hft-allow-sleep: bounded HTTP 429 rate-limit backoff preventing core.lock() busy-spin
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(remaining_ms)) => {}
+                    _ = tick.tick() => {}
+                }
+                rate_limited_idle = false;
+            } else if let Some(wake) = host.wait_order_activity_for("polymarket") {
                 tokio::select! {
                     _ = wake => {}
                     _ = tick.tick() => {}
@@ -370,13 +383,16 @@ pub async fn spawn_if_configured(
             if !cancel_gate.is_globally_held() {
                 let pending = host.take_pending_orders("polymarket").await;
                 let rate_limited = place_now < rate_limit_until_ms;
-                let mut allowed = Vec::with_capacity(pending.len());
+                let mut skipped_for_429 = false;
+                let mut urgent_allowed = Vec::new();
+                let mut normal_allowed = Vec::new();
                 for order in pending {
                     let is_urgent_exit = order.side == blitzkrieg_bk_contract::Side::Sell
                         || order.internal_key.starts_with("exit-hedge:")
                         || order.internal_key.starts_with("exit-hedge-maker:")
                         || order.internal_key.starts_with("exit-hedge-escape:");
                     if rate_limited && !is_urgent_exit {
+                        skipped_for_429 = true;
                         continue;
                     }
                     if cancel_gate.is_token_blocked(&order.token_id, place_now) {
@@ -389,42 +405,71 @@ pub async fn spawn_if_configured(
                         );
                         host.on_order_rejected(&order.core_order_id, Some(err))
                             .await;
+                    } else if is_urgent_exit {
+                        urgent_allowed.push(order);
                     } else {
-                        allowed.push(order);
+                        normal_allowed.push(order);
                     }
                 }
-                if !allowed.is_empty() {
+                if urgent_allowed.is_empty() && normal_allowed.is_empty() && skipped_for_429 {
+                    rate_limited_idle = true;
+                }
+                let total_allowed = urgent_allowed.len() + normal_allowed.len();
+                if total_allowed > 0 {
                     placements_in_flight
-                        .fetch_add(allowed.len(), std::sync::atomic::Ordering::SeqCst);
-                    let submitted_ids: Vec<String> =
-                        allowed.iter().map(|o| o.core_order_id.clone()).collect();
+                        .fetch_add(total_allowed, std::sync::atomic::Ordering::SeqCst);
+                    let submitted_ids: Vec<String> = urgent_allowed
+                        .iter()
+                        .chain(normal_allowed.iter())
+                        .map(|o| o.core_order_id.clone())
+                        .collect();
                     let mut completed_ids: std::collections::HashSet<String> =
-                        std::collections::HashSet::with_capacity(allowed.len());
-                    if allowed.len() <= 1 {
-                        for order in allowed {
-                            let core_order_id = order.core_order_id.clone();
-                            let token_id = order.token_id.clone();
-                            let res = venue.place(order).await;
-                            placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                            completed_ids.insert(core_order_id.clone());
-                            handle_place_outcome(
-                                &host,
-                                &venue,
-                                &mut cancel_gate,
-                                &recent_placements,
-                                &mut place_failures,
-                                &mut rate_limit_streak,
-                                &mut next_probe_ok_ms,
-                                &mut rate_limit_until_ms,
-                                core_order_id,
-                                token_id,
-                                res,
-                            )
-                            .await;
-                        }
+                        std::collections::HashSet::with_capacity(total_allowed);
+                    if total_allowed == 1 {
+                        let (is_urgent, order) = if let Some(o) = urgent_allowed.into_iter().next()
+                        {
+                            (true, o)
+                        } else {
+                            (false, normal_allowed.into_iter().next().unwrap())
+                        };
+                        let core_order_id = order.core_order_id.clone();
+                        let token_id = order.token_id.clone();
+                        let res = if is_urgent {
+                            venue.place_urgent(order).await
+                        } else {
+                            venue.place(order).await
+                        };
+                        placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                        completed_ids.insert(core_order_id.clone());
+                        handle_place_outcome(
+                            &host,
+                            &venue,
+                            &self_check_in_flight,
+                            &mut cancel_gate,
+                            &recent_placements,
+                            &mut place_failures,
+                            &mut rate_limit_streak,
+                            &mut next_probe_ok_ms,
+                            &mut rate_limit_until_ms,
+                            core_order_id,
+                            token_id,
+                            res,
+                        )
+                        .await;
                     } else {
                         let mut place_set = tokio::task::JoinSet::new();
-                        for order in allowed {
+                        // Spawn urgent exits first onto the priority lane so TP/SL
+                        // & hedge orders never queue behind normal entries.
+                        for order in urgent_allowed {
+                            let venue = Arc::clone(&venue);
+                            let core_order_id = order.core_order_id.clone();
+                            let token_id = order.token_id.clone();
+                            place_set.spawn(async move {
+                                let res = venue.place_urgent(order).await;
+                                (core_order_id, token_id, res)
+                            });
+                        }
+                        for order in normal_allowed {
                             let venue = Arc::clone(&venue);
                             let core_order_id = order.core_order_id.clone();
                             let token_id = order.token_id.clone();
@@ -441,6 +486,7 @@ pub async fn spawn_if_configured(
                                     handle_place_outcome(
                                         &host,
                                         &venue,
+                                        &self_check_in_flight,
                                         &mut cancel_gate,
                                         &recent_placements,
                                         &mut place_failures,
@@ -498,6 +544,7 @@ async fn sync_venue_balance(host: &Arc<dyn MarketHost>, venue: &Arc<crate::venue
 async fn handle_place_outcome(
     host: &Arc<dyn MarketHost>,
     venue: &Arc<crate::venue::LiveVenue>,
+    self_check_in_flight: &Arc<std::sync::atomic::AtomicBool>,
     cancel_gate: &mut CancelIsolationGate,
     recent_placements: &Arc<std::sync::Mutex<Vec<(String, i64)>>>,
     place_failures: &mut u32,
@@ -537,12 +584,21 @@ async fn handle_place_outcome(
             host.on_order_rejected(&core_order_id, Some(e.clone()))
                 .await;
             host.report_error(e).await;
-            if *place_failures >= 3 && now_ms() >= *next_probe_ok_ms {
+            if *place_failures >= 3
+                && now_ms() >= *next_probe_ok_ms
+                && !self_check_in_flight.swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
                 *next_probe_ok_ms = now_ms() + PROBE_COOLDOWN_MS;
-                match venue.self_check().await {
-                    Ok(report) => host.on_self_check("polymarket", report).await,
-                    Err(e) => host.report_error(e).await,
-                }
+                let bg_venue = Arc::clone(venue);
+                let bg_host = Arc::clone(host);
+                let bg_flag = Arc::clone(self_check_in_flight);
+                tokio::spawn(async move {
+                    match bg_venue.self_check().await {
+                        Ok(report) => bg_host.on_self_check("polymarket", report).await,
+                        Err(e) => bg_host.report_error(e).await,
+                    }
+                    bg_flag.store(false, std::sync::atomic::Ordering::Release);
+                });
             }
         }
     }

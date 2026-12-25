@@ -1427,13 +1427,11 @@ impl Core {
                             return;
                         }
                         match left {
-                            // Sub-grid remainder: nothing sellable is left, so the
-                            // position is done — it must close, or it would sit on
-                            // the books forever with an untradeable stub of shares.
-                            Some(left)
-                                if left <= Decimal::ZERO
-                                    || crate::position::floor_to_grid(left) == Decimal::ZERO =>
-                            {
+                            // Sub-unit remainder (< 1 share): nothing sellable
+                            // under the unified integer-share rule (DRY & LIVE),
+                            // so close the position cleanly instead of leaving an
+                            // untradeable stub of shares on the books.
+                            Some(left) if left < Decimal::ONE => {
                                 let reason =
                                     self.take_exit_reason(token).unwrap_or(ExitReason::Manual);
                                 let was_maker = d.role.is_maker();
@@ -1447,9 +1445,18 @@ impl Core {
                                         d.account_id.as_str(),
                                     ),
                                 );
+                                // When `left > 0` (unsellable sub-1-share dust), pass
+                                // `Decimal::ZERO` as the dust valuation so `close()` does
+                                // not credit imaginary proceeds or dust fees for shares
+                                // that received zero cash, preserving `balance == seed + net`.
+                                let close_px = if left > Decimal::ZERO {
+                                    Decimal::ZERO
+                                } else {
+                                    px
+                                };
                                 if let Some(closed) = self
                                     .positions
-                                    .close(&id, px, reason, was_maker, now_ms, "venue")
+                                    .close(&id, close_px, reason, was_maker, now_ms, "venue")
                                 {
                                     if let Some(restored) = pre_exit {
                                         self.push_close_credential(

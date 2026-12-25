@@ -184,7 +184,7 @@ impl Core {
             return None;
         }
         let avail = book.marketable_depth(side, limit).min(size);
-        let shrunk = (avail * Decimal::from(100)).trunc() / Decimal::from(100);
+        let shrunk = avail.trunc();
         if shrunk < min_size || shrunk <= Decimal::ZERO {
             return None;
         }

@@ -967,6 +967,11 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
             return ExitVerdict::exit(ExitReason::TakeProfit, false, None);
         }
         let mut stop_pct = effective_stop_pct(cfg.stop_loss_pct, time_left_sec, cfg);
+        if stop_pct > Decimal::ZERO
+            && let Some(hi_cap) = config::high_price_entry_stop_cap(entry_price)
+        {
+            stop_pct = stop_pct.min(hi_cap);
+        }
         if let Some(whipsaw_cap) = WhipsawExitMode::active().stop_cap_pct(state.whipsaw_rebounds) {
             stop_pct = if stop_pct > Decimal::ZERO {
                 stop_pct.min(whipsaw_cap)

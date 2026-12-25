@@ -1,11 +1,11 @@
 {
   "name": "early_impulse_5m_taker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "aa15c693b3b503aa96c82de6699e29f949ecf884c0476d85833eb0672dfb4a9a",
+  "sha256": "c7a428512d6ebe79585ce63cc0b34a6b434ae60906a95477cd7580e99092503f",
   "author": "BlitzkriegBot",
-  "description": "Early-Round Opening Impulse 5m Taker: captures persistent BTC-aligned opening breakouts in non-whipsaw books (tl 155-265s, sop >= 12 bps, imp >= 5 bps, r30 >= 2 bps, v3 <= 85 bps, 20s token-mid MAD <= 0.025, alt 2.5x + BTC >= 12 bps, ba 0.60-0.84) with -2 bps spot-reversal thesis-death exit.",
+  "description": "Early-Round Opening Impulse 5m Taker: captures persistent BTC-aligned opening breakouts in non-whipsaw books (tl 155-235s, sop >= 15 bps, imp >= 5 bps, r30 >= 4 bps, v3 <= 70 bps, snr >= 0.30, 20s token-mid MAD <= 0.025, alt 2.5x + BTC >= 12 bps, ba 0.60-0.84) with -2 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -26,13 +26,13 @@
     },
     "max_tl": {
       "type": "int",
-      "default": "265",
+      "default": "235",
       "min": "160",
       "max": "290"
     },
     "min_sop": {
       "type": "decimal",
-      "default": "12.0",
+      "default": "15.0",
       "min": "3.0",
       "max": "60.0"
     },
@@ -44,7 +44,7 @@
     },
     "min_r30": {
       "type": "decimal",
-      "default": "2.0",
+      "default": "4.0",
       "min": "-20.0",
       "max": "30.0"
     },
@@ -62,13 +62,13 @@
     },
     "max_v3": {
       "type": "decimal",
-      "default": "85.0",
+      "default": "70.0",
       "min": "30.0",
       "max": "500.0"
     },
     "min_snr": {
       "type": "decimal",
-      "default": "0.0",
+      "default": "0.30",
       "min": "0.0",
       "max": "1.5"
     },

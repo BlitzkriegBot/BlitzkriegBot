@@ -555,11 +555,11 @@ fn unfunded_reserved_does_not_halt_entries() {
 fn reconcile_partial_gap_fill_and_vanish_books_position_and_clears_reservation() {
     let mut core = new_core();
     core.accounts.active_ledger_mut().seed(dec!(100));
-    let mut r = req("k-partial-vanish", dec!(25.5));
+    let mut r = req("k-partial-vanish", dec!(26));
     r.price = dec!(0.60);
     let (core_id, _) = core.place_pending(r, 1).unwrap();
     core.bind_venue(&core_id, "v-pv".into(), 2).unwrap();
-    assert_eq!(core.accounts.active_ledger().reserved(), dec!(15.30));
+    assert_eq!(core.accounts.active_ledger().reserved(), dec!(15.60));
 
     let snap = VenueSnapshot {
         open_order_ids: vec![],

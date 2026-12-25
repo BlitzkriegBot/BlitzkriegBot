@@ -966,7 +966,23 @@ impl Core {
                 (0, 0, 0)
             };
         let base_same_dir_cap = self.config.positions.max_same_direction_per_round;
-        let defensive_round_cap = self.spot_panic_guard.is_enabled()
+        let today_idx = crate::position::utc_day_index(now_ms);
+        let account_day_realized: Decimal = self
+            .positions
+            .closed_positions()
+            .iter()
+            .filter(|c| {
+                c.account_id == req.account_id
+                    && crate::position::utc_day_index(c.exited_at_ms) == today_idx
+            })
+            .map(|c| c.net_pnl_usd)
+            .sum();
+        let small_account = self
+            .accounts
+            .ledger_of(&req.account_id)
+            .ok()
+            .is_some_and(|l| l.balance() > Decimal::ZERO && l.balance() < Decimal::from(200));
+        let defensive_round_cap = (self.spot_panic_guard.is_enabled()
             && self.spot_panic_guard.auto_route_enabled()
             && (self.spot_panic_guard.is_elevated()
                 || self.spot_panic_guard.market_pattern().is_defensive()
@@ -974,7 +990,9 @@ impl Core {
                     == crate::spot_panic::MarketPattern::Divergence
                 || self.spot_panic_guard.pattern_size_weight()
                     <= crate::spot_panic::HIGH_VOL_WEIGHT_CAP
-                || recent_loss_streak >= 1);
+                || recent_loss_streak >= 1))
+            || account_day_realized < Decimal::ZERO
+            || small_account;
         let same_dir_cap = if base_same_dir_cap > 1 && defensive_round_cap {
             1
         } else {

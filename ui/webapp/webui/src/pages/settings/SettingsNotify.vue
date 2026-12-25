@@ -278,7 +278,7 @@ onUnmounted(() => {
       </CardHeader>
 
       <p class="text-[12.5px] leading-relaxed text-muted-fg">
-        内核在触发日亏熔断（LossBreaker）、连续拒单自动冻结、WebSocket 断流超过 10 秒、到期异常平仓、实盘余额漂移及看门狗告警时，会通过有界异步队列向已挂载的通知插件广播。敏感凭证加密落库，页面永不回显明文。
+        内核在下单成交、持仓平仓，以及触发日亏熔断（LossBreaker）、连续拒单自动冻结、WebSocket 断流超过 10 秒、到期异常平仓、实盘余额漂移及看门狗告警时，会通过有界异步队列向已挂载的通知插件广播。下单与平仓通知不受防轰炸冷却限制，敏感凭证加密落库，页面永不回显明文。
       </p>
 
       <div class="mt-4 grid gap-3.5 sm:grid-cols-2">

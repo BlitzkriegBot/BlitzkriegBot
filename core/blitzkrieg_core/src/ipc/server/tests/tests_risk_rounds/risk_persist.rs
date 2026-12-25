@@ -632,12 +632,12 @@ async fn non_default_account_risk_set_systemic_takes_effect_immediately_on_order
             .find(|o| o.account_id.as_str() == "acct_b" && o.token_id == "tok_297_up")
             .map(|o| o.size);
         assert_eq!(size_a, Some(dec!(40)), "default must size at 2%");
-        // acct_b requests 5% ($50 / 0.50 = 100 shares), clamped by the 4% hedge-pair
-        // complete-set share cap on $1000 equity to 40 shares.
+        // acct_b requests 5% ($50 / 0.50 = 100 shares); at 5% size_pct the 2x
+        // complete-set share cap is 10% ($100 -> 100 shares on $1000 equity).
         assert_eq!(
             size_b,
-            Some(dec!(40)),
-            "acct_b must clamp at 4% hedge-pair share cap"
+            Some(dec!(100)),
+            "acct_b must size at 5% within its 10% hedge-pair complete-set cap"
         );
 
         // 2. Open 1 live position on acct_b -> acct_b's 2nd position is rejected, default is unaffected.

@@ -246,13 +246,15 @@ pub struct VenuePlace {
 
 /// Handle to the running venue actors.
 ///
-/// Three lanes: `cancel_tx` carries urgent cancels (`cancel`, `cancel_batch`,
-/// `cancel_all`), `trade_tx` carries new order placement (`place`), and `tx`
-/// carries read-only queries. Cancels always preempt queued/saturated places
-/// via a biased select without waiting on the placement concurrency semaphore.
+/// Four lanes: `cancel_tx` carries urgent cancels (`cancel`, `cancel_batch`,
+/// `cancel_all`), `urgent_trade_tx` carries protective TP/SL & hedge exits
+/// (`place_urgent`), `trade_tx` carries new order entries (`place`), and `tx`
+/// carries read-only queries. Cancels and urgent exits preempt normal entries
+/// via a biased select without waiting on the entry concurrency semaphore.
 #[derive(Debug, Clone)]
 pub struct LiveVenue {
     tx: mpsc::Sender<VenueCmd>,
+    urgent_trade_tx: mpsc::Sender<VenueCmd>,
     trade_tx: mpsc::Sender<VenueCmd>,
     cancel_tx: mpsc::Sender<VenueCmd>,
     pub signer: String,
@@ -263,6 +265,19 @@ impl LiveVenue {
     pub async fn place(&self, order: PendingOrder) -> CoreResult<VenuePlace> {
         let (tx, rx) = oneshot::channel();
         self.trade_tx
+            .send(VenueCmd::Place { order, reply: tx })
+            .await
+            .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor stopped"))?;
+        rx.await
+            .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor dropped reply"))?
+    }
+
+    /// Priority placement lane for protective exits (TP/SL SELLs & synthetic
+    /// hedge exits): preempts queued new entries and bypasses the entry
+    /// concurrency semaphore so stop-losses never stall behind entry bursts.
+    pub async fn place_urgent(&self, order: PendingOrder) -> CoreResult<VenuePlace> {
+        let (tx, rx) = oneshot::channel();
+        self.urgent_trade_tx
             .send(VenueCmd::Place { order, reply: tx })
             .await
             .map_err(|_| CoreError::new(CoreErrorCode::Internal, "venue actor stopped"))?;
@@ -489,18 +504,40 @@ pub async fn spawn_from_env(
         })
         .build()
         .map_err(|e| anyhow::anyhow!("sweep http client: {e}"))?;
+    // Dedicated order-egress HTTP/1.1 client isolated from reconciliation sweeps
+    // (`sweep_http`) with `tcp_nodelay(true)` and keep-alive so live `POST /order`
+    // never contends with `/data/trades` paging or pays Nagle/cold-TLS latency.
+    let trade_http = crate::proxy::apply_reqwest(reqwest::Client::builder())
+        .map_err(|e| anyhow::anyhow!("trade http client: {e}"))?
+        .http1_only()
+        .tcp_nodelay(true)
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(10))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .tcp_keepalive(std::time::Duration::from_secs(15))
+        .user_agent(SWEEP_UA)
+        .default_headers({
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert(ACCEPT, "application/json".parse().unwrap());
+            h.insert(ACCEPT_LANGUAGE, "en-US,en;q=0.9".parse().unwrap());
+            h
+        })
+        .build()
+        .map_err(|e| anyhow::anyhow!("trade http client: {e}"))?;
     let signer_checksum = signer_address.to_checksum(None);
-    let post_ctx = L2PostCtx {
-        http: sweep_http.clone(),
-        host_url: url.clone(),
-        creds: ws_credentials.clone(),
-        signer_checksum: signer_checksum.clone(),
-    };
-    // Warm the dedicated fast-taker HTTP/1.1 keep-alive connection immediately
+    let shared_gamma_http = build_gamma_http().ok();
+    let post_ctx = L2PostCtx::new(
+        trade_http.clone(),
+        shared_gamma_http,
+        url.clone(),
+        ws_credentials.clone(),
+        signer_checksum.clone(),
+    )?;
+    // Warm the dedicated order-egress HTTP/1.1 keep-alive connection immediately
     // and keep it hot every 45s (below the 90s pool_idle_timeout) so live
     // `POST /order` never pays a cold TCP+TLS handshake on quiet intervals.
     {
-        let keepalive_http = sweep_http.clone();
+        let keepalive_http = trade_http.clone();
         let keepalive_url = sweep_url(&url, "/time");
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(45));
@@ -529,14 +566,16 @@ pub async fn spawn_from_env(
     let trade_clients = TradeClients {
         local_clock,
         server_time: client.clone(),
-        post_ctx,
+        post_ctx: post_ctx.clone(),
     };
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<VenueCmd>(64);
+    let (urgent_trade_tx, urgent_trade_rx) = mpsc::channel::<VenueCmd>(64);
     let (trade_tx, trade_rx) = mpsc::channel::<VenueCmd>(64);
     let (cancel_tx, cancel_rx) = mpsc::channel::<VenueCmd>(64);
     let handle = LiveVenue {
         tx: cmd_tx,
+        urgent_trade_tx,
         trade_tx,
         cancel_tx,
         signer: signer_address.to_string(),
@@ -546,11 +585,12 @@ pub async fn spawn_from_env(
     // The trade lane runs on its own task with a clone of the authenticated
     // client (an Arc-backed handle: one connection pool, one tick-size and
     // neg-risk cache), so order egress never queues behind the query lane.
-    // Cancels ride a dedicated high-priority lane that bypasses placement
-    // semaphore saturation.
+    // Cancels and urgent exits ride dedicated high-priority lanes that bypass
+    // normal entry semaphore saturation.
     tokio::spawn(trade_loop(
         trade_clients.clone(),
         signer.clone(),
+        urgent_trade_rx,
         trade_rx,
         cancel_rx,
     ));
@@ -693,27 +733,39 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
             | VenueCmd::CancelAll { .. }) => {
                 // `LiveVenue` routes these to the trade lane; serve a stray one
                 // anyway so its caller can never hang on a dropped reply.
-                let post_ctx = L2PostCtx {
-                    http: sweep_http.clone(),
-                    host_url: host_url.clone(),
-                    creds: ws_credentials.clone(),
-                    signer_checksum: signer_checksum.clone(),
-                };
-                serve_trade_cmd(&client, &signer, &post_ctx, cmd).await;
+                if let Ok(post_ctx) = L2PostCtx::new(
+                    sweep_http.clone(),
+                    gamma.clone(),
+                    host_url.clone(),
+                    ws_credentials.clone(),
+                    signer_checksum.clone(),
+                ) {
+                    serve_trade_cmd(&client, &signer, &post_ctx, cmd).await;
+                }
             }
             VenueCmd::Balance { reply } => {
                 let res = sdk_balance(&client).await;
                 let _ = reply.send(res);
             }
             VenueCmd::Snapshot { reply } => {
-                let res = sdk_snapshot_checked(
-                    &sweep_http,
-                    &host_url,
-                    &ws_credentials,
-                    &signer_checksum,
-                    &funder_checksum,
+                let res = match tokio::time::timeout(
+                    std::time::Duration::from_secs(25),
+                    sdk_snapshot_checked(
+                        &sweep_http,
+                        &host_url,
+                        &ws_credentials,
+                        &signer_checksum,
+                        &funder_checksum,
+                    ),
                 )
-                .await;
+                .await
+                {
+                    Ok(r) => r,
+                    Err(_) => Err(CoreError::new(
+                        CoreErrorCode::Timeout,
+                        "reconcile snapshot sweep exceeded 25s deadline",
+                    )),
+                };
                 if let Ok(snap) = &res {
                     let maker = snap.trades.iter().filter(|t| t.maker == Some(true)).count();
                     let key = (snap.open_order_ids.len(), snap.trades.len(), maker);
@@ -759,12 +811,58 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
 #[derive(Clone)]
 struct L2PostCtx {
     http: reqwest::Client,
-    host_url: String,
-    creds: Credentials,
-    signer_checksum: String,
+    gamma_http: Option<reqwest::Client>,
+    post_order_url: String,
+    time_url: String,
+    secret_bytes: std::sync::Arc<[u8]>,
+    poly_address: reqwest::header::HeaderValue,
+    poly_api_key: reqwest::header::HeaderValue,
+    poly_passphrase: reqwest::header::HeaderValue,
+    content_type_json: reqwest::header::HeaderValue,
 }
 
-/// The order-egress lane: place and cancel only, served in arrival order.
+impl L2PostCtx {
+    fn new(
+        http: reqwest::Client,
+        gamma_http: Option<reqwest::Client>,
+        host_url: String,
+        creds: Credentials,
+        signer_checksum: String,
+    ) -> anyhow::Result<Self> {
+        let secret_bytes: std::sync::Arc<[u8]> = URL_SAFE
+            .decode(creds.secret().expose_secret())
+            .map_err(|e| anyhow::anyhow!("decode api secret: {e}"))?
+            .into();
+        let poly_address = signer_checksum
+            .parse()
+            .map_err(|e| anyhow::anyhow!("POLY_ADDRESS header: {e}"))?;
+        let poly_api_key = creds
+            .key()
+            .to_string()
+            .parse()
+            .map_err(|e| anyhow::anyhow!("POLY_API_KEY header: {e}"))?;
+        let poly_passphrase = creds
+            .passphrase()
+            .expose_secret()
+            .parse()
+            .map_err(|e| anyhow::anyhow!("POLY_PASSPHRASE header: {e}"))?;
+        let post_order_url = sweep_url(&host_url, "/order");
+        let time_url = sweep_url(&host_url, "/time");
+        Ok(Self {
+            http,
+            gamma_http,
+            post_order_url,
+            time_url,
+            secret_bytes,
+            poly_address,
+            poly_api_key,
+            poly_passphrase,
+            content_type_json: reqwest::header::HeaderValue::from_static("application/json"),
+        })
+    }
+}
+
+/// The order-egress lane: place and cancel only, served in strict priority order.
 /// The trade lane's two signing clocks over one identity. Which one signs is
 /// [`crate::clock_guard::CLOCK_GUARD`]'s call, per request.
 #[derive(Clone)]
@@ -787,20 +885,21 @@ impl TradeClients {
 async fn trade_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     clients: TradeClients,
     signer: S,
+    mut urgent_trade_rx: mpsc::Receiver<VenueCmd>,
     mut trade_rx: mpsc::Receiver<VenueCmd>,
     mut cancel_rx: mpsc::Receiver<VenueCmd>,
 ) {
     let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(TRADE_MAX_IN_FLIGHT));
+    let mut urgent_open = true;
     let mut trade_open = true;
     let mut cancel_open = true;
-    while trade_open || cancel_open {
+    while urgent_open || trade_open || cancel_open {
         tokio::select! {
             biased;
             maybe_cancel = cancel_rx.recv(), if cancel_open => {
                 match maybe_cancel {
                     Some(cmd) => {
-                        // Urgent cancels bypass the placement concurrency semaphore so
-                        // Quote Fade / CancelAll never head-of-line block behind slow Places.
+                        // Priority 1: urgent cancels bypass entry semaphore.
                         let client = clients.pick(&crate::clock_guard::CLOCK_GUARD).clone();
                         let post_ctx = clients.post_ctx.clone();
                         let signer = signer.clone();
@@ -811,9 +910,24 @@ async fn trade_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
                     None => cancel_open = false,
                 }
             }
+            maybe_urgent = urgent_trade_rx.recv(), if urgent_open => {
+                match maybe_urgent {
+                    Some(cmd) => {
+                        // Priority 2: urgent TP/SL & hedge exits bypass entry semaphore.
+                        let client = clients.pick(&crate::clock_guard::CLOCK_GUARD).clone();
+                        let post_ctx = clients.post_ctx.clone();
+                        let signer = signer.clone();
+                        tokio::spawn(async move {
+                            serve_trade_cmd(&client, &signer, &post_ctx, cmd).await;
+                        });
+                    }
+                    None => urgent_open = false,
+                }
+            }
             maybe_trade = trade_rx.recv(), if trade_open => {
                 match maybe_trade {
                     Some(cmd) => {
+                        // Priority 3: normal entries are bounded by TRADE_MAX_IN_FLIGHT.
                         let Ok(permit) = sem.clone().acquire_owned().await else {
                             break;
                         };
@@ -1182,11 +1296,16 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
     let meta_started = std::time::Instant::now();
     let system = match lookup_position_system(&order.token_id) {
         Some(s) => s,
-        None => match build_gamma_http() {
-            Ok(http) => resolve_position_system_on_demand(&http, gamma_url, &order.token_id)
+        None => match post_ctx.gamma_http.as_ref() {
+            Some(http) => resolve_position_system_on_demand(http, gamma_url, &order.token_id)
                 .await
                 .unwrap_or(fallback_system),
-            Err(_) => fallback_system,
+            None => match build_gamma_http() {
+                Ok(http) => resolve_position_system_on_demand(&http, gamma_url, &order.token_id)
+                    .await
+                    .unwrap_or(fallback_system),
+                Err(_) => fallback_system,
+            },
         },
     };
     let meta_ms = meta_started.elapsed().as_millis() as u64;
@@ -1324,8 +1443,29 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
 }
 
 /// Compute Polymarket L2 HMAC-SHA256 signature for `POST /order` over
-/// `"{ts}POST/order{body}"` (single quotes normalized to double quotes, matching
-/// the official SDK's `to_message` / `body_to_string`).
+/// `"{ts}POST/order{body}"` using pre-decoded secret bytes and streaming updates
+/// (no per-order base64 decode or concatenated payload string).
+fn l2_post_order_signature_bytes(
+    secret_bytes: &[u8],
+    ts_str: &str,
+    path: &str,
+    body_json: &str,
+) -> CoreResult<String> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret_bytes)
+        .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("hmac key: {e}")))?;
+    mac.update(ts_str.as_bytes());
+    mac.update(b"POST");
+    mac.update(path.as_bytes());
+    if body_json.as_bytes().contains(&b'\'') {
+        let sign_body = body_json.replace('\'', "\"");
+        mac.update(sign_body.as_bytes());
+    } else {
+        mac.update(body_json.as_bytes());
+    }
+    Ok(URL_SAFE.encode(mac.finalize().into_bytes()))
+}
+
+#[cfg(test)]
 fn l2_post_order_signature(
     secret_b64url: &str,
     ts: i64,
@@ -1335,11 +1475,7 @@ fn l2_post_order_signature(
     let decoded_secret = URL_SAFE
         .decode(secret_b64url)
         .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("api secret: {e}")))?;
-    let mut mac = Hmac::<Sha256>::new_from_slice(&decoded_secret)
-        .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("hmac key: {e}")))?;
-    let sign_body = body_json.replace('\'', "\"");
-    mac.update(format!("{ts}POST{path}{sign_body}").as_bytes());
-    Ok(URL_SAFE.encode(mac.finalize().into_bytes()))
+    l2_post_order_signature_bytes(&decoded_secret, &ts.to_string(), path, body_json)
 }
 
 /// Parse a raw `POST /order` HTTP response into `PostOrderResponse` without
@@ -1387,7 +1523,7 @@ async fn l2_post_order(ctx: &L2PostCtx, signed: &SignedOrder) -> CoreResult<Post
         local_now_ms().saturating_sub(offset_ms) / 1_000
     } else {
         ctx.http
-            .get(sweep_url(&ctx.host_url, "/time"))
+            .get(&ctx.time_url)
             .send()
             .await
             .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time fetch: {e}")))?
@@ -1404,35 +1540,20 @@ async fn l2_post_order(ctx: &L2PostCtx, signed: &SignedOrder) -> CoreResult<Post
             format!("encode signed order: {e}"),
         )
     })?;
-    let sig = l2_post_order_signature(ctx.creds.secret().expose_secret(), ts, PATH, &body_json)?;
+    let ts_str = ts.to_string();
+    let sig = l2_post_order_signature_bytes(&ctx.secret_bytes, &ts_str, PATH, &body_json)?;
 
-    let mut headers = reqwest::header::HeaderMap::new();
-    headers.insert(
-        "POLY_ADDRESS",
-        ctx.signer_checksum.parse().expect("POLY_ADDRESS"),
-    );
-    headers.insert(
-        "POLY_API_KEY",
-        ctx.creds.key().to_string().parse().expect("POLY_API_KEY"),
-    );
-    headers.insert(
-        "POLY_PASSPHRASE",
-        ctx.creds
-            .passphrase()
-            .expose_secret()
-            .parse()
-            .expect("POLY_PASSPHRASE"),
-    );
+    let mut headers = reqwest::header::HeaderMap::with_capacity(6);
+    headers.insert("POLY_ADDRESS", ctx.poly_address.clone());
+    headers.insert("POLY_API_KEY", ctx.poly_api_key.clone());
+    headers.insert("POLY_PASSPHRASE", ctx.poly_passphrase.clone());
     headers.insert("POLY_SIGNATURE", sig.parse().expect("POLY_SIGNATURE"));
-    headers.insert(
-        "POLY_TIMESTAMP",
-        ts.to_string().parse().expect("POLY_TIMESTAMP"),
-    );
-    headers.insert(CONTENT_TYPE, "application/json".parse().unwrap());
+    headers.insert("POLY_TIMESTAMP", ts_str.parse().expect("POLY_TIMESTAMP"));
+    headers.insert(CONTENT_TYPE, ctx.content_type_json.clone());
 
     let resp = ctx
         .http
-        .post(sweep_url(&ctx.host_url, PATH))
+        .post(&ctx.post_order_url)
         .headers(headers)
         .body(body_json)
         .send()
@@ -2514,10 +2635,12 @@ mod tests {
         use super::{LiveVenue, VenueCmd};
         let (q_tx, mut q_rx) = tokio::sync::mpsc::channel::<VenueCmd>(4);
         let (t_tx, mut t_rx) = tokio::sync::mpsc::channel::<VenueCmd>(4);
+        let (u_tx, _u_rx) = tokio::sync::mpsc::channel::<VenueCmd>(4);
         let (c_tx, mut c_rx) = tokio::sync::mpsc::channel::<VenueCmd>(4);
         let venue = LiveVenue {
             tx: q_tx,
             trade_tx: t_tx,
+            urgent_trade_tx: u_tx,
             cancel_tx: c_tx,
             signer: String::new(),
             funder: String::new(),

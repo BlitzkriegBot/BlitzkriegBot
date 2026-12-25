@@ -283,7 +283,7 @@ impl Core {
         closed: &crate::position::ClosedPosition,
         price: Decimal,
     ) {
-        if !self.config.mode.settles_locally() {
+        if !self.policies.cash_authority.credits_settlement_locally() {
             return;
         }
         let amount = price * closed.dust_shares;
@@ -381,7 +381,7 @@ impl Core {
             };
             let venue_usd = venue_price * shares;
             let delta = venue_usd - booked;
-            if self.config.mode.settles_locally() {
+            if self.policies.cash_authority.credits_settlement_locally() {
                 let a = AccountId::from(account_id.as_str());
                 match self.accounts.get_mut(&a) {
                     Ok(l) => {

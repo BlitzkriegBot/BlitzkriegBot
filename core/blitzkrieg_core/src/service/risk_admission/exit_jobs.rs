@@ -1657,18 +1657,18 @@ impl Core {
             }
         }
 
-        let live_mode = !self.config.mode.settles_locally();
+        let supports_negrisk_merge = self.policies.venue_caps.supports_negrisk_auto_merge;
         for (account_id, condition_id, sample_token_id) in candidates {
             let neg_risk = self
                 .engine
                 .as_ref()
                 .and_then(|e| e.neg_risk_of(&sample_token_id))
                 .unwrap_or(false);
-            // In Live mode, NegRisk merge is not automated on-chain: deleting
-            // both positions from `positions.open` here would strand winning
-            // shares away from expiry settlement redemption. Let paired NegRisk
-            // legs settle cleanly through `sync_settlement_watch` instead.
-            if live_mode && neg_risk {
+            // When NegRisk merge is not supported on-chain, deleting both
+            // positions from `positions.open` here would strand winning shares
+            // away from expiry settlement redemption. Let paired NegRisk legs
+            // settle cleanly through `sync_settlement_watch` instead.
+            if !supports_negrisk_merge && neg_risk {
                 continue;
             }
             let Some(outcome) =

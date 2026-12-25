@@ -112,7 +112,7 @@ impl Core {
             self.refuse_unbound_venue_cash(venue, b, "realign");
             return;
         };
-        if self.config.mode == Mode::Live {
+        if self.policies.cash_authority.is_venue_synced() {
             let ts = now_ms();
             let previous = self
                 .accounts
@@ -558,7 +558,7 @@ impl Core {
         let (balance, reserved, venue_reported) =
             (ledger.balance(), ledger.reserved(), ledger.venue_reported());
         let needs_reanchor = !venue_reported
-            || (self.config.mode == Mode::Live
+            || (self.policies.cash_authority.is_venue_synced()
                 && free > Decimal::ZERO
                 && self
                     .accounts
@@ -581,7 +581,7 @@ impl Core {
             // reserved and no positions are open, a stored peak above
             // `max(opening_equity, free) + positive_realized_pnl` can only come from
             // prior double-counting or stale state, not genuine trading profits.
-            if self.config.mode == Mode::Live && free > Decimal::ZERO {
+            if self.policies.cash_authority.is_venue_synced() && free > Decimal::ZERO {
                 let has_open = self
                     .positions
                     .open_positions()
@@ -616,8 +616,7 @@ impl Core {
                         self.account_peak_equity.insert(acct_key, free);
                         if let Some(store) = self.store.as_deref() {
                             let scope = crate::store::AccountScope::new(&target);
-                            let peak_key =
-                                crate::service::peak_equity_setting_key(self.config.mode);
+                            let peak_key = self.policies.persistence.peak_equity_key;
                             if let Err(e) =
                                 store.put_setting(scope, peak_key, Some(&free.to_string()))
                             {
@@ -725,7 +724,7 @@ impl Core {
     /// declares nothing, so the credential fact both over- and under-reported.
     /// The live balance is the venue's word, so the venue's word is the gate.
     pub fn account_views(&self, now_ms: i64) -> Vec<crate::schema::AccountView> {
-        let live = self.config.mode == Mode::Live;
+        let live = self.policies.cash_authority.is_venue_synced();
         let today = crate::position::utc_day_index(now_ms);
         self.accounts
             .account_list()
@@ -776,11 +775,11 @@ impl Core {
                 // issue #1277: cumulative_net_pnl is the single ledger truth for
                 // net PnL. opening_equity = configured seed (Dry/ReadOnly) or the
                 // account's persisted venue equity (Live); None until known.
-                let opening_equity = match self.config.mode {
-                    crate::model::Mode::Dry | crate::model::Mode::ReadOnly => Some(
-                        crate::ledger::dry_opening_equity(ledger, self.config.dry_seed_balance),
-                    ),
-                    crate::model::Mode::Live => a.opening_equity,
+                let opening_equity = match self.policies.cash_authority {
+                    crate::service::policies::CashAuthority::LocalBook { seed_balance } => {
+                        Some(crate::ledger::dry_opening_equity(ledger, seed_balance))
+                    }
+                    crate::service::policies::CashAuthority::VenueSync => a.opening_equity,
                 };
                 // `balance`, NOT `ledger.balance()`: this view already decided at
                 // `:668-672` that an unfunded live book shows zero. Feeding the

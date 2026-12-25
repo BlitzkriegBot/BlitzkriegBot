@@ -172,7 +172,7 @@ impl Core {
         req: &OrderRequest,
         now_ms: i64,
     ) -> CoreResult<()> {
-        if self.config.mode.readonly() {
+        if !self.policies.admission.execution_enabled {
             return Err(CoreError::new(
                 CoreErrorCode::ReadOnlyNoExecution,
                 "read-only core refuses execution: no order is registered, no \
@@ -607,7 +607,11 @@ impl Core {
         // until Slow-MM live entries are explicitly unlocked. Exits/closes
         // and historical replay backtests are never blocked here.
         if !crate::risk::is_close_intent(&req.internal_key)
-            && (self.config.mode == Mode::Live || self.engine.is_some())
+            && (self
+                .policies
+                .admission
+                .enforce_mm_shadow_gate_without_engine
+                || self.engine.is_some())
         {
             self.check_market_making_live_gate(req)?;
         }
@@ -622,7 +626,7 @@ impl Core {
         // resting ask or the best ask is strictly above a Taker BUY limit,
         // a FAK/FOK order has zero executable counterparty — reject locally
         // without burning an API round-trip or triggering rejection storms.
-        if self.config.mode == Mode::Live
+        if self.policies.admission.enforce_taker_liquidity_preflight
             && req.mode == FillPolicy::Taker
             && let Some(book) = self.books.get(&req.token_id)
         {
@@ -1434,7 +1438,7 @@ impl Core {
         // sell is guaranteed to be rejected by the venue with no counterparty.
         // Reject locally with WouldCross so we neither spam the CLOB nor trap
         // a protective stop-loss inside a multi-second venue backoff.
-        if self.config.mode == Mode::Live
+        if self.policies.admission.enforce_taker_liquidity_preflight
             && req.side == Side::Sell
             && req.mode == FillPolicy::Taker
             && let Some(book) = self.books.get(&req.token_id)

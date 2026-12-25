@@ -737,7 +737,7 @@ impl Core {
         // `order.size` and emits `LateFill { overfill: true }`; book the
         // uncapped excess shares into PositionManager + cash ledger so real
         // on-chain inventory is never stranded outside stop-loss or redemption.
-        let live_overfill_delta = if !self.config.mode.settles_locally()
+        let live_overfill_delta = if self.policies.execution.book_venue_overfill
             && fill_side == Side::Buy
             && fill_status != FillStatus::Failed
             && outcome.late_fill.as_ref().is_some_and(|l| l.overfill)
@@ -1207,7 +1207,9 @@ impl Core {
         // In Live mode, persist positions synchronously after every fill so a
         // crash/OOM right after `AppliedFillLog` sync-write cannot leave the
         // trade_key recorded on disk without the corresponding position.
-        if !self.config.mode.settles_locally() {
+        if self.policies.persistence.position_durability
+            == crate::service::policies::PositionDurability::SyncAfterFill
+        {
             self.persist_positions_sync();
         }
         self.emit_fill(d);

@@ -1451,17 +1451,16 @@ impl Core {
             ledger.set_async_persist(std::sync::Arc::clone(worker));
         }
         if let Some(dir) = self.config.ledger_journal_dir.as_deref() {
-            // issue #941: the journal file name carries the mode — a live
-            // mint writes the live book, a dry mint writes the dry book; the
-            // two never share a file.
             ledger.set_journal_path(std::path::Path::new(dir).join(
-                AccountLedgers::journal_file_name(self.config.mode.may_trade(), id.as_str()),
+                AccountLedgers::journal_file_name(
+                    self.policies.persistence.use_live_journal_namespace,
+                    id.as_str(),
+                ),
             ));
         }
-        if self.config.mode.settles_locally()
-            && self.config.dry_seed_balance > rust_decimal::Decimal::ZERO
-        {
-            ledger.fund(self.config.dry_seed_balance, "account.create");
+        let local_seed = self.policies.cash_authority.local_seed_balance();
+        if local_seed > rust_decimal::Decimal::ZERO {
+            ledger.fund(local_seed, "account.create");
         }
         // The plane is derived state of the account book: a runtime mint must
         // extend it NOW, or the new tenant's discovery reads `Silent`

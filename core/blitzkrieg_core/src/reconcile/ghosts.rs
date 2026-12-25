@@ -54,7 +54,8 @@ pub(super) fn detect_ghosts(
         .trades
         .iter()
         .any(|t| live_venue_ids.contains(t.venue_order_id.as_str()));
-    let single_live_order_in_grace = core.config().mode == Mode::Live
+    let single_grace_ms = core.policies.reconcile.single_order_empty_open_grace_ms;
+    let single_live_order_in_grace = single_grace_ms > 0
         && live_venue_orders == 1
         && candidates
             .iter()
@@ -62,7 +63,7 @@ pub(super) fn detect_ghosts(
             .all(|(cid, _)| {
                 core.ome.get(cid).is_some_and(|o| {
                     o.filled_size <= Decimal::ZERO
-                        && snap.now_ms.saturating_sub(o.submitted_at_ms) < 15_000
+                        && snap.now_ms.saturating_sub(o.submitted_at_ms) < single_grace_ms
                 })
             });
     if open.is_empty()
@@ -124,13 +125,16 @@ pub(super) fn detect_ghosts(
                 // Guard partially-filled live orders against transient REST
                 // indexing lag with the same 10s grace window unless we
                 // explicitly requested cancellation.
-                if core.config().mode == Mode::Live
+                let partial_grace_ms = core.policies.reconcile.partial_fill_ghost_grace_ms;
+                if partial_grace_ms > 0
                     && !order.cancel_requested
-                    && snap.now_ms.saturating_sub(order.submitted_at_ms) < 10_000
+                    && snap.now_ms.saturating_sub(order.submitted_at_ms) < partial_grace_ms
                 {
                     continue;
                 }
-                if core.config().mode == Mode::Live && !order.cancel_requested {
+                if core.policies.reconcile.defensive_venue_cancel_on_ghost
+                    && !order.cancel_requested
+                {
                     let venue = core.execution_venue_of(order.account_id.as_str(), &order.token_id);
                     let _ = core.queue_venue_cancel(venue, venue_id.clone());
                 }
@@ -165,7 +169,9 @@ pub(super) fn detect_ghosts(
                     .get(&core_id)
                     .cloned()
                     .expect("ghost order just observed live");
-                if core.config().mode == Mode::Live && !order.cancel_requested {
+                if core.policies.reconcile.defensive_venue_cancel_on_ghost
+                    && !order.cancel_requested
+                {
                     let venue = core.execution_venue_of(order.account_id.as_str(), &order.token_id);
                     let _ = core.queue_venue_cancel(venue, venue_id.clone());
                 }

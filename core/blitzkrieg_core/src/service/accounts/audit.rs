@@ -49,7 +49,7 @@ impl Core {
             .count();
         AuditInput {
             now_ms,
-            live: self.config.mode == Mode::Live,
+            live: self.policies.cash_authority.is_venue_synced(),
             identity: CashIdentity {
                 balance: ledger.map(|l| l.balance()).unwrap_or(Decimal::ZERO),
                 receivable: self.settlement.receivable_usd_for(account_id.as_str())

@@ -2404,7 +2404,7 @@ impl Core {
                 // In LIVE mode, never ratchet peak equity while positions are open:
                 // ledger.available() + open_basis can momentarily double-count principal
                 // before venue cash sync reflects spent USDC.
-                if self.config.mode == Mode::Live && has_open {
+                if self.policies.sizing.ratchet_peak_only_when_flat && has_open {
                     if let Some(&peak) = self.account_peak_equity.get(req.account_id.as_str()) {
                         dd_scale = crate::fair_value::drawdown_size_scale(peak, cur_eq);
                     }
@@ -2786,18 +2786,21 @@ impl Core {
             // starve a small account's 5-share Polymarket minimum-lot orders into zero trades;
             // only hard-skip in LIVE when an active risk throttle (probation / calibration /
             // correlation / depth) is engaged.
-            let should_skip_below_floor = if self.config.mode == Mode::Live {
-                severe_risk_throttle && scaled_non_dd < venue_floor / Decimal::TWO
-            } else {
-                non_dd_scale <= rust_decimal_macros::dec!(0.50)
-                    || (severe_risk_throttle && scaled_non_dd < venue_floor / Decimal::TWO)
+            let should_skip_below_floor = match self.policies.sizing.floor_skip_rule {
+                crate::service::policies::FloorSkipRule::SevereThrottleOnly => {
+                    severe_risk_throttle && scaled_non_dd < venue_floor / Decimal::TWO
+                }
+                crate::service::policies::FloorSkipRule::SevereOrSoftHalf => {
+                    non_dd_scale <= rust_decimal_macros::dec!(0.50)
+                        || (severe_risk_throttle && scaled_non_dd < venue_floor / Decimal::TWO)
+                }
             };
             if is_poly
                 && non_dd_scale < Decimal::ONE
                 && scaled_non_dd < venue_floor
                 && should_skip_below_floor
             {
-                if self.config.low_spec_mode || self.config.mode == Mode::Live {
+                if self.policies.sizing.warn_on_floor_skip {
                     tracing::warn!(
                         target: "strategy",
                         strategy = %strategy_name,

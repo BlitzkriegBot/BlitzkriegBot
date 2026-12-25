@@ -686,12 +686,13 @@ impl Core {
                 .copied()
                 .unwrap_or(Decimal::ZERO);
             if total_equity > prev_peak
-                && (self.config.mode != Mode::Live || open_basis == Decimal::ZERO)
+                && (!self.policies.sizing.ratchet_peak_only_when_flat
+                    || open_basis == Decimal::ZERO)
             {
                 self.account_peak_equity.insert(acct, total_equity);
                 if let Some(store) = self.store.as_deref() {
                     let scope = crate::store::AccountScope::new(&closed.account_id);
-                    let peak_key = crate::service::peak_equity_setting_key(self.config.mode);
+                    let peak_key = self.policies.persistence.peak_equity_key;
                     if let Err(e) =
                         store.put_setting(scope, peak_key, Some(&total_equity.to_string()))
                     {

@@ -392,7 +392,7 @@ impl Core {
         venue_usd: Decimal,
         now_ms: i64,
     ) -> bool {
-        if self.config.mode != Mode::Live {
+        if !self.policies.reconcile.alert_on_venue_balance_drift {
             return false;
         }
         let Some(violation) =
@@ -894,11 +894,7 @@ impl Core {
         // read-only order is not live - stamping it `live_` would put a
         // misleading label on the one field an operator reads to decide what is
         // real, so it is named for what it is.
-        let prefix = match self.config.mode {
-            Mode::Live => "live",
-            Mode::ReadOnly => "readonly",
-            Mode::Dry => "dry",
-        };
+        let prefix = self.policies.persistence.order_id_prefix;
         let id = format!("{prefix}_{}", self.next_id);
         self.next_id += 1;
         id

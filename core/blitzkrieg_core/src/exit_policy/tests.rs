@@ -1049,7 +1049,7 @@ fn factory_default_exit_toggles_are_enabled() {
     assert_eq!(cfg.holder_stop_pct, dec!(60));
     assert_eq!(cfg.exit_grace_sec, 15);
     assert_eq!(cfg.stop_max_spread, dec!(0.05));
-    assert!(cfg.stop_require_spot_flip);
+    assert!(!cfg.stop_require_spot_flip);
     assert!(cfg.hedge_exit_enabled);
     assert_eq!(cfg.floor_stop_price, dec!(0.15));
     assert_eq!(cfg.holder_breakeven_trigger_pct, Decimal::ZERO);
@@ -1762,7 +1762,7 @@ fn conditional_stop_loss_guard_blocks_last_minute_and_wide_spread() {
     let defaults = ExitConfig::default();
     assert_eq!(defaults.stop_min_time_left_sec, 0);
     assert_eq!(defaults.stop_max_spread, dec!(0.05));
-    assert!(defaults.stop_require_spot_flip);
+    assert!(!defaults.stop_require_spot_flip);
 
     let tight_book = book(0.50, 0.52); // spread = 0.02 <= 0.05
     let wide_book = book(0.50, 0.58); // spread = 0.08 > 0.05

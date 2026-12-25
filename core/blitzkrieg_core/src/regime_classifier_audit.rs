@@ -191,8 +191,8 @@ pub fn evaluate_regime_classifier(
     }
 
     let correct_rate =
-        (decided_samples > 0).then(|| correct_samples as f64 / decided_samples as f64);
-    let unsure_rate = (total_samples > 0).then(|| unsure_samples as f64 / total_samples as f64);
+        (decided_samples > 0).then_some(correct_samples as f64 / decided_samples as f64);
+    let unsure_rate = (total_samples > 0).then_some(unsure_samples as f64 / total_samples as f64);
 
     RegimeEvalReport {
         provenance: "spot_tick_replay".to_string(),

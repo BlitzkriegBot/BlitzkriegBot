@@ -413,7 +413,20 @@ impl Core {
         // 前夜观测。只在本次 stats 求值时算一次（面板轮询频率），不在数据/
         // 订单路径上。open/usagePct 在 macOS 上为 null（无 procfs），
         // critical 随之恒 false。
-        let probe_fd = crate::probe::fd_usage();
+        // Cache fd_usage() with a 5s TTL so frequent UI `engine.stats` polls
+        // do not scan `/proc/self/fd` while holding `core.lock()`.
+        let probe_fd = {
+            static FD_CACHE: std::sync::OnceLock<
+                std::sync::Mutex<(i64, Option<crate::probe::FdUsage>)>,
+            > = std::sync::OnceLock::new();
+            let cache = FD_CACHE.get_or_init(|| std::sync::Mutex::new((0, None)));
+            let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.0 == 0 || as_of_ms.saturating_sub(guard.0) >= 5_000 {
+                guard.1 = crate::probe::fd_usage();
+                guard.0 = as_of_ms;
+            }
+            guard.1.clone()
+        };
         let probe_fd_json = serde_json::json!({
             "soft": probe_fd.as_ref().map(|u| u.soft),
             "hard": probe_fd.as_ref().map(|u| u.hard),

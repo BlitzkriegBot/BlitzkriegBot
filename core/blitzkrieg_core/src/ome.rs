@@ -739,6 +739,16 @@ impl Ome {
             .collect()
     }
 
+    /// Zero-allocation check for whether any live order rests on `(account_id, token_id, side)`.
+    pub fn has_live_for_account(&self, account_id: &AccountId, token_id: &str, side: Side) -> bool {
+        self.live_by_token
+            .get(token_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, id)| self.orders.get(id))
+            .any(|o| o.status.is_live() && o.side == side && o.account_id == *account_id)
+    }
+
     /// True when a SELL on `token_id` COMPLETED (Filled) at/after `since_ms`.
     /// The E31-b residual backstop's question — "did a sell on this token
     /// fill at/after the position's entry?" — answered from the completion

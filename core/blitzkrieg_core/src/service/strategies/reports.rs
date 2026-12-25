@@ -28,33 +28,8 @@ impl Core {
     /// Rows predating E28 carry no accountId and read as the default account,
     /// so an account query on a legacy log still sees them.
     pub fn trade_summary(&self, account: Option<&str>) -> serde_json::Value {
-        // The carrier path: one SQL aggregate per scope, no row folding in
-        // kernel memory. This replaces BOTH the persisted-summary read (global)
-        // and the per-account JSONL re-fold (which read the whole log to count
-        // it — the version-sensitive dependency the old comment here warned
-        // about).
         if let Some(log) = self.trade_log.as_ref() {
-            use crate::contracts::trades::{TradeRead, TradeScope};
-            let scope = match account {
-                None => TradeScope::AllAccounts,
-                Some(id) => TradeScope::Account(crate::contracts::store::AccountScope {
-                    account: &crate::model::AccountId::from(id),
-                }),
-            };
-            match log.trade_totals(scope) {
-                Ok(t) => return trade_totals_to_wire(&t),
-                Err(e) => {
-                    // An unreadable ledger must not render as a zeroed book:
-                    // "no data" and "cannot read" look identical to an operator
-                    // and only one of them is a bug (R7.1 L4).
-                    tracing::error!(
-                        account = account.unwrap_or("<all>"),
-                        error = ?e,
-                        "trade totals unavailable — reporting the summary as unknown"
-                    );
-                    return serde_json::Value::Null;
-                }
-            }
+            return Self::trade_summary_from_log(log, account);
         }
         // No store wired (backtester / in-process tests): aggregate over the
         // in-memory closed positions. This is a REAL source — the same closes
@@ -179,6 +154,32 @@ impl Core {
     /// the `Core` mutex or blocking Tokio worker threads.
     pub fn trade_log_handle(&self) -> Option<crate::db::trades::TradeLog> {
         self.trade_log.clone()
+    }
+
+    /// Execute `trade_summary` SQL aggregate against a cloned `TradeLog` handle
+    /// without holding the global `Core` mutex.
+    pub fn trade_summary_from_log(
+        log: &crate::db::trades::TradeLog,
+        account: Option<&str>,
+    ) -> serde_json::Value {
+        use crate::contracts::trades::{TradeRead, TradeScope};
+        let scope = match account {
+            None => TradeScope::AllAccounts,
+            Some(id) => TradeScope::Account(crate::contracts::store::AccountScope {
+                account: &crate::model::AccountId::from(id),
+            }),
+        };
+        match log.trade_totals(scope) {
+            Ok(t) => trade_totals_to_wire(&t),
+            Err(e) => {
+                tracing::error!(
+                    account = account.unwrap_or("<all>"),
+                    error = ?e,
+                    "trade totals unavailable — reporting the summary as unknown"
+                );
+                serde_json::Value::Null
+            }
+        }
     }
 
     /// Execute one bounded page query against a cloned `TradeLog` handle.

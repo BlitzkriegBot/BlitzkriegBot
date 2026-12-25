@@ -143,3 +143,22 @@ impl EventApi for PolymarketEventApi {
         ))
     }
 }
+
+/// Measure one-shot HTTP round-trip latency (ms) to Polymarket CLOB `/time`
+/// using the extension's proxy-aware client. Bounded to 2s; returns `None` on
+/// failure so DRY callers can cleanly fall back to the built-in `live-vps`
+/// preset.
+pub async fn probe_clob_rtt_ms() -> Option<i64> {
+    let host = std::env::var("POLYMARKET_CLOB_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://clob.polymarket.com".to_string());
+    let client = books_fetch::BooksClient::new(&host).ok()?;
+    let started = std::time::Instant::now();
+    tokio::time::timeout(std::time::Duration::from_secs(2), client.server_time())
+        .await
+        .ok()?
+        .ok()?;
+    Some(started.elapsed().as_millis().min(i64::MAX as u128) as i64)
+}

@@ -1293,6 +1293,143 @@ impl Core {
             );
         }
 
+        // 7b. Rolling 1-hour execution latency & venue rejection telemetry
+        // (derived from OME order history for this account).
+        let window_cutoff_ms = as_of_ms.saturating_sub(3_600_000);
+        let mut recent_orders = 0u64;
+        let mut recent_entries = 0u64;
+        let mut recent_filled = 0u64;
+        let mut recent_rejected = 0u64;
+        let mut recent_entry_rejected = 0u64;
+        let mut place_latencies_ms: Vec<i64> = Vec::new();
+        let mut order_reject_counts: std::collections::BTreeMap<String, u64> =
+            std::collections::BTreeMap::new();
+        for o in self.ome.all() {
+            if o.account_id.as_str() != account_id || o.submitted_at_ms < window_cutoff_ms {
+                continue;
+            }
+            recent_orders += 1;
+            let is_exit = crate::risk::is_close_intent(&o.internal_key) || o.side == Side::Sell;
+            if !is_exit {
+                recent_entries += 1;
+            }
+            match o.status {
+                crate::model::OrderStatus::Filled | crate::model::OrderStatus::PartiallyFilled => {
+                    recent_filled += 1;
+                }
+                crate::model::OrderStatus::Rejected => {
+                    recent_rejected += 1;
+                    if !is_exit {
+                        recent_entry_rejected += 1;
+                    }
+                    let reason = o
+                        .rejected_reason
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("unknown")
+                        .to_string();
+                    *order_reject_counts.entry(reason).or_insert(0) += 1;
+                }
+                _ => {}
+            }
+            if o.updated_at_ms > o.submitted_at_ms
+                && matches!(
+                    o.status,
+                    crate::model::OrderStatus::Filled
+                        | crate::model::OrderStatus::Rejected
+                        | crate::model::OrderStatus::PartiallyFilled
+                )
+            {
+                let dt = o.updated_at_ms.saturating_sub(o.submitted_at_ms);
+                // Exclude multi-second resting maker fills when measuring
+                // immediate Taker/place round-trip latency.
+                if o.mode == crate::model::FillPolicy::Taker || dt <= 5_000 {
+                    place_latencies_ms.push(dt);
+                }
+            }
+        }
+        place_latencies_ms.sort_unstable();
+        let percentile = |vals: &[i64], pct: usize| -> Option<i64> {
+            if vals.is_empty() {
+                return None;
+            }
+            let idx = ((vals.len().saturating_sub(1)) * pct) / 100;
+            Some(vals[idx])
+        };
+        let place_latency_p50_ms = percentile(&place_latencies_ms, 50);
+        let place_latency_p95_ms = percentile(&place_latencies_ms, 95);
+        let recent_reject_rate_pct = if recent_entries > 0 {
+            (recent_entry_rejected as f64 / recent_entries as f64) * 100.0
+        } else {
+            0.0
+        };
+        let mut order_reject_vec: Vec<(String, u64)> = order_reject_counts.into_iter().collect();
+        order_reject_vec.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let top_order_reject_reasons: Vec<serde_json::Value> = order_reject_vec
+            .iter()
+            .take(5)
+            .map(|(reason, cnt)| serde_json::json!({ "reason": reason, "count": cnt }))
+            .collect();
+
+        if recent_entries >= 3 && recent_reject_rate_pct >= 40.0 {
+            let top_reason = order_reject_vec
+                .first()
+                .map(|(r, n)| format!("{r}（{n} 次）"))
+                .unwrap_or_else(|| "未知原因".to_string());
+            push_item(
+                &mut items,
+                "live_high_venue_reject_rate",
+                "execution",
+                "warn",
+                "近 1 小时交易所拒单率偏高",
+                format!(
+                    "近 1 小时入场发单 {recent_entries} 笔中被拒 {recent_entry_rejected} 笔（拒单率 {recent_reject_rate_pct:.0}%）；最高频原因：{top_reason}"
+                ),
+                None,
+            );
+        }
+        if self.config.mode == Mode::Live
+            && place_latencies_ms.len() >= 2
+            && let Some(p95) = place_latency_p95_ms
+            && p95 >= 450
+        {
+            let p50 = place_latency_p50_ms.unwrap_or(p95);
+            push_item(
+                &mut items,
+                "live_place_latency_elevated",
+                "execution",
+                "warn",
+                "实盘下单延迟偏高（> 450ms）",
+                format!(
+                    "近 1 小时实盘下单耗时 P50={p50}ms / P95={p95}ms，偏高延迟会导致 5m 突破 FAK 拒单率上升，请检查代理链路或时钟校准"
+                ),
+                None,
+            );
+        }
+        if auto_route && !trading_assets.is_empty() {
+            let default_7 = crate::risk::account_store::default_trading_assets();
+            let missing: Vec<String> = default_7
+                .into_iter()
+                .filter(|a| !trading_assets.iter().any(|cur| cur.eq_ignore_ascii_case(a)))
+                .collect();
+            if !missing.is_empty() {
+                push_item(
+                    &mut items,
+                    "trading_assets_incomplete",
+                    "config",
+                    "warn",
+                    "智能路由订阅币对未覆盖默认 7 币池",
+                    format!(
+                        "当前仅订阅 {} 个币种，缺少 {}；若需与完整 7 币高频策略池对齐，请在交易币对弹窗勾选补齐",
+                        trading_assets.len(),
+                        missing.join("/")
+                    ),
+                    None,
+                );
+            }
+        }
+
         let blocker_count = items
             .iter()
             .filter(|i| i.get("severity").and_then(serde_json::Value::as_str) == Some("blocker"))
@@ -1327,6 +1464,25 @@ impl Core {
             "summary": summary,
             "items": items,
             "topRejectionCauses": top_rejection_causes,
+            "executionTelemetry": {
+                "recentOrderCount": recent_orders,
+                "recentEntryCount": recent_entries,
+                "recentFilledCount": recent_filled,
+                "recentRejectedCount": recent_rejected,
+                "recentEntryRejectedCount": recent_entry_rejected,
+                "recentRejectRatePct": (recent_reject_rate_pct * 10.0).round() / 10.0,
+                "placeLatencyP50Ms": place_latency_p50_ms,
+                "placeLatencyP95Ms": place_latency_p95_ms,
+                "topOrderRejectReasons": top_order_reject_reasons,
+                "fillModel": {
+                    "isIdentity": self.config.fill_model.is_identity(),
+                    "takerLatencyMs": self.config.fill_model.taker_latency_ms,
+                    "takerRttMs": self.config.fill_model.taker_rtt_ms,
+                    "makerLatencyMs": self.config.fill_model.maker_latency_ms,
+                    "makerFillRule": self.config.fill_model.maker_fill_rule.as_str(),
+                    "makerDepthShareBps": self.config.fill_model.maker_depth_share_bps,
+                },
+            },
             "configSnapshot": {
                 "venue": venue,
                 "tradingEnabled": trading_enabled,
@@ -2181,5 +2337,106 @@ mod diagnostics_view_tests {
             "drawdown_throttle_active must be warn, never blocker: {dd_item:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diagnostics_surfaces_high_venue_reject_rate_elevated_latency_and_missing_assets() {
+        let mut cfg = CoreConfig {
+            mode: Mode::Live,
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        };
+        cfg.default_round_duration_sec = 300;
+        let mut core = Core::new(cfg);
+        core.accounts.seed_all(dec!(100));
+        core.accounts
+            .set_assets(
+                &crate::model::default_account_id(),
+                vec!["BTC".into(), "ETH".into(), "SOL".into(), "XRP".into()],
+                1,
+            )
+            .unwrap();
+        core.spot_panic_guard.set_auto_route(true);
+
+        // Place 3 LIVE entry orders and reject 2 of them after 520ms/610ms.
+        let base_ms = 1_000_000i64;
+        for (idx, dt_ms, reject) in [(1, 520, true), (2, 540, false), (3, 610, true)] {
+            let req = crate::model::OrderRequest {
+                token_id: format!("tok-{idx}"),
+                condition_id: format!("cond-{idx}"),
+                side: Side::Buy,
+                mode: crate::model::FillPolicy::Taker,
+                price: dec!(0.80),
+                size: dec!(5),
+                internal_key: format!("btc_vol_breakout_5m_taker:BTC:up:{idx}"),
+                strategy: "btc_vol_breakout_5m_taker".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                round_slot: idx,
+                account_id: crate::model::default_account_id(),
+            };
+            let (oid, _) = core.place(req, 0, base_ms + idx * 10_000).unwrap();
+            if reject {
+                let err = crate::model::CoreError::new(
+                    crate::model::CoreErrorCode::WouldCross,
+                    "venue request failed",
+                )
+                .with_raw("no orders found to match with FAK order");
+                core.reject_live_result(&oid, Some(err), base_ms + idx * 10_000 + dt_ms)
+                    .unwrap();
+            } else {
+                core.bind_venue(&oid, format!("v-{idx}"), base_ms + idx * 10_000 + 50)
+                    .unwrap();
+                core.ingest_fill(
+                    crate::model::Fill {
+                        order_id: oid,
+                        trade_id: Some(format!("t-{idx}")),
+                        token_id: format!("tok-{idx}"),
+                        side: Side::Buy,
+                        price: dec!(0.80),
+                        size: dec!(5),
+                        status: crate::model::FillStatus::Confirmed,
+                        ts_ms: base_ms + idx * 10_000 + dt_ms,
+                        tx_hash: None,
+                        maker: Some(false),
+                        account_id: crate::model::default_account_id(),
+                        venue_fee_usd: None,
+                    },
+                    base_ms + idx * 10_000 + dt_ms,
+                )
+                .unwrap();
+            }
+        }
+
+        let diag = core.diagnostics_view("default", base_ms + 60_000);
+        let items = diag["items"].as_array().expect("items");
+        assert!(
+            items
+                .iter()
+                .any(|i| i["code"] == "live_high_venue_reject_rate"),
+            "must warn on 67% recent venue reject rate: {items:?}"
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i["code"] == "live_place_latency_elevated"),
+            "must warn on >=450ms P95 live place latency: {items:?}"
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i["code"] == "trading_assets_incomplete"),
+            "must warn when auto_route subscribes only 4 of 7 default assets: {items:?}"
+        );
+        assert_eq!(diag["executionTelemetry"]["recentEntryCount"], 3);
+        assert_eq!(diag["executionTelemetry"]["recentEntryRejectedCount"], 2);
+        assert!(
+            diag["executionTelemetry"]["placeLatencyP95Ms"]
+                .as_i64()
+                .unwrap_or(0)
+                >= 540
+        );
     }
 }

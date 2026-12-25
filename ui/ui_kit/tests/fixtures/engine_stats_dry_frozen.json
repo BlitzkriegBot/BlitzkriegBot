@@ -70,6 +70,30 @@
       "tradingEnabled": true,
       "venue": ""
     },
+    "executionTelemetry": {
+      "fillModel": {
+        "isIdentity": true,
+        "makerDepthShareBps": 10000,
+        "makerFillRule": "touch",
+        "makerLatencyMs": 0,
+        "takerLatencyMs": 0,
+        "takerRttMs": 0
+      },
+      "placeLatencyP50Ms": 1,
+      "placeLatencyP95Ms": 1,
+      "recentEntryCount": 1,
+      "recentEntryRejectedCount": 1,
+      "recentFilledCount": 0,
+      "recentOrderCount": 1,
+      "recentRejectRatePct": 100.0,
+      "recentRejectedCount": 1,
+      "topOrderRejectReasons": [
+        {
+          "count": 1,
+          "reason": "auth failed"
+        }
+      ]
+    },
     "hostProfile": "standard",
     "items": [
       {

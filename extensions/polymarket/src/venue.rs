@@ -424,9 +424,19 @@ pub async fn spawn_from_env(
     // book poller keeps the measurement current afterwards at no extra cost.
     let sent_ms = local_now_ms();
     match client_unauth.server_time().await {
-        Ok(server_s) => crate::clock_guard::CLOCK_GUARD.record_offset_ms(
-            crate::clock_guard::offset_from_server_time(sent_ms, local_now_ms(), server_s),
-        ),
+        Ok(server_s) => {
+            let recv_ms = local_now_ms();
+            let rtt_ms = recv_ms.saturating_sub(sent_ms).max(0);
+            crate::clock_guard::CLOCK_GUARD.record_probe(
+                crate::clock_guard::offset_from_server_time(sent_ms, recv_ms, server_s),
+                rtt_ms,
+            );
+            tracing::info!(
+                rtt_ms,
+                use_server_time = crate::clock_guard::CLOCK_GUARD.use_server_time(),
+                "polymarket boot /time clock calibration complete"
+            );
+        }
         Err(e) => tracing::warn!(
             error = %e,
             "venue /time probe failed — trade lane signs with server time until the book poller measures the clock"
@@ -486,6 +496,36 @@ pub async fn spawn_from_env(
         creds: ws_credentials.clone(),
         signer_checksum: signer_checksum.clone(),
     };
+    // Warm the dedicated fast-taker HTTP/1.1 keep-alive connection immediately
+    // and keep it hot every 45s (below the 90s pool_idle_timeout) so live
+    // `POST /order` never pays a cold TCP+TLS handshake on quiet intervals.
+    {
+        let keepalive_http = sweep_http.clone();
+        let keepalive_url = sweep_url(&url, "/time");
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(45));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                let sent_ms = local_now_ms();
+                if let Ok(Ok(resp)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    keepalive_http.get(&keepalive_url).send(),
+                )
+                .await
+                    && let Ok(text) = resp.text().await
+                    && let Ok(server_s) = text.trim().parse::<i64>()
+                {
+                    let recv_ms = local_now_ms();
+                    let rtt_ms = recv_ms.saturating_sub(sent_ms).max(0);
+                    crate::clock_guard::CLOCK_GUARD.record_probe(
+                        crate::clock_guard::offset_from_server_time(sent_ms, recv_ms, server_s),
+                        rtt_ms,
+                    );
+                }
+            }
+        });
+    }
     let trade_clients = TradeClients {
         local_clock,
         server_time: client.clone(),
@@ -813,34 +853,85 @@ fn prewarm_ids(tokens: &[String]) -> Vec<U256> {
 }
 
 async fn prewarm_loop(clients: TradeClients, mut rx: mpsc::Receiver<Vec<String>>) {
+    use crate::nex::PolymarketOrderRouter as _;
+    let gamma_http = build_gamma_http().ok();
     while let Some(tokens) = rx.recv().await {
-        let client = clients.pick(&crate::clock_guard::CLOCK_GUARD);
-        prewarm_tokens(client, &prewarm_ids(&tokens)).await;
+        // Resolve uncached position systems ahead of first order placement so
+        // `sdk_place` never blocks on a synchronous Gamma HTTP lookup.
+        if let Some(http) = gamma_http.as_ref() {
+            let router = crate::nex::NexEngineAdapter::from_env();
+            let gamma_url = router.endpoints().gamma_url.clone();
+            let mut unresolved: Vec<String> = tokens
+                .iter()
+                .filter(|t| lookup_position_system(t).is_none())
+                .cloned()
+                .collect();
+            unresolved.sort();
+            unresolved.dedup();
+            if !unresolved.is_empty() {
+                let mut set = tokio::task::JoinSet::new();
+                for tok in unresolved.into_iter().take(16) {
+                    let h = http.clone();
+                    let g = gamma_url.clone();
+                    set.spawn(async move {
+                        let _ = resolve_position_system_on_demand(&h, &g, &tok).await;
+                    });
+                }
+                while set.join_next().await.is_some() {}
+            }
+        }
+        let ids = prewarm_ids(&tokens);
+        // Always warm the hot `local_clock` client; if the clock guard is
+        // currently on `server_time`, warm that twin as well so a mode flip
+        // never triggers a cold cache miss on the critical order path.
+        prewarm_tokens(&clients.local_clock, &ids).await;
+        if crate::clock_guard::CLOCK_GUARD.use_server_time() {
+            prewarm_tokens(&clients.server_time, &ids).await;
+        }
     }
 }
 
-/// One tick-size and one neg-risk lookup per token, which the SDK caches for
-/// the order builder. Already-cached tokens cost nothing.
-async fn prewarm_tokens<St: polymarket_client_sdk_v2::auth::state::State>(
+/// Concurrent tick-size, neg-risk, and fee-rate prewarm per token so the SDK
+/// order builder hits local DashMap caches instead of paying extra serial HTTP
+/// RTTs on the first order of a new round. Already-cached tokens cost nothing.
+async fn prewarm_tokens<
+    St: polymarket_client_sdk_v2::auth::state::State + Clone + Send + Sync + 'static,
+>(
     client: &Client<St>,
     ids: &[U256],
 ) {
-    for id in ids {
-        let is_v2 = lookup_position_system(&id.to_string()) == Some(PositionSystem::V2Position);
-        if is_v2 {
-            if let Err(e) = client.tick_size(*id).await {
-                tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
+    let mut set = tokio::task::JoinSet::new();
+    for &id in ids {
+        let c = client.clone();
+        set.spawn(async move {
+            let is_v2 = lookup_position_system(&id.to_string()) == Some(PositionSystem::V2Position);
+            if is_v2 {
+                let (tick, fee) = tokio::join!(c.tick_size(id), c.fee_rate_bps(id));
+                if let Err(e) = tick {
+                    tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
+                }
+                if let Err(e) = fee {
+                    tracing::debug!(token = %id, error = %e, "fee_rate_bps prewarm failed");
+                }
+            } else {
+                let (tick, neg, fee) =
+                    tokio::join!(c.tick_size(id), c.neg_risk(id), c.fee_rate_bps(id));
+                if let Err(e) = tick {
+                    tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
+                }
+                if let Err(e) = neg {
+                    tracing::debug!(token = %id, error = %e, "neg_risk prewarm failed");
+                }
+                if let Err(e) = fee {
+                    tracing::debug!(token = %id, error = %e, "fee_rate_bps prewarm failed");
+                }
             }
-        } else {
-            let (tick, neg) = tokio::join!(client.tick_size(*id), client.neg_risk(*id));
-            if let Err(e) = tick {
-                tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
-            }
-            if let Err(e) = neg {
-                tracing::debug!(token = %id, error = %e, "neg_risk prewarm failed");
-            }
+        });
+        if set.len() >= 8 {
+            let _ = set.join_next().await;
         }
     }
+    while set.join_next().await.is_some() {}
 }
 
 fn local_now_ms() -> i64 {
@@ -1068,8 +1159,10 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
         FillPolicy::Maker | FillPolicy::MakerThenTaker => (SdkOrderType::GTC, true),
     };
 
+    let started = std::time::Instant::now();
     let fallback_system = router.default_position_system();
     let gamma_url = &router.endpoints().gamma_url;
+    let meta_started = std::time::Instant::now();
     let system = match lookup_position_system(&order.token_id) {
         Some(s) => s,
         None => match build_gamma_http() {
@@ -1079,12 +1172,14 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
             Err(_) => fallback_system,
         },
     };
+    let meta_ms = meta_started.elapsed().as_millis() as u64;
     tracing::info!(
         token = %order.token_id,
         system = system.as_str(),
         side = ?order.side,
         price = %order.price,
         size = %order.size,
+        meta_ms,
         "placing polymarket order"
     );
 
@@ -1099,7 +1194,10 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
         .order_type(order_type)
         .post_only(post_only);
 
-    let resp = if order.fill_policy == FillPolicy::Taker {
+    let mut build_ms = 0u64;
+    let mut sign_ms = 0u64;
+    let post_ms: u64;
+    let resp_res: CoreResult<PostOrderResponse> = if order.fill_policy == FillPolicy::Taker {
         // Taker (`FAK`) orders match immediately and return `trade_ids` without
         // on-chain `transaction_hashes`. The SDK's `post_order` blocks up to 30s
         // polling `GET /data/trades` inside `resolve_transaction_hashes` (which
@@ -1107,16 +1205,21 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
         // Build + EIP-712 sign via the official SDK, then POST directly with L2
         // HMAC headers so `orderID` is returned and bound in one HTTP RTT.
         let retry_builder = builder.clone();
+        let t_build = std::time::Instant::now();
         let signable = builder
             .build()
             .await
             .map_err(|e| map_sdk_err(&e.to_string()))?;
+        build_ms = t_build.elapsed().as_millis() as u64;
+        let t_sign = std::time::Instant::now();
         let signed = client
             .sign(signer, signable)
             .await
             .map_err(|e| map_sdk_err(&e.to_string()))?;
-        match l2_post_order(post_ctx, &signed).await {
-            Ok(r) => r,
+        sign_ms = t_sign.elapsed().as_millis() as u64;
+        let t_post = std::time::Instant::now();
+        let post_res = match l2_post_order(post_ctx, &signed).await {
+            Ok(r) => Ok(r),
             Err(e)
                 if e.message
                     .to_ascii_lowercase()
@@ -1141,17 +1244,57 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
                     .sign(signer, fresh_signable)
                     .await
                     .map_err(|err| map_sdk_err(&err.to_string()))?;
-                l2_post_order(post_ctx, &fresh_signed).await?
+                l2_post_order(post_ctx, &fresh_signed).await
             }
-            Err(e) => return Err(e),
-        }
+            Err(e) => Err(e),
+        };
+        post_ms = t_post.elapsed().as_millis() as u64;
+        post_res
     } else {
-        builder
+        let t_post = std::time::Instant::now();
+        let post_res = builder
             .build_sign_and_post(signer)
             .await
-            .map_err(|e| map_sdk_err(&e.to_string()))?
+            .map_err(|e| map_sdk_err(&e.to_string()));
+        post_ms = t_post.elapsed().as_millis() as u64;
+        post_res
     };
 
+    let total_ms = started.elapsed().as_millis() as u64;
+    let clock_rtt_ms = crate::clock_guard::CLOCK_GUARD.last_rtt_ms();
+    let used_server_time = crate::clock_guard::CLOCK_GUARD.use_server_time();
+    let ok_flag = resp_res.as_ref().is_ok_and(|r| r.success);
+    if total_ms >= 450 || build_ms >= 80 || meta_ms >= 80 || !ok_flag {
+        tracing::warn!(
+            token = %order.token_id,
+            policy = ?order.fill_policy,
+            success = ok_flag,
+            meta_ms,
+            build_ms,
+            sign_ms,
+            post_ms,
+            total_ms,
+            clock_rtt_ms = ?clock_rtt_ms,
+            used_server_time,
+            "polymarket place latency/outcome"
+        );
+    } else {
+        tracing::info!(
+            token = %order.token_id,
+            policy = ?order.fill_policy,
+            success = ok_flag,
+            meta_ms,
+            build_ms,
+            sign_ms,
+            post_ms,
+            total_ms,
+            clock_rtt_ms = ?clock_rtt_ms,
+            used_server_time,
+            "polymarket place stage timings"
+        );
+    }
+
+    let resp = resp_res?;
     if !resp.success {
         let raw = resp.error_msg.unwrap_or_default();
         return Err(map_sdk_err(&raw));
@@ -2315,6 +2458,8 @@ mod tests {
                     hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let body = if head.contains("/tick-size") {
                         r#"{"minimum_tick_size":0.01}"#
+                    } else if head.contains("/fee-rate") {
+                        r#"{"base_fee":0}"#
                     } else {
                         r#"{"neg_risk":false}"#
                     };
@@ -2336,13 +2481,14 @@ mod tests {
         let ids = super::prewarm_ids(&["12345".to_string(), "not-a-token".to_string()]);
         assert_eq!(ids.len(), 1, "unparseable ids are skipped");
         super::prewarm_tokens(&client, &ids).await;
-        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
         // What the order builder asks for at placement: served from cache.
         client.tick_size(ids[0]).await.unwrap();
         client.neg_risk(ids[0]).await.unwrap();
+        client.fee_rate_bps(ids[0]).await.unwrap();
         assert_eq!(
             hits.load(std::sync::atomic::Ordering::SeqCst),
-            2,
+            3,
             "a warmed token must not cost the first order a round trip"
         );
     }

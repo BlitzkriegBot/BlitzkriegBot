@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "6adc3b23bef02716ac7616c677e5229b2fbfd8417904b99d390fb7bbfc485be2",
+  "sha256": "aa15c693b3b503aa96c82de6699e29f949ecf884c0476d85833eb0672dfb4a9a",
   "author": "BlitzkriegBot",
   "description": "Early-Round Opening Impulse 5m Taker: captures persistent BTC-aligned opening breakouts in non-whipsaw books (tl 155-265s, sop >= 12 bps, imp >= 5 bps, r30 >= 2 bps, v3 <= 85 bps, 20s token-mid MAD <= 0.025, alt 2.5x + BTC >= 12 bps, ba 0.60-0.84) with -2 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
@@ -113,6 +113,24 @@
       "default": "-2.0",
       "min": "-40.0",
       "max": "5.0"
+    },
+    "taker_slip_ticks": {
+      "type": "int",
+      "default": "2",
+      "min": "0",
+      "max": "5"
+    },
+    "retry_cooldown_ms": {
+      "type": "int",
+      "default": "4000",
+      "min": "1000",
+      "max": "30000"
+    },
+    "max_round_attempts": {
+      "type": "int",
+      "default": "3",
+      "min": "1",
+      "max": "5"
     }
   }
 }

@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "f298dd6e0a91316a9a7d2b14d74f61e2ab4778445356866e8725f81c8edbbc64",
+  "sha256": "d7b08c81d10db52fd3e812b8a4f440d9bdaa90c01979f8b141f41eee973db92d",
   "author": "BlitzkriegBot",
   "description": "Thin-Book Wide-Spread 5m Maker: microstructure-triggered (spread 0.02-0.07) inside-spread post-only Maker gated unconditionally by calm book stability (120s MAD < 0.015, non-falling net >= -0.01, spot v3 <= 35 bps), vol-normalized spot drift (sop >= max(10, 3*vol30), fail-closed BTC align >= 6 bps, px 0.80-0.89, tl 25-140s) and -4 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
@@ -131,6 +131,18 @@
       "default": "-4.0",
       "min": "-40.0",
       "max": "0.0"
+    },
+    "retry_cooldown_ms": {
+      "type": "int",
+      "default": "6000",
+      "min": "1000",
+      "max": "30000"
+    },
+    "max_round_attempts": {
+      "type": "int",
+      "default": "3",
+      "min": "1",
+      "max": "5"
     }
   }
 }

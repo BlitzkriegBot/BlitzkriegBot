@@ -1012,6 +1012,27 @@ fn a_rejected_order_row_carries_the_venue_reason() {
     assert!(c.run_accounting_audit(3).ok, "the reject stays auditable");
 }
 
+#[test]
+fn reject_live_result_preserves_raw_venue_error_when_message_is_generic() {
+    let mut c = live_core(dec!(10));
+    let (id, _) = c
+        .place(order(FillPolicy::Taker, dec!(0.40), dec!(5), "k-raw"), 0, 1)
+        .unwrap();
+    let err = CoreError::new(CoreErrorCode::WouldCross, "venue request failed").with_raw(
+        "POST /order -> status 400: {\"error\":\"no orders found to match with FAK order\"}",
+    );
+    c.reject_live_result(&id, Some(err), 2).unwrap();
+    let reason = c
+        .ome()
+        .get(&id)
+        .and_then(|o| o.rejected_reason.as_deref())
+        .unwrap_or("");
+    assert!(
+        reason.contains("WouldCross") && reason.contains("no orders found to match with FAK"),
+        "raw Polymarket refusal must surface in rejected_reason, got: {reason}"
+    );
+}
+
 /// #8/#18: the queue is capped so a stalled bridge cannot grow it for ever, but a
 /// full queue must NOT silently drop the oldest cancel. `queue_venue_cancel`
 /// returns `Err` (backpressure) instead; every enqueued up-to-cap cancel is

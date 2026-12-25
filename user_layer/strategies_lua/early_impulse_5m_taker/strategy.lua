@@ -175,6 +175,7 @@ end
 
 local slot_seen = nil
 local filled_cond = {}
+local attempt_cond = {}
 local spot_open = {}
 local spot_hist = {}
 local tok_mid_hist = {}
@@ -207,9 +208,12 @@ local function asset_allowed(asset, csv)
     return false
 end
 
-local function marketable_taker_px(ba, px_max)
+local function marketable_taker_px(ba, px_max, slip_ticks)
     local ceil_c = math.ceil(ba * 100.0 - 1e-9) / 100.0
-    local lim = ceil_c + 0.01
+    local ticks = tonumber(slip_ticks) or 2
+    if ticks < 0 then ticks = 0 end
+    if ticks > 5 then ticks = 5 end
+    local lim = ceil_c + (ticks * 0.01)
     if lim > px_max then lim = px_max end
     if lim < 0.01 then lim = 0.01 end
     if lim > 0.99 then lim = 0.99 end
@@ -320,6 +324,7 @@ end
 local function reset_slot(slot)
     if slot_seen ~= slot then
         filled_cond = {}
+        attempt_cond = {}
         spot_open = {}
         tok_mid_hist = {}
         slot_seen = slot
@@ -366,6 +371,9 @@ function bk_evaluate()
     local px_max = num_param(params, "px_max", 0.84)
     local max_spread = num_param(params, "max_spread", 0.015)
     local min_ask_depth = num_param(params, "min_ask_depth", 300.0)
+    local taker_slip_ticks = int_param_num(params, "taker_slip_ticks", 2)
+    local retry_cooldown_ms = int_param_num(params, "retry_cooldown_ms", 4000)
+    local max_round_attempts = int_param_num(params, "max_round_attempts", 3)
 
     local markets = bk.markets()
     if markets == nil then return out end
@@ -386,8 +394,11 @@ function bk_evaluate()
     for _, market in ipairs(markets) do
         local asset = market.asset and string.upper(tostring(market.asset)) or nil
         local cid = market.condition_id
+        local att = cid ~= nil and attempt_cond[cid] or nil
+        local retry_ok = (att == nil)
+            or (att.count < max_round_attempts and (now_ms - att.last_ms) >= retry_cooldown_ms)
         if asset_allowed(asset, assets_csv) and cid ~= nil
-            and not filled_cond[cid] and not held_map[cid]
+            and not filled_cond[cid] and not held_map[cid] and retry_ok
         then
             local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0)
                 and ((market.expires_at_ms - now_ms) / 1000)
@@ -418,10 +429,13 @@ function bk_evaluate()
                                     and tok_mid_mad(tok, now_ms, 20000) <= max_tok_mad
                                 then
                                     if ba >= px_min and ba <= px_max then
-                                        filled_cond[cid] = true
+                                        attempt_cond[cid] = {
+                                            count = (att and att.count or 0) + 1,
+                                            last_ms = now_ms,
+                                        }
                                         out.entries[#out.entries + 1] = {
                                             token = tok,
-                                            price = marketable_taker_px(ba, px_max),
+                                            price = marketable_taker_px(ba, px_max, taker_slip_ticks),
                                             reason = "early-impulse-5m-taker",
                                         }
                                     end

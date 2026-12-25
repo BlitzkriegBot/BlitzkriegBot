@@ -454,7 +454,14 @@ impl Default for FillModel {
 /// applies it over whatever the per-dial flags built, so an operator cannot
 /// end up with a half-#862 chimera. `identity` is the historic behaviour and
 /// the default when the flag is absent.
-pub const FILL_MODEL_PRESET_NAMES: &[&str] = &["identity", "l2-delay", "l2-strict"];
+pub const FILL_MODEL_PRESET_NAMES: &[&str] = &[
+    "identity",
+    "l2-delay",
+    "l2-strict",
+    "live-vps",
+    "live-vps-400",
+    "live-vpn",
+];
 
 /// The named fill model for `--fill-model <name>`; `None` = unknown name.
 pub fn fill_model_preset(name: &str) -> Option<FillModel> {
@@ -466,24 +473,45 @@ pub fn fill_model_preset(name: &str) -> Option<FillModel> {
             // (`Book::walk_marketable`), never the decision-time quote. A book
             // that no longer crosses or cannot cover the size on arrival is a
             // kill: the walk does not eat a price the market already passed
-            // through. The report books another 150 ms later (`taker_rtt_ms`),
-            // the same shape the #351 verify rung uses for its round trip.
+            // through. The report books another 150 ms later (`taker_rtt_ms`).
             taker_latency_ms: 150,
             taker_rtt_ms: 150,
             // No slippage overlay on top of the walk: the walk already crosses
             // the spread (its VWAP is the walked levels' own prices), and a
-            // tick overlay would bill the spread twice — the #879 mine ruling,
-            // applied to the same economics.
+            // tick overlay would bill the spread twice.
             taker_slippage_ticks: 0,
             // A maker fills only when the market trades through its price.
             maker_fill_rule: MakerFillRule::TradeThrough,
             ..FillModel::default()
         }),
-        "l2-strict" => Some(FillModel {
+        "l2-strict" | "live-vps" => Some(FillModel {
+            // ~300ms round-trip Hong Kong VPS profile: 150ms order travel +
+            // 150ms report return, resting maker activation delay 150ms,
+            // strict trade-through rule, and 35% queue depth share.
             taker_latency_ms: 150,
             taker_rtt_ms: 150,
             taker_slippage_ticks: 0,
             maker_latency_ms: 150,
+            maker_depth_share_bps: 3_500,
+            maker_fill_rule: MakerFillRule::TradeThrough,
+            ..FillModel::default()
+        }),
+        "live-vps-400" => Some(FillModel {
+            // 400ms stress-test VPS profile: 200ms one-way + 200ms return.
+            taker_latency_ms: 200,
+            taker_rtt_ms: 200,
+            taker_slippage_ticks: 0,
+            maker_latency_ms: 200,
+            maker_depth_share_bps: 3_500,
+            maker_fill_rule: MakerFillRule::TradeThrough,
+            ..FillModel::default()
+        }),
+        "live-vpn" => Some(FillModel {
+            // ~1000ms local VPN profile: 500ms one-way + 500ms return.
+            taker_latency_ms: 500,
+            taker_rtt_ms: 500,
+            taker_slippage_ticks: 0,
+            maker_latency_ms: 500,
             maker_depth_share_bps: 3_500,
             maker_fill_rule: MakerFillRule::TradeThrough,
             ..FillModel::default()
@@ -493,6 +521,23 @@ pub fn fill_model_preset(name: &str) -> Option<FillModel> {
 }
 
 impl FillModel {
+    /// Derive a realistic DRY fill model from a measured round-trip latency to
+    /// the venue (in ms), splitting RTT evenly across request/report flight and
+    /// enabling `TradeThrough` + 35% resting queue depth share.
+    pub fn from_measured_rtt_ms(rtt_ms: i64) -> Self {
+        let clamped = rtt_ms.clamp(100, 3_000);
+        let one_way = clamped / 2;
+        let ret = clamped - one_way;
+        Self {
+            taker_latency_ms: one_way,
+            taker_rtt_ms: ret,
+            taker_slippage_ticks: 0,
+            maker_latency_ms: one_way,
+            maker_depth_share_bps: 3_500,
+            maker_fill_rule: MakerFillRule::TradeThrough,
+            ..Self::default()
+        }
+    }
     /// True when no friction dial is engaged (the default).
     ///
     /// Note this is about the DIALS only: the maker depth cap applies whatever
@@ -1111,6 +1156,33 @@ mod tests {
         // Unknown names refuse (the CLI turns them away at parse time).
         assert_eq!(fill_model_preset("slippy"), None);
         assert_eq!(fill_model_preset(""), None);
+
+        // Live-aligned presets and measured-RTT builder.
+        let vps = fill_model_preset("live-vps").expect("live-vps preset");
+        assert_eq!(vps.taker_latency_ms, 150);
+        assert_eq!(vps.taker_rtt_ms, 150);
+        assert_eq!(vps.maker_latency_ms, 150);
+        assert_eq!(vps.maker_depth_share_bps, 3_500);
+        assert_eq!(vps.maker_fill_rule, MakerFillRule::TradeThrough);
+
+        let vps400 = fill_model_preset("live-vps-400").expect("live-vps-400 preset");
+        assert_eq!(vps400.taker_latency_ms, 200);
+        assert_eq!(vps400.taker_rtt_ms, 200);
+
+        let vpn = fill_model_preset("live-vpn").expect("live-vpn preset");
+        assert_eq!(vpn.taker_latency_ms, 500);
+        assert_eq!(vpn.taker_rtt_ms, 500);
+
+        let measured = FillModel::from_measured_rtt_ms(320);
+        assert_eq!(measured.taker_latency_ms, 160);
+        assert_eq!(measured.taker_rtt_ms, 160);
+        assert_eq!(measured.maker_latency_ms, 160);
+        assert_eq!(measured.maker_fill_rule, MakerFillRule::TradeThrough);
+        assert_eq!(FillModel::from_measured_rtt_ms(10).taker_latency_ms, 50);
+        assert_eq!(
+            FillModel::from_measured_rtt_ms(9_000).taker_latency_ms,
+            1_500
+        );
     }
 
     /// An old config/fixture that predates the field deserializes as Touch —

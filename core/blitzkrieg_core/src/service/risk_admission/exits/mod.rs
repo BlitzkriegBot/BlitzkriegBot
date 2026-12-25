@@ -130,7 +130,7 @@ impl Core {
             let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
             self.queue_venue_cancel(venue, vid.to_string())?;
         }
-        if self.config.mode.settles_locally() {
+        if self.policies.execution.terminates_cancel_locally() {
             // No venue decides this order: the simulated cancel IS the fact.
             self.ome.mark_terminal_with_evidence(
                 id,

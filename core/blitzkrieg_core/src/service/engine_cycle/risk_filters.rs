@@ -194,7 +194,7 @@ impl Core {
             // launcher loads `.env` before spawning this process; the old
             // config.json cell is retired), so the predicate reads `std::env`
             // directly — no per-cycle file load.
-            if self.config.mode.may_trade() {
+            if self.policies.admission.enforce_venue_credentials {
                 let mut refusal: Option<String> = None;
                 for leg in &legs {
                     let venue = self.execution_venue_of(&leg.account, &leg.token);

@@ -623,7 +623,7 @@ impl Core {
                 timestamp_ms: now_ms,
             });
         }
-        if !self.config.mode.settles_locally() {
+        if self.policies.execution.wakes_external_executor() {
             self.order_activity_notify.notify_waiters();
         }
         let outcome = PlaceOutcome {

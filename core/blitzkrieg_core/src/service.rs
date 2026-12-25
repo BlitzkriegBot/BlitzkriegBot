@@ -48,6 +48,12 @@ pub(crate) mod intent_gate;
 mod live_wake;
 pub(crate) use intent_gate::IntentGate;
 mod persistence;
+pub mod policies;
+pub use policies::{
+    AdmissionPolicy, CashAuthority, EscalationPolicy, ExecutionBackendKind, ExecutionPolicy,
+    FloorSkipRule, KernelPolicies, PersistencePolicy, PositionDurability, ReconcilePolicy,
+    SettlementDriverPolicy, SizingPolicy, VenueCapabilityPolicy,
+};
 mod pricing;
 mod risk_admission;
 mod round_duration;
@@ -112,6 +118,10 @@ pub(crate) struct PendingToxicityCheck {
 }
 
 pub struct Core {
+    /// Mode-agnostic kernel policy bundle composed once at boot from
+    /// `CoreConfig`. Every kernel subsystem reads these zero-cost `Copy`
+    /// capability fields instead of branching on `Mode`.
+    pub(crate) policies: KernelPolicies,
     pub(crate) config: CoreConfig,
     // issue #55: `reconcile` (crate::reconcile) routes ghost terminal
     // transitions through `Core::cancel` / `release_order_bookkeeping` and

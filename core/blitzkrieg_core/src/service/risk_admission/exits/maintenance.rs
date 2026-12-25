@@ -988,10 +988,8 @@ impl Core {
                 .effective_max_slippage_tolerance(account_id.as_str());
             let entry_slip_cap = if configured_slip > Decimal::ZERO {
                 Some(configured_slip)
-            } else if self.config.mode == Mode::Live {
-                Some(Decimal::new(8, 2))
             } else {
-                None
+                self.policies.escalation.default_entry_chase_slip_cap
             };
             let cap = match (side, close_leg, entry_slip_cap) {
                 (Side::Buy, false, Some(slip)) => (orig_price + slip).min(Decimal::new(99, 2)),

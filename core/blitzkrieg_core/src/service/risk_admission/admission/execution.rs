@@ -145,7 +145,7 @@ impl Core {
         now_ms: i64,
     ) -> Option<(Decimal, Decimal)> {
         let book = self.books.get(token)?;
-        if !self.config.mode.settles_locally() && book.received_ms <= 0 {
+        if self.policies.execution.require_book_timestamp && book.received_ms <= 0 {
             return None;
         }
         if book.received_ms > 0
@@ -174,7 +174,7 @@ impl Core {
             return Some((vwap, worst, size));
         }
         let book = self.books.get(token)?;
-        if !self.config.mode.settles_locally() && book.received_ms <= 0 {
+        if self.policies.execution.require_book_timestamp && book.received_ms <= 0 {
             return None;
         }
         if book.received_ms > 0
@@ -286,15 +286,8 @@ impl Core {
                 CoreError::new(CoreErrorCode::Internal, "order missing after submit")
             })?;
 
-        match self.config.mode {
-            // #177: read-only produces NO execution — not a real one and not a
-            // simulated one. `place_gated` refuses before submission, so this
-            // arm is the defensive second line: it can only run if the mode
-            // flipped between `ome.submit` and here. Unwind what the submit
-            // took (reservation, virtual hold, pending token) and refuse; never
-            // a fill, a trade row or a position. The refusal travels back to
-            // the submitter as the `orders.place` error, not as a booked leg.
-            Mode::ReadOnly => {
+        match self.policies.execution.backend {
+            crate::service::policies::ExecutionBackendKind::RefuseAll => {
                 if order.side == Side::Buy {
                     if let Ok(l) = self.accounts.get_mut(&order.account_id) {
                         l.release(id);
@@ -328,11 +321,7 @@ impl Core {
                 self.emit_order(id);
                 Err(err)
             }
-            // Dry settles locally: no venue can report a fill, so waiting would
-            // leave the order Pending forever and the ledger would never move.
-            // This is the simulation's economy and is unchanged by #177 — only
-            // read-only left this arm.
-            Mode::Dry => {
+            crate::service::policies::ExecutionBackendKind::LocalSimulator => {
                 // #351: an in-flight taker has NOT reached the venue yet — it
                 // stays Pending (the same shape a LIVE order has until the
                 // venue acks) and turns terminal only at its report time.
@@ -464,7 +453,7 @@ impl Core {
                 // consumer that reads stats on the update sees the reason.
                 Ok(rejection)
             }
-            Mode::Live => {
+            crate::service::policies::ExecutionBackendKind::ExternalVenue => {
                 // Pending until the venue adapter confirms; the async layer calls
                 // mark_live / feeds user-WS fills. Implemented with the CLOB adapter.
                 Ok(None)

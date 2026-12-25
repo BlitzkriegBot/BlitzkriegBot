@@ -36,23 +36,24 @@ impl Core {
                 ));
             }
         }
-        let live_mode = !self.config.mode.settles_locally();
+        let async_cancel = self.policies.reconcile.async_venue_cancel_on_expiry;
+        let defer_unbound_ms = self.policies.reconcile.defer_unbound_expiry_ms;
         for (id, eff, has_venue_id, place_uncertain, submitted_at_ms) in expired {
             self.ome.backfill_round_duration(&id, eff);
-            if live_mode && has_venue_id {
-                // In live mode, keep cash/virtual reservations locked until
-                // venue cancel confirmation (or reconcile) proves the order is
-                // off the exchange book, preventing premature capital reuse.
+            if async_cancel && has_venue_id {
+                // Keep cash/virtual reservations locked until venue cancel
+                // confirmation (or reconcile) proves the order is off the
+                // exchange book, preventing premature capital reuse.
                 let already_cancelling = self.ome.get(&id).is_some_and(|o| o.cancel_requested);
                 if !already_cancelling && let Err(e) = self.cancel(&id, now_ms) {
                     tracing::warn!(
                         order = %id,
                         error = %e.message,
-                        "expiry sweep live cancel failed (reservations kept locked)"
+                        "expiry sweep async cancel failed (reservations kept locked)"
                     );
                 }
-            } else if live_mode
-                && (place_uncertain || now_ms.saturating_sub(submitted_at_ms) < 60_000)
+            } else if defer_unbound_ms > 0
+                && (place_uncertain || now_ms.saturating_sub(submitted_at_ms) < defer_unbound_ms)
             {
                 // In live mode, an unbound order (`venue_order_id == None`)
                 // whose POST is still in flight or timed out (`place_uncertain`)

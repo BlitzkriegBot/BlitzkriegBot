@@ -421,10 +421,9 @@ impl Core {
         //    余额（不以模拟初始资金覆盖真实余额）并清空 `opening_equity`，
         //    让下次交易所余额同步重新锚定期初权益。journal 重写为单行 `Reset`
         //    行，其他账户的 journal 一字不动。
-        let reset_balance = if self.config.mode.settles_locally() {
-            self.config.dry_seed_balance
-        } else {
-            pre.balance.max(Decimal::ZERO)
+        let reset_balance = match self.policies.cash_authority {
+            crate::service::CashAuthority::LocalBook { seed_balance } => seed_balance,
+            crate::service::CashAuthority::VenueSync => pre.balance.max(Decimal::ZERO),
         };
         let journal_rewrote = self
             .accounts
@@ -436,7 +435,7 @@ impl Core {
                  next boot may replay pre-reset rows"
             );
         }
-        if self.config.mode == Mode::Live {
+        if self.policies.cash_authority.is_venue_synced() {
             if let Some(db) = self.account_risk_db.as_ref() {
                 crate::store::clear_account_opening_equity(db.db(), account_id.as_str()).map_err(
                     |e| {
@@ -867,7 +866,7 @@ impl Core {
     /// when it is called read-only, and it must not be told its base came from
     /// the venue.
     pub(super) fn equity_basis(&self) -> EquityBasis {
-        if self.config.mode.settles_locally() {
+        if self.policies.cash_authority.credits_settlement_locally() {
             EquityBasis::Dry
         } else {
             EquityBasis::Live

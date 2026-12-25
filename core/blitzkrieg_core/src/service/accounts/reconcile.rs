@@ -994,7 +994,9 @@ impl Core {
             );
             let _ = self.persist_applied_journal();
         }
-        if !self.config.mode.settles_locally() {
+        if self.policies.persistence.position_durability
+            == crate::service::PositionDurability::SyncAfterFill
+        {
             self.persist_positions_sync();
         } else {
             self.persist_positions();

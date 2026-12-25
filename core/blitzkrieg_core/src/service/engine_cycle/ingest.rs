@@ -586,7 +586,7 @@ impl Core {
         // `book_snapshot` does — a crossing feed event is exactly when a
         // dry maker fill would happen at the venue, and skipping it made every
         // dry entry escalate to taker (a systematically more expensive economy).
-        if self.config.mode.settles_locally() {
+        if self.policies.execution.is_local_sim() {
             match &mirrored_tokens {
                 MirroredTokens::None => {}
                 MirroredTokens::One(token) => {
@@ -831,7 +831,7 @@ impl Core {
         }
         // KI-1：与 engine_on_data 同规则 —— 本地结算内核在盘口事件落地时
         // 结算 resting maker 单（逐 token，跨整批）。
-        if self.config.mode.settles_locally() {
+        if self.policies.execution.is_local_sim() {
             for (token_id, _, _) in &books {
                 let ids: Vec<String> = self
                     .ome

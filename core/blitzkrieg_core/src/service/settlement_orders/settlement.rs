@@ -552,13 +552,13 @@ impl Core {
                 .claim(&request.id)
                 .map(|c| c.attempts)
                 .unwrap_or(0);
-            let failure = (attempts <= self.config.dry_redeem_fail).then(|| {
+            let sim_fail = self.policies.settlement.sim_redeem_fail_attempts;
+            let failure = (attempts <= sim_fail).then(|| {
                 blitzkrieg_market_api::RedemptionFailure {
                     message: format!(
-                        "dry-simulated redemption failure (attempt {attempts} of {} injected)",
-                        self.config.dry_redeem_fail
+                        "dry-simulated redemption failure (attempt {attempts} of {sim_fail} injected)",
                     ),
-                    manual: self.config.dry_redeem_manual,
+                    manual: self.policies.settlement.sim_redeem_manual_flag,
                 }
             });
             let result = blitzkrieg_market_api::RedemptionResult {
@@ -758,7 +758,7 @@ impl Core {
     /// exercises the whole path (settle → receivable → cash) with no chain —
     /// `on_market_resolution` itself only ever books, whatever the mode.
     pub(crate) fn drive_settlement(&mut self, now_ms: i64) {
-        if !self.config.mode.settles_locally() {
+        if !self.policies.settlement.drive_locally {
             return;
         }
         for query in self.take_settlement_queries(now_ms) {

@@ -973,7 +973,9 @@ impl Core {
             &boot_recent_verified_trades,
         );
 
+        let policies = KernelPolicies::from_config(&config);
         let mut core = Self {
+            policies,
             intent_ledger,
             risk: RiskGate::new(config.risk.clone()),
             account_risk_db: None,

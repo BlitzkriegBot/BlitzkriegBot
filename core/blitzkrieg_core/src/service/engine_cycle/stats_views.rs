@@ -947,7 +947,7 @@ impl Core {
             .map(|e| e.size_pct_skip_count())
             .unwrap_or(0);
 
-        if self.config.mode == Mode::Live {
+        if self.policies.execution.is_external_venue() {
             if let Some(sc) = self.last_self_check.as_ref()
                 && !sc.ok
             {
@@ -1389,7 +1389,7 @@ impl Core {
                 None,
             );
         }
-        if self.config.mode == Mode::Live
+        if self.policies.execution.is_external_venue()
             && place_latencies_ms.len() >= 2
             && let Some(p95) = place_latency_p95_ms
             && p95 >= 450

@@ -229,10 +229,22 @@ pub const DEFAULT_HEDGE_EXIT_MAX_OPP_IMPACT: Decimal = dec!(0.05);
 pub const DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST: Decimal = dec!(1.38);
 
 /// Combined complete-set cost ceiling (`entry_price + opp_vwap + hedge_fee`)
-/// for loss-state Taker reverse-hedge when the held-leg bid book is liquid.
+/// for non-emergency Taker reverse-hedge when the held-leg bid book is liquid.
 /// Above this cap, direct SELL avoids paying opposite-leg Taker fees into an
 /// expensive reverse Merge.
 pub const DEFAULT_HEDGE_EXIT_LIQUID_MAX_COMBINED_COST: Decimal = dec!(1.30);
+
+/// Minimum per-share marginal net recovery (`1.00 - opp_vwap - hedge_fee`)
+/// required for an emergency stop-loss synthetic hedge-exit (`1c`).
+/// Stop-loss hedge decisions evaluate marginal recovery rather than sunk-cost
+/// `entry_price + opp_vwap`, while still refusing `>= $0.99` opposite-leg
+/// sweeps that recover less than a cent after fees.
+pub const DEFAULT_HEDGE_STOP_MIN_NET_RECOVERY: Decimal = dec!(0.01);
+
+/// Opposite-leg VWAP ceiling (`$0.90`) for emergency stop-loss Taker sweeps
+/// when the held-leg bid book is hollow: above this extreme spike threshold,
+/// `submit_exit_jobs` yields to the 0%-fee post-only Maker escape channel.
+pub const DEFAULT_HEDGE_STOP_HOLLOW_TAKER_MAX_OPP_VWAP: Decimal = dec!(0.90);
 
 /// Minimum per-share net-proceeds advantage over liquid direct SELL required
 /// before non-emergency profit-lock exits (`TrailingStop`, `BreakevenLock`,

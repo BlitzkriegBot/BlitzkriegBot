@@ -100,6 +100,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "ask_exhaustion_5m_maker",
+            "btc_vol_breakout_5m_taker",
             "mid_reversion_5m_taker",
             "thin_book_spread_5m_maker",
         ],

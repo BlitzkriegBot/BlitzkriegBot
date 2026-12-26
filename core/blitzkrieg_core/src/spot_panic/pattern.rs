@@ -239,7 +239,11 @@ impl SpotPanicGuard {
             self.pattern_state.reason = reason;
             return;
         }
-        let immediate_defensive = candidate.is_defensive() && !prev.is_defensive();
+        // Honor post-defensive cooldown before allowing single-tick defensive preemption
+        // again, preventing sub-second defensive flip-back storms right after recovery.
+        let immediate_defensive = candidate.is_defensive()
+            && !prev.is_defensive()
+            && now_ms >= self.pattern_state.cooldown_until_ms;
         if !immediate_defensive {
             let in_dwell = now_ms < self.pattern_state.hold_until_ms;
             let in_cooldown = now_ms < self.pattern_state.cooldown_until_ms
@@ -485,6 +489,10 @@ impl SpotPanicGuard {
 
     fn max_round_whipsaw_flips(&self, now_ms: i64) -> u32 {
         let slot_idx = now_ms / 300_000;
+        let anchor_key = self.cfg.anchor_asset.trim().to_ascii_uppercase();
+        if let Some(a) = self.round_spot_anchors.get(&(anchor_key, 300, slot_idx)) {
+            return a.flips;
+        }
         self.round_spot_anchors
             .iter()
             .filter(|((_, dur, slot), _)| *dur == 300 && *slot == slot_idx)
@@ -607,5 +615,45 @@ mod fsm_tests {
         assert_eq!(g.market_pattern(), MarketPattern::Balanced);
         assert_eq!(g.pattern_false_switch_rollbacks(), 1);
         assert!(g.take_pattern_transitions().is_empty());
+    }
+
+    #[test]
+    fn defensive_cooldown_blocks_instant_reentry_and_alt_whipsaw_does_not_poison_anchor() {
+        let mut g = SpotPanicGuard::new(SpotPanicConfig::default());
+        let base = 1_700_000_100_000i64; // exact 300s boundary
+        // Clean BTC uptrend while noisy altcoin DOGE flips 3x across round open.
+        for step in 0..=6 {
+            let ts = base + step * 5_000;
+            g.on_spot("BTC", dec!(60000) + Decimal::from(step * 15), ts);
+            let doge_px = if step % 2 == 0 {
+                dec!(0.2000)
+            } else {
+                dec!(0.2010)
+            };
+            g.on_spot("DOGE", doge_px, ts);
+        }
+        g.refresh_market_pattern(base + 30_000);
+        assert_ne!(g.market_pattern(), MarketPattern::ChopWhipsaw);
+
+        // Simulate post-defensive recovery cooldown: immediate defensive preemption is blocked
+        // until cooldown_until_ms elapses.
+        g.pattern_state.active = MarketPattern::Balanced;
+        g.pattern_state.cooldown_until_ms = base + 60_000;
+        for (i, px) in [
+            dec!(60000),
+            dec!(60030),
+            dec!(59970),
+            dec!(60030),
+            dec!(59970),
+        ]
+        .iter()
+        .enumerate()
+        {
+            g.on_spot("BTC", *px, base + 35_000 + (i as i64) * 1_000);
+        }
+        g.refresh_market_pattern(base + 40_000);
+        assert_eq!(g.market_pattern(), MarketPattern::Balanced);
+        g.refresh_market_pattern(base + 61_000);
+        assert_eq!(g.market_pattern(), MarketPattern::ChopWhipsaw);
     }
 }

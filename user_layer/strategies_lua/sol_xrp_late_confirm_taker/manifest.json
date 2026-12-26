@@ -32,7 +32,7 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "12.0",
+      "default": "10.0",
       "min": "0.0",
       "max": "80.0"
     },

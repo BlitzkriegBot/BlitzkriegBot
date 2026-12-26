@@ -599,17 +599,17 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
         "fading impulse (r30 = -5 bps < min_r30) must be blocked, got {cands_fade:?}"
     );
 
-    // 3) Price > px_max (0.85 > 0.84) must be blocked even when momentum resumes.
+    // 3) Price > px_max (0.87 > 0.86) must be blocked even when momentum resumes.
     let s2_t3 = exp + 95_000; // tl = 205s
     a.on_spot("BTC:RAW", dec!(100_220.00), s2_t3); // r30 = +7 bps
-    set_pair(&mut books, "btc", dec!(0.84), dec!(0.85), s2_t3);
+    set_pair(&mut books, "btc", dec!(0.86), dec!(0.87), s2_t3);
     feed_books(&mut a, &books, s2_t3);
     let cands_hi = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 205, s2_t3, &|t| {
         books.get(t).cloned()
     }));
     assert!(
         cands_hi.is_empty(),
-        "ask 0.85 > px_max=0.84 must be blocked, got {cands_hi:?}"
+        "ask 0.87 > px_max=0.86 must be blocked, got {cands_hi:?}"
     );
 
     // 4) Valid calm persistent entry at 0.82 fires, and prompt -2.5 bps reversal triggers thesis_death_exit.

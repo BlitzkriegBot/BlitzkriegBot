@@ -1,0 +1,100 @@
+{
+  "name": "mid_reversion_5m_taker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "8f0b2efc2882b8b677d6c0648512a5c140e4ed64124c990124ce78b1f0c7ea62",
+  "author": "BlitzkriegBot",
+  "description": "[High-Vol Chop Mid-Band (70-255s Left)] Confirmed-rebound Taker buying 0.36-0.55 chop overshoots (drop >= 8c, rebound >= 4c, spot 15s >= +3 bps), paired with 0%-fee A+B < 1.00 profit-hedge merge and breakout thesis-death exit.",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 35
+  },
+  "tunables": {
+    "min_px": {
+      "type": "decimal",
+      "default": "0.36",
+      "min": "0.15",
+      "max": "0.55"
+    },
+    "max_px": {
+      "type": "decimal",
+      "default": "0.55",
+      "min": "0.35",
+      "max": "0.70"
+    },
+    "min_time_left": {
+      "type": "int",
+      "default": "70",
+      "min": "20",
+      "max": "240"
+    },
+    "max_time_left": {
+      "type": "int",
+      "default": "255",
+      "min": "60",
+      "max": "295"
+    },
+    "min_drop": {
+      "type": "decimal",
+      "default": "0.08",
+      "min": "0.02",
+      "max": "0.25"
+    },
+    "min_rebound": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.00",
+      "max": "0.10"
+    },
+    "max_adverse_open_bps": {
+      "type": "decimal",
+      "default": "6.0",
+      "min": "2.0",
+      "max": "40.0"
+    },
+    "min_spot_ret15_bps": {
+      "type": "decimal",
+      "default": "3.0",
+      "min": "-20.0",
+      "max": "15.0"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.005",
+      "max": "0.10"
+    },
+    "min_ask_depth": {
+      "type": "decimal",
+      "default": "80.0",
+      "min": "0.0",
+      "max": "2000.0"
+    },
+    "max_entries_per_round": {
+      "type": "int",
+      "default": "1",
+      "min": "1",
+      "max": "3"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "35",
+      "min": "10",
+      "max": "120"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-18.0",
+      "min": "-50.0",
+      "max": "-5.0"
+    },
+    "assets": {
+      "type": "string",
+      "default": "ALL"
+    }
+  }
+}

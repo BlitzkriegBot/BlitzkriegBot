@@ -59,6 +59,7 @@ cargo build --release --workspace --locked
 | --- | --- |
 | `cycle-check.mjs` | DryRun full order chain: confirm → place → fill → position → revalue → exit |
 | `core-parity.mjs` | Order/ledger semantics parity, 22 assertions (taker, maker, risk, kill switch, events) |
+| `exec-backtest-parity.py` | Execution (DRY kernel) vs backtest parity on one recorded corpus: `verdict: pass` or `fail`, six-axis parameter table, per-trade diff, optional panel-export check |
 | `account-parity.mjs` | dry/live twin-core ledger bit-for-bit comparison |
 | `exit-economics-check.mjs` | The ECONOMIC gate on exit reachability (#272): replays the core over the four sha256-pinned frozen corpus hours with ONE strategy — the official **Lua** `spread_arb` package (`user_layer/strategies_lua/spread_arb`; the retired cdylib fixture was proven bit-identical on these windows — BASELINE rows verbatim — before its removal) — and judges closed / win rate / net USD against a recorded baseline. It goes red when the same corpus pays **less**, which is the question the mechanism tests cannot answer. `--teeth` is the demonstrated-failing arms; `--arm <flags…>` puts any candidate under the same verdict |
 | `core-adopt-check.mjs` | Duplicate client adopt semantics, no restart storm |

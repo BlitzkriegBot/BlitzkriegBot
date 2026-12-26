@@ -330,7 +330,7 @@ fn hf_5m_orthogonal_specialists_fire_on_signal_and_honor_thesis_death() {
             dec!(0.79),
             dec!(0.80),
             dec!(100_200.00), // +20 bps -> v3 >= 14, sop >= 10, imp >= 4
-            dec!(99_880.00),  // -12 bps -> <= -8 bps thesis death
+            dec!(99_700.00),  // -30 bps -> <= -25 bps thesis death
         ),
         (
             "early_impulse_5m_taker",

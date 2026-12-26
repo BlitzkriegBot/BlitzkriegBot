@@ -123,7 +123,7 @@ pub const SMART_ROUTE_HIGH_PROB_FLOOR: Decimal = dec!(0.80);
 /// blocks from 3/6 to 5/6).
 pub const SMART_ROUTE_EARLY_HIGH_PRICE_CAP: Decimal = dec!(0.85);
 /// Terminal TWAP lock-in horizon (seconds) within which prices up to 0.96 are admitted.
-pub const SMART_ROUTE_LATE_LOCKIN_SEC: i64 = 45;
+pub const SMART_ROUTE_LATE_LOCKIN_SEC: i64 = 90;
 /// Maximum live bid-ask spread allowed for Smart-Routed high-probability directional entries.
 pub const SMART_ROUTE_MAX_SPREAD: Decimal = dec!(0.02);
 /// Maximum live bid-ask spread allowed for Smart-Routed core-band (`<= 0.65`)
@@ -584,6 +584,11 @@ impl SpotPanicGuard {
         F: Fn(&str) -> Option<String>,
     {
         Self::new(SpotPanicConfig::from_env_lookup(lookup))
+    }
+
+    /// Number of distinct spot assets currently tracked by the guard.
+    pub fn tracked_asset_count(&self) -> usize {
+        self.asset_fast_samples.len()
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -1188,7 +1193,10 @@ impl SpotPanicGuard {
             let spread = ask - bid;
             let max_spread = if strategy == "thin_book_spread_5m_maker" {
                 rust_decimal_macros::dec!(0.07)
-            } else if strategy == "sol_xrp_late_confirm_taker" {
+            } else if strategy == "sol_xrp_late_confirm_taker"
+                || strategy == "btc_vol_breakout_5m_taker"
+                || strategy == "early_impulse_5m_taker"
+            {
                 rust_decimal_macros::dec!(0.04)
             } else {
                 SMART_ROUTE_MAX_SPREAD

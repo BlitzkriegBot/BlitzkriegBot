@@ -186,11 +186,15 @@ pub fn pattern_size_weight(pattern: MarketPattern, high_vol_gated: bool) -> Deci
 /// - `late_spot_drift`: `0.65x` (routed `PF 1.209`, highest total net `+$1534.36`)
 /// - `spot_pm_lead_lag`: `0.60x` (raw Maker edge `+5.51%`, but routed `PF 1.098`,
 ///   `2/6` positive blocks, and 5/6 blocks net negative under Taker drag)
+/// - `mid_reversion_5m_taker`: `0.35x` (contrarian mid-band mean-reversion uses
+///   neutral `1.0x` Kelly scale; `0.35x` keeps per-order notional aligned with
+///   breakout peers and prevents false Heavy-Tier stop tightening on routine wiggles)
 pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
     match strategy {
         "spot_pm_lead_lag" => dec!(0.60),
         "late_spot_drift" => dec!(0.65),
         "sol_xrp_conviction_drift" => dec!(0.50),
+        "mid_reversion_5m_taker" => dec!(0.35),
         _ => Decimal::ONE,
     }
 }
@@ -395,6 +399,10 @@ mod tests {
     fn orthogonal_strategy_weights_reflect_30d_drawdown_and_correlation() {
         assert_eq!(orthogonal_strategy_weight("spot_pm_lead_lag"), dec!(0.60));
         assert_eq!(orthogonal_strategy_weight("late_spot_drift"), dec!(0.65));
+        assert_eq!(
+            orthogonal_strategy_weight("mid_reversion_5m_taker"),
+            dec!(0.35)
+        );
         assert_eq!(
             orthogonal_strategy_weight("obi_pressure_5m_maker"),
             Decimal::ONE

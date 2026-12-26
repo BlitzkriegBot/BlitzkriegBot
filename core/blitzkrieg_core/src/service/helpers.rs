@@ -582,6 +582,32 @@ pub(super) fn classify_rejection(err: &crate::model::CoreError) -> String {
         "ome.noLiquidity".to_string()
     } else if msg.starts_with("adverse_book_collapse") {
         "ome.adverseCollapse".to_string()
+    } else if msg.starts_with("smart_route_asymmetric_tail") {
+        "risk.srTailCap".to_string()
+    } else if msg.starts_with("smart_route_wide_spread") {
+        "risk.srWideSpread".to_string()
+    } else if msg.starts_with("smart_route_short_reversal") {
+        "risk.srShortReversal".to_string()
+    } else if msg.starts_with("smart_route_weak_momentum") {
+        "risk.srWeakMomentum".to_string()
+    } else if msg.starts_with("smart_route_l2_") {
+        "risk.srL2Quality".to_string()
+    } else if msg.starts_with("smart_route_whipsaw_chop") {
+        "risk.srWhipsawChop".to_string()
+    } else if msg.starts_with("smart_route_zero_consensus") {
+        "risk.srZeroConsensus".to_string()
+    } else if msg.starts_with("smart_route_condition_dedup") {
+        "risk.srCondDedup".to_string()
+    } else if msg.starts_with("smart_route_entry_price_cap") {
+        "risk.srPriceCap".to_string()
+    } else if msg.starts_with("spot_panic_halt") || msg.starts_with("spot_regime_unsure") {
+        "risk.spotPanic".to_string()
+    } else if msg.starts_with("asset_spot_spike_halt") {
+        "risk.assetSpike".to_string()
+    } else if msg.starts_with("fair_value_") {
+        "risk.fairValue".to_string()
+    } else if msg.starts_with("cold_start_warmup") {
+        "risk.coldStart".to_string()
     } else {
         format!("{}.{}", code_label(err.code), "other")
     }

@@ -580,11 +580,18 @@ async fn handle_place_outcome(
             host.report_error(e).await;
         }
         Err(e) => {
-            *place_failures = place_failures.saturating_add(1);
+            let is_benign_book_reject = matches!(
+                e.code,
+                CoreErrorCode::WouldCross | CoreErrorCode::InsufficientFunds
+            );
+            if !is_benign_book_reject {
+                *place_failures = place_failures.saturating_add(1);
+            }
             host.on_order_rejected(&core_order_id, Some(e.clone()))
                 .await;
             host.report_error(e).await;
-            if *place_failures >= 3
+            if !is_benign_book_reject
+                && *place_failures >= 3
                 && now_ms() >= *next_probe_ok_ms
                 && !self_check_in_flight.swap(true, std::sync::atomic::Ordering::AcqRel)
             {

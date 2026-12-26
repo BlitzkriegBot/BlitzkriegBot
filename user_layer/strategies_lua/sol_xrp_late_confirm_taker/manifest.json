@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c30a76d51545f4a9a5fd111c4659d0e40a742d050a9a678a1dc6025d1fd5bac5",
+  "sha256": "48ac78f97adbfe3f97ecbd038cc6df332bdfbbed81ba57bda230d9617b529851",
   "author": "BlitzkriegBot",
   "description": "SOL/XRP Late-Window Confirmed Drift Taker: immediate taker fill at best_ask on strong SOL/XRP spot drift (tl 20-130s, sop >= 15 bps, d30 >= 1 bps, ba 0.80-0.94).",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "ALL"
+      "default": "ETH,SOL,DOGE,BNB,HYPE"
     },
     "min_tl": {
       "type": "int",
@@ -44,9 +44,15 @@
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "3.0",
+      "default": "4.5",
       "min": "-20.0",
       "max": "30.0"
+    },
+    "min_snr": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "0.0",
+      "max": "1.0"
     },
     "min_v3": {
       "type": "decimal",

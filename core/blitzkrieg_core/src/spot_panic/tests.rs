@@ -1276,9 +1276,11 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!chop_pool.contains(&"volatile_obi_reversion_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_maker"));
     assert!(chop_pool.contains(&"obi_pressure_5m_passive_maker"));
-    assert!(chop_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(!chop_pool.contains(&"elevated_vol_breakout_maker"));
+    assert!(!chop_pool.contains(&"mined_panic_flight_winner_g1_1"));
+    assert!(chop_pool.contains(&"mid_reversion_5m_taker"));
     assert!(!chop_pool.contains(&"sol_xrp_conviction_drift"));
-    assert!(chop_pool.contains(&"sol_xrp_late_confirm_taker"));
+    assert!(!chop_pool.contains(&"sol_xrp_late_confirm_taker"));
     assert!(!chop_pool.contains(&"elevated_range_expand_maker"));
     assert!(!chop_pool.contains(&"vol_squeeze_5m_maker"));
 
@@ -1307,7 +1309,9 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(div_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(!div_pool.contains(&"sol_xrp_conviction_drift"));
     assert!(div_pool.contains(&"sol_xrp_late_confirm_taker"));
-    assert!(div_pool.contains(&"btc_vol_breakout_5m_taker"));
+    assert!(!div_pool.contains(&"btc_vol_breakout_5m_taker"));
+    assert!(!div_pool.contains(&"early_impulse_5m_taker"));
+    assert!(!div_pool.contains(&"mid_reversion_5m_taker"));
     assert!(!div_pool.contains(&"vol_squeeze_5m_maker"));
 
     // 4. VolSqueeze: 180s range >= 15 bps followed by tight 45s coil <= 2 bps
@@ -1363,8 +1367,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
         vec![
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
-            "mined_panic_flight_winner_g1_1",
-            "sol_xrp_late_confirm_taker",
             "mid_reversion_5m_taker",
             "thin_book_spread_5m_maker",
         ]

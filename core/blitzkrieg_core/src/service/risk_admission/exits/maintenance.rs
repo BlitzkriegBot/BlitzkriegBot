@@ -1431,18 +1431,22 @@ impl Core {
                 else {
                     continue;
                 };
+                let mut partial_naked_cap: Option<Decimal> = None;
                 if holds_settlement(&pos) {
                     if pos.strategy.starts_with("pair_") {
                         continue;
                     }
-                    let is_pair_leg = self.positions.open_positions().iter().any(|other| {
-                        other.id != pos.id
-                            && other.account_id == pos.account_id
-                            && other.condition_id == pos.condition_id
-                    });
-                    if is_pair_leg {
+                    if let Some(naked) = self.partial_naked_close_shares(&pos) {
+                        if naked < Decimal::ONE {
+                            continue;
+                        }
+                        partial_naked_cap = Some(naked);
+                    }
+                } else if let Some(naked) = self.partial_naked_close_shares(&pos) {
+                    if naked < Decimal::ONE {
                         continue;
                     }
+                    partial_naked_cap = Some(naked);
                 }
                 if req.reason == ExitReason::StopLoss {
                     let acct_exit = self
@@ -1505,7 +1509,12 @@ impl Core {
                     account_id: pos.account_id.clone(),
                     // #464: a ladder step's tranche (None = the whole
                     // position, every no-ladder path unchanged).
-                    close_shares: req.close_shares,
+                    close_shares: match (req.close_shares, partial_naked_cap) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    },
                 });
             }
 
@@ -1527,12 +1536,8 @@ impl Core {
                     {
                         continue;
                     }
-                    let is_pair_leg = open_snapshot.iter().any(|other| {
-                        other.id != pos.id
-                            && other.account_id == pos.account_id
-                            && other.condition_id == pos.condition_id
-                    });
-                    if is_pair_leg {
+                    let partial_naked_cap = self.partial_naked_close_shares(pos);
+                    if partial_naked_cap.is_some_and(|n| n < Decimal::ONE) {
                         continue;
                     }
                     let acct_exit = self.exit_config_for(&pos.account_id);
@@ -1587,7 +1592,7 @@ impl Core {
                         asset: pos.asset.clone(),
                         direction: pos.direction.as_str().to_string(),
                         account_id: pos.account_id.clone(),
-                        close_shares: None,
+                        close_shares: partial_naked_cap,
                     });
                 }
             }
@@ -1609,14 +1614,6 @@ impl Core {
                 } else {
                     None
                 };
-                // Pre-index condition_ids held more than once per account to avoid O(N^2) pair checks.
-                let mut cond_counts: std::collections::HashMap<(&AccountId, &str), usize> =
-                    std::collections::HashMap::with_capacity(open_snapshot.len());
-                for p in &open_snapshot {
-                    *cond_counts
-                        .entry((&p.account_id, p.condition_id.as_str()))
-                        .or_insert(0) += 1;
-                }
                 for pos in &open_snapshot {
                     if has_job.contains(&pos.id)
                         || pos.shares <= Decimal::ZERO
@@ -1634,12 +1631,8 @@ impl Core {
                     {
                         continue;
                     }
-                    let is_pair_leg = cond_counts
-                        .get(&(&pos.account_id, pos.condition_id.as_str()))
-                        .copied()
-                        .unwrap_or(0)
-                        > 1;
-                    if is_pair_leg {
+                    let partial_naked_cap = self.partial_naked_close_shares(pos);
+                    if partial_naked_cap.is_some_and(|n| n < Decimal::ONE) {
                         continue;
                     }
                     let pos_cfg = self
@@ -1778,7 +1771,7 @@ impl Core {
                         asset: pos.asset.clone(),
                         direction: pos.direction.as_str().to_string(),
                         account_id: pos.account_id.clone(),
-                        close_shares: None,
+                        close_shares: partial_naked_cap,
                     });
                 }
             }
@@ -1811,14 +1804,11 @@ impl Core {
                 {
                     continue;
                 }
-                let is_pair_leg = open_snapshot.iter().any(|other| {
-                    other.id != pos.id
-                        && other.account_id == pos.account_id
-                        && other.condition_id == pos.condition_id
-                });
-                if is_pair_leg {
+                let partial_naked_cap = self.partial_naked_close_shares(pos);
+                if partial_naked_cap.is_some_and(|n| n < Decimal::ONE) {
                     continue;
                 }
+                let eval_shares = partial_naked_cap.unwrap_or(pos.shares);
                 let has_live_sell = self
                     .ome
                     .live_for(&pos.token_id, Side::Sell)
@@ -1837,7 +1827,7 @@ impl Core {
                 {
                     continue;
                 }
-                let Some((bid_vwap, worst_bid)) = book.sell_sweep_vwap(pos.shares) else {
+                let Some((bid_vwap, worst_bid)) = book.sell_sweep_vwap(eval_shares) else {
                     continue;
                 };
                 let dur_sec = self.position_eff_round_sec(pos.account_id.as_str(), pos);
@@ -1939,7 +1929,7 @@ impl Core {
                     asset: pos.asset.clone(),
                     direction: pos.direction.as_str().to_string(),
                     account_id: pos.account_id.clone(),
-                    close_shares: None,
+                    close_shares: partial_naked_cap,
                 });
             }
         }

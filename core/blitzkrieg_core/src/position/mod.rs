@@ -1077,6 +1077,7 @@ pub struct PositionManager {
     /// reset.
     daily_budget_unreadable: bool,
     last_stop_loss_at: i64,
+    asset_last_stop_loss_at: std::collections::HashMap<(String, String), i64>,
     exit_cooldowns: std::collections::HashMap<String, i64>,
     asset_last_exit_at: std::collections::HashMap<String, i64>,
     asset_last_loss_at: std::collections::HashMap<String, i64>,
@@ -1207,6 +1208,7 @@ impl PositionManager {
             async_persist: None,
             daily_budget_unreadable,
             last_stop_loss_at: 0,
+            asset_last_stop_loss_at: Default::default(),
             exit_cooldowns: Default::default(),
             asset_last_exit_at: Default::default(),
             asset_last_loss_at: Default::default(),

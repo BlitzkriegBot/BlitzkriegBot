@@ -560,7 +560,7 @@ impl Engine {
                 match live_ask {
                     Some(ba) => {
                         let ask_cap = (ba + bump).min(ceiling);
-                        if sig.price > ba {
+                        if sig.price >= ba {
                             sig.price.min(ask_cap)
                         } else {
                             (sig.price + bump).min(ask_cap)

@@ -113,10 +113,24 @@ impl PositionManager {
             .realized_pnl_usd += net;
         if reason == ExitReason::StopLoss {
             self.last_stop_loss_at = now_ms;
+            self.asset_last_stop_loss_at.insert(
+                (pos.account_id.as_str().to_string(), pos.asset.clone()),
+                now_ms,
+            );
         }
-        self.exit_cooldowns
-            .insert(cooldown_key(&pos.asset, pos.direction), now_ms);
-        self.asset_last_exit_at.insert(pos.asset.clone(), now_ms);
+        // Winning expiry settlements and winning take-profits must not lock
+        // the asset out of the next 5m round; apply exit/asset cooldowns only
+        // on losses or protective mid-round exits.
+        let is_winning_clean_close = net >= Decimal::ZERO
+            && matches!(
+                reason,
+                ExitReason::Settlement | ExitReason::TakeProfit | ExitReason::Merge
+            );
+        if !is_winning_clean_close {
+            self.exit_cooldowns
+                .insert(cooldown_key(&pos.asset, pos.direction), now_ms);
+            self.asset_last_exit_at.insert(pos.asset.clone(), now_ms);
+        }
         if net < Decimal::ZERO {
             self.asset_last_loss_at.insert(pos.asset.clone(), now_ms);
         }
@@ -494,15 +508,20 @@ impl PositionManager {
         // `DailyLoss` gate every tick until the UTC day rolls, so "unfreeze
         // does not erase the daily loss" holds automatically. `can_open`
         // keeps judging capacity + cooldown only.
-        if self.config.stop_loss_cooldown_sec > 0
-            && self.last_stop_loss_at > 0
-            && now_ms - self.last_stop_loss_at < self.config.stop_loss_cooldown_sec * 1000
-        {
-            let left = (self.config.stop_loss_cooldown_sec * 1000
-                - (now_ms - self.last_stop_loss_at))
-                / 1000
-                + 1;
-            return Err(format!("SL cooldown: {left}s"));
+        if self.config.stop_loss_cooldown_sec > 0 {
+            let sl_ts = if let Some(a) = asset {
+                self.asset_last_stop_loss_at
+                    .get(&(account.to_string(), a.to_string()))
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                self.last_stop_loss_at
+            };
+            if sl_ts > 0 && now_ms - sl_ts < self.config.stop_loss_cooldown_sec * 1000 {
+                let left =
+                    (self.config.stop_loss_cooldown_sec * 1000 - (now_ms - sl_ts)) / 1000 + 1;
+                return Err(format!("SL cooldown: {left}s"));
+            }
         }
         if let Some(asset) = asset {
             // #363: the per-asset cap is a COUNT now (`max_positions_per_asset`,

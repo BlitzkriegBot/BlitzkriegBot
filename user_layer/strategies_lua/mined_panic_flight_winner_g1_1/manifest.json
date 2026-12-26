@@ -1,20 +1,20 @@
 {
   "api": "1.0",
   "author": "BlitzkriegBot-StrategyMiner",
-  "description": "Favorite-Anchor 5m Maker (px [0.85, 0.92], tl [45, 240]s, spread <= 0.04, s_open >= 30 bps, BTC/ETH core) with -10 bps spot-reversal thesis-death exit",
+  "description": "Favorite-Anchor 5m Maker (px [0.78, 0.85] early / <=0.90 late, tl [30, 240]s, spread <= 0.015, s_open >= 22 bps, BTC-aligned) with -10 bps spot-reversal thesis-death exit",
   "entry": "strategy.lua",
   "entry_maker": true,
   "gate_exemptions": {
     "momentum": true,
     "timing": true,
-    "timing_min_time_left_sec": 45
+    "timing_min_time_left_sec": 30
   },
   "holds_to_settlement": true,
   "name": "mined_panic_flight_winner_g1_1",
-  "sha256": "aaef658a86eb872ebe02f3540e5bd4f5271b319fb2458d147846980be1dd457c",
+  "sha256": "fd80c08770aae0fd62a90ed1e73f05c516f55b17f61803372c2093c7d5d68983",
   "tunables": {
     "max_px": {
-      "default": "0.92",
+      "default": "0.85",
       "max": "0.98",
       "min": "0.50",
       "type": "decimal"
@@ -38,19 +38,31 @@
       "type": "int"
     },
     "min_px": {
-      "default": "0.85",
+      "default": "0.78",
       "max": "0.95",
       "min": "0.50",
       "type": "decimal"
     },
     "min_spot_open_bps": {
-      "default": "30.0",
+      "default": "22.0",
       "max": "100.0",
       "min": "5.0",
       "type": "decimal"
     },
+    "alt_sop_scale": {
+      "default": "1.50",
+      "max": "4.0",
+      "min": "1.0",
+      "type": "decimal"
+    },
+    "btc_align_bps": {
+      "default": "6.0",
+      "max": "30.0",
+      "min": "-20.0",
+      "type": "decimal"
+    },
     "min_time_left": {
-      "default": "45",
+      "default": "30",
       "max": "240",
       "min": "15",
       "type": "int"

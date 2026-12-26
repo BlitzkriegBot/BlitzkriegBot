@@ -940,8 +940,13 @@ fn high_vol_entry_price_cap_blocks_over_092_buy_in_elevated_regime() {
         "expected high_vol_entry_price_cap rejection, got: {err}"
     );
 
-    // 0.88 BUY allowed (inside the 0.80–0.92 high-vol band)
-    c.book_snapshot("tok-ok", vec![], vec![(dec!(0.88), dec!(500))], t0 + 5_000);
+    // 0.88 BUY allowed (inside the 0.80–0.92 high-vol band with healthy bid depth)
+    c.book_snapshot(
+        "tok-ok",
+        vec![(dec!(0.86), dec!(50))],
+        vec![(dec!(0.88), dec!(500))],
+        t0 + 5_000,
+    );
     let mut req_ok = fault_order_on("tok-ok", "BTC", "up", dec!(0.88), dec!(5), "ok");
     req_ok.strategy = "elevated_dual_5m_maker".into();
     c.place(req_ok, 0, t0 + 5_000)

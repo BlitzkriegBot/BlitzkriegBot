@@ -322,12 +322,13 @@ function bk_evaluate()
     end
 
     local params = bk.params() or {}
-    local assets_csv = str_param(params, "assets", "ALL")
+    local assets_csv = str_param(params, "assets", "ETH,SOL,DOGE,BNB,HYPE")
     local min_tl = int_param_num(params, "min_tl", 20)
     local max_tl = int_param_num(params, "max_tl", 120)
     local min_sop = num_param(params, "min_sop", 15.0)
     local min_d30 = num_param(params, "min_d30", 1.0)
-    local btc_align_bps = num_param(params, "btc_align_bps", 3.0)
+    local btc_align_bps = num_param(params, "btc_align_bps", 4.5)
+    local min_snr = num_param(params, "min_snr", 0.0)
     local min_v3 = num_param(params, "min_v3", 0.0)
     local max_v3 = num_param(params, "max_v3", 260.0)
     local px_min = num_param(params, "px_min", 0.80)
@@ -367,10 +368,11 @@ function bk_evaluate()
                 local v3 = spot_vol3_bps(asset, now_ms)
                 if sop ~= nil and v3 ~= nil and v3 >= min_v3 and v3 <= max_v3 then
                     local abs_sop = math.abs(sop)
-                    if abs_sop >= min_sop then
+                    local snr_ok = (v3 <= 0.0) or ((abs_sop / v3) >= min_snr)
+                    if abs_sop >= min_sop and snr_ok then
                         local is_up = sop > 0
                         local dir_sign = is_up and 1.0 or -1.0
-                        local btc_ok = (asset == "BTC") or (btc_sop == nil) or ((btc_sop * dir_sign) >= btc_align_bps)
+                        local btc_ok = (asset == "BTC") or (btc_sop ~= nil and (btc_sop * dir_sign) >= btc_align_bps)
                         local d30 = spot_ret_bps(asset, now_ms, 30000) * dir_sign
                         if btc_ok and d30 >= min_d30 then
                             local tok = is_up and market.up_token or market.down_token
@@ -386,7 +388,7 @@ function bk_evaluate()
                                         local eff_btc = is_thin and math.max(btc_align_bps, thin_btc_align_bps) or btc_align_bps
                                         local eff_px_min = is_thin and math.max(px_min, thin_px_min) or px_min
                                         local eff_max_tl = is_thin and math.min(max_tl, thin_max_tl) or max_tl
-                                        local eff_btc_ok = (asset == "BTC") or (btc_sop == nil) or ((btc_sop * dir_sign) >= eff_btc)
+                                        local eff_btc_ok = (asset == "BTC") or (btc_sop ~= nil and (btc_sop * dir_sign) >= eff_btc)
                                         if abs_sop >= eff_sop and eff_btc_ok and m_tl <= eff_max_tl and ba >= eff_px_min and ba <= px_max then
                                             attempt_cond[cid] = {
                                                 count = (att and att.count or 0) + 1,

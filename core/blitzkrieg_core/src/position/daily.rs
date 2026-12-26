@@ -223,6 +223,7 @@ impl PositionManager {
         // book, one day.)
         if previous_day_index.is_some() {
             self.last_stop_loss_at = 0;
+            self.asset_last_stop_loss_at.clear();
             self.exit_cooldowns.clear();
         }
         self.persist_daily();

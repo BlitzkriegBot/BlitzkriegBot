@@ -179,7 +179,8 @@ local function asset_allowed(asset, csv)
 end
 
 local open_spot = {}
-local traded_cond = {}
+local filled_cond = {}
+local attempt_cond = {}
 local slot_seen = nil
 
 local function num_param(params, key, fallback)
@@ -218,7 +219,8 @@ end
 function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
         open_spot = {}
-        traded_cond = {}
+        filled_cond = {}
+        attempt_cond = {}
         slot_seen = round.slot
     end
 end
@@ -232,38 +234,68 @@ function bk_evaluate()
     if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
     if slot_seen ~= round.slot then
         open_spot = {}
-        traded_cond = {}
+        filled_cond = {}
+        attempt_cond = {}
         slot_seen = round.slot
     end
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
     if now_ms <= 0 then return out end
 
+    local hs = bk.holdings and bk.holdings() or {}
+    local held_map = {}
+    for _, h in ipairs(hs) do
+        if h.condition_id ~= nil then
+            held_map[h.condition_id] = true
+            filled_cond[h.condition_id] = true
+        end
+    end
+
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.85)
-    local max_px = num_param(params, "max_px", 0.92)
-    local min_tl = int_param_num(params, "min_time_left", 45)
+    local min_px = num_param(params, "min_px", 0.78)
+    local max_px = num_param(params, "max_px", 0.85)
+    local min_tl = int_param_num(params, "min_time_left", 30)
     local max_tl = int_param_num(params, "max_time_left", 240)
     local max_spread = num_param(params, "max_spread", 0.015)
     local min_ask_depth = num_param(params, "min_ask_depth", 200.0)
-    local min_sop = num_param(params, "min_spot_open_bps", 30.0)
+    local min_sop = num_param(params, "min_spot_open_bps", 22.0)
+    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.50)
+    local btc_align_bps = num_param(params, "btc_align_bps", 6.0)
+    local retry_cooldown_ms = int_param_num(params, "retry_cooldown_ms", 4000)
+    local max_round_attempts = int_param_num(params, "max_round_attempts", 3)
     local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "ALL"
 
     local markets = bk.markets() or {}
     local spot_now = {}
+    local btc_sp = read_spot_num("BTC:RAW") or read_spot_num("BTC")
+    if btc_sp ~= nil then
+        spot_now["BTC"] = btc_sp
+        if open_spot["BTC"] == nil then open_spot["BTC"] = btc_sp end
+    end
     for _, m in ipairs(markets) do
-        local sp = read_spot_num(m.asset .. ":RAW") or read_spot_num(m.asset)
-        if sp ~= nil then
-            spot_now[m.asset] = sp
-            if open_spot[m.asset] == nil then open_spot[m.asset] = sp end
+        local sym = m.asset and string.upper(tostring(m.asset)) or nil
+        if sym ~= nil then
+            local sp = read_spot_num(sym .. ":RAW") or read_spot_num(sym)
+            if sp ~= nil then
+                spot_now[sym] = sp
+                if open_spot[sym] == nil then open_spot[sym] = sp end
+            end
         end
+    end
+    local btc_sop = nil
+    if spot_now["BTC"] ~= nil and open_spot["BTC"] ~= nil and open_spot["BTC"] > 0 then
+        btc_sop = ((spot_now["BTC"] - open_spot["BTC"]) / open_spot["BTC"]) * 10000.0
     end
 
     for _, market in ipairs(markets) do
+        local asset = market.asset and string.upper(tostring(market.asset)) or nil
         local cid = market.condition_id
-        local sp = spot_now[market.asset]
-        local osp = open_spot[market.asset]
-        if asset_allowed(market.asset, assets_csv) and cid ~= nil and sp ~= nil and osp ~= nil and osp > 0
-            and not traded_cond[cid] and not held_condition(cid)
+        local sp = asset ~= nil and spot_now[asset] or nil
+        local osp = asset ~= nil and open_spot[asset] or nil
+        local att = cid ~= nil and attempt_cond[cid] or nil
+        local retry_ok = (att == nil)
+            or (att.count < max_round_attempts and (now_ms - att.last_ms) >= retry_cooldown_ms)
+        if asset_allowed(asset, assets_csv) and cid ~= nil and sp ~= nil and osp ~= nil and osp > 0
+            and not filled_cond[cid] and not held_map[cid] and retry_ok
         then
             local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0)
                 and ((market.expires_at_ms - now_ms) / 1000)
@@ -286,13 +318,23 @@ function bk_evaluate()
                                 local spread = ba - bb
                                 local dir_sign = is_up and 1.0 or -1.0
                                 local s_open = ((sp - osp) / osp) * 10000.0 * dir_sign
+                                local scale = (asset == "BTC") and 1.0 or alt_sop_scale
+                                local req_sop = min_sop * scale
+                                local btc_ok = (asset == "BTC")
+                                    or (btc_sop ~= nil and (btc_sop * dir_sign) >= btc_align_bps)
                                 local maker_px = (ba > bb) and math.min(bb, ba - 0.01) or bb
-                                if spread <= max_spread
+                                local eff_max_px = (m_tl <= 45) and math.max(max_px, 0.90) or max_px
+                                if btc_ok
+                                    and spread <= max_spread
                                     and maker_px >= min_px
-                                    and maker_px <= max_px
-                                    and s_open >= min_sop
+                                    and maker_px <= eff_max_px
+                                    and ba <= eff_max_px
+                                    and s_open >= req_sop
                                 then
-                                    traded_cond[cid] = true
+                                    attempt_cond[cid] = {
+                                        count = (att and att.count or 0) + 1,
+                                        last_ms = now_ms,
+                                    }
                                     out.entries[#out.entries + 1] = {
                                         token = tok,
                                         price = fmt_px(maker_px),

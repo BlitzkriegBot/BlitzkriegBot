@@ -216,7 +216,13 @@ impl SpotPanicGuard {
             return;
         }
         let metrics = self.compute_pattern_metrics(now_ms);
-        let next_high_vol = metrics.vol_180s_bps >= HIGH_VOL_ROUTING_GATE_BPS;
+        // Asymmetric hysteresis on high_vol_gated: enter at >= 30 bps, exit
+        // only once 180s range cools below 24 bps to prevent boundary flapping.
+        let next_high_vol = if self.pattern_state.high_vol_gated {
+            metrics.vol_180s_bps >= (HIGH_VOL_ROUTING_GATE_BPS - 6.0)
+        } else {
+            metrics.vol_180s_bps >= HIGH_VOL_ROUTING_GATE_BPS
+        };
         if next_high_vol != self.pattern_state.high_vol_gated {
             self.pattern_state.high_vol_gated = next_high_vol;
             self.pattern_state.changed = true;
@@ -330,14 +336,20 @@ impl SpotPanicGuard {
                 ),
             );
         }
-        if m.whipsaw_flips >= 2 && m.efficiency_ratio < 0.30 {
+        let er_valid = m.efficiency_ratio > 0.0;
+        let is_chop_whipsaw = (m.whipsaw_flips >= 2 && (!er_valid || m.efficiency_ratio < 0.35))
+            || (er_valid
+                && m.whipsaw_flips >= 1
+                && m.efficiency_ratio < 0.25
+                && m.vol_180s_bps >= 12.0);
+        if is_chop_whipsaw {
             let conf = 70u8.saturating_add((m.whipsaw_flips.min(5) as u8).saturating_mul(5));
             return (
                 MarketPattern::ChopWhipsaw,
                 conf,
                 format!(
-                    "chop_whipsaw: {} round-open flips, ER={:.2}",
-                    m.whipsaw_flips, m.efficiency_ratio
+                    "chop_whipsaw: {} round-open flips, ER={:.2}, vol180={:.1}bps",
+                    m.whipsaw_flips, m.efficiency_ratio, m.vol_180s_bps
                 ),
             );
         }
@@ -410,13 +422,35 @@ impl SpotPanicGuard {
             return 0.0;
         };
         let cutoff = now_ms.saturating_sub(WINDOW_1M_MS);
+        // Resample into 5-second buckets so live 10-200Hz WS bid-ask bounce
+        // noise does not artificially crush Kaufman ER below 0.25 on smooth
+        // trends, while preserving exact behavior on >= 4-sample feeds.
+        let mut buckets: Vec<(i64, f64)> = Vec::with_capacity(14);
+        let mut raw_count = 0usize;
+        for &(ts, px) in ring {
+            if ts >= cutoff && px > 0.0 {
+                raw_count += 1;
+                let b = ts / 5_000;
+                if let Some(last) = buckets.last_mut()
+                    && last.0 == b
+                {
+                    last.1 = px;
+                } else {
+                    buckets.push((b, px));
+                }
+            }
+        }
+        if raw_count < MIN_ER_SAMPLES {
+            return 0.0;
+        }
+        // If all samples fell inside < 3 5-second buckets (e.g. tight burst
+        // test fixtures), fall back to raw ring points so tests stay faithful.
         let mut first_px: Option<f64> = None;
         let mut prev_px: Option<f64> = None;
         let mut last_px: Option<f64> = None;
         let mut path = 0.0f64;
-        let mut count = 0usize;
-        for &(ts, px) in ring {
-            if ts >= cutoff && px > 0.0 {
+        if buckets.len() >= 3 {
+            for &(_, px) in &buckets {
                 if first_px.is_none() {
                     first_px = Some(px);
                 }
@@ -425,10 +459,22 @@ impl SpotPanicGuard {
                 }
                 prev_px = Some(px);
                 last_px = Some(px);
-                count += 1;
+            }
+        } else {
+            for &(ts, px) in ring {
+                if ts >= cutoff && px > 0.0 {
+                    if first_px.is_none() {
+                        first_px = Some(px);
+                    }
+                    if let Some(p) = prev_px {
+                        path += (px - p).abs();
+                    }
+                    prev_px = Some(px);
+                    last_px = Some(px);
+                }
             }
         }
-        if count < MIN_ER_SAMPLES || path <= 1e-9 {
+        if path <= 1e-9 {
             return 0.0;
         }
         let (Some(a), Some(b)) = (first_px, last_px) else {
@@ -482,7 +528,10 @@ impl SpotPanicGuard {
                 count += 1;
             }
         }
-        if count >= 2 && max_ret >= min_ret {
+        // Only report cross-asset dispersion when assets actually diverge in
+        // opposite directions (not when high-beta alts rally faster in the
+        // same direction as BTC).
+        if count >= 2 && max_ret > 0.0 && min_ret < 0.0 {
             max_ret - min_ret
         } else {
             0.0

@@ -314,6 +314,9 @@ pub(crate) async fn handle_se(
                         now,
                     ))
                 } else {
+                    for name in c.strategy_names() {
+                        c.set_strategy_route_admitted(&name, true);
+                    }
                     None
                 };
                 let g = &c.spot_panic_guard;

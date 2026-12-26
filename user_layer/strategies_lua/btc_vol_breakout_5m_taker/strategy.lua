@@ -323,8 +323,9 @@ function bk_evaluate()
     local max_v3 = num_param(params, "max_v3", 160.0)
     local min_sop = num_param(params, "min_sop", 10.0)
     local min_imp = num_param(params, "min_imp", 4.0)
-    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.50)
-    local btc_align_bps = num_param(params, "btc_align_bps", 4.5)
+    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.75)
+    local btc_align_bps = num_param(params, "btc_align_bps", 7.0)
+    local min_snr = num_param(params, "min_snr", 0.0)
     local px_min = num_param(params, "px_min", 0.80)
     local px_max = num_param(params, "px_max", 0.91)
     local max_spread = num_param(params, "max_spread", 0.015)
@@ -359,7 +360,10 @@ function bk_evaluate()
                 local scale = (asset == "BTC") and 1.0 or alt_sop_scale
                 local req_sop = min_sop * scale
                 local req_imp = min_imp * scale
-                if sop ~= nil and v3 ~= nil and v3 >= min_v3 and v3 <= max_v3 and math.abs(sop) >= req_sop then
+                local snr = (v3 ~= nil and v3 > 0 and sop ~= nil) and (math.abs(sop) / v3) or 0.0
+                if sop ~= nil and v3 ~= nil and v3 >= min_v3 and v3 <= max_v3
+                    and math.abs(sop) >= req_sop and (min_snr <= 0.0 or snr >= min_snr)
+                then
                     local is_up = sop > 0
                     local dir_sign = is_up and 1.0 or -1.0
                     local btc_ok = (asset == "BTC") or (btc_sop ~= nil and (btc_sop * dir_sign) >= btc_align_bps)
@@ -423,5 +427,6 @@ function bk_thesis_death(h)
     if asset == nil or dir_sign == nil then return false end
     local sop = spot_from_open_bps(asset)
     if sop == nil then return false end
-    return (sop * dir_sign) <= td_rev_bps
+    local alt_td_scale = (asset == "BTC") and 1.0 or 1.5
+    return (sop * dir_sign) <= (td_rev_bps * alt_td_scale)
 end

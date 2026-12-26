@@ -603,6 +603,31 @@ fn the_equity_knobs_default_to_off_and_the_echo_states_the_worst_case() {
     assert!(echo.contains("scripts/risk-sizing-check.mjs"), "{echo}");
 }
 
+/// `--canonical-sizing` fills the sizing triple from the baseline the live
+/// accounts are seeded with, and an explicit flag still wins over it.
+#[test]
+fn canonical_sizing_flag_takes_the_baseline_triple_and_yields_to_explicit_flags() {
+    let c = blitzkrieg_core::canonical_baseline::canonical_sizing().unwrap();
+    let a = args_from(&["--canonical-sizing"]);
+    assert!(a.canonical_sizing);
+    assert_eq!(a.size_pct, c.size_pct);
+    assert_eq!(a.min_shares, Some(c.min_shares));
+    assert_eq!(a.max_shares, Some(c.max_shares));
+
+    let b = args_from(&[
+        "--canonical-sizing",
+        "--size-pct",
+        "10",
+        "--min-shares",
+        "7",
+    ]);
+    assert_eq!(b.size_pct, dec!(10));
+    assert_eq!(b.min_shares, Some(dec!(7)));
+    assert_eq!(b.max_shares, Some(c.max_shares));
+
+    assert!(!args_from(&[]).canonical_sizing);
+}
+
 #[test]
 fn the_equity_knobs_are_settable_by_flag_and_by_env() {
     let a = args_from(&["--size-pct", "20", "--max-order-notional-pct", "20"]);

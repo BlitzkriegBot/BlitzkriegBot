@@ -1080,6 +1080,13 @@ async fn async_main(
         );
         std::process::exit(2);
     }
+    if args.canonical_sizing {
+        eprintln!(
+            "blitzkrieg-core: --canonical-sizing only applies to a replay; pass --backtest <archive.jsonl> \
+             (a live core reads its sizing from the account settings the baseline seeds)"
+        );
+        std::process::exit(2);
+    }
     if args.maker_rebate {
         eprintln!(
             "blitzkrieg-core: --maker-rebate only applies to a replay; pass --backtest <archive.jsonl> \

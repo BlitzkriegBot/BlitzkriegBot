@@ -315,6 +315,10 @@ pub(crate) struct Args {
     /// the trade records' net. Replay-only like `--fee-model`: a live core
     /// must never credit cash the venue has not reported.
     pub(crate) maker_rebate: bool,
+    /// Replay-only `--canonical-sizing`: unset `--size-pct` / `--min-shares` /
+    /// `--max-shares` come from the canonical baseline, the same triple a new
+    /// live account is seeded with, so a replay and an account cannot size apart.
+    pub(crate) canonical_sizing: bool,
     /// Replay maintenance-gating fast path: `--backtest-fast`. Skips the
     /// per-tick work an every-tick pass provably discards (the holder ladder,
     /// full-book re-valuation, per-tick Lua on quiet ticks, the settlement /

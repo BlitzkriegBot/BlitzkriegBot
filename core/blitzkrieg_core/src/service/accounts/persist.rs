@@ -1387,12 +1387,27 @@ impl Core {
                     format!("account.create: default trading_assets persist failed ({e})"),
                 )
             })?;
+        let sizing = crate::canonical_baseline::canonical_sizing().map_err(|e| {
+            CoreError::new(
+                CoreErrorCode::Internal,
+                format!("account.create: canonical sizing unavailable ({e})"),
+            )
+        })?;
         for (k, v) in [
-            (crate::risk::account_store::SIZE_PCT_SETTING, "25"),
-            (crate::risk::account_store::MIN_SHARES_SETTING, "5"),
-            (crate::risk::account_store::MAX_SHARES_SETTING, "100000"),
+            (
+                crate::risk::account_store::SIZE_PCT_SETTING,
+                sizing.size_pct.to_string(),
+            ),
+            (
+                crate::risk::account_store::MIN_SHARES_SETTING,
+                sizing.min_shares.to_string(),
+            ),
+            (
+                crate::risk::account_store::MAX_SHARES_SETTING,
+                sizing.max_shares.to_string(),
+            ),
         ] {
-            if let Err(e) = store.put_setting(acct_scope, k, Some(v)) {
+            if let Err(e) = store.put_setting(acct_scope, k, Some(&v)) {
                 tracing::warn!(
                     account = %id,
                     key = k,
@@ -1401,9 +1416,9 @@ impl Core {
                 );
             }
         }
-        let default_size_pct = rust_decimal_macros::dec!(25);
-        let default_min_shares = rust_decimal_macros::dec!(5);
-        let default_max_shares = rust_decimal_macros::dec!(100000);
+        let default_size_pct = sizing.size_pct;
+        let default_min_shares = sizing.min_shares;
+        let default_max_shares = sizing.max_shares;
         self.config
             .account_size_pct
             .insert(id.as_str().to_string(), default_size_pct);

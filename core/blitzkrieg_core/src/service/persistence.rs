@@ -664,4 +664,184 @@ mod async_persist_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// DRY closed trades persist through the SQLite trade log with
+    /// `mode = dry`, survive a restart, and read back bucketable by exit day
+    /// with Merge legs grouped under one conditionId — while a LIVE-mode
+    /// core over the same database file sees none of them and its own close
+    /// lands only in the live book (the ledger semantics stay per-book).
+    #[test]
+    fn dry_closes_persist_per_day_without_touching_the_live_book() {
+        use crate::contracts::trades::{TradeRead, TradeScope};
+        use crate::model::{ExitReason, Mode, OrderRole, SignalDirection};
+        use crate::position::ClosedPosition;
+        use rust_decimal::Decimal;
+        use rust_decimal_macros::dec;
+
+        const DAY_MS: i64 = 86_400_000;
+        let dir = std::env::temp_dir().join(format!(
+            "bk-r1-drypersist-{}-{}",
+            std::process::id(),
+            blitzkrieg_market_api::net::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("store.sqlite");
+        let mk_cfg = |mode: Mode| CoreConfig {
+            mode,
+            db_path: Some(db_path.clone()),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            ..Default::default()
+        };
+        let mk_closed = |id: &str,
+                         condition: &str,
+                         exit_ms: i64,
+                         reason: ExitReason,
+                         net: Decimal|
+         -> ClosedPosition {
+            ClosedPosition {
+                id: id.into(),
+                strategy: "mid_reversion_5m_taker".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: format!("tok-{id}"),
+                condition_id: condition.into(),
+                entry_price: dec!(0.46),
+                exit_price: dec!(0.50),
+                shares: dec!(85),
+                cost_usd: dec!(39.1),
+                was_maker_entry: false,
+                was_maker_exit: true,
+                entry_fee_pct: dec!(3.78),
+                exit_fee_pct: Decimal::ZERO,
+                maker_rebate_usd: Decimal::ZERO,
+                pnl_usd: net,
+                pnl_pct: Decimal::ZERO,
+                net_pnl_usd: net,
+                net_pnl_pct: Decimal::ZERO,
+                high_pnl_pct: Decimal::ZERO,
+                low_pnl_pct: Decimal::ZERO,
+                hold_time_sec: 49,
+                exit_reason: reason,
+                entered_at_ms: exit_ms - 49_000,
+                exited_at_ms: exit_ms,
+                entry_role: OrderRole::Taker,
+                exit_role: OrderRole::Maker,
+                dust_shares: Decimal::ZERO,
+                account_id: crate::model::default_account_id(),
+                venue: "polymarket".into(),
+                source: "venue".into(),
+                original_fallback_price: None,
+                price_source: String::new(),
+            }
+        };
+
+        // Session 1 (dry): one merged pair (two legs, one conditionId) closing
+        // on day 1, plus a settlement close on day 2.
+        {
+            let mut c = Core::new(mk_cfg(Mode::Dry));
+            let leg_a = mk_closed(
+                "hft-1",
+                "cond-day-1",
+                DAY_MS + 65_000,
+                ExitReason::Merge,
+                dec!(1.92),
+            );
+            let leg_b = mk_closed(
+                "hft-2",
+                "cond-day-1",
+                DAY_MS + 65_003,
+                ExitReason::Merge,
+                dec!(-23.18),
+            );
+            let next_day = mk_closed(
+                "hft-3",
+                "cond-day-2",
+                2 * DAY_MS + 65_000,
+                ExitReason::Settlement,
+                dec!(0.5),
+            );
+            c.on_position_closed(&leg_a, DAY_MS + 65_000);
+            c.on_position_closed(&leg_b, DAY_MS + 65_003);
+            c.on_position_closed(&next_day, 2 * DAY_MS + 65_000);
+        }
+
+        // Session 2 (dry restart): every close is readable again, grouped by
+        // exit day with the merge pair folded under one conditionId.
+        let restarted = Core::new(mk_cfg(Mode::Dry));
+        let log = restarted
+            .trade_log_handle()
+            .expect("a dry core with a db path carries its trade log");
+        assert_eq!(log.mode(), Mode::Dry);
+        let rows = log
+            .load_trades(
+                TradeScope::AllAccounts,
+                0,
+                std::num::NonZeroU32::new(u32::MAX).unwrap(),
+            )
+            .expect("dry rows must read back after a restart");
+        assert_eq!(rows.len(), 3);
+        let mut day1_merge_legs = 0;
+        let mut day2_legs = 0;
+        for r in &rows {
+            match (r.exit_time / DAY_MS, r.condition_id.as_str()) {
+                (1, "cond-day-1") => {
+                    assert_eq!(r.exit_reason, "merge");
+                    day1_merge_legs += 1;
+                }
+                (2, "cond-day-2") => day2_legs += 1,
+                other => panic!("unexpected dry row {other:?}"),
+            }
+        }
+        assert_eq!(day1_merge_legs, 2);
+        assert_eq!(day2_legs, 1);
+
+        // Session 3 (live core over the SAME file): the dry book is invisible,
+        // and a live close lands in the live book only — dry stays at three.
+        let mut live = Core::new(mk_cfg(Mode::Live));
+        let live_log = live
+            .trade_log_handle()
+            .expect("a live core with a db path carries its trade log");
+        assert_eq!(live_log.mode(), Mode::Live);
+        let live_rows = live_log
+            .load_trades(
+                TradeScope::AllAccounts,
+                0,
+                std::num::NonZeroU32::new(u32::MAX).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            live_rows.is_empty(),
+            "live must not inherit dry closes from the shared database"
+        );
+        let live_close = mk_closed(
+            "hft-9",
+            "cond-live",
+            3 * DAY_MS + 65_000,
+            ExitReason::TakeProfit,
+            dec!(2),
+        );
+        live.on_position_closed(&live_close, 3 * DAY_MS + 65_000);
+        let live_rows_after = live_log
+            .load_trades(
+                TradeScope::AllAccounts,
+                0,
+                std::num::NonZeroU32::new(u32::MAX).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(live_rows_after.len(), 1);
+        assert_eq!(live_rows_after[0].condition_id, "cond-live");
+
+        let dry_rows_after = log
+            .load_trades(
+                TradeScope::AllAccounts,
+                0,
+                std::num::NonZeroU32::new(u32::MAX).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(dry_rows_after.len(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

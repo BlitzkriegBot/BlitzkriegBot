@@ -2900,6 +2900,25 @@ impl Core {
                 req.size = adjusted;
             }
         }
+        // L2 limit-depth cap for Taker BUYs: on thin alt-coin books (SOL/XRP/DOGE/BNB/HYPE),
+        // resting ask liquidity at/inside `req.price` can be 25-45 shares while equity sizing
+        // requests 50+. Cap to 90% of resting crossing depth (integer shares >= 5) so FOK
+        // Takers fill cleanly instead of getting killed for `taker_insufficient_depth`.
+        if req.mode == crate::model::FillPolicy::Taker
+            && req.side == Side::Buy
+            && let Some(b) = self.books.get(&req.token_id)
+        {
+            let avail_at_limit: Decimal = b
+                .asks
+                .iter()
+                .filter(|(px, _)| *px <= req.price)
+                .map(|(_, sz)| *sz)
+                .sum();
+            let capped = (avail_at_limit * rust_decimal_macros::dec!(0.90)).floor();
+            if avail_at_limit >= Decimal::from(5) && req.size > avail_at_limit {
+                req.size = capped.max(Decimal::from(5)).min(avail_at_limit.floor());
+            }
+        }
         true
     }
 

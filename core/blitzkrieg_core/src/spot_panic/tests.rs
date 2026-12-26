@@ -1047,7 +1047,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
 
     // Asymmetric tail (> 0.85 with > 45s left) rejected whether via direct price
     // or live ask (prevents falling back to passive Maker when ask > 0.85), but
-    // admitted inside <= 45s TWAP lock-in!
+    // admitted inside <= 90s TWAP lock-in!
     let err_chop_tail = g
         .blocks_smart_route_ev_quality(
             "BTC",
@@ -1056,10 +1056,10 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
             dec!(0.86),
             Some(dec!(0.85)),
             Some(dec!(0.86)),
-            90,
+            120,
             t1,
         )
-        .expect("0.86 with 90s left must be rejected to prevent chop-market expensive-leg bleed");
+        .expect("0.86 with 120s left must be rejected to prevent chop-market expensive-leg bleed");
     assert!(err_chop_tail.contains("smart_route_asymmetric_tail"));
     assert!(
         g.blocks_smart_route_ev_quality(
@@ -1073,7 +1073,7 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
             t1,
         )
         .is_none(),
-        "0.86 inside <= 45s terminal lock-in window remains admitted"
+        "0.86 inside <= 90s terminal lock-in window remains admitted"
     );
     let err_tail = g
         .blocks_smart_route_ev_quality(
@@ -1083,10 +1083,10 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
             dec!(0.95),
             Some(dec!(0.94)),
             Some(dec!(0.96)),
-            90,
+            120,
             t1,
         )
-        .expect("0.95 with 90s left must be rejected");
+        .expect("0.95 with 120s left must be rejected");
     assert!(err_tail.contains("smart_route_asymmetric_tail"));
     let err_ask_tail = g
         .blocks_smart_route_ev_quality(
@@ -1096,10 +1096,10 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
             dec!(0.92),
             Some(dec!(0.92)),
             Some(dec!(0.94)),
-            90,
+            120,
             t1,
         )
-        .expect("live ask 0.94 with 90s left must not fall back to passive Maker");
+        .expect("live ask 0.94 with 120s left must not fall back to passive Maker");
     assert!(err_ask_tail.contains("smart_route_asymmetric_tail"));
     assert!(
         g.blocks_smart_route_ev_quality(

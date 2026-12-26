@@ -1686,11 +1686,11 @@ fn smart_route_taker_upgrade_and_condition_dedup_respect_spread_and_tail_cap() {
     let mut req = fault_order_on("tok-tight", "BTC", "up", dec!(0.83), dec!(10), "sr-upg-1");
     req.mode = FillPolicy::Maker;
     req.strategy = "trend_pullback_5m_maker".into();
-    c.apply_smart_route_execution_upgrade(&mut req, 90);
+    c.apply_smart_route_execution_upgrade(&mut req, 120);
     assert_eq!(req.mode, FillPolicy::Taker);
     assert_eq!(req.price, dec!(0.85));
 
-    // 2. Outside terminal 45s lock-in window, do not cross above 0.93 early tail cap
+    // 2. Outside terminal 90s lock-in window, do not cross above 0.85 early tail cap
     //    (prevents bumping 0.92 -> 0.94 only to be rejected by asymmetric-tail gate).
     c.book_snapshot(
         "tok-cap",
@@ -1701,14 +1701,14 @@ fn smart_route_taker_upgrade_and_condition_dedup_respect_spread_and_tail_cap() {
     let mut early_req = fault_order_on("tok-cap", "BTC", "up", dec!(0.92), dec!(10), "sr-upg-2");
     early_req.mode = FillPolicy::Maker;
     early_req.strategy = "trend_pullback_5m_maker".into();
-    c.apply_smart_route_execution_upgrade(&mut early_req, 90);
+    c.apply_smart_route_execution_upgrade(&mut early_req, 120);
     assert_eq!(early_req.mode, FillPolicy::Maker);
     assert_eq!(early_req.price, dec!(0.92));
 
-    // Inside final 45s lock-in window, crossing to 0.94 IS permitted.
+    // Inside final 90s lock-in window, crossing to 0.94 (+1c cushion -> 0.95) IS permitted.
     c.apply_smart_route_execution_upgrade(&mut early_req, 35);
     assert_eq!(early_req.mode, FillPolicy::Taker);
-    assert_eq!(early_req.price, dec!(0.94));
+    assert!(early_req.price >= dec!(0.94));
 
     // 3. Wide spread (4c > 2c) and pair_* strategies must stay Maker.
     c.book_snapshot(

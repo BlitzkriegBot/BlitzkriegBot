@@ -966,6 +966,15 @@ impl Core {
                 (0, 0, 0)
             };
         let base_same_dir_cap = self.config.positions.max_same_direction_per_round;
+        let effective_base_cap = if base_same_dir_cap == 2
+            && self.spot_panic_guard.is_enabled()
+            && self.spot_panic_guard.auto_route_enabled()
+            && self.spot_panic_guard.tracked_asset_count() >= 5
+        {
+            5
+        } else {
+            base_same_dir_cap
+        };
         let today_idx = crate::position::utc_day_index(now_ms);
         let account_day_realized: Decimal = self
             .positions
@@ -995,10 +1004,14 @@ impl Core {
                 || recent_loss_streak >= 2))
             || daily_dd_breached
             || small_account;
-        let same_dir_cap = if base_same_dir_cap > 1 && defensive_round_cap {
-            1
+        let same_dir_cap = if effective_base_cap > 1 && defensive_round_cap {
+            if small_account || effective_base_cap <= 2 {
+                1
+            } else {
+                2
+            }
         } else {
-            base_same_dir_cap
+            effective_base_cap
         };
         if same_dir_cap > 0 && !is_pair_or_arb && !is_operator_manual {
             let target_slot = if req.round_slot > 0 {

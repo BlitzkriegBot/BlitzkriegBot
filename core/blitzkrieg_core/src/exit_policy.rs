@@ -1031,10 +1031,17 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
             && state.high_pnl_pct >= cfg.holder_breakeven_trigger_pct
             && let Some(r) = stop_ref
         {
-            let lock_price = entry_price
-                * (Decimal::ONE + HOLDER_BREAKEVEN_LOCK_FLOOR_PCT / Decimal::ONE_HUNDRED);
+            let fee_aware = cfg.breakeven_lock_floor_pct > Decimal::ZERO;
+            let floor_pct = if fee_aware {
+                cfg.breakeven_lock_floor_pct
+            } else {
+                HOLDER_BREAKEVEN_LOCK_FLOOR_PCT
+            };
+            let lock_price = entry_price * (Decimal::ONE + floor_pct / Decimal::ONE_HUNDRED);
             if r.price <= lock_price {
-                return ExitVerdict::exit(ExitReason::BreakevenLock, false, stop_ref);
+                // The fee-aware ratchet exits maker-first (the exit clock
+                // escalates it to a taker); the legacy flat lock stays taker.
+                return ExitVerdict::exit(ExitReason::BreakevenLock, fee_aware, stop_ref);
             }
             if let Some(bid) = r.suppressed_bid
                 && bid <= lock_price
@@ -1045,7 +1052,7 @@ pub fn decide_exit_verdict(input: ExitTickInput) -> ExitVerdict {
                     mid: r.price,
                     pnl_pct_at_bid: pnl_pct(bid, entry_price),
                     pnl_pct_at_mid: pnl_pct(r.price, entry_price),
-                    stop_pct: -HOLDER_BREAKEVEN_LOCK_FLOOR_PCT,
+                    stop_pct: -floor_pct,
                 });
             }
         }

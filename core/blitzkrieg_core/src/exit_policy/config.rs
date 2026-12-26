@@ -154,6 +154,24 @@ pub struct ExitConfig {
     /// fires when the held leg's best bid has fallen, or the opposite leg's
     /// best ask has risen, by at least this much since the maker was placed.
     pub hedge_stop_maker_adverse: Decimal,
+    /// Fee-aware breakeven ratchet, per strategy (comma-separated strategy
+    /// names, default `mid_reversion_5m_taker`, empty = off). For a listed hold-to-settlement strategy
+    /// the existing holder breakeven lock is armed once the first leg's gross
+    /// gain reaches `lock + breakeven_lock_arm_pct`, where `lock` is the paid
+    /// entry fee plus the estimated exit fee (both as % of the entry price).
+    /// It then exits (maker first, escalating on the exit clock) as soon as
+    /// the price falls back to `entry * (1 + lock)`. The arm point comes from
+    /// the monotonic high-water PnL, so the line only ever moves up: once armed
+    /// it is never relaxed.
+    pub breakeven_lock_strategies: String,
+    /// Net profit (%, after both fees) the first leg must show before the
+    /// breakeven ratchet arms. Default `2`: about one 0.01 tick on the
+    /// 0.34-0.46 entry band, so a one-tick flicker cannot arm it.
+    pub breakeven_lock_arm_pct: Decimal,
+    /// Derived per position by [`ExitConfig::with_breakeven_lock`], never
+    /// stored: the fee-aware lock distance (% above entry). `0` = use the
+    /// legacy flat [`HOLDER_BREAKEVEN_LOCK_FLOOR_PCT`].
+    pub breakeven_lock_floor_pct: Decimal,
 }
 
 /// The one "how long may a quote still speak for the market" budget the two
@@ -322,6 +340,33 @@ pub const HOLDER_TRAILING_MIN_HIGH_PCT: Decimal = dec!(80);
 pub const HOLDER_MIN_TRAIL_PCT: Decimal = dec!(25);
 
 impl ExitConfig {
+    /// Arm the fee-aware breakeven ratchet for one position when its strategy
+    /// is listed in `breakeven_lock_strategies`. `entry_fee_pct` is the fee
+    /// actually paid on entry (% of the entry price). The exit fee is
+    /// estimated as a taker fee at the entry price (the escalation path); a
+    /// maker exit that fills pays less, so the lock errs on the safe side.
+    pub fn with_breakeven_lock(
+        &mut self,
+        strategy: &str,
+        entry_price: Decimal,
+        entry_fee_pct: Decimal,
+    ) {
+        if entry_price <= Decimal::ZERO
+            || self.breakeven_lock_arm_pct <= Decimal::ZERO
+            || !self
+                .breakeven_lock_strategies
+                .split(',')
+                .any(|s| s.trim() == strategy)
+        {
+            return;
+        }
+        let lock = entry_fee_pct.max(Decimal::ZERO)
+            + crate::exit_fees::fee_schedule().fee_per_share(entry_price) / entry_price
+                * Decimal::ONE_HUNDRED;
+        self.breakeven_lock_floor_pct = lock;
+        self.holder_breakeven_trigger_pct = lock + self.breakeven_lock_arm_pct;
+    }
+
     /// The config-in-force for a position whose strategy declared
     /// hold-to-settlement: disables fixed TP, floor/ceiling taker exits,
     /// ratchet, and `min_time_left_sec` while honoring `holder_stop_pct`,
@@ -448,6 +493,12 @@ impl Default for ExitConfig {
             hedge_exit_enabled: true,
             hedge_stop_maker_timeout_ms: 1_500,
             hedge_stop_maker_adverse: dec!(0.02),
+            // Replay (mid_reversion only, C3/C4, both fill dials): net up in all
+            // four runs, but every winner is exited early. Operators can clear
+            // the list hot via `risk.setExit`.
+            breakeven_lock_strategies: "mid_reversion_5m_taker".to_string(),
+            breakeven_lock_arm_pct: dec!(2),
+            breakeven_lock_floor_pct: Decimal::ZERO,
         }
     }
 }

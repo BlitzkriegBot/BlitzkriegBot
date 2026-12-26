@@ -335,6 +335,7 @@ impl PositionManager {
                 cfg.tight_stop_pct = cfg.tight_stop_pct.min(cap);
             }
         }
+        cfg.with_breakeven_lock(&pos.strategy, pos.entry_price, pos.entry_fee_pct);
         let holder = self.holder_stop_overrides.contains_key(&pos.strategy);
         let trailing = self.trailing_overrides.get(&pos.strategy).copied();
         match (holder, trailing) {
@@ -428,6 +429,7 @@ impl PositionManager {
                     cfg.tight_stop_pct = cfg.tight_stop_pct.min(cap);
                 }
             }
+            cfg.with_breakeven_lock(&pos.strategy, pos.entry_price, pos.entry_fee_pct);
             // The strategy's own trailing declaration rides ON TOP of the
             // kernel-wide config for THIS position's verdict; every other knob
             // stays shared. Cheap: an absent override short-circuits to the

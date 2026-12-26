@@ -954,7 +954,10 @@ impl Core {
     ) -> Option<(OrderRequest, HedgeStopMakerStart)> {
         if !matches!(
             job.reason,
-            ExitReason::StopLoss | ExitReason::ThesisDeathExit | ExitReason::ForceExit
+            ExitReason::StopLoss
+                | ExitReason::ThesisDeathExit
+                | ExitReason::ForceExit
+                | ExitReason::BreakevenLock
         ) || cfg.hedge_stop_maker_timeout_ms <= 0
             || cfg.hedge_stop_maker_adverse <= Decimal::ZERO
             || self.hedge_stop_maker_started.contains_key(&job.position_id)

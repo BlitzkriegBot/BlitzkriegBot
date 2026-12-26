@@ -480,6 +480,44 @@ impl Core {
                 });
             }
         }
+        if let Some(list) = &patch.breakeven_lock_strategies {
+            let list = list.trim();
+            if !list
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == ',')
+            {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "breakevenLockStrategies must be comma-separated strategy names, got {list:?}; nothing was applied"
+                    ),
+                ));
+            }
+            if list != current.breakeven_lock_strategies {
+                changes.push(ExitSetChange {
+                    field: "breakevenLockStrategies",
+                    from: current.breakeven_lock_strategies.clone(),
+                    to: list.to_string(),
+                    effect: "live",
+                });
+            }
+        }
+        if let Some(v) = patch.breakeven_lock_arm_pct {
+            if v <= Decimal::ZERO || v > Decimal::from(50) {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!("breakevenLockArmPct must be in (0, 50], got {v}; nothing was applied"),
+                ));
+            }
+            if v != current.breakeven_lock_arm_pct {
+                changes.push(ExitSetChange {
+                    field: "breakevenLockArmPct",
+                    from: current.breakeven_lock_arm_pct.to_string(),
+                    to: v.to_string(),
+                    effect: "live",
+                });
+            }
+        }
         if let Some(v) = patch.hedge_stop_maker_adverse {
             if v > Decimal::ONE {
                 return Err(CoreError::new(

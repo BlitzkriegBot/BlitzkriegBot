@@ -247,6 +247,13 @@ pub const DEFAULT_HEDGE_STOP_MIN_NET_RECOVERY: Decimal = dec!(0.01);
 pub const DEFAULT_HEDGE_STOP_HOLLOW_TAKER_MAX_OPP_VWAP: Decimal = dec!(0.90);
 
 /// Minimum per-share net-proceeds advantage over liquid direct SELL required
+/// before an emergency stop routes into an opposite-leg Taker hedge BUY when
+/// the pair's combined cost (`entry + opp_vwap + fee`) is already `>= $1.00`.
+/// Such a pair can only Merge at a loss, so a tie or a sub-cent edge must
+/// sell the held leg instead of paying a second taker fee on the other side.
+pub const DEFAULT_HEDGE_STOP_LOSS_PAIR_MIN_EDGE: Decimal = dec!(0.02);
+
+/// Minimum per-share net-proceeds advantage over liquid direct SELL required
 /// before non-emergency profit-lock exits (`TrailingStop`, `BreakevenLock`,
 /// `RatchetFloor`) route into an opposite-leg Taker hedge BUY + Merge cycle.
 pub const DEFAULT_HEDGE_EXIT_PROFIT_LOCK_MIN_EDGE: Decimal = dec!(0.002);

@@ -1678,6 +1678,19 @@ impl Engine {
         s.blocked_window = self.blocked_window_total;
         s.blocked_timing = self.blocked_timing_total;
         s.blocked_momentum = self.blocked_momentum_total;
+        for st in &self.strategies {
+            let counts = st.strategy.reject_counts();
+            if counts.is_empty() {
+                continue;
+            }
+            let entry = s
+                .by_strategy
+                .entry(st.strategy.name().to_string())
+                .or_default();
+            for (k, n) in counts {
+                *entry.rejects.entry(k).or_insert(0) += n;
+            }
+        }
         s
     }
 

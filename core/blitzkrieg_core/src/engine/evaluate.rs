@@ -1620,6 +1620,7 @@ impl Engine {
                                     calls: 1,
                                     raw_candidates: cand_cnt,
                                     exit_intents: exit_cnt,
+                                    rejects: Default::default(),
                                 },
                             );
                         }

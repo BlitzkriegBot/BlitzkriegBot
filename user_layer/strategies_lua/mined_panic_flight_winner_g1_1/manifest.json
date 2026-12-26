@@ -11,7 +11,7 @@
   },
   "holds_to_settlement": true,
   "name": "mined_panic_flight_winner_g1_1",
-  "sha256": "fd80c08770aae0fd62a90ed1e73f05c516f55b17f61803372c2093c7d5d68983",
+  "sha256": "c547a0071dcf83eec90829c93627dcfb35f6b612ce65161af7c62538226cc3d4",
   "tunables": {
     "max_px": {
       "default": "0.85",
@@ -20,7 +20,7 @@
       "type": "decimal"
     },
     "max_spread": {
-      "default": "0.015",
+      "default": "0.045",
       "max": "0.15",
       "min": "0.005",
       "type": "decimal"
@@ -72,5 +72,5 @@
       "default": "ALL"
     }
   },
-  "version": "0.2.0"
+  "version": "0.2.1"
 }

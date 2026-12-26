@@ -523,6 +523,12 @@ pub trait EngineStrategy: Send + Sync {
         Vec::new()
     }
 
+    /// Cumulative per-reason entry rejections the strategy itself reports
+    /// (Lua `bk_evaluate` `rejects` map). Funnel observability only.
+    fn reject_counts(&self) -> std::collections::BTreeMap<String, u64> {
+        std::collections::BTreeMap::new()
+    }
+
     /// Shadow-Evolution hot parameters (E2-c / #28).
     ///
     /// The host hands over the **per-strategy registry**; a strategy that

@@ -299,6 +299,9 @@ local function reset_slot(slot)
     end
 end
 
+-- reject counters: funnel observability only, never gates entries
+local function bump(t, k) t[k] = (t[k] or 0) + 1 end
+
 function bk_on_round(round)
     if round ~= nil and round.slot ~= nil then
         reset_slot(round.slot)
@@ -316,11 +319,12 @@ end
 
 function bk_evaluate()
     local out = { entries = {}, exits = {}, breaks = {} }
+    local rej = {}
     local round = bk.round()
-    if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
+    if round == nil or round.slot == nil or round.time_left_sec == nil then out.rejects = rej; return out end
     reset_slot(round.slot)
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
-    if now_ms <= 0 then return out end
+    if now_ms <= 0 then out.rejects = rej; return out end
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.34)
@@ -340,7 +344,7 @@ function bk_evaluate()
     local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "BTC"
 
     local markets = bk.markets()
-    if markets == nil then return out end
+    if markets == nil then out.rejects = rej; return out end
     local spot_now = {}
     local btc_sp = record_spot("BTC", now_ms)
     if btc_sp ~= nil then spot_now["BTC"] = btc_sp end
@@ -361,6 +365,8 @@ function bk_evaluate()
     btc_sp = spot_now["BTC"]
 
     if round.time_left_sec < min_tl or round.time_left_sec > max_tl then
+        bump(rej, "tl_window")
+        out.rejects = rej
         return out
     end
 
@@ -372,11 +378,13 @@ function bk_evaluate()
         end
     end
     if total_round_filled >= max_entries then
+        out.rejects = rej
         return out
     end
     local retry_cooldown_ms = int_param_num(params, "retry_cooldown_ms", 5000)
     local max_round_attempts = int_param_num(params, "max_round_attempts", 2)
     if last_global_attempt_ms > 0 and (now_ms - last_global_attempt_ms) < retry_cooldown_ms then
+        out.rejects = rej
         return out
     end
     for _, market in ipairs(markets) do
@@ -400,16 +408,22 @@ function bk_evaluate()
                 local is_up = legs[i].is_up
                 if tok ~= nil then
                     local book = bk.book(tok)
-                    if book ~= nil and book.fresh == true then
+                    if book == nil or book.fresh ~= true then
+                        bump(rej, "book_stale")
+                    else
                         local bid = tonumber(book.best_bid)
                         local ask = tonumber(book.best_ask)
                         local mid = tonumber(book.mid)
                         local ad = tonumber(book.ask_depth) or 0.0
-                        if bid ~= nil and ask ~= nil and mid ~= nil
-                            and ask >= min_px and ask <= max_px
-                            and bid > 0 and bid < ask and (ask - bid) <= max_spread
-                            and ad >= min_ask_depth
-                        then
+                        if bid == nil or ask == nil or mid == nil then
+                            bump(rej, "book_stale")
+                        elseif not (ask >= min_px and ask <= max_px) then
+                            bump(rej, "px_band")
+                        elseif not (bid > 0 and bid < ask and (ask - bid) <= max_spread) then
+                            bump(rej, "spread")
+                        elseif not (ad >= min_ask_depth) then
+                            bump(rej, "depth")
+                        else
                             local is_btc = (asset == "BTC")
                             local req_drop = is_btc and min_drop or (min_drop * 1.4)
                             local req_rebound = is_btc and min_rebound or (min_rebound * 1.4)
@@ -430,12 +444,15 @@ function bk_evaluate()
                             local lo25, hi25, _avg25 = mid_stats(tok, now_ms, 25000)
                             local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
                             local rebound25 = (lo25 ~= nil) and (mid - lo25) or 0
-                            if btc_ok
-                                and drop25 >= req_drop
-                                and rebound25 >= req_rebound
-                                and s_open >= -max_adverse_open_bps
-                                and sr15 >= req_sr15
-                            then
+                            if not btc_ok then
+                                bump(rej, "btc_align")
+                            elseif not (drop25 >= req_drop and rebound25 >= req_rebound) then
+                                bump(rej, "mid_stats")
+                            elseif not (s_open >= -max_adverse_open_bps) then
+                                bump(rej, "sop_band")
+                            elseif not (sr15 >= req_sr15) then
+                                bump(rej, "r30")
+                            else
                                 attempt_cond[cond] = {
                                     count = (att and att.count or 0) + 1,
                                     last_ms = now_ms,
@@ -447,14 +464,20 @@ function bk_evaluate()
                                     price = fmt_px(taker_px),
                                     reason = "mid-reversion-5m-taker",
                                 }
+                                out.rejects = rej
                                 return out
                             end
                         end
                     end
                 end
             end
+        elseif sp == nil and asset_allowed(asset, assets_csv) and cond ~= nil
+            and not filled_cond[cond] and retry_ok and not up_held and not dn_held
+        then
+            bump(rej, "no_spot")
         end
     end
+    out.rejects = rej
     return out
 end
 

@@ -1023,7 +1023,13 @@ impl Core {
             // opposite-leg fee churn on symmetric books (while still rescuing
             // immediately when held bid is hollow).
             let hedge_wins = if is_emergency_stop {
-                if opp_vwap >= Decimal::new(80, 2) {
+                if combined_cost >= Decimal::ONE {
+                    // Loss-locking pair (A+B >= 1.00): prefer selling the held
+                    // leg unless the hedge recovers materially more.
+                    hedge_net
+                        >= direct_sell_net
+                            + crate::exit_policy::DEFAULT_HEDGE_STOP_LOSS_PAIR_MIN_EDGE
+                } else if opp_vwap >= Decimal::new(80, 2) {
                     hedge_net >= direct_sell_net + Decimal::new(2, 2)
                 } else {
                     hedge_net >= direct_sell_net
@@ -2159,11 +2165,47 @@ mod hedge_exit_tests {
             vec![(dec!(0.75), dec!(100))],
             10_000,
         );
+        // Entry 0.50 + opp 0.75 + fee >= 1.00: the pair can only Merge at a
+        // loss, so a tie must sell the held leg (no second taker fee).
         let stop_job = make_stop_job(&pos_id);
         assert!(
             core.try_build_hedge_exit_order(&stop_job, dec!(20), 10_000)
+                .is_none(),
+            "emergency StopLoss on a loss-locking pair (A+B >= 1.00) must sell the held leg on a tie"
+        );
+        // Same tie on a cheap entry (A+B < 1.00) still routes to the hedge.
+        let cheap = core.positions.open(
+            OpenParams {
+                strategy: "trend_follow".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_up".into(),
+                condition_id: "cond_btc_5m_cheap".into(),
+                entry_price: dec!(0.20),
+                was_maker: true,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_dn".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            1_000,
+        );
+        core.positions.apply_entry_fill(
+            &cheap.id,
+            dec!(20),
+            dec!(0.20),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        );
+        let mut cheap_job = make_stop_job(&cheap.id);
+        cheap_job.condition_id = "cond_btc_5m_cheap".into();
+        assert!(
+            core.try_build_hedge_exit_order(&cheap_job, dec!(20), 10_000)
                 .is_some(),
-            "emergency StopLoss must still prefer opposite-leg BUY on a price tie"
+            "emergency StopLoss on a profitable pair (A+B < 1.00) still prefers the hedge on a tie"
         );
         let mut tp_job = make_stop_job(&pos_id);
         tp_job.reason = ExitReason::TakeProfit;

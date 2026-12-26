@@ -41,6 +41,9 @@ pub struct LuaHealth {
     pub calls: u64,
     /// Calls that ended in an error of either class.
     pub errors: u64,
+    /// Cumulative per-reason entry rejections the script reported in the
+    /// optional `rejects` map of its `bk_evaluate` return (observability only).
+    pub rejects: std::collections::BTreeMap<String, u64>,
 }
 
 /// One Lua strategy: manifest identity + sandbox + the `bk.*` state snapshot.
@@ -208,6 +211,35 @@ impl LuaStrategy {
     /// mutex is poisoned, which requires a panic in this module itself.
     pub fn health_view(&self) -> Option<LuaHealth> {
         self.health.lock().ok().map(|h| h.clone())
+    }
+
+    /// Cumulative per-reason entry rejections reported by `bk_evaluate`.
+    pub fn reject_counts(&self) -> std::collections::BTreeMap<String, u64> {
+        self.health
+            .lock()
+            .map(|h| h.rejects.clone())
+            .unwrap_or_default()
+    }
+
+    /// Fold the optional `rejects = { reason = count }` map of one
+    /// `bk_evaluate` return into the cumulative tally. Malformed rows are
+    /// skipped: the map never gates entries.
+    fn note_rejects(&self, v: &Value) {
+        let Value::Table(t) = v else { return };
+        let Ok(rej) = t.raw_get::<mlua::Table>("rejects") else {
+            return;
+        };
+        let Ok(mut h) = self.health.lock() else {
+            return;
+        };
+        for (k, n) in rej.pairs::<Value, Value>().flatten() {
+            let (Value::String(k), Value::Integer(n)) = (k, n) else {
+                continue;
+            };
+            if n > 0 {
+                *h.rejects.entry(k.to_string_lossy()).or_insert(0) += n as u64;
+            }
+        }
     }
 
     fn note_ok(&self) {
@@ -485,6 +517,7 @@ impl SafeStrategy for LuaStrategy {
             Some(f) => match self.sandbox.invoke("bk_evaluate", |_| f.call::<Value>(())) {
                 Ok(v) => {
                     self.note_ok();
+                    self.note_rejects(&v);
                     let (intents, parse_err) = parse_intents(&v, self.name());
                     if let Some(err) = parse_err {
                         self.note_err(&err, false);
@@ -520,6 +553,7 @@ impl SafeStrategy for LuaStrategy {
             "calls": h.calls,
             "errors": h.errors,
             "lastError": h.last_error,
+            "rejects": h.rejects,
         })]
     }
 }
@@ -712,6 +746,24 @@ mod tests {
         assert!(!x.use_maker, "a forced death is a full TAKER close");
         assert_eq!(x.price, None, "the kernel prices it off the live bid");
         assert!(s.health.lock().expect("health").last_error.is_none());
+    }
+
+    /// The optional `rejects` map accumulates across calls, skips junk rows
+    /// and never produces an intent.
+    #[test]
+    fn evaluate_rejects_map_accumulates_without_intents() {
+        let mut s = strategy(
+            "function bk_evaluate() \
+               return { entries = {}, rejects = { tl_window = 2, px_band = 1, bad = 'x' } } \
+             end",
+        );
+        let a = s.evaluate(&eval_ctx(2_000, 600));
+        let b = s.evaluate(&eval_ctx(3_000, 599));
+        assert!(a.entries.is_empty() && b.entries.is_empty());
+        let r = s.reject_counts();
+        assert_eq!(r.get("tl_window"), Some(&4));
+        assert_eq!(r.get("px_band"), Some(&2));
+        assert!(!r.contains_key("bad"));
     }
 
     /// A thesis still alive (an adverse move inside the band) emits nothing.

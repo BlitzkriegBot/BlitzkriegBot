@@ -1164,6 +1164,10 @@ impl EngineStrategy for LuaEngineAdapter {
         self.inner.diagnostics()
     }
 
+    fn reject_counts(&self) -> std::collections::BTreeMap<String, u64> {
+        self.inner.reject_counts()
+    }
+
     fn set_hot_params(&mut self, registry: Option<Arc<crate::registry::ParamRegistry>>) {
         // Resolve only OUR cell (the foreign.rs pattern): no declared knobs →
         // no cell → the manifest defaults keep answering `bk.params()`.

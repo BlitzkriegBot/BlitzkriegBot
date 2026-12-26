@@ -1017,15 +1017,15 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
     let t1 = t0 + 60_000;
     g.on_spot("BTC", dec!(60030), t1);
 
-    // Tight book (2c spread), non-reversing 5s, >= 2bps 60s -> ADMITTED (including 0.80..0.93).
+    // Tight book (2c spread), non-reversing 5s, >= 2bps 60s -> ADMITTED (0.80..=0.85).
     assert!(
         g.blocks_smart_route_ev_quality(
             "BTC",
             "late_drift_5m_maker",
             true,
-            dec!(0.89),
-            Some(dec!(0.88)),
-            Some(dec!(0.90)),
+            dec!(0.84),
+            Some(dec!(0.83)),
+            Some(dec!(0.85)),
             90,
             t1,
         )
@@ -1045,9 +1045,36 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         .is_none()
     );
 
-    // Asymmetric tail (> 0.93 with > 45s left) rejected whether via direct price
-    // or live ask (prevents falling back to passive Maker when ask > 0.93), but
+    // Asymmetric tail (> 0.85 with > 45s left) rejected whether via direct price
+    // or live ask (prevents falling back to passive Maker when ask > 0.85), but
     // admitted inside <= 45s TWAP lock-in!
+    let err_chop_tail = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "btc_vol_breakout_5m_taker",
+            true,
+            dec!(0.86),
+            Some(dec!(0.85)),
+            Some(dec!(0.86)),
+            90,
+            t1,
+        )
+        .expect("0.86 with 90s left must be rejected to prevent chop-market expensive-leg bleed");
+    assert!(err_chop_tail.contains("smart_route_asymmetric_tail"));
+    assert!(
+        g.blocks_smart_route_ev_quality(
+            "BTC",
+            "btc_vol_breakout_5m_taker",
+            true,
+            dec!(0.86),
+            Some(dec!(0.85)),
+            Some(dec!(0.86)),
+            40,
+            t1,
+        )
+        .is_none(),
+        "0.86 inside <= 45s terminal lock-in window remains admitted"
+    );
     let err_tail = g
         .blocks_smart_route_ev_quality(
             "BTC",
@@ -1111,9 +1138,9 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
             "BTC",
             "late_drift_5m_maker",
             true,
-            dec!(0.89),
-            Some(dec!(0.88)),
-            Some(dec!(0.90)),
+            dec!(0.84),
+            Some(dec!(0.83)),
+            Some(dec!(0.85)),
             90,
             t2,
         )
@@ -1124,9 +1151,9 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
             "BTC",
             "btc_vol_breakout_5m_taker",
             true,
-            dec!(0.88),
-            Some(dec!(0.87)),
-            Some(dec!(0.89)),
+            dec!(0.84),
+            Some(dec!(0.83)),
+            Some(dec!(0.85)),
             90,
             t2,
         )
@@ -1143,9 +1170,9 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
             "ETH",
             "trend_pullback_5m_maker",
             true,
-            dec!(0.88),
-            Some(dec!(0.87)),
-            Some(dec!(0.89)),
+            dec!(0.84),
+            Some(dec!(0.83)),
+            Some(dec!(0.85)),
             90,
             t3,
         )

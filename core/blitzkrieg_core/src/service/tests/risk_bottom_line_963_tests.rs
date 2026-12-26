@@ -1671,19 +1671,19 @@ fn smart_route_taker_upgrade_and_condition_dedup_respect_spread_and_tail_cap() {
     c.set_balance(dec!(1000));
     let t = 1_700_000_000_000i64;
 
-    // 1. Tight 2c book (0.88 / 0.90) upgrades high-prob directional Maker to Taker at 0.90.
+    // 1. Tight 2c book (0.83 / 0.85) upgrades high-prob directional Maker to Taker at 0.85.
     c.book_snapshot(
         "tok-tight",
-        vec![(dec!(0.88), dec!(200))],
-        vec![(dec!(0.90), dec!(200))],
+        vec![(dec!(0.83), dec!(200))],
+        vec![(dec!(0.85), dec!(200))],
         t,
     );
-    let mut req = fault_order_on("tok-tight", "BTC", "up", dec!(0.88), dec!(10), "sr-upg-1");
+    let mut req = fault_order_on("tok-tight", "BTC", "up", dec!(0.83), dec!(10), "sr-upg-1");
     req.mode = FillPolicy::Maker;
     req.strategy = "trend_pullback_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut req, 90);
     assert_eq!(req.mode, FillPolicy::Taker);
-    assert_eq!(req.price, dec!(0.90));
+    assert_eq!(req.price, dec!(0.85));
 
     // 2. Outside terminal 45s lock-in window, do not cross above 0.93 early tail cap
     //    (prevents bumping 0.92 -> 0.94 only to be rejected by asymmetric-tail gate).
@@ -1773,20 +1773,20 @@ fn smart_route_upgrade_gates_on_l2_depth_impact_and_adverse_obi() {
     c.apply_smart_route_execution_upgrade(&mut impact_req, 90);
     assert_eq!(impact_req.mode, FillPolicy::Maker);
 
-    // 3. Multi-level sweep with bounded impact (6 @ 0.89 + 4 @ 0.90 -> vwap = 0.894,
-    //    impact = 0.004 <= 0.01, worst = 0.90 <= max_cross): upgrades cleanly to Taker @ 0.90.
+    // 3. Multi-level sweep with bounded impact (6 @ 0.84 + 4 @ 0.85 -> vwap = 0.844,
+    //    impact = 0.004 <= 0.01, worst = 0.85 <= max_cross): upgrades cleanly to Taker @ 0.85.
     c.book_snapshot(
         "tok-ok-walk",
-        vec![(dec!(0.88), dec!(100))],
-        vec![(dec!(0.89), dec!(6)), (dec!(0.90), dec!(50))],
+        vec![(dec!(0.83), dec!(100))],
+        vec![(dec!(0.84), dec!(6)), (dec!(0.85), dec!(50))],
         t,
     );
-    let mut walk_req = fault_order_on("tok-ok-walk", "BTC", "up", dec!(0.88), dec!(10), "sr-l2-3");
+    let mut walk_req = fault_order_on("tok-ok-walk", "BTC", "up", dec!(0.83), dec!(10), "sr-l2-3");
     walk_req.mode = FillPolicy::Maker;
     walk_req.strategy = "trend_pullback_5m_maker".into();
     c.apply_smart_route_execution_upgrade(&mut walk_req, 90);
     assert_eq!(walk_req.mode, FillPolicy::Taker);
-    assert_eq!(walk_req.price, dec!(0.90));
+    assert_eq!(walk_req.price, dec!(0.85));
 
     // 4. Heavy ask-wall adverse OBI (bid 20 vs ask 200 -> OBI = -0.818 <= -0.60):
     //    refuses to pay spread into toxic supply -> stays Maker.

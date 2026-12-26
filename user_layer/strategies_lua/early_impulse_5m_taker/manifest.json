@@ -32,7 +32,7 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "15.0",
+      "default": "10.0",
       "min": "3.0",
       "max": "60.0"
     },
@@ -50,25 +50,25 @@
     },
     "alt_sop_scale": {
       "type": "decimal",
-      "default": "2.5",
+      "default": "1.6",
       "min": "1.0",
       "max": "4.0"
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "12.0",
+      "default": "6.0",
       "min": "-20.0",
       "max": "30.0"
     },
     "max_v3": {
       "type": "decimal",
-      "default": "70.0",
+      "default": "90.0",
       "min": "30.0",
       "max": "500.0"
     },
     "min_snr": {
       "type": "decimal",
-      "default": "0.30",
+      "default": "0.20",
       "min": "0.0",
       "max": "1.5"
     },
@@ -92,13 +92,13 @@
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.015",
+      "default": "0.04",
       "min": "0.005",
       "max": "0.12"
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "300.0",
+      "default": "30.0",
       "min": "0.0",
       "max": "2000.0"
     },

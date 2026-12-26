@@ -857,7 +857,7 @@ mod tests {
             round_slot: slot,
             account_id: blitzkrieg_market_api::default_account_id(),
         };
-        core.apply_smart_route_execution_upgrade(&mut degraded_req, 60);
+        core.apply_smart_route_execution_upgrade(&mut degraded_req, 120);
         assert_eq!(
             degraded_req.mode,
             FillPolicy::Maker,
@@ -867,7 +867,7 @@ mod tests {
         let mut clean_req = degraded_req.clone();
         clean_req.internal_key = "sr-clean".into();
         clean_req.strategy = "clean_maker".into();
-        core.apply_smart_route_execution_upgrade(&mut clean_req, 60);
+        core.apply_smart_route_execution_upgrade(&mut clean_req, 120);
         assert_eq!(
             clean_req.mode,
             FillPolicy::Taker,

@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "ALL"
+      "default": "BTC,ETH,BNB"
     },
     "min_tl": {
       "type": "int",

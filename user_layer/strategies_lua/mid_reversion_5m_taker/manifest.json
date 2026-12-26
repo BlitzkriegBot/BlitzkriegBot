@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "8320c0bc62e9741bd475fc4d1a10395614515c401104d0fe260f7ac890590cbf",
+  "sha256": "a9c9944b87201588434712b694bc2657d5973f641f5c45cd0cf40469c8bd6997",
   "author": "BlitzkriegBot",
-  "description": "[High-Vol Chop Mid-Band (70-255s Left)] Confirmed-rebound Taker buying 0.34-0.48 chop overshoots (drop >= 8c, rebound >= 4c, spot 15s >= +3 bps), paired with 0%-fee A+B < 1.00 profit-hedge merge and breakout thesis-death exit.",
+  "description": "[High-Vol Chop Mid-Band (70-255s Left)] Confirmed-rebound Taker buying 0.34-0.46 ask chop overshoots with alt-beta scaling and BTC rebound confirmation (1 fill/round), paired with 0%-fee A+B < 1.00 profit-hedge merge and breakout thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.48",
+      "default": "0.46",
       "min": "0.35",
       "max": "0.70"
     },
@@ -62,6 +62,24 @@
       "min": "-20.0",
       "max": "15.0"
     },
+    "alt_scale": {
+      "type": "decimal",
+      "default": "2.6",
+      "min": "1.0",
+      "max": "5.0"
+    },
+    "btc_max_adverse_open_bps": {
+      "type": "decimal",
+      "default": "3.5",
+      "min": "1.0",
+      "max": "40.0"
+    },
+    "btc_min_ret15_bps": {
+      "type": "decimal",
+      "default": "4.0",
+      "min": "-20.0",
+      "max": "20.0"
+    },
     "max_spread": {
       "type": "decimal",
       "default": "0.03",
@@ -94,7 +112,7 @@
     },
     "assets": {
       "type": "string",
-      "default": "ALL"
+      "default": "BTC"
     }
   }
 }

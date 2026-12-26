@@ -20,7 +20,9 @@ use blitzkrieg_market_api::PollUrgency;
 /// A live round this close to its end polls at the fastest cadence.
 pub const CRITICAL_WINDOW_MS: i64 = 30_000;
 /// A live round this close to its end polls at the configured cadence.
-pub const ACTIVE_WINDOW_MS: i64 = 120_000;
+/// Covers the full 5m active entry window (`<= 240s` left) so live books
+/// do not stall at 1,000ms `Relaxed` cadence while spot streams in 20ms.
+pub const ACTIVE_WINDOW_MS: i64 = 240_000;
 
 /// The tier for the kernel's state. `nearest_end_in_ms` is the time until
 /// the soonest live round of the feed's venue ends; `None` (no live round
@@ -110,11 +112,11 @@ mod tests {
             PollUrgency::Relaxed
         );
         assert_eq!(
-            poll_urgency(false, false, Some(120_001)),
+            poll_urgency(false, false, Some(240_001)),
             PollUrgency::Relaxed
         );
         assert_eq!(
-            poll_urgency(false, false, Some(120_000)),
+            poll_urgency(false, false, Some(240_000)),
             PollUrgency::Active
         );
         assert_eq!(

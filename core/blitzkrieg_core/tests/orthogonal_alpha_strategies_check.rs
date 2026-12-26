@@ -339,13 +339,13 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
             dec!(0.13),
             dec!(0.14),
         ),
-        // `mined_panic_flight_winner_g1_1` is a 30d OOS favorite-anchor strategy (px in [0.85, 0.92/0.96]).
+        // `mined_panic_flight_winner_g1_1` is a 30d OOS favorite-anchor strategy (px in [0.78, 0.85], up to 0.90 late).
         (
             "mined_panic_flight_winner_g1_1",
-            dec!(0.86),
-            dec!(0.87),
-            dec!(0.12),
-            dec!(0.13),
+            dec!(0.82),
+            dec!(0.83),
+            dec!(0.16),
+            dec!(0.17),
         ),
     ] {
         let Some(mut a) = load_optional_adapter(name) else {

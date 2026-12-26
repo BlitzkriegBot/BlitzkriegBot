@@ -151,6 +151,12 @@ pub const SMART_ROUTE_SEVERE_OBI_FLOOR: Decimal = dec!(-0.75);
 pub const SMART_ROUTE_HARD_ADVERSE_OBI_FLOOR: Decimal = dec!(-0.80);
 /// Number of top L2 levels per side used to compute Order-Book Imbalance.
 pub const L2_OBI_TOP_LEVELS: usize = 3;
+/// Returns `true` for contrarian mean-reversion strategies that deliberately
+/// fade oversold extremes and chop whipsaws rather than chasing trend momentum.
+pub fn is_contrarian_strategy(strategy: &str) -> bool {
+    strategy.starts_with("reversion_fade") || strategy == "mid_reversion_5m_taker"
+}
+
 /// Minimum signed 5s spot return (bps) required so we never enter into an active reversal.
 const SMART_ROUTE_MIN_5S_RETURN_BPS: f64 = -2.0;
 /// Minimum signed 60s underlying spot momentum (bps) vetoing severe counter-trend crashes.
@@ -1182,6 +1188,8 @@ impl SpotPanicGuard {
             let spread = ask - bid;
             let max_spread = if strategy == "thin_book_spread_5m_maker" {
                 rust_decimal_macros::dec!(0.07)
+            } else if strategy == "sol_xrp_late_confirm_taker" {
+                rust_decimal_macros::dec!(0.04)
             } else {
                 SMART_ROUTE_MAX_SPREAD
             };
@@ -1192,13 +1200,16 @@ impl SpotPanicGuard {
             }
         }
 
-        // 2. Asymmetric tail trap (effective price / live ask > 0.93 with > 45s
-        //    remaining before TWAP lock-in). Checking `price.max(live_ask)` also
-        //    prevents falling back to adversely-selected passive Maker when ask
-        //    has already crossed above 0.93.
-        let effective_tail_px = live_ask
-            .filter(|a| *a > Decimal::ZERO)
-            .map_or(price, |a| price.max(a));
+        // 2. Asymmetric tail trap: judge Takers against live_ask (so a +2c
+        //    marketable slippage buffer does not self-reject a valid <= 0.85
+        //    ask) and passive Makers against their own resting quote `price`.
+        let is_passive_maker =
+            strategy.ends_with("_maker") || strategy == "mined_panic_flight_winner_g1_1";
+        let effective_tail_px = if is_passive_maker {
+            price
+        } else {
+            live_ask.filter(|a| *a > Decimal::ZERO).unwrap_or(price)
+        };
         if effective_tail_px > SMART_ROUTE_EARLY_HIGH_PRICE_CAP
             && time_left_sec > SMART_ROUTE_LATE_LOCKIN_SEC
         {
@@ -1303,9 +1314,12 @@ impl SpotPanicGuard {
         }
 
         // 4. Extreme top-3 L2 sell-wall adverse OBI veto (<= -0.80, >= 9:1 ask wall);
-        //    contrarian mean-reversion (`reversion_fade_*`) is exempt because it
-        //    deliberately fades oversold sell-wall extremes.
-        if !strategy.starts_with("reversion_fade")
+        //    contrarian mean-reversion strategies are exempt, and high-probability
+        //    favorite books (>= 0.80) naturally carry deep MM ask walls required
+        //    by breakout strategies (`min_ask_depth >= 200..300`).
+        let high_prob_book = live_ask.is_some_and(|a| a >= dec!(0.80));
+        if !is_contrarian_strategy(strategy)
+            && !high_prob_book
             && let Some(obi) = top3_obi
             && obi <= SMART_ROUTE_HARD_ADVERSE_OBI_FLOOR
         {
@@ -1339,7 +1353,7 @@ impl SpotPanicGuard {
             return None;
         }
         if strategy.starts_with("pair_")
-            || strategy.starts_with("reversion_fade")
+            || is_contrarian_strategy(strategy)
             || strategy == "atomic_batch"
             || strategy == "passive_market_maker"
             || strategy.contains("market_maker")
@@ -2237,6 +2251,9 @@ impl SpotPanicGuard {
             || !is_managed_directional
         {
             return Decimal::ONE;
+        }
+        if is_contrarian_strategy(strategy) && price <= dec!(0.60) {
+            return dec!(0.45);
         }
         if price < dec!(0.40) {
             dec!(0.85)

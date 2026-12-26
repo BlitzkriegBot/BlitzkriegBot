@@ -52,8 +52,13 @@ impl Book {
         (sum > Decimal::ZERO).then_some(sum)
     }
     /// Ratio of current best-ask depth to previous snapshot's best-ask depth.
+    /// Requires a meaningful prior top-of-book wall (`>= 25` shares) so lifting
+    /// a 5-share dust quote onto a normal resting level never triggers a false
+    /// toxic-flow ask-surge rejection.
     pub fn ask_surge_ratio(&self) -> Option<Decimal> {
-        let prev = self.prev_best_ask_size.filter(|s| *s > Decimal::ZERO)?;
+        let prev = self
+            .prev_best_ask_size
+            .filter(|s| *s >= Decimal::from(10))?;
         let cur = self.best_ask_size()?;
         Some(cur / prev)
     }

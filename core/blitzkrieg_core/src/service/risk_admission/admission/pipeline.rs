@@ -977,21 +977,23 @@ impl Core {
             })
             .map(|c| c.net_pnl_usd)
             .sum();
-        let small_account = self
+        let acct_equity = self
             .accounts
             .ledger_of(&req.account_id)
             .ok()
-            .is_some_and(|l| l.balance() > Decimal::ZERO && l.balance() < Decimal::from(200));
+            .map(|l| l.balance())
+            .unwrap_or(Decimal::ZERO);
+        let small_account = acct_equity > Decimal::ZERO && acct_equity < Decimal::from(200);
+        let daily_dd_breached = acct_equity > Decimal::ZERO
+            && account_day_realized < -(acct_equity * Decimal::new(2, 2));
         let defensive_round_cap = (self.spot_panic_guard.is_enabled()
             && self.spot_panic_guard.auto_route_enabled()
             && (self.spot_panic_guard.is_elevated()
                 || self.spot_panic_guard.market_pattern().is_defensive()
                 || self.spot_panic_guard.market_pattern()
                     == crate::spot_panic::MarketPattern::Divergence
-                || self.spot_panic_guard.pattern_size_weight()
-                    <= crate::spot_panic::HIGH_VOL_WEIGHT_CAP
-                || recent_loss_streak >= 1))
-            || account_day_realized < Decimal::ZERO
+                || recent_loss_streak >= 2))
+            || daily_dd_breached
             || small_account;
         let same_dir_cap = if base_same_dir_cap > 1 && defensive_round_cap {
             1
@@ -1082,8 +1084,8 @@ impl Core {
                     && c.direction == direction
                     && !is_pair_collector(&c.strategy)
                     && c.net_pnl_usd < Decimal::ZERO
-                    && ((c.exited_at_ms >= req_start_ms && c.exited_at_ms < req_end_ms)
-                        || (c.entered_at_ms >= req_start_ms && c.entered_at_ms < req_end_ms))
+                    && c.entered_at_ms >= req_start_ms
+                    && c.entered_at_ms < req_end_ms
                 {
                     closed_loss_keys.insert((c.condition_id.as_str(), c.strategy.as_str()));
                 }
@@ -1217,14 +1219,26 @@ impl Core {
                 if !self.spot_panic_guard.high_conviction_config().enabled
                     && let Some(b) = book
                 {
-                    let l2_bid_depth_usd = (!b.bids.is_empty())
-                        .then(|| b.bids.iter().map(|(p, s)| *p * *s).sum::<Decimal>());
+                    let l2_bid_depth_usd = if b.bids.is_empty() {
+                        Some(Decimal::ZERO)
+                    } else {
+                        let bid_floor = live_bid
+                            .map(|bb| (bb - Decimal::new(15, 2)).max(Decimal::ZERO))
+                            .unwrap_or(Decimal::ZERO);
+                        let actionable: Decimal = b
+                            .bids
+                            .iter()
+                            .filter(|(p, _)| *p >= bid_floor)
+                            .map(|(p, s)| *p * *s)
+                            .sum();
+                        Some(actionable)
+                    };
                     let top3_obi = b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS);
                     let taker_vwap_impact = if req.mode == FillPolicy::Taker {
-                        live_ask
-                            .filter(|a| *a > Decimal::ZERO)
-                            .zip(b.buy_sweep_vwap(req.size))
-                            .map(|(ask, (vwap, _))| (vwap - ask).max(Decimal::ZERO))
+                        live_ask.filter(|a| *a > Decimal::ZERO).map(|ask| {
+                            b.buy_sweep_vwap(req.size)
+                                .map_or(Decimal::ONE, |(vwap, _)| (vwap - ask).max(Decimal::ZERO))
+                        })
                     } else {
                         None
                     };
@@ -1895,7 +1909,7 @@ mod tests {
         core.stage_entry_risk_and_smart_route(&ctx, &eth_req, now_ms)
             .expect("clean state should allow 2nd same-direction entry under cap=2");
 
-        // Record 1 directional loss 2 minutes ago on SOL (earlier round).
+        // Record 2 consecutive directional losses within 20m on earlier rounds.
         record_closed_directional_trade(
             &mut core,
             "elevated_vol_breakout_maker",
@@ -1905,6 +1919,16 @@ mod tests {
             Decimal::new(60, 2),
             ExitReason::StopLoss,
             now_ms - 120_000,
+        );
+        record_closed_directional_trade(
+            &mut core,
+            "elevated_vol_breakout_maker",
+            "XRP",
+            "cond_xrp_prev",
+            Decimal::new(85, 2),
+            Decimal::new(60, 2),
+            ExitReason::StopLoss,
+            now_ms - 60_000,
         );
 
         // Now adaptive cap tightens from 2 -> 1, blocking the 2nd correlated entry.

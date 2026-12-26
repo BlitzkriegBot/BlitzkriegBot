@@ -142,6 +142,7 @@ impl Core {
                 );
                 continue;
             }
+            let strategy_close_shares = self.partial_naked_close_shares(&pos);
             // Best bid only. A missing or stale bid must not fall through to
             // the mid or to `current_price` (a display mark). The strategy
             // already judged the exit off this same bid; selling a different
@@ -284,7 +285,7 @@ impl Core {
                 // E28 (§9.2): the strategy-signal exit spends from the
                 // position's own account.
                 account_id: pos.account_id.clone(),
-                close_shares: None,
+                close_shares: strategy_close_shares,
             });
         }
 
@@ -325,7 +326,13 @@ impl Core {
                 };
                 size
             };
-            let size = size.trunc();
+            let naked_cap = self
+                .positions
+                .open_positions()
+                .iter()
+                .find(|p| p.id == job.position_id && p.account_id == job.account_id)
+                .and_then(|p| self.partial_naked_close_shares(p));
+            let size = naked_cap.map_or(size, |cap| size.min(cap)).trunc();
             if size < Decimal::ONE {
                 continue;
             }
@@ -636,11 +643,62 @@ impl Core {
         }
     }
 
+    /// Total shares currently open on the opposite binary leg for the same
+    /// `(account_id, condition_id)`.
+    pub(super) fn opposite_leg_shares_for_position(&self, pos: &OpenPosition) -> Decimal {
+        if pos.condition_id.is_empty() {
+            return Decimal::ZERO;
+        }
+        let partner_token = self.resolve_partner_token_for_position(pos);
+        self.positions
+            .open_positions()
+            .iter()
+            .filter(|other| {
+                other.id != pos.id
+                    && other.account_id == pos.account_id
+                    && other.condition_id == pos.condition_id
+                    && other.shares > Decimal::ZERO
+                    && (other.direction != pos.direction
+                        || partner_token
+                            .as_deref()
+                            .is_some_and(|tok| other.token_id == tok))
+            })
+            .map(|other| other.shares)
+            .sum()
+    }
+
+    /// Uncovered (naked) shares remaining on `pos` after subtracting any open
+    /// opposite-leg shares on the same `(account_id, condition_id)`.
+    pub(super) fn naked_shares_for_position(&self, pos: &OpenPosition) -> Decimal {
+        let opp = self.opposite_leg_shares_for_position(pos);
+        (pos.shares - opp).max(Decimal::ZERO)
+    }
+
+    /// When a non-hedge, non-`pair_` directional position has a PARTIAL
+    /// opposite-leg fill (`0 < opp_shares < pos.shares`) leaving at least 1
+    /// full uncovered share, returns `Some(naked_shares.trunc())` so protective
+    /// exits close strictly the uncovered remainder without disturbing the
+    /// already-paired complete set. Returns `None` when no opposite leg exists.
+    pub(super) fn partial_naked_close_shares(&self, pos: &OpenPosition) -> Option<Decimal> {
+        if pos.condition_id.is_empty()
+            || crate::position::is_hedge_strategy(&pos.strategy)
+            || pos.strategy.starts_with("pair_")
+        {
+            return None;
+        }
+        let opp = self.opposite_leg_shares_for_position(pos);
+        if opp <= Decimal::ZERO {
+            return None;
+        }
+        Some((pos.shares - opp).max(Decimal::ZERO).trunc())
+    }
+
     /// True when a non-hedge, non-`pair_` open position under an account with
-    /// `hedge_exit_enabled == true` already has an open opposite-direction leg
-    /// on the same `(account_id, condition_id)` awaiting `auto_merge_hedge_exit_pairs`.
-    /// Prevents a subsequent exit tick from falling through to a direct Taker SELL
-    /// and tearing apart the locked `$1.00` complete set.
+    /// `hedge_exit_enabled == true` is FULLY covered by open opposite-direction
+    /// shares on the same `(account_id, condition_id)` (`naked < 1` share)
+    /// awaiting `auto_merge_hedge_exit_pairs`. Partial opposite fills leave
+    /// `naked >= 1` and MUST remain eligible for protective exits on the
+    /// uncovered remainder.
     pub(super) fn is_already_paired_hedge_exit_position(&self, pos: &OpenPosition) -> bool {
         if pos.condition_id.is_empty()
             || crate::position::is_hedge_strategy(&pos.strategy)
@@ -651,17 +709,8 @@ impl Core {
         if !self.exit_config_for(&pos.account_id).hedge_exit_enabled {
             return false;
         }
-        let partner_token = self.resolve_partner_token_for_position(pos);
-        self.positions.open_positions().iter().any(|other| {
-            other.id != pos.id
-                && other.account_id == pos.account_id
-                && other.condition_id == pos.condition_id
-                && other.shares > Decimal::ZERO
-                && (other.direction != pos.direction
-                    || partner_token
-                        .as_deref()
-                        .is_some_and(|tok| other.token_id == tok))
-        })
+        let opp = self.opposite_leg_shares_for_position(pos);
+        opp > Decimal::ZERO && (pos.shares - opp).max(Decimal::ZERO).trunc() < Decimal::ONE
     }
 
     /// Resolve the opposite binary token ID for an open position (preferring
@@ -820,15 +869,15 @@ impl Core {
             return None;
         }
         let partner_token = self.resolve_partner_token_for_position(&pos)?;
-        // Never double-hedge a position that already has a paired counterpart
-        // leg open on the same (account_id, condition_id).
-        let already_paired = self.positions.open_positions().iter().any(|other| {
-            other.account_id == pos.account_id
-                && other.condition_id == pos.condition_id
-                && other.shares > Decimal::ZERO
-                && (other.token_id == partner_token || other.direction != pos.direction)
-        });
-        if already_paired {
+        // Never double-hedge shares already covered by an open opposite leg;
+        // if a partial opposite fill left uncovered naked shares, hedge strictly
+        // up to the naked remainder.
+        let naked = self.naked_shares_for_position(&pos).trunc();
+        if naked < Decimal::ONE {
+            return None;
+        }
+        let size = size.min(naked);
+        if size < Decimal::ONE {
             return None;
         }
         // Skip if a live non-cancelling BUY already exists on the opposite leg.
@@ -1091,13 +1140,12 @@ impl Core {
             return None;
         }
         let partner_token = self.resolve_partner_token_for_position(&pos)?;
-        let already_paired = self.positions.open_positions().iter().any(|other| {
-            other.account_id == pos.account_id
-                && other.condition_id == pos.condition_id
-                && other.shares > Decimal::ZERO
-                && (other.token_id == partner_token || other.direction != pos.direction)
-        });
-        if already_paired {
+        let naked = self.naked_shares_for_position(&pos).trunc();
+        if naked < Decimal::ONE {
+            return None;
+        }
+        let size = size.min(naked);
+        if size < Decimal::ONE {
             return None;
         }
         if self
@@ -1304,13 +1352,20 @@ impl Core {
                 {
                     return Some((o.order_id.clone(), Some(pos.id.clone())));
                 }
-                let already_paired = open_snapshot.iter().any(|other| {
-                    other.account_id == pos.account_id
-                        && other.condition_id == pos.condition_id
-                        && other.shares > Decimal::ZERO
-                        && (other.token_id == o.token_id || other.direction != pos.direction)
-                });
-                if already_paired {
+                let opp_shares: Decimal = open_snapshot
+                    .iter()
+                    .filter(|other| {
+                        other.id != pos.id
+                            && other.account_id == pos.account_id
+                            && other.condition_id == pos.condition_id
+                            && other.shares > Decimal::ZERO
+                            && (other.token_id == o.token_id || other.direction != pos.direction)
+                    })
+                    .map(|other| other.shares)
+                    .sum();
+                let fully_paired = opp_shares > Decimal::ZERO
+                    && (pos.shares - opp_shares).max(Decimal::ZERO).trunc() < Decimal::ONE;
+                if fully_paired {
                     return Some((o.order_id.clone(), Some(pos.id.clone())));
                 }
                 let exiting = self
@@ -1414,13 +1469,8 @@ impl Core {
             let Some(partner_token) = self.resolve_partner_token_for_position(&pos) else {
                 continue;
             };
-            let already_paired = self.positions.open_positions().iter().any(|other| {
-                other.account_id == pos.account_id
-                    && other.condition_id == pos.condition_id
-                    && other.shares > Decimal::ZERO
-                    && (other.token_id == partner_token || other.direction != pos.direction)
-            });
-            if already_paired {
+            let naked_shares = self.naked_shares_for_position(&pos).trunc();
+            if naked_shares < Decimal::ONE {
                 continue;
             }
             let has_active_exit = self
@@ -1574,7 +1624,7 @@ impl Core {
                 }
                 // Tolerate < 1 share truncation delta (integer-share venues)
                 // so a truncated resting maker never triggers a 15ms cancel loop.
-                let size_changed = (cur_sz - pos.shares).abs() >= Decimal::ONE;
+                let size_changed = (cur_sz - naked_shares).abs() >= Decimal::ONE;
                 let price_moved = (cur_px - target_px).abs() >= min_reprice_delta;
                 if (!size_changed && !price_moved)
                     || now_ms.saturating_sub(submitted_at) < REPRICE_DEBOUNCE_MS
@@ -1591,7 +1641,7 @@ impl Core {
                 }
             }
 
-            let hedge_size = pos.shares.trunc();
+            let hedge_size = naked_shares;
             if hedge_size < Decimal::ONE {
                 continue;
             }
@@ -3478,5 +3528,108 @@ mod hedge_exit_tests {
             jobs.is_empty(),
             "post-expiry strategy exit intent must produce zero ExitJobs"
         );
+    }
+
+    #[test]
+    fn partial_opposite_fill_does_not_suppress_stoploss_on_naked_shares() {
+        let mut core = make_dry_core_with_balance(dec!(500), true);
+        let up_id = seed_open_up_position(&mut core, dec!(113));
+        // Simulate a partial 31.59-share opposite-leg fill (e.g. partial Maker
+        // fill leaving 81.41 naked UP shares uncovered).
+        let dn_pos = core.positions.open(
+            OpenParams {
+                strategy: "trend_follow".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Down,
+                token_id: "tok_dn".into(),
+                condition_id: "cond_btc_5m".into(),
+                entry_price: dec!(0.40),
+                was_maker: true,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_up".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            2_000,
+        );
+        core.positions.apply_entry_fill(
+            &dn_pos.id,
+            dec!(31.59),
+            dec!(0.40),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        );
+
+        let up_open = core
+            .positions
+            .open_positions()
+            .iter()
+            .find(|p| p.id == up_id)
+            .cloned()
+            .expect("up position open");
+        let dn_open = core
+            .positions
+            .open_positions()
+            .iter()
+            .find(|p| p.id == dn_pos.id)
+            .cloned()
+            .expect("down position open");
+
+        // Dominant UP leg still has 81 naked shares -> MUST NOT be treated as paired!
+        assert!(!core.is_already_paired_hedge_exit_position(&up_open));
+        assert_eq!(core.partial_naked_close_shares(&up_open), Some(dec!(81)));
+        // Smaller DOWN leg is fully covered by UP -> MUST stay protected as paired!
+        assert!(core.is_already_paired_hedge_exit_position(&dn_open));
+        assert_eq!(core.partial_naked_close_shares(&dn_open), Some(dec!(0)));
+
+        // A StopLoss hedge order for UP must cover strictly the 81 naked shares.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.10), dec!(200))],
+            vec![(dec!(0.18), dec!(200))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.78), dec!(200))],
+            vec![(dec!(0.80), dec!(200))],
+            10_000,
+        );
+        let job = make_stop_job(&up_id);
+        let req = core
+            .try_build_hedge_exit_order(&job, dec!(113), 10_000)
+            .expect("partial opposite fill must still allow StopLoss hedge on naked remainder");
+        assert_eq!(req.token_id, "tok_dn");
+        assert_eq!(req.size, dec!(81));
+
+        // Strategy thesis_death intent on UP must carry close_shares = Some(81)
+        // and produce zero jobs on fully-covered DOWN.
+        let mut has_job = HashSet::new();
+        let jobs = core.exit_jobs_from_strategy_intents(
+            vec![
+                crate::strategies::StrategyExitIntent {
+                    token_id: "tok_up".into(),
+                    reason: "thesis_death_exit".into(),
+                    use_maker: false,
+                    exit_price: None,
+                    account_id: "default".into(),
+                },
+                crate::strategies::StrategyExitIntent {
+                    token_id: "tok_dn".into(),
+                    reason: "thesis_death_exit".into(),
+                    use_maker: false,
+                    exit_price: None,
+                    account_id: "default".into(),
+                },
+            ],
+            &mut has_job,
+            10_000,
+        );
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].token, "tok_up");
+        assert_eq!(jobs[0].close_shares, Some(dec!(81)));
     }
 }

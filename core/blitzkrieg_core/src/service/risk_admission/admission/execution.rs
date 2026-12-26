@@ -671,6 +671,15 @@ impl Core {
                     // E-VA: the virtual hold goes with it.
                     self.virtual_release_order(&order);
                 }
+                // Release pending token reservation so a single inflight taker
+                // kill does not lock out retries for the rest of the round.
+                if let Some(engine) = self.engine.as_mut() {
+                    engine.release_pending_token_for_strategy(
+                        order.account_id.as_str(),
+                        &order.strategy,
+                        &order.token_id,
+                    );
+                }
                 // RFC 568 阶段一：死亡事实（in-flight taker 被杀）喂配对簿。
                 self.pair_on_order_event(&order.internal_key, Decimal::ZERO, true);
                 let err = CoreError::new(CoreErrorCode::WouldCross, msg);

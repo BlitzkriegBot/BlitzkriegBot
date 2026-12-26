@@ -1365,6 +1365,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
             "obi_pressure_5m_passive_maker",
             "mined_panic_flight_winner_g1_1",
             "sol_xrp_late_confirm_taker",
+            "mid_reversion_5m_taker",
             "thin_book_spread_5m_maker",
         ]
     );
@@ -1738,6 +1739,7 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
             "mined_panic_flight_winner_g1_1",
             "sol_xrp_late_confirm_taker",
             "btc_vol_breakout_5m_taker",
+            "mid_reversion_5m_taker",
             "thin_book_spread_5m_maker",
         ]
     );

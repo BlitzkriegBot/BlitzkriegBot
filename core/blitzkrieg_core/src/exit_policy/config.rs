@@ -261,7 +261,7 @@ pub const DEFAULT_HEDGE_EXIT_PROFIT_LOCK_MIN_EDGE: Decimal = dec!(0.002);
 /// global `hedge_exit_enabled`, near-settlement lock (`>= 0.85`), and
 /// `bk_thesis_death` / `holder_stop_pct` downside protection intact.
 pub fn profit_hedge_maker_thresholds(strategy: &str) -> (Decimal, Decimal, Decimal) {
-    if strategy == "reversion_fade_5m_maker" {
+    if strategy == "reversion_fade_5m_maker" || strategy == "mid_reversion_5m_taker" {
         (dec!(120), dec!(65), dec!(15))
     } else if strategy == "obi_pressure_5m_maker" {
         (dec!(40), dec!(20), dec!(6))

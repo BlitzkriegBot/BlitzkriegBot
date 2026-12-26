@@ -2492,7 +2492,9 @@ impl Core {
                 // lagged BS spot fair-value while falling knives look like a
                 // huge positive edge; keep `kelly_scale` neutral (`1.0x`) so
                 // stabilized winners are never throttled smaller than falling knives.
-                kelly_scale = if strategy_name == "reversion_fade_5m_maker" {
+                kelly_scale = if strategy_name == "reversion_fade_5m_maker"
+                    || strategy_name == "mid_reversion_5m_taker"
+                {
                     Decimal::ONE
                 } else if raw_kelly <= Decimal::ZERO {
                     raw_kelly_non_positive = true;

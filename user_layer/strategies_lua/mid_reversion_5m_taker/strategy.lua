@@ -1,5 +1,5 @@
--- mid_reversion_5m_taker — High-Volatility Chop Mid-Band Mean-Reversion 5m Maker.
--- Regime: ChopWhipsaw / Balanced / VolSqueeze / Divergence (70-255s Left, 0.34-0.56, 0% Maker + A+B < 1.00 profit-hedge merge).
+-- mid_reversion_5m_taker — High-Volatility Chop Mid-Band Mean-Reversion 5m Taker.
+-- Regime: ChopWhipsaw / Balanced / VolSqueeze / Divergence (70-255s Left, 0.34-0.48, confirmed-rebound Taker + A+B < 1.00 profit-hedge merge).
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -166,7 +166,7 @@ end
 -- END common/decimal.lua
 
 -- THESIS DEATH DECLARATION
---   entry thesis : high-vol chop overshoot into 0.34-0.56 mid-band (drop25 >= 0.07, rebound25 >= 0.01) while spot has not broken out against the leg (s_open >= -12 bps)
+--   entry thesis : high-vol chop overshoot into 0.34-0.48 mid-band (drop25 >= 0.08, rebound25 >= 0.04) while spot has not broken out against the leg (s_open >= -6 bps, sr15 >= +3 bps)
 --   death cond 1 : underlying spot breaks out <= -18 bps against held leg with >= 35s remaining
 --   enforcement  : cuts early before full settlement loss when chop transitions into a one-way breakout
 
@@ -317,8 +317,8 @@ function bk_evaluate()
     if now_ms <= 0 then return out end
 
     local params = bk.params() or {}
-    local min_px = num_param(params, "min_px", 0.36)
-    local max_px = num_param(params, "max_px", 0.55)
+    local min_px = num_param(params, "min_px", 0.34)
+    local max_px = num_param(params, "max_px", 0.48)
     local min_tl = int_param_num(params, "min_time_left", 70)
     local max_tl = int_param_num(params, "max_time_left", 255)
     local min_drop = num_param(params, "min_drop", 0.08)

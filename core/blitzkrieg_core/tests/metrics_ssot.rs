@@ -232,6 +232,8 @@ fn three_exits_report_the_same_win_rate_bit_for_bit() {
             entry_price: c.entry_price,
             net_pnl_usd: c.net_pnl_usd,
             net_pnl_pct: c.net_pnl_pct,
+            entry_time_ms: 0,
+            exit_time_ms: 0,
             regime: "none".into(),
         })
         .collect();
@@ -351,6 +353,8 @@ fn all_flat_corpus_is_unknown_zero_on_every_exit_not_a_loss_rate() {
             entry_price: c.entry_price,
             net_pnl_usd: c.net_pnl_usd,
             net_pnl_pct: c.net_pnl_pct,
+            entry_time_ms: 0,
+            exit_time_ms: 0,
             regime: "none".into(),
         })
         .collect();

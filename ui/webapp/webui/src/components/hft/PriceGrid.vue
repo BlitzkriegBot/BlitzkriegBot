@@ -162,8 +162,19 @@ function unreliableTitle(): string {
     <div
       v-for="m in visiblePrices"
       :key="priceCardId(m.asset, m.durationSec)"
-      class="glass card-pad flex h-[142px] flex-col justify-between overflow-hidden transition-transform duration-200 hover:-translate-y-0.5"
+      class="glass card-pad relative flex h-[146px] flex-col justify-between overflow-hidden transition-transform duration-200 hover:-translate-y-0.5"
     >
+      <!-- UP/DOWN probability hairline across the card top (matches round countdown card) -->
+      <div class="pointer-events-none absolute inset-x-0 top-0 flex h-[2px]">
+        <template v-if="!quoteUnreliable(m)">
+          <div
+            class="h-full bg-up/80 transition-[width] duration-300"
+            :style="{ width: `${upBarPct(m)}%` }"
+          />
+          <div class="h-full flex-1 bg-down/80" />
+        </template>
+        <div v-else class="h-full w-full bg-gold/40" />
+      </div>
       <div class="flex h-6 shrink-0 items-center justify-between gap-2">
         <span class="flex min-w-0 items-center gap-1.5">
           <span class="truncate text-[13px] font-bold tracking-wide">{{ priceCardId(m.asset, m.durationSec) }}</span>
@@ -232,16 +243,6 @@ function unreliableTitle(): string {
             <span v-else class="truncate">{{ centsText(m, 'down') }}</span>
           </div>
         </div>
-      </div>
-      <div class="flex h-1 shrink-0 overflow-hidden rounded-full bg-border/60">
-        <template v-if="!quoteUnreliable(m)">
-          <div
-            class="h-full bg-up/75 transition-[width] duration-300"
-            :style="{ width: `${upBarPct(m)}%` }"
-          />
-          <div class="h-full flex-1 bg-down/75" />
-        </template>
-        <div v-else class="h-full w-full bg-gold/25" />
       </div>
     </div>
   </div>

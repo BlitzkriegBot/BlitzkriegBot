@@ -141,6 +141,19 @@ pub struct ExitConfig {
     /// proceeds are at least as good (or held-leg bid depth is hollow) and free
     /// cash covers the opposite leg.
     pub hedge_exit_enabled: bool,
+    /// Maker-first stop hedge (default `1500` ms, `<= 0` = off): when an
+    /// emergency stop (`StopLoss`, `ThesisDeathExit`, `ForceExit`) routes to the
+    /// opposite-leg hedge BUY, rest a 0%-fee post-only maker first and cross as
+    /// a taker only after this many ms without a fill. The wait is also cut
+    /// short (immediate taker) on an adverse move
+    /// ([`Self::hedge_stop_maker_adverse`]) or when the round is about to enter
+    /// the no-hedge window, so the stop is never delayed past that bound.
+    pub hedge_stop_maker_timeout_ms: i64,
+    /// Adverse-move bound for the maker-first stop hedge (USD, default `0.02`,
+    /// `<= 0` = off): while the maker rests, an immediate taker escalation
+    /// fires when the held leg's best bid has fallen, or the opposite leg's
+    /// best ask has risen, by at least this much since the maker was placed.
+    pub hedge_stop_maker_adverse: Decimal,
 }
 
 /// The one "how long may a quote still speak for the market" budget the two
@@ -433,6 +446,8 @@ impl Default for ExitConfig {
             // routing to whichever yields higher net proceeds (or hedging when bids
             // are hollow). Operators can still toggle it hot via `risk.setExit`.
             hedge_exit_enabled: true,
+            hedge_stop_maker_timeout_ms: 1_500,
+            hedge_stop_maker_adverse: dec!(0.02),
         }
     }
 }

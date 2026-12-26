@@ -214,6 +214,12 @@ pub struct Core {
     /// Per-position cooldown timestamp (ms) throttling `exit-hedge-maker:`
     /// cancel/replace cycles to prevent sub-second venue cancel-rate storms.
     hedge_exit_maker_cooldown_ms: std::collections::HashMap<String, i64>,
+    /// Maker-first stop hedge: per-position record of the one maker wait a
+    /// stop gets (start time + the books it started against). Present = the
+    /// wait was already granted, so a vanished maker escalates to taker
+    /// instead of being re-quoted.
+    hedge_stop_maker_started:
+        std::collections::HashMap<String, risk_admission::HedgeStopMakerStart>,
     /// Entry-rejection tuples already logged (same 2026-11-08 find, entry
     /// side): while a gate holds (loss breaker, capacity, …) the strategy
     /// re-emits candidates every tick and the identical INFO line ran at

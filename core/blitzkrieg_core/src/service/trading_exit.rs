@@ -462,6 +462,42 @@ impl Core {
             current.hedge_exit_enabled,
             patch.hedge_exit_enabled,
         );
+        if let Some(ms) = patch.hedge_stop_maker_timeout_ms {
+            if ms > 60_000 {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "hedgeStopMakerTimeoutMs must be <= 60000 (<= 0 = off), got {ms}; nothing was applied"
+                    ),
+                ));
+            }
+            if ms != current.hedge_stop_maker_timeout_ms {
+                changes.push(ExitSetChange {
+                    field: "hedgeStopMakerTimeoutMs",
+                    from: current.hedge_stop_maker_timeout_ms.to_string(),
+                    to: ms.to_string(),
+                    effect: "live",
+                });
+            }
+        }
+        if let Some(v) = patch.hedge_stop_maker_adverse {
+            if v > Decimal::ONE {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "hedgeStopMakerAdverse must be <= 1 (<= 0 = off), got {v}; nothing was applied"
+                    ),
+                ));
+            }
+            if v != current.hedge_stop_maker_adverse {
+                changes.push(ExitSetChange {
+                    field: "hedgeStopMakerAdverse",
+                    from: current.hedge_stop_maker_adverse.to_string(),
+                    to: v.to_string(),
+                    effect: "live",
+                });
+            }
+        }
         if reset_defaults {
             changes.retain(|c| c.from != c.to);
             if changes.is_empty() {

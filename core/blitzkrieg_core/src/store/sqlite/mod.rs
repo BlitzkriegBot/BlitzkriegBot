@@ -537,6 +537,16 @@ impl SqliteStore {
                         exit.hedge_exit_enabled = v;
                     }
                 }
+                "hedgeStopMakerTimeoutMs" => {
+                    if let Ok(v) = raw.parse::<i64>() {
+                        exit.hedge_stop_maker_timeout_ms = v;
+                    }
+                }
+                "hedgeStopMakerAdverse" => {
+                    if let Ok(v) = raw.parse::<rust_decimal::Decimal>() {
+                        exit.hedge_stop_maker_adverse = v;
+                    }
+                }
                 other => {
                     tracing::warn!(
                         account = %account_id,

@@ -1362,6 +1362,14 @@ pub enum Event {
         net_pnl_pct: Decimal,
         #[serde(with = "crate::decimal", rename = "dailyPnlUsd")]
         daily_pnl_usd: Decimal,
+        /// Close instants (ms since epoch) — the per-day reconciliation
+        /// export buckets a closed trade by its exit day, and the entry day
+        /// rides along so a position that spans midnight is still readable
+        /// as one fact with two timestamps.
+        #[serde(rename = "entryTimeMs")]
+        entry_time_ms: i64,
+        #[serde(rename = "exitTimeMs")]
+        exit_time_ms: i64,
     },
     RiskAlert {
         code: CoreErrorCode,

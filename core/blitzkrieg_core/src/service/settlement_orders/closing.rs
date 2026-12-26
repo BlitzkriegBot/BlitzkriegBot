@@ -54,8 +54,6 @@ impl Core {
             }
             // Keep line alignment for store-layer-check baseline below.
             //
-            //
-            //
         }
         // Per-strategy accounting (P-1.1): session realized PnL + fee totals,
         // keyed (strategy, account) so the panel's per-account slice sums ONLY
@@ -95,6 +93,8 @@ impl Core {
             net_pnl_usd: closed.net_pnl_usd,
             net_pnl_pct: closed.net_pnl_pct,
             daily_pnl_usd: daily_pnl,
+            entry_time_ms: closed.entered_at_ms,
+            exit_time_ms: closed.exited_at_ms,
         });
         if !self.replay_sched() {
             let venue = self

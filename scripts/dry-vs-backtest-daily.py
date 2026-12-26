@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Daily DRY-vs-backtest reconciliation export (read-only).
 
-Reads the kernel's durable SQLite trade book (``data/blitzkrieg.sqlite``)
-for the DRY mode rows, reads one ``blitzkrieg-core --backtest`` report JSON,
+Reads the kernel's durable SQLite trade book (``data/blitzkrieg.sqlite``,
+tables ``trades`` + ``trades_archive``) for the DRY mode rows, reads one ``blitzkrieg-core --backtest`` report JSON,
 folds both sides to POSITION-level statistics — Merge 双腿按 conditionId 合并
 求和，同一双腿绝不单独计为一笔仓位 — and writes a per-day comparison
 (WR / PF / Net / MaxDD) to ``dev/audit/daily-dry-vs-backtest.md``.
@@ -113,16 +113,47 @@ def by_day(positions: list[dict]) -> dict[int, list[dict]]:
 
 
 def read_dry_legs(db_path: Path, mode: str, tz_hours: int) -> list[dict]:
+    """Read DRY closes from ``trades`` AND ``trades_archive``.
+
+    An account trade-history reset moves every row of that account from
+    ``trades`` to ``trades_archive`` (same columns plus archive metadata) and
+    deletes the originals, so the archive holds closes that are no longer in
+    ``trades``. Rows are de-duplicated on the trade identity
+    (account_id, id, exit_time); the live ``trades`` row wins, and among
+    archive generations the most recently archived one wins.
+    """
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         rows = con.execute(
-            "SELECT exit_time, payload_json FROM trades WHERE mode = ? ORDER BY exit_time",
+            "SELECT account_id, id, exit_time, payload_json, 0 AS archived_at_ms "
+            "FROM trades WHERE mode = ?",
             (mode,),
         ).fetchall()
+        has_archive = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trades_archive'"
+        ).fetchone()
+        if has_archive:
+            rows += con.execute(
+                "SELECT account_id, id, exit_time, payload_json, archived_at_ms "
+                "FROM trades_archive WHERE mode = ?",
+                (mode,),
+            ).fetchall()
     finally:
         con.close()
+    # live rows (archived_at_ms = 0) first, then archive rows newest-first,
+    # so the first row seen per identity is the one kept.
+    rows.sort(key=lambda r: (r[4] != 0, -r[4]))
+    seen: set[tuple[str, str, int]] = set()
+    unique = []
+    for account_id, trade_id, exit_time, payload, _archived_at in rows:
+        key = (account_id, trade_id, exit_time)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append((exit_time, payload))
+    unique.sort(key=lambda r: r[0])
     legs: list[dict] = []
-    for exit_time, payload in rows:
+    for exit_time, payload in unique:
         try:
             p = json.loads(payload)
         except json.JSONDecodeError as exc:
@@ -294,7 +325,7 @@ def render(
     lines.append("- 仓位级口径：同一 conditionId 的双腿（含 Merge 对冲腿）合并求和后计为一笔仓位；单腿盈亏不进入统计。")
     lines.append("- MaxDD 为已实现权益曲线的峰谷回撤（未持仓浮亏不计）。")
     lines.append("- DRY 实时侧走内核真实撮合（fill model 见内核启动日志）；回测侧以报告自带的 fill/fee 坐标为准，两侧坐标系差异需在复核时人工标注。")
-    lines.append("- 本导出只读 SQLite（ro 模式），不改任何账本；落库路径为内核 StoreApi trade log（trades 表 mode 列分账）。")
+    lines.append("- 本导出只读 SQLite（ro 模式），不改任何账本；落库路径为内核 StoreApi trade log（trades 与 trades_archive 两表按 mode 列分账，按 account_id/id/exit_time 去重）。")
     lines.append("- 建议每日复核节奏：收盘后先跑当日语料回测生成报告，再执行本导出，最后阅读 Delta 表。")
     lines.append("")
     return "\n".join(lines)

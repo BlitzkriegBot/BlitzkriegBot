@@ -333,6 +333,8 @@ impl EventBacktester {
                     entry_price,
                     net_pnl_usd,
                     net_pnl_pct,
+                    entry_time_ms,
+                    exit_time_ms,
                     ..
                 } => {
                     let regime = self.regime_of(&token_id);
@@ -347,6 +349,8 @@ impl EventBacktester {
                         entry_price,
                         net_pnl_usd,
                         net_pnl_pct,
+                        entry_time_ms,
+                        exit_time_ms,
                         regime,
                     });
                 }

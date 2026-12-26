@@ -250,6 +250,13 @@ pub struct TradeLine {
     pub net_pnl_usd: Decimal,
     #[serde(with = "crate::decimal")]
     pub net_pnl_pct: Decimal,
+    /// Close instants (ms since epoch), mirrored from the close event: the
+    /// daily dry-vs-backtest reconciliation buckets a position by its exit
+    /// day, so the serialized report must carry the timestamps the SQLite
+    /// book already carries. Older reports lack the fields; readers treat a
+    /// missing timestamp as "whole-window aggregate only".
+    pub entry_time_ms: i64,
+    pub exit_time_ms: i64,
     /// #862: the token's MarketRegime state (`range`/`trendUp`/`trendDown`/
     /// `volatile`, the strategy_logic reference definition fed the token's own
     /// mid path) at the close — the one regime label a reconciliation bucket

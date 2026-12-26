@@ -1326,6 +1326,8 @@ fn trade_stats_drawdown_uses_initial_equity_and_decouples_usd_from_pct() {
         entry_price: dec!(0.50),
         net_pnl_usd: pnl,
         net_pnl_pct: Decimal::ZERO,
+        entry_time_ms: 0,
+        exit_time_ms: 0,
         regime: "range".into(),
     };
 

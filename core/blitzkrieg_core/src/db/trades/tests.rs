@@ -128,6 +128,68 @@ fn dry_and_live_books_do_not_mix() {
 }
 
 #[test]
+fn merge_legs_read_back_bucketable_by_exit_day_and_condition() {
+    // The daily dry-vs-backtest export folds the DRY book by
+    // (exit day, conditionId): both legs of ONE merged pair must read back
+    // in the same day bucket carrying the merge exit reason, a next-day
+    // close must land in its own bucket, and none of it may reach the live
+    // book that shares the database file.
+    const DAY_MS: i64 = 86_400_000;
+    let db = TempDb::new();
+    let dry = log(&db, Mode::Dry);
+    let live = log(&db, Mode::Live);
+
+    let mut leg_a = close("hft-1", DAY_MS + 65_000, dec!(1.92));
+    leg_a.condition_id = "cond-merge".into();
+    leg_a.exit_reason = "merge".into();
+    let mut leg_b = close("hft-2", DAY_MS + 65_003, dec!(-23.18));
+    leg_b.condition_id = "cond-merge".into();
+    leg_b.exit_reason = "merge".into();
+    let mut next_day = close("hft-3", 2 * DAY_MS + 65_000, dec!(0.5));
+    next_day.condition_id = "cond-next".into();
+
+    append(&dry, &leg_a).unwrap();
+    append(&dry, &leg_b).unwrap();
+    append(&dry, &next_day).unwrap();
+
+    let rows = dry
+        .load_trades(
+            TradeScope::AllAccounts,
+            0,
+            std::num::NonZeroU32::new(u32::MAX).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+
+    let mut groups: std::collections::HashMap<(i64, String), Vec<&TradeRecord>> =
+        std::collections::HashMap::new();
+    for r in &rows {
+        groups
+            .entry((r.exit_time / DAY_MS, r.condition_id.clone()))
+            .or_default()
+            .push(r);
+    }
+    assert_eq!(groups.len(), 2, "two positions across two days");
+    let day1 = &groups[&(1, "cond-merge".to_string())];
+    assert_eq!(day1.len(), 2, "one merged position = two legs");
+    assert!(day1.iter().all(|r| r.exit_reason == "merge"));
+    let day2 = &groups[&(2, "cond-next".to_string())];
+    assert_eq!(day2.len(), 1);
+
+    let live_rows = live
+        .load_trades(
+            TradeScope::AllAccounts,
+            0,
+            std::num::NonZeroU32::new(u32::MAX).unwrap(),
+        )
+        .unwrap();
+    assert!(
+        live_rows.is_empty(),
+        "a dry close must never surface in the live book"
+    );
+}
+
+#[test]
 fn the_same_close_cannot_be_appended_twice() {
     let db = TempDb::new();
     let l = log(&db, Mode::Dry);

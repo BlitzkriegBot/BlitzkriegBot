@@ -44,6 +44,37 @@ pub fn load_canonical_baseline() -> Result<CanonicalBaseline, String> {
         .map_err(|e| format!("canonical_baseline.json parse failed: {e}"))
 }
 
+/// The per-entry sizing triple every execution surface must agree on.
+///
+/// Single source of truth: the embedded baseline's `default_settings`. A new
+/// account's persisted sizing (`account.create`), the seeded default account
+/// and an offline replay run with `--canonical-sizing` all read it from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanonicalSizing {
+    pub size_pct: rust_decimal::Decimal,
+    pub min_shares: rust_decimal::Decimal,
+    pub max_shares: rust_decimal::Decimal,
+}
+
+/// Parse `BK_SIZE_PCT` / `engine.min_shares` / `engine.max_shares` out of the
+/// embedded baseline; a missing or malformed key is an error, never a default.
+pub fn canonical_sizing() -> Result<CanonicalSizing, String> {
+    let b = load_canonical_baseline()?;
+    let get = |key: &str| -> Result<rust_decimal::Decimal, String> {
+        b.default_settings
+            .get(key)
+            .ok_or_else(|| format!("canonical baseline lacks default_settings.{key}"))?
+            .trim()
+            .parse::<rust_decimal::Decimal>()
+            .map_err(|e| format!("canonical baseline default_settings.{key} invalid: {e}"))
+    };
+    Ok(CanonicalSizing {
+        size_pct: get("BK_SIZE_PCT")?,
+        min_shares: get("engine.min_shares")?,
+        max_shares: get("engine.max_shares")?,
+    })
+}
+
 /// Merge canonical execution-friction priors into `existing` for any strategy
 /// that is absent or has fewer samples than the canonical baseline.
 pub fn merge_friction_state(
@@ -207,6 +238,14 @@ mod tests {
                 .map(String::as_str),
             Some("true")
         );
+    }
+
+    #[test]
+    fn canonical_sizing_reads_the_embedded_baseline_defaults() {
+        let s = canonical_sizing().expect("embedded baseline carries the sizing triple");
+        assert_eq!(s.size_pct, dec!(25));
+        assert_eq!(s.min_shares, dec!(5));
+        assert_eq!(s.max_shares, dec!(100000));
     }
 
     #[test]

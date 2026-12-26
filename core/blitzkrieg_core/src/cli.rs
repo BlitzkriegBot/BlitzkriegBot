@@ -711,6 +711,14 @@ pub const FLAGS: &[FlagSpec] = &[
          without --backtest is refused).",
     ),
     flag(
+        "--canonical-sizing",
+        "",
+        "Replay-only: take --size-pct / --min-shares / --max-shares from the \
+         canonical baseline (the triple a new live account is seeded with) when \
+         not given explicitly, so a replay sizes like the account it models \
+         (asking for it without --backtest is refused).",
+    ),
+    flag(
         "--backtest-fast",
         "",
         "Replay-only: gate the per-tick maintenance work a frozen book makes \

@@ -131,6 +131,9 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
     let mut fee_model: Option<blitzkrieg_core::exit_policy::FeeSchedule> = None;
     // Replay-only maker-rebate model (see `Args::maker_rebate`).
     let mut maker_rebate = false;
+    // Replay-only: take size_pct / min_shares / max_shares from the canonical
+    // baseline (the single source the live accounts are seeded from).
+    let mut canonical_sizing = false;
     // Replay maintenance-gating fast path (see `Args::backtest_fast`).
     let mut backtest_fast = false;
     // Replay-only Smart Routing (see `Args::auto_route`).
@@ -733,6 +736,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
             // Maker-rebate model: a flag, no value. Replay-only like
             // --backtest-fast (refused below, same shape).
             "--maker-rebate" => maker_rebate = true,
+            "--canonical-sizing" => canonical_sizing = true,
             // #228: the fallback REFUSES. It used to print
             // `ignoring unknown argument: <flag>` and start the core anyway,
             // which turned a misspelled `--readonly` into a write-mode boot and a
@@ -1037,6 +1041,19 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
     // bound that is only in the source is not a bound anyone can verify against
     // the account it runs on. `size_pct` also changes ORDER SIZES, so the boot
     // log has to say whether the absolute path or the equity path is in force.
+    if canonical_sizing {
+        match blitzkrieg_core::canonical_baseline::canonical_sizing() {
+            Ok(c) => {
+                size_pct.get_or_insert(c.size_pct);
+                min_shares.get_or_insert(c.min_shares);
+                max_shares.get_or_insert(c.max_shares);
+            }
+            Err(e) => {
+                eprintln!("blitzkrieg-core: --canonical-sizing: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
     let size_pct = pick(
         None,
         size_pct,
@@ -1438,6 +1455,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         verify_latency_ms,
         fee_model,
         maker_rebate,
+        canonical_sizing,
         backtest_fast,
         auto_route,
         regime_eval,

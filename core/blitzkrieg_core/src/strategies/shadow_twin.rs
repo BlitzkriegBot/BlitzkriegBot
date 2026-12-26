@@ -1923,17 +1923,17 @@ mod tests {
         let mut rp = TwinReplay::new(
             Box::new(MakerStubStrategy {
                 token: "t".to_string(),
-                bid: dec!(0.85),
+                bid: dec!(0.83),
             }),
             &ExitConfig::default(),
         );
         rp.set_smart_route_taker_upgrade(true);
 
-        // Narrow spread (0.85/0.86) and price >= 0.80 -> mirrors live Smart-Route Taker fill immediately.
+        // Narrow spread (0.83/0.84) and price >= 0.80 (<= 0.85 early cap) -> mirrors live Smart-Route Taker fill immediately.
         rp.on_tick(&tick_ctx(
             std::slice::from_ref(&m),
             "t",
-            &book(&[(0.85, 100)], &[(0.86, 100)]),
+            &book(&[(0.83, 100)], &[(0.84, 100)]),
             1,
             90,
             1_000,

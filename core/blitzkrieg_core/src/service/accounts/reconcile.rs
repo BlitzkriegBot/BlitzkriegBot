@@ -986,10 +986,15 @@ impl Core {
             .positions
             .apply_exit_fill(&position_id, size, t.price, fee_usd, role, Decimal::ZERO)
             .unwrap_or(Decimal::ZERO);
-        if remaining < Decimal::new(1, 2) {
+        if remaining < blitzkrieg_market_api::unified_execution::BINARY_CONTRACT_SHARE_STEP {
+            let close_px = if remaining > Decimal::ZERO {
+                Decimal::ZERO
+            } else {
+                t.price
+            };
             if let Some(closed) = self.positions.close(
                 &position_id,
-                t.price,
+                close_px,
                 ExitReason::Manual,
                 t.maker == Some(true),
                 now_ms,

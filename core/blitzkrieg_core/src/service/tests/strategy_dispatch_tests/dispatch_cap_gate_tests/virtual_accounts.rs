@@ -307,9 +307,9 @@ fn virtual_release_is_fill_proportional() {
     let acct = blitzkrieg_market_api::DEFAULT_ACCOUNT_ID;
     assert_eq!(c.virtual_used(acct, "pair_dip"), dec!(4.40));
 
-    // Fill PART of the 10 resting shares via a crossing book. The identity
-    // fill model takes min(remaining, crossing depth) — the ask depth of
-    // 1.2 fills exactly 1.2 shares, the rest keeps resting.
+    // Fill PART of the 10 resting shares via a crossing book. Under whole-share
+    // enforcement, ask depth of 1.2 fills exactly 1 whole share (1 x 0.44 = 0.44
+    // released, 3.96 still outstanding), and the rest keeps resting.
     c.book_snapshot(
         "btc_up",
         vec![(dec!(0.42), dec!(1))],
@@ -320,15 +320,15 @@ fn virtual_release_is_fill_proportional() {
     let released = dec!(4.40) - used_after;
     assert_eq!(
         used_after,
-        dec!(3.872),
-        "release = 1.2 x 0.44 exactly: {released}"
+        dec!(3.96),
+        "release = 1 x 0.44 exactly: {released}"
     );
     assert!(
         c.positions()
             .open_positions()
             .iter()
-            .any(|p| p.shares == dec!(1.2)),
-        "the 1.2 filled shares are position occupancy"
+            .any(|p| p.shares == dec!(1)),
+        "the 1 whole filled share is position occupancy"
     );
 }
 

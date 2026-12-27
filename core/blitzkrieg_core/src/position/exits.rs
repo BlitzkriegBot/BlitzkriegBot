@@ -722,6 +722,88 @@ impl PositionManager {
                     // reaches review instead of dying in memory.
                     withheld.push(held_exit(Some(d.reason)));
                 }
+            } else if priceable
+                && pos_cfg.partial_stop_enabled
+                && hold_sec >= pos_cfg.exit_grace_sec
+                && !(pos_cfg.force_exit_sec <= 0 && time_left_sec <= 0)
+            {
+                let stop_pct = if pos_cfg.simple_exit_enabled {
+                    let mut s = effective_stop_pct(pos_cfg.stop_loss_pct, time_left_sec, pos_cfg);
+                    if s > Decimal::ZERO
+                        && let Some(hi_cap) =
+                            crate::exit_policy::high_price_entry_stop_cap(pos.entry_price)
+                    {
+                        s = s.min(hi_cap);
+                    }
+                    if let Some(whipsaw_cap) = crate::exit_policy::WhipsawExitMode::active()
+                        .stop_cap_pct(pos.state.whipsaw_rebounds)
+                    {
+                        s = if s > Decimal::ZERO {
+                            s.min(whipsaw_cap)
+                        } else {
+                            whipsaw_cap
+                        };
+                    }
+                    s
+                } else {
+                    let base_stop = if pos_cfg.tight_stop_enabled {
+                        pos_cfg.tight_stop_pct.min(pos_cfg.stop_loss_pct)
+                    } else {
+                        pos_cfg.stop_loss_pct
+                    };
+                    effective_stop_pct(base_stop, time_left_sec, pos_cfg)
+                };
+                if stop_pct > Decimal::ZERO
+                    && !crate::exit_policy::conditional_stop_blocked(
+                        pos_cfg,
+                        time_left_sec,
+                        book.as_ref()
+                            .map(|b| b as &dyn crate::exit_policy::BookScalarView),
+                    )
+                {
+                    let judge_px = stop_reference.map(|r| r.price).unwrap_or(exit_price);
+                    let pnl = pnl_pct(judge_px, pos.entry_price);
+                    let (target_tier, close_ratio) = if pnl
+                        <= -(stop_pct * crate::exit_policy::PARTIAL_STOP_TIER2_TRIGGER_FRAC)
+                    {
+                        (2u8, crate::exit_policy::PARTIAL_STOP_TIER2_CLOSE_RATIO)
+                    } else if pnl
+                        <= -(stop_pct * crate::exit_policy::PARTIAL_STOP_TIER1_TRIGGER_FRAC)
+                    {
+                        (1u8, crate::exit_policy::PARTIAL_STOP_TIER1_CLOSE_RATIO)
+                    } else {
+                        (0u8, Decimal::ZERO)
+                    };
+                    let done_tier = self
+                        .partial_stop_tier_done
+                        .get(&pos.id)
+                        .copied()
+                        .unwrap_or(0);
+                    if target_tier > done_tier {
+                        let tranche = floor_to_grid(pos.shares * close_ratio);
+                        if tranche >= share_grid() && (pos.shares - tranche) >= share_grid() {
+                            self.partial_stop_tier_done
+                                .insert(pos.id.clone(), target_tier);
+                            tracing::info!(
+                                position = %pos.id,
+                                token = %pos.token_id,
+                                tier = target_tier,
+                                pnl_pct = %pnl,
+                                stop_pct = %stop_pct,
+                                close_shares = %tranche,
+                                remaining_shares = %(pos.shares - tranche),
+                                "multi-tier smart partial stop-loss triggered"
+                            );
+                            out.push(ExitRequest {
+                                position_id: pos.id.clone(),
+                                reason: ExitReason::StopLoss,
+                                exit_price,
+                                use_maker: false,
+                                close_shares: Some(tranche),
+                            });
+                        }
+                    }
+                }
             } else if escalated {
                 // #268 item 2: no rule fired, but this position has not been
                 // priceable for longer than the data budget repeated N times.
@@ -1013,6 +1095,7 @@ mod heavy_position_stop_tests {
                 holder_stop_pct: dec!(80),
                 floor_stop_price: Decimal::ZERO,
                 exit_grace_sec: 15,
+                partial_stop_enabled: false,
                 ..Default::default()
             },
             ..Default::default()
@@ -1068,5 +1151,127 @@ mod heavy_position_stop_tests {
         );
         assert_eq!(reqs2[0].position_id, p_doge.id);
         assert_eq!(reqs2[0].reason, ExitReason::StopLoss);
+    }
+
+    #[test]
+    fn multi_tier_smart_partial_stop_loss_trims_whole_shares_then_full_stops() {
+        let mut pm = PositionManager::new(PositionConfig {
+            exit: ExitConfig {
+                holder_stop_pct: dec!(60),
+                floor_stop_price: Decimal::ZERO,
+                exit_grace_sec: 5,
+                partial_stop_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        pm.set_holder_stop_overrides([("holder".into(), dec!(60))].into_iter().collect());
+
+        // 10 whole shares @ 0.50, effective stop_pct = 60%:
+        //   Tier 1: -30% (bid <= 0.35) -> trim floor(10 * 0.30) = 3 shares (7 left)
+        //   Tier 2: -45% (bid <= 0.275) -> trim floor(7 * 0.50) = 3 shares (4 left)
+        //   Tier 3: -60% (bid <= 0.20) -> full stop (close_shares: None)
+        let pos = open_holder(&mut pm, "BTC", dec!(0.50), dec!(10), 0);
+
+        // -20% (0.40): below Tier 1 threshold -> no exit.
+        let r0 = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.40), dec!(0.42), 10_000)),
+            10_000,
+        );
+        assert!(r0.is_empty());
+        assert!(!pm.has_partial_stop_fired(&pos.id));
+
+        // -30% (0.35): Tier 1 fires for 3 whole shares.
+        let r1 = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.35), dec!(0.37), 15_000)),
+            15_000,
+        );
+        assert_eq!(r1.len(), 1);
+        assert_eq!(r1[0].reason, ExitReason::StopLoss);
+        assert_eq!(r1[0].close_shares, Some(dec!(3)));
+        assert!(pm.has_partial_stop_fired(&pos.id));
+
+        // Simulate Tier 1 fill (3 shares sold, 7 remaining).
+        pm.apply_exit_fill(
+            &pos.id,
+            dec!(3),
+            dec!(0.35),
+            Decimal::ZERO,
+            OrderRole::Taker,
+            Decimal::ZERO,
+        )
+        .unwrap();
+        assert_eq!(pm.open_positions()[0].shares, dec!(7));
+
+        // Same -30% level on next tick must NOT repeat Tier 1.
+        let r1_dup = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.34), dec!(0.36), 16_000)),
+            16_000,
+        );
+        assert!(r1_dup.is_empty());
+
+        // -46% (0.27): Tier 2 fires for floor(7 * 0.50) = 3 whole shares.
+        let r2 = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.27), dec!(0.29), 20_000)),
+            20_000,
+        );
+        assert_eq!(r2.len(), 1);
+        assert_eq!(r2[0].reason, ExitReason::StopLoss);
+        assert_eq!(r2[0].close_shares, Some(dec!(3)));
+
+        pm.apply_exit_fill(
+            &pos.id,
+            dec!(3),
+            dec!(0.27),
+            Decimal::ZERO,
+            OrderRole::Taker,
+            Decimal::ZERO,
+        )
+        .unwrap();
+        assert_eq!(pm.open_positions()[0].shares, dec!(4));
+
+        // -60% (0.20): Tier 3 full stop closes remaining 4 shares (`close_shares: None`).
+        let r3 = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.20), dec!(0.22), 25_000)),
+            25_000,
+        );
+        assert_eq!(r3.len(), 1);
+        assert_eq!(r3[0].reason, ExitReason::StopLoss);
+        assert_eq!(r3[0].close_shares, None);
+    }
+
+    #[test]
+    fn partial_stop_loss_skips_tiny_positions_that_cannot_split_whole_shares() {
+        let mut pm = PositionManager::new(PositionConfig {
+            exit: ExitConfig {
+                holder_stop_pct: dec!(60),
+                floor_stop_price: Decimal::ZERO,
+                exit_grace_sec: 5,
+                partial_stop_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        pm.set_holder_stop_overrides([("holder".into(), dec!(60))].into_iter().collect());
+
+        // 1 share cannot split into >=1 trim + >=1 remaining -> skips Tier 1 & 2, waits for Tier 3.
+        let pos = open_holder(&mut pm, "ETH", dec!(0.50), dec!(1), 0);
+        let r1 = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.27), dec!(0.29), 15_000)),
+            15_000,
+        );
+        assert!(
+            r1.is_empty(),
+            "1-share position must skip partial stop-loss"
+        );
+        assert!(!pm.has_partial_stop_fired(&pos.id));
+
+        let r3 = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.20), dec!(0.22), 20_000)),
+            20_000,
+        );
+        assert_eq!(r3.len(), 1);
+        assert_eq!(r3[0].reason, ExitReason::StopLoss);
+        assert_eq!(r3[0].close_shares, None);
     }
 }

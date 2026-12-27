@@ -1211,6 +1211,7 @@ fn a_holder_declaration_widens_the_protective_stop_for_its_positions() {
     let exit = ExitConfig {
         holder_stop_pct: dec!(50),
         floor_stop_price: Decimal::ZERO,
+        partial_stop_enabled: false,
         ..Default::default()
     };
     let mut pm = PositionManager::new(PositionConfig {

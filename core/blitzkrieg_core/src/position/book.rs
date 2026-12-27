@@ -144,6 +144,7 @@ impl PositionManager {
         // #464: the overlay ledgers die with the position for the same reason.
         self.ladder_steps_done.remove(&pos.id);
         self.ladder_stop_floor.remove(&pos.id);
+        self.partial_stop_tier_done.remove(&pos.id);
 
         let closed = ClosedPosition {
             id: pos.id,
@@ -311,17 +312,20 @@ impl PositionManager {
                 OrderRole::Maker,
                 Decimal::ZERO,
             );
-            if remaining == Some(Decimal::ZERO) {
-                // The merge consumed the whole leg: record the close. The fee
-                // is zero and the exit notionals already sit in `flows`.
-                if let Some(c) = self.close(
-                    &leg.id,
-                    merge_leg_price,
-                    ExitReason::Merge,
-                    true,
-                    now_ms,
-                    "venue",
-                ) {
+            if let Some(rem) = remaining
+                && rem < share_grid()
+            {
+                // Close both exact-zero legs and any sub-1-share legacy dust
+                // cleanly. Sub-unit dust receives zero cash proceeds/fees so
+                // `balance == seed + net` never drifts.
+                let close_px = if rem > Decimal::ZERO {
+                    Decimal::ZERO
+                } else {
+                    merge_leg_price
+                };
+                if let Some(c) =
+                    self.close(&leg.id, close_px, ExitReason::Merge, true, now_ms, "venue")
+                {
                     closed.push(c);
                 }
             }

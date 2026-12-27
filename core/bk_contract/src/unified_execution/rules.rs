@@ -202,6 +202,24 @@ pub fn floor_to_step(value: Decimal, step: Decimal) -> Decimal {
     (value / step).trunc() * step
 }
 
+/// Canonical whole-share contract step for binary event contracts.
+/// Every sizing, admission, simulator matching, position bookkeeping, merge,
+/// exit ladder, and reconciliation chain MUST enforce whole integer shares
+/// using this single source of truth.
+pub const BINARY_CONTRACT_SHARE_STEP: Decimal = Decimal::ONE;
+
+/// Floor `value` down to the nearest whole integer binary-contract share.
+/// Negative or sub-unit values floor to `Decimal::ZERO`.
+pub fn floor_binary_shares(value: Decimal) -> Decimal {
+    floor_to_step(value, BINARY_CONTRACT_SHARE_STEP)
+}
+
+/// Returns `true` when `value` contains at least one tradable whole share
+/// under [`BINARY_CONTRACT_SHARE_STEP`].
+pub fn is_tradable_binary_shares(value: Decimal) -> bool {
+    floor_binary_shares(value) >= BINARY_CONTRACT_SHARE_STEP
+}
+
 /// Validate an order's price, quantity, order type, and semantic intent against
 /// a concrete `InstrumentTradingRules` snapshot.
 ///
@@ -363,5 +381,30 @@ impl DustQuarantineRecord {
         } else {
             self.original_qty.normalize().to_string()
         }
+    }
+}
+
+#[cfg(test)]
+mod binary_share_tests {
+    use super::*;
+
+    #[test]
+    fn binary_contract_share_step_enforces_whole_integer_shares() {
+        assert_eq!(BINARY_CONTRACT_SHARE_STEP, Decimal::ONE);
+        assert_eq!(
+            floor_binary_shares(Decimal::new(129_999, 4)),
+            Decimal::from(12)
+        );
+        assert_eq!(floor_binary_shares(Decimal::new(50, 1)), Decimal::from(5));
+        assert_eq!(floor_binary_shares(Decimal::new(101, 2)), Decimal::ONE);
+        assert_eq!(floor_binary_shares(Decimal::new(9_999, 4)), Decimal::ZERO);
+        assert_eq!(floor_binary_shares(Decimal::ZERO), Decimal::ZERO);
+        assert_eq!(floor_binary_shares(Decimal::new(-35, 1)), Decimal::ZERO);
+
+        assert!(is_tradable_binary_shares(Decimal::ONE));
+        assert!(is_tradable_binary_shares(Decimal::new(199, 2)));
+        assert!(!is_tradable_binary_shares(Decimal::new(9_999, 4)));
+        assert!(!is_tradable_binary_shares(Decimal::ZERO));
+        assert!(!is_tradable_binary_shares(Decimal::from(-1)));
     }
 }

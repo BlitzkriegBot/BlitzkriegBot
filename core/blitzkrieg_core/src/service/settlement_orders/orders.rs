@@ -1484,7 +1484,10 @@ impl Core {
                             // under the unified integer-share rule (DRY & LIVE),
                             // so close the position cleanly instead of leaving an
                             // untradeable stub of shares on the books.
-                            Some(left) if left < Decimal::ONE => {
+                            Some(left)
+                                if left
+                                    < blitzkrieg_market_api::unified_execution::BINARY_CONTRACT_SHARE_STEP =>
+                            {
                                 let reason =
                                     self.take_exit_reason(token).unwrap_or(ExitReason::Manual);
                                 let was_maker = d.role.is_maker();

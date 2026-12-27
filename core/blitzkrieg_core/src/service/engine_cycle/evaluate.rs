@@ -980,11 +980,11 @@ impl Core {
             {
                 let notional = req.price * req.size;
                 if notional > cap {
-                    // Floor to the venue's 2-dp share grid: truncation past
-                    // the 2nd decimal costs at most 0.01 share and can never
-                    // round UP past the cap.
-                    let scaled = (cap / req.price) * rust_decimal::Decimal::from(100);
-                    let capped = scaled.trunc() / rust_decimal::Decimal::from(100);
+                    // Floor to whole integer binary-contract shares so the
+                    // clamped size never rounds up past the notional cap.
+                    let capped = blitzkrieg_market_api::unified_execution::floor_binary_shares(
+                        cap / req.price,
+                    );
                     if capped > rust_decimal::Decimal::ZERO && capped < req.size {
                         tracing::warn!(target: "strategy",
                             strategy = %name,
@@ -1738,11 +1738,11 @@ impl Core {
             {
                 let notional = req.price * req.size;
                 if notional > cap {
-                    // Floor to the venue's 2-dp share grid: truncation past
-                    // the 2nd decimal costs at most 0.01 share and can never
-                    // round UP past the cap.
-                    let scaled = (cap / req.price) * rust_decimal::Decimal::from(100);
-                    let capped = scaled.trunc() / rust_decimal::Decimal::from(100);
+                    // Floor to whole integer binary-contract shares so the
+                    // clamped size never rounds up past the notional cap.
+                    let capped = blitzkrieg_market_api::unified_execution::floor_binary_shares(
+                        cap / req.price,
+                    );
                     if capped > rust_decimal::Decimal::ZERO && capped < req.size {
                         tracing::warn!(target: "strategy",
                             strategy = %name,
@@ -2761,8 +2761,9 @@ impl Core {
             .clamp(scale_floor, Decimal::ONE)
             .round_dp(4);
         if combined_scale != Decimal::ONE {
-            let scaled =
-                ((req.size * combined_scale) * Decimal::from(100)).trunc() / Decimal::from(100);
+            let scaled = blitzkrieg_market_api::unified_execution::floor_binary_shares(
+                req.size * combined_scale,
+            );
             let is_poly = self
                 .accounts
                 .account(&req.account_id)
@@ -2790,8 +2791,9 @@ impl Core {
                 * conviction_boost)
                 .clamp(scale_floor, Decimal::ONE)
                 .round_dp(4);
-            let scaled_non_dd =
-                ((req.size * non_dd_scale) * Decimal::from(100)).trunc() / Decimal::from(100);
+            let scaled_non_dd = blitzkrieg_market_api::unified_execution::floor_binary_shares(
+                req.size * non_dd_scale,
+            );
             let severe_risk_throttle = probation_scale < Decimal::ONE
                 || calib_scale < Decimal::ONE
                 || corr_scale < Decimal::ONE
@@ -2963,7 +2965,8 @@ impl Core {
             HEDGE_PAIR_FIXED_USD_EQUITY_FRAC
         };
         let max_shares_raw = total_equity * pair_cap_frac;
-        let max_shares = (max_shares_raw * Decimal::from(100)).trunc() / Decimal::from(100);
+        let max_shares =
+            blitzkrieg_market_api::unified_execution::floor_binary_shares(max_shares_raw);
         let is_poly = self
             .accounts
             .account(&req.account_id)
@@ -3626,9 +3629,10 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        assert!(
-            eth_up.size > dec!(6.78) && eth_up.size < dec!(6.84),
-            "expected ~0.45x * 0.7559x combined payoff + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
+        assert_eq!(
+            eth_up.size,
+            dec!(6),
+            "expected floored whole-integer share count from ~0.45x * 0.7559x combined payoff + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
             eth_up.size
         );
 
@@ -3731,9 +3735,10 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        assert!(
-            taker_btc_up.size > dec!(14.0) && taker_btc_up.size < dec!(14.2),
-            "expected ~0.7071x same-asset multi-strategy discount, got {}",
+        assert_eq!(
+            taker_btc_up.size,
+            dec!(14),
+            "expected floored whole-integer ~0.7071x same-asset multi-strategy discount, got {}",
             taker_btc_up.size
         );
 
@@ -3759,9 +3764,10 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        assert!(
-            taker_eth_up.size > dec!(15.0) && taker_eth_up.size < dec!(15.2),
-            "expected ~0.7559x cross-asset discount for non-maker directional strategy, got {}",
+        assert_eq!(
+            taker_eth_up.size,
+            dec!(15),
+            "expected floored whole-integer ~0.7559x cross-asset discount for non-maker directional strategy, got {}",
             taker_eth_up.size
         );
 
@@ -4002,11 +4008,11 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        // Even with default kelly_scale = 1.0, <=0.70 must stay at 0.45x (212 * 0.45 = 95.40);
-        // at size_pct = 10%, the 20% complete-set cap (204 shares on $1020) preserves 95.40.
-        assert_eq!(coinflip.size, dec!(95.4));
+        // Even with default kelly_scale = 1.0, <=0.70 must stay at 0.45x floored to whole shares (floor(212 * 0.45) = 95);
+        // at size_pct = 10%, the 20% complete-set cap (204 shares on $1020) preserves 95.
+        assert_eq!(coinflip.size, dec!(95));
         core.clamp_hedge_pair_share_cap(&mut coinflip, "elevated_vol_breakout_maker");
-        assert_eq!(coinflip.size, dec!(95.4));
+        assert_eq!(coinflip.size, dec!(95));
 
         let mut high_conf = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),

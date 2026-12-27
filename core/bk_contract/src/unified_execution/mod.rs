@@ -52,10 +52,10 @@ pub use negotiation::{
 };
 pub use permissions::{AccountPermissions, PermissionValidationError};
 pub use rules::{
-    CapabilitySupport, DustQuarantineRecord, DustQuarantineStatus, FeeScheduleRule,
-    FillReportRules, InstrumentTradingRules, OrderSemantic, OrderSubmissionRules,
-    RuleValidationError, UnifiedOrderType, ValidatedOrderSpec, floor_to_step,
-    validate_and_normalize_order,
+    BINARY_CONTRACT_SHARE_STEP, CapabilitySupport, DustQuarantineRecord, DustQuarantineStatus,
+    FeeScheduleRule, FillReportRules, InstrumentTradingRules, OrderSemantic, OrderSubmissionRules,
+    RuleValidationError, UnifiedOrderType, ValidatedOrderSpec, floor_binary_shares, floor_to_step,
+    is_tradable_binary_shares, validate_and_normalize_order,
 };
 pub use state_machine::{
     AccountingDelta, NewUnifiedOrder, TransitionEffects, TransitionError, UnifiedOrderMachine,

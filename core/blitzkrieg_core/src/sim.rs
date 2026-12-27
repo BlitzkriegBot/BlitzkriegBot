@@ -601,19 +601,23 @@ impl FillModel {
         if remaining <= Decimal::ZERO || depth <= Decimal::ZERO {
             return Decimal::ZERO;
         }
-        let reachable = remaining.min(depth);
+        let reachable =
+            blitzkrieg_market_api::unified_execution::floor_binary_shares(remaining.min(depth));
+        if reachable <= Decimal::ZERO {
+            return Decimal::ZERO;
+        }
         if self.maker_depth_share_bps >= 10_000 {
             return reachable;
         }
         if self.maker_depth_share_bps == 0 {
             return Decimal::ZERO;
         }
-        // A share in 1..=share_bps: a knob set above zero must never silently
-        // mean "never fill" just because the hash landed on zero.
+        // A share in 1..=share_bps, floored to whole binary contract shares.
         let bps = 1 + (draw_salted(order_id, DEPTH_SHARE_SALT) % self.maker_depth_share_bps);
-        (reachable * Decimal::from(bps) / Decimal::from(10_000u32))
+        let raw = (reachable * Decimal::from(bps) / Decimal::from(10_000u32))
             .min(reachable)
-            .max(Decimal::ZERO)
+            .max(Decimal::ZERO);
+        blitzkrieg_market_api::unified_execution::floor_binary_shares(raw)
     }
 }
 
@@ -887,25 +891,32 @@ mod tests {
             ..FillModel::default()
         };
         assert!(!half.is_identity());
-        let first = half.maker_fill_size("dry_42", dec!(10), dec!(10));
+        let first = half.maker_fill_size("dry_42", dec!(100), dec!(100));
         assert!(
-            first > Decimal::ZERO && first <= dec!(5),
-            "a 50% queue share must leave some of the depth and take some: {first}"
+            first > Decimal::ZERO && first <= dec!(50) && first.fract().is_zero(),
+            "a 50% queue share must return a whole integer share inside (0, 50]: {first}"
         );
         // Same order id → the same partial fill, every time (replays are exact).
         for _ in 0..10 {
-            assert_eq!(half.maker_fill_size("dry_42", dec!(10), dec!(10)), first);
+            assert_eq!(half.maker_fill_size("dry_42", dec!(100), dec!(100)), first);
         }
         // And the draw is not degenerate: the share spreads across ids rather
         // than pinning every order to the same fraction.
         let shares: Vec<Decimal> = (0..200)
-            .map(|i| half.maker_fill_size(&format!("dry_{i}"), dec!(10), dec!(10)))
+            .map(|i| half.maker_fill_size(&format!("dry_{i}"), dec!(100), dec!(100)))
             .collect();
         assert!(
-            shares.iter().all(|s| *s > Decimal::ZERO && *s <= dec!(5)),
-            "every share stays inside (0, 50%]"
+            shares
+                .iter()
+                .all(|s| *s >= Decimal::ZERO && *s <= dec!(50) && s.fract().is_zero()),
+            "every share must be a whole integer inside [0, 50]"
         );
-        let below_max = shares.iter().filter(|s| **s < dec!(5)).count();
+        let positive = shares.iter().filter(|s| **s > Decimal::ZERO).count();
+        assert!(
+            positive > 180,
+            "most draws on 100 shares fill >= 1 share ({positive}/200)"
+        );
+        let below_max = shares.iter().filter(|s| **s < dec!(50)).count();
         assert!(
             below_max > 150,
             "the share must vary with the id, not sit at its ceiling ({below_max}/200 below max)"
@@ -927,10 +938,8 @@ mod tests {
         assert!(all.is_identity());
     }
 
-    /// Replay reproducibility is a hard requirement (#183): the partial size for
-    /// an order id is a fixed number. The value is PINNED so that changing the
-    /// hash is a deliberate, reviewable act — a test that only checked
-    /// "stable within this process" would not catch a silent replay break.
+    /// Replay reproducibility is a hard requirement: the partial size for
+    /// an order id is a fixed whole-share number.
     #[test]
     fn depth_share_hash_is_pinned() {
         let m = FillModel {
@@ -940,7 +949,7 @@ mod tests {
         let got = m.maker_fill_size("dry_order_7", dec!(100), dec!(100));
         assert_eq!(
             got,
-            dec!(3.13),
+            dec!(3),
             "the queue-share draw changed: every archived dry replay would now fill differently"
         );
         // The share never depends on the probability dial: the two use
@@ -953,6 +962,31 @@ mod tests {
         assert_eq!(
             other_prob.maker_fill_size("dry_order_7", dec!(100), dec!(100)),
             got
+        );
+    }
+
+    #[test]
+    fn maker_fill_size_enforces_whole_integer_shares_on_fractional_depth() {
+        let vps = FillModel {
+            maker_depth_share_bps: 3_500,
+            ..FillModel::default()
+        };
+        for i in 0..100 {
+            let got = vps.maker_fill_size(&format!("ord_{i}"), dec!(25), dec!(17.8934));
+            assert!(
+                got.fract().is_zero() && got >= Decimal::ZERO && got <= dec!(17),
+                "maker fill must be whole integer shares, got {got}"
+            );
+        }
+        // Sub-unit crossing depth always floors to zero (never creates fractional dust).
+        let full = FillModel::default();
+        assert_eq!(
+            full.maker_fill_size("ord_sub", dec!(10), dec!(0.99557568)),
+            Decimal::ZERO
+        );
+        assert_eq!(
+            full.maker_fill_size("ord_frac", dec!(10), dec!(7.89)),
+            dec!(7)
         );
     }
 

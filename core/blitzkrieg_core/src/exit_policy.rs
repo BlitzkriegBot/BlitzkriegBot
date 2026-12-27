@@ -92,7 +92,6 @@ impl BookScalarView for BookView {
 }
 
 mod config;
-use config::conditional_stop_blocked;
 pub use config::*;
 #[cfg(test)]
 use config::{BOOK_TRUST_SEC, QUOTE_TRUST_SEC};

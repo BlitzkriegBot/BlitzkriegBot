@@ -151,8 +151,8 @@ fn an_over_cap_entry_is_clamped_to_the_cap_and_approved() {
         .expect("json record");
     assert_eq!(rec["decision"]["status"], "APPROVED", "{audit}");
     assert_eq!(
-        rec["intent"]["size"], 2.56,
-        "the audited intent is the clamped one"
+        rec["intent"]["size"], 2.0,
+        "the audited intent is the clamped whole-share one"
     );
     assert_eq!(rec["strategy"], "spread_arb");
     let _ = std::fs::remove_dir_all(&dir);

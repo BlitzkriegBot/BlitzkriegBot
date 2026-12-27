@@ -1494,6 +1494,12 @@ impl Core {
                         }
                     }
                 }
+                let reason_tag = if req.reason == ExitReason::StopLoss && req.close_shares.is_some()
+                {
+                    "StopLossPartial".to_string()
+                } else {
+                    format!("{:?}", req.reason)
+                };
                 has_job.insert(pos.id.clone());
                 jobs.push(ExitJob {
                     position_id: pos.id.clone(),
@@ -1505,7 +1511,7 @@ impl Core {
                     // The automated ladder's verdicts carry their own
                     // pricing — never a strategy-quoted limit.
                     exit_price: None,
-                    internal_key: exit_intent_key("exit", &pos, &format!("{:?}", req.reason)),
+                    internal_key: exit_intent_key("exit", &pos, &reason_tag),
                     strategy: pos.strategy.clone(),
                     asset: pos.asset.clone(),
                     direction: pos.direction.as_str().to_string(),
@@ -1797,7 +1803,15 @@ impl Core {
         if self.config.auto_exits_enabled {
             let open_snapshot = self.positions.open_positions().to_vec();
             for pos in &open_snapshot {
-                if has_job.contains(&pos.id)
+                // A full EV-optimal exit (FairValueSalvage / OverpricedTakeProfit)
+                // supersedes a pending partial StopLoss tranche on the same tick.
+                let has_full_job = has_job.contains(&pos.id)
+                    && !jobs.iter().any(|j| {
+                        j.position_id == pos.id
+                            && j.reason == ExitReason::StopLoss
+                            && j.close_shares.is_some()
+                    });
+                if has_full_job
                     || pos.shares <= Decimal::ZERO
                     || pos.entry_price <= Decimal::ZERO
                     || crate::position::is_hedge_strategy(&pos.strategy)
@@ -1920,6 +1934,7 @@ impl Core {
                     time_left_sec = tl_sec,
                     "fair-value EV-optimal exit triggered"
                 );
+                jobs.retain(|j| j.position_id != pos.id);
                 has_job.insert(pos.id.clone());
                 jobs.push(ExitJob {
                     position_id: pos.id.clone(),
@@ -1982,6 +1997,12 @@ impl Core {
                     continue;
                 }
                 if ladder_tranche_keys.contains(&(pos.account_id.clone(), pos.token_id.clone())) {
+                    continue;
+                }
+                if self.positions.has_partial_stop_fired(&pos.id)
+                    && pos.shares
+                        >= blitzkrieg_market_api::unified_execution::BINARY_CONTRACT_SHARE_STEP
+                {
                     continue;
                 }
                 let has_live_sell = self

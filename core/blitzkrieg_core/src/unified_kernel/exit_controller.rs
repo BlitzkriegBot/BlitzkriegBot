@@ -31,7 +31,7 @@ use crate::unified_kernel::exit_audit::{
     ExitAuditEventKind, ExitAuditLogger, ExitAuditRecord, ExitTerminalStatus,
 };
 use blitzkrieg_market_api::unified_execution::negotiation::EffectiveCapabilitySnapshot;
-use blitzkrieg_market_api::unified_execution::rules::UnifiedOrderType;
+use blitzkrieg_market_api::unified_execution::rules::{UnifiedOrderType, floor_to_step};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -941,13 +941,6 @@ impl ExitExecutionController {
             reason: reason.to_string(),
         })
     }
-}
-
-fn floor_to_step(value: Decimal, step: Decimal) -> Decimal {
-    if step <= Decimal::ZERO || value <= Decimal::ZERO {
-        return Decimal::ZERO;
-    }
-    (value / step).floor() * step
 }
 
 #[cfg(test)]

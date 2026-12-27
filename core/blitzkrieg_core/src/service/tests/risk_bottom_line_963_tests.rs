@@ -1609,8 +1609,8 @@ fn tiered_quant_sizing_uses_total_equity_allows_kelly_upside_and_respects_probat
     assert!(c.apply_tiered_quant_sizing(&mut prob_req, "late_drift_5m_maker", 100, true, t_now));
     assert_eq!(
         prob_req.size,
-        dec!(8.10),
-        "probation throttle must downsize 24 -> 8.10 shares without clobbering back to min_shares=10, got {}",
+        dec!(8),
+        "probation throttle must downsize 24 -> 8 whole shares without clobbering back to min_shares=10, got {}",
         prob_req.size
     );
 }

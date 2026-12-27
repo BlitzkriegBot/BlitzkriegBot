@@ -1422,7 +1422,11 @@ impl Engine {
                 self.strategies[idx].strategy.on_book(&t, &snap, ts);
             }
         }
-        if !self.scanner.markets().is_empty()
+        // Atomic-batch pair/arb strategies (e.g. cross_venue_arb) price
+        // instantaneous live orderbook sums and carry no round-open spot
+        // anchor, so mid-round enablement must admit their entries immediately.
+        if !self.strategies[idx].strategy.atomic_batch()
+            && !self.scanner.markets().is_empty()
             && let Some(now_ms) = self.latest_market_ts_ms()
         {
             let round = match Engine::instance_round_family_sec(

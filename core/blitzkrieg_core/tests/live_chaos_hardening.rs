@@ -187,10 +187,13 @@ fn partial_fill_cancel_race_with_overfill_preserves_cash_identity() {
     assert_eq!(
         o.filled_size,
         dec!(20),
-        "booked shares must be capped at the order's own size"
+        "order filled counter stays capped at the order's own size"
     );
     assert_eq!(c.ledger().reserved(), Decimal::ZERO);
-    assert_eq!(c.ledger().balance(), SEED - dec!(10));
+    // R6 unified overfill semantics: both Dry and Live book the full 30-share
+    // venue fill fact (5 + 25 @ 0.50 = 15 USD) so cash and positions stay
+    // reconciled with venue truth while preserving zero accounting drift.
+    assert_eq!(c.ledger().balance(), SEED - dec!(15));
     assert!(c.ledger().is_balanced());
 
     let audit = c.run_accounting_audit(1_400);

@@ -162,6 +162,9 @@ pub mod shadow_daily_report;
 pub mod shadow_evolution;
 pub mod signal;
 pub mod sim;
+/// Standalone `SimulatedExchange` implementing `ExecutionVenue` (completely
+/// decoupled from Core ledger and order state machine).
+pub mod sim_exchange;
 /// Phase 0 latency-tolerant passive market making (Slow-MM, 200ms–1000ms RTT).
 pub mod slow_mm;
 pub mod sre;

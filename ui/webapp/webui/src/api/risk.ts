@@ -91,6 +91,10 @@ export interface RiskLimitsDoc {
   /** 单笔最小/最大份额。 */
   minShares?: string | number
   maxShares?: string | number
+  /** 能力预检开关（默认 false）。 */
+  capabilityPreflightEnabled?: boolean
+  /** 灰度演练阶段（disabled | shadow | canary | full）。 */
+  grayscaleStage?: 'disabled' | 'shadow' | 'canary' | 'full' | string
   error?: string
 }
 
@@ -112,6 +116,8 @@ export interface RiskSetSystemicBody {
   maxPositions?: number
   minShares?: string | number
   maxShares?: string | number
+  capabilityPreflightEnabled?: boolean
+  grayscaleStage?: 'disabled' | 'shadow' | 'canary' | 'full'
   reason?: string
 }
 

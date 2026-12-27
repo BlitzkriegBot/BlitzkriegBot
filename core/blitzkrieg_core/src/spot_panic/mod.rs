@@ -1196,6 +1196,8 @@ impl SpotPanicGuard {
             } else if strategy == "sol_xrp_late_confirm_taker"
                 || strategy == "btc_vol_breakout_5m_taker"
                 || strategy == "early_impulse_5m_taker"
+                || strategy == "elevated_vol_breakout_maker"
+                || strategy == "mined_panic_flight_winner_g1_1"
             {
                 rust_decimal_macros::dec!(0.04)
             } else {
@@ -1211,6 +1213,9 @@ impl SpotPanicGuard {
         // 2. Asymmetric tail trap: judge Takers against live_ask (so a +2c
         //    marketable slippage buffer does not self-reject a valid <= 0.85
         //    ask) and passive Makers against their own resting quote `price`.
+        //    Verified breakout/confirm specialists that self-gate on strong
+        //    spot displacement and vol are bounded at `DEFAULT_HIGH_VOL_MAX_ENTRY_PX`
+        //    (0.92) rather than the 0.85 generic early cap.
         let is_passive_maker =
             strategy.ends_with("_maker") || strategy == "mined_panic_flight_winner_g1_1";
         let effective_tail_px = if is_passive_maker {
@@ -1218,11 +1223,20 @@ impl SpotPanicGuard {
         } else {
             live_ask.filter(|a| *a > Decimal::ZERO).unwrap_or(price)
         };
-        if effective_tail_px > SMART_ROUTE_EARLY_HIGH_PRICE_CAP
-            && time_left_sec > SMART_ROUTE_LATE_LOCKIN_SEC
-        {
+        let early_tail_cap = if matches!(
+            strategy,
+            "btc_vol_breakout_5m_taker"
+                | "sol_xrp_late_confirm_taker"
+                | "elevated_vol_breakout_maker"
+                | "mined_panic_flight_winner_g1_1"
+        ) {
+            DEFAULT_HIGH_VOL_MAX_ENTRY_PX
+        } else {
+            SMART_ROUTE_EARLY_HIGH_PRICE_CAP
+        };
+        if effective_tail_px > early_tail_cap && time_left_sec > SMART_ROUTE_LATE_LOCKIN_SEC {
             return Some(format!(
-                "smart_route_asymmetric_tail: effective price {effective_tail_px} > {SMART_ROUTE_EARLY_HIGH_PRICE_CAP} with {time_left_sec}s left (> {SMART_ROUTE_LATE_LOCKIN_SEC}s lock-in window; strategy `{strategy}`)"
+                "smart_route_asymmetric_tail: effective price {effective_tail_px} > {early_tail_cap} with {time_left_sec}s left (> {SMART_ROUTE_LATE_LOCKIN_SEC}s lock-in window; strategy `{strategy}`)"
             ));
         }
 

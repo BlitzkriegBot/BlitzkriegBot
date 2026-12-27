@@ -2690,8 +2690,12 @@ impl Core {
                     && obi_scale == Decimal::ONE
                     && whipsaw_flips == 0
                     && !self.spot_panic_guard.market_pattern().is_defensive();
-                let microstructure_supportive = obi_opt
-                    .is_none_or(|o| o >= rust_decimal_macros::dec!(-0.10))
+                let obi_floor = if req.price >= rust_decimal_macros::dec!(0.80) {
+                    crate::spot_panic::SMART_ROUTE_ADVERSE_OBI_FLOOR
+                } else {
+                    rust_decimal_macros::dec!(-0.10)
+                };
+                let microstructure_supportive = obi_opt.is_none_or(|o| o >= obi_floor)
                     && (tracked_peers < 2 || aligned_peers >= 1);
                 if all_risk_clean
                     && microstructure_supportive

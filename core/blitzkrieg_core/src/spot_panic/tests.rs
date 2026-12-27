@@ -1045,11 +1045,11 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
         .is_none()
     );
 
-    // Asymmetric tail (> 0.85 with > 45s left) rejected whether via direct price
-    // or live ask (prevents falling back to passive Maker when ask > 0.85), but
-    // admitted inside <= 90s TWAP lock-in!
-    let err_chop_tail = g
-        .blocks_smart_route_ev_quality(
+    // Asymmetric tail: generic strategies cap at 0.85 with >90s left, while
+    // breakout/confirm specialists cap at DEFAULT_HIGH_VOL_MAX_ENTRY_PX (0.92)
+    // with >90s left; inside <=90s TWAP lock-in, tail entries remain admitted.
+    assert!(
+        g.blocks_smart_route_ev_quality(
             "BTC",
             "btc_vol_breakout_5m_taker",
             true,
@@ -1059,21 +1059,35 @@ fn smart_route_ev_quality_suppresses_wide_spread_short_reversal_and_weak_momentu
             120,
             t1,
         )
-        .expect("0.86 with 120s left must be rejected to prevent chop-market expensive-leg bleed");
+        .is_none(),
+        "breakout specialist 0.86 <= 0.92 with 120s left is admitted"
+    );
+    let err_chop_tail = g
+        .blocks_smart_route_ev_quality(
+            "BTC",
+            "btc_vol_breakout_5m_taker",
+            true,
+            dec!(0.93),
+            Some(dec!(0.92)),
+            Some(dec!(0.93)),
+            120,
+            t1,
+        )
+        .expect("breakout specialist > 0.92 with 120s left must be rejected");
     assert!(err_chop_tail.contains("smart_route_asymmetric_tail"));
     assert!(
         g.blocks_smart_route_ev_quality(
             "BTC",
             "btc_vol_breakout_5m_taker",
             true,
-            dec!(0.86),
-            Some(dec!(0.85)),
-            Some(dec!(0.86)),
+            dec!(0.93),
+            Some(dec!(0.92)),
+            Some(dec!(0.93)),
             40,
             t1,
         )
         .is_none(),
-        "0.86 inside <= 90s terminal lock-in window remains admitted"
+        "0.93 inside <= 90s terminal lock-in window remains admitted"
     );
     let err_tail = g
         .blocks_smart_route_ev_quality(
@@ -1367,7 +1381,6 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
         vec![
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
-            "mid_reversion_5m_taker",
             "thin_book_spread_5m_maker",
         ]
     );
@@ -1741,7 +1754,6 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
             "mined_panic_flight_winner_g1_1",
             "sol_xrp_late_confirm_taker",
             "btc_vol_breakout_5m_taker",
-            "mid_reversion_5m_taker",
             "thin_book_spread_5m_maker",
         ]
     );

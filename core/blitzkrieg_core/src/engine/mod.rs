@@ -2160,6 +2160,61 @@ mod tests {
         assert!(!e_boot.scope_wait_next_round("boot_probe", "default"));
     }
 
+    struct AtomicScriptedDipBuyer(DipBuyer);
+
+    impl EngineStrategy for AtomicScriptedDipBuyer {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn is_scripted(&self) -> bool {
+            true
+        }
+        fn atomic_batch(&self) -> bool {
+            true
+        }
+        fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, now_ms: i64) {
+            self.0.on_book(token_id, snap, now_ms);
+        }
+        fn on_round(&mut self, slot: i64, time_left_sec: i64, now_ms: i64) {
+            self.0.on_round(slot, time_left_sec, now_ms);
+        }
+        fn find_candidates(&mut self, ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+            self.0.find_candidates(ctx)
+        }
+    }
+
+    #[test]
+    fn mid_round_enabled_atomic_batch_scripted_strategy_enters_immediately() {
+        let mut e = Engine::new(cfg());
+        e.register_user_strategy(
+            Box::new(AtomicScriptedDipBuyer(DipBuyer::new(
+                "arb_probe",
+                dec!(0.50),
+            ))),
+            "test".into(),
+        )
+        .expect("register arb_probe");
+
+        let r1_end = 1_800_000;
+        let mid_r1 = 1_020_000;
+        e.on_data(DataEvent::RoundMarkets {
+            markets: vec![market(r1_end)],
+            now_ms: 900_000,
+        });
+        dip_only(&mut e, "up", mid_r1);
+        assert!(e.set_strategy_enabled("arb_probe", true));
+        assert!(
+            !e.scope_wait_next_round("arb_probe", "default"),
+            "atomic-batch arb strategies have no open_spot anchor and must not defer mid-round"
+        );
+        let orders = e.evaluate(mid_r1);
+        assert_eq!(
+            orders.len(),
+            1,
+            "mid-round enabled atomic-batch strategy places entries immediately"
+        );
+    }
+
     mod account_scope_tests;
     mod book_batch_tests;
     mod dispatch_settlement_tests;

@@ -137,18 +137,7 @@ impl CapabilitySupport {
     }
 }
 
-/// Structural capabilities declared independently from `InstrumentTradingRules`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VenueCapabilities {
-    pub auto_merge: CapabilitySupport,
-    pub replace_order: bool,
-    pub reduce_only: bool,
-    pub post_only: bool,
-    pub fill_or_kill: bool,
-    pub fill_and_kill: bool,
-    pub batch_cancel: bool,
-}
+pub use crate::unified_execution::capabilities::VenueCapabilities;
 
 /// Semantic intent of an order so quantity normalization respects risk direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

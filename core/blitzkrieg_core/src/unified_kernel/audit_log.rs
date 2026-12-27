@@ -9,6 +9,9 @@
 
 use crate::unified_kernel::live_grayscale::{GrayscaleStage, RollbackReason};
 use blitzkrieg_market_api::types::Side;
+use blitzkrieg_market_api::unified_execution::capabilities::{
+    CapabilityChangeEvent, CapabilitySource,
+};
 use blitzkrieg_market_api::unified_execution::rules::UnifiedOrderType;
 use blitzkrieg_market_api::unified_execution::state_machine::UnifiedOrderState;
 use rust_decimal::Decimal;
@@ -99,6 +102,13 @@ pub enum ExecutionAuditEvent {
         safely_released: usize,
         held_for_reconcile: usize,
         recovered_reports: usize,
+    },
+    CapabilityChanged {
+        instrument_id: Option<String>,
+        previous_version: Option<String>,
+        new_version: String,
+        source: CapabilitySource,
+        reason: String,
     },
 }
 
@@ -263,6 +273,24 @@ impl ExecutionAuditLogger {
             };
             let _ = crate::store::audit_journal::append_record(path, &rec);
         }
+    }
+
+    /// Record a `CapabilityChangeEvent` into the `unified_exec` audit trail.
+    pub fn record_capability_change(&self, change: &CapabilityChangeEvent, stage: GrayscaleStage) {
+        let account_id = change.account_id.as_deref().unwrap_or("*");
+        self.record(
+            change.changed_at_ms,
+            &change.venue_id,
+            account_id,
+            stage,
+            ExecutionAuditEvent::CapabilityChanged {
+                instrument_id: change.instrument_id.clone(),
+                previous_version: change.previous_version.as_ref().map(|v| v.to_string()),
+                new_version: change.new_version.to_string(),
+                source: change.source,
+                reason: change.reason.clone(),
+            },
+        );
     }
 
     /// Read the newest `limit` audit records in chronological order without
@@ -598,6 +626,48 @@ mod tests {
                 .any(|r| matches!(r.event, ExecutionAuditEvent::ReconcileCompleted { .. })),
             "expected ReconcileCompleted in core audit log"
         );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn capability_change_event_is_persisted_in_unified_exec_audit_log() {
+        use blitzkrieg_market_api::unified_execution::ids::CapabilityVersionId;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "bk-cap-change-audit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let audit_path = tmp_dir.join("unified-execution.cap.jsonl");
+        let logger = ExecutionAuditLogger::with_jsonl_path(&audit_path);
+
+        let change = CapabilityChangeEvent {
+            venue_id: "polymarket".to_string(),
+            account_id: Some("acct-1".to_string()),
+            instrument_id: Some("btc-up".to_string()),
+            previous_version: Some(CapabilityVersionId::new("polymarket:caps:v1")),
+            new_version: CapabilityVersionId::new("polymarket:caps:v2"),
+            changed_at_ms: 9_999,
+            source: CapabilitySource::DynamicEvent,
+            reason: "post_only temporarily unavailable during maintenance".to_string(),
+        };
+        logger.record_capability_change(&change, GrayscaleStage::FullLive);
+
+        let rows = logger.tail_recent(10);
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            &rows[0].event,
+            ExecutionAuditEvent::CapabilityChanged {
+                previous_version: Some(prev),
+                new_version,
+                source: CapabilitySource::DynamicEvent,
+                ..
+            } if prev == "polymarket:caps:v1" && new_version == "polymarket:caps:v2"
+        ));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }

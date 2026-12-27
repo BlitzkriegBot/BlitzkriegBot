@@ -143,21 +143,27 @@ impl MarketPlugin for PolySimulatorPlugin {
         &self,
         _account_id: &str,
     ) -> blitzkrieg_bk_contract::unified_execution::VenueCapabilities {
-        use blitzkrieg_bk_contract::unified_execution::{CapabilitySupport, VenueCapabilities};
-        VenueCapabilities {
-            auto_merge: CapabilitySupport {
+        use blitzkrieg_bk_contract::unified_execution::{
+            CapabilitySource, CapabilitySupport, VenueCapabilities,
+        };
+        let mut caps = VenueCapabilities::from_legacy(
+            self.name(),
+            "polysimulator:caps:v1",
+            CapabilitySupport {
                 native_venue: false,
                 local_simulated: false,
                 on_chain_operation: false,
                 account_authorized: false,
             },
-            replace_order: false,
-            reduce_only: false,
-            post_only: true,
-            fill_or_kill: false,
-            fill_and_kill: true,
-            batch_cancel: false,
-        }
+            false,
+            false,
+            true,
+            false,
+            true,
+            false,
+        );
+        caps.source = CapabilitySource::SimulatedProfile;
+        caps
     }
     fn net_check(&self) -> BoxFuture<'_, NetCheckReport> {
         Box::pin(crate::net_check::probe())

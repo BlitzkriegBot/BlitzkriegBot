@@ -719,6 +719,12 @@ fn execution_venue_trait_is_object_safe_and_fails_closed_by_default() {
     let venue: Box<dyn ExecutionVenue> = Box::new(StubVenue);
     assert_eq!(venue.venue_id(), "stub");
     assert!(venue.instrument_rules("inst-1", 1_000).is_none());
-    assert!(!venue.capabilities("acct-1").replace_order);
+    assert!(
+        !venue
+            .capabilities("acct-1")
+            .order
+            .replace_order
+            .allows_new_risk()
+    );
     let _ = CoreErrorCode::InvalidParams;
 }

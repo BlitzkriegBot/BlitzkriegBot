@@ -11,10 +11,13 @@ use blitzkrieg_core::unified_kernel::{
     UnifiedExecutionKernel, UnifiedOrderIntent, UnifiedRiskLimits,
 };
 use blitzkrieg_market_api::types::Side;
+use blitzkrieg_market_api::unified_execution::capabilities::{
+    ImmutableCapabilitySnapshot, VenueCapabilities,
+};
 use blitzkrieg_market_api::unified_execution::ids::{ClientOrderId, RuleVersionId};
 use blitzkrieg_market_api::unified_execution::rules::{
-    FeeScheduleRule, FillReportRules, InstrumentTradingRules, OrderSemantic, OrderSubmissionRules,
-    UnifiedOrderType, validate_and_normalize_order,
+    CapabilitySupport, FeeScheduleRule, FillReportRules, InstrumentTradingRules, OrderSemantic,
+    OrderSubmissionRules, UnifiedOrderType, validate_and_normalize_order,
 };
 use rust_decimal::Decimal;
 use std::str::FromStr;
@@ -83,6 +86,37 @@ fn print_stats(label: &str, mut samples_ns: Vec<u64>, total_elapsed_ns: u128) {
 #[tokio::main]
 async fn main() {
     println!("=== BlitzkriegBot Unified Execution Architecture Release Benchmark ===");
+
+    // ── Stage 0: Hot-path ImmutableCapabilitySnapshot (zero remote I/O) ──────
+    let cap_snapshot = ImmutableCapabilitySnapshot::new(VenueCapabilities::from_legacy(
+        "sim_exchange",
+        "sim_exchange:caps:v1",
+        CapabilitySupport::default(),
+        false,
+        true,
+        true,
+        true,
+        true,
+        true,
+    ));
+    let mut s0 = Vec::with_capacity(10_000);
+    let t_cap = Instant::now();
+    for i in 0..10_000i64 {
+        let t0 = Instant::now();
+        cap_snapshot
+            .validate_order_intent(
+                UnifiedOrderType::LimitPostOnly,
+                OrderSemantic::Open,
+                1_000 + i,
+            )
+            .unwrap();
+        s0.push(t0.elapsed().as_nanos() as u64);
+    }
+    print_stats(
+        "Stage0 CapabilitySnapshot (0-IO)",
+        s0,
+        t_cap.elapsed().as_nanos(),
+    );
 
     // ── Stage 1: Intent -> RiskGate (validate_and_normalize_order) ───────────
     let rules = bench_rules("tok-0");

@@ -744,20 +744,24 @@ impl ExecutionVenue for SimulatedExchange {
 
     fn capabilities(&self, _account_id: &str) -> VenueCapabilities {
         let guard = self.state.lock().expect("sim exchange lock poisoned");
-        VenueCapabilities {
-            auto_merge: CapabilitySupport {
+        let mut caps = VenueCapabilities::from_legacy(
+            self.venue_id.clone(),
+            format!("{}:caps:v1", self.venue_id),
+            CapabilitySupport {
                 native_venue: false,
                 local_simulated: guard.config.simulate_auto_merge,
                 on_chain_operation: false,
                 account_authorized: guard.config.simulate_auto_merge,
             },
-            replace_order: false,
-            reduce_only: true,
-            post_only: true,
-            fill_or_kill: true,
-            fill_and_kill: true,
-            batch_cancel: true,
-        }
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+        );
+        caps.source = blitzkrieg_market_api::unified_execution::CapabilitySource::SimulatedProfile;
+        caps
     }
 
     fn instrument_rules(&self, instrument_id: &str, now_ms: i64) -> Option<InstrumentTradingRules> {

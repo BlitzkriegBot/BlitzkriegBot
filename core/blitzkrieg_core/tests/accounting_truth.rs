@@ -347,9 +347,10 @@ fn a_cancelled_order_absorbs_a_late_fill_and_stays_terminal() {
     assert!(audit.ok, "{}", audit.note);
 }
 
-/// The other half of terminal absorption: a venue over-report is CAPPED at the
-/// order's own size and flagged as an overfill (the one case that could exceed
-/// our books).
+/// Venue over-report handling: OME caps `filled_size` at `order.size` and
+/// flags `overfill=true`, while `book_venue_overfill` (unified across Dry and
+/// Live with zero mode forks) books the excess shares into the position book
+/// and cash ledger so real venue inventory is never left unmanaged.
 #[test]
 fn an_over_reported_fill_is_capped_and_flagged() {
     let (mut c, mut rx) = subscribed_core();
@@ -361,9 +362,14 @@ fn an_over_reported_fill_is_capped_and_flagged() {
     assert_eq!(c.ome().get(&id).unwrap().filled_size, dec!(20));
     assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Filled);
     assert_eq!(
+        c.positions().open_positions()[0].shares,
+        dec!(25),
+        "position book tracks all 25 venue-delivered shares"
+    );
+    assert_eq!(
         c.ledger().balance(),
-        SEED - dec!(12),
-        "cash follows the CAPPED size, never the over-report"
+        SEED - dec!(15),
+        "cash ledger books the full 25 shares (20 order + 5 overfill excess)"
     );
 
     let msgs = alerts(&mut rx);

@@ -12,6 +12,7 @@ use crate::unified_execution::events::{
     ReplaceCommandAck, ReplaceOrderCommand, VenueBalanceSnapshot,
 };
 use crate::unified_execution::ids::{ClientOrderId, ExternalOrderId, OrderLookupKey};
+use crate::unified_execution::permissions::AccountPermissions;
 use crate::unified_execution::rules::{InstrumentTradingRules, VenueCapabilities};
 use crate::unified_execution::state_machine::UnifiedOrderState;
 use rust_decimal::Decimal;
@@ -76,6 +77,15 @@ pub trait ExecutionVenue: Debug + Send + Sync {
     fn capabilities(&self, account_id: &str) -> VenueCapabilities {
         let _ = account_id;
         VenueCapabilities::default()
+    }
+
+    /// Independent account-level permissions (fail-closed by default).
+    fn account_permissions(&self, account_id: &str) -> AccountPermissions {
+        AccountPermissions {
+            account_id: account_id.to_string(),
+            venue_id: self.venue_id().to_string(),
+            ..AccountPermissions::default()
+        }
     }
 
     /// Active versioned trading rules for `instrument_id` at `now_ms`.

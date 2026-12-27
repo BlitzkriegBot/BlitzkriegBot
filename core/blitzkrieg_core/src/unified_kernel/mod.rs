@@ -25,7 +25,15 @@ pub mod live_adapter;
 pub mod live_grayscale;
 pub mod shadow_verifier;
 
+use crate::unified_kernel::audit_log::ExecutionAuditLogger;
+use crate::unified_kernel::live_grayscale::GrayscaleStage;
 use blitzkrieg_market_api::types::{CoreError, CoreErrorCode, Side};
+use blitzkrieg_market_api::unified_execution::amend::{
+    AmendOrderRequest, AmendOutcome, compute_cancel_replace_remaining_qty,
+};
+use blitzkrieg_market_api::unified_execution::capabilities::{
+    CapabilityChangeEvent, VenueCapabilities,
+};
 use blitzkrieg_market_api::unified_execution::events::{
     BalanceReconciliationOutcome, CancelOrderCommand, CoreLedgerSnapshot, CrashRecoveryDirective,
     ExecutionReport, ExecutionReportKind, PersistencePhase, PlaceOrderCommand,
@@ -33,6 +41,9 @@ use blitzkrieg_market_api::unified_execution::events::{
 };
 use blitzkrieg_market_api::unified_execution::ids::{
     ClientOrderId, CommandId, ExternalOrderId, OrderLookupKey, RuleVersionId,
+};
+use blitzkrieg_market_api::unified_execution::negotiation::{
+    CapabilityNegotiator, EffectiveCapabilitySnapshot, UnifiedPreFlightError, ValidationStatus,
 };
 use blitzkrieg_market_api::unified_execution::rules::{
     DustQuarantineRecord, DustQuarantineStatus, InstrumentTradingRules, OrderSemantic,
@@ -83,6 +94,7 @@ impl Default for UnifiedRiskLimits {
 /// Kernel rejection / execution error.
 #[derive(Debug, Clone)]
 pub enum KernelError {
+    CapabilityPreflight(UnifiedPreFlightError),
     RuleValidation(RuleValidationError),
     RiskBlocked(String),
     InsufficientAvailableCash {
@@ -188,6 +200,14 @@ pub struct UnifiedExecutionKernel {
     accounts: HashMap<String, CoreAccountLedger>,
     orders: HashMap<ClientOrderId, KernelOrderEntry>,
     wal: Vec<ReservationWalRecord>,
+    /// Immutable effective capability snapshots keyed by `(account_id, instrument_id)`.
+    /// Hot path reads exclusively from this map with ZERO remote I/O.
+    capability_snapshots: HashMap<(String, String), EffectiveCapabilitySnapshot>,
+    /// Opt-in strict capability pre-flight gate. Defaults to `false` to preserve
+    /// existing Live/Dry baseline behavior until explicitly enabled or a snapshot
+    /// is negotiated for the `(account_id, instrument_id)` pair.
+    capability_preflight_enabled: bool,
+    audit_logger: ExecutionAuditLogger,
 }
 
 impl UnifiedExecutionKernel {
@@ -199,7 +219,89 @@ impl UnifiedExecutionKernel {
             accounts: HashMap::new(),
             orders: HashMap::new(),
             wal: Vec::new(),
+            capability_snapshots: HashMap::new(),
+            capability_preflight_enabled: false,
+            audit_logger: ExecutionAuditLogger::tracing_only(),
         }
+    }
+
+    /// Enable or disable strict capability pre-flight validation on `submit_intent`.
+    pub fn with_capability_preflight(mut self, enabled: bool) -> Self {
+        self.capability_preflight_enabled = enabled;
+        self
+    }
+
+    /// Attach a durable `ExecutionAuditLogger` (used to record `CapabilityChanged` events).
+    pub fn with_audit_logger(mut self, logger: ExecutionAuditLogger) -> Self {
+        self.audit_logger = logger;
+        self
+    }
+
+    pub fn audit_logger(&self) -> &ExecutionAuditLogger {
+        &self.audit_logger
+    }
+
+    /// Negotiate and pin an immutable `EffectiveCapabilitySnapshot` from the
+    /// venue's capabilities, instrument rules, and account permissions.
+    pub fn negotiate_capability_snapshot(
+        &mut self,
+        account_id: &str,
+        instrument_id: &str,
+        now_ms: i64,
+    ) -> Option<EffectiveCapabilitySnapshot> {
+        let rules = self.venue.instrument_rules(instrument_id, now_ms)?;
+        let caps = self.venue.capabilities(account_id);
+        let perms = self.venue.account_permissions(account_id);
+        let snapshot = CapabilityNegotiator::negotiate(
+            Arc::new(caps),
+            Arc::new(rules),
+            Arc::new(perms),
+            now_ms,
+        );
+        self.capability_snapshots.insert(
+            (account_id.to_string(), instrument_id.to_string()),
+            snapshot.clone(),
+        );
+        Some(snapshot)
+    }
+
+    /// Register a pre-negotiated immutable `EffectiveCapabilitySnapshot`.
+    pub fn register_capability_snapshot(&mut self, snapshot: EffectiveCapabilitySnapshot) {
+        self.capability_snapshots.insert(
+            (snapshot.account_id.clone(), snapshot.instrument_id.clone()),
+            snapshot,
+        );
+    }
+
+    /// Inspect the pinned `EffectiveCapabilitySnapshot` for `(account_id, instrument_id)`.
+    pub fn capability_snapshot(
+        &self,
+        account_id: &str,
+        instrument_id: &str,
+    ) -> Option<&EffectiveCapabilitySnapshot> {
+        self.capability_snapshots
+            .get(&(account_id.to_string(), instrument_id.to_string()))
+    }
+
+    /// Apply a dynamic `VenueCapabilities` update to a negotiated snapshot,
+    /// atomically swapping the hot-path snapshot and persisting a
+    /// `CapabilityChanged` record to the `unified_exec` audit log.
+    pub fn apply_capability_change(
+        &mut self,
+        account_id: &str,
+        instrument_id: &str,
+        new_capabilities: Arc<VenueCapabilities>,
+        reason: impl Into<String>,
+        changed_at_ms: i64,
+    ) -> Option<CapabilityChangeEvent> {
+        let key = (account_id.to_string(), instrument_id.to_string());
+        let current = self.capability_snapshots.get(&key)?;
+        let (next, event) =
+            current.with_updated_capabilities(new_capabilities, reason, changed_at_ms);
+        self.capability_snapshots.insert(key, next);
+        self.audit_logger
+            .record_capability_change(&event, GrayscaleStage::FullLive);
+        Some(event)
     }
 
     pub fn venue(&self) -> &Arc<dyn ExecutionVenue> {
@@ -285,11 +387,6 @@ impl UnifiedExecutionKernel {
             ));
         }
 
-        // 4. Fetch active instrument rules from venue (fail-closed if missing/expired).
-        let rules = self
-            .venue
-            .instrument_rules(&intent.instrument_id, intent.created_at_ms);
-
         // Compute live position quantity for semantic validation.
         let pos_qty = self
             .accounts
@@ -306,16 +403,47 @@ impl UnifiedExecutionKernel {
             },
         };
 
-        let validated = validate_and_normalize_order(
-            rules.as_ref(),
-            intent.order_type,
-            intent.price,
-            intent.quantity,
-            semantic,
-            intent.created_at_ms,
-        )
-        .map_err(KernelError::RuleValidation)?;
-        let pinned_rules = rules.expect("validated rules must be Some");
+        // 4. Pre-flight validation in strict R6 order:
+        //    Capability -> InstrumentRules -> AccountPermissions (zero remote I/O on hot path).
+        let snap_key = (intent.account_id.clone(), intent.instrument_id.clone());
+        let (validated, pinned_rules) =
+            if let Some(snapshot) = self.capability_snapshots.get(&snap_key) {
+                let v = snapshot
+                    .validate_order_intent(
+                        intent.order_type,
+                        intent.price,
+                        intent.quantity,
+                        semantic,
+                        intent.created_at_ms,
+                    )
+                    .map_err(KernelError::CapabilityPreflight)?;
+                (v, snapshot.rules().clone())
+            } else if self.capability_preflight_enabled && matches!(semantic, OrderSemantic::Open) {
+                return Err(KernelError::CapabilityPreflight(
+                    UnifiedPreFlightError::SnapshotInvalid {
+                        status: ValidationStatus::Invalid {
+                            reason: "missing_effective_capability_snapshot".to_string(),
+                        },
+                    },
+                ));
+            } else {
+                // Legacy/default path (or ReduceOnly/FullClose fallback when snapshot absent):
+                // fetch active instrument rules (fail-closed if missing/expired).
+                let rules = self
+                    .venue
+                    .instrument_rules(&intent.instrument_id, intent.created_at_ms);
+                let v = validate_and_normalize_order(
+                    rules.as_ref(),
+                    intent.order_type,
+                    intent.price,
+                    intent.quantity,
+                    semantic,
+                    intent.created_at_ms,
+                )
+                .map_err(KernelError::RuleValidation)?;
+                let pinned = rules.expect("validated rules must be Some");
+                (v, pinned)
+            };
 
         // 5. Unified notional risk gate.
         let notional = validated.price * validated.normalized_qty;
@@ -512,6 +640,153 @@ impl UnifiedExecutionKernel {
         }
     }
 
+    /// Execute a strictly NON-ATOMIC `CancelThenReplace` order amendment (Phase C5).
+    ///
+    /// Safety invariants enforced (R6 Hard Condition 4):
+    /// 1. Never declares atomicity (`atomic: false`).
+    /// 2. Original reservation is NEVER released until the cancel reaches a
+    ///    confirmed terminal state.
+    /// 3. Concurrent partial fills received while cancel is in flight are
+    ///    applied first, and the replacement quantity is recalculated as
+    ///    `target_total_qty - filled_qty`.
+    /// 4. If cancel fails, times out, or remains non-terminal, replacement is
+    ///    aborted immediately and the account/order enters
+    ///    `ReconciliationRequired` with zero double exposure.
+    pub async fn amend_order_cancel_then_replace(
+        &mut self,
+        req: AmendOrderRequest,
+    ) -> Result<AmendOutcome, KernelError> {
+        let (instrument_id, side, current_state, current_filled) = {
+            let entry = self
+                .orders
+                .get(&req.original_client_order_id)
+                .ok_or_else(|| KernelError::OrderNotFound(req.original_client_order_id.clone()))?;
+            (
+                entry.machine.instrument_id.clone(),
+                entry.machine.side,
+                entry.machine.state,
+                entry.machine.filled_qty,
+            )
+        };
+
+        if current_state == UnifiedOrderState::Filled {
+            return Ok(AmendOutcome::AbortedOriginalAlreadyFilled {
+                original_client_order_id: req.original_client_order_id,
+                filled_qty: current_filled,
+            });
+        }
+        if current_state.is_terminal() {
+            return Err(KernelError::InvalidStateTransition(format!(
+                "cannot amend terminal order in state {current_state:?}"
+            )));
+        }
+
+        // Step 1: Request cancel. If transport fails, NEVER submit replacement.
+        if let Err(e) = self
+            .request_cancel(
+                &req.account_id,
+                &req.original_client_order_id,
+                "cancel_then_replace",
+                req.requested_at_ms,
+            )
+            .await
+        {
+            if let Some(entry) = self.orders.get_mut(&req.original_client_order_id)
+                && !entry.machine.state.is_terminal()
+            {
+                entry.machine.state = UnifiedOrderState::ReconciliationRequired;
+            }
+            if let Some(acct) = self.accounts.get_mut(&req.account_id) {
+                acct.reconciliation_required = true;
+            }
+            return Ok(AmendOutcome::AbortedCancelIncompleteReconcileRequired {
+                original_client_order_id: req.original_client_order_id,
+                observed_state: UnifiedOrderState::ReconciliationRequired,
+                reason: format!("cancel dispatch failed: {e:?}"),
+            });
+        }
+
+        // Step 2: Poll & apply all execution reports (including concurrent partial fills).
+        if let Err(e) = self.poll_and_apply_reports(&req.account_id).await {
+            if let Some(entry) = self.orders.get_mut(&req.original_client_order_id)
+                && !entry.machine.state.is_terminal()
+            {
+                entry.machine.state = UnifiedOrderState::ReconciliationRequired;
+            }
+            if let Some(acct) = self.accounts.get_mut(&req.account_id) {
+                acct.reconciliation_required = true;
+            }
+            return Ok(AmendOutcome::AbortedCancelIncompleteReconcileRequired {
+                original_client_order_id: req.original_client_order_id,
+                observed_state: UnifiedOrderState::ReconciliationRequired,
+                reason: format!("report poll failed during cancel_then_replace: {e:?}"),
+            });
+        }
+
+        // Step 3: Verify original order reached a confirmed terminal state.
+        let (post_state, post_filled) = {
+            let entry = self
+                .orders
+                .get(&req.original_client_order_id)
+                .ok_or_else(|| KernelError::OrderNotFound(req.original_client_order_id.clone()))?;
+            (entry.machine.state, entry.machine.filled_qty)
+        };
+
+        if post_state == UnifiedOrderState::Filled {
+            return Ok(AmendOutcome::AbortedOriginalAlreadyFilled {
+                original_client_order_id: req.original_client_order_id,
+                filled_qty: post_filled,
+            });
+        }
+
+        if !post_state.is_terminal() {
+            if let Some(entry) = self.orders.get_mut(&req.original_client_order_id) {
+                entry.machine.state = UnifiedOrderState::ReconciliationRequired;
+            }
+            if let Some(acct) = self.accounts.get_mut(&req.account_id) {
+                acct.reconciliation_required = true;
+            }
+            return Ok(AmendOutcome::AbortedCancelIncompleteReconcileRequired {
+                original_client_order_id: req.original_client_order_id,
+                observed_state: UnifiedOrderState::ReconciliationRequired,
+                reason: format!(
+                    "cancel did not reach terminal state (observed {post_state:?}); aborting replacement"
+                ),
+            });
+        }
+
+        // Step 4: Recalculate remaining qty after any concurrent partial fills.
+        let remaining_qty = compute_cancel_replace_remaining_qty(req.target_total_qty, post_filled);
+        if remaining_qty <= Decimal::ZERO {
+            return Ok(AmendOutcome::AbortedOriginalAlreadyFilled {
+                original_client_order_id: req.original_client_order_id,
+                filled_qty: post_filled,
+            });
+        }
+
+        // Step 5: Submit replacement leg for exact remaining quantity.
+        let replacement_cid = self
+            .submit_intent(UnifiedOrderIntent {
+                client_order_id: req.replacement_client_order_id,
+                account_id: req.account_id,
+                instrument_id,
+                side,
+                order_type: req.order_type,
+                price: req.new_price,
+                quantity: remaining_qty,
+                semantic: OrderSemantic::Open,
+                created_at_ms: req.requested_at_ms,
+            })
+            .await?;
+
+        Ok(AmendOutcome::ReplacedViaCancelThenReplace {
+            original_client_order_id: req.original_client_order_id,
+            replacement_client_order_id: replacement_cid,
+            recalculated_remaining_qty: remaining_qty,
+            atomic: false,
+        })
+    }
+
     /// Poll new execution reports from the venue and apply them sequentially.
     pub async fn poll_and_apply_reports(&mut self, account_id: &str) -> Result<usize, KernelError> {
         let since_seq = self
@@ -562,13 +837,30 @@ impl UnifiedExecutionKernel {
         let limit_price = entry.machine.limit_price;
         let rule_version = entry.machine.rule_version.clone();
 
-        let effects = entry
+        let mut effects = entry
             .machine
             .apply_report(report, Some(&pinned_rules))
             .map_err(|e| KernelError::InvalidStateTransition(e.reason))?;
 
         if effects.duplicate_ignored {
             return Ok(effects);
+        }
+
+        // R6 Resolution 2: Real venue fills are ALWAYS booked faithfully. If a
+        // PartialFill arrives when the venue's capability snapshot declared
+        // `order.partial_fill` unsupported/unavailable/unknown, book the fill
+        // AND flag `CapabilityViolation` + block new risk + trigger reconcile.
+        if matches!(report.kind, ExecutionReportKind::PartialFill { .. })
+            && let Some(snap) = self
+                .capability_snapshots
+                .get(&(report.account_id.clone(), instrument_id.clone()))
+            && !snap.capabilities().order.partial_fill.allows_new_risk()
+        {
+            effects
+                .anomalies
+                .push(VenueAnomalyKind::CapabilityViolation);
+            effects.block_new_risk = true;
+            effects.trigger_reconciliation = true;
         }
 
         let is_now_terminal = entry.machine.state.is_terminal();

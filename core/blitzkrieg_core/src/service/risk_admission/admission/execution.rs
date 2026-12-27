@@ -319,9 +319,41 @@ impl Core {
                 );
                 self.emit_error_at(err.clone(), now_ms);
                 self.emit_order(id);
+                let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
+                self.unified_audit.record(
+                    now_ms,
+                    &venue,
+                    order.account_id.as_str(),
+                    self.unified_audit_stage(),
+                    crate::unified_kernel::audit_log::ExecutionAuditEvent::IntentRejected {
+                        client_order_id: id.to_string(),
+                        instrument_id: order.token_id.clone(),
+                        side: order.side,
+                        price: order.price,
+                        requested_qty: order.size,
+                        reason: err.message.clone(),
+                    },
+                );
                 Err(err)
             }
             crate::service::policies::ExecutionBackendKind::LocalSimulator => {
+                let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
+                self.unified_audit.record(
+                    now_ms,
+                    &venue,
+                    order.account_id.as_str(),
+                    self.unified_audit_stage(),
+                    crate::unified_kernel::audit_log::ExecutionAuditEvent::IntentSubmitted {
+                        client_order_id: id.to_string(),
+                        instrument_id: order.token_id.clone(),
+                        side: order.side,
+                        order_type: Self::unified_order_type(order.mode),
+                        price: order.price,
+                        requested_qty: order.size,
+                        normalized_qty: order.size,
+                        rule_version: "local_simulator".to_string(),
+                    },
+                );
                 // #351: an in-flight taker has NOT reached the venue yet — it
                 // stays Pending (the same shape a LIVE order has until the
                 // venue acks) and turns terminal only at its report time.
@@ -431,6 +463,24 @@ impl Core {
                                     );
                                     self.emit_error_at(err.clone(), now_ms);
                                     self.emit_order(id);
+                                    let venue = self.execution_venue_of(
+                                        order.account_id.as_str(),
+                                        &order.token_id,
+                                    );
+                                    self.unified_audit.record(
+                                        now_ms,
+                                        &venue,
+                                        order.account_id.as_str(),
+                                        self.unified_audit_stage(),
+                                        crate::unified_kernel::audit_log::ExecutionAuditEvent::IntentRejected {
+                                            client_order_id: id.to_string(),
+                                            instrument_id: order.token_id.clone(),
+                                            side: order.side,
+                                            price: order.price,
+                                            requested_qty: order.size,
+                                            reason: err.message.clone(),
+                                        },
+                                    );
                                     rejection = Some(err);
                                 }
                             }
@@ -454,6 +504,23 @@ impl Core {
                 Ok(rejection)
             }
             crate::service::policies::ExecutionBackendKind::ExternalVenue => {
+                let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
+                self.unified_audit.record(
+                    now_ms,
+                    &venue,
+                    order.account_id.as_str(),
+                    self.unified_audit_stage(),
+                    crate::unified_kernel::audit_log::ExecutionAuditEvent::IntentSubmitted {
+                        client_order_id: id.to_string(),
+                        instrument_id: order.token_id.clone(),
+                        side: order.side,
+                        order_type: Self::unified_order_type(order.mode),
+                        price: order.price,
+                        requested_qty: order.size,
+                        normalized_qty: order.size,
+                        rule_version: "external_venue".to_string(),
+                    },
+                );
                 // Pending until the venue adapter confirms; the async layer calls
                 // mark_live / feeds user-WS fills. Implemented with the CLOB adapter.
                 Ok(None)

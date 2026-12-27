@@ -31,6 +31,7 @@ pub mod rate_limit;
 pub mod rest;
 pub mod sign;
 pub mod types;
+pub mod unified_venue;
 
 pub use error::{KalshiError, into_core_error};
 pub use feed::{feed_tests_only_cents_to_prob, feed_tests_only_spawn};
@@ -38,6 +39,7 @@ pub use plugin::KalshiPlugin;
 pub use rate_limit::{RateLimit, RateLimitConfig};
 pub use rest::{KalshiRest, RestConfig};
 pub use types::{KalshiBalance, KalshiBidLevel, KalshiMarket, KalshiOrder, KalshiOrderBook};
+pub use unified_venue::KalshiExecutionVenue;
 
 #[doc(hidden)]
 pub use discovery::discovery_tests_only_spawn;

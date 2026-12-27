@@ -730,6 +730,11 @@ async fn async_main(
         // #458: where manual destructive operations audit themselves. Always
         // on for a real process; the backtester/tests carry None and refuse.
         manual_ops_audit_path: Some("data/audit/manual-ops.jsonl".to_string()),
+        unified_audit_log_path: Some(if mode == Mode::Live {
+            "data/audit/unified-execution.jsonl".to_string()
+        } else {
+            "data/audit/unified-execution.dry.jsonl".to_string()
+        }),
         // The account source pair's legacy half (issue 751/.env single source,
         // cwd-relative like every other `data/`-family writer). NOT a config
         // source any more: `Core::new` never reads the file (issue 923
@@ -1301,6 +1306,10 @@ async fn async_main(
         ("event-archive", config.event_archive_path.as_deref()),
         ("strategy-state", config.strategy_state_path.as_deref()),
         ("shadow-evolution-audit", args.se_audit_dir.as_deref()),
+        (
+            "unified-exec-audit",
+            config.unified_audit_log_path.as_deref(),
+        ),
     ] {
         match path {
             Some(p) => {

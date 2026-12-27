@@ -494,4 +494,111 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn core_service_emits_unified_audit_jsonl_for_submit_fill_cancel_and_reconcile() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "bk-core-unified-audit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let audit_path = tmp_dir.join("unified-execution.dry.jsonl");
+        let cfg = crate::service::CoreConfig {
+            mode: crate::model::Mode::Dry,
+            dry_seed_balance: dec!(1000),
+            unified_audit_log_path: Some(audit_path.to_string_lossy().into_owned()),
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
+            execution_policy_path: None,
+            ..Default::default()
+        };
+        let mut core = crate::service::Core::with_account_book(
+            cfg,
+            crate::account::AccountLedgers::single_default(1_000),
+        );
+        core.book_snapshot(
+            "tok-audit-1",
+            vec![(dec!(0.49), dec!(50))],
+            vec![(dec!(0.50), dec!(50))],
+            1_000,
+        );
+
+        let taker_req = crate::model::OrderRequest {
+            token_id: "tok-audit-1".to_string(),
+            condition_id: "cond-audit-1".to_string(),
+            side: Side::Buy,
+            mode: crate::model::FillPolicy::Taker,
+            price: dec!(0.50),
+            size: dec!(10),
+            internal_key: "audit-taker-1".to_string(),
+            strategy: "test_strat".to_string(),
+            asset: "BTC".to_string(),
+            direction: "up".to_string(),
+            round_slot: 0,
+            account_id: crate::model::default_account_id(),
+        };
+        let _ = core.place(taker_req, 0, 1_010).unwrap();
+
+        core.book_snapshot(
+            "tok-audit-2",
+            vec![(dec!(0.49), dec!(50))],
+            vec![(dec!(0.50), dec!(50))],
+            1_015,
+        );
+        let maker_req = crate::model::OrderRequest {
+            token_id: "tok-audit-2".to_string(),
+            condition_id: "cond-audit-2".to_string(),
+            side: Side::Buy,
+            mode: crate::model::FillPolicy::Maker,
+            price: dec!(0.40),
+            size: dec!(10),
+            internal_key: "audit-maker-1".to_string(),
+            strategy: "test_strat".to_string(),
+            asset: "ETH".to_string(),
+            direction: "up".to_string(),
+            round_slot: 0,
+            account_id: crate::model::default_account_id(),
+        };
+        let maker_outcome = core.place(maker_req, 0, 1_020).unwrap();
+        core.cancel(&maker_outcome.0, 1_030).unwrap();
+
+        let snap = crate::reconcile::VenueSnapshot {
+            open_order_ids: Vec::new(),
+            trades: Vec::new(),
+            now_ms: 1_040,
+        };
+        let _ = core.reconcile(snap).unwrap();
+
+        let records = core.unified_audit_logger().tail_recent(50);
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(r.event, ExecutionAuditEvent::IntentSubmitted { .. })),
+            "expected IntentSubmitted in core audit log"
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(r.event, ExecutionAuditEvent::ReportApplied { .. })),
+            "expected ReportApplied in core audit log"
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(r.event, ExecutionAuditEvent::CancelRequested { .. })),
+            "expected CancelRequested in core audit log"
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| matches!(r.event, ExecutionAuditEvent::ReconcileCompleted { .. })),
+            "expected ReconcileCompleted in core audit log"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

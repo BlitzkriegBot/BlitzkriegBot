@@ -973,6 +973,11 @@ impl Core {
             &boot_recent_verified_trades,
         );
 
+        let unified_audit = config
+            .unified_audit_log_path
+            .as_deref()
+            .map(crate::unified_kernel::audit_log::ExecutionAuditLogger::with_jsonl_path)
+            .unwrap_or_else(crate::unified_kernel::audit_log::ExecutionAuditLogger::tracing_only);
         let policies = KernelPolicies::from_config(&config);
         let mut core = Self {
             policies,
@@ -1101,6 +1106,7 @@ impl Core {
                 audit_log_path: audit_log,
                 ..Default::default()
             },
+            unified_audit,
             settlement,
             receivable_warned_age_ms: 0,
             archive_recording_last: true,

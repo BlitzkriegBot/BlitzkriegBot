@@ -131,6 +131,10 @@ impl Core {
         let buy = req.side == Side::Buy;
         let req_account = req.account_id.clone();
         let req_token = req.token_id.clone();
+        let req_side = req.side;
+        let req_mode = req.mode;
+        let req_price = req.price;
+        let req_size = req.size;
         if buy {
             self.accounts
                 .get_mut(&req.account_id)?
@@ -166,6 +170,23 @@ impl Core {
             return Err(e);
         }
         self.emit_order(&id);
+        let venue = self.execution_venue_of(req_account.as_str(), &req_token);
+        self.unified_audit.record(
+            now_ms,
+            &venue,
+            req_account.as_str(),
+            self.unified_audit_stage(),
+            crate::unified_kernel::audit_log::ExecutionAuditEvent::IntentSubmitted {
+                client_order_id: id.clone(),
+                instrument_id: req_token,
+                side: req_side,
+                order_type: Self::unified_order_type(req_mode),
+                price: req_price,
+                requested_qty: req_size,
+                normalized_qty: req_size,
+                rule_version: "core_place_pending".to_string(),
+            },
+        );
         // #185: record the first submit's real result. `place_pending` hands
         // the caller a Pending order; the venue's later confirm/reject rides
         // its own paths and does not rewrite this row (the row replays the
@@ -362,6 +383,21 @@ impl Core {
             self.ome
                 .mark_rejected_with_reason(id, &display_reason, now_ms)?;
             self.emit_order(id);
+            let venue = self.execution_venue_of(o.account_id.as_str(), &o.token_id);
+            self.unified_audit.record(
+                now_ms,
+                &venue,
+                o.account_id.as_str(),
+                self.unified_audit_stage(),
+                crate::unified_kernel::audit_log::ExecutionAuditEvent::IntentRejected {
+                    client_order_id: id.to_string(),
+                    instrument_id: o.token_id.clone(),
+                    side: o.side,
+                    price: o.price,
+                    requested_qty: o.size,
+                    reason: display_reason.clone(),
+                },
+            );
             // A `maker_then_taker` entry whose maker leg cannot even REST
             // (post-only would cross the book) never gets a turn to escalate
             // by timer — the venue refused the resting order itself. The
@@ -1203,6 +1239,32 @@ impl Core {
         {
             self.persist_positions_sync();
         }
+        let venue = self.execution_venue_of(d.account_id.as_str(), &d.token_id);
+        let new_state = self
+            .ome
+            .get(&d.order_id)
+            .map(|o| Self::unified_order_state(o.status));
+        self.unified_audit.record(
+            now_ms,
+            &venue,
+            d.account_id.as_str(),
+            self.unified_audit_stage(),
+            crate::unified_kernel::audit_log::ExecutionAuditEvent::ReportApplied {
+                report_seq: 0,
+                client_order_id: d.order_id.clone(),
+                report_kind: if d.delta >= Decimal::ZERO {
+                    "fill".to_string()
+                } else {
+                    "rollback".to_string()
+                },
+                new_state,
+                fill_qty: Some(d.delta),
+                fill_price: Some(d.price),
+                fee_usd: Some(fee_usd),
+                duplicate_ignored: false,
+                anomalies: Vec::new(),
+            },
+        );
         self.emit_fill(d);
     }
 

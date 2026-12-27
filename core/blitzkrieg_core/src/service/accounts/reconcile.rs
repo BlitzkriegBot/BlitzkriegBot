@@ -625,6 +625,26 @@ impl Core {
                 ghost_ids: report.suspect_ghost_ids.clone(),
             });
         }
+        let active_ledger = self.accounts.active_ledger();
+        let core_available_usd = active_ledger.available();
+        let core_reserved_usd = active_ledger.reserved();
+        let diverged = !report.actions.is_empty() || !report.suspect_ghost_ids.is_empty();
+        self.unified_audit.record(
+            snap.now_ms,
+            venue,
+            self.accounts.active_id().as_str(),
+            self.unified_audit_stage(),
+            crate::unified_kernel::audit_log::ExecutionAuditEvent::ReconcileCompleted {
+                core_available_usd,
+                core_reserved_usd,
+                venue_available_usd: Decimal::ZERO,
+                venue_locked_usd: Decimal::ZERO,
+                delta_usd: Decimal::ZERO,
+                diverged,
+                unknown_venue_orders: report.suspect_ghost_ids.len(),
+                reconciled_orders: report.actions.len(),
+            },
+        );
         Ok(report)
     }
 

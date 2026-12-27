@@ -501,6 +501,8 @@ pub struct Core {
     applied_log: Option<AppliedFillLog>,
     /// In-kernel accounting audit state (issue #189).
     audit: AuditRuntime,
+    /// Always-on structured execution audit logger (`tracing` + optional JSONL).
+    pub(crate) unified_audit: crate::unified_kernel::audit_log::ExecutionAuditLogger,
     /// Settlement + redemption book (issue #175): which positions a market
     /// resolution has settled (durable, so a second round cannot re-book them),
     /// and the claims whose collateral is still on-chain. In dry mode the core
@@ -951,6 +953,50 @@ pub(super) fn confirm_error_text(
 // an in-memory applied set (this process) and an append-only journal whose
 
 impl Core {
+    /// Access the structured unified-execution audit logger.
+    pub fn unified_audit_logger(&self) -> &crate::unified_kernel::audit_log::ExecutionAuditLogger {
+        &self.unified_audit
+    }
+
+    /// Effective grayscale stage label for unified execution audit records.
+    pub(crate) fn unified_audit_stage(
+        &self,
+    ) -> crate::unified_kernel::live_grayscale::GrayscaleStage {
+        if self.policies.execution.is_external_venue() {
+            crate::unified_kernel::live_grayscale::GrayscaleStage::FullLive
+        } else {
+            crate::unified_kernel::live_grayscale::GrayscaleStage::ShadowOnly
+        }
+    }
+
+    /// Map legacy `FillPolicy` to unified order type for audit logging.
+    pub(crate) fn unified_order_type(
+        mode: FillPolicy,
+    ) -> blitzkrieg_market_api::unified_execution::rules::UnifiedOrderType {
+        use blitzkrieg_market_api::unified_execution::rules::UnifiedOrderType;
+        match mode {
+            FillPolicy::Taker => UnifiedOrderType::FillAndKill,
+            FillPolicy::Maker => UnifiedOrderType::LimitPostOnly,
+            FillPolicy::MakerThenTaker => UnifiedOrderType::LimitGtc,
+        }
+    }
+
+    /// Map OME `OrderStatus` to unified order state for audit logging.
+    pub(crate) fn unified_order_state(
+        status: OrderStatus,
+    ) -> blitzkrieg_market_api::unified_execution::state_machine::UnifiedOrderState {
+        use blitzkrieg_market_api::unified_execution::state_machine::UnifiedOrderState;
+        match status {
+            OrderStatus::Pending => UnifiedOrderState::Submitted,
+            OrderStatus::Live => UnifiedOrderState::Acknowledged,
+            OrderStatus::PartiallyFilled => UnifiedOrderState::PartiallyFilled,
+            OrderStatus::Filled => UnifiedOrderState::Filled,
+            OrderStatus::Cancelled => UnifiedOrderState::Cancelled,
+            OrderStatus::Rejected | OrderStatus::Failed => UnifiedOrderState::Rejected,
+            OrderStatus::ForceClosed => UnifiedOrderState::Expired,
+        }
+    }
+
     /// Current rolling realized Taker slippage penalty for `strategy`.
     pub fn expected_taker_slippage(&self, strategy: &str) -> Decimal {
         self.realized_slippage.expected_taker_slippage(strategy)

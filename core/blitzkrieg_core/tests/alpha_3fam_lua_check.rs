@@ -327,8 +327,8 @@ fn hf_5m_orthogonal_specialists_fire_on_signal_and_honor_thesis_death() {
             "tok-btc-up",
             "up",
             120i64,
-            dec!(0.79),
-            dec!(0.80),
+            dec!(0.85),
+            dec!(0.86),
             dec!(100_200.00), // +20 bps -> v3 >= 14, sop >= 10, imp >= 4
             dec!(99_700.00),  // -30 bps -> <= -25 bps thesis death
         ),
@@ -452,11 +452,11 @@ fn unified_seven_pair_strategy_enforces_btc_macro_alignment_on_altcoins() {
     let mut books = HashMap::new();
     books.insert(
         "tok-doge-up".into(),
-        make_book("tok-doge-up", dec!(0.79), dec!(0.80), ts0),
+        make_book("tok-doge-up", dec!(0.85), dec!(0.86), ts0),
     );
     books.insert(
         "tok-doge-down".into(),
-        make_book("tok-doge-down", dec!(0.20), dec!(0.21), ts0),
+        make_book("tok-doge-down", dec!(0.14), dec!(0.15), ts0),
     );
     a.on_spot("BTC:RAW", dec!(100_000.00), ts0);
     a.on_spot("DOGE:RAW", dec!(0.2000), ts0);
@@ -473,7 +473,7 @@ fn unified_seven_pair_strategy_enforces_btc_macro_alignment_on_altcoins() {
     a.on_spot("DOGE:RAW", dec!(0.2005), ts1);
     books.insert(
         "tok-doge-up".into(),
-        make_book("tok-doge-up", dec!(0.79), dec!(0.80), ts1),
+        make_book("tok-doge-up", dec!(0.85), dec!(0.86), ts1),
     );
     feed_books(&mut a, &books, ts1);
     let fresh1 = |t: &str| books.get(t).cloned();
@@ -489,7 +489,7 @@ fn unified_seven_pair_strategy_enforces_btc_macro_alignment_on_altcoins() {
     a.on_spot("DOGE:RAW", dec!(0.2005), ts2);
     books.insert(
         "tok-doge-up".into(),
-        make_book("tok-doge-up", dec!(0.79), dec!(0.80), ts2),
+        make_book("tok-doge-up", dec!(0.85), dec!(0.86), ts2),
     );
     feed_books(&mut a, &books, ts2);
     let fresh2 = |t: &str| books.get(t).cloned();

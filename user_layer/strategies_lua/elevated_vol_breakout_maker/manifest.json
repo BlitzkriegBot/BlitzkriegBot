@@ -22,7 +22,7 @@
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.90",
       "min": "0.05",
       "max": "0.98"
     },
@@ -46,7 +46,7 @@
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "200.0",
+      "default": "60.0",
       "min": "0.0",
       "max": "2000.0"
     },

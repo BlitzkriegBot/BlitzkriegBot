@@ -48,6 +48,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "elevated_range_expand_maker",
             "obi_velocity_5m_passive_maker",
             "volatile_obi_reversion_5m_maker",
+            "mid_reversion_5m_taker",
             "spot_pm_lead_lag",
         ],
         size_weight_scale: dec!(1.00),
@@ -65,7 +66,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "sol_xrp_late_confirm_taker",
             "btc_vol_breakout_5m_taker",
             "early_impulse_5m_taker",
-            "mid_reversion_5m_taker",
             "thin_book_spread_5m_maker",
         ],
         blocked_strategies: &[],
@@ -132,7 +132,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
         allowed_strategies: &[
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
-            "mid_reversion_5m_taker",
             "thin_book_spread_5m_maker",
         ],
         blocked_strategies: &[],
@@ -152,7 +151,6 @@ pub const HIGH_VOL_ALLOWED_STRATEGIES: &[&str] = &[
     "mined_panic_flight_winner_g1_1",
     "sol_xrp_late_confirm_taker",
     "btc_vol_breakout_5m_taker",
-    "mid_reversion_5m_taker",
     "thin_book_spread_5m_maker",
 ];
 
@@ -175,19 +173,19 @@ pub fn pattern_size_weight(pattern: MarketPattern, high_vol_gated: bool) -> Deci
 }
 
 /// Low-correlation orthogonal alpha sizing weights derived from the 30-day
-/// blind walk-forward correlation & drawdown matrix (`walkforward-30d-baseline.json`):
-/// - `late_spot_drift`: `0.65x` (routed `PF 1.209`, highest total net `+$1534.36`)
-/// - `spot_pm_lead_lag`: `0.60x` (raw Maker edge `+5.51%`, but routed `PF 1.098`,
-///   `2/6` positive blocks, and 5/6 blocks net negative under Taker drag)
-/// - `mid_reversion_5m_taker`: `0.35x` (contrarian mid-band mean-reversion uses
-///   neutral `1.0x` Kelly scale; `0.35x` keeps per-order notional aligned with
-///   breakout peers and prevents false Heavy-Tier stop tightening on routine wiggles)
+/// blind walk-forward and L2 replay correlation & drawdown matrix:
+/// - `late_spot_drift`: `0.65x`
+/// - `spot_pm_lead_lag`: `0.60x`
+/// - `early_impulse_5m_taker`: `0.55x` (early-round 155-235s variance throttle)
+/// - `mid_reversion_5m_taker`: `0.25x` (strictly ChopWhipsaw contrarian taker;
+///   throttled to contain quadratic mid-band taker fee drag and stop-loss tails)
 pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
     match strategy {
         "spot_pm_lead_lag" => dec!(0.60),
         "late_spot_drift" => dec!(0.65),
+        "early_impulse_5m_taker" => dec!(0.55),
         "sol_xrp_conviction_drift" => dec!(0.50),
-        "mid_reversion_5m_taker" => dec!(0.35),
+        "mid_reversion_5m_taker" => dec!(0.25),
         _ => Decimal::ONE,
     }
 }
@@ -394,7 +392,11 @@ mod tests {
         assert_eq!(orthogonal_strategy_weight("late_spot_drift"), dec!(0.65));
         assert_eq!(
             orthogonal_strategy_weight("mid_reversion_5m_taker"),
-            dec!(0.35)
+            dec!(0.25)
+        );
+        assert_eq!(
+            orthogonal_strategy_weight("early_impulse_5m_taker"),
+            dec!(0.55)
         );
         assert_eq!(
             orthogonal_strategy_weight("obi_pressure_5m_maker"),

@@ -14,7 +14,7 @@
   "sha256": "c547a0071dcf83eec90829c93627dcfb35f6b612ce65161af7c62538226cc3d4",
   "tunables": {
     "max_px": {
-      "default": "0.85",
+      "default": "0.90",
       "max": "0.98",
       "min": "0.50",
       "type": "decimal"
@@ -26,7 +26,7 @@
       "type": "decimal"
     },
     "min_ask_depth": {
-      "default": "200.0",
+      "default": "60.0",
       "max": "2000.0",
       "min": "0.0",
       "type": "decimal"
@@ -44,7 +44,7 @@
       "type": "decimal"
     },
     "min_spot_open_bps": {
-      "default": "22.0",
+      "default": "15.0",
       "max": "100.0",
       "min": "5.0",
       "type": "decimal"

@@ -32,7 +32,7 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "10.0",
+      "default": "11.5",
       "min": "3.0",
       "max": "60.0"
     },
@@ -44,7 +44,7 @@
     },
     "min_r30": {
       "type": "decimal",
-      "default": "4.0",
+      "default": "5.0",
       "min": "-20.0",
       "max": "30.0"
     },
@@ -86,7 +86,7 @@
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.82",
       "min": "0.60",
       "max": "0.94"
     },

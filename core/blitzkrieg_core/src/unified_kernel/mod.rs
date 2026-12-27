@@ -18,6 +18,8 @@
 
 #[cfg(test)]
 mod contract_tests;
+#[cfg(test)]
+mod fault_injection_tests;
 
 use blitzkrieg_market_api::types::{CoreError, CoreErrorCode, Side};
 use blitzkrieg_market_api::unified_execution::events::{

@@ -183,6 +183,9 @@ pub mod tenant;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 pub mod trade;
+/// Unified Execution Kernel operating strictly over `Arc<dyn ExecutionVenue>`
+/// with single authoritative Core ledger, WAL crash recovery, and Dry/Live parity.
+pub mod unified_kernel;
 
 // The JSONL CARRIER (`trade_db`) is retired. Schema v4 made the closed-trade
 // ledger a SQL domain: `db::trades` is the carrier, `contracts::trades` the

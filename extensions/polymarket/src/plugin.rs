@@ -86,6 +86,72 @@ impl MarketPlugin for PolymarketPlugin {
     fn executor(&self) -> Option<&dyn OrderExecutor> {
         Some(&POLY_EXECUTOR)
     }
+    fn instrument_rules(
+        &self,
+        instrument_id: &str,
+        now_ms: i64,
+    ) -> Option<blitzkrieg_bk_contract::unified_execution::InstrumentTradingRules> {
+        use blitzkrieg_bk_contract::unified_execution::{
+            FeeScheduleRule, FillReportRules, InstrumentTradingRules, OrderSubmissionRules,
+            RuleVersionId, UnifiedOrderType,
+        };
+        use rust_decimal::Decimal;
+        if instrument_id.trim().is_empty() {
+            return None;
+        }
+        let rules = InstrumentTradingRules {
+            venue_id: self.name().to_string(),
+            instrument_id: instrument_id.to_string(),
+            rule_version: RuleVersionId::new("polymarket:clob:v1"),
+            effective_from_ms: 0,
+            effective_until_ms: None,
+            submission: OrderSubmissionRules {
+                min_order_size: Decimal::from(5),
+                max_order_size: None,
+                quantity_step: Decimal::ONE,
+                price_tick: Decimal::new(1, 2),
+                min_notional: Some(Decimal::ONE),
+                supported_order_types: vec![
+                    UnifiedOrderType::LimitGtc,
+                    UnifiedOrderType::LimitPostOnly,
+                    UnifiedOrderType::FillOrKill,
+                    UnifiedOrderType::FillAndKill,
+                ],
+                reduce_only_allows_below_min_size: false,
+                full_close_allows_dust_sweep: false,
+            },
+            fill_report: FillReportRules {
+                min_fill_size: None,
+                fill_quantity_step: None,
+            },
+            fee_rules: FeeScheduleRule {
+                maker_fee_bps: Decimal::ZERO,
+                taker_fee_bps: Decimal::from(175),
+                fee_curve_id: Some("binary_variance_curve".to_string()),
+            },
+        };
+        rules.is_active_at(now_ms).then_some(rules)
+    }
+    fn venue_capabilities(
+        &self,
+        _account_id: &str,
+    ) -> blitzkrieg_bk_contract::unified_execution::VenueCapabilities {
+        use blitzkrieg_bk_contract::unified_execution::{CapabilitySupport, VenueCapabilities};
+        VenueCapabilities {
+            auto_merge: CapabilitySupport {
+                native_venue: false,
+                local_simulated: false,
+                on_chain_operation: true,
+                account_authorized: false,
+            },
+            replace_order: false,
+            reduce_only: false,
+            post_only: true,
+            fill_or_kill: true,
+            fill_and_kill: true,
+            batch_cancel: true,
+        }
+    }
     /// The four paths this venue needs — CLOB REST, Gamma, Binance spot and the
     /// authenticated fill stream — probed resolver-first. Read-only and
     /// credential-free; `crate::net_check` documents the shape and the ordering.
@@ -217,5 +283,28 @@ mod round_labels_tests {
             assert_eq!(crate::gamma::duration_label(*sec), Some(*label));
         }
         assert_eq!(crate::gamma::duration_label(60), None);
+    }
+
+    #[test]
+    fn instrument_rules_and_capabilities_are_declared() {
+        let plugin = PolymarketPlugin;
+        assert!(plugin.instrument_rules("", 1_000).is_none());
+        let rules = plugin
+            .instrument_rules("tok-up", 1_000)
+            .expect("polymarket rules");
+        assert_eq!(rules.venue_id, "polymarket");
+        assert_eq!(rules.rule_version.0, "polymarket:clob:v1");
+        assert_eq!(
+            rules.submission.min_order_size,
+            rust_decimal::Decimal::from(5)
+        );
+        assert_eq!(rules.submission.quantity_step, rust_decimal::Decimal::ONE);
+        assert!(rules.fill_report.min_fill_size.is_none());
+
+        let caps = plugin.venue_capabilities("acct-1");
+        assert!(caps.auto_merge.on_chain_operation);
+        assert!(!caps.auto_merge.account_authorized);
+        assert!(!caps.auto_merge.can_execute_automatically());
+        assert!(caps.post_only);
     }
 }

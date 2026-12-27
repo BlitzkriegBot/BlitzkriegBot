@@ -417,7 +417,19 @@ async fn token_identity(
     Ok(identity)
 }
 
-/// Submit one order: quantize, EIP-712 sign, POST. Returns the venue's
+/// Enforce instrument quantity step before signing an order: fractional or
+/// non-positive share sizes are rejected fail-closed without silent rounding.
+fn validate_order_size_step(size: Decimal) -> CoreResult<()> {
+    if size <= Decimal::ZERO || !size.fract().is_zero() {
+        return Err(CoreError::new(
+            CoreErrorCode::InvalidParams,
+            format!("predictfun order size must be a positive integer share count, got {size}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Submit one order: validate step, EIP-712 sign, POST. Returns the venue's
 /// placement ack plus the order hash (the reconcile key). A timeout here
 /// does NOT mean the order is dead — the hash stays in flight and the sweep
 /// adopts or retires it.
@@ -427,6 +439,7 @@ async fn place(
     order: &PendingOrder,
     cache: &mut HashMap<String, TokenIdentity>,
 ) -> CoreResult<(PlacedOrder, String)> {
+    validate_order_size_step(order.size)?;
     let identity = token_identity(client, cache, &order.token_id).await?;
     let side_buy = order.side == Side::Buy;
     let (body, order_hash) = signer
@@ -641,6 +654,16 @@ mod tests {
         assert_eq!(venue_order_id(&o).as_deref(), Some("0xhash"));
         o.order_hash = None;
         assert_eq!(venue_order_id(&o), None);
+    }
+
+    #[test]
+    fn validate_order_size_step_rejects_fractional_and_non_positive() {
+        assert!(validate_order_size_step(Decimal::from(1)).is_ok());
+        assert!(validate_order_size_step(Decimal::from(25)).is_ok());
+        assert!(validate_order_size_step(Decimal::ZERO).is_err());
+        assert!(validate_order_size_step(Decimal::from(-1)).is_err());
+        assert!(validate_order_size_step(Decimal::from_str_exact("1.5").unwrap()).is_err());
+        assert!(validate_order_size_step(Decimal::from_str_exact("0.001").unwrap()).is_err());
     }
 
     fn order_row() -> crate::types::PredictOrder {

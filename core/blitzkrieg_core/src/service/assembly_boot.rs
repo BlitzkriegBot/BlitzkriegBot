@@ -1307,12 +1307,14 @@ impl Core {
                         row.id
                     )
                 })
-                .map(|names| crate::account::CredentialKeys {
-                    api_key_env: names.api_key_env,
-                    secret_env: names.secret_env,
-                    passphrase_env: names.passphrase_env,
-                    private_key_env: names.private_key_env,
-                    loaded: true,
+                .map(|names| {
+                    crate::account::config::read_credential_keys(&crate::account::CredentialKeys {
+                        api_key_env: names.api_key_env,
+                        secret_env: names.secret_env,
+                        passphrase_env: names.passphrase_env,
+                        private_key_env: names.private_key_env,
+                        loaded: false,
+                    })
                 })
                 .unwrap_or_default();
             accounts.push(Account {

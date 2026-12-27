@@ -625,31 +625,34 @@ pub async fn apply_credentials_set(
     } else {
         vars.keys().cloned().collect()
     };
-    let c = core.lock().await;
-    let store = c
-        .store
-        .as_deref()
-        .expect("existence probed above — the lock serializes writers, none removes the store");
-    // The reset flag decides the branch; the allowed table is the remove
-    // set on reset, and irrelevant on upsert (the pre-seam semantics: a
-    // set with values NEVER removes — `reset_keys` must be empty then).
-    let reset_keys: Vec<&str> = if patch.reset {
-        allowed.to_vec()
-    } else {
-        Vec::new()
-    };
-    store.save_credentials(&vars, &reset_keys).map_err(|e| {
-        CoreError::new(
-            CoreErrorCode::InvalidParams,
-            format!(
-                "market.credentials.set: .env write failed, nothing changed: {}",
-                e.message
-            ),
-        )
-    })?;
-    // Mirror the updated credentials into the live process environment so a
-    // runtime hot-mounted executor can read them immediately without a restart.
-    crate::db::credentials::sync_process_env(&vars, &reset_keys);
+    let mut c = core.lock().await;
+    {
+        let store = c
+            .store
+            .as_deref()
+            .expect("existence probed above — the lock serializes writers, none removes the store");
+        // The reset flag decides the branch; the allowed table is the remove
+        // set on reset, and irrelevant on upsert (the pre-seam semantics: a
+        // set with values NEVER removes — `reset_keys` must be empty then).
+        let reset_keys: Vec<&str> = if patch.reset {
+            allowed.to_vec()
+        } else {
+            Vec::new()
+        };
+        store.save_credentials(&vars, &reset_keys).map_err(|e| {
+            CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!(
+                    "market.credentials.set: .env write failed, nothing changed: {}",
+                    e.message
+                ),
+            )
+        })?;
+        // Mirror the updated credentials into the live process environment so a
+        // runtime hot-mounted executor can read them immediately without a restart.
+        crate::db::credentials::sync_process_env(&vars, &reset_keys);
+    }
+    c.refresh_account_credential_probes();
     tracing::info!(
         target: "risk",
         actor = %actor,

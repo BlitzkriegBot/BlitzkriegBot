@@ -30,6 +30,7 @@ pub use blitzkrieg_bk_contract::saas;
 pub use blitzkrieg_bk_contract::strategy_api;
 pub use blitzkrieg_bk_contract::tenant;
 pub use blitzkrieg_bk_contract::types;
+pub use blitzkrieg_bk_contract::unified_execution;
 
 pub mod unified;
 

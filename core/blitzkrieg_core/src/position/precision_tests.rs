@@ -174,6 +174,118 @@ fn sub_grid_dust_is_written_off_not_left_open() {
     assert_eq!(closed.net_pnl_usd, closed.pnl_usd);
 }
 
+#[test]
+fn partial_sells_followed_by_winning_settlement_blends_exit_price() {
+    let mut pm = PositionManager::new(PositionConfig::default());
+    let pos = open_at(&mut pm, dec!(0.90));
+    pm.apply_entry_fill(
+        &pos.id,
+        dec!(38),
+        dec!(0.90),
+        Decimal::ZERO,
+        OrderRole::Taker,
+    )
+    .unwrap();
+    pm.apply_exit_fill(
+        &pos.id,
+        dec!(11),
+        dec!(0.74),
+        Decimal::ZERO,
+        OrderRole::Taker,
+        Decimal::ZERO,
+    )
+    .unwrap();
+    pm.apply_exit_fill(
+        &pos.id,
+        dec!(13),
+        dec!(0.66),
+        Decimal::ZERO,
+        OrderRole::Taker,
+        Decimal::ZERO,
+    )
+    .unwrap();
+    let closed = pm
+        .close(
+            &pos.id,
+            Decimal::ONE,
+            ExitReason::Settlement,
+            true,
+            300_000,
+            "venue",
+        )
+        .unwrap();
+    let expected_notional = dec!(11) * dec!(0.74) + dec!(13) * dec!(0.66) + dec!(14) * Decimal::ONE;
+    let expected_avg = expected_notional / dec!(38);
+    assert_eq!(closed.shares, dec!(38));
+    assert_eq!(closed.dust_shares, dec!(14));
+    assert_eq!(closed.exit_price, expected_avg);
+    assert_eq!(closed.pnl_usd, expected_notional - dec!(38) * dec!(0.90));
+    assert_eq!(closed.pnl_pct, pnl_pct(expected_avg, dec!(0.90)));
+}
+
+#[test]
+fn partial_sells_followed_by_losing_settlement_blends_exit_price() {
+    let mut pm = PositionManager::new(PositionConfig::default());
+    let pos = open_at(&mut pm, dec!(0.80));
+    pm.apply_entry_fill(
+        &pos.id,
+        dec!(20),
+        dec!(0.80),
+        Decimal::ZERO,
+        OrderRole::Taker,
+    )
+    .unwrap();
+    pm.apply_exit_fill(
+        &pos.id,
+        dec!(10),
+        dec!(0.60),
+        Decimal::ZERO,
+        OrderRole::Taker,
+        Decimal::ZERO,
+    )
+    .unwrap();
+    let closed = pm
+        .close(
+            &pos.id,
+            Decimal::ZERO,
+            ExitReason::Settlement,
+            true,
+            300_000,
+            "venue",
+        )
+        .unwrap();
+    assert_eq!(closed.shares, dec!(20));
+    assert_eq!(closed.dust_shares, dec!(10));
+    assert_eq!(closed.exit_price, dec!(0.30));
+    assert_eq!(closed.pnl_usd, dec!(6) - dec!(16));
+}
+
+#[test]
+fn pure_settlement_without_partial_sells_preserves_exact_exit_price() {
+    let mut pm = PositionManager::new(PositionConfig::default());
+    let pos = open_at(&mut pm, dec!(0.90));
+    pm.apply_entry_fill(
+        &pos.id,
+        dec!(14),
+        dec!(0.90),
+        Decimal::ZERO,
+        OrderRole::Taker,
+    )
+    .unwrap();
+    let closed = pm
+        .close(
+            &pos.id,
+            Decimal::ONE,
+            ExitReason::Settlement,
+            true,
+            300_000,
+            "venue",
+        )
+        .unwrap();
+    assert_eq!(closed.exit_price, Decimal::ONE);
+    assert_eq!(closed.pnl_usd, dec!(1.40));
+}
+
 /// An exact-grid position sells in full: the old 0.01 flat buffer is gone, so
 /// a 10-share position no longer leaves 0.01 shares stranded forever.
 #[test]

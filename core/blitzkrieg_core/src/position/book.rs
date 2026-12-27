@@ -97,8 +97,10 @@ impl PositionManager {
         } else {
             Decimal::ZERO
         };
-        let avg_exit = if sold > Decimal::ZERO {
-            pos.flows.proceeds_usd / sold
+        // Weight partial exit fills AND any final direct/settled remainder
+        // across all opened shares so `exit_price` matches `exit_notional`.
+        let avg_exit = if sold > Decimal::ZERO && opened > Decimal::ZERO {
+            exit_notional / opened
         } else {
             exit_price
         };

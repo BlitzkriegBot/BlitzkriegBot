@@ -92,6 +92,62 @@ impl MarketPlugin for PredictFunPlugin {
     fn executor(&self) -> Option<&dyn OrderExecutor> {
         Some(&PREDICT_EXECUTOR)
     }
+    fn instrument_rules(
+        &self,
+        instrument_id: &str,
+        now_ms: i64,
+    ) -> Option<blitzkrieg_bk_contract::unified_execution::InstrumentTradingRules> {
+        use blitzkrieg_bk_contract::unified_execution::{
+            FeeScheduleRule, FillReportRules, InstrumentTradingRules, OrderSubmissionRules,
+            RuleVersionId, UnifiedOrderType,
+        };
+        use rust_decimal::Decimal;
+        if instrument_id.trim().is_empty() {
+            return None;
+        }
+        let rules = InstrumentTradingRules {
+            venue_id: self.name().to_string(),
+            instrument_id: instrument_id.to_string(),
+            rule_version: RuleVersionId::new("predictfun:clob:v1"),
+            effective_from_ms: 0,
+            effective_until_ms: None,
+            submission: OrderSubmissionRules {
+                min_order_size: Decimal::ONE,
+                max_order_size: None,
+                quantity_step: Decimal::ONE,
+                price_tick: Decimal::new(1, 2),
+                min_notional: Some(Decimal::ONE),
+                supported_order_types: vec![UnifiedOrderType::LimitGtc],
+                reduce_only_allows_below_min_size: false,
+                full_close_allows_dust_sweep: false,
+            },
+            fill_report: FillReportRules {
+                min_fill_size: None,
+                fill_quantity_step: None,
+            },
+            fee_rules: FeeScheduleRule {
+                maker_fee_bps: Decimal::ZERO,
+                taker_fee_bps: Decimal::from(200),
+                fee_curve_id: Some("predictfun_bps".to_string()),
+            },
+        };
+        rules.is_active_at(now_ms).then_some(rules)
+    }
+    fn venue_capabilities(
+        &self,
+        _account_id: &str,
+    ) -> blitzkrieg_bk_contract::unified_execution::VenueCapabilities {
+        use blitzkrieg_bk_contract::unified_execution::{CapabilitySupport, VenueCapabilities};
+        VenueCapabilities {
+            auto_merge: CapabilitySupport::default(),
+            replace_order: false,
+            reduce_only: false,
+            post_only: false,
+            fill_or_kill: false,
+            fill_and_kill: false,
+            batch_cancel: true,
+        }
+    }
     fn net_check(&self) -> BoxFuture<'_, NetCheckReport> {
         Box::pin(crate::net_check::probe())
     }
@@ -201,3 +257,24 @@ const _: () = {
         "the ceiling must not override the default"
     );
 };
+
+#[cfg(test)]
+mod unified_rules_tests {
+    use super::*;
+
+    #[test]
+    fn predictfun_declares_integer_rules_and_capabilities() {
+        let plugin = PredictFunPlugin;
+        assert!(plugin.instrument_rules("", 1_000).is_none());
+        let rules = plugin
+            .instrument_rules("0xtok", 1_000)
+            .expect("predictfun rules");
+        assert_eq!(rules.venue_id, "predictfun");
+        assert_eq!(rules.rule_version.0, "predictfun:clob:v1");
+        assert_eq!(rules.submission.min_order_size, rust_decimal::Decimal::ONE);
+        assert_eq!(rules.submission.quantity_step, rust_decimal::Decimal::ONE);
+        let caps = plugin.venue_capabilities("acct-1");
+        assert!(!caps.auto_merge.can_execute_automatically());
+        assert!(caps.batch_cancel);
+    }
+}

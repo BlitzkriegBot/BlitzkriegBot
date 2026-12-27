@@ -141,6 +141,18 @@ pub struct SetExitParams {
     /// 用对冲来止损（出厂 true）：退出时对比直接卖单与买对手腿锁 $1 结算，择优路由。
     #[serde(default)]
     pub hedge_exit_enabled: Option<bool>,
+    /// 止损对冲先挂 maker 的最长等待（ms，出厂 1500；<=0 = 关闭，直接 taker）。
+    #[serde(default)]
+    pub hedge_stop_maker_timeout_ms: Option<i64>,
+    /// 止损对冲 maker 等待期的不利波动上限（USD，出厂 0.02；<=0 = 关闭）。
+    #[serde(default, with = "crate::decimal::opt")]
+    pub hedge_stop_maker_adverse: Option<Decimal>,
+    /// 保本棘轮启用的策略名（逗号分隔，出厂为空 = 关闭）。
+    #[serde(default)]
+    pub breakeven_lock_strategies: Option<String>,
+    /// 保本棘轮武装所需的扣费后净浮盈（%，出厂 2）。
+    #[serde(default, with = "crate::decimal::opt")]
+    pub breakeven_lock_arm_pct: Option<Decimal>,
     /// 一键还原出厂默认：为 true 时以 `ExitConfig::default()` 覆盖全部退出参数。
     #[serde(default)]
     pub reset_defaults: bool,
@@ -194,6 +206,10 @@ impl SetExitParams {
             && self.stop_max_spread.is_none()
             && self.stop_require_spot_flip.is_none()
             && self.hedge_exit_enabled.is_none()
+            && self.hedge_stop_maker_timeout_ms.is_none()
+            && self.hedge_stop_maker_adverse.is_none()
+            && self.breakeven_lock_strategies.is_none()
+            && self.breakeven_lock_arm_pct.is_none()
             && !self.reset_defaults
     }
 
@@ -247,6 +263,10 @@ impl SetExitParams {
             stop_max_spread: Some(cfg.stop_max_spread),
             stop_require_spot_flip: Some(cfg.stop_require_spot_flip),
             hedge_exit_enabled: Some(cfg.hedge_exit_enabled),
+            hedge_stop_maker_timeout_ms: Some(cfg.hedge_stop_maker_timeout_ms),
+            hedge_stop_maker_adverse: Some(cfg.hedge_stop_maker_adverse),
+            breakeven_lock_strategies: Some(cfg.breakeven_lock_strategies.clone()),
+            breakeven_lock_arm_pct: Some(cfg.breakeven_lock_arm_pct),
             reset_defaults: true,
             reason,
         }

@@ -810,6 +810,12 @@ impl crate::service::Core {
         set_opt!(stop_max_spread);
         set_opt!(stop_require_spot_flip);
         set_opt!(hedge_exit_enabled);
+        set_opt!(hedge_stop_maker_timeout_ms);
+        set_opt!(hedge_stop_maker_adverse);
+        set_opt!(breakeven_lock_arm_pct);
+        if let Some(v) = &patch.breakeven_lock_strategies {
+            exit.breakeven_lock_strategies = v.trim().to_string();
+        }
         self.config
             .positions
             .account_exit

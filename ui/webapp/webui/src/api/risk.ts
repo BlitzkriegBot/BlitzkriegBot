@@ -73,6 +73,10 @@ export interface RiskExitView {
   stopMaxSpread?: number | string
   stopRequireSpotFlip?: boolean
   hedgeExitEnabled?: boolean
+  hedgeStopMakerTimeoutMs?: number
+  hedgeStopMakerAdverse?: number | string
+  breakevenLockStrategies?: string
+  breakevenLockArmPct?: number | string
 }
 
 /** The whole `risk.limits` readout. */
@@ -187,6 +191,10 @@ export interface RiskSetExitBody {
   stopMaxSpread?: string | number
   stopRequireSpotFlip?: boolean
   hedgeExitEnabled?: boolean
+  hedgeStopMakerTimeoutMs?: number
+  hedgeStopMakerAdverse?: number | string
+  breakevenLockStrategies?: string
+  breakevenLockArmPct?: number | string
   resetDefaults?: boolean
   reason?: string
 }

@@ -570,7 +570,10 @@ impl Core {
                     || active_tokens.contains(tok.as_str())
             });
         }
-        if self.thesis_wick_warned_at.len() > 64 || self.hedge_exit_maker_cooldown_ms.len() > 64 {
+        if self.thesis_wick_warned_at.len() > 64
+            || self.hedge_exit_maker_cooldown_ms.len() > 64
+            || self.hedge_stop_maker_started.len() > 64
+        {
             let open_ids: std::collections::HashSet<&str> = self
                 .positions
                 .open_positions()
@@ -580,6 +583,8 @@ impl Core {
             self.thesis_wick_warned_at
                 .retain(|pid, _| open_ids.contains(pid.as_str()));
             self.hedge_exit_maker_cooldown_ms
+                .retain(|pid, _| open_ids.contains(pid.as_str()));
+            self.hedge_stop_maker_started
                 .retain(|pid, _| open_ids.contains(pid.as_str()));
         }
         // Flush the market-data archive at most once a second, so a reader of the

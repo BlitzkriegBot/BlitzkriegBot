@@ -462,6 +462,80 @@ impl Core {
             current.hedge_exit_enabled,
             patch.hedge_exit_enabled,
         );
+        if let Some(ms) = patch.hedge_stop_maker_timeout_ms {
+            if ms > 60_000 {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "hedgeStopMakerTimeoutMs must be <= 60000 (<= 0 = off), got {ms}; nothing was applied"
+                    ),
+                ));
+            }
+            if ms != current.hedge_stop_maker_timeout_ms {
+                changes.push(ExitSetChange {
+                    field: "hedgeStopMakerTimeoutMs",
+                    from: current.hedge_stop_maker_timeout_ms.to_string(),
+                    to: ms.to_string(),
+                    effect: "live",
+                });
+            }
+        }
+        if let Some(list) = &patch.breakeven_lock_strategies {
+            let list = list.trim();
+            if !list
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == ',')
+            {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "breakevenLockStrategies must be comma-separated strategy names, got {list:?}; nothing was applied"
+                    ),
+                ));
+            }
+            if list != current.breakeven_lock_strategies {
+                changes.push(ExitSetChange {
+                    field: "breakevenLockStrategies",
+                    from: current.breakeven_lock_strategies.clone(),
+                    to: list.to_string(),
+                    effect: "live",
+                });
+            }
+        }
+        if let Some(v) = patch.breakeven_lock_arm_pct {
+            if v <= Decimal::ZERO || v > Decimal::from(50) {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!("breakevenLockArmPct must be in (0, 50], got {v}; nothing was applied"),
+                ));
+            }
+            if v != current.breakeven_lock_arm_pct {
+                changes.push(ExitSetChange {
+                    field: "breakevenLockArmPct",
+                    from: current.breakeven_lock_arm_pct.to_string(),
+                    to: v.to_string(),
+                    effect: "live",
+                });
+            }
+        }
+        if let Some(v) = patch.hedge_stop_maker_adverse {
+            if v > Decimal::ONE {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "hedgeStopMakerAdverse must be <= 1 (<= 0 = off), got {v}; nothing was applied"
+                    ),
+                ));
+            }
+            if v != current.hedge_stop_maker_adverse {
+                changes.push(ExitSetChange {
+                    field: "hedgeStopMakerAdverse",
+                    from: current.hedge_stop_maker_adverse.to_string(),
+                    to: v.to_string(),
+                    effect: "live",
+                });
+            }
+        }
         if reset_defaults {
             changes.retain(|c| c.from != c.to);
             if changes.is_empty() {

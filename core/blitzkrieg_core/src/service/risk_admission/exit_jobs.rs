@@ -52,6 +52,28 @@ pub(crate) struct ExitJob {
 /// before settlement.
 pub(crate) const HEDGE_EXIT_MIN_TIME_LEFT_MS: i64 = 15_000;
 
+/// Suffix on the `exit-hedge-escape:` key of the one maker-first quote an
+/// emergency-stop hedge rests before crossing as a taker. It keeps every
+/// existing hedge-key gate (close-intent, kill-switch bypass, venue adapters)
+/// applying to it, while the escape-maker logic ignores it.
+const STOP_HEDGE_MAKER_SUFFIX: &str = ":first";
+
+fn is_stop_hedge_maker_key(key: &str) -> bool {
+    key.starts_with("exit-hedge-escape:") && key.ends_with(STOP_HEDGE_MAKER_SUFFIX)
+}
+
+/// What a maker-first stop hedge started against, kept per position so the
+/// escalation checks can tell an adverse move from noise. Its presence also
+/// means the position already had its one maker wait.
+#[derive(Debug, Clone)]
+pub(crate) struct HedgeStopMakerStart {
+    pub(crate) started_ms: i64,
+    /// Held leg best bid when the maker was placed.
+    pub(crate) held_bid: Decimal,
+    /// Opposite leg best ask when the maker was placed.
+    pub(crate) opp_ask: Decimal,
+}
+
 /// Maximum limit cushion above opposite-leg `opp_vwap` allowed on a Taker
 /// `exit-hedge:` BUY. Polymarket CLOB FAK/FOK BUY orders sign `makerAmount = size * limit`
 /// USDC and spend up to that USDC budget when price-improved, so keeping `opp_limit`
@@ -568,6 +590,29 @@ impl Core {
                 if self.has_live_hedge_exit_buy(&job) {
                     continue;
                 }
+                if self.has_live_stop_hedge_maker(&job) {
+                    let why = match self.hedge_stop_maker_started.get(&job.position_id) {
+                        Some(start) => {
+                            self.stop_hedge_maker_escalation(&job, start, &exit_cfg, now_ms)
+                        }
+                        None => Some("no_start_record"),
+                    };
+                    let Some(why) = why else { continue };
+                    tracing::info!(
+                        target: "exit",
+                        position_id = %job.position_id,
+                        reason = ?job.reason,
+                        escalate_because = why,
+                        waited_ms = self
+                            .hedge_stop_maker_started
+                            .get(&job.position_id)
+                            .map_or(0, |s| now_ms.saturating_sub(s.started_ms)),
+                        "stop hedge maker wait ended: crossing as taker"
+                    );
+                    if self.cancel_resting_hedge_exit_makers_for_job(&job, now_ms) {
+                        continue;
+                    }
+                }
                 let has_escape_maker = self.has_live_hedge_escape_maker(&job);
                 if has_escape_maker {
                     // A passive `exit-hedge-escape:` maker is resting because
@@ -593,6 +638,31 @@ impl Core {
                     continue;
                 }
                 if let Some(hedge_order) = self.try_build_hedge_exit_order(&job, size, now_ms) {
+                    if let Some((maker, start)) =
+                        self.try_build_stop_hedge_maker(&job, &hedge_order, &exit_cfg, now_ms)
+                    {
+                        match self.place(maker, -1, now_ms) {
+                            Ok(_) => {
+                                tracing::info!(
+                                    target: "exit",
+                                    position_id = %job.position_id,
+                                    reason = ?job.reason,
+                                    held_bid = %start.held_bid,
+                                    opp_ask = %start.opp_ask,
+                                    "stop hedge maker rested before crossing"
+                                );
+                                self.hedge_stop_maker_started
+                                    .insert(job.position_id.clone(), start);
+                                continue;
+                            }
+                            Err(e) => tracing::debug!(
+                                target: "exit",
+                                position_id = %job.position_id,
+                                error = %e.message,
+                                "stop hedge maker refused: crossing as taker"
+                            ),
+                        }
+                    }
                     if let Err(e) = self.place(hedge_order, 0, now_ms) {
                         self.emit_error(e);
                     } else {
@@ -783,7 +853,162 @@ impl Core {
                     && !o.cancel_requested
                     && o.account_id == job.account_id
                     && o.internal_key.starts_with("exit-hedge-escape:")
+                    && !is_stop_hedge_maker_key(&o.internal_key)
             })
+    }
+
+    /// True when this position's maker-first stop-hedge quote is resting on
+    /// the opposite leg.
+    fn has_live_stop_hedge_maker(&self, job: &ExitJob) -> bool {
+        let Some(pos) = self
+            .positions
+            .open_positions()
+            .iter()
+            .find(|p| p.id == job.position_id)
+        else {
+            return false;
+        };
+        let Some(partner_token) = self.resolve_partner_token_for_position(pos) else {
+            return false;
+        };
+        self.ome
+            .live_for(&partner_token, Side::Buy)
+            .into_iter()
+            .any(|o| {
+                o.status.is_live()
+                    && !o.cancel_requested
+                    && o.account_id == job.account_id
+                    && is_stop_hedge_maker_key(&o.internal_key)
+            })
+    }
+
+    /// Why a resting maker-first stop hedge must cross as a taker NOW, or
+    /// `None` to keep waiting. A stop must not be delayed by its own maker, so
+    /// any one of these ends the wait: the configured timeout, an adverse move
+    /// (held bid down / opposite ask up by `hedge_stop_maker_adverse` since the
+    /// quote was placed; the stop line is being crossed further and the quote
+    /// is being left behind), the round closing in on the no-hedge window
+    /// (`HEDGE_EXIT_MIN_TIME_LEFT_MS` plus one timeout), or a book we can no
+    /// longer read.
+    fn stop_hedge_maker_escalation(
+        &self,
+        job: &ExitJob,
+        start: &HedgeStopMakerStart,
+        cfg: &crate::exit_policy::ExitConfig,
+        now_ms: i64,
+    ) -> Option<&'static str> {
+        let timeout = cfg.hedge_stop_maker_timeout_ms;
+        let adverse = cfg.hedge_stop_maker_adverse;
+        if timeout <= 0 || adverse <= Decimal::ZERO {
+            return Some("disabled");
+        }
+        if now_ms.saturating_sub(start.started_ms) >= timeout {
+            return Some("timeout");
+        }
+        let Some(pos) = self
+            .positions
+            .open_positions()
+            .iter()
+            .find(|p| p.id == job.position_id && p.account_id == job.account_id)
+        else {
+            return Some("position_gone");
+        };
+        if pos.expires_at_ms > 0
+            && pos.expires_at_ms.saturating_sub(now_ms) < HEDGE_EXIT_MIN_TIME_LEFT_MS + timeout
+        {
+            return Some("near_expiry");
+        }
+        let Some(held_bid) = self.books.get(&job.token).and_then(|b| b.best_bid()) else {
+            return Some("held_book_gone");
+        };
+        if start.held_bid - held_bid >= adverse {
+            return Some("held_bid_adverse");
+        }
+        let Some(opp_ask) = self
+            .resolve_partner_token_for_position(pos)
+            .and_then(|t| self.books.get(&t).and_then(|b| b.best_ask()))
+        else {
+            return Some("opp_book_gone");
+        };
+        if opp_ask - start.opp_ask >= adverse {
+            return Some("opp_ask_adverse");
+        }
+        None
+    }
+
+    /// Maker-first variant of an emergency-stop hedge BUY that
+    /// [`Self::try_build_hedge_exit_order`] already approved as a taker: the
+    /// same opposite leg and size, rested post-only just inside the spread at
+    /// 0% fee. Declines (taker goes ahead unchanged) when the feature is off,
+    /// the reason is not an emergency stop, this position already had its
+    /// wait, the round is too close to expiry for a wait, the held bid is
+    /// hollow (flash dump: no time to queue), the opposite book has no
+    /// two-sided quote, or `entry + maker price >= 1.00` (a loss-locking pair
+    /// is never rested for; only the taker path's own edge test may take it).
+    fn try_build_stop_hedge_maker(
+        &self,
+        job: &ExitJob,
+        taker: &OrderRequest,
+        cfg: &crate::exit_policy::ExitConfig,
+        now_ms: i64,
+    ) -> Option<(OrderRequest, HedgeStopMakerStart)> {
+        if !matches!(
+            job.reason,
+            ExitReason::StopLoss
+                | ExitReason::ThesisDeathExit
+                | ExitReason::ForceExit
+                | ExitReason::BreakevenLock
+        ) || cfg.hedge_stop_maker_timeout_ms <= 0
+            || cfg.hedge_stop_maker_adverse <= Decimal::ZERO
+            || self.hedge_stop_maker_started.contains_key(&job.position_id)
+        {
+            return None;
+        }
+        let pos = self
+            .positions
+            .open_positions()
+            .iter()
+            .find(|p| p.id == job.position_id && p.account_id == job.account_id)?;
+        if pos.expires_at_ms > 0
+            && pos.expires_at_ms.saturating_sub(now_ms)
+                < HEDGE_EXIT_MIN_TIME_LEFT_MS + 2 * cfg.hedge_stop_maker_timeout_ms
+        {
+            return None;
+        }
+        let held_book = self.books.get(&job.token)?;
+        let held_bid = held_book.best_bid()?;
+        held_book.sell_sweep_vwap(taker.size)?;
+        let opp_book = self.books.get(&taker.token_id)?;
+        let (opp_bid, opp_ask) = (opp_book.best_bid()?, opp_book.best_ask()?);
+        let tick = Decimal::new(1, 2);
+        let px = (opp_bid + tick).min(opp_ask - tick).round_dp(2);
+        if px < Decimal::new(3, 2) || px < opp_bid || pos.entry_price + px >= Decimal::ONE {
+            return None;
+        }
+        if self.accounts.ledger_of(&job.account_id).ok()?.available() < px * taker.size {
+            return None;
+        }
+        let mut req = taker.clone();
+        req.mode = FillPolicy::Maker;
+        req.price = px;
+        req.internal_key = format!(
+            "exit-hedge-escape:{}:{}:{:?}{}",
+            job.account_id.as_str(),
+            job.token,
+            job.reason,
+            STOP_HEDGE_MAKER_SUFFIX
+        );
+        if self.placement_blocked(&req.internal_key, now_ms) {
+            return None;
+        }
+        Some((
+            req,
+            HedgeStopMakerStart {
+                started_ms: now_ms,
+                held_bid,
+                opp_ask,
+            },
+        ))
     }
 
     /// Cancel any resting `exit-hedge-maker:` BUY orders on `partner_token` for
@@ -1023,7 +1248,13 @@ impl Core {
             // opposite-leg fee churn on symmetric books (while still rescuing
             // immediately when held bid is hollow).
             let hedge_wins = if is_emergency_stop {
-                if opp_vwap >= Decimal::new(80, 2) {
+                if combined_cost >= Decimal::ONE {
+                    // Loss-locking pair (A+B >= 1.00): prefer selling the held
+                    // leg unless the hedge recovers materially more.
+                    hedge_net
+                        >= direct_sell_net
+                            + crate::exit_policy::DEFAULT_HEDGE_STOP_LOSS_PAIR_MIN_EDGE
+                } else if opp_vwap >= Decimal::new(80, 2) {
                     hedge_net >= direct_sell_net + Decimal::new(2, 2)
                 } else {
                     hedge_net >= direct_sell_net
@@ -1333,6 +1564,7 @@ impl Core {
             })
             .filter_map(|o| {
                 let is_escape = o.internal_key.starts_with("exit-hedge-escape:");
+                let is_stop_maker = is_stop_hedge_maker_key(&o.internal_key);
                 let exit_cfg = self.exit_config_for(&o.account_id);
                 if !exit_cfg.hedge_exit_enabled {
                     return Some((o.order_id.clone(), None));
@@ -1386,7 +1618,17 @@ impl Core {
                 if exiting {
                     return Some((o.order_id.clone(), Some(pos.id.clone())));
                 }
-                if is_escape {
+                if is_stop_maker {
+                    // The stop's one maker wait is never re-quoted. When the
+                    // stop signal lapsed before escalation fired, retire the
+                    // quote at the timeout so it cannot fill into a hedge the
+                    // position no longer needs.
+                    if now_ms.saturating_sub(o.submitted_at_ms)
+                        >= exit_cfg.hedge_stop_maker_timeout_ms.max(1)
+                    {
+                        return Some((o.order_id.clone(), Some(pos.id.clone())));
+                    }
+                } else if is_escape {
                     // Refresh stale passive escape makers when the opposite
                     // best ask shifts by >= 2c so they do not sit dead far
                     // from the book while the position bleeds.
@@ -2039,6 +2281,241 @@ mod hedge_exit_tests {
         );
     }
 
+    /// Normal stop: held bid 0.30 (deep enough to sell), opposite 0.68 / 0.70.
+    /// Entry 0.20 keeps `entry + opposite < 1.00`, so the hedge is approved.
+    fn seed_stop_hedge_books(core: &mut Core, now_ms: i64) -> String {
+        let pos = core.positions.open(
+            OpenParams {
+                strategy: "trend_follow".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_up".into(),
+                condition_id: "cond_btc_5m".into(),
+                entry_price: dec!(0.20),
+                was_maker: true,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_dn".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            1_000,
+        );
+        core.positions.apply_entry_fill(
+            &pos.id,
+            dec!(20),
+            dec!(0.20),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        );
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.30), dec!(100))],
+            vec![(dec!(0.32), dec!(100))],
+            now_ms,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.68), dec!(100))],
+            vec![(dec!(0.70), dec!(100))],
+            now_ms,
+        );
+        pos.id
+    }
+
+    fn stop_maker_orders(core: &Core) -> Vec<&crate::model::TrackedOrder> {
+        core.ome
+            .live_for("tok_dn", Side::Buy)
+            .into_iter()
+            .filter(|o| is_stop_hedge_maker_key(&o.internal_key))
+            .collect()
+    }
+
+    fn has_dn_position(core: &Core) -> bool {
+        core.positions
+            .open_positions()
+            .iter()
+            .any(|p| p.token_id == "tok_dn" && p.shares == dec!(20))
+    }
+
+    #[test]
+    fn stop_hedge_rests_maker_first_then_fills_as_maker() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_stop_hedge_books(&mut core, 10_000);
+        core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_000);
+        let makers = stop_maker_orders(&core);
+        assert_eq!(makers.len(), 1, "stop hedge must rest a maker first");
+        assert_eq!(makers[0].mode, FillPolicy::Maker);
+        // Just inside the spread: bid 0.68 + 1 tick = 0.69 < ask 0.70.
+        assert_eq!(makers[0].price, dec!(0.69));
+        assert!(
+            !has_dn_position(&core),
+            "no taker fill while the maker waits"
+        );
+        assert!(
+            core.ome
+                .live_for("tok_up", Side::Sell)
+                .into_iter()
+                .all(|o| !o.status.is_live()),
+            "no direct SELL while the maker waits"
+        );
+        // Re-running the job inside the wait changes nothing.
+        core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_200);
+        assert_eq!(stop_maker_orders(&core).len(), 1);
+        // The opposite ask drops to the quote: the maker fills.
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.67), dec!(100))],
+            vec![(dec!(0.69), dec!(100))],
+            10_400,
+        );
+        assert!(has_dn_position(&core), "maker fill completes the hedge");
+        assert!(stop_maker_orders(&core).is_empty());
+    }
+
+    #[test]
+    fn stop_hedge_maker_escalates_to_taker_after_timeout() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_stop_hedge_books(&mut core, 10_000);
+        let timeout = core.config.positions.exit.hedge_stop_maker_timeout_ms;
+        core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_000);
+        assert_eq!(stop_maker_orders(&core).len(), 1);
+        // One ms before the timeout: still waiting.
+        core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_000 + timeout - 1);
+        assert_eq!(stop_maker_orders(&core).len(), 1);
+        assert!(!has_dn_position(&core));
+        // At the timeout: maker retired, taker crosses.
+        core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_000 + timeout);
+        assert!(stop_maker_orders(&core).is_empty());
+        assert!(
+            has_dn_position(&core),
+            "timeout must escalate to a taker hedge"
+        );
+    }
+
+    #[test]
+    fn stop_hedge_maker_escalates_immediately_on_adverse_move() {
+        for held_falls in [true, false] {
+            let mut core = make_dry_core_with_balance(dec!(100), true);
+            let pos_id = seed_stop_hedge_books(&mut core, 10_000);
+            core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_000);
+            assert_eq!(stop_maker_orders(&core).len(), 1);
+            if held_falls {
+                // Held bid 0.30 -> 0.27 (>= 0.02): the stop line is being crossed.
+                core.book_snapshot(
+                    "tok_up",
+                    vec![(dec!(0.27), dec!(100))],
+                    vec![(dec!(0.29), dec!(100))],
+                    10_100,
+                );
+            } else {
+                // Opposite ask 0.70 -> 0.73 (>= 0.02): the quote is left behind.
+                core.book_snapshot(
+                    "tok_dn",
+                    vec![(dec!(0.71), dec!(100))],
+                    vec![(dec!(0.73), dec!(100))],
+                    10_100,
+                );
+            }
+            core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_100);
+            assert!(
+                stop_maker_orders(&core).is_empty(),
+                "adverse move must retire the maker well inside the timeout"
+            );
+            if held_falls {
+                assert!(
+                    has_dn_position(&core),
+                    "held bid falling must cross as a taker hedge at once"
+                );
+            } else {
+                // The opposite leg is now dearer than selling the held leg, so
+                // the ordinary routing sells the held leg (no waiting either).
+                assert!(!has_dn_position(&core));
+                assert!(
+                    !core
+                        .positions
+                        .open_positions()
+                        .iter()
+                        .any(|p| p.token_id == "tok_up"),
+                    "opposite ask rising must leave via the direct SELL at once"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stop_hedge_never_waits_when_it_would_delay_the_stop() {
+        // Near expiry: not enough runway for a maker wait -> taker at once.
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_stop_hedge_books(&mut core, 10_000);
+        let timeout = core.config.positions.exit.hedge_stop_maker_timeout_ms;
+        let now = 300_000 - HEDGE_EXIT_MIN_TIME_LEFT_MS - 2 * timeout + 1;
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.30), dec!(100))],
+            vec![(dec!(0.32), dec!(100))],
+            now,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.68), dec!(100))],
+            vec![(dec!(0.70), dec!(100))],
+            now,
+        );
+        core.submit_exit_jobs(vec![make_stop_job(&pos_id)], now);
+        assert!(stop_maker_orders(&core).is_empty());
+        assert!(
+            has_dn_position(&core),
+            "near expiry the taker hedge goes straight out"
+        );
+
+        // Knob off: the original taker behaviour, byte for byte.
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        core.config.positions.exit.hedge_stop_maker_timeout_ms = 0;
+        let pos_id = seed_stop_hedge_books(&mut core, 10_000);
+        core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_000);
+        assert!(stop_maker_orders(&core).is_empty());
+        assert!(has_dn_position(&core));
+
+        // Hollow held bid (flash dump): no queueing, taker at once.
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_stop_hedge_books(&mut core, 10_000);
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.30), dec!(5))],
+            vec![(dec!(0.32), dec!(100))],
+            10_000,
+        );
+        core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_000);
+        assert!(stop_maker_orders(&core).is_empty());
+        assert!(has_dn_position(&core));
+    }
+
+    #[test]
+    fn stop_hedge_maker_is_skipped_when_pair_would_cost_a_dollar_or_more() {
+        // Entry 0.50 + quote 0.69 = 1.19 >= 1.00: never rest a loss-locking
+        // pair as a maker; the taker edge test alone decides.
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        let pos_id = seed_open_up_position(&mut core, dec!(20));
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.10), dec!(50))],
+            vec![(dec!(0.12), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.68), dec!(100))],
+            vec![(dec!(0.70), dec!(100))],
+            10_000,
+        );
+        core.submit_exit_jobs(vec![make_stop_job(&pos_id)], 10_000);
+        assert!(stop_maker_orders(&core).is_empty());
+        assert!(core.hedge_stop_maker_started.is_empty());
+    }
+
     #[test]
     fn profit_hedge_maker_places_resting_zero_fee_opposite_buy_and_cleans_up_on_loss() {
         let mut core = make_dry_core_with_balance(dec!(100), true);
@@ -2159,11 +2636,47 @@ mod hedge_exit_tests {
             vec![(dec!(0.75), dec!(100))],
             10_000,
         );
+        // Entry 0.50 + opp 0.75 + fee >= 1.00: the pair can only Merge at a
+        // loss, so a tie must sell the held leg (no second taker fee).
         let stop_job = make_stop_job(&pos_id);
         assert!(
             core.try_build_hedge_exit_order(&stop_job, dec!(20), 10_000)
+                .is_none(),
+            "emergency StopLoss on a loss-locking pair (A+B >= 1.00) must sell the held leg on a tie"
+        );
+        // Same tie on a cheap entry (A+B < 1.00) still routes to the hedge.
+        let cheap = core.positions.open(
+            OpenParams {
+                strategy: "trend_follow".into(),
+                asset: "BTC".into(),
+                direction: SignalDirection::Up,
+                token_id: "tok_up".into(),
+                condition_id: "cond_btc_5m_cheap".into(),
+                entry_price: dec!(0.20),
+                was_maker: true,
+                target_exit_price: None,
+                expires_at_ms: 300_000,
+                account_id: crate::model::default_account_id(),
+                venue: String::new(),
+                partner_token_id: "tok_dn".into(),
+                round_duration_sec: 300,
+                round_slot: 100,
+            },
+            1_000,
+        );
+        core.positions.apply_entry_fill(
+            &cheap.id,
+            dec!(20),
+            dec!(0.20),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        );
+        let mut cheap_job = make_stop_job(&cheap.id);
+        cheap_job.condition_id = "cond_btc_5m_cheap".into();
+        assert!(
+            core.try_build_hedge_exit_order(&cheap_job, dec!(20), 10_000)
                 .is_some(),
-            "emergency StopLoss must still prefer opposite-leg BUY on a price tie"
+            "emergency StopLoss on a profitable pair (A+B < 1.00) still prefers the hedge on a tie"
         );
         let mut tp_job = make_stop_job(&pos_id);
         tp_job.reason = ExitReason::TakeProfit;

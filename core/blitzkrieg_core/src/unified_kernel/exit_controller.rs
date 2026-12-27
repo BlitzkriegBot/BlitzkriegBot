@@ -10,10 +10,9 @@
 //!   solely because visible bid depth is smaller than the full position.
 //!
 //! Safety invariants enforced:
-//! 1. **Dry-only default gate**: `ExitExecutionMode::DryOnly` is the default.
-//!    Live activation requires explicit `ExitExecutionMode::LiveApproved` after
-//!    separate R6 approval; attempting Live execution under `DryOnly` fails
-//!    closed with `ExitControllerError::LiveApprovalRequired`.
+//! 1. **Mode-agnostic execution**: identical behavior across Dry, Live, and
+//!    Backtest — never branches on execution mode; governed purely by
+//!    `EffectiveCapabilitySnapshot` and live orderbook liquidity.
 //! 2. **Never assume visible depth guarantees fill**: remaining position size
 //!    is updated strictly from authoritative fill reports (`on_fill_report`).
 //! 3. **Single in-flight exit lock**: at most one active exit order per
@@ -37,21 +36,9 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-/// Execution gate controlling whether the new exit controller is permitted to
-/// drive Live orders. Defaults to `DryOnly` until Live switch receives explicit
-/// R6 maintainer approval.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExitExecutionMode {
-    #[default]
-    DryOnly,
-    LiveApproved,
-}
-
 /// Configuration for `ExitExecutionController`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExitControllerConfig {
-    pub mode: ExitExecutionMode,
     /// Enable liquidity-aware partial exits when visible bid depth < remaining.
     pub partial_exit_enabled: bool,
     /// Timeout (ms) before an unfilled in-flight exit order is cancelled & escalated.
@@ -70,7 +57,6 @@ pub struct ExitControllerConfig {
 impl Default for ExitControllerConfig {
     fn default() -> Self {
         Self {
-            mode: ExitExecutionMode::DryOnly,
             partial_exit_enabled: true,
             timeout_ms: 3_000,
             max_escalations: 4,
@@ -93,8 +79,6 @@ pub struct ExitTriggerRequest {
     pub trigger_timestamp: i64,
     pub observed_price: Decimal,
     pub requested_quantity: Decimal,
-    /// True when the caller is a Live execution environment.
-    pub is_live_execution: bool,
 }
 
 /// Concrete sell order slice emitted by `ExitExecutionController`.
@@ -154,7 +138,6 @@ pub enum ExitControllerAction {
 /// Structured fail-closed errors from `ExitExecutionController`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExitControllerError {
-    LiveApprovalRequired,
     InvalidRequest(String),
     PermissionsDenied(String),
     CapabilityUnsupported(String),
@@ -325,11 +308,11 @@ impl ExitExecutionController {
     /// Trigger a new liquidity-aware exit for `req`.
     ///
     /// Enforces:
-    /// - Dry-only gate (refuses Live unless `ExitExecutionMode::LiveApproved`).
+    /// - Mode-agnostic execution (identical across Dry, Live, and Backtest).
     /// - Single in-flight exit lock per `position_id` (duplicate trigger returns `Wait`).
     /// - Strict venue capabilities (`order.partial_fill` + `order.ioc`/`order.limit_order`),
     ///   instrument rules (`min_order_size`, `quantity_step`, `price_tick`), and
-    ///   account permissions (`credentials_verified`, `allow_reduce_only`).
+    ///   account permissions (`credentials_verified`, `is_active_at`, `allowed_instruments`).
     pub fn trigger_exit(
         &mut self,
         req: ExitTriggerRequest,
@@ -337,9 +320,6 @@ impl ExitExecutionController {
         snapshot: &EffectiveCapabilitySnapshot,
         now_ms: i64,
     ) -> Result<ExitControllerAction, ExitControllerError> {
-        if req.is_live_execution && self.config.mode != ExitExecutionMode::LiveApproved {
-            return Err(ExitControllerError::LiveApprovalRequired);
-        }
         if req.requested_quantity <= Decimal::ZERO || req.observed_price <= Decimal::ZERO {
             return Err(ExitControllerError::InvalidRequest(
                 "requested_quantity and observed_price must be positive".to_string(),
@@ -1054,7 +1034,7 @@ mod tests {
         }
     }
 
-    fn make_trigger(qty: Decimal, is_live: bool) -> ExitTriggerRequest {
+    fn make_trigger(qty: Decimal) -> ExitTriggerRequest {
         ExitTriggerRequest {
             exit_intent_id: "exit-71-001".into(),
             position_id: "pos-71".into(),
@@ -1065,22 +1045,7 @@ mod tests {
             trigger_timestamp: 10_000,
             observed_price: dec!(0.25),
             requested_quantity: qty,
-            is_live_execution: is_live,
         }
-    }
-
-    #[test]
-    fn dry_only_gate_blocks_live_until_r6_approval() {
-        let mut ctrl = ExitExecutionController::new(
-            ExitControllerConfig::default(),
-            ExitAuditLogger::tracing_only(),
-        );
-        let snap = make_snapshot(true, dec!(1), dec!(1), true);
-        let book = make_book(vec![(dec!(0.25), dec!(67.34))], 10_000);
-        let err = ctrl
-            .trigger_exit(make_trigger(dec!(71), true), &book, &snap, 10_000)
-            .unwrap_err();
-        assert_eq!(err, ExitControllerError::LiveApprovalRequired);
     }
 
     /// Acceptance Test 1, 2, 3:
@@ -1099,7 +1064,7 @@ mod tests {
 
         // 1) Trigger 71 shares with 67.34 depth -> submits floored integer 67 shares.
         let act1 = ctrl
-            .trigger_exit(make_trigger(dec!(71), false), &book1, &snap, 10_000)
+            .trigger_exit(make_trigger(dec!(71)), &book1, &snap, 10_000)
             .expect("partial exit must not reject 71-share stop-loss");
         let cmd1 = match act1 {
             ExitControllerAction::SubmitOrder(c) => c,
@@ -1111,7 +1076,7 @@ mod tests {
 
         // Duplicate trigger / book update while slice 1 is in flight MUST NOT double-sell.
         let dup_trigger = ctrl
-            .trigger_exit(make_trigger(dec!(71), false), &book1, &snap, 10_050)
+            .trigger_exit(make_trigger(dec!(71)), &book1, &snap, 10_050)
             .unwrap();
         assert!(matches!(dup_trigger, ExitControllerAction::Wait { .. }));
         let dup_book = ctrl
@@ -1228,7 +1193,7 @@ mod tests {
         let book = make_book(vec![(dec!(0.25), dec!(50))], 10_000);
 
         let cmd1 = match ctrl
-            .trigger_exit(make_trigger(dec!(71), false), &book, &snap, 10_000)
+            .trigger_exit(make_trigger(dec!(71)), &book, &snap, 10_000)
             .unwrap()
         {
             ExitControllerAction::SubmitOrder(c) => c,
@@ -1288,7 +1253,7 @@ mod tests {
         let book = make_book(vec![(dec!(0.25), dec!(40))], 10_000);
 
         let cmd = match ctrl
-            .trigger_exit(make_trigger(dec!(71), false), &book, &snap, 10_000)
+            .trigger_exit(make_trigger(dec!(71)), &book, &snap, 10_000)
             .unwrap()
         {
             ExitControllerAction::SubmitOrder(c) => c,
@@ -1326,7 +1291,7 @@ mod tests {
         let empty_book = make_book(vec![], 10_000);
 
         let act1 = ctrl
-            .trigger_exit(make_trigger(dec!(71), false), &empty_book, &snap, 10_000)
+            .trigger_exit(make_trigger(dec!(71)), &empty_book, &snap, 10_000)
             .unwrap();
         assert!(matches!(act1, ExitControllerAction::Wait { .. }));
         assert_eq!(ctrl.quality_stats().liquidity_shortage_alerts, 1);
@@ -1362,7 +1327,7 @@ mod tests {
         // 1) Venue does not support partial_fill -> fail closed.
         let no_partial = make_snapshot(false, dec!(1), dec!(1), true);
         let err1 = ctrl
-            .trigger_exit(make_trigger(dec!(71), false), &book, &no_partial, 10_000)
+            .trigger_exit(make_trigger(dec!(71)), &book, &no_partial, 10_000)
             .unwrap_err();
         assert!(matches!(
             err1,
@@ -1372,14 +1337,14 @@ mod tests {
         // 2) Account permissions deny reduce-only -> fail closed.
         let no_perm = make_snapshot(true, dec!(1), dec!(1), false);
         let err2 = ctrl
-            .trigger_exit(make_trigger(dec!(71), false), &book, &no_perm, 10_000)
+            .trigger_exit(make_trigger(dec!(71)), &book, &no_perm, 10_000)
             .unwrap_err();
         assert!(matches!(err2, ExitControllerError::PermissionsDenied(_)));
 
         // 3) Remaining qty below venue min_order_size -> never bypasses venue min size.
         let min_five = make_snapshot(true, dec!(5), dec!(1), true);
         let act3 = ctrl
-            .trigger_exit(make_trigger(dec!(3), false), &book, &min_five, 10_000)
+            .trigger_exit(make_trigger(dec!(3)), &book, &min_five, 10_000)
             .unwrap();
         assert_eq!(
             act3,

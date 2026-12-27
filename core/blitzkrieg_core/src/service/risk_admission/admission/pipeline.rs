@@ -285,12 +285,11 @@ impl Core {
                 ),
             ));
         }
-        // Strategy-level entry isolation: freezes new opening BUY risk for
-        // isolated strategies (e.g. `mid_reversion_5m_taker`) in Live while
-        // preserving closing SELL exits, verified hedge rescues, and
-        // Dry/Shadow/Backtest research. Never auto-reenables.
-        if self.policies.admission.enforce_strategy_entry_isolation
-            && req.side == Side::Buy
+        // Mode-agnostic strategy-level entry isolation: when a strategy is
+        // explicitly listed in `entry_isolated_strategies`, freezes new
+        // opening BUY entries identically in Dry and Live while preserving
+        // closing SELL exits and verified hedge rescues.
+        if req.side == Side::Buy
             && !ctx.is_hedge_taker_rescue
             && !crate::risk::is_close_order(req)
             && self.config.is_strategy_entry_isolated(&req.strategy)
@@ -298,7 +297,7 @@ impl Core {
             return Err(CoreError::new(
                 CoreErrorCode::RiskRejected,
                 format!(
-                    "strategy_entry_isolated: strategy `{}` is entry-isolated — refusing new BUY entry for {} (exits and Dry/Shadow research remain allowed)",
+                    "strategy_entry_isolated: strategy `{}` is entry-isolated — refusing new BUY entry for {} (closing SELL exits and hedge rescues remain allowed)",
                     req.strategy, req.token_id
                 ),
             ));
@@ -2168,7 +2167,7 @@ mod tests {
     }
 
     #[test]
-    fn strategy_entry_isolation_blocks_mid_reversion_live_buy_but_preserves_exits_and_dry() {
+    fn strategy_entry_isolation_is_mode_agnostic_across_dry_and_live() {
         let make_req = |side: Side, strategy: &str, key: &str| OrderRequest {
             token_id: "tok_btc_up".into(),
             condition_id: "cond_btc".into(),
@@ -2183,59 +2182,51 @@ mod tests {
             round_slot: 0,
             account_id: AccountId::from("default"),
         };
-
-        // 1. Live mode blocks new opening BUY for mid_reversion_5m_taker.
-        let live_cfg = crate::service::CoreConfig {
-            mode: Mode::Live,
-            ..Default::default()
-        };
-        let mut live_core = Core::new(live_cfg);
         let buy_req = make_req(Side::Buy, "mid_reversion_5m_taker", "open:mid_rev:1");
-        let buy_ctx = live_core.build_admission_context(&buy_req, true, 10_000);
-        let err = live_core
-            .stage_pre_flight_guards(&buy_ctx, &buy_req, 10_000)
-            .unwrap_err();
-        assert_eq!(err.code, CoreErrorCode::RiskRejected);
-        assert!(
-            err.message.contains("strategy_entry_isolated"),
-            "expected strategy_entry_isolated, got: {}",
-            err.message
-        );
-
-        // 2. Live mode preserves closing SELL exits for mid_reversion_5m_taker.
         let sell_req = make_req(
             Side::Sell,
             "mid_reversion_5m_taker",
             "exit:default:tok_btc_up:StopLoss",
         );
-        let sell_ctx = live_core.build_admission_context(&sell_req, false, 10_000);
-        live_core
-            .stage_pre_flight_guards(&sell_ctx, &sell_req, 10_000)
-            .expect("closing SELL for isolated strategy must remain allowed");
-
-        // 3. Live mode preserves hedge-exit BUY rescues for mid_reversion_5m_taker.
         let hedge_req = make_req(
             Side::Buy,
             "mid_reversion_5m_taker",
             "exit-hedge:default:tok_btc_up:StopLoss",
         );
-        let hedge_ctx = live_core.build_admission_context(&hedge_req, true, 10_000);
-        live_core
-            .stage_pre_flight_guards(&hedge_ctx, &hedge_req, 10_000)
-            .expect("hedge-exit BUY rescue for isolated strategy must remain allowed");
 
-        // 4. Live mode does NOT block unrelated strategies.
-        let other_req = make_req(Side::Buy, "early_impulse_5m_taker", "open:other:1");
-        let other_ctx = live_core.build_admission_context(&other_req, true, 10_000);
-        live_core
-            .stage_pre_flight_guards(&other_ctx, &other_req, 10_000)
-            .expect("non-isolated strategy must remain allowed in Live");
+        // Default config has no Dry/Live fork: mid_reversion_5m_taker passes in both.
+        for mode in [Mode::Dry, Mode::Live] {
+            let mut core = Core::new(crate::service::CoreConfig {
+                mode,
+                ..Default::default()
+            });
+            let ctx = core.build_admission_context(&buy_req, true, 10_000);
+            core.stage_pre_flight_guards(&ctx, &buy_req, 10_000)
+                .expect("default config must allow mid_reversion identically in Dry and Live");
+        }
 
-        // 5. Dry/Shadow mode preserves mid_reversion_5m_taker research entries.
-        let mut dry_core = Core::new(crate::service::CoreConfig::default());
-        let dry_ctx = dry_core.build_admission_context(&buy_req, true, 10_000);
-        dry_core
-            .stage_pre_flight_guards(&dry_ctx, &buy_req, 10_000)
-            .expect("Dry/Shadow research entry for mid_reversion_5m_taker must remain allowed");
+        // When explicitly configured, isolation applies identically in Dry AND Live
+        // while preserving closing SELL exits and hedge-exit rescues.
+        for mode in [Mode::Dry, Mode::Live] {
+            let mut core = Core::new(crate::service::CoreConfig {
+                mode,
+                entry_isolated_strategies: vec!["mid_reversion_5m_taker".into()],
+                ..Default::default()
+            });
+            let buy_ctx = core.build_admission_context(&buy_req, true, 10_000);
+            let err = core
+                .stage_pre_flight_guards(&buy_ctx, &buy_req, 10_000)
+                .unwrap_err();
+            assert_eq!(err.code, CoreErrorCode::RiskRejected);
+            assert!(err.message.contains("strategy_entry_isolated"));
+
+            let sell_ctx = core.build_admission_context(&sell_req, false, 10_000);
+            core.stage_pre_flight_guards(&sell_ctx, &sell_req, 10_000)
+                .expect("closing SELL must remain allowed");
+
+            let hedge_ctx = core.build_admission_context(&hedge_req, true, 10_000);
+            core.stage_pre_flight_guards(&hedge_ctx, &hedge_req, 10_000)
+                .expect("hedge-exit BUY rescue must remain allowed");
+        }
     }
 }

@@ -24,11 +24,9 @@ pub mod exit_controller;
 #[cfg(test)]
 mod fault_injection_tests;
 pub mod live_adapter;
-pub mod live_grayscale;
 pub mod shadow_verifier;
 
-use crate::unified_kernel::audit_log::ExecutionAuditLogger;
-use crate::unified_kernel::live_grayscale::GrayscaleStage;
+use crate::unified_kernel::audit_log::{ExecutionAuditLogger, ExecutionTransport};
 use blitzkrieg_market_api::types::{CoreError, CoreErrorCode, Side};
 use blitzkrieg_market_api::unified_execution::amend::{
     AmendOrderRequest, AmendOutcome, compute_cancel_replace_remaining_qty,
@@ -302,7 +300,7 @@ impl UnifiedExecutionKernel {
             current.with_updated_capabilities(new_capabilities, reason, changed_at_ms);
         self.capability_snapshots.insert(key, next);
         self.audit_logger
-            .record_capability_change(&event, GrayscaleStage::FullLive);
+            .record_capability_change(&event, ExecutionTransport::LiveVenue);
         Some(event)
     }
 

@@ -144,20 +144,16 @@ fn taker_fills_immediately_and_spends() {
 #[test]
 fn taker_not_crossing_the_book_is_rejected() {
     let mut c = dry_core(dec!(10));
-    // Best ask 0.50 is outside a 0.40 buy limit — a live FOK dies.
+    // Best ask 0.50 is outside a 0.40 buy limit — unified Dry/Live liquidity
+    // preflight refuses it upfront before reaching the venue/simulator.
     c.book_snapshot("tok", vec![], vec![(dec!(0.50), dec!(100))], 1);
-    let out = c
+    let err = c
         .place_outcome(order(FillPolicy::Taker, dec!(0.4), dec!(5), "k1"), 0, 1)
-        .unwrap();
-    assert_eq!(out.status, OrderStatus::Rejected);
-    // #180: the refusal names its cause, in the code a live FOK dies under.
-    let err = out
-        .rejection
-        .expect("a kernel refusal must carry its reason");
+        .expect_err("non-crossing taker must be refused by unified liquidity preflight");
     assert_eq!(err.code, CoreErrorCode::WouldCross);
     assert!(
-        err.message.starts_with("taker_no_crossing_liquidity:"),
-        "want the no-crossing cause, got {:?}",
+        err.message.starts_with("no_ask_liquidity_at_limit:"),
+        "want unified preflight no-crossing cause, got {:?}",
         err.message
     );
     assert!(
@@ -165,7 +161,6 @@ fn taker_not_crossing_the_book_is_rejected() {
         "names the best ask: {}",
         err.message
     );
-    // And the same reason is the one the panel/`engine.stats` reader sees.
     let stats = c.engine_stats();
     assert_eq!(stats["lastError"]["code"], "WOULD_CROSS");
     assert_eq!(stats["lastError"]["message"], err.message);
@@ -298,15 +293,13 @@ fn maker_then_taker_escalates_after_timeout() {
         )
         .unwrap();
     assert_eq!(st, OrderStatus::Live);
-    // Book never crosses within the maker window.
-    c.book_snapshot("tok", vec![], vec![(dec!(0.50), dec!(100))], 2);
+    // Book never crosses within the maker window (ask 0.45 is within the
+    // unified 8-cent entry chase slip cap above 0.40).
+    c.book_snapshot("tok", vec![], vec![(dec!(0.45), dec!(100))], 2);
     assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Live);
-    // At timeout: maker cancelled, taker order crosses immediately — at
-    // the price the book is actually offering (0.50), not the rejected
-    // passive limit.
+    // At timeout: maker cancelled, taker order crosses immediately at 0.45.
     c.tick(1002).unwrap();
     assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Cancelled);
-    // A new escalated taker order exists and is filled at the ask.
     let filled: Vec<_> = c
         .ome()
         .all()
@@ -315,11 +308,11 @@ fn maker_then_taker_escalates_after_timeout() {
         .collect();
     assert_eq!(filled.len(), 1);
     assert_eq!(filled[0].filled_size, dec!(5));
-    assert_eq!(filled[0].price, dec!(0.50));
-    assert_eq!(filled[0].avg_fill_price, Some(dec!(0.50)));
-    // 10 - 0.5*5 = 7.5, minus the taker entry fee
-    // (0.07 × 0.25 × 5 = 0.0875 — the official E17 schedule, price-dependent).
-    assert_eq!(c.ledger().balance(), dec!(7.4125));
+    assert_eq!(filled[0].price, dec!(0.45));
+    assert_eq!(filled[0].avg_fill_price, Some(dec!(0.45)));
+    let fee =
+        dec!(0.45) * dec!(5) * crate::exit_policy::fee_schedule().fee_pct(dec!(0.45)) / dec!(100);
+    assert_eq!(c.ledger().balance(), dec!(10) - dec!(2.25) - fee);
 }
 
 /// `--entry-maker-timeout-ms -1`: the entry is a pure maker. The book DOES
@@ -392,9 +385,9 @@ fn escalation_without_crossing_depth_rearms_and_keeps_maker() {
             .count(),
         0
     );
-    // Once the book does cross, the next due tick escalates and fills
-    // at the ask.
-    c.book_snapshot("tok", vec![], vec![(dec!(0.50), dec!(100))], 2003);
+    // Once the book does cross (within the unified 8-cent chase slip cap),
+    // the next due tick escalates and fills at the ask.
+    c.book_snapshot("tok", vec![], vec![(dec!(0.45), dec!(100))], 2003);
     c.tick(2003).unwrap();
     let filled: Vec<_> = c
         .ome()
@@ -403,7 +396,7 @@ fn escalation_without_crossing_depth_rearms_and_keeps_maker() {
         .filter(|o| o.status == OrderStatus::Filled)
         .collect();
     assert_eq!(filled.len(), 1);
-    assert_eq!(filled[0].avg_fill_price, Some(dec!(0.50)));
+    assert_eq!(filled[0].avg_fill_price, Some(dec!(0.45)));
 }
 
 /// #261: an escalated leg the risk gate would refuse must not cost the
@@ -443,9 +436,9 @@ fn unaffordable_cross_keeps_the_maker_and_does_not_fail_the_tick() {
         0,
         "no escalated leg may be placed"
     );
-    // The entry intent survived: once the book is affordable again, the
-    // next due tick escalates and fills as a taker.
-    c.book_snapshot("tok", vec![], vec![(dec!(0.50), dec!(100))], 2003);
+    // The entry intent survived: once the book is affordable again (within
+    // the unified 8-cent chase slip cap), the next due tick escalates.
+    c.book_snapshot("tok", vec![], vec![(dec!(0.45), dec!(100))], 2003);
     c.tick(2003).unwrap();
     assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Cancelled);
     let filled: Vec<_> = c
@@ -455,14 +448,13 @@ fn unaffordable_cross_keeps_the_maker_and_does_not_fail_the_tick() {
         .filter(|o| o.status == OrderStatus::Filled)
         .collect();
     assert_eq!(filled.len(), 1);
-    assert_eq!(filled[0].avg_fill_price, Some(dec!(0.50)));
+    assert_eq!(filled[0].avg_fill_price, Some(dec!(0.45)));
 }
 
-/// The second half of #261: once the gate has passed, a placement can still
-/// fail (here the reservation: the maker's own 2.00 was all the cash, and
-/// the escalated 5 × 0.50 = 2.50 has nothing to reserve). The maker is
-/// genuinely gone by then, but ONE dead escalation must not abort the
-/// maintenance pass — the remaining due orders still have their turn.
+/// Once the gate has passed, a placement can still fail (here the
+/// reservation: the maker's own 2.00 was all the cash, and the escalated
+/// 5 × 0.45 = 2.25 has nothing to reserve). The maker is genuinely gone by
+/// then, but ONE dead escalation must not abort the maintenance pass.
 #[test]
 fn an_escalation_that_dies_after_the_maker_does_not_abort_the_pass() {
     let mut c = dry_core(dec!(2));
@@ -474,7 +466,7 @@ fn an_escalation_that_dies_after_the_maker_does_not_abort_the_pass() {
         )
         .unwrap();
     assert_eq!(st, OrderStatus::Live);
-    c.book_snapshot("tok", vec![], vec![(dec!(0.50), dec!(100))], 2);
+    c.book_snapshot("tok", vec![], vec![(dec!(0.45), dec!(100))], 2);
     c.tick(1002)
         .expect("a failed escalation must not abort the maintenance pass");
     assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::Cancelled);

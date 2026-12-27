@@ -4312,13 +4312,40 @@ mod startup_warmup_tests {
         core.clamp_hedge_pair_share_cap(&mut cap_req, "reversion_fade_5m_maker");
         assert_eq!(cap_req.size, dec!(5));
 
-        // When quantitative risk throttles cut a 6-share Dry Polymarket request
-        // below the 5-share floor with combined_scale <= 0.50, skip instead of
-        // rounding back up to 5 shares.
+        // Under unified Dry/Live FloorSkipRule::SevereThrottleOnly, a soft payoff
+        // multiplier alone clamps to the 5-share Polymarket floor (matching Live),
+        // while an active severe risk throttle (e.g. unpromoted mined_* probation
+        // cutting 6 shares below 2.5 shares) skips identically in Dry and Live.
         let now_ms = 1_700_000_200_000_i64;
         let slot = (now_ms / 300_000) * 300;
-        let mut skip_req = OrderRequest {
+        let mut soft_req = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),
+            asset: "ETH".into(),
+            direction: "up".into(),
+            token_id: "tok-eth-floor".into(),
+            condition_id: "cond-eth-floor".into(),
+            side: Side::Buy,
+            price: dec!(0.48),
+            size: dec!(6),
+            mode: FillPolicy::Maker,
+            internal_key: "dry-poly-soft-floor".into(),
+            round_slot: slot,
+            account_id: default_account_id(),
+        };
+        assert!(
+            core.apply_tiered_quant_sizing(
+                &mut soft_req,
+                "elevated_vol_breakout_maker",
+                100,
+                true,
+                now_ms
+            ),
+            "Dry Polymarket must match Live: soft payoff throttle clamps to 5-share floor"
+        );
+        assert_eq!(soft_req.size, dec!(5));
+
+        let mut severe_skip_req = OrderRequest {
+            strategy: "mined_elevated_vol_breakout_maker".into(),
             asset: "ETH".into(),
             direction: "up".into(),
             token_id: "tok-eth-skip".into(),
@@ -4327,19 +4354,19 @@ mod startup_warmup_tests {
             price: dec!(0.48),
             size: dec!(6),
             mode: FillPolicy::Maker,
-            internal_key: "dry-poly-skip".into(),
+            internal_key: "dry-poly-severe-skip".into(),
             round_slot: slot,
             account_id: default_account_id(),
         };
         assert!(
             !core.apply_tiered_quant_sizing(
-                &mut skip_req,
-                "elevated_vol_breakout_maker",
+                &mut severe_skip_req,
+                "mined_elevated_vol_breakout_maker",
                 100,
                 true,
                 now_ms
             ),
-            "Dry Polymarket must skip orders throttled to <= 50% below the 5-share floor"
+            "Dry Polymarket must match Live: severe probation throttle below half-floor skips"
         );
     }
 

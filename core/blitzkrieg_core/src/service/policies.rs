@@ -67,9 +67,6 @@ pub struct AdmissionPolicy {
     pub enforce_taker_liquidity_preflight: bool,
     /// Enforce market-making shadow gate even when no strategy engine is attached.
     pub enforce_mm_shadow_gate_without_engine: bool,
-    /// Enforce strategy-level new-entry isolation (`CoreConfig::entry_isolated_strategies`)
-    /// while preserving exit permissions and Dry/Shadow research.
-    pub enforce_strategy_entry_isolation: bool,
 }
 
 /// Minimum-lot floor skip rule when risk scaling compresses an entry below the
@@ -202,6 +199,14 @@ impl KernelPolicies {
     /// Compose the entire kernel policy bundle ONCE from `CoreConfig` at boot.
     /// This is the single composition-boundary translation from `Mode` into
     /// orthogonal capabilities so no kernel subsystem inspects `Mode`.
+    ///
+    /// **HARD INVARIANT — ZERO DRY-ONLY PRIVILEGES OR RELAXED TRADING RULES**:
+    /// Dry and Live MUST share 100% identical trading rules across admission,
+    /// liquidity preflight, sizing, floor skips, escalation slip caps, and
+    /// protective partial exits. `Mode` may ONLY select physical execution
+    /// transport and settlement mechanics (`LocalSimulator` vs `ExternalVenue`,
+    /// `LocalBook` vs `VenueSync`, venue reconcile grace periods, and on-chain
+    /// merge support). Never add a Dry-only exemption or relaxed rule here.
     pub fn from_config(cfg: &CoreConfig) -> Self {
         let is_live = cfg.mode == Mode::Live;
         let settles_locally = cfg.mode.settles_locally();
@@ -226,21 +231,16 @@ impl KernelPolicies {
             admission: AdmissionPolicy {
                 execution_enabled: !cfg.mode.readonly(),
                 enforce_venue_credentials: cfg.mode.may_trade(),
-                enforce_taker_liquidity_preflight: is_live,
-                enforce_mm_shadow_gate_without_engine: is_live,
-                enforce_strategy_entry_isolation: is_live,
+                enforce_taker_liquidity_preflight: true,
+                enforce_mm_shadow_gate_without_engine: true,
             },
             sizing: SizingPolicy {
-                ratchet_peak_only_when_flat: is_live,
-                floor_skip_rule: if is_live {
-                    FloorSkipRule::SevereThrottleOnly
-                } else {
-                    FloorSkipRule::SevereOrSoftHalf
-                },
-                warn_on_floor_skip: is_live || cfg.low_spec_mode,
+                ratchet_peak_only_when_flat: true,
+                floor_skip_rule: FloorSkipRule::SevereThrottleOnly,
+                warn_on_floor_skip: true,
             },
             escalation: EscalationPolicy {
-                default_entry_chase_slip_cap: is_live.then(|| Decimal::new(8, 2)),
+                default_entry_chase_slip_cap: Some(Decimal::new(8, 2)),
             },
             venue_caps: VenueCapabilityPolicy {
                 supports_negrisk_auto_merge: settles_locally,

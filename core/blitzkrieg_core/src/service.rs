@@ -965,14 +965,14 @@ impl Core {
         &self.exit_audit
     }
 
-    /// Effective grayscale stage label for unified execution audit records.
+    /// Physical execution transport label for unified execution audit records.
     pub(crate) fn unified_audit_stage(
         &self,
-    ) -> crate::unified_kernel::live_grayscale::GrayscaleStage {
+    ) -> crate::unified_kernel::audit_log::ExecutionTransport {
         if self.policies.execution.is_external_venue() {
-            crate::unified_kernel::live_grayscale::GrayscaleStage::FullLive
+            crate::unified_kernel::audit_log::ExecutionTransport::LiveVenue
         } else {
-            crate::unified_kernel::live_grayscale::GrayscaleStage::ShadowOnly
+            crate::unified_kernel::audit_log::ExecutionTransport::DrySimulator
         }
     }
 

@@ -185,9 +185,9 @@ pub struct CoreConfig {
     /// `None` keeps structured `tracing` (`target: "exit_audit"`) active
     /// without touching disk (tests/backtests).
     pub exit_audit_log_path: Option<String>,
-    /// Strategies whose new opening BUY risk is isolated in Live while
-    /// preserving all exit permissions and Dry/Shadow/Backtest research.
-    /// Never auto-reenables.
+    /// Mode-agnostic list of strategies whose new opening BUY entries are
+    /// isolated identically across Dry and Live while preserving closing SELL
+    /// exits and hedge-exit rescues. Empty by default.
     pub entry_isolated_strategies: Vec<String>,
     /// #481/④: where the cross-venue mapping ledger persists
     /// (`data/runtime/unified-mapping.json` in production). `None` keeps the
@@ -728,7 +728,7 @@ impl Default for CoreConfig {
             manual_ops_audit_path: None,
             unified_audit_log_path: None,
             exit_audit_log_path: None,
-            entry_isolated_strategies: vec!["mid_reversion_5m_taker".to_string()],
+            entry_isolated_strategies: Vec::new(),
             unified_ledger_path: None,
             risk_state_path: None,
             auto_exits_enabled: true,

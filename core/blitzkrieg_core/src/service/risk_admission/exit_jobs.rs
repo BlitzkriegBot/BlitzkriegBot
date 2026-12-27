@@ -409,6 +409,7 @@ impl Core {
                 })
                 .unwrap_or_else(|| Decimal::new(1, 2));
             let mut walked_bid_px: Option<Decimal> = None;
+            let mut direct_sell_size = size;
             let price = if mode == FillPolicy::Taker {
                 let effective_slip_ticks = if matches!(
                     job.reason,
@@ -426,14 +427,27 @@ impl Core {
                         ExitReason::ThesisDeathExit | ExitReason::StopLoss | ExitReason::ForceExit
                     )
                 {
-                    // Protective stops walk the bid book to cover `size` without
-                    // ever sweeping down into `$0.01` stub bids when the live
-                    // best bid is still healthy (`>= $0.05`). If depth above
-                    // `stub_bid_floor` is thinner than `size`, liquidate only
-                    // down to the lowest non-stub resting bid (`>= stub_bid_floor`).
+                    // Unified liquidity-aware partial exit (identical across Dry
+                    // and Live): walk the bid book above `stub_bid_floor` to cover
+                    // `size`; when available depth is thinner than `size`, downsize
+                    // the protective SELL to the integer executable depth instead
+                    // of rejecting the entire exit request.
                     if let Some((_, worst)) =
                         self.marketable_walk(Side::Sell, &job.token, size, stub_bid_floor, now_ms)
                     {
+                        walked_bid_px = Some(worst);
+                        marketable_exit_price(worst, effective_slip_ticks)
+                            .max(stub_bid_floor)
+                            .min(base)
+                    } else if let Some((_, worst, partial_size)) = self.marketable_walk_up_to(
+                        Side::Sell,
+                        &job.token,
+                        size,
+                        Decimal::ONE,
+                        stub_bid_floor,
+                        now_ms,
+                    ) {
+                        direct_sell_size = partial_size;
                         walked_bid_px = Some(worst);
                         marketable_exit_price(worst, effective_slip_ticks)
                             .max(stub_bid_floor)
@@ -684,13 +698,29 @@ impl Core {
                 let _ = self.cancel_resting_hedge_exit_makers_for_job(&job, now_ms);
             }
             let exit_maker_timeout_ms = exit_cfg.exit_maker_timeout_ms;
+            let audit_intent_id = job.internal_key.clone();
+            let audit_pos_id = job.position_id.clone();
+            let audit_account_id = job.account_id.as_str().to_string();
+            let audit_token = job.token.clone();
+            let audit_reason = format!("{:?}", job.reason);
+            let audit_observed_px = self
+                .books
+                .get(&job.token)
+                .and_then(|b| b.best_bid())
+                .unwrap_or(job.price);
+            let audit_exec_depth = self
+                .books
+                .get(&job.token)
+                .map(|b| b.marketable_depth(Side::Sell, price))
+                .unwrap_or(Decimal::ZERO);
+            let audit_venue = self.execution_venue_of(job.account_id.as_str(), &job.token);
             let order = OrderRequest {
                 token_id: job.token.clone(),
                 condition_id: job.condition_id,
                 side: Side::Sell,
                 mode,
                 price,
-                size,
+                size: direct_sell_size,
                 internal_key: job.internal_key,
                 strategy: job.strategy,
                 asset: job.asset,
@@ -707,8 +737,70 @@ impl Core {
             // job ignores it (nothing to escalate), a maker job arms its
             // escalation at `exit_maker_timeout_ms` instead of resting
             // forever.
-            if let Err(e) = self.place(order, exit_maker_timeout_ms, now_ms) {
-                self.emit_error(e);
+            match self.place(order, exit_maker_timeout_ms, now_ms) {
+                Ok((oid, _)) => {
+                    self.exit_audit
+                        .record(crate::unified_kernel::exit_audit::ExitAuditRecord {
+                        exit_intent_id: audit_intent_id,
+                        position_id: audit_pos_id,
+                        account_id: audit_account_id,
+                        venue_id: audit_venue,
+                        instrument_id: audit_token,
+                        event_kind:
+                            crate::unified_kernel::exit_audit::ExitAuditEventKind::OrderSubmitted,
+                        event_ts_ms: now_ms,
+                        trigger_reason: audit_reason,
+                        trigger_timestamp: now_ms,
+                        observed_price: audit_observed_px,
+                        requested_quantity: size,
+                        executable_depth: audit_exec_depth,
+                        submitted_quantity: direct_sell_size,
+                        filled_quantity: Decimal::ZERO,
+                        remaining_quantity: size,
+                        average_fill_price: None,
+                        rejection_reason: None,
+                        escalation_count: 0,
+                        execution_latency: Some(0),
+                        realized_slippage: None,
+                        terminal_status:
+                            crate::unified_kernel::exit_audit::ExitTerminalStatus::InProgress,
+                        client_order_id: Some(oid),
+                        venue_order_id: None,
+                        trade_id: None,
+                    });
+                }
+                Err(e) => {
+                    self.exit_audit
+                        .record(crate::unified_kernel::exit_audit::ExitAuditRecord {
+                            exit_intent_id: audit_intent_id,
+                            position_id: audit_pos_id,
+                            account_id: audit_account_id,
+                            venue_id: audit_venue,
+                            instrument_id: audit_token,
+                            event_kind:
+                                crate::unified_kernel::exit_audit::ExitAuditEventKind::OrderRejected,
+                            event_ts_ms: now_ms,
+                            trigger_reason: audit_reason,
+                            trigger_timestamp: now_ms,
+                            observed_price: audit_observed_px,
+                            requested_quantity: size,
+                            executable_depth: audit_exec_depth,
+                            submitted_quantity: direct_sell_size,
+                            filled_quantity: Decimal::ZERO,
+                            remaining_quantity: size,
+                            average_fill_price: None,
+                            rejection_reason: Some(e.message.clone()),
+                            escalation_count: 0,
+                            execution_latency: Some(0),
+                            realized_slippage: None,
+                            terminal_status:
+                                crate::unified_kernel::exit_audit::ExitTerminalStatus::Failed,
+                            client_order_id: None,
+                            venue_order_id: None,
+                            trade_id: None,
+                        });
+                    self.emit_error(e);
+                }
             }
         }
     }
@@ -4144,5 +4236,110 @@ mod hedge_exit_tests {
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].token, "tok_up");
         assert_eq!(jobs[0].close_shares, Some(dec!(81)));
+    }
+
+    #[test]
+    fn liquidity_aware_partial_stop_loss_exits_71_shares_across_partial_depth_then_remaining() {
+        let mut core = make_dry_core_with_balance(dec!(100), false);
+        let pos_id = seed_open_up_position(&mut core, dec!(71));
+        // Only 67.34 shares of bid depth available at $0.25 (< 71 held shares).
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.25), dec!(67.34))],
+            vec![(dec!(0.27), dec!(100))],
+            10_000,
+        );
+        let job = make_stop_job(&pos_id);
+        core.submit_exit_jobs(vec![job], 10_000);
+
+        // Must submit 67 integer shares (never reject whole 71-share exit),
+        // fill 67 shares immediately, and leave 4 shares open for follow-up exit.
+        let remaining: Decimal = core
+            .positions
+            .open_positions()
+            .iter()
+            .filter(|p| p.id == pos_id)
+            .map(|p| p.shares)
+            .sum();
+        assert_eq!(
+            remaining,
+            dec!(4),
+            "71-share stop-loss with 67.34 bid depth must fill 67 integer shares and leave 4 open"
+        );
+        assert!(
+            !core.exit_audit_logger().tail_recent(10).is_empty(),
+            "partial stop-loss submission must emit durable exit audit records"
+        );
+
+        // Fresh liquidity arrives for the remaining 4 shares -> second exit closes to 0.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.24), dec!(20))],
+            vec![(dec!(0.26), dec!(100))],
+            11_000,
+        );
+        let mut job2 = make_stop_job(&pos_id);
+        job2.price = dec!(0.24);
+        job2.internal_key = "exit:default:tok_up:StopLoss:rem".into();
+        core.submit_exit_jobs(vec![job2], 11_000);
+        let remaining_after: Decimal = core
+            .positions
+            .open_positions()
+            .iter()
+            .filter(|p| p.id == pos_id)
+            .map(|p| p.shares)
+            .sum();
+        assert_eq!(
+            remaining_after,
+            Decimal::ZERO,
+            "follow-up stop-loss must exit the remaining 4 shares cleanly"
+        );
+    }
+
+    #[test]
+    fn local_simulator_fak_partial_fill_on_closing_taker_sell() {
+        let mut core = make_dry_core_with_balance(dec!(100), false);
+        let pos_id = seed_open_up_position(&mut core, dec!(71));
+        // Bid book only has 50 shares at $0.25; direct closing Taker SELL for 71
+        // shares must execute FAK partial-fill semantics (fill 50, cancel 21 remainder)
+        // matching Live Polymarket SdkOrderType::FAK.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.25), dec!(50))],
+            vec![(dec!(0.27), dec!(100))],
+            10_000,
+        );
+        let req = OrderRequest {
+            token_id: "tok_up".into(),
+            condition_id: "cond_btc_5m".into(),
+            side: Side::Sell,
+            mode: FillPolicy::Taker,
+            price: dec!(0.22),
+            size: dec!(71),
+            internal_key: "exit:default:tok_up:StopLoss:fak".into(),
+            strategy: "trend_follow".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            round_slot: 0,
+            account_id: crate::model::default_account_id(),
+        };
+        let (oid, status) = core
+            .place(req, 0, 10_000)
+            .expect("FAK partial close must succeed");
+        assert_eq!(status, crate::model::OrderStatus::Cancelled);
+        let tracked = core.ome.get(&oid).expect("order tracked in OME");
+        assert_eq!(tracked.filled_size, dec!(50));
+        let remaining: Decimal = core
+            .positions
+            .open_positions()
+            .iter()
+            .filter(|p| p.id == pos_id)
+            .map(|p| p.shares)
+            .sum();
+        assert_eq!(
+            remaining,
+            dec!(21),
+            "FAK partial close of 71 shares against 50-share bid must leave 21 shares open"
+        );
     }
 }

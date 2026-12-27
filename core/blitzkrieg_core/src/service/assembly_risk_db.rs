@@ -146,7 +146,8 @@ impl Core {
         db: &crate::risk::account_store::AccountRiskDb,
     ) -> Result<(), String> {
         use crate::risk::account_store::{
-            MAX_POSITIONS_SETTING, MAX_SHARES_SETTING, MIN_SHARES_SETTING, ROUND_DURATION_SETTING,
+            CAPABILITY_PREFLIGHT_SETTING, GRAYSCALE_STAGE_SETTING, MAX_POSITIONS_SETTING,
+            MAX_SHARES_SETTING, MIN_SHARES_SETTING, ROUND_DURATION_SETTING,
             RUNTIME_CLOSE_ONLY_SETTING, RUNTIME_ENTRY_MAKER_TIMEOUT_MS_SETTING,
             RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING, RUNTIME_MAX_SLIPPAGE_SETTING,
             RUNTIME_RECONCILE_DRIFT_PCT_SETTING, RUNTIME_RECONCILE_DRIFT_USD_SETTING,
@@ -667,6 +668,33 @@ impl Core {
                         }
                     } else {
                         tracing::warn!(account = %account_id, value = %raw, "account_settings runtime.reconcile_drift_usd invalid — ignored");
+                    }
+                }
+                if let Some(raw) = keys.get(CAPABILITY_PREFLIGHT_SETTING) {
+                    match raw.trim().to_ascii_lowercase().as_str() {
+                        "1" | "true" | "on" | "yes" => {
+                            rt.capability_preflight_enabled = Some(true);
+                            any_rt = true;
+                        }
+                        "0" | "false" | "off" | "no" => {
+                            rt.capability_preflight_enabled = Some(false);
+                            any_rt = true;
+                        }
+                        _ => {
+                            tracing::warn!(account = %account_id, value = %raw, "account_settings risk.capability_preflight_enabled invalid — ignored")
+                        }
+                    }
+                }
+                if let Some(raw) = keys.get(GRAYSCALE_STAGE_SETTING) {
+                    let normalized = raw.trim().to_ascii_lowercase();
+                    if matches!(
+                        normalized.as_str(),
+                        "disabled" | "shadow" | "canary" | "full"
+                    ) {
+                        rt.grayscale_stage = Some(normalized);
+                        any_rt = true;
+                    } else {
+                        tracing::warn!(account = %account_id, value = %raw, "account_settings risk.grayscale_stage invalid — ignored");
                     }
                 }
                 if any_rt {

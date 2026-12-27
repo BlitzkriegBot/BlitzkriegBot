@@ -45,6 +45,12 @@ pub struct RiskLimitsResult {
     /// frozen wire golden byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence_fault: Option<PersistenceFaultView>,
+    /// Per-account capability preflight gate toggle (default `false`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_preflight_enabled: Option<bool>,
+    /// Per-account live grayscale stage (`disabled` | `shadow` | `canary` | `full`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grayscale_stage: Option<String>,
 }
 
 /// #277: per-account persistence durability status exposed by `risk.limits`.
@@ -129,6 +135,8 @@ impl RiskLimitsResult {
             min_shares: None,
             max_shares: None,
             persistence_fault: None,
+            capability_preflight_enabled: None,
+            grayscale_stage: None,
         }
     }
 }
@@ -381,6 +389,12 @@ pub struct SetSystemicLimitsParams {
     pub min_shares: Option<Decimal>,
     #[serde(default, with = "crate::decimal::opt")]
     pub max_shares: Option<Decimal>,
+    /// Per-account capability preflight gate toggle (default `false`).
+    #[serde(default)]
+    pub capability_preflight_enabled: Option<bool>,
+    /// Per-account live grayscale stage (`disabled` | `shadow` | `canary` | `full`).
+    #[serde(default)]
+    pub grayscale_stage: Option<String>,
     /// Free-text note from the caller, echoed into the audit line.
     #[serde(default)]
     pub reason: Option<String>,
@@ -400,6 +414,8 @@ impl SetSystemicLimitsParams {
             && self.max_positions.is_none()
             && self.min_shares.is_none()
             && self.max_shares.is_none()
+            && self.capability_preflight_enabled.is_none()
+            && self.grayscale_stage.is_none()
     }
 }
 

@@ -240,6 +240,66 @@ function setMakerFirst(on: boolean): void {
 }
 const makerFirstSupported = computed(() => riskDoc.value?.exit.strategyExitMakerFirst !== undefined)
 
+type GrayscaleStage = 'disabled' | 'shadow' | 'canary' | 'full'
+
+const GRAYSCALE_STAGES: readonly { value: GrayscaleStage; label: string }[] = [
+  { value: 'disabled', label: '关闭' },
+  { value: 'shadow', label: 'Shadow' },
+  { value: 'canary', label: 'Canary' },
+  { value: 'full', label: 'Full' },
+]
+
+const capabilitySupported = computed(() => riskDoc.value?.capabilityPreflightEnabled !== undefined)
+const capabilityPreflightEnabled = computed(() => riskDoc.value?.capabilityPreflightEnabled === true)
+const grayscaleStage = computed<GrayscaleStage>(() => {
+  const raw = (riskDoc.value?.grayscaleStage ?? 'disabled').toLowerCase()
+  if (raw === 'shadow' || raw === 'canary' || raw === 'full') return raw
+  return 'disabled'
+})
+const grayscaleStageLabel = computed(
+  () => GRAYSCALE_STAGES.find((s) => s.value === grayscaleStage.value)?.label ?? '关闭',
+)
+const capabilityBusy = ref(false)
+
+async function setCapabilityPreflight(next: boolean): Promise<void> {
+  if (!capabilitySupported.value || capabilityBusy.value || riskSaving.value || riskBusy.value) return
+  capabilityBusy.value = true
+  riskErr.value = null
+  try {
+    const res = await api.riskSetSystemic({
+      accountId: effectiveAccountId.value,
+      capabilityPreflightEnabled: next,
+      reason: 'webui 风控顶部开关：能力预检',
+    })
+    if (res.error) throw new Error(res.error)
+    await loadRisk()
+  } catch (e) {
+    riskErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    capabilityBusy.value = false
+  }
+}
+
+async function setGrayscaleStage(stage: GrayscaleStage): Promise<void> {
+  if (!capabilitySupported.value || capabilityBusy.value || riskSaving.value || riskBusy.value) return
+  if (stage === grayscaleStage.value) return
+  capabilityBusy.value = true
+  riskErr.value = null
+  try {
+    const res = await api.riskSetSystemic({
+      accountId: effectiveAccountId.value,
+      grayscaleStage: stage,
+      reason: `webui 风控顶部开关：灰度阶段 -> ${stage}`,
+    })
+    if (res.error) throw new Error(res.error)
+    await loadRisk()
+  } catch (e) {
+    riskErr.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    capabilityBusy.value = false
+  }
+}
+
 const hedgeExitSupported = computed(() => riskDoc.value?.exit.hedgeExitEnabled !== undefined)
 const hedgeExitEnabled = computed(() => riskDoc.value?.exit.hedgeExitEnabled === true)
 const hedgeExitBusy = ref(false)
@@ -314,6 +374,67 @@ onMounted(() => void loadRisk())
     </AlertBanner>
 
     <template v-else>
+      <!-- 顶部快捷开关：能力预检与灰度演练（默认关闭，随时可回退） -->
+      <div
+        class="mt-3 flex flex-col items-stretch gap-2.5 rounded-lg border px-3 py-2.5 transition-colors sm:flex-row sm:items-center sm:justify-between"
+        :class="capabilityPreflightEnabled || grayscaleStage !== 'disabled'
+          ? 'border-primary/40 bg-primary/10'
+          : 'border-line bg-panel-2/40'"
+        data-capability-grayscale-bar
+      >
+        <div class="min-w-0 sm:flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <ShieldCheck
+              class="size-3.5 shrink-0"
+              :class="capabilityPreflightEnabled ? 'text-primary' : 'text-faint-fg'"
+            />
+            <span class="text-[12.5px] font-semibold text-fg">能力预检 &amp; 灰度演练</span>
+            <Badge :variant="capabilityPreflightEnabled ? 'up' : 'default'" dot>
+              {{ capabilitySupported ? (capabilityPreflightEnabled ? '预检已开' : '预检关闭') : '内核不支持' }}
+            </Badge>
+            <Badge :variant="grayscaleStage === 'disabled' ? 'default' : 'gold'">
+              灰度：{{ grayscaleStageLabel }}
+            </Badge>
+          </div>
+          <p class="mt-0.5 text-[11px] leading-snug text-muted-fg">
+            按「能力 → 规则 → 权限 → 风控」预检新开仓，绝不阻断撤单/减仓/平仓与对账；默认关闭，可一键切回旧路径。
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2.5 sm:shrink-0">
+          <label class="flex items-center gap-1.5 text-[11.5px] text-fg">
+            <Switch
+              :model-value="capabilityPreflightEnabled"
+              :disabled="!capabilitySupported || capabilityBusy || riskSaving || riskBusy"
+              aria-label="能力预检开关"
+              data-capability-preflight-toggle
+              @update:model-value="setCapabilityPreflight"
+            />
+            <span>能力预检</span>
+          </label>
+          <div
+            class="inline-flex items-center rounded-md border border-line bg-panel-2/60 p-0.5"
+            role="group"
+            aria-label="灰度演练阶段"
+            data-grayscale-stage-group
+          >
+            <button
+              v-for="s in GRAYSCALE_STAGES"
+              :key="s.value"
+              type="button"
+              class="rounded px-2 py-0.5 text-[11px] font-medium transition-colors"
+              :class="grayscaleStage === s.value
+                ? 'bg-primary text-primary-fg'
+                : 'text-muted-fg hover:text-fg'"
+              :disabled="!capabilitySupported || capabilityBusy || riskSaving || riskBusy"
+              :data-grayscale-stage="s.value"
+              @click="setGrayscaleStage(s.value)"
+            >
+              {{ s.label }}
+            </button>
+          </div>
+        </div>
+      </div>
+
       <!-- 顶部快捷开关：用对冲来止损（智能合成对冲离场） -->
       <div
         class="mt-3 flex flex-col items-stretch gap-2.5 rounded-lg border px-3 py-2.5 transition-colors sm:flex-row sm:items-center sm:justify-between"

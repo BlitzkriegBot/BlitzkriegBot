@@ -948,6 +948,22 @@ impl CoreConfig {
         }
         cfg
     }
+
+    /// Effective per-account capability preflight toggle (default `false`).
+    pub fn effective_capability_preflight_enabled(&self, account_id: &str) -> bool {
+        self.account_runtime_settings
+            .get(account_id)
+            .and_then(|s| s.capability_preflight_enabled)
+            .unwrap_or(false)
+    }
+
+    /// Effective per-account live grayscale stage (default `"disabled"`).
+    pub fn effective_grayscale_stage(&self, account_id: &str) -> &str {
+        self.account_runtime_settings
+            .get(account_id)
+            .and_then(|s| s.grayscale_stage.as_deref())
+            .unwrap_or("disabled")
+    }
 }
 
 /// Per-account runtime operational guardrail overrides persisted in SQLite
@@ -970,4 +986,8 @@ pub struct AccountRuntimeSettings {
     pub reconcile_drift_pct: Option<Decimal>,
     #[serde(default, with = "crate::decimal::opt")]
     pub reconcile_drift_usd: Option<Decimal>,
+    #[serde(default)]
+    pub capability_preflight_enabled: Option<bool>,
+    #[serde(default)]
+    pub grayscale_stage: Option<String>,
 }

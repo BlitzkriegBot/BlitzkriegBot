@@ -14,6 +14,7 @@ use super::Core;
 use super::config::CoreConfig;
 
 mod enable;
+pub(crate) use enable::{AutoRoutePreview, AutoRoutePreviewCacheKey};
 mod loading;
 mod params;
 mod reports;

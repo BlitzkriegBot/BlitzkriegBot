@@ -1175,6 +1175,7 @@ impl Core {
             maintenance_guard,
             spot_panic_guard,
             last_auto_route_rebalance_ms: 0,
+            auto_route_preview_cache: None,
             last_graveyard_sweep_ms: 0,
             last_daily_report_utc_day: 0,
             last_daily_report: None,

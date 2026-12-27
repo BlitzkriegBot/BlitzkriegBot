@@ -420,6 +420,13 @@ pub struct Core {
     pub(crate) spot_panic_guard: crate::spot_panic::SpotPanicGuard,
     /// Last timestamp (ms) at which periodic Smart Routing EV rebalance ran.
     pub(crate) last_auto_route_rebalance_ms: i64,
+    /// Short-lived cache for `preview_auto_route` (10s TTL + state-key invalidation)
+    /// so frequent WebUI status polls do not repeatedly scan SQLite trades under the core lock.
+    pub(crate) auto_route_preview_cache: Option<(
+        i64,
+        strategies::AutoRoutePreviewCacheKey,
+        strategies::AutoRoutePreview,
+    )>,
     /// Last timestamp (ms) at which the hourly 48h strategy graveyard sweep ran.
     pub(crate) last_graveyard_sweep_ms: i64,
     /// Last UTC day index (`now_ms.div_euclid(86_400_000)`) for which the daily

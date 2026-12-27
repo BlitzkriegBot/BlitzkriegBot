@@ -429,6 +429,14 @@ impl Engine {
             .any(|s| s.account_id == account && s.strategy.name() == strategy && !s.route_admitted)
     }
 
+    /// Whether THIS (strategy, account) instance is waiting for the next
+    /// matching-family round rollover after being enabled strictly mid-round.
+    pub(super) fn scope_wait_next_round(&self, strategy: &str, account: &str) -> bool {
+        self.strategies
+            .iter()
+            .any(|s| s.account_id == account && s.strategy.name() == strategy && s.wait_next_round)
+    }
+
     /// Whether a scope's venue binding admits a token: unbound admits
     /// everything; bound scopes their OWN venue's dual-key rows (RFC-661 M1).
     ///
@@ -1104,6 +1112,7 @@ impl Engine {
                     {
                         continue;
                     }
+                    s.wait_next_round = false;
                     s.strategy.on_round(slot, time_left_sec, now_ms);
                 }
                 // ── B1c：rollover 只重置 feeding (venue, duration) 族 ──
@@ -1556,7 +1565,7 @@ impl Engine {
                     // `find_candidates` so one-shot per-round Lua counters are
                     // not prematurely consumed, while the VM stays resident
                     // and warm via `on_book`/`on_spot`/`on_round`.
-                    if !s.route_admitted && held_buf.is_empty() {
+                    if (!s.route_admitted || s.wait_next_round) && held_buf.is_empty() {
                         continue;
                     }
                     pair_buf.clear();
@@ -1602,7 +1611,7 @@ impl Engine {
                         .with_pair_views(&pair_buf);
                     let strat_cands = s.strategy.find_candidates(&ctx);
                     let strat_exits = s.strategy.take_exit_intents();
-                    if s.route_admitted {
+                    if s.route_admitted && !s.wait_next_round {
                         active_called += 1;
                         let cand_cnt = strat_cands.len() as u64;
                         let exit_cnt = strat_exits.len() as u64;

@@ -136,21 +136,27 @@ impl MarketPlugin for PolymarketPlugin {
         &self,
         _account_id: &str,
     ) -> blitzkrieg_bk_contract::unified_execution::VenueCapabilities {
-        use blitzkrieg_bk_contract::unified_execution::{CapabilitySupport, VenueCapabilities};
-        VenueCapabilities {
-            auto_merge: CapabilitySupport {
+        use blitzkrieg_bk_contract::unified_execution::{
+            CapabilitySource, CapabilitySupport, VenueCapabilities,
+        };
+        let mut caps = VenueCapabilities::from_legacy(
+            self.name(),
+            "polymarket:caps:v1",
+            CapabilitySupport {
                 native_venue: false,
                 local_simulated: false,
                 on_chain_operation: true,
                 account_authorized: false,
             },
-            replace_order: false,
-            reduce_only: false,
-            post_only: true,
-            fill_or_kill: true,
-            fill_and_kill: true,
-            batch_cancel: true,
-        }
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+        );
+        caps.source = CapabilitySource::StaticPlugin;
+        caps
     }
     /// The four paths this venue needs — CLOB REST, Gamma, Binance spot and the
     /// authenticated fill stream — probed resolver-first. Read-only and
@@ -305,6 +311,6 @@ mod round_labels_tests {
         assert!(caps.auto_merge.on_chain_operation);
         assert!(!caps.auto_merge.account_authorized);
         assert!(!caps.auto_merge.can_execute_automatically());
-        assert!(caps.post_only);
+        assert!(caps.order.post_only.allows_new_risk());
     }
 }

@@ -12,6 +12,7 @@
 //! Coexists cleanly alongside legacy `OrderStatus` and `ExecutionApi` with zero
 //! changes to live execution behavior or persistence schemas.
 
+pub mod capabilities;
 pub mod events;
 pub mod ids;
 pub mod rules;
@@ -21,6 +22,14 @@ pub mod venue;
 #[cfg(test)]
 mod tests;
 
+pub use capabilities::{
+    BatchConstraint, CAPABILITY_CONTRACT_SCHEMA_VERSION, CapabilityChangeEvent, CapabilitySource,
+    CapabilityState, CapabilityValidationError, ExecutionCapabilities, FillCapabilityCheck,
+    GtdConstraint, ImmutableCapabilitySnapshot, LeverageConstraint, MarginCapabilities,
+    MarketDataCapabilities, OrderBookDepthConstraint, OrderCapabilities, PositionCapabilities,
+    ReplaceConstraint, SettlementCapabilities, SettlementChannelConstraint, ShortConstraint,
+    TradingSessionKind, VenueCapabilities,
+};
 pub use events::{
     BalanceReconciliationOutcome, CancelCommandAck, CancelOrderCommand, CoreLedgerSnapshot,
     CrashRecoveryDirective, ExecutionCommand, ExecutionReport, ExecutionReportKind,
@@ -28,12 +37,13 @@ pub use events::{
     ReservationWalRecord, VenueAnomalyKind, VenueBalanceSnapshot, evaluate_balance_divergence,
 };
 pub use ids::{
-    ClientOrderId, CommandId, ExecutionId, ExternalOrderId, OrderLookupKey, RuleVersionId,
+    CapabilityVersionId, ClientOrderId, CommandId, ExecutionId, ExternalOrderId, OrderLookupKey,
+    RuleVersionId,
 };
 pub use rules::{
     CapabilitySupport, DustQuarantineRecord, DustQuarantineStatus, FeeScheduleRule,
     FillReportRules, InstrumentTradingRules, OrderSemantic, OrderSubmissionRules,
-    RuleValidationError, UnifiedOrderType, ValidatedOrderSpec, VenueCapabilities, floor_to_step,
+    RuleValidationError, UnifiedOrderType, ValidatedOrderSpec, floor_to_step,
     validate_and_normalize_order,
 };
 pub use state_machine::{

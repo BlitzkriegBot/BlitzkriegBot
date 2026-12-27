@@ -114,6 +114,29 @@ impl fmt::Display for RuleVersionId {
     }
 }
 
+/// Immutable version identifier for a `VenueCapabilities` snapshot.
+/// Tracks capability revisions and enables auditable `CapabilityChangeEvent`
+/// transitions without mutating in-flight snapshots.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CapabilityVersionId(pub String);
+
+impl CapabilityVersionId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for CapabilityVersionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Lookup handle used to query an order on an `ExecutionVenue` regardless of
 /// whether the `ExternalOrderId` has been bound yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

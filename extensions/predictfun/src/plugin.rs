@@ -137,16 +137,22 @@ impl MarketPlugin for PredictFunPlugin {
         &self,
         _account_id: &str,
     ) -> blitzkrieg_bk_contract::unified_execution::VenueCapabilities {
-        use blitzkrieg_bk_contract::unified_execution::{CapabilitySupport, VenueCapabilities};
-        VenueCapabilities {
-            auto_merge: CapabilitySupport::default(),
-            replace_order: false,
-            reduce_only: false,
-            post_only: false,
-            fill_or_kill: false,
-            fill_and_kill: false,
-            batch_cancel: true,
-        }
+        use blitzkrieg_bk_contract::unified_execution::{
+            CapabilitySource, CapabilitySupport, VenueCapabilities,
+        };
+        let mut caps = VenueCapabilities::from_legacy(
+            self.name(),
+            "predictfun:caps:v1",
+            CapabilitySupport::default(),
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+        );
+        caps.source = CapabilitySource::StaticPlugin;
+        caps
     }
     fn net_check(&self) -> BoxFuture<'_, NetCheckReport> {
         Box::pin(crate::net_check::probe())
@@ -275,6 +281,6 @@ mod unified_rules_tests {
         assert_eq!(rules.submission.quantity_step, rust_decimal::Decimal::ONE);
         let caps = plugin.venue_capabilities("acct-1");
         assert!(!caps.auto_merge.can_execute_automatically());
-        assert!(caps.batch_cancel);
+        assert!(caps.order.cancel_all.allows_new_risk());
     }
 }

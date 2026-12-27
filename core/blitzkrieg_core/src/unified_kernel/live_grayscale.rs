@@ -975,20 +975,22 @@ mod tests {
         }
 
         fn venue_capabilities(&self, _account_id: &str) -> VenueCapabilities {
-            VenueCapabilities {
-                auto_merge: CapabilitySupport {
+            VenueCapabilities::from_legacy(
+                self.name.clone(),
+                format!("{}:test:v1", self.name),
+                CapabilitySupport {
                     native_venue: false,
                     local_simulated: false,
                     on_chain_operation: true,
                     account_authorized: false,
                 },
-                replace_order: false,
-                reduce_only: true,
-                post_only: true,
-                fill_or_kill: true,
-                fill_and_kill: true,
-                batch_cancel: false,
-            }
+                false,
+                true,
+                true,
+                true,
+                true,
+                false,
+            )
         }
     }
 

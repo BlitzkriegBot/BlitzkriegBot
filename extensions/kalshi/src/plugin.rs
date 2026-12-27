@@ -144,16 +144,22 @@ impl MarketPlugin for KalshiPlugin {
         &self,
         _account_id: &str,
     ) -> blitzkrieg_bk_contract::unified_execution::VenueCapabilities {
-        use blitzkrieg_bk_contract::unified_execution::{CapabilitySupport, VenueCapabilities};
-        VenueCapabilities {
-            auto_merge: CapabilitySupport::default(),
-            replace_order: false,
-            reduce_only: true,
-            post_only: false,
-            fill_or_kill: true,
-            fill_and_kill: true,
-            batch_cancel: true,
-        }
+        use blitzkrieg_bk_contract::unified_execution::{
+            CapabilitySource, CapabilitySupport, VenueCapabilities,
+        };
+        let mut caps = VenueCapabilities::from_legacy(
+            self.name(),
+            "kalshi:caps:v1",
+            CapabilitySupport::default(),
+            false,
+            true,
+            false,
+            true,
+            true,
+            true,
+        );
+        caps.source = CapabilitySource::StaticPlugin;
+        caps
     }
     fn net_check(&self) -> BoxFuture<'_, NetCheckReport> {
         Box::pin(crate::net_check::probe())
@@ -277,7 +283,7 @@ mod unified_rules_tests {
             Some(rust_decimal::Decimal::ONE)
         );
         let caps = plugin.venue_capabilities("acct-1");
-        assert!(caps.reduce_only);
+        assert!(caps.position.reduce_only.allows_new_risk());
         assert!(!caps.auto_merge.can_execute_automatically());
     }
 }

@@ -10,17 +10,20 @@
 //! - Cancel, reduce-only, full-close, and reconcile paths ALWAYS remain open
 //!   even after rollback so resting orders and positions are never stranded.
 
+use crate::unified_kernel::audit_log::{ExecutionAuditEvent, ExecutionAuditLogger};
+use crate::unified_kernel::shadow_verifier::ShadowParityReport;
 use crate::unified_kernel::{
     KernelError, ReconcileOutcome, UnifiedExecutionKernel, UnifiedOrderIntent,
 };
 use blitzkrieg_market_api::unified_execution::events::{
-    BalanceReconciliationOutcome, VenueAnomalyKind,
+    BalanceReconciliationOutcome, ExecutionReportKind, VenueAnomalyKind,
 };
 use blitzkrieg_market_api::unified_execution::ids::ClientOrderId;
 use blitzkrieg_market_api::unified_execution::rules::OrderSemantic;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 
 /// Progressive Live switchover stage. Always defaults to `Disabled` (fail-closed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -127,6 +130,7 @@ pub struct LiveGrayscaleController {
     kernel: UnifiedExecutionKernel,
     stage: GrayscaleStage,
     policy: CanaryPolicy,
+    audit: ExecutionAuditLogger,
     daily_notional_by_account: HashMap<String, Decimal>,
     consecutive_failures: u32,
     canary_completed_orders: u64,
@@ -139,11 +143,23 @@ impl LiveGrayscaleController {
             kernel,
             stage: GrayscaleStage::Disabled,
             policy,
+            audit: ExecutionAuditLogger::tracing_only(),
             daily_notional_by_account: HashMap::new(),
             consecutive_failures: 0,
             canary_completed_orders: 0,
             rollback_history: Vec::new(),
         }
+    }
+
+    /// Attach a durable JSONL background audit log file in addition to
+    /// structured `tracing` output (`target: "unified_exec"`).
+    pub fn with_audit_log_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.audit = ExecutionAuditLogger::with_jsonl_path(path);
+        self
+    }
+
+    pub fn audit_logger(&self) -> &ExecutionAuditLogger {
+        &self.audit
     }
 
     pub fn stage(&self) -> GrayscaleStage {
@@ -212,7 +228,66 @@ impl LiveGrayscaleController {
             self.consecutive_failures = 0;
         }
 
+        let from = self.stage;
         self.stage = next_stage;
+        let venue_id = self.kernel.venue().venue_id().to_string();
+        let acct = account_ids_to_verify.first().copied().unwrap_or("*");
+        self.audit.record(
+            0,
+            &venue_id,
+            acct,
+            next_stage,
+            ExecutionAuditEvent::StageChanged {
+                from,
+                to: next_stage,
+                operator_ref: operator_ref.to_string(),
+                replay_verified: false,
+            },
+        );
+        Ok(())
+    }
+
+    /// Path B direct cutover to `FullLive` gated by a passing automated
+    /// historical replay equivalence proof (`ShadowParityReport::is_equivalent`)
+    /// and an explicit R6 operator sign-off reference. Retains full automatic
+    /// circuit-breaker rollback on any runtime divergence or venue anomaly.
+    pub fn enable_direct_full_live(
+        &mut self,
+        operator_ref: &str,
+        replay_proof: &ShadowParityReport,
+        account_ids_to_verify: &[&str],
+        now_ms: i64,
+    ) -> Result<(), GrayscaleError> {
+        if !replay_proof.is_equivalent() {
+            return Err(GrayscaleError::StagePromotionBlocked(format!(
+                "historical replay equivalence proof failed: steps={} drift={} invariants_ok={} fractional_fills={} ghost_zero_positions={}",
+                replay_proof.steps_executed,
+                replay_proof.cash_drift_usd,
+                replay_proof.invariants_ok,
+                replay_proof.fractional_fill_count,
+                replay_proof.ghost_zero_positions,
+            )));
+        }
+        let from = self.stage;
+        self.set_stage(
+            GrayscaleStage::FullLive,
+            operator_ref,
+            account_ids_to_verify,
+        )?;
+        let venue_id = self.kernel.venue().venue_id().to_string();
+        let acct = account_ids_to_verify.first().copied().unwrap_or("*");
+        self.audit.record(
+            now_ms,
+            &venue_id,
+            acct,
+            GrayscaleStage::FullLive,
+            ExecutionAuditEvent::StageChanged {
+                from,
+                to: GrayscaleStage::FullLive,
+                operator_ref: operator_ref.to_string(),
+                replay_verified: true,
+            },
+        );
         Ok(())
     }
 
@@ -236,6 +311,33 @@ impl LiveGrayscaleController {
     fn rollback_to_disabled(&mut self, reason: RollbackReason, now_ms: i64) {
         let from_stage = self.stage;
         self.stage = GrayscaleStage::Disabled;
+        let account_id = match &reason {
+            RollbackReason::CashDivergence { account_id, .. }
+            | RollbackReason::OverfillAnomaly { account_id, .. }
+            | RollbackReason::UnknownVenueOrder { account_id, .. }
+            | RollbackReason::IllegalFillPrecision { account_id, .. }
+            | RollbackReason::LedgerInvariantViolation { account_id, .. } => account_id.as_str(),
+            RollbackReason::ConsecutiveVenueFailures { .. }
+            | RollbackReason::OperatorEmergencyKillSwitch { .. } => "*",
+        };
+        let (core_available_usd, core_reserved_usd) = self
+            .kernel
+            .account(account_id)
+            .map(|a| (Some(a.available_usd), Some(a.reserved_usd)))
+            .unwrap_or((None, None));
+        let venue_id = self.kernel.venue().venue_id().to_string();
+        self.audit.record(
+            now_ms,
+            &venue_id,
+            account_id,
+            GrayscaleStage::Disabled,
+            ExecutionAuditEvent::AutoRollbackTriggered {
+                from_stage,
+                reason: reason.clone(),
+                core_available_usd,
+                core_reserved_usd,
+            },
+        );
         self.rollback_history.push(RollbackRecord {
             from_stage,
             to_stage: GrayscaleStage::Disabled,
@@ -302,29 +404,89 @@ impl LiveGrayscaleController {
         &mut self,
         intent: UnifiedOrderIntent,
     ) -> Result<ClientOrderId, GrayscaleError> {
+        let venue_id = self.kernel.venue().venue_id().to_string();
+        let account_id = intent.account_id.clone();
+        let cid_str = intent.client_order_id.to_string();
+        let instrument_id = intent.instrument_id.clone();
+        let side = intent.side;
+        let order_type = intent.order_type;
+        let price = intent.price;
+        let requested_qty = intent.quantity;
+        let ts_ms = intent.created_at_ms;
         let is_new_risk = matches!(intent.semantic, OrderSemantic::Open);
+
         if is_new_risk {
             match self.stage {
                 GrayscaleStage::Disabled | GrayscaleStage::ShadowOnly => {
+                    let reason = "unified live execution is not enabled for new risk".to_string();
+                    self.audit.record(
+                        ts_ms,
+                        &venue_id,
+                        &account_id,
+                        self.stage,
+                        ExecutionAuditEvent::IntentRejected {
+                            client_order_id: cid_str,
+                            instrument_id,
+                            side,
+                            price,
+                            requested_qty,
+                            reason: reason.clone(),
+                        },
+                    );
                     return Err(GrayscaleError::StageBlocksNewLiveOrder {
                         stage: self.stage,
-                        reason: "unified live execution is not enabled for new risk".to_string(),
+                        reason,
                     });
                 }
                 GrayscaleStage::CanaryAccount => {
-                    self.check_canary_policy(&intent)?;
+                    if let Err(err) = self.check_canary_policy(&intent) {
+                        self.audit.record(
+                            ts_ms,
+                            &venue_id,
+                            &account_id,
+                            self.stage,
+                            ExecutionAuditEvent::IntentRejected {
+                                client_order_id: cid_str,
+                                instrument_id,
+                                side,
+                                price,
+                                requested_qty,
+                                reason: format!("{err:?}"),
+                            },
+                        );
+                        return Err(err);
+                    }
                 }
                 GrayscaleStage::FullLive => {}
             }
         }
 
-        let account_id = intent.account_id.clone();
-        let notional = intent.price * intent.quantity;
-        let ts_ms = intent.created_at_ms;
+        let notional = price * requested_qty;
 
         match self.kernel.submit_intent(intent).await {
             Ok(cid) => {
                 self.consecutive_failures = 0;
+                let (normalized_qty, rule_version) = self
+                    .kernel
+                    .order(&cid)
+                    .map(|o| (o.machine.order_qty, o.machine.rule_version.to_string()))
+                    .unwrap_or((requested_qty, String::new()));
+                self.audit.record(
+                    ts_ms,
+                    &venue_id,
+                    &account_id,
+                    self.stage,
+                    ExecutionAuditEvent::IntentSubmitted {
+                        client_order_id: cid.to_string(),
+                        instrument_id,
+                        side,
+                        order_type,
+                        price,
+                        requested_qty,
+                        normalized_qty,
+                        rule_version,
+                    },
+                );
                 if is_new_risk && self.stage == GrayscaleStage::CanaryAccount {
                     *self
                         .daily_notional_by_account
@@ -341,6 +503,21 @@ impl LiveGrayscaleController {
                 Ok(cid)
             }
             Err(KernelError::VenueError(e)) => {
+                let err_msg = format!("{:?}: {}", e.code, e.message);
+                self.audit.record(
+                    ts_ms,
+                    &venue_id,
+                    &account_id,
+                    self.stage,
+                    ExecutionAuditEvent::IntentRejected {
+                        client_order_id: cid_str,
+                        instrument_id,
+                        side,
+                        price,
+                        requested_qty,
+                        reason: err_msg.clone(),
+                    },
+                );
                 self.consecutive_failures += 1;
                 if self.consecutive_failures >= self.policy.max_consecutive_failures
                     && matches!(
@@ -351,14 +528,30 @@ impl LiveGrayscaleController {
                     self.rollback_to_disabled(
                         RollbackReason::ConsecutiveVenueFailures {
                             count: self.consecutive_failures,
-                            last_error: format!("{:?}: {}", e.code, e.message),
+                            last_error: err_msg,
                         },
                         ts_ms,
                     );
                 }
                 Err(GrayscaleError::Kernel(KernelError::VenueError(e)))
             }
-            Err(other) => Err(GrayscaleError::Kernel(other)),
+            Err(other) => {
+                self.audit.record(
+                    ts_ms,
+                    &venue_id,
+                    &account_id,
+                    self.stage,
+                    ExecutionAuditEvent::IntentRejected {
+                        client_order_id: cid_str,
+                        instrument_id,
+                        side,
+                        price,
+                        requested_qty,
+                        reason: format!("{other:?}"),
+                    },
+                );
+                Err(GrayscaleError::Kernel(other))
+            }
         }
     }
 
@@ -370,10 +563,44 @@ impl LiveGrayscaleController {
         reason: &str,
         now_ms: i64,
     ) -> Result<(), GrayscaleError> {
-        self.kernel
+        let venue_id = self.kernel.venue().venue_id().to_string();
+        let venue_order_id = self
+            .kernel
+            .order(client_order_id)
+            .and_then(|o| o.machine.venue_order_id.as_ref().map(|v| v.to_string()));
+        match self
+            .kernel
             .request_cancel(account_id, client_order_id, reason, now_ms)
             .await
-            .map_err(GrayscaleError::Kernel)
+        {
+            Ok(()) => {
+                self.audit.record(
+                    now_ms,
+                    &venue_id,
+                    account_id,
+                    self.stage,
+                    ExecutionAuditEvent::CancelRequested {
+                        client_order_id: client_order_id.to_string(),
+                        venue_order_id,
+                        reason: reason.to_string(),
+                    },
+                );
+                Ok(())
+            }
+            Err(err) => {
+                self.audit.record(
+                    now_ms,
+                    &venue_id,
+                    account_id,
+                    self.stage,
+                    ExecutionAuditEvent::CancelFailed {
+                        client_order_id: client_order_id.to_string(),
+                        reason: format!("{err:?}"),
+                    },
+                );
+                Err(GrayscaleError::Kernel(err))
+            }
+        }
     }
 
     /// Poll venue reports, apply them via `UnifiedExecutionKernel`, and
@@ -396,12 +623,64 @@ impl LiveGrayscaleController {
             .await
             .map_err(|e| GrayscaleError::Kernel(KernelError::VenueError(e)))?;
 
+        let venue_id = self.kernel.venue().venue_id().to_string();
         let count = reports.len();
         for report in &reports {
             let effects = self
                 .kernel
                 .apply_report(report)
                 .map_err(GrayscaleError::Kernel)?;
+            let new_state = self
+                .kernel
+                .order(&report.client_order_id)
+                .map(|o| o.machine.state);
+            let (report_kind, fill_qty, fill_price, fee_usd) = match &report.kind {
+                ExecutionReportKind::Acknowledged { .. } => ("acknowledged", None, None, None),
+                ExecutionReportKind::Rejected { .. } => ("rejected", None, None, None),
+                ExecutionReportKind::PartialFill {
+                    fill_qty,
+                    fill_price,
+                    fee_usd,
+                    ..
+                } => (
+                    "partial_fill",
+                    Some(*fill_qty),
+                    Some(*fill_price),
+                    Some(*fee_usd),
+                ),
+                ExecutionReportKind::Fill {
+                    fill_qty,
+                    fill_price,
+                    fee_usd,
+                    ..
+                } => ("fill", Some(*fill_qty), Some(*fill_price), Some(*fee_usd)),
+                ExecutionReportKind::CancelCommandAcknowledged { .. } => {
+                    ("cancel_acknowledged", None, None, None)
+                }
+                ExecutionReportKind::CancelRejected { .. } => ("cancel_rejected", None, None, None),
+                ExecutionReportKind::Expired { .. } => ("expired", None, None, None),
+                ExecutionReportKind::PlaceTimeoutUnknown { .. } => {
+                    ("place_timeout_unknown", None, None, None)
+                }
+                ExecutionReportKind::VenueAnomaly { .. } => ("venue_anomaly", None, None, None),
+            };
+            self.audit.record(
+                report.ts_ms,
+                &venue_id,
+                account_id,
+                self.stage,
+                ExecutionAuditEvent::ReportApplied {
+                    report_seq: report.seq,
+                    client_order_id: report.client_order_id.to_string(),
+                    report_kind: report_kind.to_string(),
+                    new_state,
+                    fill_qty,
+                    fill_price,
+                    fee_usd,
+                    duplicate_ignored: effects.duplicate_ignored,
+                    anomalies: effects.anomalies.iter().map(|a| format!("{a:?}")).collect(),
+                },
+            );
 
             for anomaly in &effects.anomalies {
                 let reason = match anomaly {
@@ -460,6 +739,35 @@ impl LiveGrayscaleController {
             .reconcile_with_venue(account_id)
             .await
             .map_err(GrayscaleError::Kernel)?;
+
+        let (core_available_usd, core_reserved_usd) = self
+            .kernel
+            .account(account_id)
+            .map(|a| (a.available_usd, a.reserved_usd))
+            .unwrap_or((Decimal::ZERO, Decimal::ZERO));
+        let (delta_usd, diverged) = match &outcome.balance_outcome {
+            BalanceReconciliationOutcome::Aligned { delta_usd } => (*delta_usd, false),
+            BalanceReconciliationOutcome::DivergenceDetected { delta_usd, .. } => {
+                (*delta_usd, true)
+            }
+        };
+        let venue_id = self.kernel.venue().venue_id().to_string();
+        self.audit.record(
+            now_ms,
+            &venue_id,
+            account_id,
+            self.stage,
+            ExecutionAuditEvent::ReconcileCompleted {
+                core_available_usd,
+                core_reserved_usd,
+                venue_available_usd: outcome.snapshot.balances.venue_available_usd,
+                venue_locked_usd: outcome.snapshot.balances.venue_locked_usd,
+                delta_usd,
+                diverged,
+                unknown_venue_orders: outcome.unknown_venue_orders.len(),
+                reconciled_orders: outcome.reconciled_orders,
+            },
+        );
 
         if matches!(
             self.stage,

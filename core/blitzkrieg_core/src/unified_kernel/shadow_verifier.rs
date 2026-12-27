@@ -43,8 +43,22 @@ pub struct ShadowParityReport {
     pub venue_available_usd: Decimal,
     pub venue_locked_usd: Decimal,
     pub cash_drift_usd: Decimal,
+    pub fractional_fill_count: usize,
+    pub ghost_zero_positions: usize,
     pub invariants_ok: bool,
     pub shadow_never_touched_live: bool,
+}
+
+impl ShadowParityReport {
+    /// Strict equivalence verdict required before direct `FullLive` cutover.
+    pub fn is_equivalent(&self) -> bool {
+        self.steps_executed > 0
+            && self.invariants_ok
+            && self.cash_drift_usd.is_zero()
+            && self.shadow_never_touched_live
+            && self.fractional_fill_count == 0
+            && self.ghost_zero_positions == 0
+    }
 }
 
 /// Dual-track shadow runner verifying Core-to-Venue accounting parity and
@@ -139,6 +153,16 @@ impl DualTrackShadowVerifier {
             .expect("shadow account must exist");
         let core_total = acct.total_cash_usd();
         let venue_total = rec.snapshot.balances.venue_total_usd;
+        let ghost_zero_positions = acct
+            .positions
+            .values()
+            .filter(|p| p.quantity <= Decimal::ZERO)
+            .count();
+        let fractional_fill_count = acct
+            .positions
+            .values()
+            .filter(|p| !p.quantity.fract().is_zero())
+            .count();
 
         ShadowParityReport {
             steps_executed: steps.len(),
@@ -149,6 +173,8 @@ impl DualTrackShadowVerifier {
             venue_available_usd: rec.snapshot.balances.venue_available_usd,
             venue_locked_usd: rec.snapshot.balances.venue_locked_usd,
             cash_drift_usd: (venue_total - core_total).abs(),
+            fractional_fill_count,
+            ghost_zero_positions,
             invariants_ok,
             shadow_never_touched_live: self.kernel.venue().venue_id() == self.sim.venue_id(),
         }

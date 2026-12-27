@@ -12,9 +12,12 @@
 //! Coexists cleanly alongside legacy `OrderStatus` and `ExecutionApi` with zero
 //! changes to live execution behavior or persistence schemas.
 
+pub mod amend;
 pub mod capabilities;
 pub mod events;
 pub mod ids;
+pub mod negotiation;
+pub mod permissions;
 pub mod rules;
 pub mod state_machine;
 pub mod venue;
@@ -22,6 +25,10 @@ pub mod venue;
 #[cfg(test)]
 mod tests;
 
+pub use amend::{
+    AmendOrderRequest, AmendOutcome, AmendPlan, AmendStrategy,
+    compute_cancel_replace_remaining_qty, plan_order_amend,
+};
 pub use capabilities::{
     BatchConstraint, CAPABILITY_CONTRACT_SCHEMA_VERSION, CapabilityChangeEvent, CapabilitySource,
     CapabilityState, CapabilityValidationError, ExecutionCapabilities, FillCapabilityCheck,
@@ -38,8 +45,12 @@ pub use events::{
 };
 pub use ids::{
     CapabilityVersionId, ClientOrderId, CommandId, ExecutionId, ExternalOrderId, OrderLookupKey,
-    RuleVersionId,
+    PermissionVersionId, RuleVersionId,
 };
+pub use negotiation::{
+    CapabilityNegotiator, EffectiveCapabilitySnapshot, UnifiedPreFlightError, ValidationStatus,
+};
+pub use permissions::{AccountPermissions, PermissionValidationError};
 pub use rules::{
     CapabilitySupport, DustQuarantineRecord, DustQuarantineStatus, FeeScheduleRule,
     FillReportRules, InstrumentTradingRules, OrderSemantic, OrderSubmissionRules,

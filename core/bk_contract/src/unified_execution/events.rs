@@ -107,6 +107,7 @@ pub enum VenueAnomalyKind {
     UnknownVenueOrder,
     BalanceDivergence,
     OutOfOrderReport,
+    CapabilityViolation,
 }
 
 /// Standardized event payload produced by BOTH `SimulatedExchange` and real

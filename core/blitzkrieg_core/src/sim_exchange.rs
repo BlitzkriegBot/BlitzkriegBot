@@ -764,6 +764,21 @@ impl ExecutionVenue for SimulatedExchange {
         caps
     }
 
+    fn account_permissions(
+        &self,
+        account_id: &str,
+    ) -> blitzkrieg_market_api::unified_execution::AccountPermissions {
+        let guard = self.state.lock().expect("sim exchange lock poisoned");
+        let mut perms =
+            blitzkrieg_market_api::unified_execution::AccountPermissions::verified_spot_trading(
+                account_id,
+                self.venue_id.clone(),
+                format!("{}:perm:v1", self.venue_id),
+            );
+        perms.allow_auto_merge = guard.config.simulate_auto_merge;
+        perms
+    }
+
     fn instrument_rules(&self, instrument_id: &str, now_ms: i64) -> Option<InstrumentTradingRules> {
         let guard = self.state.lock().expect("sim exchange lock poisoned");
         guard

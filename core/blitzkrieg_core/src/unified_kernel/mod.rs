@@ -19,6 +19,8 @@
 pub mod audit_log;
 #[cfg(test)]
 mod contract_tests;
+pub mod exit_audit;
+pub mod exit_controller;
 #[cfg(test)]
 mod fault_injection_tests;
 pub mod live_adapter;

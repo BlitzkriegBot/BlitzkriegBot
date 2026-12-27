@@ -735,6 +735,11 @@ async fn async_main(
         } else {
             "data/audit/unified-execution.dry.jsonl".to_string()
         }),
+        exit_audit_log_path: Some(if mode == Mode::Live {
+            blitzkrieg_core::unified_kernel::exit_audit::DEFAULT_EXIT_AUDIT_LOG_PATH.to_string()
+        } else {
+            blitzkrieg_core::unified_kernel::exit_audit::DEFAULT_EXIT_AUDIT_DRY_LOG_PATH.to_string()
+        }),
         // The account source pair's legacy half (issue 751/.env single source,
         // cwd-relative like every other `data/`-family writer). NOT a config
         // source any more: `Core::new` never reads the file (issue 923
@@ -1310,6 +1315,7 @@ async fn async_main(
             "unified-exec-audit",
             config.unified_audit_log_path.as_deref(),
         ),
+        ("exit-audit", config.exit_audit_log_path.as_deref()),
     ] {
         match path {
             Some(p) => {

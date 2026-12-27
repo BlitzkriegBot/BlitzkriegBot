@@ -481,6 +481,38 @@ impl Core {
                                             reason: err.message.clone(),
                                         },
                                     );
+                                    if order.side == Side::Sell
+                                        && is_close_intent(&order.internal_key)
+                                    {
+                                        let (_, exec_depth) =
+                                            book.crossing_depth(order.side, order.price);
+                                        self.exit_audit.record(crate::unified_kernel::exit_audit::ExitAuditRecord {
+                                            exit_intent_id: order.internal_key.clone(),
+                                            position_id: order.token_id.clone(),
+                                            account_id: order.account_id.as_str().to_string(),
+                                            venue_id: venue,
+                                            instrument_id: order.token_id.clone(),
+                                            event_kind: crate::unified_kernel::exit_audit::ExitAuditEventKind::OrderRejected,
+                                            event_ts_ms: now_ms,
+                                            trigger_reason: order.internal_key.clone(),
+                                            trigger_timestamp: order.submitted_at_ms,
+                                            observed_price: book.best_bid().unwrap_or(order.price),
+                                            requested_quantity: order.size,
+                                            executable_depth: exec_depth,
+                                            submitted_quantity: order.size,
+                                            filled_quantity: order.filled_size,
+                                            remaining_quantity: (order.size - order.filled_size).max(Decimal::ZERO),
+                                            average_fill_price: None,
+                                            rejection_reason: Some(err.message.clone()),
+                                            escalation_count: 0,
+                                            execution_latency: Some(now_ms.saturating_sub(order.submitted_at_ms)),
+                                            realized_slippage: None,
+                                            terminal_status: crate::unified_kernel::exit_audit::ExitTerminalStatus::Failed,
+                                            client_order_id: Some(id.to_string()),
+                                            venue_order_id: None,
+                                            trade_id: None,
+                                        });
+                                    }
                                     rejection = Some(err);
                                 }
                             }
@@ -755,6 +787,37 @@ impl Core {
                     reason = %err.message,
                     "inflight taker killed at execute_at (book no longer crosses)"
                 );
+                if order.side == Side::Sell && is_close_intent(&order.internal_key) {
+                    let book = self.books.get(&order.token_id).cloned().unwrap_or_default();
+                    let (_, exec_depth) = book.crossing_depth(order.side, order.price);
+                    let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
+                    self.exit_audit.record(crate::unified_kernel::exit_audit::ExitAuditRecord {
+                        exit_intent_id: order.internal_key.clone(),
+                        position_id: order.token_id.clone(),
+                        account_id: order.account_id.as_str().to_string(),
+                        venue_id: venue,
+                        instrument_id: order.token_id.clone(),
+                        event_kind: crate::unified_kernel::exit_audit::ExitAuditEventKind::OrderRejected,
+                        event_ts_ms: leg.report_at_ms,
+                        trigger_reason: order.internal_key.clone(),
+                        trigger_timestamp: order.submitted_at_ms,
+                        observed_price: book.best_bid().unwrap_or(order.price),
+                        requested_quantity: order.size,
+                        executable_depth: exec_depth,
+                        submitted_quantity: order.size,
+                        filled_quantity: order.filled_size,
+                        remaining_quantity: (order.size - order.filled_size).max(Decimal::ZERO),
+                        average_fill_price: None,
+                        rejection_reason: Some(err.message.clone()),
+                        escalation_count: 0,
+                        execution_latency: Some(leg.report_at_ms.saturating_sub(order.submitted_at_ms)),
+                        realized_slippage: None,
+                        terminal_status: crate::unified_kernel::exit_audit::ExitTerminalStatus::Failed,
+                        client_order_id: Some(order.order_id.clone()),
+                        venue_order_id: None,
+                        trade_id: None,
+                    });
+                }
                 self.emit_error_at(err, leg.report_at_ms);
                 self.emit_order(&order.order_id);
             }

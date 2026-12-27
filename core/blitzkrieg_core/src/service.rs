@@ -503,6 +503,8 @@ pub struct Core {
     audit: AuditRuntime,
     /// Always-on structured execution audit logger (`tracing` + optional JSONL).
     pub(crate) unified_audit: crate::unified_kernel::audit_log::ExecutionAuditLogger,
+    /// Permanent exit decision & execution audit trail (`tracing` + optional JSONL).
+    pub(crate) exit_audit: crate::unified_kernel::exit_audit::ExitAuditLogger,
     /// Settlement + redemption book (issue #175): which positions a market
     /// resolution has settled (durable, so a second round cannot re-book them),
     /// and the claims whose collateral is still on-chain. In dry mode the core
@@ -956,6 +958,11 @@ impl Core {
     /// Access the structured unified-execution audit logger.
     pub fn unified_audit_logger(&self) -> &crate::unified_kernel::audit_log::ExecutionAuditLogger {
         &self.unified_audit
+    }
+
+    /// Access the permanent exit decision & execution audit logger.
+    pub fn exit_audit_logger(&self) -> &crate::unified_kernel::exit_audit::ExitAuditLogger {
+        &self.exit_audit
     }
 
     /// Effective grayscale stage label for unified execution audit records.

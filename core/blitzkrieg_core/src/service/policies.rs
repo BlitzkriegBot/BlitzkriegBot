@@ -67,6 +67,9 @@ pub struct AdmissionPolicy {
     pub enforce_taker_liquidity_preflight: bool,
     /// Enforce market-making shadow gate even when no strategy engine is attached.
     pub enforce_mm_shadow_gate_without_engine: bool,
+    /// Enforce strategy-level new-entry isolation (`CoreConfig::entry_isolated_strategies`)
+    /// while preserving exit permissions and Dry/Shadow research.
+    pub enforce_strategy_entry_isolation: bool,
 }
 
 /// Minimum-lot floor skip rule when risk scaling compresses an entry below the
@@ -225,6 +228,7 @@ impl KernelPolicies {
                 enforce_venue_credentials: cfg.mode.may_trade(),
                 enforce_taker_liquidity_preflight: is_live,
                 enforce_mm_shadow_gate_without_engine: is_live,
+                enforce_strategy_entry_isolation: is_live,
             },
             sizing: SizingPolicy {
                 ratchet_peak_only_when_flat: is_live,

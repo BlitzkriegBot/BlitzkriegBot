@@ -1,7 +1,7 @@
 //! Structured background execution audit logger for `UnifiedExecutionKernel`
 //! and `LiveGrayscaleController`.
 //!
-//! Writes one JSONL record per execution lifecycle event using `crate::jsonl::append`
+//! Writes one JSONL record per execution lifecycle event via `crate::store::audit_journal::append_record`
 //! (atomic `O_APPEND`, torn-tail safe, non-fatal) AND emits structured `tracing`
 //! events under `target: "unified_exec"` so both live stdout/journald logs and
 //! durable disk logs capture full diagnostic evidence for every order, fill,
@@ -106,7 +106,7 @@ pub enum ExecutionAuditEvent {
 ///
 /// Always emits structured `tracing` logs (`target: "unified_exec"`). When
 /// `jsonl_path` is `Some`, also appends durable JSONL lines via
-/// `crate::jsonl::append` (non-blocking, non-fatal on I/O failure).
+/// `crate::store::audit_journal::append_record` (non-blocking, non-fatal on I/O failure).
 #[derive(Debug)]
 pub struct ExecutionAuditLogger {
     jsonl_path: Option<PathBuf>,
@@ -261,7 +261,7 @@ impl ExecutionAuditLogger {
                 stage,
                 event,
             };
-            let _ = crate::jsonl::append(path, &rec);
+            let _ = crate::store::audit_journal::append_record(path, &rec);
         }
     }
 

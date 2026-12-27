@@ -570,8 +570,40 @@ impl Core {
 
     /// Read-only preview of both active target strategies and the strategies
     /// suppressed by risk/EV/lifecycle filters for operator diagnostics.
+    /// Cached for 10s (invalidated immediately on regime/pool/lifecycle/closed-count
+    /// changes) so frequent WebUI polls do not repeatedly scan 1,000 SQLite
+    /// trade rows under the core lock.
     pub fn preview_auto_route(&mut self, now_ms: i64) -> AutoRoutePreview {
-        self.compute_auto_route_preview(now_ms)
+        const PREVIEW_CACHE_TTL_MS: i64 = 10_000;
+        let key = AutoRoutePreviewCacheKey {
+            base_pool: self.spot_panic_guard.smart_route_active_pool(now_ms),
+            cliff_sleeping: self
+                .spot_panic_guard
+                .is_liquidity_cliff_sleeping(now_ms)
+                .is_some(),
+            is_unsure: self.spot_panic_guard.is_unsure(),
+            in_panic: self.spot_panic_guard.is_panic(),
+            installed_count: self.strategy_names().len(),
+            toxic_paused_count: self
+                .toxic_paused_until_ms
+                .values()
+                .filter(|&&until| now_ms < until)
+                .count(),
+            retired_count: self
+                .lifecycle_registry
+                .strategies_in_state(crate::lifecycle_gate::LifecycleState::Retired)
+                .len(),
+            closed_count: self.positions.closed_positions().len(),
+        };
+        if let Some((ts, ref cached_key, ref preview)) = self.auto_route_preview_cache
+            && now_ms.saturating_sub(ts) < PREVIEW_CACHE_TTL_MS
+            && *cached_key == key
+        {
+            return preview.clone();
+        }
+        let preview = self.compute_auto_route_preview(now_ms);
+        self.auto_route_preview_cache = Some((now_ms, key, preview.clone()));
+        preview
     }
 
     fn compute_auto_route_preview(&mut self, now_ms: i64) -> AutoRoutePreview {
@@ -1025,6 +1057,18 @@ pub struct AutoRouteFilteredStrategy {
     pub strategy: String,
     pub reason: String,
     pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AutoRoutePreviewCacheKey {
+    pub base_pool: Vec<String>,
+    pub cliff_sleeping: bool,
+    pub is_unsure: bool,
+    pub in_panic: bool,
+    pub installed_count: usize,
+    pub toxic_paused_count: usize,
+    pub retired_count: usize,
+    pub closed_count: usize,
 }
 
 /// Read-only Smart Routing preview including both selected targets and suppressed strategies.

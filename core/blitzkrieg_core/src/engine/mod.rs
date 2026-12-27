@@ -356,6 +356,11 @@ pub struct HostedStrategy {
     /// (`on_book` / `on_spot` / `on_round` continue flowing) and preserving
     /// exit intents (`bk_thesis_death`) for any open position.
     pub route_admitted: bool,
+    /// Mid-round warmup guard: `true` when a scripted strategy is newly
+    /// enabled or rebuilt strictly mid-round (`age_sec > 0`), suppressing
+    /// opening entries until the next matching-family `on_round` rollover
+    /// while keeping market-data feeds and exit intents flowing.
+    pub wait_next_round: bool,
     /// #1170 (方案 A): the round FAMILY this instance trades — the declared
     /// round duration (sec) binding, or `None` = unbound (the legacy
     /// whole-table posture). A bound instance is family-scoped three ways:
@@ -2079,6 +2084,80 @@ mod tests {
         ) -> Vec<crate::model::OrderRequest> {
             self.submit_candidate_orders(candidates, now_ms)
         }
+    }
+
+    /// Scripted test probe that always emits an entry candidate when a fresh
+    /// book is present, used to verify mid-round warmup deferral.
+    struct ScriptedDipBuyer(DipBuyer);
+
+    impl EngineStrategy for ScriptedDipBuyer {
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn is_scripted(&self) -> bool {
+            true
+        }
+        fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, now_ms: i64) {
+            self.0.on_book(token_id, snap, now_ms);
+        }
+        fn on_round(&mut self, slot: i64, time_left_sec: i64, now_ms: i64) {
+            self.0.on_round(slot, time_left_sec, now_ms);
+        }
+        fn find_candidates(&mut self, ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+            self.0.find_candidates(ctx)
+        }
+    }
+
+    #[test]
+    fn mid_round_enabled_scripted_strategy_waits_for_next_round_rollover() {
+        let mut e = Engine::new(cfg());
+        e.register_user_strategy(
+            Box::new(ScriptedDipBuyer(DipBuyer::new("mid_probe", dec!(0.50)))),
+            "test".into(),
+        )
+        .expect("register mid_probe");
+
+        // Round 1: [900_000, 1_800_000). Enable strictly mid-round (age = 120s).
+        let r1_end = 1_800_000;
+        let mid_r1 = 1_020_000;
+        e.on_data(DataEvent::RoundMarkets {
+            markets: vec![market(r1_end)],
+            now_ms: 900_000,
+        });
+        dip_only(&mut e, "up", mid_r1);
+        assert!(e.set_strategy_enabled("mid_probe", true));
+        assert!(e.scope_wait_next_round("mid_probe", "default"));
+        assert!(
+            e.evaluate(mid_r1).is_empty(),
+            "mid-round enabled scripted strategy must defer opening entries"
+        );
+
+        // Next round rollover clears wait_next_round and allows entries.
+        let r2_start = 1_800_000;
+        let r2_end = 2_700_000;
+        e.on_data(DataEvent::RoundMarkets {
+            markets: vec![market(r2_end)],
+            now_ms: r2_start,
+        });
+        assert!(!e.scope_wait_next_round("mid_probe", "default"));
+        dip_only(&mut e, "up", r2_start + 1_000);
+        let orders = e.evaluate(r2_start + 1_000);
+        assert_eq!(
+            orders.len(),
+            1,
+            "entries resume on the next matching-family round rollover"
+        );
+
+        // Boot / exact-open enable (age_sec == 0) must NOT set wait_next_round.
+        let mut e_boot = Engine::new(cfg());
+        e_boot
+            .register_user_strategy(
+                Box::new(ScriptedDipBuyer(DipBuyer::new("boot_probe", dec!(0.50)))),
+                "test".into(),
+            )
+            .expect("register boot_probe");
+        assert!(e_boot.set_strategy_enabled("boot_probe", true));
+        assert!(!e_boot.scope_wait_next_round("boot_probe", "default"));
     }
 
     mod account_scope_tests;

@@ -535,12 +535,37 @@ export const usePanelStore = defineStore('panel', () => {
       // issue 561: `acct` 跟随 display 账户（唯一可信源）——聚合读数与页
       // 面过滤同源，不再有「Header 一样、数字两套」的双节拍。
       const acct = identityAccount || undefined
+      const snapP = api.snapshot()
+      const plugP = api.plugins()
+      const accSummaryP = api.tradesSummary({ accountId: acct })
+      const accStatsP = api.engineStatsFor({ accountId: acct })
+      const acctListP = refreshAccounts()
+
+      // Commit snapshot and plugins immediately as each resolves so a slow
+      // aggregate or account query never head-of-line blocks initial page render.
+      void snapP.then((val) => {
+        if (!isCurrent()) return
+        snapshot.value = val
+        snapOk = true
+        const progress = feedProgress(val.stats?.books, val.stats?.tops)
+        if (progress !== lastProgress) {
+          lastProgress = progress
+          feedAt.value = Date.now()
+        }
+        lastUpdated.value = Date.now()
+      }).catch(() => {})
+      void plugP.then((val) => {
+        if (!isCurrent()) return
+        plugins.value = val
+        lastUpdated.value = Date.now()
+      }).catch(() => {})
+
       const [snap, plug, accSummary, accStats, acctList] = await Promise.allSettled([
-        api.snapshot(),
-        api.plugins(),
-        api.tradesSummary({ accountId: acct }),
-        api.engineStatsFor({ accountId: acct }),
-        refreshAccounts(),
+        snapP,
+        plugP,
+        accSummaryP,
+        accStatsP,
+        acctListP,
       ])
       // 本拍的写回裁决只做一次：这是单线程同步段，裁决后不会被别的响应
       // 插入。内部写身份字段（快照带回新 display）也不会把本拍自己的其余

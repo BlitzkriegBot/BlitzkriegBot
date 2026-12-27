@@ -50,6 +50,8 @@ impl Engine {
                 "scope_exits_only"
             } else if self.scope_route_paused(&sig.strategy, &sig.account_id) {
                 "scope_route_paused"
+            } else if self.scope_wait_next_round(&sig.strategy, &sig.account_id) {
+                "scope_wait_next_round"
             } else if !self.scope_admits_token(&sig.account_id, &sig.token_id) {
                 "scope_admits_token"
             } else {
@@ -173,6 +175,10 @@ impl Engine {
                 continue;
             }
             if self.scope_route_paused(&sig.strategy, &sig.account_id) {
+                self.funnel.dropped_scope += 1;
+                continue;
+            }
+            if self.scope_wait_next_round(&sig.strategy, &sig.account_id) {
                 self.funnel.dropped_scope += 1;
                 continue;
             }
@@ -1377,6 +1383,23 @@ impl Engine {
     /// per-tick `on_book`/`on_spot`/`on_kline` fan-out without missing state
     /// when re-enabled. `on_round` stays delivered to all strategies so we
     /// never invoke it mid-round here (which would wipe confirmed state).
+    fn latest_market_ts_ms(&self) -> Option<i64> {
+        let book_ts = self
+            .books
+            .values()
+            .map(|b| b.timestamp())
+            .max()
+            .unwrap_or(0);
+        let spot_ts = self
+            .spot
+            .values()
+            .filter_map(|b| b.latest_sample().map(|(ts, _)| ts))
+            .max()
+            .unwrap_or(0);
+        let ts = book_ts.max(spot_ts);
+        (ts > 0).then_some(ts)
+    }
+
     pub(super) fn reseed_strategy_at(&mut self, idx: usize) {
         if !self.strategies[idx].strategy.is_scripted() {
             return;
@@ -1397,6 +1420,28 @@ impl Engine {
                 let snap = b.snapshot(&t);
                 let ts = b.timestamp();
                 self.strategies[idx].strategy.on_book(&t, &snap, ts);
+            }
+        }
+        if !self.scanner.markets().is_empty()
+            && let Some(now_ms) = self.latest_market_ts_ms()
+        {
+            let round = match Engine::instance_round_family_sec(
+                &self.account_round_durations,
+                self.arb_leg_config.as_ref(),
+                &self.strategies[idx],
+            ) {
+                Some(dur) => self.scanner.round_timing_legacy_at(dur, now_ms),
+                None => self.table_round_timing(now_ms),
+            };
+            if round.age_sec > 0 {
+                self.strategies[idx].wait_next_round = true;
+                tracing::info!(
+                    target: "strategy",
+                    strategy = %self.strategies[idx].strategy.name(),
+                    account = %self.strategies[idx].account_id,
+                    round_age_sec = round.age_sec,
+                    "scripted strategy enabled mid-round; deferring entries until next round rollover"
+                );
             }
         }
     }
@@ -1506,6 +1551,7 @@ impl Engine {
             account_id: account_id.to_string(),
             exits_only: false,
             route_admitted: true,
+            wait_next_round: false,
             // #1170 (方案 A): stamp this scope's round-family binding from the
             // host's table at BIRTH — every registration path (initial load,
             // reload, account-scope rebuild) funnels through here, so a

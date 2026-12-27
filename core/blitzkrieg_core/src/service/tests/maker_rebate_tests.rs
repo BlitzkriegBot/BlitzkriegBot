@@ -245,7 +245,8 @@ fn a_negative_entry_timeout_never_escalates_the_maker_leg() {
 fn a_positive_timeout_escalates_the_same_leg() {
     let mut c = rebate_core();
     c.config_mut().model_maker_rebate = false;
-    c.book_snapshot("tok", vec![], vec![(dec!(0.90), dec!(100))], 900);
+    // Ask 0.45 is within the unified 8-cent entry chase slip cap above 0.40.
+    c.book_snapshot("tok", vec![], vec![(dec!(0.45), dec!(100))], 900);
     let (id, _) = c
         .place(
             req(

@@ -978,6 +978,11 @@ impl Core {
             .as_deref()
             .map(crate::unified_kernel::audit_log::ExecutionAuditLogger::with_jsonl_path)
             .unwrap_or_else(crate::unified_kernel::audit_log::ExecutionAuditLogger::tracing_only);
+        let exit_audit = config
+            .exit_audit_log_path
+            .as_deref()
+            .map(crate::unified_kernel::exit_audit::ExitAuditLogger::with_jsonl_path)
+            .unwrap_or_else(crate::unified_kernel::exit_audit::ExitAuditLogger::tracing_only);
         let policies = KernelPolicies::from_config(&config);
         let mut core = Self {
             policies,
@@ -1107,6 +1112,7 @@ impl Core {
                 ..Default::default()
             },
             unified_audit,
+            exit_audit,
             settlement,
             receivable_warned_age_ms: 0,
             archive_recording_last: true,

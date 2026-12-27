@@ -285,6 +285,23 @@ impl Core {
                 ),
             ));
         }
+        // Mode-agnostic strategy-level entry isolation: when a strategy is
+        // explicitly listed in `entry_isolated_strategies`, freezes new
+        // opening BUY entries identically in Dry and Live while preserving
+        // closing SELL exits and verified hedge rescues.
+        if req.side == Side::Buy
+            && !ctx.is_hedge_taker_rescue
+            && !crate::risk::is_close_order(req)
+            && self.config.is_strategy_entry_isolated(&req.strategy)
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                format!(
+                    "strategy_entry_isolated: strategy `{}` is entry-isolated — refusing new BUY entry for {} (closing SELL exits and hedge rescues remain allowed)",
+                    req.strategy, req.token_id
+                ),
+            ));
+        }
         // Entry-only adverse slippage guard: reject entries whose limit pays
         // worse than live top-of-book beyond `max_slippage_tolerance` (BUY
         // above best_ask, SELL below best_bid). Passive Maker quotes placed
@@ -2147,5 +2164,69 @@ mod tests {
             r2.size,
             r1.size
         );
+    }
+
+    #[test]
+    fn strategy_entry_isolation_is_mode_agnostic_across_dry_and_live() {
+        let make_req = |side: Side, strategy: &str, key: &str| OrderRequest {
+            token_id: "tok_btc_up".into(),
+            condition_id: "cond_btc".into(),
+            side,
+            mode: FillPolicy::Taker,
+            price: Decimal::new(50, 2),
+            size: Decimal::from(10),
+            internal_key: key.into(),
+            strategy: strategy.into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            round_slot: 0,
+            account_id: AccountId::from("default"),
+        };
+        let buy_req = make_req(Side::Buy, "mid_reversion_5m_taker", "open:mid_rev:1");
+        let sell_req = make_req(
+            Side::Sell,
+            "mid_reversion_5m_taker",
+            "exit:default:tok_btc_up:StopLoss",
+        );
+        let hedge_req = make_req(
+            Side::Buy,
+            "mid_reversion_5m_taker",
+            "exit-hedge:default:tok_btc_up:StopLoss",
+        );
+
+        // Default config has no Dry/Live fork: mid_reversion_5m_taker passes in both.
+        for mode in [Mode::Dry, Mode::Live] {
+            let mut core = Core::new(crate::service::CoreConfig {
+                mode,
+                ..Default::default()
+            });
+            let ctx = core.build_admission_context(&buy_req, true, 10_000);
+            core.stage_pre_flight_guards(&ctx, &buy_req, 10_000)
+                .expect("default config must allow mid_reversion identically in Dry and Live");
+        }
+
+        // When explicitly configured, isolation applies identically in Dry AND Live
+        // while preserving closing SELL exits and hedge-exit rescues.
+        for mode in [Mode::Dry, Mode::Live] {
+            let mut core = Core::new(crate::service::CoreConfig {
+                mode,
+                entry_isolated_strategies: vec!["mid_reversion_5m_taker".into()],
+                ..Default::default()
+            });
+            let buy_ctx = core.build_admission_context(&buy_req, true, 10_000);
+            let err = core
+                .stage_pre_flight_guards(&buy_ctx, &buy_req, 10_000)
+                .unwrap_err();
+            assert_eq!(err.code, CoreErrorCode::RiskRejected);
+            assert!(err.message.contains("strategy_entry_isolated"));
+
+            let sell_ctx = core.build_admission_context(&sell_req, false, 10_000);
+            core.stage_pre_flight_guards(&sell_ctx, &sell_req, 10_000)
+                .expect("closing SELL must remain allowed");
+
+            let hedge_ctx = core.build_admission_context(&hedge_req, true, 10_000);
+            core.stage_pre_flight_guards(&hedge_ctx, &hedge_req, 10_000)
+                .expect("hedge-exit BUY rescue must remain allowed");
+        }
     }
 }

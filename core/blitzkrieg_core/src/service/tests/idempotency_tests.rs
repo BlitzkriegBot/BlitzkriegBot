@@ -238,8 +238,14 @@ fn closes_are_never_gated_by_a_stale_intent() {
     let root = std::env::temp_dir().join(format!("bk-185-close-{}", std::process::id()));
     let mut c = stored_core(&root, CoreConfig::default());
 
-    // Open a real position so there is something to close.
-    c.book_snapshot("tok", vec![], vec![(dec!(0.40), dec!(100))], 1);
+    // Open a real position so there is something to close, with a bid ready
+    // for the Taker SELL under unified Dry/Live liquidity preflight.
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.40), dec!(100))],
+        vec![(dec!(0.40), dec!(100))],
+        1,
+    );
     c.place(
         OrderRequest {
             mode: FillPolicy::Taker,

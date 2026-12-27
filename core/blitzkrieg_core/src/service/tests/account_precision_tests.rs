@@ -485,12 +485,12 @@ fn dry_and_live_ledgers_agree_bit_for_bit() {
         // own report either way and the parity subject is the LEDGER
         // arithmetic, not the matcher's fill decision.
         let mut dry = core();
-        dry.book_snapshot(
-            "tok",
-            vec![(dec!(0.43), dec!(100))],
-            vec![(dec!(0.44), dec!(100))],
-            1,
-        );
+        let (entry_bids, entry_asks) = if em == FillPolicy::Taker {
+            (vec![(dec!(0.42), dec!(100))], vec![(dec!(0.43), dec!(100))])
+        } else {
+            (vec![(dec!(0.43), dec!(100))], vec![(dec!(0.44), dec!(100))])
+        };
+        dry.book_snapshot("tok", entry_bids, entry_asks, 1);
         let (did, _) = dry
             .place(req(Side::Buy, em, dec!(0.43), dec!(10), "entry"), 0, 1)
             .unwrap();
@@ -499,6 +499,12 @@ fn dry_and_live_ledgers_agree_bit_for_bit() {
             dry.ingest_fill(fill(&did, "d1", Side::Buy, dec!(0.43), dec!(10)), 2)
                 .unwrap();
         }
+        let (exit_bids, exit_asks) = if xm == FillPolicy::Taker {
+            (vec![(dec!(0.95), dec!(100))], vec![(dec!(0.96), dec!(100))])
+        } else {
+            (vec![(dec!(0.94), dec!(100))], vec![(dec!(0.95), dec!(100))])
+        };
+        dry.book_snapshot("tok", exit_bids, exit_asks, 3);
         let (dxid, _) = dry
             .place(req(Side::Sell, xm, dec!(0.95), dec!(10), "exit"), 0, 3)
             .unwrap();

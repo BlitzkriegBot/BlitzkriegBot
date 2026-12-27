@@ -180,7 +180,8 @@ fn core_parity_order_layer_passes_on_default_round_duration() {
         Some(OrderStatus::Cancelled)
     );
 
-    // 5. maker_then_taker escalates after 100ms timeout and fills as taker at 0.50.
+    // 5. maker_then_taker escalates after 100ms timeout and fills as taker at 0.45
+    // (within the unified 8-cent entry chase slip cap).
     let (_, k4_st) = c
         .place(
             parity_order(
@@ -198,7 +199,7 @@ fn core_parity_order_layer_passes_on_default_round_duration() {
         )
         .expect("k4 rests");
     assert_eq!(k4_st, OrderStatus::Live);
-    c.book_snapshot("mt1", vec![], vec![(dec!(0.50), dec!(100))], now_ms);
+    c.book_snapshot("mt1", vec![], vec![(dec!(0.45), dec!(100))], now_ms);
     for _ in 0..13 {
         now_ms += 20;
         c.tick(now_ms).unwrap();
@@ -213,7 +214,7 @@ fn core_parity_order_layer_passes_on_default_round_duration() {
 
     // Final balance reflects 3 fills, net of taker fees, with 0 reserved.
     let expected_final =
-        dec!(100) - dec!(6.5) - fee_usd(dec!(0.40), dec!(5)) - fee_usd(dec!(0.50), dec!(5));
+        dec!(100) - dec!(6.25) - fee_usd(dec!(0.40), dec!(5)) - fee_usd(dec!(0.45), dec!(5));
     assert!(
         (c.ledger().balance() - expected_final).abs() < dec!(0.000001),
         "balance {} != expected {}",
@@ -250,7 +251,7 @@ fn core_parity_order_layer_passes_on_default_round_duration() {
     assert_eq!(nb_st, OrderStatus::Rejected);
 
     c.book_snapshot("tk-out", vec![], vec![(dec!(0.45), dec!(100))], now_ms);
-    let (_, out_st) = c
+    let out_err = c
         .place(
             parity_order(
                 FillPolicy::Taker,
@@ -265,8 +266,8 @@ fn core_parity_order_layer_passes_on_default_round_duration() {
             0,
             now_ms,
         )
-        .expect("outside-limit taker returns Rejected");
-    assert_eq!(out_st, OrderStatus::Rejected);
+        .expect_err("outside-limit taker refused by unified liquidity preflight");
+    assert_eq!(out_err.code, CoreErrorCode::WouldCross);
 
     c.book_snapshot(
         "tk-walk",
@@ -374,7 +375,12 @@ fn core_parity_position_layer_passes_on_default_round_duration() {
     );
 
     // 9. Manual flatten closes only the 1 open position (pos2).
-    pc.book_snapshot("pos2", vec![], vec![(dec!(0.40), dec!(100))], now_ms);
+    pc.book_snapshot(
+        "pos2",
+        vec![(dec!(0.39), dec!(100))],
+        vec![(dec!(0.40), dec!(100))],
+        now_ms,
+    );
     pc.place(
         parity_order(
             FillPolicy::Taker,

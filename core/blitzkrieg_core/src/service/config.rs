@@ -180,6 +180,15 @@ pub struct CoreConfig {
     /// `None` keeps structured `tracing` (`target: "unified_exec"`) active
     /// without touching disk (tests/backtests).
     pub unified_audit_log_path: Option<String>,
+    /// Permanent exit decision & execution audit trail JSONL path
+    /// (`data/audit/exit-audit.jsonl` in live, `.dry.jsonl` in dry).
+    /// `None` keeps structured `tracing` (`target: "exit_audit"`) active
+    /// without touching disk (tests/backtests).
+    pub exit_audit_log_path: Option<String>,
+    /// Mode-agnostic list of strategies whose new opening BUY entries are
+    /// isolated identically across Dry and Live while preserving closing SELL
+    /// exits and hedge-exit rescues. Empty by default.
+    pub entry_isolated_strategies: Vec<String>,
     /// #481/④: where the cross-venue mapping ledger persists
     /// (`data/runtime/unified-mapping.json` in production). `None` keeps the
     /// ledger in memory — the backtester and most in-process tests never
@@ -718,6 +727,8 @@ impl Default for CoreConfig {
             accounts_config_path: None,
             manual_ops_audit_path: None,
             unified_audit_log_path: None,
+            exit_audit_log_path: None,
+            entry_isolated_strategies: Vec::new(),
             unified_ledger_path: None,
             risk_state_path: None,
             auto_exits_enabled: true,
@@ -895,6 +906,21 @@ impl CoreConfig {
             .get(account_id)
             .and_then(|s| s.max_slippage_tolerance)
             .unwrap_or(self.max_slippage_tolerance)
+    }
+
+    /// True when `strategy` is under new-entry isolation (e.g. `mid_reversion_5m_taker`).
+    /// Matches exact strategy name or `mid_reversion` family prefix.
+    pub fn is_strategy_entry_isolated(&self, strategy: &str) -> bool {
+        let needle = strategy.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return false;
+        }
+        self.entry_isolated_strategies.iter().any(|entry| {
+            let e = entry.trim().to_ascii_lowercase();
+            !e.is_empty()
+                && (needle == e
+                    || (e == "mid_reversion_5m_taker" && needle.starts_with("mid_reversion")))
+        })
     }
 
     /// Effective per-account close-only mode (SQLite override > `POLYMARKET_CLOSE_ONLY` env).

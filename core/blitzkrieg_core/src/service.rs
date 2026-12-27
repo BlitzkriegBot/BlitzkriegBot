@@ -503,6 +503,8 @@ pub struct Core {
     audit: AuditRuntime,
     /// Always-on structured execution audit logger (`tracing` + optional JSONL).
     pub(crate) unified_audit: crate::unified_kernel::audit_log::ExecutionAuditLogger,
+    /// Permanent exit decision & execution audit trail (`tracing` + optional JSONL).
+    pub(crate) exit_audit: crate::unified_kernel::exit_audit::ExitAuditLogger,
     /// Settlement + redemption book (issue #175): which positions a market
     /// resolution has settled (durable, so a second round cannot re-book them),
     /// and the claims whose collateral is still on-chain. In dry mode the core
@@ -958,14 +960,19 @@ impl Core {
         &self.unified_audit
     }
 
-    /// Effective grayscale stage label for unified execution audit records.
+    /// Access the permanent exit decision & execution audit logger.
+    pub fn exit_audit_logger(&self) -> &crate::unified_kernel::exit_audit::ExitAuditLogger {
+        &self.exit_audit
+    }
+
+    /// Physical execution transport label for unified execution audit records.
     pub(crate) fn unified_audit_stage(
         &self,
-    ) -> crate::unified_kernel::live_grayscale::GrayscaleStage {
+    ) -> crate::unified_kernel::audit_log::ExecutionTransport {
         if self.policies.execution.is_external_venue() {
-            crate::unified_kernel::live_grayscale::GrayscaleStage::FullLive
+            crate::unified_kernel::audit_log::ExecutionTransport::LiveVenue
         } else {
-            crate::unified_kernel::live_grayscale::GrayscaleStage::ShadowOnly
+            crate::unified_kernel::audit_log::ExecutionTransport::DrySimulator
         }
     }
 

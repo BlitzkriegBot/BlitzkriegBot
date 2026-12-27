@@ -77,6 +77,7 @@ BlitzkriegBot 是给独立交易者用的 TradingOS。原则是：**策略可以
 
 ## 相关页面
 
+- [Dry / Live 一致性与零特权红线](/architecture/dry-live-parity)
 - [功能与验证范围](/FEATURES)
 - [账本与风控](/risk-and-ledger)
 - [运行与升级](/operations)

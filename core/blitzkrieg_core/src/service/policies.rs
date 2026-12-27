@@ -218,7 +218,7 @@ impl KernelPolicies {
             execution: ExecutionPolicy {
                 backend,
                 require_book_timestamp: !settles_locally,
-                book_venue_overfill: !settles_locally,
+                book_venue_overfill: true,
             },
             admission: AdmissionPolicy {
                 execution_enabled: !cfg.mode.readonly(),

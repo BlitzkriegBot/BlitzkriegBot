@@ -16,6 +16,7 @@
 //! - P0-A / P0-B / P0-C: Out-of-order idempotency, WAL crash-window ordering,
 //!   and venue-vs-core cash authority separation without silent overwrite.
 
+pub mod audit_log;
 #[cfg(test)]
 mod contract_tests;
 #[cfg(test)]

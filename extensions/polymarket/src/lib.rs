@@ -25,10 +25,12 @@ pub mod plugin;
 mod proxy;
 pub mod redeem;
 mod sdk_ws;
+pub mod unified_venue;
 pub mod venue;
 mod ws_book;
 
 pub use plugin::PolymarketPlugin;
+pub use unified_venue::PolymarketExecutionVenue;
 
 // ── MarketDataApi skeleton (issue #36): honest default, like StoreApi ──
 // Issue #82 execution seam skeleton: not wired to the CLOB yet — every call

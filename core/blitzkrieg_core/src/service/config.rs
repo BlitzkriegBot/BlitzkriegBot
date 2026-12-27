@@ -175,6 +175,11 @@ pub struct CoreConfig {
     /// `data/audit/manual-ops.jsonl` in `main.rs` (the launcher's cwd-relative
     /// `data/` wiring).
     pub manual_ops_audit_path: Option<String>,
+    /// Always-on background structured execution audit JSONL path
+    /// (`data/audit/unified-execution.jsonl` in live, `.dry.jsonl` in dry).
+    /// `None` keeps structured `tracing` (`target: "unified_exec"`) active
+    /// without touching disk (tests/backtests).
+    pub unified_audit_log_path: Option<String>,
     /// #481/④: where the cross-venue mapping ledger persists
     /// (`data/runtime/unified-mapping.json` in production). `None` keeps the
     /// ledger in memory — the backtester and most in-process tests never
@@ -712,6 +717,7 @@ impl Default for CoreConfig {
             credential_vars: BTreeMap::new(),
             accounts_config_path: None,
             manual_ops_audit_path: None,
+            unified_audit_log_path: None,
             unified_ledger_path: None,
             risk_state_path: None,
             auto_exits_enabled: true,

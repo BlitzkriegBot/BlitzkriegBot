@@ -42,9 +42,11 @@ pub mod rate_limit;
 pub mod rest;
 pub mod settlement;
 pub mod types;
+pub mod unified_venue;
 
 pub use error::{PolySimError, into_core_error};
 pub use plugin::PolySimulatorPlugin;
 pub use rate_limit::{RateLimit, RateLimitConfig};
 pub use rest::{Credentials, PolySimRest, RestConfig};
 pub use types::{BalanceBody, NativeOrder, OrderResponse, PmTradeRow, PositionRow, UpDownRow};
+pub use unified_venue::PolySimExecutionVenue;

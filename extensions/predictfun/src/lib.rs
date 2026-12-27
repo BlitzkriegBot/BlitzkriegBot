@@ -42,6 +42,7 @@ pub mod rate_limit;
 pub mod rest;
 pub mod signing;
 pub mod types;
+pub mod unified_venue;
 
 pub use discovery::discovery_tests_only_spawn;
 pub use error::{PredictError, into_core_error};
@@ -52,3 +53,4 @@ pub use rate_limit::{RateLimit, RateLimitConfig};
 pub use rest::{PredictRest, RestConfig};
 pub use signing::OrderSigner;
 pub use types::{PredictBalance, PredictMarket, PredictOrder, PredictOrderBook, PredictPosition};
+pub use unified_venue::PredictFunExecutionVenue;

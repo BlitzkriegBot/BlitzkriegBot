@@ -152,6 +152,18 @@ impl Core {
                     new_price: None,
                     reason: "simulated_cancel".to_string(),
                 });
+            let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
+            self.unified_audit.record(
+                now_ms,
+                &venue,
+                order.account_id.as_str(),
+                self.unified_audit_stage(),
+                crate::unified_kernel::audit_log::ExecutionAuditEvent::CancelRequested {
+                    client_order_id: order.order_id.clone(),
+                    venue_order_id: order.venue_order_id.clone(),
+                    reason: "simulated_cancel".to_string(),
+                },
+            );
             self.emit_order(id);
             return Ok(());
         }
@@ -175,6 +187,18 @@ impl Core {
                         new_price: None,
                         reason: "venue_cancel_queued".to_string(),
                     });
+                let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
+                self.unified_audit.record(
+                    now_ms,
+                    &venue,
+                    order.account_id.as_str(),
+                    self.unified_audit_stage(),
+                    crate::unified_kernel::audit_log::ExecutionAuditEvent::CancelRequested {
+                        client_order_id: order.order_id.clone(),
+                        venue_order_id: order.venue_order_id.clone(),
+                        reason: "venue_cancel_queued".to_string(),
+                    },
+                );
                 self.emit_order(id);
                 Ok(())
             }
@@ -197,6 +221,18 @@ impl Core {
                         new_price: None,
                         reason: "unacked_place_probing".to_string(),
                     });
+                let venue = self.execution_venue_of(order.account_id.as_str(), &order.token_id);
+                self.unified_audit.record(
+                    now_ms,
+                    &venue,
+                    order.account_id.as_str(),
+                    self.unified_audit_stage(),
+                    crate::unified_kernel::audit_log::ExecutionAuditEvent::CancelRequested {
+                        client_order_id: order.order_id.clone(),
+                        venue_order_id: order.venue_order_id.clone(),
+                        reason: "unacked_place_probing".to_string(),
+                    },
+                );
                 self.emit_order(id);
                 self.emit(Event::RiskAlert {
                     code: blitzkrieg_market_api::CoreErrorCode::Timeout,

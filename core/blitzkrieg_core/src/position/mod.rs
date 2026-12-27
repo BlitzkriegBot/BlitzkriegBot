@@ -22,16 +22,16 @@ mod daily;
 mod exits;
 mod open;
 
-/// Venue share-size grid on the binary markets: 1 tick = 0.01 shares. An exit is
-/// floored to it so a SELL can never oversell the position.
+/// Canonical whole-share grid for binary event contracts. Every exit, merge,
+/// and ladder step is floored to whole integer shares so a SELL or MERGE can
+/// never oversell or slice a leg into fractional dust.
 fn share_grid() -> Decimal {
-    Decimal::new(1, 2)
+    blitzkrieg_market_api::unified_execution::BINARY_CONTRACT_SHARE_STEP
 }
 
-/// Largest grid multiple that is <= `v`.
+/// Largest whole-share multiple that is <= `v` (never rounds upward).
 pub(crate) fn floor_to_grid(v: Decimal) -> Decimal {
-    let grid = share_grid();
-    (v / grid).floor() * grid
+    blitzkrieg_market_api::unified_execution::floor_binary_shares(v)
 }
 
 /// A fee rate over a notional, as a percentage (0 when there is no notional).
@@ -1111,6 +1111,10 @@ pub struct PositionManager {
     /// policy's own stop — `move_stop_to` only ever moves the stop UP, never
     /// down. Dropped with the position, like the ledger above.
     ladder_stop_floor: std::collections::HashMap<String, Decimal>,
+    /// Highest multi-tier partial stop-loss tier (`1` or `2`) already emitted
+    /// per open position id. Prevents repeated partial trims at the same tier
+    /// and protects retained shares from the E31-b residual backstop.
+    partial_stop_tier_done: std::collections::HashMap<String, u8>,
     /// Per-strategy trailing-stop overrides (the strategies' own declaration,
     /// `EngineStrategy::wants_trailing_exit`): `Some(true)` banks profit even
     /// when the kernel-wide trailing is off, `Some(false)` refuses it even
@@ -1219,6 +1223,7 @@ impl PositionManager {
             exit_ladder_last_run: Default::default(),
             ladder_steps_done: Default::default(),
             ladder_stop_floor: Default::default(),
+            partial_stop_tier_done: Default::default(),
             trailing_overrides: Default::default(),
             holder_stop_overrides: Default::default(),
             account_equities: Default::default(),
@@ -1343,6 +1348,18 @@ impl PositionManager {
         // at the same profitable level, never a stop below the policy's own).
         self.ladder_steps_done.clear();
         self.ladder_stop_floor.clear();
+        self.partial_stop_tier_done.clear();
+    }
+
+    /// Returns `true` when multi-tier partial stop-loss has already trimmed
+    /// at least one tranche on `position_id`, so remaining shares are held
+    /// intentionally until the next tier or full stop fires.
+    pub fn has_partial_stop_fired(&self, position_id: &str) -> bool {
+        self.partial_stop_tier_done
+            .get(position_id)
+            .copied()
+            .unwrap_or(0)
+            > 0
     }
     pub fn closed_positions(&self) -> &[ClosedPosition] {
         &self.closed

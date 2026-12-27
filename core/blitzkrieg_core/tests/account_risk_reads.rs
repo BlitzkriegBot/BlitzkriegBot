@@ -328,6 +328,7 @@ fn two_accounts_with_different_stop_loss_pct_valuate_apart() {
     positions.exit.stop_loss_pct = dec!(10);
     positions.exit.stop_tighten_start_sec = 0; // the ramp must not move the base
     positions.exit.exit_grace_sec = 0;
+    positions.exit.partial_stop_enabled = false;
     positions.account_exit.insert(
         "default".into(),
         blitzkrieg_core::exit_policy::ExitConfig {

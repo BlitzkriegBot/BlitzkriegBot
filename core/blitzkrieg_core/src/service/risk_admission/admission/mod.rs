@@ -314,8 +314,8 @@ impl Core {
     /// modes (zero fractional shares permitted, zero DRY/LIVE divergence),
     /// preventing fractional-lot venue rejections and reservation/fill drift.
     pub(crate) fn align_order_size_for_venue(&self, req: &mut OrderRequest) -> CoreResult<()> {
-        let truncated = req.size.trunc();
-        if truncated < Decimal::ONE {
+        let truncated = blitzkrieg_market_api::unified_execution::floor_binary_shares(req.size);
+        if truncated < blitzkrieg_market_api::unified_execution::BINARY_CONTRACT_SHARE_STEP {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
                 format!(

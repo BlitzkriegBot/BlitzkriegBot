@@ -159,7 +159,7 @@ impl Core {
 
     /// Like [`Self::marketable_walk`], but when the crossing depth within
     /// `limit` cannot cover the full `size`, shrinks to the available depth
-    /// (floored to the 0.01 share grid) provided at least `min_size` shares
+    /// (floored to whole integer shares) provided at least `min_size` shares
     /// are fillable. Returns `(vwap, worst_price, executable_size)`.
     pub(crate) fn marketable_walk_up_to(
         &self,
@@ -184,7 +184,7 @@ impl Core {
             return None;
         }
         let avail = book.marketable_depth(side, limit).min(size);
-        let shrunk = avail.trunc();
+        let shrunk = blitzkrieg_market_api::unified_execution::floor_binary_shares(avail);
         if shrunk < min_size || shrunk <= Decimal::ZERO {
             return None;
         }
@@ -395,19 +395,22 @@ impl Core {
                             let book = self.books.get(&order.token_id).cloned().unwrap_or_default();
                             let close_sell =
                                 order.side == Side::Sell && is_close_intent(&order.internal_key);
-                            let fill_slice =
-                                match book.walk_marketable(order.side, order.price, order.size) {
-                                    Some((vwap, _)) => Some((order.size, vwap, false)),
-                                    // Live Polymarket sends Taker SELLs as FAK (partial-fill capable).
-                                    // Mirror exact FAK semantics in LocalSimulator for closing SELLs
-                                    // so Dry and Live behave identically on thin bid books instead of
-                                    // rejecting an entire stop-loss when partial depth is fillable.
-                                    None if close_sell => {
-                                        let partial_qty = book
-                                            .marketable_depth(order.side, order.price)
-                                            .min(order.size)
-                                            .trunc();
-                                        if partial_qty >= Decimal::ONE {
+                            let fill_slice = match book.walk_marketable(
+                                order.side,
+                                order.price,
+                                order.size,
+                            ) {
+                                Some((vwap, _)) => Some((order.size, vwap, false)),
+                                // Live Polymarket sends Taker SELLs as FAK (partial-fill capable).
+                                // Mirror exact FAK semantics in LocalSimulator for closing SELLs
+                                // so Dry and Live behave identically on thin bid books instead of
+                                // rejecting an entire stop-loss when partial depth is fillable.
+                                None if close_sell => {
+                                    let partial_qty = blitzkrieg_market_api::unified_execution::floor_binary_shares(
+                                            book.marketable_depth(order.side, order.price)
+                                                .min(order.size),
+                                        );
+                                    if partial_qty >= blitzkrieg_market_api::unified_execution::BINARY_CONTRACT_SHARE_STEP {
                                             book.walk_marketable(
                                                 order.side,
                                                 order.price,
@@ -417,9 +420,9 @@ impl Core {
                                         } else {
                                             None
                                         }
-                                    }
-                                    None => None,
-                                };
+                                }
+                                None => None,
+                            };
                             match fill_slice {
                                 Some((exec_qty, vwap, is_partial_fak)) => {
                                     let fill_price =

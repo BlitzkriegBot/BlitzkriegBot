@@ -172,7 +172,21 @@ pub struct ExitConfig {
     /// stored: the fee-aware lock distance (% above entry). `0` = use the
     /// legacy flat [`HOLDER_BREAKEVEN_LOCK_FLOOR_PCT`].
     pub breakeven_lock_floor_pct: Decimal,
+    /// Multi-tier smart partial stop-loss (default `true`): trims exposure in
+    /// whole-integer tranches at 50% (30% trim) and 75% (50% remaining trim)
+    /// of the position's effective stop-loss width before the final 100% full
+    /// stop-loss fires.
+    pub partial_stop_enabled: bool,
 }
+
+/// Tier 1 partial stop-loss trigger fraction of effective `stop_loss_pct` (50%).
+pub const PARTIAL_STOP_TIER1_TRIGGER_FRAC: Decimal = dec!(0.50);
+/// Tier 1 partial stop-loss close ratio of currently held shares (30%).
+pub const PARTIAL_STOP_TIER1_CLOSE_RATIO: Decimal = dec!(0.30);
+/// Tier 2 partial stop-loss trigger fraction of effective `stop_loss_pct` (75%).
+pub const PARTIAL_STOP_TIER2_TRIGGER_FRAC: Decimal = dec!(0.75);
+/// Tier 2 partial stop-loss close ratio of currently remaining shares (50%).
+pub const PARTIAL_STOP_TIER2_CLOSE_RATIO: Decimal = dec!(0.50);
 
 /// The one "how long may a quote still speak for the market" budget the two
 /// windows below are derived from (#268, item 3). It is the JUDGEMENT window:
@@ -499,6 +513,7 @@ impl Default for ExitConfig {
             breakeven_lock_strategies: String::new(),
             breakeven_lock_arm_pct: dec!(2),
             breakeven_lock_floor_pct: Decimal::ZERO,
+            partial_stop_enabled: true,
         }
     }
 }
@@ -506,7 +521,7 @@ impl Default for ExitConfig {
 /// Conditional stop-loss guard (time-window + spread filter): returns `true`
 /// when a protective `StopLoss` should be withheld to avoid dumping into
 /// last-minute or wide-spread hollow bid books.
-pub(super) fn conditional_stop_blocked(
+pub fn conditional_stop_blocked(
     cfg: &ExitConfig,
     time_left_sec: i64,
     book: Option<&dyn BookScalarView>,

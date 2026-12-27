@@ -505,7 +505,9 @@ pub(super) fn virtual_batch_commit_impl(
 /// (#779) — the entry path must refuse instead of killing the trading task.
 /// Callers treat `None` as "no order": an absurd ticket is not a trade.
 pub(super) fn budget_to_shares(budget_usd: Decimal, price: Decimal) -> Option<Decimal> {
-    budget_usd.checked_div(price).map(|shares| shares.floor())
+    budget_usd
+        .checked_div(price)
+        .map(blitzkrieg_market_api::unified_execution::floor_binary_shares)
 }
 
 /// E9-c: classify a rejection message into a stable bucket label. Messages

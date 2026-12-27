@@ -248,3 +248,49 @@ fn merge_condition_for_account_isolates_pairs_and_unpaired_shares() {
             .any(|p| p.account_id == acct_a && p.condition_id == "cond-2")
     );
 }
+
+#[test]
+fn merge_closes_sub_unit_fractional_dust_with_zero_cash_drift() {
+    let mut pm = PositionManager::new(PositionConfig::default());
+    let up = pm.open(
+        leg_params(SignalDirection::Up, "tok-up", "cond-dust", dec!(0.48)),
+        0,
+    );
+    pm.apply_entry_fill(
+        &up.id,
+        dec!(10.4),
+        dec!(0.48),
+        Decimal::ZERO,
+        OrderRole::Maker,
+    );
+    let down = pm.open(
+        leg_params(SignalDirection::Down, "tok-dn", "cond-dust", dec!(0.45)),
+        0,
+    );
+    pm.apply_entry_fill(
+        &down.id,
+        dec!(10),
+        dec!(0.45),
+        Decimal::ZERO,
+        OrderRole::Maker,
+    );
+
+    let out = pm
+        .merge_condition("cond-dust", 1_000)
+        .expect("10 complete integer pairs must merge");
+    assert_eq!(out.pairs_merged, dec!(10));
+    assert_eq!(out.cash_credited_usd, dec!(10));
+    assert_eq!(out.unpaired_shares, Decimal::ZERO);
+    assert_eq!(out.closed.len(), 2);
+    assert!(
+        pm.open_positions().is_empty(),
+        "sub-1-share dust must be closed and never linger in open positions"
+    );
+    let up_closed = out.closed.iter().find(|c| c.id == up.id).unwrap();
+    assert_eq!(up_closed.dust_shares, dec!(0.4));
+    // Cash accounting: paid 10.4 * 0.48 = 4.992, received 10 * 0.50 = 5.00, dust priced at 0.
+    assert_eq!(
+        up_closed.net_pnl_usd,
+        dec!(5.00) - (dec!(10.4) * dec!(0.48))
+    );
+}

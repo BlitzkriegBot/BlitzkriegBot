@@ -350,39 +350,6 @@ impl Core {
             ));
         }
 
-        let cur_cap_preflight = self.config.effective_capability_preflight_enabled(&target);
-        if let Some(to) = patch.capability_preflight_enabled {
-            changes.push(SystemicLimitChange {
-                field: "capabilityPreflightEnabled",
-                from: cur_cap_preflight.to_string(),
-                to: to.to_string(),
-                effect: "live",
-            });
-        }
-
-        let normalized_grayscale_stage = match patch.grayscale_stage.as_deref() {
-            Some(raw) => {
-                let s = raw.trim().to_ascii_lowercase();
-                if !matches!(s.as_str(), "disabled" | "shadow" | "canary" | "full") {
-                    return Err(CoreError::new(
-                        CoreErrorCode::InvalidParams,
-                        format!(
-                            "grayscaleStage must be one of disabled|shadow|canary|full, got {raw:?}; nothing was applied"
-                        ),
-                    ));
-                }
-                let cur_stage = self.config.effective_grayscale_stage(&target).to_string();
-                changes.push(SystemicLimitChange {
-                    field: "grayscaleStage",
-                    from: cur_stage,
-                    to: s.clone(),
-                    effect: "live",
-                });
-                Some(s)
-            }
-            None => None,
-        };
-
         if changes.is_empty() {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
@@ -398,12 +365,7 @@ impl Core {
             .filter(|c| {
                 !matches!(
                     c.field,
-                    "sizePct"
-                        | "maxPositions"
-                        | "minShares"
-                        | "maxShares"
-                        | "capabilityPreflightEnabled"
-                        | "grayscaleStage"
+                    "sizePct" | "maxPositions" | "minShares" | "maxShares"
                 )
             })
             .cloned()
@@ -497,44 +459,6 @@ impl Core {
                     persisted = true;
                 }
             }
-            if let Some(to) = patch.capability_preflight_enabled {
-                let outcome = store
-                    .put_setting(
-                        scope,
-                        crate::risk::account_store::CAPABILITY_PREFLIGHT_SETTING,
-                        Some(if to { "true" } else { "false" }),
-                    )
-                    .map_err(|e| {
-                        CoreError::new(
-                            CoreErrorCode::Internal,
-                            format!(
-                                "capabilityPreflightEnabled NOT applied: the account_settings store write failed ({e})"
-                            ),
-                        )
-                    })?;
-                if matches!(outcome, crate::store::WriteOutcome::Persisted) {
-                    persisted = true;
-                }
-            }
-            if let Some(ref stage) = normalized_grayscale_stage {
-                let outcome = store
-                    .put_setting(
-                        scope,
-                        crate::risk::account_store::GRAYSCALE_STAGE_SETTING,
-                        Some(stage),
-                    )
-                    .map_err(|e| {
-                        CoreError::new(
-                            CoreErrorCode::Internal,
-                            format!(
-                                "grayscaleStage NOT applied: the account_settings store write failed ({e})"
-                            ),
-                        )
-                    })?;
-                if matches!(outcome, crate::store::WriteOutcome::Persisted) {
-                    persisted = true;
-                }
-            }
         }
 
         let default_id = crate::model::default_account_id().to_string();
@@ -579,20 +503,6 @@ impl Core {
         }
         if let Some(to) = patch.max_shares {
             self.config.account_max_shares.insert(target.clone(), to);
-        }
-        if let Some(to) = patch.capability_preflight_enabled {
-            self.config
-                .account_runtime_settings
-                .entry(target.clone())
-                .or_default()
-                .capability_preflight_enabled = Some(to);
-        }
-        if let Some(stage) = normalized_grayscale_stage {
-            self.config
-                .account_runtime_settings
-                .entry(target.clone())
-                .or_default()
-                .grayscale_stage = Some(stage);
         }
         if (patch.min_shares.is_some() || patch.max_shares.is_some())
             && let Some(engine) = self.engine.as_mut()

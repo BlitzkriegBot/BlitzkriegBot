@@ -71,10 +71,6 @@ pub const RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING: &str = "runtime.max_orderbook_
 pub const RUNTIME_RECONCILE_INTERVAL_SECS_SETTING: &str = "runtime.reconcile_interval_secs";
 pub const RUNTIME_RECONCILE_DRIFT_PCT_SETTING: &str = "runtime.reconcile_drift_pct";
 pub const RUNTIME_RECONCILE_DRIFT_USD_SETTING: &str = "runtime.reconcile_drift_usd";
-/// Per-account capability preflight switch (`"true"` | `"false"`, default `false`).
-pub const CAPABILITY_PREFLIGHT_SETTING: &str = "risk.capability_preflight_enabled";
-/// Per-account live grayscale rollout stage (`"disabled"` | `"shadow"` | `"canary"` | `"full"`).
-pub const GRAYSCALE_STAGE_SETTING: &str = "risk.grayscale_stage";
 
 /// `kernel_meta` key: Shadow Evolution on/off (process-scoped, not per-account).
 pub const SHADOW_ENABLED_META: &str = "shadow_enabled";

@@ -493,10 +493,10 @@ impl Default for ExitConfig {
             hedge_exit_enabled: true,
             hedge_stop_maker_timeout_ms: 1_500,
             hedge_stop_maker_adverse: dec!(0.02),
-            // Replay (mid_reversion only, C3/C4, both fill dials): net up in all
-            // four runs, but every winner is exited early. Operators can clear
-            // the list hot via `risk.setExit`.
-            breakeven_lock_strategies: "mid_reversion_5m_taker".to_string(),
+            // Off by default: replay on mid_reversion_5m_taker (4 runs, 4-7 pos)
+            // cut losers but exited every winner early (0-17% WR). Opt-in hot
+            // via `risk.setExit` (`breakevenLockStrategies`).
+            breakeven_lock_strategies: String::new(),
             breakeven_lock_arm_pct: dec!(2),
             breakeven_lock_floor_pct: Decimal::ZERO,
         }

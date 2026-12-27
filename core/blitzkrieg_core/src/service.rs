@@ -1197,6 +1197,7 @@ mod tests {
     mod books_mirror_tests;
     mod boot_carrier_gate_tests;
     mod core_parity_regression_tests;
+    mod credentials_loaded_tests;
     mod exit_reason_table_tests;
     mod expiry_fallback_tests;
     mod fee_quote_tests;

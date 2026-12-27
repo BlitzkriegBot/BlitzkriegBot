@@ -804,6 +804,26 @@ impl Core {
                         .sum()
                 };
                 let equity = balance + open_positions_value;
+                let has_explicit_keys = a.credential_keys.api_key_env.is_some()
+                    || a.credential_keys.secret_env.is_some()
+                    || a.credential_keys.passphrase_env.is_some()
+                    || a.credential_keys.private_key_env.is_some();
+                let credentials_loaded = if has_explicit_keys {
+                    a.credential_keys.loaded
+                } else if !a.venue.is_empty()
+                    && self
+                        .config
+                        .credential_vars
+                        .get(&a.venue)
+                        .is_some_and(|vars| !vars.is_empty())
+                {
+                    crate::service::engine_cycle::venue_credentials_ready(
+                        &a.venue,
+                        &self.config.credential_vars,
+                    )
+                } else {
+                    a.credential_keys.loaded
+                };
                 crate::schema::AccountView {
                     id: id.as_str().to_string(),
                     name: a.name.clone(),
@@ -817,7 +837,7 @@ impl Core {
                     } else {
                         ledger.reserved()
                     },
-                    credentials_loaded: a.credential_keys.loaded,
+                    credentials_loaded,
                     venue: a.venue.clone(),
                     trading_enabled: a.trading_enabled,
                     strategies: a.strategies.clone(),
@@ -832,6 +852,31 @@ impl Core {
                 }
             })
             .collect()
+    }
+
+    /// Re-probe every account's explicit `credential_keys` against the live
+    /// process environment so runtime credential updates (`market.credentials.set`)
+    /// are reflected immediately in `account.list`.
+    pub(crate) fn refresh_account_credential_probes(&mut self) {
+        let ids: Vec<crate::account::AccountId> = self
+            .accounts
+            .account_list()
+            .into_iter()
+            .map(|a| a.id.clone())
+            .collect();
+        for id in ids {
+            if let Some(acc) = self.accounts.account_mut(&id) {
+                let ck = &acc.credential_keys;
+                if ck.api_key_env.is_some()
+                    || ck.secret_env.is_some()
+                    || ck.passphrase_env.is_some()
+                    || ck.private_key_env.is_some()
+                {
+                    acc.credential_keys =
+                        crate::account::config::read_credential_keys(&acc.credential_keys);
+                }
+            }
+        }
     }
 
     /// E28 `account.status` (§12.1): a runtime call may only TIGHTEN — a

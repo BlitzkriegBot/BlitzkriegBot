@@ -205,6 +205,12 @@ pub async fn run(
     if config.venue_feed_sources.is_empty() {
         config.venue_feed_sources = registry.feed_sources_by_venue();
     }
+    // UI-submitted credentials live in encrypted `kernel_meta.credential.*`
+    // rows; inject them into the process environment BEFORE `Core::new` so
+    // boot-time credential probes (`read_credential_keys` / `ledger_book_from_rows`)
+    // and executors all observe the same live environment. SQL rows override
+    // `.env` values; missing/corrupt master keys leave `.env` intact and warn.
+    crate::db::credentials::inject_credentials_into_process_env(&meta_db);
     let mut core = Core::new(config.clone());
     // issue #1199 R2: was this database file ALREADY on disk before the open?
     // A `false` here means this boot CREATED the file (and possibly its
@@ -236,17 +242,12 @@ pub async fn run(
         }));
     }
     core.apply_canonical_baseline_on_boot();
-    // 操作者裁决 2026-11-14（#1199 第六轮）：UI 提交的凭证住在加密的
-    // `kernel_meta.credential.*` 行里；执行器在 boot 时一次性读进程环境，
-    // 所以这里把行注入进程环境（仅内存——绝不写任何文件）。SQL 行压过
-    // env 拼写；主键缺失/损坏时 env 拼写原样保留并大声报警。
     if let Some(db) = core.account_risk_db_handle() {
-        crate::db::credentials::inject_credentials_into_process_env(&db);
         // 通知告警配置的落盘回读：`notify.set` 把通道开关/冷却/chat/user/base
         // 写进 `account_settings`，token 写进加密 `kernel_meta.credential.*`
-        // 并由上一行注入进程环境。这里用同一份落盘值重建 dispatcher，否则
-        // UI 保存的配置在重启后只剩 env 拼写。没有任何落盘键时保持 env 原样
-        // （首次启动，或从未打开过设置页）。
+        // 并已在 `Core::new` 前注入进程环境。这里用同一份落盘值重建 dispatcher，
+        // 否则 UI 保存的配置在重启后只剩 env 拼写。没有任何落盘键时保持 env
+        // 原样（首次启动，或从未打开过设置页）。
         match db.load_settings() {
             Ok(all) => {
                 let secrets = crate::notify::NotifySecrets::from_process_env();

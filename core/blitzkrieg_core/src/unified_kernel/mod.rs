@@ -20,6 +20,7 @@
 mod contract_tests;
 #[cfg(test)]
 mod fault_injection_tests;
+pub mod shadow_verifier;
 
 use blitzkrieg_market_api::types::{CoreError, CoreErrorCode, Side};
 use blitzkrieg_market_api::unified_execution::events::{

@@ -34,6 +34,7 @@ pub mod tenant;
 pub mod tool;
 pub mod types;
 pub mod unified;
+pub mod unified_execution;
 
 pub use account::{AccountId, DEFAULT_ACCOUNT_ID, default_account_id};
 pub use fee::{FeeModel, FeeRole};

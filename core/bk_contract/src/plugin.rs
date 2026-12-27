@@ -447,6 +447,23 @@ pub trait MarketPlugin: Send + Sync {
         Vec::new()
     }
 
+    /// Versioned, time-scoped trading rules for a concrete instrument on this
+    /// venue. Returning `None` (the default) fails closed for new orders under
+    /// the unified execution contract so Core never hardcodes venue numbers.
+    fn instrument_rules(
+        &self,
+        _instrument_id: &str,
+        _now_ms: i64,
+    ) -> Option<crate::unified_execution::InstrumentTradingRules> {
+        None
+    }
+
+    /// Structural capabilities declared independently from per-instrument
+    /// trading rules (including multi-axis `auto_merge` support).
+    fn venue_capabilities(&self, _account_id: &str) -> crate::unified_execution::VenueCapabilities {
+        crate::unified_execution::VenueCapabilities::default()
+    }
+
     /// Probe the network paths this venue needs (`net.check` / `--net-check` /
     /// `blitzkrieg net-check`): resolver, TCP, TLS and one cheap request per
     /// endpoint, read-only and credential-free so it is safe to run while the

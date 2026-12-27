@@ -750,7 +750,7 @@ function toggleAttribution(): void {
 
   <Card v-else class="rise-in">
     <EmptyState
-      :loading="store.loading"
+      :loading="store.loading || store.lastUpdated === null"
       text="暂无策略数据"
       hint="注册策略后自动出现；新策略可用 blitzkrieg-new-strategy 脚手架生成，或在蓝图中创建。"
     >

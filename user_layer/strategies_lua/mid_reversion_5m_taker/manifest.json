@@ -1,9 +1,9 @@
 {
   "name": "mid_reversion_5m_taker",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "a9c9944b87201588434712b694bc2657d5973f641f5c45cd0cf40469c8bd6997",
+  "sha256": "a95bc036ca048693ef293026c36a73d7cbb075d8385b0ca5174f48978ae984dc",
   "author": "BlitzkriegBot",
   "description": "[High-Vol Chop Mid-Band (70-255s Left)] Confirmed-rebound Taker buying 0.34-0.46 ask chop overshoots with alt-beta scaling and BTC rebound confirmation (1 fill/round), paired with 0%-fee A+B < 1.00 profit-hedge merge and breakout thesis-death exit.",
   "holds_to_settlement": true,

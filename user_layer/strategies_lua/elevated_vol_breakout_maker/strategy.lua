@@ -301,6 +301,9 @@ local function held_index()
     return map
 end
 
+-- reject counters: funnel observability only, never gates entries
+local function bump(t, k) t[k] = (t[k] or 0) + 1 end
+
 function bk_on_round(round)
     if round ~= nil and round.slot ~= nil and round.slot ~= slot_seen then
         mid_hist = {}
@@ -321,8 +324,9 @@ end
 
 function bk_evaluate()
     local out = { entries = {}, exits = {}, breaks = {} }
+    local rej = {}
     local round = bk.round()
-    if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
+    if round == nil or round.slot == nil or round.time_left_sec == nil then out.rejects = rej; return out end
     if slot_seen ~= round.slot then
         mid_hist = {}
         open_spot = {}
@@ -330,14 +334,14 @@ function bk_evaluate()
         slot_seen = round.slot
     end
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
-    if now_ms <= 0 then return out end
+    if now_ms <= 0 then out.rejects = rej; return out end
 
     local params = bk.params() or {}
     local min_px = num_param(params, "min_px", 0.80)
     local max_px = num_param(params, "max_px", 0.88)
     local min_tl = int_param(params, "min_time_left", 60)
     local max_tl = int_param(params, "max_time_left", 230)
-    local max_spread = num_param(params, "max_spread", 0.015)
+    local max_spread = num_param(params, "max_spread", 0.045)
     local min_ask_depth = num_param(params, "min_ask_depth", 200.0)
     local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "ALL"
     local max_entries = int_param(params, "max_entries_per_round", 1)
@@ -357,6 +361,8 @@ function bk_evaluate()
     end
 
     if round.time_left_sec < min_tl or round.time_left_sec > max_tl then
+        bump(rej, "tl_window")
+        out.rejects = rej
         return out
     end
 
@@ -377,49 +383,67 @@ function bk_evaluate()
                 local is_up = legs[i].is_up
                 if tok ~= nil then
                     local book = bk.book(tok)
-                    if book ~= nil and book.fresh == true then
+                    if book == nil or book.fresh ~= true then
+                        bump(rej, "book_stale")
+                    else
                         local bid = tonumber(book.best_bid)
                         local ask = tonumber(book.best_ask)
                         local mid = tonumber(book.mid)
                         local ad = tonumber(book.ask_depth) or 0.0
-                        if bid ~= nil and ask ~= nil and mid ~= nil and bid >= min_px and bid <= max_px and ad >= min_ask_depth then
+                        if bid == nil or ask == nil or mid == nil then
+                            bump(rej, "book_stale")
+                        elseif not (bid >= min_px and bid <= max_px) then
+                            bump(rej, "px_band")
+                        elseif not (ad >= min_ask_depth) then
+                            bump(rej, "depth")
+                        elseif not (ask - bid >= 0 and ask - bid <= max_spread) then
+                            bump(rej, "spread")
+                        else
                             local spread = ask - bid
-                            if spread >= 0 and spread <= max_spread then
-                                local dir_sign = is_up and 1 or -1
-                                local sr5 = spot_ret_bps(market.asset, sp, now_ms, 5000) * dir_sign
-                                local sr15 = spot_ret_bps(market.asset, sp, now_ms, 15000) * dir_sign
-                                local sr30 = spot_ret_bps(market.asset, sp, now_ms, 30000) * dir_sign
-                                local sr60 = spot_ret_bps(market.asset, sp, now_ms, 60000) * dir_sign
-                                local s_open = spot_open_ret_bps(market.asset, sp) * dir_sign
-                                local vol60 = spot_vol_bps(market.asset, now_ms, 60000)
-                                local btc_vol60 = spot_vol_bps("BTC", now_ms, 60000)
-                                local btc_sr15 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 15000) * dir_sign
-                                local eth_sr15 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 15000) * dir_sign
-                                local sol_sr15 = spot_ret_bps("SOL", spot_now["SOL"], now_ms, 15000) * dir_sign
-                                local xrp_sr15 = spot_ret_bps("XRP", spot_now["XRP"], now_ms, 15000) * dir_sign
-                                local btc_sr30 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 30000) * dir_sign
-                                local btc_open = spot_open_ret_bps("BTC", spot_now["BTC"]) * dir_sign
-                                local eth_open = spot_open_ret_bps("ETH", spot_now["ETH"]) * dir_sign
-                                local aligned5 = (btc_sr15 >= 5 and 1 or 0) + (eth_sr15 >= 5 and 1 or 0) + (sol_sr15 >= 5 and 1 or 0) + (xrp_sr15 >= 5 and 1 or 0)
-                                local aligned10 = (btc_sr15 >= 10 and 1 or 0) + (eth_sr15 >= 10 and 1 or 0) + (sol_sr15 >= 10 and 1 or 0) + (xrp_sr15 >= 10 and 1 or 0)
-                                local lo25, hi25, _avg25 = mid_stats(tok, now_ms, 25000)
-                                local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
-                                local rebound25 = (lo25 ~= nil) and (mid - lo25) or 0
-                                local range25 = (hi25 ~= nil and lo25 ~= nil) and (hi25 - lo25) or 0
-                                local btc_ok = (market.asset == "BTC") or (spot_now["BTC"] ~= nil and btc_open >= 2)
-                                local signal_ok = false
-                                -- === STRATEGY SPECIFIC SIGNAL ===
-                                if vol60 >= 18 and vol60 <= 120 and sr15 >= 10 and sr5 >= 3 and s_open >= 8 and btc_ok then signal_ok = true end
-                                -- === END SIGNAL ===
-                                if signal_ok and bid >= 0.02 and bid < ask then
-                                    round_entries[cond] = used + 1
-                                    out.entries[#out.entries + 1] = {
-                                        token = tok,
-                                        price = fmt_px(bid),
-                                        reason = "elevated-vol-breakout",
-                                    }
-                                    break
-                                end
+                            local dir_sign = is_up and 1 or -1
+                            local sr5 = spot_ret_bps(market.asset, sp, now_ms, 5000) * dir_sign
+                            local sr15 = spot_ret_bps(market.asset, sp, now_ms, 15000) * dir_sign
+                            local sr30 = spot_ret_bps(market.asset, sp, now_ms, 30000) * dir_sign
+                            local sr60 = spot_ret_bps(market.asset, sp, now_ms, 60000) * dir_sign
+                            local s_open = spot_open_ret_bps(market.asset, sp) * dir_sign
+                            local vol60 = spot_vol_bps(market.asset, now_ms, 60000)
+                            local btc_vol60 = spot_vol_bps("BTC", now_ms, 60000)
+                            local btc_sr15 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 15000) * dir_sign
+                            local eth_sr15 = spot_ret_bps("ETH", spot_now["ETH"], now_ms, 15000) * dir_sign
+                            local sol_sr15 = spot_ret_bps("SOL", spot_now["SOL"], now_ms, 15000) * dir_sign
+                            local xrp_sr15 = spot_ret_bps("XRP", spot_now["XRP"], now_ms, 15000) * dir_sign
+                            local btc_sr30 = spot_ret_bps("BTC", spot_now["BTC"], now_ms, 30000) * dir_sign
+                            local btc_open = spot_open_ret_bps("BTC", spot_now["BTC"]) * dir_sign
+                            local eth_open = spot_open_ret_bps("ETH", spot_now["ETH"]) * dir_sign
+                            local aligned5 = (btc_sr15 >= 5 and 1 or 0) + (eth_sr15 >= 5 and 1 or 0) + (sol_sr15 >= 5 and 1 or 0) + (xrp_sr15 >= 5 and 1 or 0)
+                            local aligned10 = (btc_sr15 >= 10 and 1 or 0) + (eth_sr15 >= 10 and 1 or 0) + (sol_sr15 >= 10 and 1 or 0) + (xrp_sr15 >= 10 and 1 or 0)
+                            local lo25, hi25, _avg25 = mid_stats(tok, now_ms, 25000)
+                            local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
+                            local rebound25 = (lo25 ~= nil) and (mid - lo25) or 0
+                            local range25 = (hi25 ~= nil and lo25 ~= nil) and (hi25 - lo25) or 0
+                            local btc_ok = (market.asset == "BTC") or (spot_now["BTC"] ~= nil and btc_open >= 2)
+                            local signal_ok = false
+                            -- === STRATEGY SPECIFIC SIGNAL ===
+                            if vol60 >= 18 and vol60 <= 120 and sr15 >= 10 and sr5 >= 3 and s_open >= 8 and btc_ok then signal_ok = true end
+                            -- === END SIGNAL ===
+                            if sp == nil then
+                                bump(rej, "no_spot")
+                            elseif not (vol60 >= 18 and vol60 <= 120) then
+                                bump(rej, "v3_band")
+                            elseif not (s_open >= 8) then
+                                bump(rej, "sop_band")
+                            elseif not (sr15 >= 10 and sr5 >= 3) then
+                                bump(rej, "r30")
+                            elseif not btc_ok then
+                                bump(rej, "btc_align")
+                            elseif signal_ok and bid >= 0.02 and bid < ask then
+                                round_entries[cond] = used + 1
+                                out.entries[#out.entries + 1] = {
+                                    token = tok,
+                                    price = fmt_px(bid),
+                                    reason = "elevated-vol-breakout",
+                                }
+                                break
                             end
                         end
                     end
@@ -427,6 +451,7 @@ function bk_evaluate()
             end
         end
     end
+    out.rejects = rej
     return out
 end
 

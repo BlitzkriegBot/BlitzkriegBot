@@ -401,13 +401,17 @@ end
 function bk_on_book(_update)
 end
 
+-- reject counters: funnel observability only, never gates entries
+local function bump(t, k) t[k] = (t[k] or 0) + 1 end
+
 function bk_evaluate()
     local out = { entries = {}, exits = {}, breaks = {} }
+    local rej = {}
     local round = bk.round()
-    if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
+    if round == nil or round.slot == nil or round.time_left_sec == nil then out.rejects = rej; return out end
     reset_slot(round.slot)
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
-    if now_ms <= 0 then return out end
+    if now_ms <= 0 then out.rejects = rej; return out end
 
     local hs = bk.holdings() or {}
     local held_map = {}
@@ -425,14 +429,14 @@ function bk_evaluate()
     local min_spread = num_param(params, "min_spread", 0.02)
     local max_spread = num_param(params, "max_spread", 0.07)
     local px_min = num_param(params, "px_min", 0.80)
-    local px_max = num_param(params, "px_max", 0.89)
-    local min_sop = num_param(params, "min_sop", 10.0)
-    local vol_mult = num_param(params, "vol_mult", 3.0)
+    local px_max = num_param(params, "px_max", 0.85)
+    local min_sop = num_param(params, "min_sop", 4.0)
+    local vol_mult = num_param(params, "vol_mult", 1.5)
     local vol_floor_bps = num_param(params, "vol_floor_bps", 2.0)
     local min_r30 = num_param(params, "min_r30", 0.0)
-    local btc_align_bps = num_param(params, "btc_align_bps", 6.0)
+    local btc_align_bps = num_param(params, "btc_align_bps", 2.0)
     local min_ask_depth = num_param(params, "min_ask_depth", 20.0)
-    local max_v3 = num_param(params, "max_v3", 35.0)
+    local max_v3 = num_param(params, "max_v3", 90.0)
     local max_tok_mad = num_param(params, "max_tok_mad", 0.015)
     local trend_net_min = num_param(params, "trend_net_min", 0.03)
     local trend_eff_min = num_param(params, "trend_eff_min", 0.50)
@@ -441,7 +445,7 @@ function bk_evaluate()
     local max_round_attempts = int_param_num(params, "max_round_attempts", 3)
 
     local markets = bk.markets()
-    if markets == nil then return out end
+    if markets == nil then out.rejects = rej; return out end
     record_spot("BTC", now_ms)
     for _, m in ipairs(markets) do
         if m.asset ~= nil then record_spot(string.upper(tostring(m.asset)), now_ms) end
@@ -468,35 +472,57 @@ function bk_evaluate()
             local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0)
                 and ((market.expires_at_ms - now_ms) / 1000)
                 or round.time_left_sec
-            if m_tl >= min_tl and m_tl <= max_tl then
+            if m_tl < min_tl or m_tl > max_tl then
+                bump(rej, "tl_window")
+            else
                 local sop = spot_from_open_bps(asset)
                 local v3 = spot_vol3_bps(asset, now_ms)
-                if sop ~= nil and v3 <= max_v3 then
+                if sop == nil or v3 == nil then
+                    bump(rej, "no_spot")
+                elseif v3 > max_v3 then
+                    bump(rej, "v3_band")
+                else
                     local v30 = spot_vol30_bps(asset, now_ms, vol_floor_bps)
                     local req_sop = math.max(min_sop, vol_mult * v30)
-                    if math.abs(sop) >= req_sop then
+                    if math.abs(sop) < req_sop then
+                        bump(rej, "sop_band")
+                    else
                         local is_up = sop > 0
                         local dir_sign = is_up and 1.0 or -1.0
                         local btc_ok = (asset == "BTC")
                             or (btc_sop ~= nil and (btc_sop * dir_sign) >= btc_align_bps)
                         local r30 = spot_ret_bps(asset, now_ms, 30000)
                         local r30_ok = (r30 ~= nil) and ((r30 * dir_sign) >= min_r30)
-                        if btc_ok and r30_ok then
+                        if not btc_ok then
+                            bump(rej, "btc_align")
+                        elseif not r30_ok then
+                            bump(rej, "r30")
+                        else
                             local tok = is_up and market.up_token or market.down_token
-                            if tok ~= nil
-                                and book_regime_ok(tok, now_ms, 120000, min_book_samples, max_tok_mad, trend_net_min, trend_eff_min)
-                            then
+                            if tok == nil then
+                                bump(rej, "no_spot")
+                            elseif not book_regime_ok(tok, now_ms, 120000, min_book_samples, max_tok_mad, trend_net_min, trend_eff_min) then
+                                bump(rej, "mad")
+                            else
                                 local b = bk.book(tok)
-                                if b ~= nil and b.fresh == true then
+                                if b == nil or b.fresh ~= true then
+                                    bump(rej, "book_stale")
+                                else
                                     local bb = tonumber(b.best_bid)
                                     local ba = tonumber(b.best_ask)
                                     local ad = tonumber(b.ask_depth) or 0.0
-                                    if bb ~= nil and ba ~= nil and bb > 0 and ba > bb and ad >= min_ask_depth then
+                                    if bb == nil or ba == nil or bb <= 0 or ba <= bb or ad < min_ask_depth then
+                                        bump(rej, "depth")
+                                    else
                                         local spread = ba - bb
-                                        if spread >= (min_spread - 1e-9) and spread <= (max_spread + 1e-9) then
+                                        if spread < (min_spread - 1e-9) or spread > (max_spread + 1e-9) then
+                                            bump(rej, "spread")
+                                        else
                                             local qpx = math.min(bb + 0.01, ba - 0.01)
                                             qpx = math.floor(qpx * 100.0 + 0.5) / 100.0
-                                            if qpx < (ba - 1e-9) and qpx >= (px_min - 1e-9) and qpx <= (px_max + 1e-9) then
+                                            if not (qpx < (ba - 1e-9) and qpx >= (px_min - 1e-9) and qpx <= (px_max + 1e-9)) then
+                                                bump(rej, "px_band")
+                                            else
                                                 attempt_cond[cid] = {
                                                     count = (att and att.count or 0) + 1,
                                                     last_ms = now_ms,
@@ -517,6 +543,7 @@ function bk_evaluate()
             end
         end
     end
+    out.rejects = rej
     return out
 end
 

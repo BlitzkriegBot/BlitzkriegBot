@@ -136,15 +136,19 @@ const strategyArgs = [
 // blocked it in `MarketPattern::Balanced`, `vol_squeeze_5m_maker` dropped to
 // 0/0/0/2 closes on these slices. Migrated to `spot_pm_lead_lag`, the only
 // active strategy with closed trades across all 4 frozen windows; tolerances
-// UNCHANGED.
+// (7) RE-RECORDED 2026-12-27, at `b5de62c2`: stopped loss-locking
+// A+B >= 1.00 StopLoss hedge-merges and sell the held leg directly instead.
+// On `5m-20261218T2100Z`, the same losing trade previously logged 2 merged
+// legs (1 fake win + 1 loss = 50% WR, net -$5.924) and now logs 1 direct-sell
+// leg (0% WR, net -$2.2901 — $3.63 better). Tolerances UNCHANGED.
 // ---------------------------------------------------------------------------
 const BASELINE = Object.freeze({
-  recorded: '2026-12-23',
-  commit: 'b48642f4',
+  recorded: '2026-12-27',
+  commit: 'b5de62c2',
   windows: {
-    '5m-20261218T2100Z': { closed: 2, wins: 1, winRatePct: 50.0, netPnlUsd: -5.924 },
+    '5m-20261218T2100Z': { closed: 1, wins: 0, winRatePct: 0.0, netPnlUsd: -2.2901 },
     '5m-20261219T0000Z': { closed: 0, wins: 0, winRatePct: 0.0, netPnlUsd: 0.0 },
-    '5m-20261219T0200Z': { closed: 1, wins: 1, winRatePct: 100.0, netPnlUsd: 1.24 },
+    '5m-20261219T0200Z': { closed: 1, wins: 1, winRatePct: 100.0, netPnlUsd: 1.2 },
     '5m-20261219T0500Z': { closed: 0, wins: 0, winRatePct: 0.0, netPnlUsd: 0.0 },
   },
 });

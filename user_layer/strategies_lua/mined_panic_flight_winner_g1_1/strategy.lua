@@ -228,10 +228,14 @@ end
 function bk_on_book(_update)
 end
 
+-- reject counters: funnel observability only, never gates entries
+local function bump(t, k) t[k] = (t[k] or 0) + 1 end
+
 function bk_evaluate()
     local out = { entries = {}, exits = {}, breaks = {} }
+    local rej = {}
     local round = bk.round()
-    if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
+    if round == nil or round.slot == nil or round.time_left_sec == nil then out.rejects = rej; return out end
     if slot_seen ~= round.slot then
         open_spot = {}
         filled_cond = {}
@@ -239,7 +243,7 @@ function bk_evaluate()
         slot_seen = round.slot
     end
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
-    if now_ms <= 0 then return out end
+    if now_ms <= 0 then out.rejects = rej; return out end
 
     local hs = bk.holdings and bk.holdings() or {}
     local held_map = {}
@@ -255,7 +259,7 @@ function bk_evaluate()
     local max_px = num_param(params, "max_px", 0.85)
     local min_tl = int_param_num(params, "min_time_left", 30)
     local max_tl = int_param_num(params, "max_time_left", 240)
-    local max_spread = num_param(params, "max_spread", 0.015)
+    local max_spread = num_param(params, "max_spread", 0.045)
     local min_ask_depth = num_param(params, "min_ask_depth", 200.0)
     local min_sop = num_param(params, "min_spot_open_bps", 22.0)
     local alt_sop_scale = num_param(params, "alt_sop_scale", 1.50)
@@ -300,7 +304,9 @@ function bk_evaluate()
             local m_tl = (market.expires_at_ms ~= nil and market.expires_at_ms > 0)
                 and ((market.expires_at_ms - now_ms) / 1000)
                 or round.time_left_sec
-            if m_tl >= min_tl and m_tl <= max_tl then
+            if m_tl < min_tl or m_tl > max_tl then
+                bump(rej, "tl_window")
+            else
                 local legs = {
                     { token = market.up_token, is_up = true },
                     { token = market.down_token, is_up = false },
@@ -310,11 +316,15 @@ function bk_evaluate()
                     local is_up = legs[i].is_up
                     if tok ~= nil then
                         local b = bk.book(tok)
-                        if b ~= nil and b.fresh == true then
+                        if b == nil or b.fresh ~= true then
+                            bump(rej, "book_stale")
+                        else
                             local bb = tonumber(b.best_bid)
                             local ba = tonumber(b.best_ask)
                             local ad = tonumber(b.ask_depth) or 0.0
-                            if bb ~= nil and ba ~= nil and bb > 0 and ba >= bb and ad >= min_ask_depth then
+                            if bb == nil or ba == nil or bb <= 0 or ba < bb or ad < min_ask_depth then
+                                bump(rej, "depth")
+                            else
                                 local spread = ba - bb
                                 local dir_sign = is_up and 1.0 or -1.0
                                 local s_open = ((sp - osp) / osp) * 10000.0 * dir_sign
@@ -341,14 +351,27 @@ function bk_evaluate()
                                         reason = "mined-panic-flight-winner-g1-1",
                                     }
                                     break
+                                elseif not btc_ok then
+                                    bump(rej, "btc_align")
+                                elseif spread > max_spread then
+                                    bump(rej, "spread")
+                                elseif not (maker_px >= min_px and maker_px <= eff_max_px and ba <= eff_max_px) then
+                                    bump(rej, "px_band")
+                                else
+                                    bump(rej, "sop_band")
                                 end
                             end
                         end
                     end
                 end
             end
+        elseif asset_allowed(asset, assets_csv) and cid ~= nil
+            and not filled_cond[cid] and not held_map[cid] and retry_ok
+        then
+            bump(rej, "no_spot")
         end
     end
+    out.rejects = rej
     return out
 end
 

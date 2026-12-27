@@ -1,9 +1,9 @@
 {
   "name": "early_impulse_5m_taker",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "c7a428512d6ebe79585ce63cc0b34a6b434ae60906a95477cd7580e99092503f",
+  "sha256": "45f39000f6b7e7f158f52a1a7182330dd52b48a950d3b37497b54868a301e22e",
   "author": "BlitzkriegBot",
   "description": "Early-Round Opening Impulse 5m Taker: captures persistent BTC-aligned opening breakouts in non-whipsaw books (tl 155-235s, sop >= 15 bps, imp >= 5 bps, r30 >= 4 bps, v3 <= 70 bps, snr >= 0.30, 20s token-mid MAD <= 0.025, alt 2.5x + BTC >= 12 bps, ba 0.60-0.84) with -2 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,

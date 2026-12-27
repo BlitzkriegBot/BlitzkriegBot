@@ -331,6 +331,9 @@ local function reset_slot(slot)
     end
 end
 
+-- reject counters: funnel observability only, never gates entries
+local function bump(t, k) t[k] = (t[k] or 0) + 1 end
+
 function bk_on_round(round)
     if round == nil or round.slot == nil then return end
     reset_slot(round.slot)
@@ -340,11 +343,12 @@ function bk_on_book(_update) end
 
 function bk_evaluate()
     local out = { entries = {}, exits = {}, breaks = {} }
+    local rej = {}
     local round = bk.round()
-    if round == nil or round.slot == nil or round.time_left_sec == nil then return out end
+    if round == nil or round.slot == nil or round.time_left_sec == nil then out.rejects = rej; return out end
     reset_slot(round.slot)
     local now_ms = (bk.now_ms and bk.now_ms()) or tonumber(round.now_ms) or 0
-    if now_ms <= 0 then return out end
+    if now_ms <= 0 then out.rejects = rej; return out end
 
     local hs = bk.holdings() or {}
     local held_map = {}
@@ -376,7 +380,7 @@ function bk_evaluate()
     local max_round_attempts = int_param_num(params, "max_round_attempts", 3)
 
     local markets = bk.markets()
-    if markets == nil then return out end
+    if markets == nil then out.rejects = rej; return out end
     record_spot("BTC", now_ms)
     for _, m in ipairs(markets) do
         if m.asset ~= nil then record_spot(string.upper(tostring(m.asset)), now_ms) end
@@ -410,43 +414,66 @@ function bk_evaluate()
                 local req_sop = min_sop * scale
                 local req_imp = min_imp * scale
                 local snr_ok = (min_snr <= 0.0) or ((math.abs(sop or 0.0) / math.max(v3 or 0.0, 10.0)) >= min_snr)
-                if sop ~= nil and v3 ~= nil and v3 <= max_v3 and math.abs(sop) >= req_sop and snr_ok then
+                if sop == nil then
+                    bump(rej, "no_spot")
+                elseif not (v3 ~= nil and v3 <= max_v3) then
+                    bump(rej, "v3_band")
+                elseif not (math.abs(sop) >= req_sop) then
+                    bump(rej, "sop_band")
+                elseif not snr_ok then
+                    bump(rej, "snr")
+                else
                     local is_up = sop > 0
                     local dir_sign = is_up and 1.0 or -1.0
                     local btc_ok = (asset == "BTC") or (btc_sop ~= nil and (btc_sop * dir_sign) >= btc_align_bps)
                     local r30 = spot_ret_bps(asset, now_ms, 30000) * dir_sign
                     local r60 = spot_ret_bps(asset, now_ms, 60000) * dir_sign
-                    if btc_ok and math.max(r30, r60) >= req_imp and r30 >= min_r30 then
+                    if not btc_ok then
+                        bump(rej, "btc_align")
+                    elseif not (math.max(r30, r60) >= req_imp and r30 >= min_r30) then
+                        bump(rej, "r30")
+                    else
                         local tok = is_up and market.up_token or market.down_token
                         if tok ~= nil then
                             local b = bk.book(tok)
-                            if b ~= nil and b.fresh == true then
+                            if b == nil or b.fresh ~= true then
+                                bump(rej, "book_stale")
+                            else
                                 local bb = tonumber(b.best_bid)
                                 local ba = tonumber(b.best_ask)
                                 local ad = tonumber(b.ask_depth) or 0.0
-                                if bb ~= nil and ba ~= nil and bb > 0 and ba >= bb
-                                    and (ba - bb) <= max_spread and ad >= min_ask_depth
-                                    and tok_mid_mad(tok, now_ms, 20000) <= max_tok_mad
-                                then
-                                    if ba >= px_min and ba <= px_max then
-                                        attempt_cond[cid] = {
-                                            count = (att and att.count or 0) + 1,
-                                            last_ms = now_ms,
-                                        }
-                                        out.entries[#out.entries + 1] = {
-                                            token = tok,
-                                            price = marketable_taker_px(ba, px_max, taker_slip_ticks),
-                                            reason = "early-impulse-5m-taker",
-                                        }
-                                    end
+                                local mad_ok = tok_mid_mad(tok, now_ms, 20000) <= max_tok_mad
+                                if bb == nil or ba == nil or bb <= 0 or ba < bb then
+                                    bump(rej, "book_stale")
+                                elseif not ((ba - bb) <= max_spread) then
+                                    bump(rej, "spread")
+                                elseif not (ad >= min_ask_depth) then
+                                    bump(rej, "depth")
+                                elseif not mad_ok then
+                                    bump(rej, "mad")
+                                elseif not (ba >= px_min and ba <= px_max) then
+                                    bump(rej, "px_band")
+                                else
+                                    attempt_cond[cid] = {
+                                        count = (att and att.count or 0) + 1,
+                                        last_ms = now_ms,
+                                    }
+                                    out.entries[#out.entries + 1] = {
+                                        token = tok,
+                                        price = marketable_taker_px(ba, px_max, taker_slip_ticks),
+                                        reason = "early-impulse-5m-taker",
+                                    }
                                 end
                             end
                         end
                     end
                 end
+            else
+                bump(rej, "tl_window")
             end
         end
     end
+    out.rejects = rej
     return out
 end
 

@@ -604,6 +604,21 @@ impl Core {
                     "funnel_summary"
                 );
             }
+            // Per-strategy breakdown: which first-failing gate keeps each
+            // strategy at zero candidates.
+            if let Some(ef) = ef.as_ref() {
+                for (name, f) in &ef.by_strategy {
+                    let rejects = serde_json::to_string(&f.rejects).unwrap_or_default();
+                    tracing::info!(
+                        target: "funnel",
+                        strategy = %name,
+                        calls = f.calls,
+                        raw_candidates = f.raw_candidates,
+                        rejects = %rejects,
+                        "funnel_strategy"
+                    );
+                }
+            }
         }
     }
 

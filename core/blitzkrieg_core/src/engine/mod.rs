@@ -399,6 +399,10 @@ pub struct StrategyEvalFunnel {
     pub raw_candidates: u64,
     /// Total strategy-emitted exit intents observed.
     pub exit_intents: u64,
+    /// Cumulative first-failing-gate rejections the strategy reported, by
+    /// reason (empty for strategies that report none).
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rejects: std::collections::BTreeMap<String, u64>,
 }
 
 /// Read-only engine-stage funnel counters (evaluation → raw candidates →

@@ -58,6 +58,9 @@ export const EXIT_FIELD_DEFS: readonly ExitFieldDef[] = [
   { key: 'stopMaxSpread', label: '止损点差上限', hint: '默认 0.05，0 = 关闭，盘口点差超限不砸空盘', unit: 'USD', kind: 'price', group: 'dynamic-stop' },
   { key: 'stopRequireSpotFlip', label: '止损需现货翻转', hint: '默认关闭；开启后仅在现货动量持续反向拉开才放行止损', kind: 'bool', group: 'dynamic-stop' },
   { key: 'hedgeExitEnabled', label: '用对冲来止损', hint: '默认开启，退出时对比直接卖单与买对手腿锁 $1 结算，择优路由', kind: 'bool', group: 'dynamic-stop' },
+  { key: 'hedgeStopMakerTimeoutMs', label: '止损对冲挂单等待', hint: '默认 1500，<=0 = 关闭；止损买对手腿先挂 maker，超时升级 taker', unit: 'ms', kind: 'signed-int', group: 'dynamic-stop' },
+  { key: 'hedgeStopMakerAdverse', label: '止损对冲不利波动', hint: '默认 0.02，0 = 关闭；挂单期间持有腿买价下跌或对手腿卖价上涨达此值即刻升级 taker', unit: 'USD', kind: 'price', group: 'dynamic-stop' },
+  { key: 'breakevenLockArmPct', label: '保本棘轮武装净浮盈', hint: '默认 2，扣双边费后净浮盈达此值才武装保本线；启用策略名单经 risk.setExit 的 breakevenLockStrategies 设置', unit: '%', kind: 'pos-decimal', group: 'dynamic-stop' },
 
   // 3. 移动止盈与比例回撤
   { key: 'trailingEnabled', label: '移动止盈', hint: '浮盈回吐即锁利离场', kind: 'bool', group: 'trailing' },

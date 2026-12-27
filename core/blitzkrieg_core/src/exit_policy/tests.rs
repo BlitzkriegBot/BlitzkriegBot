@@ -1973,3 +1973,78 @@ fn profit_hedge_maker_thresholds_fast_tp_for_obi_pressure_preserves_other_convex
         )
     );
 }
+
+#[test]
+fn fee_aware_breakeven_ratchet_arms_after_net_profit_and_only_for_listed_strategies() {
+    let mut base = ExitConfig {
+        trailing_enabled: false,
+        breakeven_lock_strategies: "mid_reversion_5m_taker".into(),
+        ..ExitConfig::default()
+    };
+    // Entry 0.40, taker entry fee 4.2% of price paid.
+    let entry = dec!(0.40);
+    let entry_fee_pct = crate::exit_fees::taker_fee_pct(entry);
+
+    // Not listed: nothing is armed, the lock stays the legacy flat one (off).
+    let mut other = base.clone();
+    other.with_breakeven_lock("early_impulse_5m_taker", entry, entry_fee_pct);
+    assert_eq!(other.holder_breakeven_trigger_pct, Decimal::ZERO);
+    assert_eq!(other.breakeven_lock_floor_pct, Decimal::ZERO);
+
+    // Empty list (factory default): off for everyone.
+    let mut off = ExitConfig {
+        breakeven_lock_strategies: String::new(),
+        ..ExitConfig::default()
+    };
+    off.with_breakeven_lock("mid_reversion_5m_taker", entry, entry_fee_pct);
+    assert_eq!(off.holder_breakeven_trigger_pct, Decimal::ZERO);
+
+    // Listed: lock = entry fee + estimated exit fee (both % of entry price).
+    base.with_breakeven_lock("mid_reversion_5m_taker", entry, entry_fee_pct);
+    let lock = base.breakeven_lock_floor_pct;
+    let exit_fee_pct = crate::exit_fees::fee_schedule().fee_per_share(entry) / entry * dec!(100);
+    assert_eq!(lock, entry_fee_pct + exit_fee_pct);
+    assert!(lock > entry_fee_pct, "lock must cover the exit fee too");
+    assert_eq!(base.holder_breakeven_trigger_pct, lock + dec!(2));
+    let hv = base.holder_view();
+    let lock_price = entry * (Decimal::ONE + lock / dec!(100));
+
+    // Peak below the arm point: pulling back through the lock does not exit.
+    let mut st = ExitState::new(entry, 0);
+    st.high_pnl_pct = lock + dec!(1);
+    let at_lock = book(
+        f64::try_from(lock_price.round_dp(2)).unwrap(),
+        f64::try_from(lock_price.round_dp(2) + dec!(0.01)).unwrap(),
+    );
+    let tick = |state: &ExitState, b: &OrderbookSnapshot| {
+        decide_exit(ExitTickInput {
+            entry_price: entry,
+            book: Some(b),
+            fallback_price: None,
+            time_left_sec: 120,
+            hold_sec: 20,
+            state,
+            now_ms: 20_000,
+            cfg: &hv,
+        })
+    };
+    assert!(tick(&st, &at_lock).is_none(), "not armed yet");
+
+    // Armed (net profit reached 2%): falling to the lock exits, maker first.
+    st.high_pnl_pct = lock + dec!(2);
+    let d = tick(&st, &at_lock).expect("armed ratchet exits at the lock");
+    assert_eq!(d.reason, ExitReason::BreakevenLock);
+    assert!(d.use_maker);
+
+    // One tick above the lock holds; the line never moves down once armed.
+    let above = book(
+        f64::try_from(lock_price.round_dp(2) + dec!(0.02)).unwrap(),
+        f64::try_from(lock_price.round_dp(2) + dec!(0.03)).unwrap(),
+    );
+    assert!(tick(&st, &above).is_none());
+    st.high_pnl_pct = st.high_pnl_pct.max(lock + dec!(1));
+    assert!(
+        tick(&st, &at_lock).is_some(),
+        "high-water never relaxes the line"
+    );
+}

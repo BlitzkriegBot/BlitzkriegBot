@@ -1225,10 +1225,7 @@ impl SpotPanicGuard {
         };
         let early_tail_cap = if matches!(
             strategy,
-            "btc_vol_breakout_5m_taker"
-                | "sol_xrp_late_confirm_taker"
-                | "elevated_vol_breakout_maker"
-                | "mined_panic_flight_winner_g1_1"
+            "btc_vol_breakout_5m_taker" | "sol_xrp_late_confirm_taker"
         ) {
             DEFAULT_HIGH_VOL_MAX_ENTRY_PX
         } else {

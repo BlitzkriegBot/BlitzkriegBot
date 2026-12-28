@@ -984,6 +984,7 @@ impl Core {
             .map(crate::unified_kernel::exit_audit::ExitAuditLogger::with_jsonl_path)
             .unwrap_or_else(crate::unified_kernel::exit_audit::ExitAuditLogger::tracing_only);
         let hard_risk_kernel = crate::risk::hard_kernel::HardRiskKernel::default();
+        let adaptive_risk_engine = crate::risk::adaptive_engine::AdaptiveRiskEngine::default();
         let exit_controller = crate::unified_kernel::exit_controller::ExitExecutionController::new(
             crate::unified_kernel::exit_controller::ExitControllerConfig::default(),
             exit_audit.clone(),
@@ -1119,6 +1120,7 @@ impl Core {
             unified_audit,
             exit_audit,
             hard_risk_kernel,
+            adaptive_risk_engine,
             exit_controller,
             settlement,
             receivable_warned_age_ms: 0,

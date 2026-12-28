@@ -514,6 +514,8 @@ pub struct Core {
     pub(crate) exit_audit: crate::unified_kernel::exit_audit::ExitAuditLogger,
     /// SDARE Layer 1 deterministic Hard Risk Kernel (mode-agnostic, direct-to-Live).
     pub(crate) hard_risk_kernel: crate::risk::hard_kernel::HardRiskKernel,
+    /// SDARE Layer 2 Adaptive Risk Intelligence engine (ThesisDeath + AdaptiveProfitProtection).
+    pub(crate) adaptive_risk_engine: crate::risk::adaptive_engine::AdaptiveRiskEngine,
     /// SDARE Layer 3 event-driven liquidity-aware partial Exit Execution Controller.
     pub(crate) exit_controller: crate::unified_kernel::exit_controller::ExitExecutionController,
     /// Settlement + redemption book (issue #175): which positions a market
@@ -984,6 +986,27 @@ impl Core {
     /// Mutable access to the SDARE Layer 1 Hard Risk Kernel.
     pub fn hard_risk_kernel_mut(&mut self) -> &mut crate::risk::hard_kernel::HardRiskKernel {
         &mut self.hard_risk_kernel
+    }
+
+    /// Access the SDARE Layer 2 Adaptive Risk Intelligence engine.
+    pub fn adaptive_risk_engine(&self) -> &crate::risk::adaptive_engine::AdaptiveRiskEngine {
+        &self.adaptive_risk_engine
+    }
+
+    /// Mutable access to the SDARE Layer 2 Adaptive Risk Intelligence engine.
+    pub fn adaptive_risk_engine_mut(
+        &mut self,
+    ) -> &mut crate::risk::adaptive_engine::AdaptiveRiskEngine {
+        &mut self.adaptive_risk_engine
+    }
+
+    /// Two-World SDARE status snapshot (Safety Kernel + Adaptive Intelligence).
+    pub fn sdare_status_view(
+        &self,
+        max_recent_audits: usize,
+    ) -> crate::risk::adaptive_engine::SdareStatusView {
+        self.adaptive_risk_engine
+            .status_view(&self.hard_risk_kernel, max_recent_audits)
     }
 
     /// Access the SDARE Layer 3 Exit Execution Controller.

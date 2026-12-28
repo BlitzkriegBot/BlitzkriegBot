@@ -1113,6 +1113,8 @@ mod tests {
 /// issue #1189: the per-account risk/exit rows' durable store (`account_risk`
 /// / `account_exit_policy`). `None` = the env fallback the tests run under.
 pub mod account_store;
+pub mod adaptive_engine;
+pub mod adaptive_profit;
 pub mod bulkhead;
 pub mod hard_kernel;
 pub mod limits;

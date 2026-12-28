@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "ALL"
+      "default": "BTC,SOL"
     },
     "min_tl": {
       "type": "int",
@@ -32,7 +32,7 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "10.0",
+      "default": "12.0",
       "min": "3.0",
       "max": "60.0"
     },
@@ -62,7 +62,7 @@
     },
     "max_v3": {
       "type": "decimal",
-      "default": "90.0",
+      "default": "75.0",
       "min": "30.0",
       "max": "500.0"
     },
@@ -80,13 +80,13 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.60",
+      "default": "0.62",
       "min": "0.45",
       "max": "0.85"
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.84",
       "min": "0.60",
       "max": "0.94"
     },

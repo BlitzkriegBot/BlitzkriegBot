@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,SOL,XRP,HYPE,DOGE"
+      "default": "BTC,SOL,XRP"
     },
     "min_tl": {
       "type": "int",
@@ -32,13 +32,13 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "10.0",
+      "default": "8.0",
       "min": "0.0",
       "max": "80.0"
     },
     "min_d30": {
       "type": "decimal",
-      "default": "1.0",
+      "default": "0.0",
       "min": "-999.0",
       "max": "50.0"
     },
@@ -68,7 +68,7 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.78",
+      "default": "0.80",
       "min": "0.05",
       "max": "0.95"
     },
@@ -128,7 +128,7 @@
     },
     "td_rev_bps": {
       "type": "decimal",
-      "default": "-40.0",
+      "default": "-12.0",
       "min": "-60.0",
       "max": "-5.0"
     },

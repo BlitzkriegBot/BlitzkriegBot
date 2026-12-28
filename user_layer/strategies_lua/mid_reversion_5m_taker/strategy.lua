@@ -458,12 +458,14 @@ function bk_evaluate()
                                     last_ms = now_ms,
                                 }
                                 last_global_attempt_ms = now_ms
-                                local taker_px = math.min(max_px, math.min(0.95, ask + 0.01))
-                                out.entries[#out.entries + 1] = {
-                                    token = tok,
-                                    price = fmt_px(taker_px),
-                                    reason = "mid-reversion-5m-taker",
-                                }
+                                local maker_px = math.min(max_px, math.min(ask - 0.01, bid))
+                                if maker_px >= 0.02 and maker_px < ask then
+                                    out.entries[#out.entries + 1] = {
+                                        token = tok,
+                                        price = fmt_px(maker_px),
+                                        reason = "mid-reversion-5m-maker",
+                                    }
+                                end
                                 out.rejects = rej
                                 return out
                             end

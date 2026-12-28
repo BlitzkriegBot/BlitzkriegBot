@@ -330,10 +330,11 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
             }
             books
         };
-    for (name, up_bid, up_ask, dn_bid, dn_ask) in [
-        // `elevated_vol_breakout_maker` targets [0.80, 0.94] (BTC/ETH core) with spread <= 0.03.
+    for (name, tl_start, up_bid, up_ask, dn_bid, dn_ask) in [
+        // `elevated_vol_breakout_maker` targets [0.82, 0.90] (tl 35-130s, spread <= 0.025).
         (
             "elevated_vol_breakout_maker",
+            120_i64,
             dec!(0.85),
             dec!(0.86),
             dec!(0.13),
@@ -342,6 +343,7 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
         // `mined_panic_flight_winner_g1_1` is a 30d OOS favorite-anchor strategy (px in [0.78, 0.85], up to 0.90 late).
         (
             "mined_panic_flight_winner_g1_1",
+            200_i64,
             dec!(0.82),
             dec!(0.83),
             dec!(0.16),
@@ -351,10 +353,11 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
         let Some(mut a) = load_optional_adapter(name) else {
             continue;
         };
-        a.on_round(SLOT, 200, BASE_MS + 100_000);
+        let elapsed_start_ms = (300 - tl_start) * 1_000;
+        a.on_round(SLOT, tl_start, BASE_MS + elapsed_start_ms);
         // Seed round open & flat baseline across 4 assets.
         for sec in [0, 5, 10] {
-            let ts = BASE_MS + 100_000 + sec * 1_000;
+            let ts = BASE_MS + elapsed_start_ms + sec * 1_000;
             let books = make_books_for(ts, up_bid, up_ask, dn_bid, dn_ask);
             let fresh = |t: &str| books.get(t).cloned();
             a.on_spot("BTC", dec!(60000), ts);
@@ -362,14 +365,20 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
             a.on_spot("SOL", dec!(150), ts);
             a.on_spot("XRP", dec!(2.00), ts);
             feed_books(&mut a, &books, ts);
-            let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 200 - sec, ts, &fresh));
+            let cands = a.find_candidates(&StrategyCtx::new(
+                &markets,
+                SLOT,
+                tl_start - sec,
+                ts,
+                &fresh,
+            ));
             assert!(cands.is_empty(), "{name} must stay silent on flat baseline");
         }
 
         // Synchronized +30 bps impulse across all 4 assets (satisfies vol60 >= 27,
         // sr15 >= 10, sr5 >= 3, s_open >= 20). Collect across both impulse ticks
         // in case a strategy fires on the first step and consumes its 1/round quota.
-        let ts_mid = BASE_MS + 112_000;
+        let ts_mid = BASE_MS + elapsed_start_ms + 12_000;
         let books_mid = make_books_for(ts_mid, up_bid, up_ask, dn_bid, dn_ask);
         let fresh_mid = |t: &str| books_mid.get(t).cloned();
         a.on_spot("BTC", dec!(60090), ts_mid);
@@ -377,10 +386,15 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
         a.on_spot("SOL", dec!(150.225), ts_mid);
         a.on_spot("XRP", dec!(2.0030), ts_mid);
         feed_books(&mut a, &books_mid, ts_mid);
-        let mut cands =
-            a.find_candidates(&StrategyCtx::new(&markets, SLOT, 188, ts_mid, &fresh_mid));
+        let mut cands = a.find_candidates(&StrategyCtx::new(
+            &markets,
+            SLOT,
+            tl_start - 12,
+            ts_mid,
+            &fresh_mid,
+        ));
 
-        let ts_fire = BASE_MS + 115_000;
+        let ts_fire = BASE_MS + elapsed_start_ms + 15_000;
         let books_fire = make_books_for(ts_fire, up_bid, up_ask, dn_bid, dn_ask);
         let fresh_fire = |t: &str| books_fire.get(t).cloned();
         a.on_spot("BTC", dec!(60180), ts_fire); // +30 bps
@@ -391,7 +405,7 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
         cands.extend(a.find_candidates(&StrategyCtx::new(
             &markets,
             SLOT,
-            185,
+            tl_start - 15,
             ts_fire,
             &fresh_fire,
         )));

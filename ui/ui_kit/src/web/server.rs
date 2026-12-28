@@ -146,6 +146,8 @@ pub struct WebServer {
     pub(super) sse_hub: Arc<super::sse::SseHub>,
     /// Standalone Strategy Mining Engine supervisor & report reader.
     pub(super) strategy_miner: Arc<Mutex<strategy_miner::StrategyMinerSupervisor>>,
+    /// Active HTTP worker connections, bounded to prevent OS thread exhaustion.
+    pub(super) active_conns: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl WebServer {
@@ -178,6 +180,7 @@ impl WebServer {
             strategy_miner: Arc::new(Mutex::new(
                 strategy_miner::StrategyMinerSupervisor::default(),
             )),
+            active_conns: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
 
@@ -281,11 +284,48 @@ Or use a pre-built release archive (the `webui/` dir ships next to the binary).\
         Ok(())
     }
 
-    /// Serve one accepted connection on its own thread, so a stalled client
-    /// (read timeout, slowloris) cannot wedge the accept loop and block other
-    /// connections such as /api/snapshot (issue #1224).
-    fn spawn_conn(this: WebServer, stream: TcpStream) {
-        std::thread::spawn(move || this.handle(stream));
+    /// Hard cap on concurrent HTTP worker threads so connection bursts or slow
+    /// clients cannot exhaust OS thread limits and crash the gateway process.
+    pub(super) const MAX_CONCURRENT_CONNS: usize = 64;
+
+    /// Serve one accepted connection on its own bounded worker thread. When the
+    /// concurrency cap is reached or OS thread creation fails, answer 503
+    /// cleanly instead of panicking.
+    fn spawn_conn(this: WebServer, mut stream: TcpStream) {
+        use std::sync::atomic::Ordering;
+        let acquired = this
+            .active_conns
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < Self::MAX_CONCURRENT_CONNS).then_some(n + 1)
+            })
+            .is_ok();
+        if !acquired {
+            let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(1)));
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Service Unavailable\r\n\
+                  Content-Length: 0\r\n\
+                  Retry-After: 1\r\n\
+                  Connection: close\r\n\r\n",
+            );
+            let _ = stream.flush();
+            return;
+        }
+        struct ConnGuard(Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for ConnGuard {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            }
+        }
+        let guard = ConnGuard(Arc::clone(&this.active_conns));
+        let res = std::thread::Builder::new()
+            .name("ui-web-conn".into())
+            .spawn(move || {
+                let _guard = guard;
+                this.handle(stream);
+            });
+        if let Err(e) = res {
+            eprintln!("ui_kit web: failed to spawn connection thread: {e}");
+        }
     }
 
     pub(super) fn lifecycle_enabled(&self) -> bool {
@@ -365,10 +405,8 @@ Or use a pre-built release archive (the `webui/` dir ships next to the binary).\
     }
 
     pub(super) fn snapshot(&self) -> UiSnapshot {
-        match self.snapshot_src.lock() {
-            Ok(mut c) => c.snapshot(self.trade_limit),
-            Err(_) => UiSnapshot::default(),
-        }
+        let mut c = self.snapshot_src.lock().unwrap_or_else(|p| p.into_inner());
+        c.snapshot(self.trade_limit)
     }
 
     pub(super) fn run_command(&self, cmd: &str) -> String {
@@ -386,5 +424,38 @@ Or use a pre-built release archive (the `webui/` dir ships next to the binary).\
             Err(_) => "{\"ok\":false,\"action\":\"error\",\"message\":\"dispatcher poisoned\"}"
                 .to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod conn_cap_tests {
+    use super::*;
+    use std::io::Read;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn spawn_conn_returns_503_when_at_concurrency_cap() {
+        let server = WebServer::new(IpcClient::new("/tmp/nonexistent-bk-test.sock"), 10);
+        server
+            .active_conns
+            .store(WebServer::MAX_CONCURRENT_CONNS, Ordering::Release);
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let mut client = TcpStream::connect(addr).expect("connect");
+        let (server_stream, _) = listener.accept().expect("accept");
+
+        WebServer::spawn_conn(server.clone(), server_stream);
+
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).expect("read 503");
+        assert!(
+            resp.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "expected 503 overload response, got: {resp}"
+        );
+        assert_eq!(
+            server.active_conns.load(Ordering::Acquire),
+            WebServer::MAX_CONCURRENT_CONNS
+        );
     }
 }

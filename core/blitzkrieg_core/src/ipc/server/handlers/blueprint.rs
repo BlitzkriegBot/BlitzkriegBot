@@ -32,7 +32,14 @@ pub(crate) async fn handle_blueprint(
             // the async move (a sync field clone, no lock held across await).
             let core_cfg = core.lock().await.config().clone();
             typed(params, |p: BlueprintSaveParams| async move {
-                let receipt = blueprint_save(&p, &core_cfg)
+                let receipt = tokio::task::spawn_blocking(move || blueprint_save(&p, &core_cfg))
+                    .await
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!("blueprint save task failed: {e}"),
+                        )
+                    })?
                     .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, e))?;
                 // Persisted on disk — register the package into the live
                 // dispatch so the new parameters take effect this session
@@ -46,7 +53,14 @@ pub(crate) async fn handle_blueprint(
         method::BLUEPRINT_LOAD => {
             let core_cfg = core.lock().await.config().clone();
             typed(params, |p: BlueprintLoadParams| async move {
-                let doc = blueprint_load(&p, &core_cfg)
+                let doc = tokio::task::spawn_blocking(move || blueprint_load(&p, &core_cfg))
+                    .await
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!("blueprint load task failed: {e}"),
+                        )
+                    })?
                     .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, e))?;
                 Ok::<_, CoreError>(serde_json::to_value(doc).unwrap_or(Value::Null))
             })
@@ -55,7 +69,14 @@ pub(crate) async fn handle_blueprint(
         method::BLUEPRINT_LOAD_SOURCE => {
             let core_cfg = core.lock().await.config().clone();
             typed(params, |p: BlueprintLoadSourceParams| async move {
-                let doc = blueprint_load_source(&p, &core_cfg)
+                let doc = tokio::task::spawn_blocking(move || blueprint_load_source(&p, &core_cfg))
+                    .await
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!("blueprint loadSource task failed: {e}"),
+                        )
+                    })?
                     .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, e))?;
                 Ok::<_, CoreError>(serde_json::to_value(doc).unwrap_or(Value::Null))
             })
@@ -64,8 +85,16 @@ pub(crate) async fn handle_blueprint(
         method::BLUEPRINT_SAVE_SOURCE => {
             let core_cfg = core.lock().await.config().clone();
             typed(params, |p: BlueprintSaveSourceParams| async move {
-                let receipt = blueprint_save_source(&p, &core_cfg)
-                    .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, e))?;
+                let receipt =
+                    tokio::task::spawn_blocking(move || blueprint_save_source(&p, &core_cfg))
+                        .await
+                        .map_err(|e| {
+                            CoreError::new(
+                                CoreErrorCode::Internal,
+                                format!("blueprint saveSource task failed: {e}"),
+                            )
+                        })?
+                        .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, e))?;
                 Ok::<_, CoreError>(serde_json::to_value(receipt).unwrap_or(Value::Null))
             })
             .await

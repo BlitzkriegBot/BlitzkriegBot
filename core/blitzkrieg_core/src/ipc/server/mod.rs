@@ -300,7 +300,7 @@ impl LiveExecutorRuntime {
     pub(super) fn mark_mounted(&self, venue: &str) {
         self.mounted
             .lock()
-            .expect("live executor set poisoned")
+            .unwrap_or_else(|p| p.into_inner())
             .insert(venue.to_string());
     }
 
@@ -318,7 +318,7 @@ impl LiveExecutorRuntime {
         if self
             .mounted
             .lock()
-            .expect("live executor set poisoned")
+            .unwrap_or_else(|p| p.into_inner())
             .contains(venue)
         {
             return false;

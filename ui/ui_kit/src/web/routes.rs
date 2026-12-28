@@ -20,30 +20,34 @@ impl WebServer {
         verb: &str,
         params: serde_json::Value,
     ) -> (u16, &'static str, Vec<u8>) {
-        let doc = match self.snapshot_src.lock() {
-            Ok(mut c) => match c.call(verb, params) {
-                Ok(v) => v,
-                Err(e) => serde_json::json!({ "error": e.to_string() }),
-            },
-            Err(_) => serde_json::json!({ "error": "core client poisoned" }),
+        let mut c = self.snapshot_src.lock().unwrap_or_else(|p| p.into_inner());
+        let doc = match c.call(verb, params) {
+            Ok(v) => v,
+            Err(e) => serde_json::json!({ "error": e.to_string() }),
         };
         (200, "application/json", doc.to_string().into_bytes())
     }
 
     /// Read-only proxy with an explicit minimum IPC read timeout (for RPCs
     /// that dial external venue APIs such as `smart_money.scan`).
+    ///
+    /// Uses a dedicated ephemeral `IpcClient` so long-running 15-45s external
+    /// calls never hold the shared `snapshot_src` mutex or disconnect the
+    /// live snapshot/SSE poller stream.
     pub(super) fn proxy_read_with_timeout(
         &self,
         verb: &str,
         params: serde_json::Value,
         min_timeout: std::time::Duration,
     ) -> (u16, &'static str, Vec<u8>) {
-        let doc = match self.snapshot_src.lock() {
-            Ok(mut c) => match c.call_with_timeout(verb, params, min_timeout) {
-                Ok(v) => v,
-                Err(e) => serde_json::json!({ "error": e.to_string() }),
-            },
-            Err(_) => serde_json::json!({ "error": "core client poisoned" }),
+        let socket_path = {
+            let c = self.snapshot_src.lock().unwrap_or_else(|p| p.into_inner());
+            c.socket_path().to_string()
+        };
+        let mut ephemeral = IpcClient::new(socket_path);
+        let doc = match ephemeral.call_with_timeout(verb, params, min_timeout) {
+            Ok(v) => v,
+            Err(e) => serde_json::json!({ "error": e.to_string() }),
         };
         (200, "application/json", doc.to_string().into_bytes())
     }

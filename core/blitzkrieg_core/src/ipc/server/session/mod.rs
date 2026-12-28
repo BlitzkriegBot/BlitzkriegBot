@@ -542,14 +542,22 @@ pub async fn run(
     {
         let core = core.clone();
         tokio::spawn(async move {
-            let mut last = std::fs::metadata(&watch_path)
-                .and_then(|m| m.modified())
-                .ok();
+            let mut last = tokio::task::spawn_blocking({
+                let p = watch_path.clone();
+                move || std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
+            })
+            .await
+            .ok()
+            .flatten();
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                let cur = std::fs::metadata(&watch_path)
-                    .and_then(|m| m.modified())
-                    .ok();
+                let cur = tokio::task::spawn_blocking({
+                    let p = watch_path.clone();
+                    move || std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
+                })
+                .await
+                .ok()
+                .flatten();
                 if cur.is_some() && cur != last {
                     last = cur;
                     let mut c = core.lock().await;
@@ -652,7 +660,11 @@ pub async fn run(
         let feed_reuse = data_plane.feed_reuse().expect("boot installs the cell");
         let declared_edges = DataPlaneRuntime::declared_feed_edges(&actives, &registry);
         if !declared_edges.is_empty() {
-            let edges = feed_reuse.edges.read().expect("feed reuse edges").clone();
+            let edges = feed_reuse
+                .edges
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
             eprintln!(
                 "blitzkrieg-core: feed_source reuse active — upstream stream(s) of {:?} \
                  also feed(s) {:?}",
@@ -809,7 +821,7 @@ pub async fn run(
         let pairs: Vec<(String, i64)> = data_plane
             .discovery_mounted
             .lock()
-            .expect("data plane mounted set poisoned")
+            .unwrap_or_else(|p| p.into_inner())
             .iter()
             .cloned()
             .collect();
@@ -1119,6 +1131,7 @@ pub async fn run(
                         (0, None, false)
                     }
                 };
+                watchdog.beat(now_ms());
                 if placed > 0 {
                     tracing::info!(placed, "engine placed entries");
                 }
@@ -1127,6 +1140,13 @@ pub async fn run(
                 // positions are open, Panic is active, or pending venue cancels
                 // exist; otherwise bound lock-relief yield to <= 40ms.
                 let eval_elapsed_ms = cycle_start.elapsed().as_millis() as u64;
+                if eval_elapsed_ms >= SLOW_CYCLE_WARN_MS {
+                    tracing::warn!(
+                        elapsed_ms = eval_elapsed_ms,
+                        run_housekeeping,
+                        "slow engine cycle exceeded warning threshold"
+                    );
+                }
                 let relief_ms = adaptive_lock_relief_ms(eval_elapsed_ms, urgent_fast_path);
                 if relief_ms > 0 {
                     tokio::time::sleep(std::time::Duration::from_millis(relief_ms)).await;
@@ -1142,7 +1162,7 @@ pub async fn run(
                         next_housekeeping.min(at + std::time::Duration::from_millis(tick));
                 }
                 tracing::debug!(
-                    elapsed_ms = cycle_start.elapsed().as_millis(),
+                    elapsed_ms = eval_elapsed_ms,
                     run_housekeeping,
                     "engine cycle (maintenance + exits + evaluate, single spawn_blocking)"
                 );
@@ -1208,12 +1228,14 @@ pub async fn run(
     // Ok 臂复位；sleep 只在 Err 臂，shutdown 最多多等一个封顶 2s 的退避。
     let mut accept_err = AcceptErrState::default();
     let outbound_queue_cap = config.performance.outbound_queue_cap;
+    let session_slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_SESSIONS));
+    let mut session_cap_logged_at: Option<std::time::Instant> = None;
     loop {
         tokio::select! {
             accept = listener.accept() => match accept {
                 Ok((stream, _)) => {
                     accept_err.reset_ok();
-                    // Authenticate the PEER before serving it (#187): the socket
+                    // Authenticate the PEER before serving it: the socket
                     // mode is the file-system control, this is the identity one.
                     let peer = classify_peer(&stream);
                     if !peer.accepted() {
@@ -1233,7 +1255,20 @@ pub async fn run(
                             peer.describe()
                         );
                     }
-                    spawn_session_with_cap(
+                    let Ok(permit) = Arc::clone(&session_slots).try_acquire_owned() else {
+                        let now = std::time::Instant::now();
+                        if session_cap_logged_at
+                            .is_none_or(|t| now.duration_since(t) >= ACCEPT_LOG_WINDOW)
+                        {
+                            session_cap_logged_at = Some(now);
+                            tracing::warn!(
+                                max_sessions = MAX_CONCURRENT_SESSIONS,
+                                "IPC concurrent session cap reached; rejecting new connection"
+                            );
+                        }
+                        continue;
+                    };
+                    spawn_session_with_permit(
                         stream,
                         peer,
                         core.clone(),
@@ -1246,6 +1281,7 @@ pub async fn run(
                         read_cache.clone(),
                         live_executors.clone(),
                         outbound_queue_cap,
+                        Some(permit),
                     )
                 }
                 Err(e) => {
@@ -1318,8 +1354,13 @@ const WRITE_STALL: std::time::Duration = std::time::Duration::from_secs(30);
 const READ_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// 满队列丢通知的限频告警节奏：首次丢弃即报，之后每丢 100 条报一次。
-/// 慢客户端会持续触发 Full，逐条告警会把日志刷爆（#670 的自旋教训）。
 const NOTIFY_DROP_LOG_EVERY: u64 = 100;
+
+/// Hard ceiling on simultaneous UDS IPC sessions to guard against FD exhaustion.
+const MAX_CONCURRENT_SESSIONS: usize = 64;
+
+/// Threshold above which a single main-loop cycle emits a slow-cycle warning.
+const SLOW_CYCLE_WARN_MS: u64 = 500;
 
 /// Pre-serialized IPC broadcast frame shared zero-copy across all connected
 /// sessions so `serde_json::to_string` runs once per event instead of N times.
@@ -1333,7 +1374,7 @@ mod transport;
 pub(crate) use transport::select_boot_feeds;
 #[cfg(test)]
 pub(super) use transport::spawn_session;
-pub(super) use transport::spawn_session_with_cap;
+pub(super) use transport::spawn_session_with_permit;
 
 /// Compute lock-relief sleep duration (ms) after `engine_evaluate`:
 /// - Returns `0` immediately whenever `urgent_fast_path` is active (SpotPanic

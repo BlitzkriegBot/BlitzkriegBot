@@ -38,7 +38,7 @@ impl ParamRegistry {
     /// Re-publishing keeps the SAME cell (and therefore every already-wired
     /// strategy reference) and only replaces the value.
     pub fn publish(&self, strategy: &str, params: StrategyParams) -> Arc<ArcSwap<StrategyParams>> {
-        let mut cells = self.cells.write().expect("param registry poisoned");
+        let mut cells = self.cells.write().unwrap_or_else(|p| p.into_inner());
         let cell = cells
             .entry(strategy.to_string())
             .or_insert_with(|| Arc::new(ArcSwap::from_pointee(StrategyParams::new())))
@@ -53,7 +53,7 @@ impl ParamRegistry {
     pub fn handle_for(&self, strategy: &str) -> Option<Arc<ArcSwap<StrategyParams>>> {
         self.cells
             .read()
-            .expect("param registry poisoned")
+            .unwrap_or_else(|p| p.into_inner())
             .get(strategy)
             .cloned()
     }
@@ -62,7 +62,7 @@ impl ParamRegistry {
     pub fn names(&self) -> Vec<String> {
         self.cells
             .read()
-            .expect("param registry poisoned")
+            .unwrap_or_else(|p| p.into_inner())
             .keys()
             .cloned()
             .collect()
@@ -73,7 +73,7 @@ impl ParamRegistry {
     pub fn remove(&self, strategy: &str) {
         self.cells
             .write()
-            .expect("param registry poisoned")
+            .unwrap_or_else(|p| p.into_inner())
             .remove(strategy);
     }
 
@@ -136,5 +136,20 @@ mod tests {
         r.remove("s");
         assert!(r.handle_for("s").is_none());
         assert!(r.names().is_empty());
+    }
+
+    #[test]
+    fn poisoned_rwlock_recovers_without_panicking() {
+        let r = Arc::new(ParamRegistry::new());
+        r.publish("s", knobs(dec!(3)));
+        let r2 = Arc::clone(&r);
+        let _ = std::thread::spawn(move || {
+            let _guard = r2.cells.write().unwrap();
+            panic!("simulated panic while holding registry write lock");
+        })
+        .join();
+        assert_eq!(r.get("s", "k"), Some(dec!(3)));
+        r.publish("s", knobs(dec!(7)));
+        assert_eq!(r.get("s", "k"), Some(dec!(7)));
     }
 }

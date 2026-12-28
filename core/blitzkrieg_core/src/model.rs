@@ -799,6 +799,7 @@ mod round_duration_tests {
             round_slot: 0,
             state: crate::exit_policy::ExitState::new(dec!(0.40), 0),
             flows: crate::position::CashFlows::default(),
+            entry_thesis: None,
         };
         assert_eq!(p.effective_round_duration_sec(Some(900), 1800), 900);
         assert_eq!(p.effective_round_duration_sec(None, 1800), 1800);

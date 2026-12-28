@@ -801,6 +801,10 @@ pub struct OpenPosition {
     /// carry the serde default (all zero) and are repaired by [`OpenPosition::flows`].
     #[serde(default)]
     pub flows: CashFlows,
+    /// SDARE Phase 4: immutable entry thesis snapshot captured at position open.
+    /// Omitted when `None` to keep legacy `positions.jsonl` snapshots byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_thesis: Option<blitzkrieg_market_api::thesis::EntryThesisSnapshot>,
 }
 
 /// B1a serde companion: `0` (= undeclared / legacy snapshot) never reaches

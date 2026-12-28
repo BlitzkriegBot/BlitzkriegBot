@@ -4602,6 +4602,7 @@ mod startup_warmup_tests {
             round_slot: 1_700_000_000,
             state: crate::exit_policy::ExitState::new(dec!(0.50), 0),
             flows: crate::position::CashFlows::default(),
+            entry_thesis: None,
         };
         core.positions.restore_open(vec![held], None);
         let mut probe2 = probe.clone();

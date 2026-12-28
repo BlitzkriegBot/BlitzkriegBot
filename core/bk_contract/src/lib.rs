@@ -32,6 +32,7 @@ pub mod risk_decision;
 pub mod saas;
 pub mod strategy_api;
 pub mod tenant;
+pub mod thesis;
 pub mod tool;
 pub mod types;
 pub mod unified;

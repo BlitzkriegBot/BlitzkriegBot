@@ -40,6 +40,7 @@ fn position(id: &str, token: &str, shares: Decimal, entered_ms: i64) -> OpenPosi
             opened_shares: shares,
             ..Default::default()
         },
+        entry_thesis: None,
     }
 }
 

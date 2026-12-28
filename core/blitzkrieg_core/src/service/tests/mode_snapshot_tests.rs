@@ -177,6 +177,7 @@ fn held(id: &str) -> crate::position::OpenPosition {
             opened_shares: dec!(10),
             ..Default::default()
         },
+        entry_thesis: None,
     }
 }
 

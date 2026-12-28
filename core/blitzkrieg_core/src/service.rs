@@ -1000,6 +1000,49 @@ impl Core {
         &mut self.exit_controller
     }
 
+    /// Capture an immutable SDARE `EntryThesisSnapshot` from the mirrored live L2
+    /// orderbook for `token_id` at position entry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn capture_entry_thesis_for_token(
+        &self,
+        token_id: &str,
+        entry_price: Decimal,
+        spot_price: Option<Decimal>,
+        spot_lead_bps: Option<Decimal>,
+        regime: &str,
+        expected_edge: Option<Decimal>,
+        now_ms: i64,
+    ) -> blitzkrieg_market_api::thesis::EntryThesisSnapshot {
+        let max_age_ms = self.config.positions.exit.max_book_age_sec * 1_000;
+        if let Some(book) = self.books.get(token_id) {
+            let fresh = book.received_ms > 0
+                && (max_age_ms <= 0 || now_ms.saturating_sub(book.received_ms) <= max_age_ms);
+            blitzkrieg_market_api::thesis::EntryThesisSnapshot::from_l2_levels(
+                &book.bids,
+                &book.asks,
+                entry_price,
+                spot_price,
+                spot_lead_bps,
+                regime,
+                expected_edge,
+                now_ms,
+                fresh,
+            )
+        } else {
+            blitzkrieg_market_api::thesis::EntryThesisSnapshot::from_l2_levels(
+                &[],
+                &[],
+                entry_price,
+                spot_price,
+                spot_lead_bps,
+                regime,
+                expected_edge,
+                now_ms,
+                false,
+            )
+        }
+    }
+
     /// Physical execution transport label for unified execution audit records.
     pub(crate) fn unified_audit_stage(
         &self,

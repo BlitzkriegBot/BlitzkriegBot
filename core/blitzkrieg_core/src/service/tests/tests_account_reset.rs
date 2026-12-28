@@ -312,6 +312,7 @@ fn seed_closed_trade(c: &mut Core, account: &str, id: &str, net: Decimal) {
         round_slot: 0,
         state: crate::exit_policy::ExitState::new(Decimal::ONE / Decimal::from(2), 0),
         flows: CashFlows::default(),
+        entry_thesis: None,
     };
     c.positions.restore_open(vec![held], None);
     let closed = c

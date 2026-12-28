@@ -594,6 +594,7 @@ fn the_close_credential_journal_survives_a_restart() {
                 opened_shares: shares,
                 ..Default::default()
             },
+            entry_thesis: None,
         },
         closed: crate::position::ClosedPosition {
             id: "hft-1".into(),

@@ -335,6 +335,7 @@ fn save_positions_mirrors_the_open_book() {
         round_slot: 0,
         state: ExitState::new(dec!(100), now),
         flows: CashFlows::default(),
+        entry_thesis: None,
     };
     let a = make("a1", "alice");
     let b = make("a2", "bob");
@@ -504,6 +505,7 @@ fn save_positions_works_on_an_existing_official_schema_database() {
         round_slot: 0,
         state: ExitState::new(dec!(100), now),
         flows: CashFlows::default(),
+        entry_thesis: None,
     };
     assert!(store.save_positions(std::slice::from_ref(&pos)).unwrap());
 

@@ -1,5 +1,5 @@
--- mid_reversion_5m_taker — High-Volatility Chop Mid-Band Mean-Reversion 5m Taker.
--- Regime: ChopWhipsaw / Balanced / ThinBookStress (70-255s Left, ask 0.34-0.46, confirmed-rebound Taker + alt-beta scaling + BTC rebound confirmation + A+B < 1.00 profit-hedge merge).
+-- mid_reversion_5m_taker — High-Volatility Chop Mid-Band Mean-Reversion 5m Maker.
+-- Regime: ChopWhipsaw / Balanced / ThinBookStress (70-255s Left, ask 0.34-0.46, zero-lag :RAW spot + L2 OBI/pair-sum/vol60/MAD shields + best-bid 0%-fee Maker + A+B < 1.00 profit-hedge merge).
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -166,8 +166,8 @@ end
 -- END common/decimal.lua
 
 -- THESIS DEATH DECLARATION
---   entry thesis : high-vol chop overshoot into 0.34-0.46 ask mid-band (drop25 >= 0.08, rebound25 >= 0.04) while asset and BTC spot have not broken out against the leg
---   death cond 1 : underlying spot breaks out <= -18 bps against held leg with >= 35s remaining
+--   entry thesis : high-vol chop overshoot into 0.34-0.46 ask mid-band (drop25 >= 0.08, rebound25 >= 0.04) with zero-lag :RAW spot rebound, bounded 60s volatility/MAD, healthy OBI and pair-sum <= 1.04
+--   death cond 1 : underlying :RAW spot breaks out <= -18 bps against held leg with >= 35s remaining
 --   enforcement  : cuts early before full settlement loss when chop transitions into a one-way breakout
 
 local function asset_allowed(asset, csv)
@@ -189,6 +189,7 @@ local filled_cond = {}
 local attempt_cond = {}
 local total_round_filled = 0
 local last_global_attempt_ms = 0
+local last_sample_ms = 0
 local slot_seen = nil
 
 local function num_param(params, key, fallback)
@@ -206,17 +207,24 @@ local function fmt_px(p)
     return string.format("%.2f", math.floor(clamped * 100 + 0.5) / 100)
 end
 
+local function read_spot_num(asset)
+    if asset == nil or bk.spot == nil then return nil end
+    local raw = tonumber(bk.spot(asset .. ":RAW")) or tonumber(bk.spot(asset))
+    if raw == nil or raw <= 0 then return nil end
+    return raw
+end
+
 local function record_spot(asset, now_ms)
-    if asset == nil or bk.spot == nil or now_ms <= 0 then return nil end
-    local sp = tonumber(bk.spot(asset))
-    if sp == nil or sp <= 0 then return nil end
+    if asset == nil or now_ms <= 0 then return nil end
+    local sp = read_spot_num(asset)
+    if sp == nil then return nil end
     if open_spot[asset] == nil then open_spot[asset] = sp end
     local h = spot_hist[asset]
     if h == nil then h = {}; spot_hist[asset] = h end
     local last = h[#h]
     if last == nil or (now_ms - last.t) >= 1000 then
         h[#h + 1] = { t = now_ms, p = sp }
-        while #h > 1 and (now_ms - h[1].t) > 65000 do
+        while #h > 1 and (now_ms - h[1].t) > 95000 do
             table.remove(h, 1)
         end
     end
@@ -225,7 +233,7 @@ end
 
 local function spot_ret_bps(asset, cur_sp, now_ms, win_ms)
     local h = spot_hist[asset]
-    if h == nil or #h < 2 or cur_sp == nil or cur_sp <= 0 then return 0 end
+    if h == nil or #h < 2 or cur_sp == nil or cur_sp <= 0 then return 0.0 end
     local ref = h[1].p
     for i = #h, 1, -1 do
         if (now_ms - h[i].t) >= win_ms then
@@ -233,14 +241,32 @@ local function spot_ret_bps(asset, cur_sp, now_ms, win_ms)
             break
         end
     end
-    if ref == nil or ref <= 0 then return 0 end
-    return (cur_sp - ref) / ref * 10000
+    if ref == nil or ref <= 0 then return 0.0 end
+    return (cur_sp - ref) / ref * 10000.0
+end
+
+local function spot_range_bps(asset, cur_sp, now_ms, win_ms)
+    local h = spot_hist[asset]
+    if h == nil or #h < 2 or cur_sp == nil or cur_sp <= 0 then return 0.0 end
+    local lo, hi, cnt = nil, nil, 0
+    for i = #h, 1, -1 do
+        if (now_ms - h[i].t) <= win_ms then
+            local p = h[i].p
+            if lo == nil or p < lo then lo = p end
+            if hi == nil or p > hi then hi = p end
+            cnt = cnt + 1
+        else
+            break
+        end
+    end
+    if cnt < 2 or lo == nil or lo <= 0 then return 0.0 end
+    return (hi - lo) / lo * 10000.0
 end
 
 local function spot_open_ret_bps(asset, cur_sp)
     local os_p = open_spot[asset]
-    if os_p == nil or os_p <= 0 or cur_sp == nil or cur_sp <= 0 then return 0 end
-    return (cur_sp - os_p) / os_p * 10000
+    if os_p == nil or os_p <= 0 or cur_sp == nil or cur_sp <= 0 then return 0.0 end
+    return (cur_sp - os_p) / os_p * 10000.0
 end
 
 local function record_mid(token, mid, now_ms)
@@ -260,18 +286,20 @@ end
 local function mid_stats(token, now_ms, win_ms)
     local h = mid_hist[token]
     if h == nil or #h < 2 then return nil, nil, nil end
-    local lo, hi, sum, cnt = nil, nil, 0, 0
+    local lo, hi, path, prev, cnt = nil, nil, 0.0, nil, 0
     for i = 1, #h do
         if (now_ms - h[i].t) <= win_ms then
             local p = h[i].p
             if lo == nil or p < lo then lo = p end
             if hi == nil or p > hi then hi = p end
-            sum = sum + p
+            if prev ~= nil then path = path + math.abs(p - prev) end
+            prev = p
             cnt = cnt + 1
         end
     end
     if cnt < 2 then return nil, nil, nil end
-    return lo, hi, sum / cnt
+    local mad = path / (cnt - 1)
+    return lo, hi, mad
 end
 
 local function held_index()
@@ -295,6 +323,7 @@ local function reset_slot(slot)
         attempt_cond = {}
         total_round_filled = 0
         last_global_attempt_ms = 0
+        last_sample_ms = 0
         slot_seen = slot
     end
 end
@@ -335,6 +364,10 @@ function bk_evaluate()
     local min_rebound = num_param(params, "min_rebound", 0.04)
     local max_adverse_open_bps = num_param(params, "max_adverse_open_bps", 6.0)
     local min_spot_ret15_bps = num_param(params, "min_spot_ret15_bps", 3.0)
+    local max_vol60_bps = num_param(params, "max_vol60_bps", 25.0)
+    local max_book_mad = num_param(params, "max_book_mad", 0.032)
+    local min_obi = num_param(params, "min_obi", -0.35)
+    local max_pair_sum = num_param(params, "max_pair_sum", 1.04)
     local alt_scale = num_param(params, "alt_scale", 2.6)
     local btc_max_adverse_open_bps = num_param(params, "btc_max_adverse_open_bps", 3.5)
     local btc_min_ret15_bps = num_param(params, "btc_min_ret15_bps", 4.0)
@@ -348,18 +381,24 @@ function bk_evaluate()
     local spot_now = {}
     local btc_sp = record_spot("BTC", now_ms)
     if btc_sp ~= nil then spot_now["BTC"] = btc_sp end
+    local do_sample = (now_ms - last_sample_ms) >= 500
+    if do_sample then last_sample_ms = now_ms end
     for _, m in ipairs(markets) do
         local sym = m.asset and string.upper(tostring(m.asset)) or nil
-        if sym ~= nil then
-            spot_now[sym] = record_spot(sym, now_ms)
-        end
-        local ub = m.up_token and bk.book(m.up_token) or nil
-        local db = m.down_token and bk.book(m.down_token) or nil
-        if ub and ub.fresh and tonumber(ub.mid) then
-            record_mid(m.up_token, tonumber(ub.mid), now_ms)
-        end
-        if db and db.fresh and tonumber(db.mid) then
-            record_mid(m.down_token, tonumber(db.mid), now_ms)
+        if sym ~= nil and asset_allowed(sym, assets_csv) then
+            if spot_now[sym] == nil then
+                spot_now[sym] = record_spot(sym, now_ms)
+            end
+            if do_sample then
+                local ub = m.up_token and bk.book(m.up_token) or nil
+                local db = m.down_token and bk.book(m.down_token) or nil
+                if ub and ub.fresh and tonumber(ub.mid) then
+                    record_mid(m.up_token, tonumber(ub.mid), now_ms)
+                end
+                if db and db.fresh and tonumber(db.mid) then
+                    record_mid(m.down_token, tonumber(db.mid), now_ms)
+                end
+            end
         end
     end
     btc_sp = spot_now["BTC"]
@@ -399,75 +438,91 @@ function bk_evaluate()
         if asset_allowed(asset, assets_csv) and cond ~= nil and sp ~= nil
             and not filled_cond[cond] and retry_ok and not up_held and not dn_held
         then
-            local legs = {
-                { token = market.up_token, is_up = true },
-                { token = market.down_token, is_up = false },
-            }
-            for i = 1, #legs do
-                local tok = legs[i].token
-                local is_up = legs[i].is_up
-                if tok ~= nil then
-                    local book = bk.book(tok)
-                    if book == nil or book.fresh ~= true then
-                        bump(rej, "book_stale")
-                    else
-                        local bid = tonumber(book.best_bid)
-                        local ask = tonumber(book.best_ask)
-                        local mid = tonumber(book.mid)
-                        local ad = tonumber(book.ask_depth) or 0.0
-                        if bid == nil or ask == nil or mid == nil then
+            local vol60 = spot_range_bps(asset, sp, now_ms, 60000)
+            if vol60 > max_vol60_bps then
+                bump(rej, "vol60")
+            else
+                local legs = {
+                    { token = market.up_token, opp = market.down_token, is_up = true },
+                    { token = market.down_token, opp = market.up_token, is_up = false },
+                }
+                for i = 1, #legs do
+                    local tok = legs[i].token
+                    local opp_tok = legs[i].opp
+                    local is_up = legs[i].is_up
+                    if tok ~= nil then
+                        local book = bk.book(tok)
+                        local obook = opp_tok and bk.book(opp_tok) or nil
+                        if book == nil or book.fresh ~= true then
                             bump(rej, "book_stale")
-                        elseif not (ask >= min_px and ask <= max_px) then
-                            bump(rej, "px_band")
-                        elseif not (bid > 0 and bid < ask and (ask - bid) <= max_spread) then
-                            bump(rej, "spread")
-                        elseif not (ad >= min_ask_depth) then
-                            bump(rej, "depth")
                         else
-                            local is_btc = (asset == "BTC")
-                            local req_drop = is_btc and min_drop or (min_drop * 1.4)
-                            local req_rebound = is_btc and min_rebound or (min_rebound * 1.4)
-                            local req_sr15 = is_btc and min_spot_ret15_bps or (min_spot_ret15_bps * alt_scale)
-                            local dir_sign = is_up and 1 or -1
-                            local s_open = spot_open_ret_bps(asset, sp) * dir_sign
-                            local sr15 = spot_ret_bps(asset, sp, now_ms, 15000) * dir_sign
-                            local btc_ok = true
-                            if not is_btc then
-                                if btc_sp == nil then
-                                    btc_ok = false
-                                else
-                                    local btc_open = spot_open_ret_bps("BTC", btc_sp) * dir_sign
-                                    local btc_sr15 = spot_ret_bps("BTC", btc_sp, now_ms, 15000) * dir_sign
-                                    btc_ok = (btc_open >= -btc_max_adverse_open_bps) and (btc_sr15 >= btc_min_ret15_bps)
-                                end
-                            end
-                            local lo25, hi25, _avg25 = mid_stats(tok, now_ms, 25000)
-                            local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0
-                            local rebound25 = (lo25 ~= nil) and (mid - lo25) or 0
-                            if not btc_ok then
-                                bump(rej, "btc_align")
-                            elseif not (drop25 >= req_drop and rebound25 >= req_rebound) then
-                                bump(rej, "mid_stats")
-                            elseif not (s_open >= -max_adverse_open_bps) then
-                                bump(rej, "sop_band")
-                            elseif not (sr15 >= req_sr15) then
-                                bump(rej, "r30")
+                            local bid = tonumber(book.best_bid)
+                            local ask = tonumber(book.best_ask)
+                            local mid = tonumber(book.mid)
+                            local ad = tonumber(book.ask_depth) or 0.0
+                            local obi = tonumber(book.obi) or 0.0
+                            local oask = (obook and obook.fresh) and tonumber(obook.best_ask) or nil
+                            if bid == nil or ask == nil or mid == nil then
+                                bump(rej, "book_stale")
+                            elseif not (ask >= min_px and ask <= max_px) then
+                                bump(rej, "px_band")
+                            elseif not (bid > 0 and bid < ask and (ask - bid) <= max_spread) then
+                                bump(rej, "spread")
+                            elseif oask ~= nil and (ask + oask) > max_pair_sum then
+                                bump(rej, "pair_sum")
+                            elseif not (ad >= min_ask_depth) then
+                                bump(rej, "depth")
+                            elseif obi < min_obi then
+                                bump(rej, "obi")
                             else
-                                attempt_cond[cond] = {
-                                    count = (att and att.count or 0) + 1,
-                                    last_ms = now_ms,
-                                }
-                                last_global_attempt_ms = now_ms
-                                local maker_px = math.min(max_px, math.min(ask - 0.01, bid))
-                                if maker_px >= 0.02 and maker_px < ask then
-                                    out.entries[#out.entries + 1] = {
-                                        token = tok,
-                                        price = fmt_px(maker_px),
-                                        reason = "mid-reversion-5m-maker",
-                                    }
+                                local is_btc = (asset == "BTC")
+                                local req_drop = is_btc and min_drop or (min_drop * 1.4)
+                                local req_rebound = is_btc and min_rebound or (min_rebound * 1.4)
+                                local req_sr15 = is_btc and min_spot_ret15_bps or (min_spot_ret15_bps * alt_scale)
+                                local dir_sign = is_up and 1.0 or -1.0
+                                local s_open = spot_open_ret_bps(asset, sp) * dir_sign
+                                local sr15 = spot_ret_bps(asset, sp, now_ms, 15000) * dir_sign
+                                local btc_ok = true
+                                if not is_btc then
+                                    if btc_sp == nil then
+                                        btc_ok = false
+                                    else
+                                        local btc_open = spot_open_ret_bps("BTC", btc_sp) * dir_sign
+                                        local btc_sr15 = spot_ret_bps("BTC", btc_sp, now_ms, 15000) * dir_sign
+                                        btc_ok = (btc_open >= -btc_max_adverse_open_bps) and (btc_sr15 >= btc_min_ret15_bps)
+                                    end
                                 end
-                                out.rejects = rej
-                                return out
+                                local lo25, hi25, mad25 = mid_stats(tok, now_ms, 25000)
+                                local drop25 = (hi25 ~= nil) and (hi25 - mid) or 0.0
+                                local rebound25 = (lo25 ~= nil) and (mid - lo25) or 0.0
+                                local mad_ok = (mad25 == nil) or (mad25 <= max_book_mad)
+                                if not btc_ok then
+                                    bump(rej, "btc_align")
+                                elseif not mad_ok then
+                                    bump(rej, "mad")
+                                elseif not (drop25 >= req_drop and rebound25 >= req_rebound) then
+                                    bump(rej, "mid_stats")
+                                elseif not (s_open >= -max_adverse_open_bps) then
+                                    bump(rej, "sop_band")
+                                elseif not (sr15 >= req_sr15) then
+                                    bump(rej, "r15")
+                                else
+                                    attempt_cond[cond] = {
+                                        count = (att and att.count or 0) + 1,
+                                        last_ms = now_ms,
+                                    }
+                                    last_global_attempt_ms = now_ms
+                                    local maker_px = math.min(max_px, math.min(ask - 0.01, bid))
+                                    if maker_px >= 0.02 and maker_px < ask then
+                                        out.entries[#out.entries + 1] = {
+                                            token = tok,
+                                            price = fmt_px(maker_px),
+                                            reason = "mid-reversion-5m-maker",
+                                        }
+                                    end
+                                    out.rejects = rej
+                                    return out
+                                end
                             end
                         end
                     end
@@ -498,15 +553,15 @@ function bk_thesis_death(h)
     local asset, dir_sign = nil, nil
     for _, m in ipairs(markets) do
         if m.condition_id == h.condition_id then
-            asset = m.asset
-            if m.up_token == h.token_id then dir_sign = 1
-            elseif m.down_token == h.token_id then dir_sign = -1 end
+            asset = m.asset and string.upper(tostring(m.asset)) or nil
+            if m.up_token == h.token_id then dir_sign = 1.0
+            elseif m.down_token == h.token_id then dir_sign = -1.0 end
             break
         end
     end
     if asset == nil or dir_sign == nil then return false end
-    local sp = bk.spot and tonumber(bk.spot(asset)) or nil
-    if sp == nil or sp <= 0 then return false end
-    local td_scale = (string.upper(tostring(asset)) == "BTC") and 1.0 or 1.5
+    local sp = read_spot_num(asset)
+    if sp == nil then return false end
+    local td_scale = (asset == "BTC") and 1.0 or 1.5
     return (spot_open_ret_bps(asset, sp) * dir_sign) <= (td_rev_bps * td_scale)
 end

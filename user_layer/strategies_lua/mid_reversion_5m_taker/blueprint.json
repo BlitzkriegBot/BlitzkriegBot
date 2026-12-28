@@ -2,9 +2,9 @@
   "version": 2,
   "name": "mid_reversion_5m_taker",
   "meta": {
-    "description": "[High-Vol Chop Mid-Band (70-255s Left)] Confirmed-rebound Taker buying 0.34-0.46 ask chop overshoots with alt-beta scaling and BTC rebound confirmation, paired with kernel A+B < 1.00 profit-hedge merge.",
+    "description": "[High-Vol Chop Mid-Band (70-255s Left)] Zero-lag :RAW spot confirmed-rebound 0%-fee Maker buying 0.34-0.46 chop overshoots with L2 OBI/pair-sum/vol60/MAD shields, paired with kernel A+B < 1.00 profit-hedge merge and :RAW breakout thesis-death exit.",
     "holds_to_settlement": true,
-    "entry_maker": false,
+    "entry_maker": true,
     "once_per_round": true,
     "thesis_death": true
   },

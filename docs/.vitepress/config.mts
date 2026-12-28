@@ -104,7 +104,7 @@ export default defineConfig(async () => {
   // 亮/暗双模式；首次访问默认深色（与 WebUI 一致），之后记住用户选择
   appearance: true,
   head: [
-    ['meta', { name: 'theme-color', content: '#11141b' }],
+    ['meta', { name: 'theme-color', content: '#080a0f' }],
     ['link', { rel: 'icon', type: 'image/png', href: `${base}favicon.png` }],
     [
       'script',
@@ -114,7 +114,7 @@ export default defineConfig(async () => {
     [
       'script',
       {},
-      "(function(){var d=document,el=null,light='#f6f6f8',dark='#11141b';function sync(){el=el||d.querySelector('meta[name=theme-color]');if(!el)return;el.setAttribute('content',d.documentElement.classList.contains('dark')?dark:light)}d.addEventListener('DOMContentLoaded',sync);new MutationObserver(sync).observe(d.documentElement,{attributes:true,attributeFilter:['class']})})()",
+      "(function(){var d=document,el=null,light='#f3f4f7',dark='#080a0f';function sync(){el=el||d.querySelector('meta[name=theme-color]');if(!el)return;el.setAttribute('content',d.documentElement.classList.contains('dark')?dark:light)}d.addEventListener('DOMContentLoaded',sync);new MutationObserver(sync).observe(d.documentElement,{attributes:true,attributeFilter:['class']})})()",
     ],
     [
       'script',
@@ -159,8 +159,8 @@ export default defineConfig(async () => {
     socialLinks: [{ icon: 'github', link: 'https://github.com/BlitzkriegBot/BlitzkriegBot' }],
     footer: {
       message:
-        '🎵Song Engine | 🪨 Stone Backtester | 🦄 PonyYiDan UI Kit<br />Build Once, Trade Everywhere. 让个人拥有机构级的交易能力。',
-      copyright: 'BlitzkriegBot，Built with ❤️ by fancer',
+        'Song Engine · Stone Backtester · PonyYiDan UI Kit<br />Build Once, Trade Everywhere. 让个人拥有机构级的交易能力。',
+      copyright: 'BlitzkriegBot · Built by fancer',
     },
   },
   }

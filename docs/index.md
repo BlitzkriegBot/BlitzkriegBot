@@ -23,7 +23,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   </div>
   <div class="bb-hero-shot">
     <figure class="bb-shot">
-      <img src="./screenshots/panel-blueprint.png" alt="BlitzkriegBot 控制面板：Blueprint 运行视图" loading="lazy" />
+      <img src="./screenshots/panel-blueprint.png" alt="BlitzkriegBot 控制面板：Blueprint 运行视图" loading="eager" fetchpriority="high" />
       <figcaption>真实运行画面 · Blueprint 面板</figcaption>
     </figure>
   </div>

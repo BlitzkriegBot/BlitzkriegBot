@@ -208,58 +208,17 @@ impl Core {
         // process re-anchors its variant sets (compound mutants) without an
         // operator. The check itself is one comparison per cycle.
         self.shadow_evolution_maybe_cycle(now_ms);
-        // #390: read before the engine borrow opens (the re-arm below uses it
+        // Read before the engine borrow opens (the re-arm below uses it
         // while `engine` is still mutably borrowed).
         let replay_sched = self.replay_sched();
-        // The position snapshot strategies see via `bk.holdings()` — built
-        // before the engine borrow opens (same once-per-cycle cadence as the
-        // equity push below).
-        let held_view = self.held_position_view();
-        // RFC 568 阶段一：本周期每策略的配对簿视图快照（owner 过滤在 Core
-        // 侧做完 —— 实例主账户 + arb 腿账户白名单，与 holdings 视图拓宽同
-        // 形）。也在引擎借用打开前构建；策略层经 `bk.arb.pairs()` 只读
-        // （最终一致，附注 2）。
-        let pair_views = self.cycle_pair_views();
-        let engine = self.engine.as_mut().expect("engine present");
-        // #202: the equity-relative sizing is a percentage of the account, and
-        // the account is the ledger — pushed here, once per cycle, so a ticket
-        // can never be sized against a balance the process no longer has.
-        // E28: the legacy scalar mirrors the ACTIVE account's book; the
-        // per-scope pushes below carry every configured account's own book,
-        // trading switch, and venue binding, so each scope sizes/gates
-        // against ITS account. (§9.4: the kernel drives strategies; per-
-        // account routing happens when each order passes through the gates.)
-        engine.set_equity_usd(self.accounts.active_ledger().balance());
-        engine.set_hedge_max_order_notional(self.hedge_config.max_order_notional_usd);
-        for a in self.accounts.account_list() {
-            let id = a.id.as_str();
-            let (equity, available) = self
-                .accounts
-                .ledger_of(&a.id)
-                .map(|l| (l.balance(), l.available()))
-                .unwrap_or_default();
-            engine.set_account_equity(id, equity);
-            engine.set_account_available(id, available);
-            engine.set_account_max_order_notional(id, self.risk.per_order_cap(id));
-            engine.set_account_max_position_size(
-                id,
-                self.risk.account_limits(id).max_position_size.value(),
-            );
-            engine.set_account_trading(id, a.trading_enabled);
-            engine.set_account_venue(id, &a.venue);
-            // #1045: the engine mirror is fed by the single in-memory gate,
-            // borrowed at field level (disjoint from `engine`'s mutable borrow
-            // of self.engine).
-            let blocked = self.account_gates.get(id).is_some_and(|g| {
-                g.blocked
-                    && g.reason_kind != crate::service::GateReason::AccountBreaker
-                    && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
-            });
-            engine.set_account_frozen(id, blocked);
+        // When `live_gated` is true, `push_engine_cycle_inputs(now_ms)` already
+        // populated equity, account mirrors, held positions, and pair views for
+        // this cycle (and shadow evolution is disabled whenever live_gated holds),
+        // so avoid rebuilding and pushing the exact same snapshots a second time.
+        if !live_gated {
+            self.push_engine_cycle_inputs(now_ms);
         }
-        engine.set_positions_view(held_view);
-        // 视图落引擎的 per-cycle 快照（evaluate 的 ctx 构造从这取）。
-        engine.set_pair_views_snapshot(pair_views);
+        let engine = self.engine.as_mut().expect("engine present");
         // Event-driven live evaluation: the inputs this real evaluation sees
         // (read after the pushes, before Lua — placements this cycle makes
         // bump the epoch and so force one more real evaluation).
@@ -1418,45 +1377,16 @@ impl Core {
     /// (`tally_blocked` / `take_exemptions`), which the replay report never
     /// carried and so the replay variant keeps leaving alone.
     pub(super) fn engine_replay_cycle_with(&mut self, now_ms: i64, live: bool) -> Option<usize> {
-        let held_view = self.held_position_view();
+        // On live event-driven quiet ticks (`live == true`), `engine_evaluate`
+        // already ran `push_engine_cycle_inputs(now_ms)` immediately before
+        // calling here, so skip the redundant rebuild and host push.
+        if !live {
+            self.push_engine_cycle_inputs(now_ms);
+        }
         let staged = self
             .engine
             .as_mut()
             .map(|e| {
-                // #202: the same per-cycle equity push the real cycle makes,
-                // so a replayed ticket is sized against the balance the
-                // process has NOW. The per-scope mirrors ride along (the
-                // replay book is single-default — the loop is one iteration,
-                // byte-identical outcomes with the pre-scope shape).
-                e.set_equity_usd(self.accounts.active_ledger().balance());
-                e.set_hedge_max_order_notional(self.hedge_config.max_order_notional_usd);
-                for a in self.accounts.account_list() {
-                    let id = a.id.as_str();
-                    let (equity, available) = self
-                        .accounts
-                        .ledger_of(&a.id)
-                        .map(|l| (l.balance(), l.available()))
-                        .unwrap_or_default();
-                    e.set_account_equity(id, equity);
-                    e.set_account_available(id, available);
-                    e.set_account_max_order_notional(id, self.risk.per_order_cap(id));
-                    e.set_account_max_position_size(
-                        id,
-                        self.risk.account_limits(id).max_position_size.value(),
-                    );
-                    e.set_account_trading(id, a.trading_enabled);
-                    e.set_account_venue(id, &a.venue);
-                    // #1045: the engine mirror is fed by the single in-memory gate,
-                    // borrowed at field level (disjoint from `e`'s mutable borrow
-                    // of self.engine).
-                    let blocked = self.account_gates.get(id).is_some_and(|g| {
-                        g.blocked
-                            && g.reason_kind != crate::service::GateReason::AccountBreaker
-                            && g.expires_at_ms.is_none_or(|expires| now_ms < expires)
-                    });
-                    e.set_account_frozen(id, blocked);
-                }
-                e.set_positions_view(held_view);
                 let staged = e.replay_candidates(now_ms);
                 if live && staged.is_some() {
                     e.tally_blocked();

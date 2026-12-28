@@ -640,13 +640,13 @@ impl SimulatedExchange {
 
     /// Register or update versioned trading rules for an instrument.
     pub fn register_rules(&self, rules: InstrumentTradingRules) {
-        let mut guard = self.state.lock().expect("sim exchange lock poisoned");
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.rules.insert(rules.instrument_id.clone(), rules);
     }
 
     /// Seed or deposit venue-side cash for an account.
     pub fn seed_account_cash(&self, account_id: &str, amount_usd: Decimal) {
-        let mut guard = self.state.lock().expect("sim exchange lock poisoned");
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let acct = guard.accounts.entry(account_id.to_string()).or_default();
         acct.available_usd += amount_usd;
     }
@@ -659,7 +659,7 @@ impl SimulatedExchange {
         qty: Decimal,
         avg_price: Decimal,
     ) {
-        let mut guard = self.state.lock().expect("sim exchange lock poisoned");
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let acct = guard.accounts.entry(account_id.to_string()).or_default();
         acct.positions.insert(instrument_id.to_string(), qty);
         acct.avg_entry_price
@@ -674,7 +674,7 @@ impl SimulatedExchange {
         asks: Vec<SimBookLevel>,
         ts_ms: i64,
     ) -> Result<(), CoreError> {
-        let mut guard = self.state.lock().expect("sim exchange lock poisoned");
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if ts_ms < guard.clock_ms {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
@@ -695,7 +695,7 @@ impl SimulatedExchange {
 
     /// Advance simulated clock and expire any resting orders past their TTL.
     pub fn advance_clock(&self, now_ms: i64) -> Result<(), CoreError> {
-        let mut guard = self.state.lock().expect("sim exchange lock poisoned");
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if now_ms < guard.clock_ms {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
@@ -713,7 +713,7 @@ impl SimulatedExchange {
     /// Settle an expired binary instrument on the venue side into
     /// `settlement_balance_usd` and `available_usd`.
     pub fn settle_instrument(&self, instrument_id: &str, payout_per_share: Decimal, now_ms: i64) {
-        let mut guard = self.state.lock().expect("sim exchange lock poisoned");
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.clock_ms = guard.clock_ms.max(now_ms);
         for acct in guard.accounts.values_mut() {
             if let Some(qty) = acct.positions.remove(instrument_id) {
@@ -732,7 +732,7 @@ impl SimulatedExchange {
 
     /// Inspect venue-side account state (for assertions & shadow verification).
     pub fn account_state(&self, account_id: &str) -> Option<SimAccountState> {
-        let guard = self.state.lock().expect("sim exchange lock poisoned");
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.accounts.get(account_id).cloned()
     }
 }
@@ -743,7 +743,7 @@ impl ExecutionVenue for SimulatedExchange {
     }
 
     fn capabilities(&self, _account_id: &str) -> VenueCapabilities {
-        let guard = self.state.lock().expect("sim exchange lock poisoned");
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut caps = VenueCapabilities::from_legacy(
             self.venue_id.clone(),
             format!("{}:caps:v1", self.venue_id),
@@ -768,7 +768,7 @@ impl ExecutionVenue for SimulatedExchange {
         &self,
         account_id: &str,
     ) -> blitzkrieg_market_api::unified_execution::AccountPermissions {
-        let guard = self.state.lock().expect("sim exchange lock poisoned");
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let mut perms =
             blitzkrieg_market_api::unified_execution::AccountPermissions::verified_spot_trading(
                 account_id,
@@ -780,7 +780,7 @@ impl ExecutionVenue for SimulatedExchange {
     }
 
     fn instrument_rules(&self, instrument_id: &str, now_ms: i64) -> Option<InstrumentTradingRules> {
-        let guard = self.state.lock().expect("sim exchange lock poisoned");
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
         guard
             .rules
             .get(instrument_id)
@@ -793,7 +793,7 @@ impl ExecutionVenue for SimulatedExchange {
         cmd: PlaceOrderCommand,
     ) -> BoxFuture<'_, Result<PlaceCommandAck, CoreError>> {
         Box::pin(async move {
-            let mut guard = self.state.lock().expect("sim exchange lock poisoned");
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let ts_ms = cmd
                 .created_at_ms
                 .saturating_add(guard.config.latency_ms.max(0));
@@ -1109,7 +1109,7 @@ impl ExecutionVenue for SimulatedExchange {
         cmd: CancelOrderCommand,
     ) -> BoxFuture<'_, Result<CancelCommandAck, CoreError>> {
         Box::pin(async move {
-            let mut guard = self.state.lock().expect("sim exchange lock poisoned");
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let ts_ms = cmd
                 .requested_at_ms
                 .saturating_add(guard.config.latency_ms.max(0));
@@ -1184,7 +1184,7 @@ impl ExecutionVenue for SimulatedExchange {
         key: OrderLookupKey,
     ) -> BoxFuture<'_, Result<Option<VenueOrderSnapshot>, CoreError>> {
         Box::pin(async move {
-            let guard = self.state.lock().expect("sim exchange lock poisoned");
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let venue_id = guard.config.venue_id.clone();
             let order = match key {
                 OrderLookupKey::ByClientOrderId(cid) => guard.orders_by_client.get(&cid),
@@ -1212,7 +1212,7 @@ impl ExecutionVenue for SimulatedExchange {
     ) -> BoxFuture<'_, Result<Vec<VenueOrderSnapshot>, CoreError>> {
         let account_id = account_id.to_string();
         Box::pin(async move {
-            let guard = self.state.lock().expect("sim exchange lock poisoned");
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let venue_id = guard.config.venue_id.clone();
             let open = guard
                 .orders_by_client
@@ -1230,7 +1230,7 @@ impl ExecutionVenue for SimulatedExchange {
     ) -> BoxFuture<'_, Result<VenueBalanceSnapshot, CoreError>> {
         let account_id = account_id.to_string();
         Box::pin(async move {
-            let guard = self.state.lock().expect("sim exchange lock poisoned");
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let acct = guard.accounts.get(&account_id).cloned().unwrap_or_default();
             Ok(VenueBalanceSnapshot {
                 venue_id: guard.config.venue_id.clone(),
@@ -1249,7 +1249,7 @@ impl ExecutionVenue for SimulatedExchange {
     ) -> BoxFuture<'_, Result<Vec<VenuePositionSnapshot>, CoreError>> {
         let account_id = account_id.to_string();
         Box::pin(async move {
-            let guard = self.state.lock().expect("sim exchange lock poisoned");
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let venue_id = guard.config.venue_id.clone();
             let now = guard.clock_ms;
             let positions = guard
@@ -1280,7 +1280,7 @@ impl ExecutionVenue for SimulatedExchange {
     ) -> BoxFuture<'_, Result<Vec<ExecutionReport>, CoreError>> {
         let account_id = account_id.to_string();
         Box::pin(async move {
-            let guard = self.state.lock().expect("sim exchange lock poisoned");
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let reports = guard
                 .reports_by_account
                 .get(&account_id)
@@ -1296,7 +1296,7 @@ impl ExecutionVenue for SimulatedExchange {
     ) -> BoxFuture<'_, Result<VenueReconcileSnapshot, CoreError>> {
         let account_id = account_id.to_string();
         Box::pin(async move {
-            let guard = self.state.lock().expect("sim exchange lock poisoned");
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
             let venue_id = guard.config.venue_id.clone();
             let now = guard.clock_ms;
             let open_orders = guard

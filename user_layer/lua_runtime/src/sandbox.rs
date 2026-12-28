@@ -88,7 +88,7 @@ impl PoisonHandle {
     /// same way.
     pub fn poison(&self, cause: String) {
         self.flag.store(true, Ordering::SeqCst);
-        let mut slot = self.alert.lock().expect("poison alert mutex");
+        let mut slot = self.alert.lock().unwrap_or_else(|p| p.into_inner());
         if slot.is_none() {
             *slot = Some(cause);
         }
@@ -101,12 +101,12 @@ impl PoisonHandle {
     /// Drain the one-shot alert (None = nothing new). The flag stays set —
     /// draining the MESSAGE never re-enables the strategy.
     pub fn take_alert(&self) -> Option<String> {
-        self.alert.lock().expect("poison alert mutex").take()
+        self.alert.lock().unwrap_or_else(|p| p.into_inner()).take()
     }
 
     /// Peek without draining (diagnostics).
     pub fn alert(&self) -> Option<String> {
-        self.alert.lock().expect("poison alert mutex").clone()
+        self.alert.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
 

@@ -234,20 +234,15 @@ impl PositionDb {
         if self
             .last_saved
             .lock()
-            .unwrap()
+            .unwrap_or_else(|p| p.into_inner())
             .as_deref()
             .is_some_and(|last| last == buf.as_str())
         {
             return;
         }
-        // #463: the write is atomic (temp + fsync + rename) AND mirrors the
-        // last GOOD generation into `positions.bak` — the snapshot the loader
-        // falls back to when the canonical file is unreadable. The position
-        // book is the one file whose silent loss means unmanaged inventory, so
-        // it carries a backup.
         if crate::jsonl::rewrite_atomic(&self.path, buf.as_bytes()) {
             let _ = std::fs::copy(&self.path, self.path.with_extension("bak"));
-            *self.last_saved.lock().unwrap() = Some(buf);
+            *self.last_saved.lock().unwrap_or_else(|p| p.into_inner()) = Some(buf);
         } else {
             tracing::warn!(
                 path = %self.path.display(),

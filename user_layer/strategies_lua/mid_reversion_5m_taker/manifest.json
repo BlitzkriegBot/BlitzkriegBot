@@ -1,11 +1,11 @@
 {
   "name": "mid_reversion_5m_taker",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "33a249e31f93f16572a0217a386cac69795ce13eed150d611b0c7d9317c90ee8",
+  "sha256": "4887d5502f5fc16030b42d779a8d31cb88aa24b9fb60955a4798a830730ff19d",
   "author": "BlitzkriegBot",
-  "description": "[High-Vol Chop Mid-Band (70-255s Left)] Confirmed-rebound 0%-fee Maker buying 0.34-0.46 chop overshoots with alt-beta scaling and BTC rebound confirmation (1 fill/round), paired with 0%-fee A+B < 1.00 profit-hedge merge and breakout thesis-death exit.",
+  "description": "[High-Vol Chop Mid-Band (70-255s Left)] Zero-lag :RAW spot confirmed-rebound 0%-fee Maker buying 0.34-0.46 chop overshoots with L2 OBI/pair-sum/vol60/MAD shields (1 fill/round), paired with 0%-fee A+B < 1.00 profit-hedge merge and :RAW breakout thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -61,6 +61,30 @@
       "default": "3.0",
       "min": "-20.0",
       "max": "15.0"
+    },
+    "max_vol60_bps": {
+      "type": "decimal",
+      "default": "25.0",
+      "min": "10.0",
+      "max": "200.0"
+    },
+    "max_book_mad": {
+      "type": "decimal",
+      "default": "0.032",
+      "min": "0.010",
+      "max": "0.200"
+    },
+    "min_obi": {
+      "type": "decimal",
+      "default": "-0.35",
+      "min": "-0.95",
+      "max": "0.50"
+    },
+    "max_pair_sum": {
+      "type": "decimal",
+      "default": "1.04",
+      "min": "1.00",
+      "max": "1.15"
     },
     "alt_scale": {
       "type": "decimal",

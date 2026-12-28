@@ -26,6 +26,7 @@ pub use blitzkrieg_bk_contract::net;
 pub use blitzkrieg_bk_contract::notify;
 pub use blitzkrieg_bk_contract::plugin;
 pub use blitzkrieg_bk_contract::risk_api;
+pub use blitzkrieg_bk_contract::risk_decision;
 pub use blitzkrieg_bk_contract::saas;
 pub use blitzkrieg_bk_contract::strategy_api;
 pub use blitzkrieg_bk_contract::tenant;

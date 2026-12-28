@@ -767,6 +767,10 @@ impl Core {
                         client_order_id: Some(oid),
                         venue_order_id: None,
                         trade_id: None,
+                        decision_id: None,
+                        audit_correlation_id: None,
+                        decision_priority: None,
+                        exit_risk_state: None,
                     });
                 }
                 Err(e) => {
@@ -798,6 +802,10 @@ impl Core {
                             client_order_id: None,
                             venue_order_id: None,
                             trade_id: None,
+                            decision_id: None,
+                            audit_correlation_id: None,
+                            decision_priority: None,
+                            exit_risk_state: None,
                         });
                     self.emit_error(e);
                 }

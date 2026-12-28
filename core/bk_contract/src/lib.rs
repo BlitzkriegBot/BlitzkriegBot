@@ -28,6 +28,7 @@ pub mod net;
 pub mod notify;
 pub mod plugin;
 pub mod risk_api;
+pub mod risk_decision;
 pub mod saas;
 pub mod strategy_api;
 pub mod tenant;

@@ -1114,6 +1114,7 @@ mod tests {
 /// / `account_exit_policy`). `None` = the env fallback the tests run under.
 pub mod account_store;
 pub mod bulkhead;
+pub mod hard_kernel;
 pub mod limits;
 pub mod physics;
 pub mod rejection_log;

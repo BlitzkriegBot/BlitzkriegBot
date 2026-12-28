@@ -89,6 +89,18 @@ pub struct ExitAuditRecord {
     pub venue_order_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trade_id: Option<String>,
+    /// Optional SDARE `RiskDecision.decision_id` that initiated or influenced this exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<String>,
+    /// Optional cross-layer audit correlation ID linking RiskDecision, HardRiskKernel, and ExitExecutionController.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_correlation_id: Option<String>,
+    /// Optional arbitrated `RiskPriority` (e.g. `p0_kill_switch`, `p1_mandatory_exit`, `p2_thesis_death`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_priority: Option<String>,
+    /// Optional explicit P0-3 `ExitRiskState` (`exit_pending`, `partially_exiting`, `exit_blocked`, `reconciliation_required`, `exit_completed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_risk_state: Option<String>,
 }
 
 /// Durable exit audit sink routing writes through `crate::store::audit_journal`
@@ -167,6 +179,10 @@ impl ExitAuditLogger {
             execution_latency = ?rec.execution_latency,
             realized_slippage = ?rec.realized_slippage,
             terminal_status = ?rec.terminal_status,
+            decision_id = ?rec.decision_id,
+            audit_correlation_id = ?rec.audit_correlation_id,
+            decision_priority = ?rec.decision_priority,
+            exit_risk_state = ?rec.exit_risk_state,
             "exit_audit_event"
         );
         if let Some(path) = &self.path {
@@ -253,6 +269,10 @@ mod tests {
                 client_order_id: Some(format!("cid-{i}")),
                 venue_order_id: None,
                 trade_id: None,
+                decision_id: None,
+                audit_correlation_id: None,
+                decision_priority: None,
+                exit_risk_state: None,
             });
         }
 
@@ -283,6 +303,52 @@ mod tests {
         ] {
             assert!(v.get(field).is_some(), "missing mandatory field `{field}`");
         }
+        // Optional SDARE correlation fields are omitted when None to keep legacy JSONL compact.
+        assert!(v.get("decision_id").is_none());
+        assert!(v.get("audit_correlation_id").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exit_audit_record_backward_compat_and_sdare_correlation_roundtrip() {
+        let legacy_json = serde_json::json!({
+            "exit_intent_id": "exit-legacy-1",
+            "position_id": "pos-1",
+            "account_id": "acct-1",
+            "venue_id": "polymarket",
+            "instrument_id": "tok-up",
+            "event_kind": "triggered",
+            "event_ts_ms": 1000,
+            "trigger_reason": "StopLoss",
+            "trigger_timestamp": 1000,
+            "observed_price": "0.25",
+            "requested_quantity": "71",
+            "executable_depth": "67",
+            "submitted_quantity": "67",
+            "filled_quantity": "0",
+            "remaining_quantity": "71",
+            "average_fill_price": null,
+            "rejection_reason": null,
+            "escalation_count": 0,
+            "execution_latency": 0,
+            "realized_slippage": null,
+            "terminal_status": "in_progress"
+        });
+        let mut rec: ExitAuditRecord =
+            serde_json::from_value(legacy_json).expect("legacy JSON must deserialize cleanly");
+        assert_eq!(rec.decision_id, None);
+        assert_eq!(rec.audit_correlation_id, None);
+        assert_eq!(rec.decision_priority, None);
+        assert_eq!(rec.exit_risk_state, None);
+
+        rec.decision_id = Some("dec-sdare-001".into());
+        rec.audit_correlation_id = Some("corr-sdare-001".into());
+        rec.decision_priority = Some("p1_mandatory_exit".into());
+        rec.exit_risk_state = Some("partially_exiting".into());
+
+        let encoded = serde_json::to_string(&rec).expect("serialize correlated record");
+        let decoded: ExitAuditRecord =
+            serde_json::from_str(&encoded).expect("deserialize correlated record");
+        assert_eq!(decoded, rec);
     }
 }

@@ -267,6 +267,10 @@ impl ActiveExitPlan {
             client_order_id,
             venue_order_id,
             trade_id,
+            decision_id: None,
+            audit_correlation_id: None,
+            decision_priority: None,
+            exit_risk_state: None,
         }
     }
 }

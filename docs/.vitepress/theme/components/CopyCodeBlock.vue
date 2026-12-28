@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 
 const props = defineProps<{
   code: string
@@ -7,6 +7,10 @@ const props = defineProps<{
 
 const copied = ref(false)
 let timer: ReturnType<typeof setTimeout> | null = null
+
+onBeforeUnmount(() => {
+  if (timer) clearTimeout(timer)
+})
 
 async function copy() {
   try {
@@ -41,6 +45,7 @@ async function copy() {
       class="bb-copy-btn"
       :class="{ 'is-copied': copied }"
       :aria-label="copied ? '已复制命令' : '复制命令'"
+      aria-live="polite"
       @click="copy"
     >
       <svg
@@ -98,31 +103,31 @@ async function copy() {
   height: 30px;
   padding: 0 11px;
   border-radius: 8px;
-  border: 1px solid var(--bb-glass-edge);
-  background-color: var(--bb-menu-bg);
+  border: 1px solid var(--vp-c-border);
+  background-color: var(--vp-c-bg-elv);
   color: var(--vp-c-text-2);
   font-size: 12px;
   font-weight: 550;
   line-height: 1;
   cursor: pointer;
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
-  backdrop-filter: blur(12px) saturate(140%);
   transition:
     color 0.18s ease,
     border-color 0.18s ease,
-    background-color 0.18s ease,
-    box-shadow 0.18s ease;
+    background-color 0.18s ease;
 }
 
 .bb-copy-btn:hover {
   color: var(--vp-c-text-1);
-  border-color: color-mix(in oklab, var(--vp-c-brand-1) 45%, var(--bb-glass-edge));
-  background-color: var(--bb-panel);
+  border-color: color-mix(in oklab, var(--vp-c-brand-1) 45%, var(--vp-c-border));
+}
+
+.bb-copy-btn:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
 }
 
 .bb-copy-btn.is-copied {
   color: var(--vp-c-brand-1);
-  border-color: color-mix(in oklab, var(--vp-c-brand-1) 55%, var(--bb-glass-edge));
-  box-shadow: var(--bb-glow);
+  border-color: color-mix(in oklab, var(--vp-c-brand-1) 55%, var(--vp-c-border));
 }
 </style>

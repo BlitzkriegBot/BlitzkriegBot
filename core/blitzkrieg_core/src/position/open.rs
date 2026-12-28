@@ -61,11 +61,11 @@ impl PositionManager {
         position_id: &str,
         thesis: blitzkrieg_market_api::thesis::EntryThesisSnapshot,
     ) -> bool {
-        if let Some(pos) = self.open.iter_mut().find(|p| p.id == position_id) {
-            if pos.entry_thesis.is_none() {
-                pos.entry_thesis = Some(thesis);
-                return true;
-            }
+        if let Some(pos) = self.open.iter_mut().find(|p| p.id == position_id)
+            && pos.entry_thesis.is_none()
+        {
+            pos.entry_thesis = Some(thesis);
+            return true;
         }
         false
     }

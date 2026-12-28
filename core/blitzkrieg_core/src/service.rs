@@ -512,6 +512,10 @@ pub struct Core {
     pub(crate) unified_audit: crate::unified_kernel::audit_log::ExecutionAuditLogger,
     /// Permanent exit decision & execution audit trail (`tracing` + optional JSONL).
     pub(crate) exit_audit: crate::unified_kernel::exit_audit::ExitAuditLogger,
+    /// SDARE Layer 1 deterministic Hard Risk Kernel (mode-agnostic, direct-to-Live).
+    pub(crate) hard_risk_kernel: crate::risk::hard_kernel::HardRiskKernel,
+    /// SDARE Layer 3 event-driven liquidity-aware partial Exit Execution Controller.
+    pub(crate) exit_controller: crate::unified_kernel::exit_controller::ExitExecutionController,
     /// Settlement + redemption book (issue #175): which positions a market
     /// resolution has settled (durable, so a second round cannot re-book them),
     /// and the claims whose collateral is still on-chain. In dry mode the core
@@ -970,6 +974,30 @@ impl Core {
     /// Access the permanent exit decision & execution audit logger.
     pub fn exit_audit_logger(&self) -> &crate::unified_kernel::exit_audit::ExitAuditLogger {
         &self.exit_audit
+    }
+
+    /// Access the SDARE Layer 1 deterministic Hard Risk Kernel.
+    pub fn hard_risk_kernel(&self) -> &crate::risk::hard_kernel::HardRiskKernel {
+        &self.hard_risk_kernel
+    }
+
+    /// Mutable access to the SDARE Layer 1 Hard Risk Kernel.
+    pub fn hard_risk_kernel_mut(&mut self) -> &mut crate::risk::hard_kernel::HardRiskKernel {
+        &mut self.hard_risk_kernel
+    }
+
+    /// Access the SDARE Layer 3 Exit Execution Controller.
+    pub fn exit_controller(
+        &self,
+    ) -> &crate::unified_kernel::exit_controller::ExitExecutionController {
+        &self.exit_controller
+    }
+
+    /// Mutable access to the SDARE Layer 3 Exit Execution Controller.
+    pub fn exit_controller_mut(
+        &mut self,
+    ) -> &mut crate::unified_kernel::exit_controller::ExitExecutionController {
+        &mut self.exit_controller
     }
 
     /// Physical execution transport label for unified execution audit records.

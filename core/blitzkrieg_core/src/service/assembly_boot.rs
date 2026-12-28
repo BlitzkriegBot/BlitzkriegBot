@@ -983,6 +983,11 @@ impl Core {
             .as_deref()
             .map(crate::unified_kernel::exit_audit::ExitAuditLogger::with_jsonl_path)
             .unwrap_or_else(crate::unified_kernel::exit_audit::ExitAuditLogger::tracing_only);
+        let hard_risk_kernel = crate::risk::hard_kernel::HardRiskKernel::default();
+        let exit_controller = crate::unified_kernel::exit_controller::ExitExecutionController::new(
+            crate::unified_kernel::exit_controller::ExitControllerConfig::default(),
+            exit_audit.clone(),
+        );
         let policies = KernelPolicies::from_config(&config);
         let mut core = Self {
             policies,
@@ -1113,6 +1118,8 @@ impl Core {
             },
             unified_audit,
             exit_audit,
+            hard_risk_kernel,
+            exit_controller,
             settlement,
             receivable_warned_age_ms: 0,
             archive_recording_last: true,

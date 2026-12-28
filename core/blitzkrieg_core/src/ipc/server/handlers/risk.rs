@@ -173,6 +173,7 @@ pub(crate) async fn handle_risk(
                     .unwrap_or(c.config().max_shares),
             );
             doc.persistence_fault = Some(c.persistence_fault_view(&target_account));
+            doc.sdare = Some(c.sdare_status_view(20));
             if let Some(vars) = &file {
                 crate::cockpit::overlay_risk_limits(vars, &mut doc.exit, &mut doc.account);
             }

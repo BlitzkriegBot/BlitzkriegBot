@@ -45,6 +45,11 @@ pub struct RiskLimitsResult {
     /// frozen wire golden byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persistence_fault: Option<PersistenceFaultView>,
+    /// SDARE 1.0 Two-World status view (open exit exposures, Thesis health,
+    /// recent decision arbitrations, and P0-4 4-group counterfactual attribution).
+    /// Additive optional field — omitted when `None` so frozen goldens stay identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdare: Option<crate::risk::adaptive_engine::SdareStatusView>,
 }
 
 /// #277: per-account persistence durability status exposed by `risk.limits`.
@@ -129,6 +134,7 @@ impl RiskLimitsResult {
             min_shares: None,
             max_shares: None,
             persistence_fault: None,
+            sdare: None,
         }
     }
 }

@@ -293,12 +293,23 @@ Or use a pre-built release archive (the `webui/` dir ships next to the binary).\
     /// cleanly instead of panicking.
     fn spawn_conn(this: WebServer, mut stream: TcpStream) {
         use std::sync::atomic::Ordering;
-        let acquired = this
-            .active_conns
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < Self::MAX_CONCURRENT_CONNS).then_some(n + 1)
-            })
-            .is_ok();
+        let acquired = {
+            let mut cur = this.active_conns.load(Ordering::Acquire);
+            loop {
+                if cur >= Self::MAX_CONCURRENT_CONNS {
+                    break false;
+                }
+                match this.active_conns.compare_exchange_weak(
+                    cur,
+                    cur + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break true,
+                    Err(next) => cur = next,
+                }
+            }
+        };
         if !acquired {
             let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(1)));
             let _ = stream.write_all(

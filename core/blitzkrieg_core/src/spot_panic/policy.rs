@@ -100,7 +100,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "obi_pressure_5m_maker",
             "obi_pressure_5m_passive_maker",
             "ask_exhaustion_5m_maker",
-            "btc_vol_breakout_5m_taker",
             "mid_reversion_5m_taker",
             "thin_book_spread_5m_maker",
         ],
@@ -143,14 +142,15 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
 
 /// Volatile-native OBI and verified drift/breakout engines permitted when
 /// `high_vol_gated` is active (risk-scaled by `HIGH_VOL_WEIGHT_CAP`).
+/// Excludes high-entry-price binary breakouts (`btc_vol_breakout_5m_taker`,
+/// `mined_panic_flight_winner_g1_1`) whose asymmetric payoff bleeds under
+/// elevated 5m whipsaw volatility.
 pub const HIGH_VOL_ALLOWED_STRATEGIES: &[&str] = &[
     "obi_pressure_5m_maker",
     "obi_pressure_5m_passive_maker",
     "obi_velocity_5m_maker",
     "elevated_vol_breakout_maker",
-    "mined_panic_flight_winner_g1_1",
     "sol_xrp_late_confirm_taker",
-    "btc_vol_breakout_5m_taker",
     "thin_book_spread_5m_maker",
 ];
 
@@ -176,14 +176,13 @@ pub fn pattern_size_weight(pattern: MarketPattern, high_vol_gated: bool) -> Deci
 /// blind walk-forward and L2 replay correlation & drawdown matrix:
 /// - `late_spot_drift`: `0.65x`
 /// - `spot_pm_lead_lag`: `0.60x`
-/// - `early_impulse_5m_taker`: `0.55x` (early-round 155-235s variance throttle)
+/// - `early_impulse_5m_taker`: `1.00x` (primary positive-EV L2 alpha sleeve)
 /// - `mid_reversion_5m_taker`: `0.25x` (strictly ChopWhipsaw contrarian taker;
 ///   throttled to contain quadratic mid-band taker fee drag and stop-loss tails)
 pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
     match strategy {
         "spot_pm_lead_lag" => dec!(0.60),
         "late_spot_drift" => dec!(0.65),
-        "early_impulse_5m_taker" => dec!(0.55),
         "sol_xrp_conviction_drift" => dec!(0.50),
         "mid_reversion_5m_taker" => dec!(0.25),
         _ => Decimal::ONE,
@@ -396,7 +395,7 @@ mod tests {
         );
         assert_eq!(
             orthogonal_strategy_weight("early_impulse_5m_taker"),
-            dec!(0.55)
+            Decimal::ONE
         );
         assert_eq!(
             orthogonal_strategy_weight("obi_pressure_5m_maker"),
@@ -443,11 +442,15 @@ mod tests {
                 MarketPattern::VolSqueeze,
                 false
             ));
-            assert!(strategy_allowed_in_pattern(
+            let high_vol_expected = matches!(
                 s,
-                MarketPattern::Trending,
-                true
-            ));
+                "elevated_vol_breakout_maker" | "sol_xrp_late_confirm_taker"
+            );
+            assert_eq!(
+                strategy_allowed_in_pattern(s, MarketPattern::Trending, true),
+                high_vol_expected,
+                "unexpected high_vol_gated admission for `{s}`"
+            );
             assert!(
                 guard
                     .blocks_smart_route_entry_price(dec!(0.86), s)
@@ -455,6 +458,11 @@ mod tests {
                 "verified strategy `{s}` must not be blocked at 0.86 by 0.65 cap"
             );
         }
+        assert!(!strategy_allowed_in_pattern(
+            "btc_vol_breakout_5m_taker",
+            MarketPattern::ChopWhipsaw,
+            false
+        ));
 
         let early = "early_impulse_5m_taker";
         assert!(SpotPanicGuard::is_canonical_managed_strategy(early));

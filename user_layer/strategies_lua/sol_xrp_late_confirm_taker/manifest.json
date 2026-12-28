@@ -32,7 +32,7 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "9.0",
+      "default": "10.0",
       "min": "0.0",
       "max": "80.0"
     },
@@ -92,7 +92,7 @@
     },
     "bs_min_edge": {
       "type": "decimal",
-      "default": "0.01",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.30"
     },

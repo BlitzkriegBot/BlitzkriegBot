@@ -1116,6 +1116,7 @@ pub mod account_store;
 pub mod adaptive_engine;
 pub mod adaptive_profit;
 pub mod bulkhead;
+pub mod counterfactual;
 pub mod hard_kernel;
 pub mod limits;
 pub mod physics;

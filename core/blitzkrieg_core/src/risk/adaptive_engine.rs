@@ -12,6 +12,7 @@
 use crate::risk::adaptive_profit::{
     AdaptiveProfitConfig, AdaptiveProfitProtection, ProfitProtectionInput,
 };
+use crate::risk::counterfactual::{CounterfactualExitEvaluator, CounterfactualReport};
 use crate::risk::hard_kernel::{
     AdaptiveControlMode, DecisionAuditEntry, DecisionDisposition, HardRiskKernel, HardRiskSnapshot,
     KernelArbitrationResult,
@@ -61,6 +62,7 @@ pub struct OpenExitExposureView {
 pub struct AdaptiveRiskEngine {
     thesis_detector: ThesisDeathDetector,
     profit_protector: AdaptiveProfitProtection,
+    counterfactual: CounterfactualExitEvaluator,
     position_snapshots: HashMap<String, PositionAdaptiveSnapshot>,
 }
 
@@ -69,8 +71,17 @@ impl AdaptiveRiskEngine {
         Self {
             thesis_detector: ThesisDeathDetector::new(thesis_config),
             profit_protector: AdaptiveProfitProtection::new(profit_config),
+            counterfactual: CounterfactualExitEvaluator::default(),
             position_snapshots: HashMap::new(),
         }
+    }
+
+    pub fn counterfactual(&self) -> &CounterfactualExitEvaluator {
+        &self.counterfactual
+    }
+
+    pub fn counterfactual_mut(&mut self) -> &mut CounterfactualExitEvaluator {
+        &mut self.counterfactual
     }
 
     pub fn thesis_detector(&self) -> &ThesisDeathDetector {
@@ -231,6 +242,7 @@ impl AdaptiveRiskEngine {
             open_exit_exposures,
             active_positions: self.position_snapshots(),
             recent_decisions,
+            counterfactual: self.counterfactual.report(),
         }
     }
 }
@@ -243,6 +255,7 @@ pub struct SdareStatusView {
     pub open_exit_exposures: Vec<OpenExitExposureView>,
     pub active_positions: Vec<PositionAdaptiveSnapshot>,
     pub recent_decisions: Vec<DecisionAuditEntry>,
+    pub counterfactual: CounterfactualReport,
 }
 
 #[cfg(test)]

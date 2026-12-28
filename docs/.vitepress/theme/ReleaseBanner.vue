@@ -64,7 +64,11 @@ function dismiss() {
       <span>BlitzkriegBot v{{ release.version }} 已经发布</span>
       <span v-if="release.changes != null && release.changes > 0">，超过{{ release.changes }}+改动！</span>
     </p>
-    <a class="bb-release-link no-icon" :href="release.url" target="_blank" rel="noreferrer">立即获取 &gt;</a>
-    <button class="bb-release-close" type="button" aria-label="关闭版本公告" @click="dismiss">×</button>
+    <a class="bb-release-link no-icon" :href="release.url" target="_blank" rel="noreferrer">
+      查看更新 <span aria-hidden="true">→</span>
+    </a>
+    <button class="bb-release-close" type="button" aria-label="关闭版本公告" @click="dismiss">
+      <span aria-hidden="true">×</span>
+    </button>
   </div>
 </template>

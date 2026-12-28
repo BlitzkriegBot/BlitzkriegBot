@@ -29,6 +29,7 @@ import EmptyState from '@/components/ui/empty/EmptyState.vue'
 import EquityCurve from '@/components/charts/EquityCurve.vue'
 import RejectionChart from '@/components/charts/RejectionChart.vue'
 import RollingNumber from '@/components/ui/roll/RollingNumber.vue'
+import ConfirmDialog from '@/components/ui/confirm/ConfirmDialog.vue'
 
 const store = usePanelStore()
 
@@ -58,20 +59,33 @@ const activeAccountEnabledStrategyCount = computed(() =>
 const clearingId = ref<string | null>(null)
 const clearMsg = ref<string | null>(null)
 const clearErr = ref<string | null>(null)
+const clearConfirmId = ref<string | null>(null)
+const clearConfirmOpen = computed({
+  get: () => clearConfirmId.value !== null,
+  set: (v: boolean) => {
+    if (!v && !clearingId.value) clearConfirmId.value = null
+  },
+})
 
-async function clearExpiredPosition(positionId: string): Promise<void> {
+function askClearExpiredPosition(positionId: string): void {
   if (clearingId.value) return
-  if (!confirm(`清除持仓 ${positionId}？仅限已过期且裁决永远等不到的市场；按兜底价平账（不建赎回申索），并写 manual-ops 审计。`)) {
-    return
-  }
+  clearErr.value = null
+  clearConfirmId.value = positionId
+}
+
+async function clearExpiredPosition(): Promise<void> {
+  const positionId = clearConfirmId.value
+  if (!positionId || clearingId.value) return
   clearingId.value = positionId
   clearMsg.value = null
   clearErr.value = null
   try {
     const r = await api.forceClosePosition({ positionId })
+    clearConfirmId.value = null
     clearMsg.value = `已清除 ${r.positionId}（平账价 ${Number(r.price).toFixed(3)}，审计已写）`
     await store.refresh()
   } catch (e) {
+    clearConfirmId.value = null
     clearErr.value = e instanceof Error ? e.message : String(e)
   } finally {
     clearingId.value = null
@@ -645,10 +659,11 @@ const needsStrategyHint = computed(() => {
                        按钮只做确认。 -->
                   <button
                     v-if="(p.remainingSec ?? 1) <= 0"
-                    class="text-[11.5px] font-medium text-down underline decoration-dotted decoration-line underline-offset-2 transition-colors hover:opacity-80 disabled:opacity-40"
+                    type="button"
+                    class="rounded px-1 text-[11.5px] font-medium text-down underline decoration-dotted decoration-line underline-offset-2 transition-colors hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-down/60 disabled:opacity-40"
                     :disabled="clearingId !== null"
                     :title="`清除 ${p.id}（已过期且裁决未到，按兜底价平账并写审计）`"
-                    @click="clearExpiredPosition(p.id)"
+                    @click="askClearExpiredPosition(p.id)"
                   >
                     {{ clearingId === p.id ? '清除中…' : '清除' }}
                   </button>
@@ -664,6 +679,17 @@ const needsStrategyHint = computed(() => {
         <EmptyState v-else text="无持仓" hint="启用策略后，成交平仓即出现在这里。" compact />
       </Card>
     </div>
+
+    <ConfirmDialog
+      v-model:open="clearConfirmOpen"
+      title="清除已过期持仓"
+      :body="`确认清除持仓 ${clearConfirmId ?? ''}？仅限已过期且裁决永远等不到的市场；将按兜底价平账（不建赎回申索），并写入 manual-ops 审计。`"
+      confirm-label="确认清除"
+      cancel-label="取消"
+      :destructive="true"
+      :busy="clearingId !== null"
+      @confirm="clearExpiredPosition"
+    />
 
   </template>
 

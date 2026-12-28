@@ -254,10 +254,11 @@ onMounted(() => {
       </div>
 
       <!-- nav: 6 个平铺短标签（组的叶子在页内 tab 上，导航条无二级控件）-->
-      <nav class="mx-auto hidden shrink-0 items-center gap-2 md:flex">
+      <nav aria-label="主导航" class="mx-auto hidden shrink-0 items-center gap-2 md:flex">
         <SegmentedControl
           :model-value="activeGroup?.id ?? tab"
           :segments="topSegments"
+          aria-label="主导航"
           @update:model-value="onTopNav"
         />
       </nav>
@@ -267,6 +268,7 @@ onMounted(() => {
         <span class="hidden items-center gap-2 rounded-full border border-line bg-panel-2 px-2.5 py-1 lg:flex">
           <span
             class="pulse-dot size-1.5 rounded-full"
+            aria-hidden="true"
             :style="{ background: store.connected ? 'var(--up)' : 'var(--down)' }"
           />
           <span class="text-[11.5px] font-semibold" :class="store.connected ? 'text-up' : 'text-down'">
@@ -279,33 +281,53 @@ onMounted(() => {
              全量重拉，无需各页另挂监听。 -->
         <AccountSwitcher />
         <span class="hidden items-center gap-1.5 text-[11.5px] text-faint-fg xl:flex">
-          <Radio class="size-3.5" />
+          <Radio class="size-3.5" aria-hidden="true" />
           <span class="num">{{ clockTime(now.getTime()) }}</span>
-          <span class="opacity-50">·</span>
+          <span class="opacity-50" aria-hidden="true">·</span>
           <span>更新 {{ updatedAt }}</span>
         </span>
 
-        <Button variant="ghost" size="icon-sm" :title="sound ? '关闭提示音' : '开启提示音'" @click="toggleSound">
-          <Bell v-if="sound" />
-          <BellOff v-else class="opacity-60" />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :title="sound ? '关闭提示音' : '开启提示音'"
+          :aria-label="sound ? '关闭提示音' : '开启提示音'"
+          :aria-pressed="sound"
+          @click="toggleSound"
+        >
+          <Bell v-if="sound" aria-hidden="true" />
+          <BellOff v-else class="opacity-60" aria-hidden="true" />
         </Button>
-        <Button variant="ghost" size="icon-sm" :title="themeTitle" @click="cycleTheme">
-          <SunMoon v-if="theme === 'system'" />
-          <Sun v-else-if="isDark" />
-          <Moon v-else />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :title="themeTitle"
+          :aria-label="themeTitle"
+          @click="cycleTheme"
+        >
+          <SunMoon v-if="theme === 'system'" aria-hidden="true" />
+          <Sun v-else-if="isDark" aria-hidden="true" />
+          <Moon v-else aria-hidden="true" />
         </Button>
-        <Button variant="ghost" size="icon-sm" title="退出登录" @click="logout">
-          <LogOut />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          title="退出登录"
+          aria-label="退出登录"
+          @click="logout"
+        >
+          <LogOut aria-hidden="true" />
         </Button>
       </div>
     </header>
 
     <!-- compact nav for narrow viewports with smooth horizontal scroll and touch padding -->
-    <nav class="mx-auto mt-6 flex max-w-[1280px] justify-start overflow-x-auto px-4 no-scrollbar sm:mt-6 sm:justify-center sm:px-4 md:hidden">
+    <nav class="mx-auto mt-6 flex max-w-[1280px] justify-start overflow-x-auto px-4 no-scrollbar sm:mt-6 sm:justify-center sm:px-4 md:hidden" aria-label="主导航">
       <SegmentedControl
         :model-value="activeGroup?.id ?? tab"
         :segments="topSegments"
         size="sm"
+        aria-label="主导航"
         class="min-w-max"
         @update:model-value="onTopNav"
       />
@@ -356,8 +378,8 @@ onMounted(() => {
 
       <!-- 组内叶子是页内 tab（SettingsPage 的域切换模式）：内容上方一排页签，
            不在导航条上出现第二级控件；窄屏横向滚动不撑破页面宽度。 -->
-      <nav v-if="activeGroup" class="mb-4 overflow-x-auto no-scrollbar">
-        <SegmentedControl v-model="tab" :segments="activeGroup.children" class="min-w-max" />
+      <nav v-if="activeGroup" aria-label="分组子导航" class="mb-4 overflow-x-auto no-scrollbar">
+        <SegmentedControl v-model="tab" :segments="activeGroup.children" aria-label="分组子导航" class="min-w-max" />
       </nav>
       <component :is="activePage" />
       </div>

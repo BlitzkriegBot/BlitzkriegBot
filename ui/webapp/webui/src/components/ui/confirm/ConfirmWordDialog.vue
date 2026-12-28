@@ -5,9 +5,9 @@
  * 自由文本确认门，不是勾选框：必须逐字输入 `word`（如 RESET）按钮才解锁，
  * 误触不可能被归咎于双击。确认后 `confirm` 事件把执行权交回调用方 —— 弹层
  * 不做任何 IO，忙态/错误由调用方经 `busy` / `error` 注入，成功后由调用方
- * `open = false` 收起。
+ * `open = false` 收起；支持 Escape 取消。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { TriangleAlert } from 'lucide-vue-next'
 import Button from '@/components/ui/button/Button.vue'
 import Input from '@/components/ui/input/Input.vue'
@@ -36,19 +36,34 @@ const emit = defineEmits<{
 }>()
 
 const typed = ref('')
-watch(
-  () => props.open,
-  (v) => {
-    if (v) typed.value = ''
-  },
-)
 
 const armed = computed(() => typed.value === props.word)
-const label = computed(() => props.word)
 
 function close(): void {
   if (!props.busy) emit('update:open', false)
 }
+
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape' && props.open && !props.busy) {
+    e.preventDefault()
+    close()
+  }
+}
+
+watch(
+  () => props.open,
+  (v) => {
+    if (v) typed.value = ''
+    if (typeof document === 'undefined') return
+    if (v) document.addEventListener('keydown', onKeydown)
+    else document.removeEventListener('keydown', onKeydown)
+  },
+  { immediate: true },
+)
+
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') document.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>
@@ -56,30 +71,35 @@ function close(): void {
     <!-- 仅保留弹窗本体为交互触控区：禁用灰色遮罩点击关闭，避免误触丢失输入内容 -->
     <div
       v-if="open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
     >
-      <div class="w-full max-w-md rounded-lg border border-line bg-panel-solid shadow-lg">
-        <div class="flex items-center gap-2 border-b border-line px-4 py-3">
-          <TriangleAlert class="size-4 text-down" />
-          <h3 class="text-[13.5px] font-semibold">{{ title }}</h3>
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        :aria-label="title"
+        class="w-full max-w-md rounded-xl border border-line-strong bg-panel-solid shadow-[var(--shadow-2)]"
+      >
+        <div class="flex items-center gap-2 border-b border-line px-4 py-3.5">
+          <TriangleAlert class="size-4 shrink-0 text-down" aria-hidden="true" />
+          <h3 class="text-[14px] font-semibold">{{ title }}</h3>
         </div>
 
-        <div class="px-4 py-3">
-          <ul class="space-y-1 text-[12px] leading-snug text-muted-fg">
+        <div class="px-4 py-3.5">
+          <ul class="space-y-1.5 text-[12.5px] leading-relaxed text-muted-fg">
             <li v-for="(l, i) in lines" :key="i" class="flex gap-1.5">
-              <span class="text-down">·</span>
+              <span class="text-down" aria-hidden="true">·</span>
               <span>{{ l }}</span>
             </li>
           </ul>
 
-          <div class="mt-3">
+          <div class="mt-3.5">
             <label class="label-micro" for="confirm-word-input">
               输入 <span class="font-mono font-semibold text-down">{{ word }}</span> 以确认
             </label>
             <Input
               id="confirm-word-input"
               v-model="typed"
-              class="mt-1 font-mono"
+              class="mt-1.5 font-mono"
               :placeholder="word"
               autocomplete="off"
               spellcheck="false"
@@ -87,7 +107,7 @@ function close(): void {
             />
           </div>
 
-          <p v-if="error" class="mt-2 break-words text-[12px] text-down">{{ error }}</p>
+          <p v-if="error" role="alert" class="mt-2 break-words text-[12px] text-down">{{ error }}</p>
         </div>
 
         <div class="flex justify-end gap-2 border-t border-line px-4 py-3">

@@ -47,7 +47,7 @@ type AccountRow = PanelAccountRow
 
 const STATUS: Record<string, { label: string; tone: string }> = {
   active: { label: '正常', tone: 'var(--up)' },
-  read_only: { label: '只读', tone: 'var(--amber, #eab308)' },
+  read_only: { label: '只读', tone: 'var(--primary)' },
   frozen: { label: '冻结', tone: 'var(--down)' },
   suspended: { label: '风控暂停', tone: 'var(--down)' },
 }
@@ -495,35 +495,44 @@ onBeforeUnmount(() => {
 <template>
   <div ref="root" class="relative">
     <button
-      class="flex items-center gap-1.5 rounded-full border border-line bg-panel-2 px-2.5 py-1 text-[11.5px] font-semibold text-fg transition-colors hover:bg-panel-2/80"
+      type="button"
+      class="flex items-center gap-1.5 rounded-full border border-line bg-panel-2 px-2.5 py-1 text-[11.5px] font-semibold text-fg transition-colors hover:bg-panel-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
       :title="active ? `当前显示账户：${active}` : '账户'"
+      :aria-label="active ? `切换显示账户，当前：${active}` : '切换显示账户'"
+      :aria-expanded="open"
+      aria-haspopup="dialog"
       @click="toggle"
     >
-      <Wallet class="size-3.5" />
+      <Wallet class="size-3.5" aria-hidden="true" />
       <span class="num hidden lg:inline max-w-[70px] truncate lg:max-w-[120px]">{{ active || '账户' }}</span>
-      <ChevronDown class="size-3 opacity-60" :class="open ? 'rotate-180' : ''" />
+      <ChevronDown class="size-3 opacity-60 transition-transform" :class="open ? 'rotate-180' : ''" aria-hidden="true" />
     </button>
 
     <div
       v-if="open"
+      role="dialog"
+      aria-label="账户账本"
       class="fixed z-30 left-1/2 -translate-x-1/2 top-20 w-full max-w-[calc(100vw-16px)] rounded-xl border border-line bg-panel-solid p-2 shadow-lg sm:absolute sm:top-full sm:mt-2 sm:left-auto sm:-translate-x-0 sm:right-0 sm:w-96 sm:max-w-none"
     >
       <div class="mb-1 flex items-center justify-between px-2 py-1">
         <span class="label-micro">账户账本</span>
         <span class="flex items-center gap-1">
           <button
-            class="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold text-primary transition-colors hover:bg-primary/10"
+            type="button"
+            class="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-semibold text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
             title="添加账户：选交易所 + 填 API（绑定即启用）"
             @click.stop="addOpen = true"
           >
-            <Plus class="size-3" />添加账户
+            <Plus class="size-3" aria-hidden="true" />添加账户
           </button>
           <button
-            class="text-faint-fg transition-colors hover:text-fg"
+            type="button"
+            class="rounded p-0.5 text-faint-fg transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
             title="重新加载"
+            aria-label="重新加载账户列表"
             @click="refresh"
           >
-            <RefreshCw class="size-3.5" :class="loading ? 'animate-spin' : ''" />
+            <RefreshCw class="size-3.5" :class="loading ? 'animate-spin' : ''" aria-hidden="true" />
           </button>
         </span>
       </div>
@@ -536,47 +545,57 @@ onBeforeUnmount(() => {
         加载中…
       </p>
 
-      <button
+      <div
         v-for="a in rows"
         :key="a.id"
-        class="group flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left transition-colors hover:bg-panel-2 disabled:opacity-60"
-        :disabled="a.id === active || switching !== null"
-        @click="switchTo(a.id)"
+        class="group flex w-full items-start gap-2 rounded-lg px-2 py-2 text-left transition-colors hover:bg-panel-2"
+        :class="switching !== null && switching !== a.id ? 'opacity-60' : ''"
       >
         <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-          <Check v-if="a.id === active" class="size-3.5 text-up" />
+          <Check v-if="a.id === active" class="size-3.5 text-up" aria-hidden="true" />
         </span>
-        <span class="min-w-0 flex-1">
-          <span class="flex items-center gap-1.5">
-            <span class="num truncate text-[13px] font-semibold">{{ a.id }}</span>
-            <span
-              class="rounded-full px-1.5 py-px text-[10px] font-semibold"
-              :style="{ color: statusOf(a.status).tone, background: 'color-mix(in oklab, currentColor 12%, transparent)' }"
-            >{{ statusOf(a.status).label }}</span>
-            <span
-              class="rounded-full px-1.5 py-px text-[10px]"
-              :class="a.credentialsLoaded ? 'text-up' : 'text-faint-fg'"
-              :title="a.credentialsLoaded ? '凭证已从进程环境加载（§9.4：值永不出内核）' : '凭证未加载'"
-            >{{ a.credentialsLoaded ? '凭证已载' : '凭证未载' }}</span>
-          </span>
-          <span class="mt-0.5 flex items-center gap-3 text-[11.5px] text-faint-fg">
-            <span>余额 <span class="num text-fg">{{ money(a.balance) }}</span></span>
-            <span>可用 <span class="num text-fg">{{ money(a.available) }}</span></span>
-            <span>持仓 <span class="num">{{ a.openPositions }}</span></span>
-          </span>
-          <span class="mt-0.5 flex items-center gap-1.5 text-[11px]">
-            <Link2 class="size-3 shrink-0 text-faint-fg" />
+        <div class="min-w-0 flex-1">
+          <button
+            type="button"
+            class="block w-full rounded-md text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60 disabled:cursor-default"
+            :disabled="a.id === active || switching !== null"
+            :aria-current="a.id === active ? 'true' : undefined"
+            :aria-label="a.id === active ? `当前显示账户：${a.id}` : `切换到账户 ${a.id}`"
+            @click="switchTo(a.id)"
+          >
+            <span class="flex items-center gap-1.5">
+              <span class="num truncate text-[13px] font-semibold">{{ a.id }}</span>
+              <span
+                class="rounded-full px-1.5 py-px text-[10px] font-semibold"
+                :style="{ color: statusOf(a.status).tone, background: 'color-mix(in oklab, currentColor 12%, transparent)' }"
+              >{{ statusOf(a.status).label }}</span>
+              <span
+                class="rounded-full px-1.5 py-px text-[10px]"
+                :class="a.credentialsLoaded ? 'text-up' : 'text-faint-fg'"
+                :title="a.credentialsLoaded ? '凭证已从进程环境加载（§9.4：值永不出内核）' : '凭证未加载'"
+              >{{ a.credentialsLoaded ? '凭证已载' : '凭证未载' }}</span>
+            </span>
+            <span class="mt-0.5 flex items-center gap-3 text-[11.5px] text-faint-fg">
+              <span>余额 <span class="num text-fg">{{ money(a.balance) }}</span></span>
+              <span>可用 <span class="num text-fg">{{ money(a.available) }}</span></span>
+              <span>持仓 <span class="num">{{ a.openPositions }}</span></span>
+            </span>
+          </button>
+          <div class="mt-0.5 flex items-center gap-1.5 text-[11px]">
+            <Link2 class="size-3 shrink-0 text-faint-fg" aria-hidden="true" />
             <span
               class="min-w-0 flex-1 truncate"
               :class="a.venue ? 'text-fg' : 'text-faint-fg'"
               :title="a.venue ? `绑定交易所：${a.venue}（只能交易该 venue 的 token；绑定只在建户时设定）` : '未绑定（可交易任意交易所）'"
             >{{ venueLabel(a.venue) }}</span>
             <button
-              class="shrink-0 rounded px-1 text-[10.5px] text-faint-fg transition-colors hover:text-down"
+              type="button"
+              class="shrink-0 rounded p-0.5 text-[10.5px] text-faint-fg transition-colors hover:text-down focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-down/60"
               :title="`删除账户 ${a.id}（不可撤销；有持仓或最后一个账户时内核拒绝）`"
+              :aria-label="`删除账户 ${a.id}`"
               @click.stop="askRemove(a)"
-            ><Trash2 class="size-3" /></button>
-          </span>
+            ><Trash2 class="size-3" aria-hidden="true" /></button>
+          </div>
           <!-- 多账户扇出：交易开关 pill（关 = 拒开仓放平仓）+ 启用集只读行
                （启停唯一入口在策略页启用按钮 —— 分配编辑器退场） -->
           <span class="mt-1 flex items-center gap-1.5 text-[11px]">
@@ -631,10 +650,13 @@ onBeforeUnmount(() => {
             >{{ a.rounds && a.rounds.length ? a.rounds.map(roundsLabel).join('、') : '不限制（未声明）' }}</button>
             <button
               v-if="!roundsUnsupported(a)"
-              class="shrink-0 rounded px-1 text-[10.5px] text-faint-fg transition-colors hover:text-fg"
+              type="button"
+              class="shrink-0 rounded p-0.5 text-[10.5px] text-faint-fg transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
               :title="roundsOpenFor === a.id ? '收起周期集编辑' : '编辑该账户的轮次周期集'"
+              :aria-label="roundsOpenFor === a.id ? `收起账户 ${a.id} 的周期集编辑` : `编辑账户 ${a.id} 的轮次周期集`"
+              :aria-expanded="roundsOpenFor === a.id"
               @click.stop="toggleRoundsEditor(a)"
-            ><ChevronDown class="size-3 transition-transform" :class="roundsOpenFor === a.id ? 'rotate-180' : ''" /></button>
+            ><ChevronDown class="size-3 transition-transform" :class="roundsOpenFor === a.id ? 'rotate-180' : ''" aria-hidden="true" /></button>
           </span>
           <span
             v-if="roundsOpenFor === a.id && !roundsUnsupported(a)"
@@ -678,7 +700,7 @@ onBeforeUnmount(() => {
           </span>
           <!-- 交易币对白名单行（点击弹出复用组件 TradingAssetsDialog） -->
           <span class="mt-1 flex items-center gap-1.5 text-[11px]">
-            <Coins class="size-3 shrink-0 text-faint-fg" />
+            <Coins class="size-3 shrink-0 text-faint-fg" aria-hidden="true" />
             <span
               v-if="assetsUnsupported(a)"
               class="min-w-0 flex-1 truncate text-faint-fg"
@@ -692,7 +714,7 @@ onBeforeUnmount(() => {
               >{{ a.assets && a.assets.length ? a.assets.join('、') : '未选择币对' }}</span>
               <button
                 type="button"
-                class="shrink-0 rounded border border-line bg-panel-2 px-1.5 py-0.5 text-[10.5px] font-medium text-fg transition-colors hover:border-line-strong hover:bg-panel-solid"
+                class="shrink-0 rounded border border-line bg-panel-2 px-1.5 py-0.5 text-[10.5px] font-medium text-fg transition-colors hover:border-line-strong hover:bg-panel-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
                 title="弹窗配置该账户的交易币对"
                 @click.stop="openAssetsDialog(a)"
               >交易币对</button>
@@ -706,9 +728,9 @@ onBeforeUnmount(() => {
           <span v-if="a.statusReason" class="mt-0.5 block truncate text-[11px] text-down">
             {{ a.statusReason }}
           </span>
-        </span>
+        </div>
         <span v-if="switching === a.id" class="mt-1 text-[11px] text-faint-fg">切换中…</span>
-      </button>
+      </div>
 
       <p v-if="!loading && !rows.length && !error" class="px-2 py-1.5 text-[12px] text-faint-fg">
         账本为空（核心未就绪或账户簿未配置）。

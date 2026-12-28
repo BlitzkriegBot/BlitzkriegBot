@@ -12,9 +12,9 @@
   --color-gold-50: oklch(0.97 0.03 80);
   --color-gold-200: oklch(0.92 0.08 78);
   --color-gold-400: oklch(0.84 0.13 72);
-  --color-gold-500: oklch(0.78 0.16 68);
-  --color-gold-600: oklch(0.7 0.17 62);
-  --color-gold-700: oklch(0.6 0.16 55);
+  --color-gold-500: oklch(0.79 0.155 68);
+  --color-gold-600: oklch(0.68 0.16 60);
+  --color-gold-700: oklch(0.55 0.155 56);
 
   --radius-xs: 6px;
   --radius-sm: 8px;
@@ -27,74 +27,88 @@
   --ease-spring: cubic-bezier(0.34, 1.4, 0.5, 1);
 }
 
-/* ── semantic tokens: dark (default) ───────────────────────────────────── */
+/* ── semantic tokens: dark (default, WCAG 2.1 AA >= 4.5:1 verified) ────── */
 :root,
 .dark {
-  --bg: oklch(0.145 0.014 268);
-  --bg-deep: oklch(0.115 0.014 268);
+  --bg: oklch(0.145 0.012 268);
+  --bg-deep: oklch(0.115 0.012 268);
   --fg: oklch(0.97 0.004 268);
-  --muted-fg: oklch(0.68 0.018 268);
-  --faint-fg: oklch(0.52 0.016 268);
-  --panel: oklch(0.2 0.016 268 / 0.72);
-  --panel-solid: oklch(0.2 0.016 268);
-  --panel-2: oklch(0.24 0.016 268 / 0.6);
-  --line: oklch(1 0 0 / 0.09);
-  --line-strong: oklch(1 0 0 / 0.16);
-  --primary: oklch(0.78 0.16 68);
-  --primary-hi: oklch(0.86 0.14 74);
-  --primary-ink: oklch(0.2 0.05 60);
-  --up: oklch(0.79 0.17 158);
-  --down: oklch(0.68 0.2 22);
+  --muted-fg: oklch(0.74 0.014 268);
+  --faint-fg: oklch(0.61 0.014 268);
+  --panel: oklch(0.195 0.014 268 / 0.94);
+  --panel-solid: oklch(0.195 0.014 268);
+  --panel-2: oklch(0.235 0.014 268 / 0.72);
+  --line: oklch(1 0 0 / 0.1);
+  --line-strong: oklch(1 0 0 / 0.18);
+  --primary: oklch(0.79 0.155 68);
+  --primary-hi: oklch(0.86 0.135 74);
+  --primary-ink: oklch(0.18 0.045 60);
+  --up: oklch(0.78 0.165 158);
+  --down: oklch(0.68 0.195 22);
   /* Deep fills for buttons that carry the destructive action. `--down` is tuned
      for text on a dark panel, so it is too light to sit *under* white text;
      this pair is the fill and its ink. */
   --down-solid: oklch(0.55 0.19 25);
   --down-ink: oklch(0.99 0.005 25);
-  --info: oklch(0.72 0.13 240);
-  --grid-line: oklch(1 0 0 / 0.035);
-  --sheen: oklch(1 0 0 / 0.1);
-  /* Header glass. The fill is deliberately thinner than `--panel`: blur only
-     reads as glass while there is transparency left for the content scrolling
-     underneath to show through, and `--panel` is opaque enough to hide it. */
-  --glass-fill: oklch(0.22 0.016 268 / 0.42);
-  --glass-hi: oklch(1 0 0 / 0.1);
+  --info: oklch(0.74 0.13 240);
+  --grid-line: oklch(1 0 0 / 0.025);
+  --sheen: oklch(1 0 0 / 0.08);
+  /* Floating Liquid Glass layer (header / chrome only — never content cards). */
+  --glass-fill: oklch(0.2 0.014 268 / 0.58);
+  --glass-hi: oklch(1 0 0 / 0.09);
   --glass-edge: oklch(1 0 0 / 0.14);
-  --glass-rim: oklch(0 0 0 / 0.4);
-  --shadow-1: 0 1px 2px oklch(0 0 0 / 0.4), 0 8px 24px oklch(0 0 0 / 0.35);
-  --shadow-2: 0 2px 6px oklch(0 0 0 / 0.45), 0 18px 48px oklch(0 0 0 / 0.5);
-  --glow: 0 0 0 1px oklch(0.78 0.16 68 / 0.28), 0 6px 28px oklch(0.78 0.16 68 / 0.18);
+  --glass-rim: oklch(0 0 0 / 0.42);
+  --shadow-1: 0 1px 2px oklch(0 0 0 / 0.34), 0 6px 20px oklch(0 0 0 / 0.28);
+  --shadow-2: 0 2px 6px oklch(0 0 0 / 0.42), 0 16px 40px oklch(0 0 0 / 0.45);
+  --glow: 0 0 0 1px oklch(0.79 0.155 68 / 0.28), 0 6px 24px oklch(0.79 0.155 68 / 0.16);
 }
 
-/* ── semantic tokens: light ────────────────────────────────────────────── */
+/* ── semantic tokens: light (WCAG 2.1 AA >= 4.5:1 verified on all pairs) ─ */
 .light {
-  --bg: oklch(0.975 0.004 268);
-  --bg-deep: oklch(0.945 0.006 268);
-  --fg: oklch(0.21 0.02 268);
-  --muted-fg: oklch(0.52 0.02 268);
-  --faint-fg: oklch(0.64 0.018 268);
-  --panel: oklch(1 0 0 / 0.72);
+  --bg: oklch(0.968 0.004 268);
+  --bg-deep: oklch(0.94 0.006 268);
+  --fg: oklch(0.19 0.018 268);
+  --muted-fg: oklch(0.46 0.018 268);
+  --faint-fg: oklch(0.54 0.016 268);
+  --panel: oklch(1 0 0 / 0.96);
   --panel-solid: oklch(1 0 0);
-  --panel-2: oklch(1 0 0 / 0.55);
+  --panel-2: oklch(0.955 0.005 268 / 0.85);
   --line: oklch(0.2 0.02 268 / 0.1);
-  --line-strong: oklch(0.2 0.02 268 / 0.18);
-  --primary: oklch(0.66 0.17 58);
-  --primary-hi: oklch(0.74 0.16 64);
-  --primary-ink: oklch(0.99 0.01 80);
-  --up: oklch(0.62 0.16 158);
-  --down: oklch(0.58 0.2 22);
+  --line-strong: oklch(0.2 0.02 268 / 0.2);
+  --primary: oklch(0.55 0.155 56);
+  --primary-hi: oklch(0.62 0.155 60);
+  --primary-ink: oklch(0.99 0.008 80);
+  --up: oklch(0.51 0.145 156);
+  --down: oklch(0.53 0.2 23);
   /* Light-theme counterpart: deep enough that white ink clears AA on it. */
-  --down-solid: oklch(0.5 0.19 25);
+  --down-solid: oklch(0.48 0.195 24);
   --down-ink: oklch(0.99 0.005 25);
-  --info: oklch(0.6 0.15 240);
-  --grid-line: oklch(0.2 0.02 268 / 0.045);
-  --sheen: oklch(1 0 0 / 0.7);
-  --glass-fill: oklch(1 0 0 / 0.44);
-  --glass-hi: oklch(1 0 0 / 0.72);
-  --glass-edge: oklch(1 0 0 / 0.8);
-  --glass-rim: oklch(0.2 0.02 268 / 0.07);
-  --shadow-1: 0 1px 2px oklch(0.2 0.02 268 / 0.06), 0 10px 30px oklch(0.2 0.02 268 / 0.08);
-  --shadow-2: 0 2px 8px oklch(0.2 0.02 268 / 0.08), 0 22px 56px oklch(0.2 0.02 268 / 0.12);
-  --glow: 0 0 0 1px oklch(0.66 0.17 58 / 0.3), 0 8px 30px oklch(0.66 0.17 58 / 0.16);
+  --info: oklch(0.51 0.15 244);
+  --grid-line: oklch(0.2 0.02 268 / 0.03);
+  --sheen: oklch(1 0 0 / 0.85);
+  --glass-fill: oklch(1 0 0 / 0.66);
+  --glass-hi: oklch(1 0 0 / 0.78);
+  --glass-edge: oklch(0.2 0.02 268 / 0.12);
+  --glass-rim: oklch(0.2 0.02 268 / 0.06);
+  --shadow-1: 0 1px 2px oklch(0.2 0.02 268 / 0.05), 0 6px 20px oklch(0.2 0.02 268 / 0.06);
+  --shadow-2: 0 2px 8px oklch(0.2 0.02 268 / 0.08), 0 18px 44px oklch(0.2 0.02 268 / 0.1);
+  --glow: 0 0 0 1px oklch(0.55 0.155 56 / 0.28), 0 6px 24px oklch(0.55 0.155 56 / 0.14);
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  .dark {
+    --muted-fg: oklch(0.82 0.01 268);
+    --faint-fg: oklch(0.72 0.01 268);
+    --line: oklch(1 0 0 / 0.22);
+    --line-strong: oklch(1 0 0 / 0.36);
+  }
+  .light {
+    --muted-fg: oklch(0.36 0.018 268);
+    --faint-fg: oklch(0.44 0.016 268);
+    --line: oklch(0.2 0.02 268 / 0.24);
+    --line-strong: oklch(0.2 0.02 268 / 0.4);
+  }
 }
 
 @theme inline {
@@ -149,14 +163,9 @@
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    /* aurora + fine measurement grid: the "instrument" backdrop */
+    /* Restrained single ambient glow so dense financial telemetry owns the canvas */
     background-image:
-      radial-gradient(1100px 620px at 88% -12%, oklch(0.78 0.16 68 / 0.14), transparent 62%),
-      radial-gradient(820px 520px at -8% 108%, oklch(0.78 0.16 68 / 0.08), transparent 58%),
-      radial-gradient(700px 400px at 50% 120%, oklch(0.72 0.13 240 / 0.06), transparent 60%),
-      linear-gradient(var(--grid-line) 1px, transparent 1px),
-      linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
-    background-size: auto, auto, auto, 44px 44px, 44px 44px;
+      radial-gradient(960px 540px at 88% -10%, oklch(0.79 0.155 68 / 0.08), transparent 62%);
     background-attachment: fixed;
   }
 
@@ -181,7 +190,7 @@
     background-clip: content-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: oklch(0.78 0.16 68 / 0.5);
+    background: oklch(0.79 0.155 68 / 0.5);
     background-clip: content-box;
   }
 
@@ -196,51 +205,23 @@
 }
 
 @layer components {
-  /* ── liquid glass ──────────────────────────────────────────────────── */
+  /* ── elevated content surface (Apple HIG: Liquid Glass stays on chrome,
+        content cards stay crisp and legible for numbers and tables) ────── */
   .glass {
     position: relative;
     background: var(--panel);
-    -webkit-backdrop-filter: blur(26px) saturate(150%);
-    backdrop-filter: blur(26px) saturate(150%);
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-1), inset 0 1px 0 var(--sheen);
   }
 
-  /* the gold refraction hairline along the top edge */
-  .glass::before {
-    content: '';
-    position: absolute;
-    inset: 0 0 auto 0;
-    height: 1px;
-    background: linear-gradient(
-      90deg,
-      transparent 4%,
-      oklch(0.78 0.16 68 / 0.55) 50%,
-      transparent 96%
-    );
-    opacity: 0.7;
-    pointer-events: none;
-  }
-
-  /* ── header glass ────────────────────────────────────────────────────
-     A heavier refraction than `.glass`, on purpose. The header floats over
-     content that scrolls under it, so letting that content show through,
-     blurred, is the whole point — whereas a card has to keep its own body text
-     crisp. Hence a deeper blur, more saturation (that is what blooms the gold
-     behind it), a fill that is a gradient rather than a flat wash so the top
-     edge catches light, and a rim shadow so the pane reads as a thick slab of
-     glass instead of a rectangle with opacity on it. */
+  /* ── floating Liquid Glass header (navigation / toolbar layer only) ──── */
   .glass-header {
     position: relative;
-    /* Longhands, not the `background` shorthand: a translucent colour as a
-       comma layer of the shorthand parses inconsistently across engines (one
-       drops the layer, another turns it into `none`), and losing it would leave
-       the pane see-through instead of frosted. */
     background-color: var(--glass-fill);
-    background-image: linear-gradient(180deg, var(--glass-hi), transparent 46%);
-    -webkit-backdrop-filter: blur(40px) saturate(180%) brightness(1.05);
-    backdrop-filter: blur(40px) saturate(180%) brightness(1.05);
+    background-image: linear-gradient(180deg, var(--glass-hi), transparent 48%);
+    -webkit-backdrop-filter: blur(36px) saturate(180%) brightness(1.04);
+    backdrop-filter: blur(36px) saturate(180%) brightness(1.04);
     border: 1px solid var(--glass-edge);
     border-radius: calc(var(--radius-lg) + 2px);
     box-shadow:
@@ -249,7 +230,7 @@
       inset 0 -1px 0 var(--glass-rim);
   }
 
-  /* the gold refraction hairline along the top edge */
+  /* Signature amber-gold refraction hairline reserved strictly for the floating bar */
   .glass-header::before {
     content: '';
     position: absolute;
@@ -257,17 +238,15 @@
     height: 1px;
     background: linear-gradient(
       90deg,
-      transparent 3%,
-      oklch(0.78 0.16 68 / 0.6) 50%,
-      transparent 97%
+      transparent 4%,
+      oklch(0.79 0.155 68 / 0.55) 50%,
+      transparent 96%
     );
-    opacity: 0.85;
+    opacity: 0.8;
     pointer-events: none;
   }
 
-  /* Specular sweep. `z-index: -1` parks it on the glass itself: the element's
-     own backdrop-filter makes it a stacking context, so the highlight lands
-     above the fill and below the header's text, which stays crisp. */
+  /* Specular sweep parked behind header text */
   .glass-header::after {
     content: '';
     position: absolute;
@@ -276,25 +255,37 @@
     border-radius: inherit;
     background: linear-gradient(
       104deg,
-      oklch(1 0 0 / 0.08) 0%,
+      oklch(1 0 0 / 0.07) 0%,
       transparent 38%,
       transparent 64%,
-      oklch(1 0 0 / 0.045) 100%
+      oklch(1 0 0 / 0.04) 100%
     );
     pointer-events: none;
   }
 
-  /* card surfaces are unified on `.glass` */
+  @media (prefers-reduced-transparency: reduce) {
+    .glass,
+    .glass-header {
+      background-color: var(--panel-solid);
+      background-image: none;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      border-color: var(--line-strong);
+    }
+    .glass-header::after {
+      display: none;
+    }
+  }
 
   .card-pad {
     padding: 18px 20px;
   }
 
-  /* uppercase instrument label */
+  /* section / metric micro-label — 11px for crisp CJK & Latin legibility */
   .label-micro {
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
-    letter-spacing: 0.09em;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--faint-fg);
   }
@@ -309,10 +300,12 @@
     padding: 6px 10px;
     font-size: 12.5px;
     color: var(--fg);
+    transition: border-color 150ms var(--ease-out-soft), box-shadow 150ms var(--ease-out-soft);
   }
-  .policy-select:focus {
+  .policy-select:focus-visible {
     outline: none;
     border-color: var(--primary);
+    box-shadow: 0 0 0 3px oklch(0.79 0.155 68 / 0.22);
   }
 
   .stat-num {
@@ -352,7 +345,7 @@
    * itself; see `components/ui/roll/RollingNumber.vue`.
    */
   .grad-gold {
-    --grad-text: linear-gradient(120deg, var(--primary-hi), var(--primary) 55%, oklch(0.6 0.16 55));
+    --grad-text: linear-gradient(120deg, var(--primary-hi), var(--primary) 65%);
     background: var(--grad-text);
     -webkit-background-clip: text;
     background-clip: text;
@@ -360,12 +353,12 @@
   }
 
   .btn-gold {
-    background: linear-gradient(135deg, var(--primary-hi), var(--primary) 60%, oklch(0.66 0.17 58));
+    background: linear-gradient(135deg, var(--primary-hi), var(--primary) 65%);
     color: var(--primary-ink);
-    box-shadow: 0 1px 0 oklch(1 0 0 / 0.25) inset, 0 6px 20px oklch(0.78 0.16 68 / 0.28);
+    box-shadow: 0 1px 0 oklch(1 0 0 / 0.22) inset, 0 4px 16px oklch(0.79 0.155 68 / 0.22);
   }
   .btn-gold:hover {
-    filter: brightness(1.07);
+    filter: brightness(1.06);
   }
 
   /* Solid destructive fill — the mirror of .btn-gold, for the stop control.
@@ -411,7 +404,7 @@
   @keyframes rise-in {
     from {
       opacity: 0;
-      transform: translateY(10px);
+      transform: translateY(8px);
     }
     to {
       opacity: 1;
@@ -420,7 +413,7 @@
   }
 
   .rise-in {
-    animation: rise-in 0.42s var(--ease-out-soft) both;
+    animation: rise-in 0.36s var(--ease-out-soft) both;
   }
 
   @keyframes sweep {

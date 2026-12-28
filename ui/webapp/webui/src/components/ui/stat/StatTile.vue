@@ -1,5 +1,6 @@
 <script setup lang="ts">
 /** KPI tile: micro label, big tabular number, optional delta + sparkline slot. */
+import { computed } from 'vue'
 import { cn } from '@/lib/utils'
 import RollingNumber from '@/components/ui/roll/RollingNumber.vue'
 
@@ -19,16 +20,18 @@ const props = withDefaults(
   { tone: 'default', roll: true, rollDuration: 420 },
 )
 
-const toneClass = {
+const TONE_CLASS: Record<'default' | 'up' | 'down' | 'gold', string> = {
   default: 'text-fg',
   up: 'text-up',
   down: 'text-down',
   gold: 'grad-gold',
-}[props.tone]
+}
+
+const toneClass = computed(() => TONE_CLASS[props.tone])
 </script>
 
 <template>
-  <div :class="cn('glass glass-hover card-pad relative overflow-hidden', props.class)">
+  <div :class="cn('glass card-pad relative overflow-hidden', props.class)">
     <div class="flex items-center justify-between gap-2 min-h-[1.5rem]">
       <span class="label-micro">{{ props.label }}</span>
       <slot name="action" />
@@ -50,15 +53,3 @@ const toneClass = {
     <slot />
   </div>
 </template>
-
-<style scoped>
-.glass-hover {
-  transition: transform 0.22s var(--ease-out-soft), box-shadow 0.22s var(--ease-out-soft),
-    border-color 0.22s var(--ease-out-soft);
-}
-.glass-hover:hover {
-  transform: translateY(-2px);
-  border-color: var(--line-strong);
-  box-shadow: var(--shadow-2), 0 0 0 1px oklch(0.78 0.16 68 / 0.16);
-}
-</style>

@@ -48,7 +48,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "elevated_range_expand_maker",
             "obi_velocity_5m_passive_maker",
             "volatile_obi_reversion_5m_maker",
-            "mid_reversion_5m_taker",
             "spot_pm_lead_lag",
         ],
         size_weight_scale: dec!(1.00),
@@ -177,14 +176,14 @@ pub fn pattern_size_weight(pattern: MarketPattern, high_vol_gated: bool) -> Deci
 /// - `late_spot_drift`: `0.65x`
 /// - `spot_pm_lead_lag`: `0.60x`
 /// - `early_impulse_5m_taker`: `1.00x` (primary positive-EV L2 alpha sleeve)
-/// - `mid_reversion_5m_taker`: `0.25x` (strictly ChopWhipsaw contrarian taker;
-///   throttled to contain quadratic mid-band taker fee drag and stop-loss tails)
+/// - `mid_reversion_5m_taker`: `0.50x` (0%-fee Maker entry eliminates quadratic
+///   mid-band taker fee drag; half-weight contains ChopWhipsaw/Balanced tails)
 pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
     match strategy {
         "spot_pm_lead_lag" => dec!(0.60),
         "late_spot_drift" => dec!(0.65),
         "sol_xrp_conviction_drift" => dec!(0.50),
-        "mid_reversion_5m_taker" => dec!(0.25),
+        "mid_reversion_5m_taker" => dec!(0.50),
         _ => Decimal::ONE,
     }
 }
@@ -391,7 +390,7 @@ mod tests {
         assert_eq!(orthogonal_strategy_weight("late_spot_drift"), dec!(0.65));
         assert_eq!(
             orthogonal_strategy_weight("mid_reversion_5m_taker"),
-            dec!(0.25)
+            dec!(0.50)
         );
         assert_eq!(
             orthogonal_strategy_weight("early_impulse_5m_taker"),

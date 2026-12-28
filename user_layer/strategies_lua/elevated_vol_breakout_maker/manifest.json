@@ -16,37 +16,37 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.82",
       "min": "0.02",
       "max": "0.95"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.90",
       "min": "0.05",
       "max": "0.98"
     },
     "min_time_left": {
       "type": "int",
-      "default": "60",
+      "default": "35",
       "min": "10",
       "max": "280"
     },
     "max_time_left": {
       "type": "int",
-      "default": "230",
+      "default": "130",
       "min": "30",
       "max": "295"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.045",
+      "default": "0.025",
       "min": "0.005",
       "max": "0.15"
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "200.0",
+      "default": "120.0",
       "min": "0.0",
       "max": "2000.0"
     },
@@ -58,7 +58,7 @@
     },
     "assets": {
       "type": "string",
-      "default": "ALL"
+      "default": "ETH,SOL,XRP"
     }
   }
 }

@@ -84,9 +84,15 @@ impl SseHub {
                 std::env::var("BK_SSE_TICK_MS").ok().as_deref(),
                 host_is_low_spec(),
             ));
-            std::thread::spawn(move || {
-                hub.run_poller(snapshot_src, dispatcher, trade_limit, tick);
-            });
+            if let Err(e) = std::thread::Builder::new()
+                .name("ui-sse-poller".into())
+                .spawn(move || {
+                    hub.run_poller(snapshot_src, dispatcher, trade_limit, tick);
+                })
+            {
+                st.poller_running = false;
+                eprintln!("ui_kit sse: failed to spawn poller thread: {e}");
+            }
         }
     }
 
@@ -112,9 +118,9 @@ impl SseHub {
                 }
             }
             let (snap, lifecycle, doc) = {
-                let snap = match snapshot_src.lock() {
-                    Ok(mut c) => c.snapshot(trade_limit),
-                    Err(_) => UiSnapshot::default(),
+                let snap = {
+                    let mut c = snapshot_src.lock().unwrap_or_else(|p| p.into_inner());
+                    c.snapshot(trade_limit)
                 };
                 let lifecycle = dispatcher.as_ref().and_then(|d| {
                     let mut d = d.lock().ok()?;
@@ -221,33 +227,43 @@ pub(super) fn serve_events(server: &WebServer, stream: TcpStream) {
         server.trade_limit,
     );
     let writer_closed = Arc::clone(&closed);
-    std::thread::spawn(move || {
-        let _ = out.write_all(b"retry: 3000\r\n\r\n");
-        let _ = out.flush();
-        let mut last_seq: u64 = 0;
-        let mut last_hash: u64 = 0;
-        let mut last_ping = Instant::now();
-        while !writer_closed.load(Ordering::Relaxed) {
-            if let Some((seq, hash, doc)) = hub.wait_next(last_seq, Duration::from_secs(1)) {
-                last_seq = seq;
-                if hash != last_hash {
-                    last_hash = hash;
-                    let frame = format!("event: snapshot\r\ndata: {doc}\r\n\r\n");
-                    if out.write_all(frame.as_bytes()).is_err() || out.flush().is_err() {
+    let writer_hub = Arc::clone(&hub);
+    let spawn_res = std::thread::Builder::new()
+        .name("ui-sse-writer".into())
+        .spawn(move || {
+            let _ = out.write_all(b"retry: 3000\r\n\r\n");
+            let _ = out.flush();
+            let mut last_seq: u64 = 0;
+            let mut last_hash: u64 = 0;
+            let mut last_ping = Instant::now();
+            while !writer_closed.load(Ordering::Relaxed) {
+                if let Some((seq, hash, doc)) =
+                    writer_hub.wait_next(last_seq, Duration::from_secs(1))
+                {
+                    last_seq = seq;
+                    if hash != last_hash {
+                        last_hash = hash;
+                        let frame = format!("event: snapshot\r\ndata: {doc}\r\n\r\n");
+                        if out.write_all(frame.as_bytes()).is_err() || out.flush().is_err() {
+                            break;
+                        }
+                    }
+                }
+                if last_ping.elapsed() >= Duration::from_secs(15) {
+                    last_ping = Instant::now();
+                    if out.write_all(b": ping\r\n\r\n").is_err() || out.flush().is_err() {
                         break;
                     }
                 }
             }
-            if last_ping.elapsed() >= Duration::from_secs(15) {
-                last_ping = Instant::now();
-                if out.write_all(b": ping\r\n\r\n").is_err() || out.flush().is_err() {
-                    break;
-                }
-            }
-        }
-        writer_closed.store(true, Ordering::Relaxed);
+            writer_closed.store(true, Ordering::Relaxed);
+            writer_hub.unsubscribe();
+        });
+    if let Err(e) = spawn_res {
+        eprintln!("ui_kit sse: failed to spawn writer thread: {e}");
         hub.unsubscribe();
-    });
+        return;
+    }
 
     let mut reader = BufReader::new(stream);
     let mut sink = String::new();

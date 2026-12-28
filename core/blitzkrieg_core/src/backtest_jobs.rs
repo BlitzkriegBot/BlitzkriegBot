@@ -217,7 +217,7 @@ impl BacktestJobs {
 
     /// Register a job, evicting the oldest finished one when at capacity.
     fn submit(&self, kind: &str) -> Result<String, String> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if g.jobs.len() >= JOB_CAP {
             let oldest = g
                 .jobs
@@ -259,14 +259,14 @@ impl BacktestJobs {
     }
 
     fn update<F: FnOnce(&mut JobView)>(&self, id: &str, f: F) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(r) = g.jobs.get_mut(id) {
             f(&mut r.view);
         }
     }
 
     fn finish(&self, id: &str, result: Result<Value, String>) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(r) = g.jobs.get_mut(id) {
             r.view.finished_at_ms = Some(now_ms());
             match result {
@@ -554,13 +554,13 @@ impl BacktestJobs {
 
     /// Poll one job: its status view, plus the full result once Done.
     pub fn status(&self, id: &str) -> Option<(JobView, Option<Value>)> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.jobs.get(id).map(|r| (r.view.clone(), r.result.clone()))
     }
 
     /// `backtest.result`: the full result document of a finished job.
     pub fn result(&self, id: &str) -> Result<Value, String> {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         match g.jobs.get(id) {
             None => Err(format!("unknown job {id}")),
             Some(r) if r.view.state == "done" => Ok(r.result.clone().unwrap_or(Value::Null)),

@@ -29,7 +29,7 @@ pub struct RegimeFeatureSnapshot {
     /// Microstructure L2 pattern (`balanced`, `trending`, `chop_whipsaw`, `vol_squeeze`,
     /// `divergence`, `thin_book_stress`).
     pub market_pattern: String,
-    /// True when `vol_180s_bps >= HIGH_VOL_ROUTING_GATE_BPS` (`45.0 bps`).
+    /// True when `vol_180s_bps >= HIGH_VOL_ROUTING_GATE_BPS` (`30.0 bps`).
     pub high_vol_gated: bool,
     /// True when anchor spot feed is missing or stale past `DEFAULT_SPOT_STALE_UNSURE_MS`.
     pub spot_stale_or_missing: bool,
@@ -69,7 +69,7 @@ impl SpotPanicGuard {
 }
 
 /// Compile-time invariant tying `MICRO_VOL_ELEVATED_BPS` (`18.0`),
-/// `MICRO_VOL_PANIC_BPS` (`28.0`), and `HIGH_VOL_ROUTING_GATE_BPS` (`45.0`)
+/// `MICRO_VOL_PANIC_BPS` (`28.0`), and `HIGH_VOL_ROUTING_GATE_BPS` (`30.0`)
 /// into one monotonic scale.
 pub const fn micro_vol_thresholds_monotonic() -> bool {
     MICRO_VOL_ELEVATED_BPS < MICRO_VOL_PANIC_BPS && MICRO_VOL_PANIC_BPS <= HIGH_VOL_ROUTING_GATE_BPS
@@ -86,7 +86,7 @@ mod tests {
         assert!(micro_vol_thresholds_monotonic());
         assert_eq!(MICRO_VOL_ELEVATED_BPS, 18.0);
         assert_eq!(MICRO_VOL_PANIC_BPS, 28.0);
-        assert_eq!(HIGH_VOL_ROUTING_GATE_BPS, 45.0);
+        assert_eq!(HIGH_VOL_ROUTING_GATE_BPS, 30.0);
     }
 
     #[test]
@@ -112,8 +112,8 @@ mod tests {
         assert!(!calm.high_vol_gated);
         assert!(!calm.fail_closed);
 
-        // Push 180s range to 50 bps (>= 45 bps high-vol gate).
-        g.on_spot("BTC", dec!(100_500), t0 + 20_000);
+        // Push 180s range to 35 bps (>= 30 bps high-vol gate).
+        g.on_spot("BTC", dec!(100_350), t0 + 20_000);
         let hv = g.feature_snapshot(t0 + 20_000);
         assert_eq!(hv.micro_vol_tier, "panic");
         assert!(hv.high_vol_gated);

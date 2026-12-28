@@ -123,7 +123,7 @@ const REQUEST_TIMEOUT_MS: u64 = 5_000;
 /// same environment variable and falls back to this constant — the value the
 /// kernel itself uses when the variable is unset. Only the fallback and the
 /// compile-time cadence assert are frozen at build time.
-const ENGINE_MAX_ORDERBOOK_STALE_MS: u64 = 15_000;
+const ENGINE_MAX_ORDERBOOK_STALE_MS: u64 = 8_000;
 
 /// Upper bound the kernel accepts for the budget (`MAX_ORDERBOOK_STALE_MS_CEILING`
 /// in `engine.rs`). A larger value aborts the kernel at startup, so it cannot be

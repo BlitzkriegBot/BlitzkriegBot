@@ -11,9 +11,9 @@ use rust_decimal::Decimal;
 use std::collections::VecDeque;
 
 const WINDOW_SQUEEZE_FAST_MS: i64 = 45_000;
-const PATTERN_DWELL_MS: i64 = 90_000;
-const PATTERN_COOLDOWN_MS: i64 = 90_000;
-const PATTERN_ENTER_CONFIRMATIONS: u8 = 3;
+const PATTERN_DWELL_MS: i64 = 30_000;
+const PATTERN_COOLDOWN_MS: i64 = 30_000;
+const PATTERN_ENTER_CONFIRMATIONS: u8 = 2;
 const MAX_PATTERN_TRANSITIONS: usize = 16;
 const MIN_ER_SAMPLES: usize = 4;
 
@@ -120,7 +120,7 @@ impl PatternState {
 /// Smart Routing switches from the full balanced pool to the volatile-native
 /// orderbook-imbalance engines (`obi_pressure_5m_maker`, `obi_velocity_5m_maker`),
 /// suppressing range-edge strategies that bleed under sharp volatility expansion.
-pub const HIGH_VOL_ROUTING_GATE_BPS: f64 = 45.0;
+pub const HIGH_VOL_ROUTING_GATE_BPS: f64 = 30.0;
 
 impl SpotPanicGuard {
     /// Current hysteresis-stabilized microstructure pattern.
@@ -216,10 +216,10 @@ impl SpotPanicGuard {
             return;
         }
         let metrics = self.compute_pattern_metrics(now_ms);
-        // Asymmetric hysteresis on high_vol_gated: enter at >= 45 bps, exit
-        // only once 180s range cools below 35 bps to prevent boundary flapping.
+        // Asymmetric hysteresis on high_vol_gated: enter at >= 30 bps, exit
+        // only once 180s range cools below 24 bps to prevent boundary flapping.
         let next_high_vol = if self.pattern_state.high_vol_gated {
-            metrics.vol_180s_bps >= (HIGH_VOL_ROUTING_GATE_BPS - 10.0)
+            metrics.vol_180s_bps >= (HIGH_VOL_ROUTING_GATE_BPS - 6.0)
         } else {
             metrics.vol_180s_bps >= HIGH_VOL_ROUTING_GATE_BPS
         };
@@ -329,7 +329,7 @@ impl SpotPanicGuard {
     }
 
     fn classify_raw_pattern(&self, m: &MarketPatternMetrics) -> (MarketPattern, u8, String) {
-        if m.drained_tokens >= 3 && m.drained_tokens < self.cfg.drain_tokens_trigger {
+        if m.drained_tokens >= 2 && m.drained_tokens < self.cfg.drain_tokens_trigger {
             let conf = 75u8.saturating_add((m.drained_tokens as u8).saturating_mul(8).min(20));
             return (
                 MarketPattern::ThinBookStress,
@@ -341,11 +341,11 @@ impl SpotPanicGuard {
             );
         }
         let er_valid = m.efficiency_ratio > 0.0;
-        let is_chop_whipsaw = (m.whipsaw_flips >= 3 && (!er_valid || m.efficiency_ratio < 0.35))
+        let is_chop_whipsaw = (m.whipsaw_flips >= 2 && (!er_valid || m.efficiency_ratio < 0.35))
             || (er_valid
-                && m.whipsaw_flips >= 2
-                && m.efficiency_ratio < 0.22
-                && m.vol_180s_bps >= 18.0);
+                && m.whipsaw_flips >= 1
+                && m.efficiency_ratio < 0.25
+                && m.vol_180s_bps >= 12.0);
         if is_chop_whipsaw {
             let conf = 70u8.saturating_add((m.whipsaw_flips.min(5) as u8).saturating_mul(5));
             return (
@@ -576,23 +576,20 @@ mod fsm_tests {
     use rust_decimal_macros::dec;
 
     #[test]
-    fn non_defensive_trending_requires_three_confirmations_and_records_transition() {
+    fn non_defensive_trending_requires_two_confirmations_and_records_transition() {
         let mut g = SpotPanicGuard::new(SpotPanicConfig::default());
         let t0 = 1_700_000_000_000i64;
         // Feed clean upward trend on BTC (>= 8 bps, ER ~ 1.0).
         for i in 0..=5 {
             g.on_spot("BTC", dec!(100_000) + Decimal::from(i * 25), t0 + i * 2_000);
         }
-        // First two refreshes see Trending -> pending, stays Balanced.
+        // First refresh sees Trending once -> pending, stays Balanced.
         g.refresh_market_pattern(t0 + 10_000);
         assert_eq!(g.market_pattern(), MarketPattern::Balanced);
         assert!(!g.take_pattern_changed());
-        g.refresh_market_pattern(t0 + 11_000);
-        assert_eq!(g.market_pattern(), MarketPattern::Balanced);
-        assert!(!g.take_pattern_changed());
 
-        // Third consecutive refresh confirms Trending -> transitions & emits audit entry.
-        g.refresh_market_pattern(t0 + 12_000);
+        // Second consecutive refresh confirms Trending -> transitions & emits audit entry.
+        g.refresh_market_pattern(t0 + 11_000);
         assert_eq!(g.market_pattern(), MarketPattern::Trending);
         assert!(g.take_pattern_changed());
         let tx = g.take_pattern_transitions();
@@ -648,14 +645,13 @@ mod fsm_tests {
             dec!(59970),
             dec!(60030),
             dec!(59970),
-            dec!(60030),
         ]
         .iter()
         .enumerate()
         {
             g.on_spot("BTC", *px, base + 35_000 + (i as i64) * 1_000);
         }
-        g.refresh_market_pattern(base + 42_000);
+        g.refresh_market_pattern(base + 40_000);
         assert_eq!(g.market_pattern(), MarketPattern::Balanced);
         g.refresh_market_pattern(base + 61_000);
         assert_eq!(g.market_pattern(), MarketPattern::ChopWhipsaw);

@@ -1256,6 +1256,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     let t_trend = base_slot_ms + 50_000;
     g_trend.tick(t_trend);
     g_trend.tick(t_trend + 1_000);
+    g_trend.tick(t_trend + 2_000);
     assert_eq!(g_trend.market_pattern(), MarketPattern::Trending);
     assert!(g_trend.take_pattern_changed());
     let trend_pool = g_trend.smart_route_target_pool(t_trend);
@@ -1268,10 +1269,12 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(!trend_pool.contains(&"obi_velocity_5m_passive_maker"));
     assert!(trend_pool.contains(&"obi_velocity_5m_maker"));
 
-    // 2. Defensive preemption: ChopWhipsaw (>=2 round-open flips + low ER < 0.30)
+    // 2. Defensive preemption: ChopWhipsaw (>=3 round-open flips + low ER < 0.35)
     //    preempts Trending immediately and routes anti-whipsaw OBI/reversion/exhaustion/vacuum only.
     let chop_prices = [
         dec!(60000),
+        dec!(60030),
+        dec!(59970),
         dec!(60030),
         dec!(59970),
         dec!(60030),
@@ -1314,6 +1317,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     let t_div = t_div0 + 30_000;
     g_div.tick(t_div);
     g_div.tick(t_div + 1_000);
+    g_div.tick(t_div + 2_000);
     assert_eq!(g_div.market_pattern(), MarketPattern::Divergence);
     let div_pool = g_div.smart_route_target_pool(t_div);
     assert!(div_pool.contains(&"ask_exhaustion_5m_maker"));
@@ -1348,6 +1352,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     let t_sq = t_sq0 + 140_000;
     g_sq.tick(t_sq);
     g_sq.tick(t_sq + 1_000);
+    g_sq.tick(t_sq + 2_000);
     assert_eq!(g_sq.market_pattern(), MarketPattern::VolSqueeze);
     let sq_pool = g_sq.smart_route_target_pool(t_sq);
     assert!(sq_pool.contains(&"vol_squeeze_5m_maker"));
@@ -1357,16 +1362,16 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert!(sq_pool.contains(&"obi_velocity_5m_maker"));
     assert!(!sq_pool.contains(&"elevated_range_expand_maker"));
 
-    // 5. ThinBookStress: 2 drained tokens (< 4 global Panic threshold)
+    // 5. ThinBookStress: 3 drained tokens (< 4 global Panic threshold)
     //    -> defensive OBI bid-wall engines only.
     let mut g_thin = SpotPanicGuard::default();
     g_thin.on_spot("BTC", dec!(60000), base_slot_ms);
-    for tok in ["tok-a", "tok-b"] {
+    for tok in ["tok-a", "tok-b", "tok-c"] {
         g_thin.on_book_bids(tok, &[(dec!(0.50), dec!(300))], base_slot_ms);
     }
     let t_thin = base_slot_ms + 25_000;
     g_thin.on_spot("BTC", dec!(60000), t_thin);
-    for tok in ["tok-a", "tok-b"] {
+    for tok in ["tok-a", "tok-b", "tok-c"] {
         g_thin.on_book_bids(tok, &[(dec!(0.50), dec!(300))], t_thin);
         g_thin.on_book_bids(tok, &[(dec!(0.48), dec!(20))], t_thin + 500);
     }
@@ -1375,7 +1380,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_thin.market_pattern(), MarketPattern::ThinBookStress);
     let snap = g_thin.market_pattern_snapshot(t_thin + 600);
     assert_eq!(snap.pattern, "thin_book_stress");
-    assert_eq!(snap.metrics.drained_tokens, 2);
+    assert_eq!(snap.metrics.drained_tokens, 3);
     let thin_pool = g_thin.smart_route_target_pool(t_thin + 600);
     assert_eq!(
         thin_pool,
@@ -1734,15 +1739,15 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
     assert!(calm_pool.contains(&"ask_exhaustion_5m_maker"));
     assert!(calm_pool.contains(&"elevated_vol_breakout_maker"));
 
-    // 2. Realized 180s range crosses >= 30 bps (35 bps move, still Normal macro regime):
+    // 2. Realized 180s range crosses >= 45 bps (50 bps move, still Normal macro regime):
     //    causal gate routes strictly volatile-native OBI engines and suppresses range-edge bleeders.
     let t_hi = t0 + 40_000;
-    g.on_spot("BTC", dec!(60210), t_hi);
+    g.on_spot("BTC", dec!(60300), t_hi);
     assert_eq!(g.level(), SpotPanicLevel::Normal);
     g.tick(t_hi);
     assert!(
         g.take_pattern_changed(),
-        "crossing >= 30 bps causal high-vol gate must raise pattern_changed"
+        "crossing >= 45 bps causal high-vol gate must raise pattern_changed"
     );
     let gated_pool = g.smart_route_target_pool(t_hi);
     assert_eq!(
@@ -1757,15 +1762,15 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
         ]
     );
 
-    // 3. Once the 180s window ages past the 60000/60060 prints and vol cools < 30 bps,
+    // 3. Once the 180s window ages past the 60000/60060 prints and vol cools < 35 bps,
     //    the gate releases cleanly and restores the balanced pool.
     let t_cool = t0 + 230_000;
-    g.on_spot("BTC", dec!(60210), t_cool - 10_000);
-    g.on_spot("BTC", dec!(60215), t_cool);
+    g.on_spot("BTC", dec!(60300), t_cool - 10_000);
+    g.on_spot("BTC", dec!(60305), t_cool);
     g.tick(t_cool);
     assert!(
         g.take_pattern_changed(),
-        "cooling < 30 bps must raise pattern_changed to restore balanced pool"
+        "cooling < 35 bps must raise pattern_changed to restore balanced pool"
     );
     let restored_pool = g.smart_route_target_pool(t_cool);
     assert!(!restored_pool.contains(&"elevated_range_expand_maker"));

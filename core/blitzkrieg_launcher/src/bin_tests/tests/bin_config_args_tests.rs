@@ -902,7 +902,7 @@ fn the_shadow_switches_answer_to_the_documented_env_keys() {
 #[test]
 fn the_orderbook_staleness_default_is_the_historic_eight_seconds() {
     let a = args_from(&[]);
-    assert_eq!(a.max_orderbook_stale_ms, 8_000);
+    assert_eq!(a.max_orderbook_stale_ms, 15_000);
     assert_eq!(
         a.max_orderbook_stale_ms,
         blitzkrieg_core::engine::DEFAULT_MAX_ORDERBOOK_STALE_MS
@@ -913,7 +913,7 @@ fn the_orderbook_staleness_default_is_the_historic_eight_seconds() {
         a.config_report
     );
     assert!(
-        a.orderbook_stale_echo.join(" ").contains("8000 ms"),
+        a.orderbook_stale_echo.join(" ").contains("15000 ms"),
         "the boot line must state the effective budget: {:?}",
         a.orderbook_stale_echo
     );
@@ -935,19 +935,19 @@ fn the_orderbook_staleness_budget_is_configurable_from_cli_and_env() {
     );
     assert!(a.orderbook_stale_echo.join(" ").contains("12000 ms (cli)"));
 
-    let env = env_of(&[("BK_MAX_ORDERBOOK_STALE_MS", "15000")]);
+    let env = env_of(&[("BK_MAX_ORDERBOOK_STALE_MS", "20000")]);
     let a = parse_args(&[], &env);
-    assert_eq!(a.max_orderbook_stale_ms, 15_000);
+    assert_eq!(a.max_orderbook_stale_ms, 20_000);
     assert!(
         a.config_report
             .iter()
-            .any(|l| l == "engine.max_orderbook_stale_ms=15000 (env)"),
+            .any(|l| l == "engine.max_orderbook_stale_ms=20000 (env)"),
         "{:?}",
         a.config_report
     );
-    // An absent key stays at the compiled 8000 ms.
+    // An absent key stays at the compiled 15000 ms.
     let a = parse_args(&[], &EnvVars::default());
-    assert_eq!(a.max_orderbook_stale_ms, 8_000);
+    assert_eq!(a.max_orderbook_stale_ms, 15_000);
     // CLI outranks env, like every other setting in the chain.
     let a = parse_args(&["--max-orderbook-stale-ms".into(), "9000".into()], &env);
     assert_eq!(a.max_orderbook_stale_ms, 9_000);

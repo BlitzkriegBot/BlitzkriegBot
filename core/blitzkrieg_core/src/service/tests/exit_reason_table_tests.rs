@@ -316,10 +316,9 @@ fn engine_stats_reports_the_orderbook_freshness_budget() {
     let widened = view(25_000);
     assert_eq!(widened["maxStaleMs"], serde_json::json!(25_000));
     assert_eq!(widened["checkEnabled"], serde_json::json!(true));
-    // The shipped default is the historic hardcoded value: #205 made the knob
-    // configurable without moving it.
+    // The shipped default matches DEFAULT_MAX_ORDERBOOK_STALE_MS (15s).
     let shipped = view(crate::engine::DEFAULT_MAX_ORDERBOOK_STALE_MS);
-    assert_eq!(shipped["maxStaleMs"], serde_json::json!(8_000));
+    assert_eq!(shipped["maxStaleMs"], serde_json::json!(15_000));
     assert_eq!(shipped["checkEnabled"], serde_json::json!(true));
     // 0 = the operator switched the gate off. Reported as such rather than as
     // a "0ms budget", which would read as "refuse everything".

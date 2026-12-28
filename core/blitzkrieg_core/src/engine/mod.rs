@@ -30,11 +30,10 @@ use crate::strategies::{
 use rust_decimal::Decimal;
 use std::collections::{HashMap, HashSet};
 
-/// Compiled default for [`EngineConfig::max_orderbook_stale_ms`] (#205): the
-/// value every deployment has run with since the freshness rule existed. It is
-/// the DEFAULT of the runtime knob, not the knob itself — an unconfigured kernel
-/// keeps this behaviour exactly.
-pub const DEFAULT_MAX_ORDERBOOK_STALE_MS: i64 = 8_000;
+/// Compiled default for [`EngineConfig::max_orderbook_stale_ms`]: 15s freshness
+/// budget absorbs REST polling cadence and venue clock jitter without false
+/// `book_stale` rejects while still blocking dead feeds.
+pub const DEFAULT_MAX_ORDERBOOK_STALE_MS: i64 = 15_000;
 
 /// Upper bound accepted for `--max-orderbook-stale-ms` (#205).
 ///

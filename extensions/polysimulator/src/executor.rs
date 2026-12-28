@@ -758,11 +758,11 @@ fn matched_ack_price_and_size(
 }
 
 /// Default crossing tolerance for `FillPolicy::Taker` orders (1 tick = 0.01).
-/// Real orderbooks move by several cents during HTTP RTT; a 6c default crossing
-/// buffer (capped at 10c) lets the venue match at best available price (with
-/// price improvement) instead of resting `live` and cancelling as `WouldCross`.
-const DEFAULT_TAKER_SLIPPAGE_CENTS: i64 = 6;
-const MAX_TAKER_SLIPPAGE_CENTS: i64 = 10;
+/// Real orderbooks move by 1 tick during HTTP RTT; adding a small crossing
+/// buffer lets the venue match at best available price (with price improvement)
+/// instead of resting `live` and getting cancelled as `WouldCross`.
+const DEFAULT_TAKER_SLIPPAGE_CENTS: i64 = 3;
+const MAX_TAKER_SLIPPAGE_CENTS: i64 = 5;
 
 fn taker_slippage() -> Decimal {
     let default = Decimal::new(DEFAULT_TAKER_SLIPPAGE_CENTS, 2);

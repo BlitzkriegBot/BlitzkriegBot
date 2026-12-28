@@ -355,8 +355,8 @@ event_archive_max_mb=None\n\
 event_archive_rotate_mb=None\n\
 event_archive_min_free_mb=None\n\
 entry_maker_timeout_ms=5000\n\
-max_orderbook_stale_ms=15000\n\
-orderbook_stale_echo[0]=orderbook freshness: the engine refuses to price off a book older than 15000 ms (default); past that it stops taking entries until the feed catches up (closing intents are never blocked by this)\n\
+max_orderbook_stale_ms=8000\n\
+orderbook_stale_echo[0]=orderbook freshness: the engine refuses to price off a book older than 8000 ms (default); past that it stops taking entries until the feed catches up (closing intents are never blocked by this)\n\
 ntp_host=\"pool.ntp.org\"\n\
 ntp_interval_secs=300\n\
 ntp_echo[0]=environment probes: NTP clock-offset probe ON — every 300 s against pool.ntp.org (default/default); |offset| >= 50 ms warns, >= 100 ms flags probe.ntp.skewRed\n\
@@ -423,7 +423,7 @@ shadow_evolution_echo[0]=shadow evolution: evaluator ON at startup (default); th
         breaker.contains("absolute cap $0") && breaker.contains("the TIGHTER applies, 0 = off")
     );
     let stale = a.orderbook_stale_echo.join(" | ");
-    assert!(stale.contains("older than 15000 ms") && stale.contains("(default)"));
+    assert!(stale.contains("older than 8000 ms") && stale.contains("(default)"));
     let se = a.shadow_evolution_echo.join(" | ");
     assert!(se.contains("ON") && se.contains("default"));
 }

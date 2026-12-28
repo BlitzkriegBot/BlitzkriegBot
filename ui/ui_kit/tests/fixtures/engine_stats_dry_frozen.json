@@ -163,7 +163,7 @@
   },
   "orderbookFreshness": {
     "checkEnabled": true,
-    "maxStaleMs": 15000
+    "maxStaleMs": 8000
   },
   "persistenceFault": {
     "active": false,

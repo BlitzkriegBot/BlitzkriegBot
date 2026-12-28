@@ -225,6 +225,7 @@ fn live_opening_equity_includes_open_position_cost_basis() {
         round_slot: 1,
         state: crate::exit_policy::ExitState::new(dec!(0.911), 0),
         flows: CashFlows::default(),
+        entry_thesis: None,
     };
     c.positions.restore_open(vec![held], None);
 

@@ -30,6 +30,7 @@ use crate::sim::Book;
 use crate::unified_kernel::exit_audit::{
     ExitAuditEventKind, ExitAuditLogger, ExitAuditRecord, ExitTerminalStatus,
 };
+use blitzkrieg_market_api::risk_decision::{ExitRiskState, RiskPriority};
 use blitzkrieg_market_api::unified_execution::negotiation::EffectiveCapabilitySnapshot;
 use blitzkrieg_market_api::unified_execution::rules::{UnifiedOrderType, floor_to_step};
 use rust_decimal::Decimal;
@@ -67,7 +68,7 @@ impl Default for ExitControllerConfig {
     }
 }
 
-/// Trigger input produced by the Exit Decision Engine (`exit_policy`).
+/// Trigger input produced by Layer 1 (`HardRiskKernel`) / Exit Decision Engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExitTriggerRequest {
     pub exit_intent_id: String,
@@ -79,6 +80,12 @@ pub struct ExitTriggerRequest {
     pub trigger_timestamp: i64,
     pub observed_price: Decimal,
     pub requested_quantity: Decimal,
+    /// Optional SDARE `RiskDecision.decision_id` that initiated this exit.
+    pub decision_id: Option<String>,
+    /// Optional cross-layer audit correlation ID linking Layer 2 -> Layer 1 -> Layer 3.
+    pub audit_correlation_id: Option<String>,
+    /// Optional arbitrated P0-2 `RiskPriority`.
+    pub decision_priority: Option<RiskPriority>,
 }
 
 /// Concrete sell order slice emitted by `ExitExecutionController`.
@@ -204,6 +211,14 @@ pub struct ActiveExitPlan {
     pub last_executable_depth: Decimal,
     pub terminal_status: ExitTerminalStatus,
     pub liquidity_shortage_active: bool,
+    /// Optional SDARE `RiskDecision.decision_id`.
+    pub decision_id: Option<String>,
+    /// Optional cross-layer audit correlation ID.
+    pub audit_correlation_id: Option<String>,
+    /// Optional P0-2 arbitrated `RiskPriority`.
+    pub decision_priority: Option<RiskPriority>,
+    /// Explicit P0-3 `ExitRiskState` — non-terminal states remain open risk exposure.
+    pub exit_risk_state: ExitRiskState,
     inflight: Option<InflightExitOrder>,
     seen_trade_ids: HashSet<String>,
     next_slice_seq: u32,
@@ -267,6 +282,10 @@ impl ActiveExitPlan {
             client_order_id,
             venue_order_id,
             trade_id,
+            decision_id: self.decision_id.clone(),
+            audit_correlation_id: self.audit_correlation_id.clone(),
+            decision_priority: self.decision_priority.map(|p| p.as_str().to_string()),
+            exit_risk_state: Some(self.exit_risk_state.as_str().to_string()),
         }
     }
 }
@@ -303,6 +322,15 @@ impl ExitExecutionController {
 
     pub fn plan(&self, position_id: &str) -> Option<&ActiveExitPlan> {
         self.plans.get(position_id)
+    }
+
+    /// Return all non-terminal exit plans that still represent open P0-3 risk exposure.
+    pub fn open_exit_risk_exposures(&self) -> Vec<(&ActiveExitPlan, ExitRiskState)> {
+        self.plans
+            .values()
+            .filter(|p| p.exit_risk_state.is_open_risk_exposure())
+            .map(|p| (p, p.exit_risk_state))
+            .collect()
     }
 
     /// Trigger a new liquidity-aware exit for `req`.
@@ -358,6 +386,10 @@ impl ExitExecutionController {
             last_executable_depth: Decimal::ZERO,
             terminal_status: ExitTerminalStatus::InProgress,
             liquidity_shortage_active: false,
+            decision_id: req.decision_id,
+            audit_correlation_id: req.audit_correlation_id,
+            decision_priority: req.decision_priority,
+            exit_risk_state: ExitRiskState::ExitPending,
             inflight: None,
             seen_trade_ids: HashSet::new(),
             next_slice_seq: 0,
@@ -472,7 +504,10 @@ impl ExitExecutionController {
         let is_complete = plan.remaining_quantity.is_zero();
         if is_complete {
             plan.terminal_status = ExitTerminalStatus::Completed;
+            plan.exit_risk_state = ExitRiskState::ExitCompleted;
             plan.inflight = None;
+        } else {
+            plan.exit_risk_state = ExitRiskState::PartiallyExiting;
         }
 
         let fill_event = if is_complete {
@@ -592,6 +627,9 @@ impl ExitExecutionController {
 
         plan.escalation_count += 1;
         self.stats.total_escalations += 1;
+        // P0-3: a rejected exit order NEVER completes an exit; remaining exposure
+        // stays explicitly tracked as ExitBlocked until filled or reconciled.
+        plan.exit_risk_state = ExitRiskState::ExitBlocked;
 
         let exhausted = plan.escalation_count > self.config.max_escalations;
         if exhausted {
@@ -669,9 +707,10 @@ impl ExitExecutionController {
         let submitted_qty = inflight.submitted_qty;
 
         if inflight.cancel_requested {
-            // Cancel ACK never arrived -> fail safe into PendingReconciliation,
+            // Cancel ACK never arrived -> fail safe into ReconciliationRequired,
             // never submit a duplicate exit order!
             plan.terminal_status = ExitTerminalStatus::PendingReconciliation;
+            plan.exit_risk_state = ExitRiskState::ReconciliationRequired;
             self.stats.pending_reconciliation_intents += 1;
             self.audit.record(plan.audit_record(
                 ExitAuditEventKind::AbortedForReconciliation,
@@ -777,6 +816,7 @@ impl ExitExecutionController {
 
         if plan.remaining_quantity <= Decimal::ZERO {
             plan.terminal_status = ExitTerminalStatus::Completed;
+            plan.exit_risk_state = ExitRiskState::ExitCompleted;
             return Ok(ExitControllerAction::Terminal {
                 exit_intent_id: plan.exit_intent_id.clone(),
                 status: ExitTerminalStatus::Completed,
@@ -842,6 +882,7 @@ impl ExitExecutionController {
         // venue minimum size rules — surface an explicit refusal / safe partial stop.
         if slice_qty < min_order_size {
             if plan.remaining_quantity < min_order_size {
+                plan.exit_risk_state = ExitRiskState::ReconciliationRequired;
                 plan.terminal_status = if plan.filled_quantity > Decimal::ZERO {
                     self.stats.partial_intents += 1;
                     ExitTerminalStatus::Partial
@@ -877,6 +918,11 @@ impl ExitExecutionController {
 
         // Clear shortage flag once executable liquidity is available.
         plan.liquidity_shortage_active = false;
+        plan.exit_risk_state = if plan.filled_quantity > Decimal::ZERO {
+            ExitRiskState::PartiallyExiting
+        } else {
+            ExitRiskState::ExitPending
+        };
         plan.next_slice_seq += 1;
         let client_order_id = format!("{}-s{}", plan.exit_intent_id, plan.next_slice_seq);
         plan.inflight = Some(InflightExitOrder {
@@ -924,6 +970,8 @@ impl ExitExecutionController {
                 reason: reason.to_string(),
             });
         };
+        // P0-3: Liquidity shortage transitions the plan to explicit ExitBlocked.
+        plan.exit_risk_state = ExitRiskState::ExitBlocked;
         if !plan.liquidity_shortage_active {
             plan.liquidity_shortage_active = true;
             self.stats.liquidity_shortage_alerts += 1;
@@ -1038,6 +1086,9 @@ mod tests {
             trigger_timestamp: 10_000,
             observed_price: dec!(0.25),
             requested_quantity: qty,
+            decision_id: Some("dec-test-001".into()),
+            audit_correlation_id: Some("corr-test-001".into()),
+            decision_priority: Some(RiskPriority::P1MandatoryExitOrRiskReduction),
         }
     }
 

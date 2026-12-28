@@ -512,6 +512,12 @@ pub struct Core {
     pub(crate) unified_audit: crate::unified_kernel::audit_log::ExecutionAuditLogger,
     /// Permanent exit decision & execution audit trail (`tracing` + optional JSONL).
     pub(crate) exit_audit: crate::unified_kernel::exit_audit::ExitAuditLogger,
+    /// SDARE Layer 1 deterministic Hard Risk Kernel (mode-agnostic, direct-to-Live).
+    pub(crate) hard_risk_kernel: crate::risk::hard_kernel::HardRiskKernel,
+    /// SDARE Layer 2 Adaptive Risk Intelligence engine (ThesisDeath + AdaptiveProfitProtection).
+    pub(crate) adaptive_risk_engine: crate::risk::adaptive_engine::AdaptiveRiskEngine,
+    /// SDARE Layer 3 event-driven liquidity-aware partial Exit Execution Controller.
+    pub(crate) exit_controller: crate::unified_kernel::exit_controller::ExitExecutionController,
     /// Settlement + redemption book (issue #175): which positions a market
     /// resolution has settled (durable, so a second round cannot re-book them),
     /// and the claims whose collateral is still on-chain. In dry mode the core
@@ -970,6 +976,94 @@ impl Core {
     /// Access the permanent exit decision & execution audit logger.
     pub fn exit_audit_logger(&self) -> &crate::unified_kernel::exit_audit::ExitAuditLogger {
         &self.exit_audit
+    }
+
+    /// Access the SDARE Layer 1 deterministic Hard Risk Kernel.
+    pub fn hard_risk_kernel(&self) -> &crate::risk::hard_kernel::HardRiskKernel {
+        &self.hard_risk_kernel
+    }
+
+    /// Mutable access to the SDARE Layer 1 Hard Risk Kernel.
+    pub fn hard_risk_kernel_mut(&mut self) -> &mut crate::risk::hard_kernel::HardRiskKernel {
+        &mut self.hard_risk_kernel
+    }
+
+    /// Access the SDARE Layer 2 Adaptive Risk Intelligence engine.
+    pub fn adaptive_risk_engine(&self) -> &crate::risk::adaptive_engine::AdaptiveRiskEngine {
+        &self.adaptive_risk_engine
+    }
+
+    /// Mutable access to the SDARE Layer 2 Adaptive Risk Intelligence engine.
+    pub fn adaptive_risk_engine_mut(
+        &mut self,
+    ) -> &mut crate::risk::adaptive_engine::AdaptiveRiskEngine {
+        &mut self.adaptive_risk_engine
+    }
+
+    /// Two-World SDARE status snapshot (Safety Kernel + Adaptive Intelligence).
+    pub fn sdare_status_view(
+        &self,
+        max_recent_audits: usize,
+    ) -> crate::risk::adaptive_engine::SdareStatusView {
+        self.adaptive_risk_engine
+            .status_view(&self.hard_risk_kernel, max_recent_audits)
+    }
+
+    /// Access the SDARE Layer 3 Exit Execution Controller.
+    pub fn exit_controller(
+        &self,
+    ) -> &crate::unified_kernel::exit_controller::ExitExecutionController {
+        &self.exit_controller
+    }
+
+    /// Mutable access to the SDARE Layer 3 Exit Execution Controller.
+    pub fn exit_controller_mut(
+        &mut self,
+    ) -> &mut crate::unified_kernel::exit_controller::ExitExecutionController {
+        &mut self.exit_controller
+    }
+
+    /// Capture an immutable SDARE `EntryThesisSnapshot` from the mirrored live L2
+    /// orderbook for `token_id` at position entry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn capture_entry_thesis_for_token(
+        &self,
+        token_id: &str,
+        entry_price: Decimal,
+        spot_price: Option<Decimal>,
+        spot_lead_bps: Option<Decimal>,
+        regime: &str,
+        expected_edge: Option<Decimal>,
+        now_ms: i64,
+    ) -> blitzkrieg_market_api::thesis::EntryThesisSnapshot {
+        let max_age_ms = self.config.positions.exit.max_book_age_sec * 1_000;
+        if let Some(book) = self.books.get(token_id) {
+            let fresh = book.received_ms > 0
+                && (max_age_ms <= 0 || now_ms.saturating_sub(book.received_ms) <= max_age_ms);
+            blitzkrieg_market_api::thesis::EntryThesisSnapshot::from_l2_levels(
+                &book.bids,
+                &book.asks,
+                entry_price,
+                spot_price,
+                spot_lead_bps,
+                regime,
+                expected_edge,
+                now_ms,
+                fresh,
+            )
+        } else {
+            blitzkrieg_market_api::thesis::EntryThesisSnapshot::from_l2_levels(
+                &[],
+                &[],
+                entry_price,
+                spot_price,
+                spot_lead_bps,
+                regime,
+                expected_edge,
+                now_ms,
+                false,
+            )
+        }
     }
 
     /// Physical execution transport label for unified execution audit records.

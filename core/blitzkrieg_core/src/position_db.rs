@@ -441,6 +441,7 @@ mod tests {
                 opened_shares: shares,
                 ..Default::default()
             },
+            entry_thesis: None,
         }
     }
 

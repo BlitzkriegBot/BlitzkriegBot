@@ -36,6 +36,7 @@ import Card from '@/components/ui/card/Card.vue'
 import CardHeader from '@/components/ui/card/CardHeader.vue'
 import ConfirmWordDialog from '@/components/ui/confirm/ConfirmWordDialog.vue'
 import SettingsRiskLimits from './SettingsRiskLimits.vue'
+import SdareAdaptiveCard from './SdareAdaptiveCard.vue'
 import AccountGuardrailsCard from './AccountGuardrailsCard.vue'
 import TradingWindowCard from '@/components/TradingWindowCard.vue'
 import LiveDiagnosticsCard from '@/components/LiveDiagnosticsCard.vue'
@@ -656,6 +657,7 @@ async function liftKillSwitch(): Promise<void> {
       :busy="killBusy"
       @confirm="engageKillSwitch"
     />
+    <SdareAdaptiveCard :account-id="riskTargetAccountId" />
     <AccountGuardrailsCard />
     <LiveDiagnosticsCard />
     <TradingWindowCard />

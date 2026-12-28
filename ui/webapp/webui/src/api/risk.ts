@@ -91,7 +91,97 @@ export interface RiskLimitsDoc {
   /** 单笔最小/最大份额。 */
   minShares?: string | number
   maxShares?: string | number
+  /** SDARE 1.0 两世界风控视图（安全底座退出敞口 + 自适应智能风险）。 */
+  sdare?: SdareStatusView
   error?: string
+}
+
+export interface SdareOpenExitExposure {
+  position_id: string
+  exit_risk_state:
+    | 'exit_pending'
+    | 'partially_exiting'
+    | 'exit_blocked'
+    | 'reconciliation_required'
+    | 'exit_completed'
+    | string
+}
+
+export interface SdarePositionSnapshot {
+  account_id: string
+  position_id: string
+  strategy_id: string
+  instrument_id: string
+  thesis_state: 'thesis_alive' | 'thesis_weakening' | 'thesis_dead' | 'unknown' | string
+  regime: string
+  alpha_decay_score: string
+  liquidity_score: string
+  risk_score: string
+  confidence: string | null
+  mfe_pct: string | null
+  mae_pct: string | null
+  winning_priority: string | null
+  recommended_action: { action: string; [key: string]: unknown }
+  disposition: string
+  reason_codes: (string | Record<string, unknown>)[]
+  evaluated_at_ms: number
+}
+
+export interface SdareDecisionAuditEntry {
+  evaluated_at_ms: number
+  mode: string
+  decision_id: string | null
+  audit_correlation_id: string
+  account_id: string
+  position_id: string
+  winning_priority: string | null
+  disposition: string
+  rejection_detail: string | null
+}
+
+export interface SdareGroupMetrics {
+  group: string
+  code: string
+  sample_count: number
+  exit_completion_rate: string
+  share_fill_ratio: string
+  net_expectancy_usd: string
+  total_net_pnl_usd: string
+  p95_tail_loss_usd: string
+  p99_tail_loss_usd: string
+  avg_exit_latency_ms: number
+  avg_slippage_bps: string
+}
+
+export interface SdareAlphaAttribution {
+  execution_alpha_usd: string
+  decision_alpha_usd: string
+  regime_alpha_usd: string
+  total_improvement_usd: string
+  execution_completion_gain: string
+  execution_p99_loss_reduction_usd: string
+  decision_p99_loss_reduction_usd: string
+  regime_p99_loss_reduction_usd: string
+  verdict:
+    | 'insufficient_samples'
+    | 'proven_outperformance'
+    | 'execution_only_gain'
+    | 'no_improvement'
+    | string
+}
+
+export interface SdareCounterfactualReport {
+  min_samples_per_group: number
+  groups: SdareGroupMetrics[]
+  attribution: SdareAlphaAttribution
+}
+
+export interface SdareStatusView {
+  control_mode: 'active' | 'shadow_audit' | 'frozen' | 'rolled_back' | string
+  open_exit_exposures: SdareOpenExitExposure[]
+  active_positions: SdarePositionSnapshot[]
+  recent_decisions: SdareDecisionAuditEntry[]
+  counterfactual: SdareCounterfactualReport
 }
 
 /**

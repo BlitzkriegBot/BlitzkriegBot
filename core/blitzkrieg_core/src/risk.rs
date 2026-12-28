@@ -1113,11 +1113,16 @@ mod tests {
 /// issue #1189: the per-account risk/exit rows' durable store (`account_risk`
 /// / `account_exit_policy`). `None` = the env fallback the tests run under.
 pub mod account_store;
+pub mod adaptive_engine;
+pub mod adaptive_profit;
 pub mod bulkhead;
+pub mod counterfactual;
+pub mod hard_kernel;
 pub mod limits;
 pub mod physics;
 pub mod rejection_log;
 pub mod soul_baseline;
+pub mod thesis_death;
 pub mod trading_window;
 // E-VA: strategy-level virtual accounts — a risk-layer quota book on the
 // (account, strategy) axis. Default-off: an unconfigured core never holds a

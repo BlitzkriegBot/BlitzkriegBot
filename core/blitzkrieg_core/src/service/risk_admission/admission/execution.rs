@@ -479,6 +479,10 @@ impl Core {
                                             client_order_id: Some(id.to_string()),
                                             venue_order_id: None,
                                             trade_id: Some(trade_id),
+                                            decision_id: None,
+                                            audit_correlation_id: None,
+                                            decision_priority: None,
+                                            exit_risk_state: None,
                                         });
                                         self.emit_order(id);
                                     }
@@ -589,6 +593,10 @@ impl Core {
                                             client_order_id: Some(id.to_string()),
                                             venue_order_id: None,
                                             trade_id: None,
+                                            decision_id: None,
+                                            audit_correlation_id: None,
+                                            decision_priority: None,
+                                            exit_risk_state: None,
                                         });
                                     }
                                     rejection = Some(err);
@@ -894,6 +902,10 @@ impl Core {
                         client_order_id: Some(order.order_id.clone()),
                         venue_order_id: None,
                         trade_id: None,
+                        decision_id: None,
+                        audit_correlation_id: None,
+                        decision_priority: None,
+                        exit_risk_state: None,
                     });
                 }
                 self.emit_error_at(err, leg.report_at_ms);

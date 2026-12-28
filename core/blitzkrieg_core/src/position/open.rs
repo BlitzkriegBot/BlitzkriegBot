@@ -47,9 +47,27 @@ impl PositionManager {
             round_slot: p.round_slot,
             state: ExitState::new(p.entry_price, now_ms),
             flows: CashFlows::default(),
+            entry_thesis: None,
         };
         self.open.push(pos.clone());
         pos
+    }
+
+    /// Attach an immutable SDARE `EntryThesisSnapshot` to an open position.
+    /// Only writes when `entry_thesis` is `None` so the original entry thesis
+    /// is preserved intact across partial fills.
+    pub fn attach_entry_thesis(
+        &mut self,
+        position_id: &str,
+        thesis: blitzkrieg_market_api::thesis::EntryThesisSnapshot,
+    ) -> bool {
+        if let Some(pos) = self.open.iter_mut().find(|p| p.id == position_id)
+            && pos.entry_thesis.is_none()
+        {
+            pos.entry_thesis = Some(thesis);
+            return true;
+        }
+        false
     }
 
     /// Accrue one ENTRY fill: basis, fee, shares and the resolved role — all from

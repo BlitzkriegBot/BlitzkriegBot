@@ -326,13 +326,14 @@ pub const DEFAULT_HEDGE_EXIT_PROFIT_LOCK_MIN_EDGE: Decimal = dec!(0.002);
 /// profit-hedge Maker: `(direct_arm_pct, pullback_arm_pct, pullback_drop_pct)`.
 ///
 /// Cheap-convexity contrarian mean-reversion (`reversion_fade_5m_maker`) enters
-/// at `0.30–0.52` targeting right-tail payoff toward `$1.00` settlement; arming
-/// at `+35% / +75%` chops off its right tail and inverts its R:R. Giving it
-/// `(120%, 65%, 15pp)` preserves its convexity comfort zone while keeping
-/// global `hedge_exit_enabled`, near-settlement lock (`>= 0.85`), and
-/// `bk_thesis_death` / `holder_stop_pct` downside protection intact.
+/// at deep-discount prices targeting right-tail payoff toward `$1.00`
+/// settlement, so `(120%, 65%, 15pp)` preserves its comfort zone.
+/// `mid_reversion_5m_taker` enters at `0.34–0.46` where `+120%` exceeds the
+/// `$1.00` binary payoff ceiling (`0.46 * 2.20 = 1.012`), so it uses the
+/// standard `(75%, 50%, 10pp)` thresholds to lock 0%-fee profit hedges before
+/// mid-round reversals.
 pub fn profit_hedge_maker_thresholds(strategy: &str) -> (Decimal, Decimal, Decimal) {
-    if strategy == "reversion_fade_5m_maker" || strategy == "mid_reversion_5m_taker" {
+    if strategy == "reversion_fade_5m_maker" {
         (dec!(120), dec!(65), dec!(15))
     } else if strategy == "obi_pressure_5m_maker" {
         (dec!(40), dec!(20), dec!(6))

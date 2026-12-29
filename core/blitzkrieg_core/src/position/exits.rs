@@ -241,18 +241,40 @@ impl PositionManager {
     /// The interval branch reuses the legacy tail VERBATIM through
     /// `finish_exit_tick` (the push/report section below it); only the state
     /// update differs (`update_exit_state_interval_2x`).
-    /// Rolling median notional (`cost_usd`) across the last 30 closed positions
-    /// plus currently open positions, used by [`crate::exit_policy::HeavyPositionStopMode`]
-    /// to classify heavy vs. light positions in a scale-invariant way.
+    /// Rolling median notional (`cost_usd`) across the last 30 non-merge closed
+    /// positions plus currently open primary positions, used by
+    /// [`crate::exit_policy::HeavyPositionStopMode`] to classify heavy vs. light
+    /// positions in a scale-invariant way.
+    ///
+    /// Partial `ExitReason::Merge` micro-legs (often `$0.03–$0.90` opposite-leg
+    /// profit-hedge fills) and temporary smaller opposite-leg open hedges are
+    /// excluded so they cannot poison the rolling median downward and force
+    /// false `35%` heavy-position stop-loss caps onto ordinary trades.
     pub fn recent_median_notional_usd(&self) -> Option<Decimal> {
         let mut samples: Vec<Decimal> = Vec::with_capacity(32);
-        for c in self.closed.iter().rev().take(30) {
-            if c.cost_usd > Decimal::ZERO {
-                samples.push(c.cost_usd);
-            }
+        for c in self
+            .closed
+            .iter()
+            .rev()
+            .filter(|c| c.exit_reason != ExitReason::Merge && c.cost_usd > Decimal::ZERO)
+            .take(30)
+        {
+            samples.push(c.cost_usd);
         }
         for o in &self.open {
-            if o.cost_usd > Decimal::ZERO {
+            if o.cost_usd <= Decimal::ZERO {
+                continue;
+            }
+            // Skip temporary smaller opposite-leg hedge positions waiting for merge.
+            let is_smaller_hedge_leg = !o.condition_id.is_empty()
+                && self.open.iter().any(|other| {
+                    other.id != o.id
+                        && other.account_id == o.account_id
+                        && other.condition_id == o.condition_id
+                        && other.direction != o.direction
+                        && other.cost_usd > o.cost_usd
+                });
+            if !is_smaller_hedge_leg {
                 samples.push(o.cost_usd);
             }
         }
@@ -1347,5 +1369,75 @@ mod heavy_position_stop_tests {
         assert_eq!(r_mid.len(), 1);
         assert_eq!(r_mid[0].close_shares, Some(dec!(6)));
         assert!(pm_mid.has_partial_stop_fired(&pos_mid.id));
+    }
+
+    #[test]
+    fn recent_median_notional_ignores_partial_merge_micro_legs_and_open_hedges() {
+        let mut pm = PositionManager::new(PositionConfig::default());
+        // Seed 6 normal closed trades (~$20-$30 each).
+        for i in 0..6 {
+            let p = open_holder(&mut pm, "BTC", dec!(0.80), dec!(30), i * 1000);
+            pm.close(
+                &p.id,
+                dec!(1.00),
+                ExitReason::Settlement,
+                true,
+                i * 1000 + 500,
+                "test",
+            )
+            .unwrap();
+        }
+        // Append 24 partial-merge micro-legs ($0.03-$0.50) — previously this
+        // dragged the 30-sample rolling median down to ~$0.25 and forced false
+        // 35% heavy-position stop caps onto ordinary $24 trades.
+        for i in 0..24 {
+            let p = open_holder(&mut pm, "BTC", dec!(0.05), dec!(5), 100_000 + i * 1000);
+            pm.close(
+                &p.id,
+                dec!(0.50),
+                ExitReason::Merge,
+                true,
+                100_000 + i * 1000 + 100,
+                "test",
+            )
+            .unwrap();
+        }
+        // Also open a primary $24 leg paired with a tiny $0.40 opposite-leg open hedge.
+        let mut p_up = super::tests::params("BTC", SignalDirection::Up, dec!(0.80));
+        p_up.strategy = "holder".into();
+        p_up.token_id = "tok_up".into();
+        p_up.condition_id = "cond_pair".into();
+        let primary = pm.open(p_up, 200_000);
+        pm.apply_entry_fill(
+            &primary.id,
+            dec!(30),
+            dec!(0.80),
+            Decimal::ZERO,
+            OrderRole::Taker,
+        )
+        .unwrap();
+
+        let mut p_dn = super::tests::params("BTC", SignalDirection::Down, dec!(0.08));
+        p_dn.strategy = "holder".into();
+        p_dn.token_id = "tok_dn".into();
+        p_dn.condition_id = "cond_pair".into();
+        let small_hedge = pm.open(p_dn, 200_100);
+        pm.apply_entry_fill(
+            &small_hedge.id,
+            dec!(5),
+            dec!(0.08),
+            Decimal::ZERO,
+            OrderRole::Maker,
+        )
+        .unwrap();
+
+        let med = pm
+            .recent_median_notional_usd()
+            .expect("median available from 6 non-merge closed + 1 primary open");
+        assert_eq!(
+            med,
+            dec!(24.00),
+            "partial Merge micro-legs and smaller open opposite-leg hedges must not poison median notional"
+        );
     }
 }

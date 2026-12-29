@@ -783,16 +783,14 @@ impl Default for CoreConfig {
             // test that wants isolation passes its own private path.
             execution_policy_audit_path: None,
             max_positions_per_asset: None,
-            // #trades-mode-split: THIS default is the zero-config DRY
-            // deployment's ledger — the historical `data/trades/trades.jsonl`
-            // the dry-era rows and dry tooling already own. A LIVE boot never
-            // reads this cell: the binary's `main` derives its default through
-            // `crate::trade::default_trade_log_path(mode)` (live →
-            // `trades-live.jsonl`) before the config is built. Keep the two
-            // spellings mirrored when the default tree changes.
-            trade_log_path: Some("data/trades/trades.jsonl".to_string()),
-            order_log_path: Some("data/orders/orders.jsonl".to_string()),
-            position_log_path: Some("data/positions/positions.jsonl".to_string()),
+            // Library default stays strictly in-memory (`None`) like all other
+            // persistence paths (`db_path`, `accounts_config_path`, `risk_state_path`,
+            // etc.) so embedded/backtest/test cores never collide on shared
+            // cwd-relative `data/` files. Production binaries (`blitzkrieg_launcher`)
+            // always resolve explicit per-mode paths before constructing `CoreConfig`.
+            trade_log_path: None,
+            order_log_path: None,
+            position_log_path: None,
             discovery_enabled: true,
             update_check_enabled: false,
             update_auto: false,

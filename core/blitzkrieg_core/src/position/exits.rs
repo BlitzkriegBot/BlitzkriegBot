@@ -724,6 +724,10 @@ impl PositionManager {
                 }
             } else if priceable
                 && pos_cfg.partial_stop_enabled
+                && crate::exit_policy::partial_stop_allowed_for_entry(
+                    pos.entry_price,
+                    &pos.strategy,
+                )
                 && hold_sec >= pos_cfg.exit_grace_sec
                 && !(pos_cfg.force_exit_sec <= 0 && time_left_sec <= 0)
             {
@@ -1102,19 +1106,23 @@ mod heavy_position_stop_tests {
         });
         pm.set_holder_stop_overrides([("holder".into(), dec!(80))].into_iter().collect());
 
-        // 3 normal $2.00 positions + 1 mid-heavy $3.60 (1.8x) + 1 extra-heavy $5.00 (2.5x).
+        // 3 normal $2.00 positions + 1 mid-heavy $3.60 (1.8x) + 1 extra-heavy $5.00 (2.5x)
+        // in the <0.50 cheap band (no mid-band cap) so heavy-position tiers are isolated.
         // Median across [2, 2, 2, 3.6, 5] = $2.00.
-        let p_btc = open_holder(&mut pm, "BTC", dec!(0.50), dec!(4), 0);
-        let p_eth = open_holder(&mut pm, "ETH", dec!(0.50), dec!(4), 0);
-        let p_sol = open_holder(&mut pm, "SOL", dec!(0.50), dec!(4), 0);
-        let p_doge = open_holder(&mut pm, "DOGE", dec!(0.50), dec!(7.2), 0);
-        let p_xrp = open_holder(&mut pm, "XRP", dec!(0.50), dec!(10), 0);
+        let p_btc = open_holder(&mut pm, "BTC", dec!(0.40), dec!(5), 0);
+        let p_eth = open_holder(&mut pm, "ETH", dec!(0.40), dec!(5), 0);
+        let p_sol = open_holder(&mut pm, "SOL", dec!(0.40), dec!(5), 0);
+        let p_doge = open_holder(&mut pm, "DOGE", dec!(0.40), dec!(9), 0);
+        let p_xrp = open_holder(&mut pm, "XRP", dec!(0.40), dec!(12.5), 0);
         assert_eq!(pm.recent_median_notional_usd(), Some(dec!(2.00)));
 
-        // Drop all tokens by -36% (0.50 -> 0.32): only the 2.5x extra-heavy
+        // Drop all tokens by -36% (0.40 -> 0.256): only the 2.5x extra-heavy
         // position (35% cap) should fire StopLoss.
         let now = 30_000;
-        let reqs = pm.check_exits(&|tok| Some(book_for(tok, dec!(0.32), dec!(0.34), now)), now);
+        let reqs = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.256), dec!(0.276), now)),
+            now,
+        );
         assert_eq!(
             reqs.len(),
             1,
@@ -1128,11 +1136,11 @@ mod heavy_position_stop_tests {
         assert!(!reqs.iter().any(|r| r.position_id == p_sol.id));
 
         // Close the stopped extra-heavy position, then drop remaining tokens by
-        // -52% (0.50 -> 0.24): the 1.8x mid-heavy position (50% cap) now fires,
+        // -52% (0.40 -> 0.192): the 1.8x mid-heavy position (50% cap) now fires,
         // while the three 1.0x normal positions (80% stop) stay open.
         pm.close(
             &p_xrp.id,
-            dec!(0.32),
+            dec!(0.256),
             ExitReason::StopLoss,
             false,
             now,
@@ -1141,7 +1149,7 @@ mod heavy_position_stop_tests {
         .unwrap();
         let now2 = 40_000;
         let reqs2 = pm.check_exits(
-            &|tok| Some(book_for(tok, dec!(0.24), dec!(0.26), now2)),
+            &|tok| Some(book_for(tok, dec!(0.192), dec!(0.212), now2)),
             now2,
         );
         assert_eq!(
@@ -1167,13 +1175,11 @@ mod heavy_position_stop_tests {
         });
         pm.set_holder_stop_overrides([("holder".into(), dec!(60))].into_iter().collect());
 
-        // 10 whole shares @ 0.50, effective stop_pct = 60%:
-        //   Tier 1: -30% (bid <= 0.35) -> trim floor(10 * 0.30) = 3 shares (7 left)
-        //   Tier 2: -45% (bid <= 0.275) -> trim floor(7 * 0.50) = 3 shares (4 left)
-        //   Tier 3: -60% (bid <= 0.20) -> full stop (close_shares: None)
+        // 10 whole shares @ 0.50 (mid-band 50% cap -> Tier 1 -25% = 0.375,
+        // Tier 2 -37.5% = 0.3125, Tier 3 -50% = 0.25):
         let pos = open_holder(&mut pm, "BTC", dec!(0.50), dec!(10), 0);
 
-        // -20% (0.40): below Tier 1 threshold -> no exit.
+        // -20% (0.40): below Tier 1 threshold (-25%) -> no exit.
         let r0 = pm.check_exits(
             &|tok| Some(book_for(tok, dec!(0.40), dec!(0.42), 10_000)),
             10_000,
@@ -1181,7 +1187,7 @@ mod heavy_position_stop_tests {
         assert!(r0.is_empty());
         assert!(!pm.has_partial_stop_fired(&pos.id));
 
-        // -30% (0.35): Tier 1 fires for 3 whole shares.
+        // -30% (0.35 <= 0.375): Tier 1 fires for 3 whole shares.
         let r1 = pm.check_exits(
             &|tok| Some(book_for(tok, dec!(0.35), dec!(0.37), 15_000)),
             15_000,
@@ -1203,14 +1209,14 @@ mod heavy_position_stop_tests {
         .unwrap();
         assert_eq!(pm.open_positions()[0].shares, dec!(7));
 
-        // Same -30% level on next tick must NOT repeat Tier 1.
+        // Same -32% level (0.34 > 0.3125) on next tick must NOT repeat Tier 1.
         let r1_dup = pm.check_exits(
             &|tok| Some(book_for(tok, dec!(0.34), dec!(0.36), 16_000)),
             16_000,
         );
         assert!(r1_dup.is_empty());
 
-        // -46% (0.27): Tier 2 fires for floor(7 * 0.50) = 3 whole shares.
+        // -46% (0.27 <= 0.3125): Tier 2 fires for floor(7 * 0.50) = 3 whole shares.
         let r2 = pm.check_exits(
             &|tok| Some(book_for(tok, dec!(0.27), dec!(0.29), 20_000)),
             20_000,
@@ -1273,5 +1279,73 @@ mod heavy_position_stop_tests {
         assert_eq!(r3.len(), 1);
         assert_eq!(r3[0].reason, ExitReason::StopLoss);
         assert_eq!(r3[0].close_shares, None);
+    }
+
+    #[test]
+    fn partial_stop_loss_skips_high_prob_and_cheap_entries_but_protects_mid_band() {
+        let mut pm = PositionManager::new(PositionConfig {
+            exit: ExitConfig {
+                holder_stop_pct: dec!(60),
+                floor_stop_price: Decimal::ZERO,
+                exit_grace_sec: 5,
+                partial_stop_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        pm.set_holder_stop_overrides(
+            [
+                ("holder".into(), dec!(60)),
+                ("mid_reversion_5m_taker".into(), dec!(60)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+
+        // High-price 0.88 entry must NOT partial-trim at -25% (0.66) or -40% (0.53);
+        // it waits for the full 60% stop (0.35).
+        let pos_hi = open_holder(&mut pm, "BTC", dec!(0.88), dec!(20), 0);
+        assert!(
+            pm.check_exits(
+                &|tok| Some(book_for(tok, dec!(0.66), dec!(0.68), 15_000)),
+                15_000,
+            )
+            .is_empty()
+        );
+        assert!(
+            pm.check_exits(
+                &|tok| Some(book_for(tok, dec!(0.53), dec!(0.55), 20_000)),
+                20_000,
+            )
+            .is_empty()
+        );
+        assert!(!pm.has_partial_stop_fired(&pos_hi.id));
+        let full_hi = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.34), dec!(0.36), 25_000)),
+            25_000,
+        );
+        assert_eq!(full_hi.len(), 1);
+        assert_eq!(full_hi[0].close_shares, None);
+
+        // Mid-band 0.65 entry gets 50% cap -> Tier 1 partial trim at -25% (0.4875).
+        let mut pm_mid = PositionManager::new(PositionConfig {
+            exit: ExitConfig {
+                holder_stop_pct: dec!(60),
+                floor_stop_price: Decimal::ZERO,
+                exit_grace_sec: 5,
+                partial_stop_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        pm_mid.set_holder_stop_overrides([("holder".into(), dec!(60))].into_iter().collect());
+        let pos_mid = open_holder(&mut pm_mid, "SOL", dec!(0.65), dec!(20), 0);
+        let r_mid = pm_mid.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.48), dec!(0.50), 15_000)),
+            15_000,
+        );
+        assert_eq!(r_mid.len(), 1);
+        assert_eq!(r_mid[0].close_shares, Some(dec!(6)));
+        assert!(pm_mid.has_partial_stop_fired(&pos_mid.id));
     }
 }

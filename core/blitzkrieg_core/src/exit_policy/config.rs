@@ -207,22 +207,41 @@ pub(super) const BOOK_TRUST_SEC: i64 = QUOTE_TRUST_SEC * 2;
 /// `risk.setExit`.
 pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 
-/// Asymmetric tail-risk stop cap for high-price binary entries (`>= 0.70`).
+/// Entry-band protective stop-loss cap for mid-range binary entries (`0.55..0.80`).
 ///
-/// Buying a binary option at `0.83–0.85` caps upside at `+15..17%`, so letting
-/// a `60%` holder stop bleed down to `0.22–0.24` (`-74%` realized after fees)
-/// lets a single loss wipe out 4–5 wins. Capping the stop at `35%` for
-/// `entry >= 0.80` (exiting around `~0.54`, where the market already flips
-/// against the thesis) and `45%` for `0.70 <= entry < 0.80` cuts tail damage
-/// roughly in half while keeping full `60%` room for cheap `0.30–0.69` entries.
+/// Multi-day 5m L2 replay at 1,000ms latency shows opposite stop-loss physics
+/// across binary price bands:
+/// - Mid-band (`0.55..0.70` -> `50%`, `0.70..0.80` -> `45%`): tightening the
+///   stop cuts full-loss reversals early and raises net EV/PF even under 1s
+///   exit latency.
+/// - High-probability band (`>= 0.80`): a tight `35%` stop cuts positions at
+///   `0.52-0.59` while they are still favorites to settle at `$1.00`, destroying
+///   win rate and nearly half of expected value under 1s delay. Leave `>= 0.80`
+///   to the wider `holder_stop_pct` (`60%`), `floor_stop_price`, and spot
+///   thesis-death exits.
+/// - Cheap convexity (`< 0.55`): keep full `holder_stop_pct` (`60%`) room.
 pub fn high_price_entry_stop_cap(entry_price: Decimal) -> Option<Decimal> {
     if entry_price >= dec!(0.80) {
-        Some(dec!(35))
+        None
     } else if entry_price >= dec!(0.70) {
         Some(dec!(45))
+    } else if entry_price >= dec!(0.50) {
+        Some(dec!(50))
     } else {
         None
     }
+}
+
+/// Whether multi-tier partial stop-loss (`50%` / `75%` of `stop_pct`) is
+/// appropriate for this entry band and strategy.
+///
+/// Exempt high-probability entries (`>= 0.80`), cheap contrarian entries
+/// (`< 0.50`), and `mid_reversion_5m_taker`: under realistic 500ms-1,000ms
+/// execution latency, trimming at `-17.5%..-30%` shakes out recovering binary
+/// winners and pays repeated taker slippage. Mid-band entries (`0.50..0.80`)
+/// retain multi-tier partial stop protection.
+pub fn partial_stop_allowed_for_entry(entry_price: Decimal, strategy: &str) -> bool {
+    strategy != "mid_reversion_5m_taker" && entry_price >= dec!(0.50) && entry_price < dec!(0.80)
 }
 
 /// Default unrealized profit (%) that arms hold-to-settlement Taker
@@ -248,12 +267,12 @@ pub const HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC: i64 = 30;
 pub const HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT: Decimal = dec!(75);
 
 /// Minimum peak unrealized profit (%) that arms the pullback-stepped 0%-fee
-/// profit-hedge Maker: once a winner peaks at or above `+35%` and then gives
+/// profit-hedge Maker: once a winner peaks at or above `+50%` and then gives
 /// back at least [`HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT`] from peak,
 /// step the passive opposite-leg Maker immediately to `opp_best_ask - 0.01` to
 /// bank 0%-fee net profit before a full reversal into stop-loss, while leaving
 /// uninterrupted runners free to ride toward `+75%+` or `$1.00` settlement.
-pub const HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT: Decimal = dec!(35);
+pub const HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT: Decimal = dec!(50);
 
 /// Drawdown from peak unrealized profit (percentage points) that triggers the
 /// pullback-stepped 0%-fee profit-hedge Maker once peak reaches
@@ -327,17 +346,15 @@ pub fn profit_hedge_maker_thresholds(strategy: &str) -> (Decimal, Decimal, Decim
 }
 
 /// Optional per-strategy protective stop-loss cap (%) applied on top of
-/// `holder_stop_pct` for strategies whose entry price band / payoff ratio
-/// requires tighter tail containment than high-probability (`0.80+`) trend
-/// holders.
+/// `holder_stop_pct`.
 ///
-/// `mid_reversion_5m_taker` enters at `0.34–0.46` (~45–47% win rate, `+80%..+130%`
-/// right-tail winners): letting losers bleed to the `60%` high-prob holder stop
-/// inverts its payoff ratio (`0.84x`), whereas capping downside at `40%`
-/// preserves its `+1.3x` avg-win/avg-loss edge without affecting trend holders.
+/// `mid_reversion_5m_taker` enters at `0.34-0.46`; capping full stop at `45%`
+/// (with multi-tier partial stop disabled via `partial_stop_allowed_for_entry`)
+/// prevents single-trade tail blowups under 1s exit latency without chopping
+/// routine `-20%` mid-band noise.
 pub fn strategy_holder_stop_cap_pct(strategy: &str) -> Option<Decimal> {
     if strategy == "mid_reversion_5m_taker" {
-        Some(dec!(40))
+        Some(dec!(45))
     } else {
         None
     }
@@ -960,10 +977,10 @@ mod risk_symmetry_and_equity_anchor_tests {
     }
 
     #[test]
-    fn strategy_holder_stop_cap_bounds_mid_reversion_without_affecting_trend_holders() {
+    fn strategy_holder_stop_cap_preserves_full_room_and_midband_caps_apply_selectively() {
         assert_eq!(
             strategy_holder_stop_cap_pct("mid_reversion_5m_taker"),
-            Some(dec!(40))
+            Some(dec!(45))
         );
         assert_eq!(
             strategy_holder_stop_cap_pct("btc_vol_breakout_5m_taker"),
@@ -973,6 +990,34 @@ mod risk_symmetry_and_equity_anchor_tests {
             strategy_holder_stop_cap_pct("mined_panic_flight_winner_g1_1"),
             None
         );
+        assert_eq!(high_price_entry_stop_cap(dec!(0.42)), None);
+        assert_eq!(high_price_entry_stop_cap(dec!(0.50)), Some(dec!(50)));
+        assert_eq!(high_price_entry_stop_cap(dec!(0.69)), Some(dec!(50)));
+        assert_eq!(high_price_entry_stop_cap(dec!(0.70)), Some(dec!(45)));
+        assert_eq!(high_price_entry_stop_cap(dec!(0.79)), Some(dec!(45)));
+        assert_eq!(high_price_entry_stop_cap(dec!(0.80)), None);
+        assert_eq!(high_price_entry_stop_cap(dec!(0.88)), None);
+
+        assert!(!partial_stop_allowed_for_entry(
+            dec!(0.88),
+            "btc_vol_breakout_5m_taker"
+        ));
+        assert!(!partial_stop_allowed_for_entry(
+            dec!(0.42),
+            "mid_reversion_5m_taker"
+        ));
+        assert!(!partial_stop_allowed_for_entry(
+            dec!(0.55),
+            "mid_reversion_5m_taker"
+        ));
+        assert!(partial_stop_allowed_for_entry(
+            dec!(0.65),
+            "mid_band_impulse_5m_taker"
+        ));
+        assert!(partial_stop_allowed_for_entry(
+            dec!(0.75),
+            "early_impulse_5m_taker"
+        ));
     }
 
     #[test]

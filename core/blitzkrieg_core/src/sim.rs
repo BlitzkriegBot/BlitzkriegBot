@@ -466,6 +466,7 @@ pub const FILL_MODEL_PRESET_NAMES: &[&str] = &[
     "live-vps",
     "live-vps-400",
     "live-vpn",
+    "l2-delay-1s",
 ];
 
 /// The named fill model for `--fill-model <name>`; `None` = unknown name.
@@ -517,6 +518,18 @@ pub fn fill_model_preset(name: &str) -> Option<FillModel> {
             taker_rtt_ms: 500,
             taker_slippage_ticks: 0,
             maker_latency_ms: 500,
+            maker_depth_share_bps: 3_500,
+            maker_fill_rule: MakerFillRule::TradeThrough,
+            ..FillModel::default()
+        }),
+        "l2-delay-1s" => Some(FillModel {
+            // Worst-case 1,000ms one-way execution latency stress profile
+            // (1,000ms order travel + 1,000ms report return, 1,000ms maker
+            // arrival delay, strict trade-through, 35% queue depth share).
+            taker_latency_ms: 1_000,
+            taker_rtt_ms: 1_000,
+            taker_slippage_ticks: 0,
+            maker_latency_ms: 1_000,
             maker_depth_share_bps: 3_500,
             maker_fill_rule: MakerFillRule::TradeThrough,
             ..FillModel::default()
@@ -1211,6 +1224,13 @@ mod tests {
         let vpn = fill_model_preset("live-vpn").expect("live-vpn preset");
         assert_eq!(vpn.taker_latency_ms, 500);
         assert_eq!(vpn.taker_rtt_ms, 500);
+
+        let delay1s = fill_model_preset("l2-delay-1s").expect("l2-delay-1s preset");
+        assert_eq!(delay1s.taker_latency_ms, 1_000);
+        assert_eq!(delay1s.taker_rtt_ms, 1_000);
+        assert_eq!(delay1s.maker_latency_ms, 1_000);
+        assert_eq!(delay1s.maker_depth_share_bps, 3_500);
+        assert_eq!(delay1s.maker_fill_rule, MakerFillRule::TradeThrough);
 
         let measured = FillModel::from_measured_rtt_ms(320);
         assert_eq!(measured.taker_latency_ms, 160);

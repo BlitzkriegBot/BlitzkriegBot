@@ -207,6 +207,27 @@ function rowNetPnl(r: StrategyStatsRow): string | number {
   return r.netPnlUsd
 }
 
+function hasRoundCollapse(r: StrategyStatsRow): boolean {
+  return typeof r.roundTrades === 'number' && r.roundTrades > 0 && r.roundTrades < r.closedTrades
+}
+
+function displayClosedTrades(r: StrategyStatsRow): number {
+  return hasRoundCollapse(r) ? (r.roundTrades ?? r.closedTrades) : r.closedTrades
+}
+
+function displayWins(r: StrategyStatsRow): number {
+  return hasRoundCollapse(r) ? (r.roundWins ?? r.wins) : r.wins
+}
+
+function displayLosses(r: StrategyStatsRow): number {
+  return hasRoundCollapse(r) ? (r.roundLosses ?? r.losses) : r.losses
+}
+
+function roundCollapseTitle(r: StrategyStatsRow): string | undefined {
+  if (!hasRoundCollapse(r)) return undefined
+  return `已按真实轮次归并（原始拆腿 ${r.closedTrades} 笔：${r.wins} 胜 / ${r.losses} 负）`
+}
+
 /** 策略列表不再按启停/异常分组：按名称字母排序，位置固定，开关位置不漂移。 */
 const sortedRows = computed(() => [...filteredRows.value].sort((a, b) => a.name.localeCompare(b.name)))
 
@@ -592,11 +613,11 @@ function toggleAttribution(): void {
                     </Tooltip>
                     <span v-else class="num text-faint-fg">0</span>
                   </td>
-                  <td class="px-2 py-2.5 text-right num"><RollingNumber :value="num(r.closedTrades)" /></td>
-                  <td class="px-2 py-2.5 text-right num whitespace-nowrap">
-                    <span class="text-up"><RollingNumber :value="num(r.wins)" /></span>
+                  <td class="px-2 py-2.5 text-right num" :title="roundCollapseTitle(r)"><RollingNumber :value="num(displayClosedTrades(r))" /></td>
+                  <td class="px-2 py-2.5 text-right num whitespace-nowrap" :title="roundCollapseTitle(r)">
+                    <span class="text-up"><RollingNumber :value="num(displayWins(r))" /></span>
                     <span class="text-faint-fg"> / </span>
-                    <span class="text-down"><RollingNumber :value="num(r.losses)" /></span>
+                    <span class="text-down"><RollingNumber :value="num(displayLosses(r))" /></span>
                   </td>
                   <td
                     class="px-2 py-2.5 text-right num font-semibold"

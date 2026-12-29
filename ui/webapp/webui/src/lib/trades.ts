@@ -208,17 +208,27 @@ export function pairMergeKey(r: PairCollapsibleRow): string {
  * at the chronological position of their latest leg.
  */
 export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly T[]): T[] {
+  const mergeKeys = new Set<string>()
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]
+    if (r.orderStatus !== undefined) continue
+    if ((r.exitReason ?? '').toLowerCase() === 'merge') {
+      mergeKeys.add(pairMergeKey(r))
+    }
+  }
+
   const groups = new Map<string, { indices: number[]; legs: T[] }>()
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]
     if (r.orderStatus !== undefined) continue
     const reason = (r.exitReason ?? '').toLowerCase()
     const isMerge = reason === 'merge'
+    const key = pairMergeKey(r)
+    const isMergePartnerParent = Boolean(r.conditionId) && mergeKeys.has(key)
     const isSettledHedgeCandidate =
       Boolean(r.conditionId) &&
       (reason === 'settlement' || reason === 'unverifiable_expiry')
-    if (!isMerge && !isSettledHedgeCandidate) continue
-    const key = pairMergeKey(r)
+    if (!isMerge && !isMergePartnerParent && !isSettledHedgeCandidate) continue
     const entry = groups.get(key)
     if (entry) {
       entry.indices.push(i)
@@ -234,6 +244,7 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
   for (const { indices, legs } of groups.values()) {
     if (legs.length < 2) continue
     const allMerge = legs.every((l) => (l.exitReason ?? '').toLowerCase() === 'merge')
+    const hasMerge = legs.some((l) => (l.exitReason ?? '').toLowerCase() === 'merge')
     const hasUp = legs.some((l) => (l.direction ?? '').toLowerCase() === 'up')
     const hasDown = legs.some((l) => (l.direction ?? '').toLowerCase() === 'down')
     // Non-merge settlement rows ONLY collapse when BOTH opposite legs (UP + DOWN)
@@ -292,11 +303,15 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
     const hasBothSides = upShares > 0 && downShares > 0
     const upVwap = upShares > 0 ? upCost / upShares : 0
     const downVwap = downShares > 0 ? downCost / downShares : 0
+    const isPartialMergeWithResidual =
+      hasMerge && !allMerge && hasBothSides && Math.abs(upShares - downShares) > 1e-6
     const pairedShares = hasBothSides
-      ? Math.min(upShares, downShares)
+      ? (isPartialMergeWithResidual ? Math.max(upShares, downShares) : Math.min(upShares, downShares))
       : totalShares / 2
     const combinedEntryPrice = hasBothSides
-      ? upVwap + downVwap
+      ? (isPartialMergeWithResidual
+          ? (pairedShares > 0 ? totalCost / pairedShares : 0)
+          : upVwap + downVwap)
       : (pairedShares > 0 ? totalCost / pairedShares : 0)
     const netPnlPct = totalCost > 0 ? (totalNetPnl / totalCost) * 100 : 0
     const entryTime = Number.isFinite(minEntry) ? minEntry : legs[0].entryTime

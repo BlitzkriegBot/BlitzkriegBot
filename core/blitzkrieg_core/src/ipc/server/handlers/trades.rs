@@ -253,6 +253,22 @@ pub(crate) async fn handle_trades(
                     unique_rounds.insert((cid, strat));
                 }
             }
+            let folded = fold_round_level_stats(&trades);
+            let mut strategy_stats = strategy_stats;
+            for row in &mut strategy_stats {
+                let Some(name) = row.get("name").and_then(Value::as_str).map(str::to_string) else {
+                    continue;
+                };
+                if let Some(&(sw, sl, sf)) = folded.by_strategy.get(&name) {
+                    let st_total = sw + sl + sf;
+                    let st_wr = crate::metrics::Tally::win_rate_of(sw, sl).unwrap_or(0.0);
+                    row["roundTrades"] = serde_json::json!(st_total);
+                    row["roundWins"] = serde_json::json!(sw);
+                    row["roundLosses"] = serde_json::json!(sl);
+                    row["roundFlat"] = serde_json::json!(sf);
+                    row["roundWinRate"] = serde_json::json!(st_wr);
+                }
+            }
             let estimated_entry_cycles = non_merge_legs + merge_legs.div_ceil(2);
 
             Ok(serde_json::json!({
@@ -276,6 +292,11 @@ pub(crate) async fn handle_trades(
                     "nonMergeLegs": non_merge_legs,
                     "estimatedEntryCycles": estimated_entry_cycles,
                     "uniqueRounds": unique_rounds.len(),
+                    "roundTrades": folded.trades,
+                    "roundWins": folded.wins,
+                    "roundLosses": folded.losses,
+                    "roundFlat": folded.flat,
+                    "roundWinRate": folded.win_rate,
                 },
                 "accounts": accounts,
                 "strategyStats": strategy_stats,
@@ -293,9 +314,112 @@ pub(crate) async fn handle_trades(
     }
 }
 
+struct RoundLevelStats {
+    trades: u64,
+    wins: u64,
+    losses: u64,
+    flat: u64,
+    win_rate: f64,
+    by_strategy: std::collections::HashMap<String, (u64, u64, u64)>,
+}
+
+/// Collapse exported closed-leg rows by `(accountId, strategy, conditionId)`
+/// (falling back to unique `id` when `conditionId` is absent) to obtain true
+/// round-level win/loss/flat tallies without partial `merge` micro-leg inflation.
+fn fold_round_level_stats(trades: &[Value]) -> RoundLevelStats {
+    let mut round_pnl: std::collections::HashMap<(String, String, String), f64> =
+        std::collections::HashMap::new();
+    for (idx, row) in trades.iter().enumerate() {
+        let acct = row
+            .get("accountId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let cid = row.get("conditionId").and_then(Value::as_str).unwrap_or("");
+        let strat = row.get("strategy").and_then(Value::as_str).unwrap_or("");
+        let round_key = if !cid.is_empty() {
+            cid.to_string()
+        } else if let Some(id) = row
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            format!("trade:{id}")
+        } else {
+            format!("row:{idx}")
+        };
+        let net_pnl = row
+            .get("netPnlUsd")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
+        *round_pnl
+            .entry((acct, strat.to_string(), round_key))
+            .or_insert(0.0) += net_pnl;
+    }
+    let (mut round_wins, mut round_losses, mut round_flat) = (0u64, 0u64, 0u64);
+    let mut per_strat_rounds: std::collections::HashMap<String, (u64, u64, u64)> =
+        std::collections::HashMap::new();
+    for ((_, strat, _), net) in &round_pnl {
+        let entry = per_strat_rounds.entry(strat.clone()).or_insert((0, 0, 0));
+        match crate::metrics::Outcome::of_net_f64(*net) {
+            crate::metrics::Outcome::Win => {
+                round_wins += 1;
+                entry.0 += 1;
+            }
+            crate::metrics::Outcome::Loss => {
+                round_losses += 1;
+                entry.1 += 1;
+            }
+            crate::metrics::Outcome::Flat => {
+                round_flat += 1;
+                entry.2 += 1;
+            }
+        }
+    }
+    let round_trades = round_wins + round_losses + round_flat;
+    let round_win_rate =
+        crate::metrics::Tally::win_rate_of(round_wins, round_losses).unwrap_or(0.0);
+    RoundLevelStats {
+        trades: round_trades,
+        wins: round_wins,
+        losses: round_losses,
+        flat: round_flat,
+        win_rate: round_win_rate,
+        by_strategy: per_strat_rounds,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fold_round_level_stats_collapses_merge_micro_legs_into_true_round_win_rate() {
+        let rows = vec![
+            // Round 1 (win): 3 partial merge micro-legs + 1 parent trailing_stop leg.
+            serde_json::json!({ "id": "t1", "accountId": "default", "strategy": "mid_reversion_5m_taker", "conditionId": "c1", "exitReason": "merge", "netPnlUsd": 1.0 }),
+            serde_json::json!({ "id": "t2", "accountId": "default", "strategy": "mid_reversion_5m_taker", "conditionId": "c1", "exitReason": "merge", "netPnlUsd": 2.0 }),
+            serde_json::json!({ "id": "t3", "accountId": "default", "strategy": "mid_reversion_5m_taker", "conditionId": "c1", "exitReason": "merge", "netPnlUsd": 1.5 }),
+            serde_json::json!({ "id": "t4", "accountId": "default", "strategy": "mid_reversion_5m_taker", "conditionId": "c1", "exitReason": "trailing_stop", "netPnlUsd": 5.0 }),
+            // Round 2 (loss): parent leg lost more than its tiny merge leg recovered.
+            serde_json::json!({ "id": "t5", "accountId": "default", "strategy": "mid_reversion_5m_taker", "conditionId": "c2", "exitReason": "merge", "netPnlUsd": 0.5 }),
+            serde_json::json!({ "id": "t6", "accountId": "default", "strategy": "mid_reversion_5m_taker", "conditionId": "c2", "exitReason": "stop_loss", "netPnlUsd": -4.5 }),
+            // Round 3 (loss): plain stop_loss.
+            serde_json::json!({ "id": "t7", "accountId": "default", "strategy": "mid_reversion_5m_taker", "conditionId": "c3", "exitReason": "stop_loss", "netPnlUsd": -6.0 }),
+        ];
+        // Raw legs look like 5W / 2L = 71.4%, whereas true rounds are 1W / 2L = 33.3%.
+        let folded = fold_round_level_stats(&rows);
+        assert_eq!(
+            (folded.trades, folded.wins, folded.losses, folded.flat),
+            (3, 1, 2, 0)
+        );
+        assert!((folded.win_rate - (1.0 / 3.0)).abs() < 1e-9);
+        assert_eq!(
+            folded.by_strategy.get("mid_reversion_5m_taker"),
+            Some(&(1, 2, 0))
+        );
+    }
 
     #[test]
     fn trades_export_limit_clamps_bounds() {

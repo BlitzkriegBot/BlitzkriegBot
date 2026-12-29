@@ -349,6 +349,47 @@ pub(super) struct StrategyAccounting {
     pub(super) losses: u64,
     pub(super) fees_usd: Decimal,
     pub(super) net_pnl_usd: Decimal,
+    /// Net PnL aggregated per unique market condition (or unique trade id when
+    /// `condition_id` is empty) so partial `merge` micro-fills collapse into
+    /// one true round outcome rather than inflating per-leg win counts.
+    pub(super) round_net_pnl: std::collections::HashMap<String, Decimal>,
+}
+
+impl StrategyAccounting {
+    /// Accumulate one closed leg into its round-level net PnL bucket.
+    pub(super) fn record_round_pnl(
+        &mut self,
+        condition_id: &str,
+        trade_id: &str,
+        net_pnl_usd: Decimal,
+    ) {
+        let key = if !condition_id.is_empty() {
+            condition_id.to_string()
+        } else if !trade_id.is_empty() {
+            format!("trade:{trade_id}")
+        } else {
+            format!("leg:{}", self.closed_trades)
+        };
+        *self.round_net_pnl.entry(key).or_insert(Decimal::ZERO) += net_pnl_usd;
+    }
+
+    /// True round-level `(round_trades, round_wins, round_losses, round_flat, round_win_rate)`
+    /// computed through the single `metrics::Outcome` / `metrics::Tally` contract.
+    pub(super) fn round_tally(&self) -> (u64, u64, u64, u64, f64) {
+        let mut wins = 0u64;
+        let mut losses = 0u64;
+        let mut flat = 0u64;
+        for net in self.round_net_pnl.values() {
+            match crate::metrics::Outcome::of_net(*net) {
+                crate::metrics::Outcome::Win => wins += 1,
+                crate::metrics::Outcome::Loss => losses += 1,
+                crate::metrics::Outcome::Flat => flat += 1,
+            }
+        }
+        let total = wins + losses + flat;
+        let win_rate = crate::metrics::Tally::win_rate_of(wins, losses).unwrap_or(0.0);
+        (total, wins, losses, flat, win_rate)
+    }
 }
 
 /// The `strategy_accounting` map key for one (strategy, account) scope. The

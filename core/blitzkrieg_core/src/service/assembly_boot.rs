@@ -945,6 +945,7 @@ impl Core {
                                 }
                                 acc.fees_usd += rec.fees_usd;
                                 acc.net_pnl_usd += rec.net_pnl_usd;
+                                acc.record_round_pnl(&rec.condition_id, &rec.id, rec.net_pnl_usd);
                                 let hist = boot_recent_verified_trades
                                     .entry(rec.strategy.clone())
                                     .or_default();

@@ -141,7 +141,7 @@ const regimeMeta = computed(() => {
       badge: 'gold' as const,
       barColor: 'var(--primary)',
       summary: status.value.enabled
-        ? `市场波动放大，系统已自动将常规策略开仓规模缩减至 ${Math.round(Number(status.value.elevatedSizeScale ?? 0.5) * 100)}%，优先路由高频点差与反抽剥头皮。`
+        ? `市场波动放大，宏观 Elevated 体制已将常规开仓规模缩减至 ${Math.round(Number(status.value.elevatedSizeScale ?? 0.5) * 100)}%，关闭尾盘高价与常规中段策略，仅放行高波专精策略池并将同轮同向限额收紧至 1 笔。`
         : '市场波动放大，自动路由未开启 —— 策略按原始仓位运行。',
     }
   }
@@ -277,6 +277,44 @@ const emptyAllocationNotice = computed(() => {
   }
 })
 
+const assetRegimeRows = computed(() => {
+  const rows = status.value?.assetRegimes ?? []
+  const spotMap: Record<string, { label: string; badge: 'up' | 'down' | 'gold' | 'outline' }> = {
+    trend_clean: { label: '单边趋势', badge: 'up' },
+    calm_range: { label: '温和均衡', badge: 'outline' },
+    vol_expansion: { label: '高波扩张', badge: 'gold' },
+    chop_whipsaw: { label: '震荡洗盘', badge: 'down' },
+    liquidity_stress: { label: '流动性抽干', badge: 'down' },
+  }
+  const volMap: Record<string, { label: string; cls: string }> = {
+    dead_calm: { label: '低波', cls: 'text-muted-fg' },
+    active: { label: '活跃', cls: 'text-fg' },
+    high_vol: { label: '高波', cls: 'text-primary font-medium' },
+    shock: { label: '闪崩', cls: 'text-down font-semibold' },
+  }
+  const tokLabel = (r?: string | null) => {
+    switch (r) {
+      case 'range':
+        return { text: '稳', cls: 'text-up' }
+      case 'trendUp':
+        return { text: '涨', cls: 'text-up' }
+      case 'trendDown':
+        return { text: '跌', cls: 'text-primary' }
+      case 'volatile':
+        return { text: '乱', cls: 'text-down font-semibold' }
+      default:
+        return { text: '—', cls: 'text-faint-fg' }
+    }
+  }
+  return rows.map((row) => ({
+    ...row,
+    spotMeta: spotMap[row.spotRegime] ?? { label: row.spotRegime, badge: 'outline' as const },
+    volMeta: volMap[row.volTier] ?? { label: row.volTier, cls: 'text-muted-fg' },
+    upTok: tokLabel(row.upTokenRegime),
+    dnTok: tokLabel(row.downTokenRegime),
+  }))
+})
+
 const topVariants = computed(() =>
   (status.value?.topVariants ?? []).filter((v) => isOrdinaryStrategy(v.strategy)).slice(0, 3),
 )
@@ -322,11 +360,14 @@ watch(
           <Badge v-if="patternMeta" :variant="patternMeta.badge" :title="patternMeta.reason">
             {{ patternMeta.label }}
           </Badge>
+          <Badge v-if="status?.routingVersion === 'v3'" variant="outline">
+            三层立体路由 v3
+          </Badge>
           <Badge v-if="status?.shadowEnabled" variant="outline">影子引擎 2.0 运行中</Badge>
           <Badge v-if="status?.shadowFrozenByPanic" variant="down">恐慌期进化已冻结</Badge>
         </div>
         <p class="mt-1 text-[12px] leading-relaxed text-muted-fg">
-          依赖全新影子引擎 2.0 与市场状态感知器（Regime Detector），实时捕获现货急跌与全市场盘口深度抽干，自动按行情结构切换或静默策略。
+          宏观 4 态安全底座 × 单币现货微体制（归一化 3m 微波动 + 5 形态，互不连坐）× 单 Token 盘口体制（拦截 Volatile / TrendDown 毒盘），只管入场、绝不阻断平仓与止损。
         </p>
       </div>
 
@@ -405,6 +446,40 @@ watch(
           <span v-if="patternMeta.holdSecs > 0" class="num text-faint-fg">
             滞回 {{ patternMeta.holdSecs }}s
           </span>
+        </div>
+        <div
+          v-if="assetRegimeRows.length"
+          class="mt-2.5 overflow-x-auto rounded border border-line/70 bg-panel/50 p-2"
+        >
+          <div class="mb-1.5 flex items-center justify-between text-[11px]">
+            <span class="font-medium text-fg">单币现货 × 盘口实时矩阵（互不连坐）</span>
+            <span class="text-faint-fg">盘口：稳=Range · 涨=TrendUp · 跌=TrendDown · 乱=Volatile(拦截)</span>
+          </div>
+          <div class="grid grid-cols-1 gap-1 sm:grid-cols-2">
+            <div
+              v-for="row in assetRegimeRows"
+              :key="row.asset"
+              class="flex items-center justify-between gap-2 rounded border border-line/50 bg-panel-2/50 px-2 py-1 text-[11px]"
+              :title="`${row.reason}\n准入策略: ${row.allowedStrategies.join(', ') || '无'}`"
+            >
+              <div class="flex min-w-0 items-center gap-1.5">
+                <span class="w-10 shrink-0 font-mono font-semibold text-fg">{{ row.asset }}</span>
+                <Badge :variant="row.spotMeta.badge" class="shrink-0 text-[10px]">
+                  {{ row.spotMeta.label }}
+                </Badge>
+                <span class="num shrink-0" :class="row.volMeta.cls">
+                  {{ row.normVol180sBps.toFixed(1) }}bps·{{ row.volMeta.label }}
+                </span>
+              </div>
+              <div class="flex shrink-0 items-center gap-2 font-mono text-[10px]">
+                <span title="UP / DOWN Token L2 盘口体制">
+                  U:<span :class="row.upTok.cls">{{ row.upTok.text }}</span>
+                  /D:<span :class="row.dnTok.cls">{{ row.dnTok.text }}</span>
+                </span>
+                <span class="num text-muted-fg">{{ row.allowedStrategies.length }}策</span>
+              </div>
+            </div>
+          </div>
         </div>
         <div v-if="recommendedStrategies.length" class="mt-2.5 flex flex-wrap items-center gap-1.5">
           <span class="text-[11px] text-faint-fg">当前行情适配策略：</span>

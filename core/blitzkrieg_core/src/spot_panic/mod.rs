@@ -36,10 +36,15 @@ use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
 use std::collections::{HashMap, HashSet, VecDeque};
 
+pub mod asset_regime;
 pub mod contract;
 pub mod high_conviction;
 pub mod pattern;
 pub mod policy;
+pub use asset_regime::{
+    ASSET_VOL_ACTIVE_BPS, ASSET_VOL_HIGH_BPS, ASSET_VOL_SHOCK_BPS, AssetRegimeSnapshot,
+    AssetSpotRegime, AssetVolTier, asset_vol_beta,
+};
 pub use contract::{RegimeFeatureSnapshot, micro_vol_thresholds_monotonic};
 pub use high_conviction::{
     HighConvictionConfig, HighConvictionInput, HighConvictionVerdict, LiquidityCliffGuard,
@@ -48,7 +53,9 @@ pub use high_conviction::{
 pub use pattern::{MarketPattern, MarketPatternMetrics, MarketPatternSnapshot};
 pub use policy::{
     HIGH_VOL_ALLOWED_STRATEGIES, HIGH_VOL_WEIGHT_CAP, PATTERN_POLICY, PatternPolicySpec,
-    pattern_policy_for, pattern_size_weight, strategy_allowed_in_pattern,
+    STRATEGY_ROUTE_PROFILES, StrategyRouteProfile, evaluate_v3_route_admission, pattern_policy_for,
+    pattern_size_weight, strategy_allowed_for_asset_state, strategy_allowed_in_macro,
+    strategy_allowed_in_pattern, strategy_allowed_in_token_regime, strategy_route_profile,
 };
 
 pub const DEFAULT_ANCHOR_ASSET: &str = "BTC";
@@ -154,7 +161,8 @@ pub const L2_OBI_TOP_LEVELS: usize = 3;
 /// Returns `true` for contrarian mean-reversion strategies that deliberately
 /// fade oversold extremes and chop whipsaws rather than chasing trend momentum.
 pub fn is_contrarian_strategy(strategy: &str) -> bool {
-    strategy.starts_with("reversion_fade") || strategy == "mid_reversion_5m_taker"
+    policy::strategy_route_profile(strategy).is_some_and(|p| p.is_contrarian)
+        || strategy.starts_with("reversion_fade")
 }
 
 /// Minimum signed 5s spot return (bps) required so we never enter into an active reversal.
@@ -519,6 +527,10 @@ pub struct SpotPanicGuard {
     bid_depths: HashMap<String, BidDepthState>,
     /// Known round expiry timestamps per token (`expires_at_ms`, bounded).
     token_expiries: HashMap<String, i64>,
+    /// Token-to-asset symbol mapping for per-asset liquidity stress attribution.
+    token_assets: HashMap<String, String>,
+    /// Per-asset causal spot regime & normalized 3-minute volatility FSMs.
+    asset_regimes: HashMap<String, asset_regime::AssetRegimeState>,
     level: SpotPanicLevel,
     auto_route: bool,
     last_reason: String,
@@ -559,6 +571,8 @@ impl SpotPanicGuard {
             asset_spike_until_ms: HashMap::new(),
             bid_depths: HashMap::new(),
             token_expiries: HashMap::new(),
+            token_assets: HashMap::new(),
+            asset_regimes: HashMap::new(),
             level: SpotPanicLevel::Normal,
             auto_route,
             last_reason: String::new(),
@@ -793,62 +807,54 @@ impl SpotPanicGuard {
     /// Active strategy pool for the current macro regime. Prefers the
     /// runtime-registered pool when set via [`Self::set_registered_strategies`],
     /// falling back to [`Self::CANONICAL_MANAGED_STRATEGIES`].
-    /// Returns an empty list in `Panic` and `Unsure` (fail-closed).
+    /// Differentiates `Normal` from `Elevated` via declarative [`StrategyRouteProfile`]
+    /// eligibility and returns an empty list in `Panic` and `Unsure` (fail-closed).
     pub fn active_strategy_pool(&self) -> Vec<String> {
-        match self.level() {
+        let level = self.level();
+        match level {
             SpotPanicLevel::Panic | SpotPanicLevel::Unsure => Vec::new(),
             SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
-                if let Some(ref reg) = self.registered_strategies {
+                let raw: Vec<String> = if let Some(ref reg) = self.registered_strategies {
                     reg.clone()
                 } else {
                     Self::CANONICAL_MANAGED_STRATEGIES
                         .iter()
                         .map(|s| (*s).to_string())
                         .collect()
-                }
+                };
+                raw.into_iter()
+                    .filter(|s| policy::strategy_allowed_in_macro(s, level))
+                    .collect()
             }
         }
     }
 
-    /// Canonical asset-agnostic strategy pool routed by macro regime.
-    /// - `Normal` / `Elevated`: returns the built-in fallback Maker universe
-    ///   before microstructure pattern and causal 3-minute micro-volatility
-    ///   filtering in `pattern.rs`.
-    /// - `Panic`: empty pool (fail-closed).
-    /// - `Unsure`: empty pool (fail-closed).
+    /// Canonical strategy pool routed by macro regime.
+    /// - `Normal`: all active canonical strategies.
+    /// - `Elevated`: strictly the high-volatility / convex subset (`allow_in_elevated == true`).
+    /// - `Panic` / `Unsure`: empty pool (fail-closed).
     pub fn eligible_pool_for_regime(&self) -> Vec<&'static str> {
-        match self.level() {
-            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
-                Self::CANONICAL_MANAGED_STRATEGIES.to_vec()
-            }
-            // Fail-closed in macro Panic and Unsure: hold flat, never force negative-EV picks.
+        let level = self.level();
+        match level {
+            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => Self::CANONICAL_MANAGED_STRATEGIES
+                .iter()
+                .copied()
+                .filter(|s| policy::strategy_allowed_in_macro(s, level))
+                .collect(),
             SpotPanicLevel::Panic | SpotPanicLevel::Unsure => Vec::new(),
         }
     }
 
-    /// Static fallback universe of built-in strategies managed by automatic
-    /// regime routing when no dynamic pool has been registered via
-    /// [`Self::set_registered_strategies`].
+    /// Static universe of the 8 active repository strategies managed by Smart Routing v3.
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
-        "vol_squeeze_5m_maker",
-        "obi_pressure_5m_maker",
-        "obi_pressure_5m_passive_maker",
-        "obi_velocity_5m_maker",
-        "obi_velocity_5m_passive_maker",
-        "volatile_obi_reversion_5m_maker",
-        "ask_exhaustion_5m_maker",
-        "elevated_vol_breakout_maker",
-        "elevated_range_expand_maker",
-        "mined_panic_flight_winner_g1_1",
-        "sol_xrp_conviction_drift",
-        "sol_xrp_late_confirm_taker",
-        "btc_vol_breakout_5m_taker",
         "early_impulse_5m_taker",
         "mid_band_impulse_5m_taker",
-        "mid_reversion_5m_taker",
+        "btc_vol_breakout_5m_taker",
         "thin_book_spread_5m_maker",
-        "spot_pm_lead_lag",
-        "late_spot_drift",
+        "sol_xrp_late_confirm_taker",
+        "elevated_vol_breakout_maker",
+        "mined_panic_flight_winner_g1_1",
+        "mid_reversion_5m_taker",
     ];
 
     /// Full universe of canonical strategies managed by automatic regime routing.
@@ -1103,52 +1109,151 @@ impl SpotPanicGuard {
             .unwrap_or(0)
     }
 
-    /// Live Smart Routing pool combining macro `SpotPanicLevel` and
-    /// microstructure `MarketPattern` (#799 / #803 / #808 / HF routing):
-    /// - `Unsure` / `Panic`: strict macro fail-closed empty pool.
-    /// - `Normal` / `Elevated`: 7 active verified +EV orthogonal Makers
-    ///   (including `obi_velocity_5m_maker`; `vol_squeeze_5m_maker` excluded
-    ///   from default auto-routing), then filtered by `MarketPattern` and the
-    ///   causal `vol_180s_bps >= 30.0` bps gate (`ThinBookStress` keeps
-    ///   defensive `obi_pressure_5m_maker` only).
+    /// Live Smart Routing v3 target pool combining macro `SpotPanicLevel` and
+    /// per-asset `(AssetSpotRegime, AssetVolTier)` union (keeping a strategy VM
+    /// warm whenever at least one tracked asset's current state admits it, while
+    /// per-order admission enforces exact `(asset, token)` compatibility).
     pub fn smart_route_target_pool(&self, _now_ms: i64) -> Vec<&'static str> {
-        match self.level() {
-            SpotPanicLevel::Unsure | SpotPanicLevel::Panic => self.eligible_pool_for_regime(),
-            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
-                self.filter_pool_by_pattern(self.eligible_pool_for_regime())
-            }
-        }
-    }
-
-    /// True if `strategy` is permitted under the active macro regime,
-    /// microstructure `MarketPattern`, and causal `high_vol_gated` state.
-    pub fn is_strategy_allowed_in_current_pattern(&self, strategy: &str) -> bool {
-        if matches!(self.level(), SpotPanicLevel::Unsure | SpotPanicLevel::Panic) {
-            return false;
-        }
-        policy::strategy_allowed_in_pattern(
-            strategy,
-            self.market_pattern(),
-            self.pattern_state.high_vol_gated,
-        )
-    }
-
-    /// Dynamic Smart Routing target pool: uses `active_strategy_pool()` (which
-    /// honors `set_registered_strategies` when configured and falls back to
-    /// `CANONICAL_MANAGED_STRATEGIES`), filtered by macro fail-closed regimes
-    /// and the declarative `PATTERN_POLICY` matrix.
-    pub fn smart_route_active_pool(&self, _now_ms: i64) -> Vec<String> {
-        match self.level() {
+        let level = self.level();
+        match level {
             SpotPanicLevel::Unsure | SpotPanicLevel::Panic => Vec::new(),
             SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
-                let pattern = self.market_pattern();
-                let high_vol_gated = self.pattern_state.high_vol_gated;
-                self.active_strategy_pool()
-                    .into_iter()
-                    .filter(|s| policy::strategy_allowed_in_pattern(s, pattern, high_vol_gated))
-                    .collect()
+                if self.asset_regimes.is_empty() {
+                    self.filter_pool_by_pattern(self.eligible_pool_for_regime())
+                } else {
+                    self.eligible_pool_for_regime()
+                        .into_iter()
+                        .filter(|s| {
+                            self.asset_regimes.values().any(|st| {
+                                policy::strategy_allowed_for_asset_state(
+                                    s,
+                                    level,
+                                    st.active,
+                                    st.vol_tier,
+                                )
+                            })
+                        })
+                        .collect()
+                }
             }
         }
+    }
+
+    /// True if `strategy` is permitted under the active macro regime and at least
+    /// one tracked asset's current microstructure state (falling back to global
+    /// pattern before per-asset samples arrive).
+    pub fn is_strategy_allowed_in_current_pattern(&self, strategy: &str) -> bool {
+        let level = self.level();
+        if matches!(level, SpotPanicLevel::Unsure | SpotPanicLevel::Panic) {
+            return false;
+        }
+        if !policy::strategy_allowed_in_macro(strategy, level) {
+            return false;
+        }
+        if self.asset_regimes.is_empty() {
+            policy::strategy_allowed_in_pattern(
+                strategy,
+                self.market_pattern(),
+                self.pattern_state.high_vol_gated,
+            )
+        } else {
+            self.asset_regimes.values().any(|st| {
+                policy::strategy_allowed_for_asset_state(strategy, level, st.active, st.vol_tier)
+            })
+        }
+    }
+
+    /// Dynamic Smart Routing v3 active pool for engine-level VM admission.
+    pub fn smart_route_active_pool(&self, _now_ms: i64) -> Vec<String> {
+        let level = self.level();
+        match level {
+            SpotPanicLevel::Unsure | SpotPanicLevel::Panic => Vec::new(),
+            SpotPanicLevel::Normal | SpotPanicLevel::Elevated => {
+                if self.asset_regimes.is_empty() {
+                    let pattern = self.market_pattern();
+                    let high_vol_gated = self.pattern_state.high_vol_gated;
+                    self.active_strategy_pool()
+                        .into_iter()
+                        .filter(|s| policy::strategy_allowed_in_pattern(s, pattern, high_vol_gated))
+                        .collect()
+                } else {
+                    self.active_strategy_pool()
+                        .into_iter()
+                        .filter(|s| {
+                            self.asset_regimes.values().any(|st| {
+                                policy::strategy_allowed_for_asset_state(
+                                    s,
+                                    level,
+                                    st.active,
+                                    st.vol_tier,
+                                )
+                            })
+                        })
+                        .collect()
+                }
+            }
+        }
+    }
+
+    /// Full 3-layer Smart Routing v3 per-order admission check:
+    /// Macro (`Normal`/`Elevated`/`Panic`/`Unsure`) × Per-Asset (`AssetSpotRegime`
+    /// + normalized `AssetVolTier`) × Per-Token (`FastTokenRegime`).
+    ///
+    /// Never blocks exits, hedges, delta-neutral `pair_*`, market makers, or arb.
+    pub fn blocks_smart_route_v3_admission(
+        &self,
+        asset: &str,
+        strategy: &str,
+        token_regime: Option<strategy_logic::market_regime::Regime>,
+    ) -> Option<String> {
+        if !self.cfg.enabled || !self.auto_route || self.is_strategy_exempt(strategy) {
+            return None;
+        }
+        if strategy.starts_with("pair_")
+            || strategy == "atomic_batch"
+            || strategy == "cross_venue_arb"
+            || strategy.contains("market_maker")
+            || strategy.contains("slow_mm")
+        {
+            return None;
+        }
+        let is_managed = policy::strategy_route_profile(strategy).is_some()
+            || strategy.ends_with("_maker")
+            || strategy.ends_with("_taker")
+            || strategy.starts_with("mined_");
+        if !is_managed {
+            return None;
+        }
+        let (spot_regime, vol_tier) = self.asset_regime(asset);
+        policy::evaluate_v3_route_admission(
+            strategy,
+            asset,
+            self.level(),
+            spot_regime,
+            vol_tier,
+            token_regime,
+        )
+        .err()
+    }
+
+    /// Effective correlated same-direction per-round position cap for `asset`
+    /// under Smart Routing v3: honors `base_cap` (factory default `2`) in
+    /// `Normal + TrendClean/CalmRange`, and tightens to `1` in `Elevated`,
+    /// `HighVol`/`Shock`, `VolExpansion`, `ChopWhipsaw`, or `LiquidityStress`.
+    pub fn effective_same_direction_cap(&self, asset: &str, base_cap: usize) -> usize {
+        if base_cap <= 1 || !self.cfg.enabled || !self.auto_route {
+            return base_cap;
+        }
+        if self.is_elevated() {
+            return 1;
+        }
+        let (spot_regime, vol_tier) = self.asset_regime(asset);
+        if matches!(vol_tier, AssetVolTier::HighVol | AssetVolTier::Shock)
+            || spot_regime.same_direction_round_cap() <= 1
+        {
+            return 1;
+        }
+        base_cap
     }
 
     /// Surgical malignant-order admission gate for Smart-Routed high-probability
@@ -1192,19 +1297,9 @@ impl SpotPanicGuard {
             && ask > Decimal::ZERO
         {
             let spread = ask - bid;
-            let max_spread = if strategy == "thin_book_spread_5m_maker" {
-                rust_decimal_macros::dec!(0.07)
-            } else if strategy == "sol_xrp_late_confirm_taker"
-                || strategy == "btc_vol_breakout_5m_taker"
-                || strategy == "early_impulse_5m_taker"
-                || strategy == "mid_band_impulse_5m_taker"
-                || strategy == "elevated_vol_breakout_maker"
-                || strategy == "mined_panic_flight_winner_g1_1"
-            {
-                rust_decimal_macros::dec!(0.04)
-            } else {
-                SMART_ROUTE_MAX_SPREAD
-            };
+            let max_spread = policy::strategy_route_profile(strategy)
+                .map(|p| p.max_spread)
+                .unwrap_or(SMART_ROUTE_MAX_SPREAD);
             if spread > max_spread {
                 return Some(format!(
                     "smart_route_wide_spread: book spread {spread} (> {max_spread}) too wide for high-prob directional entry (strategy `{strategy}`)"
@@ -1212,27 +1307,19 @@ impl SpotPanicGuard {
             }
         }
 
-        // 2. Asymmetric tail trap: judge Takers against live_ask (so a +2c
-        //    marketable slippage buffer does not self-reject a valid <= 0.85
-        //    ask) and passive Makers against their own resting quote `price`.
-        //    Verified breakout/confirm specialists that self-gate on strong
-        //    spot displacement and vol are bounded at `DEFAULT_HIGH_VOL_MAX_ENTRY_PX`
-        //    (0.92) rather than the 0.85 generic early cap.
-        let is_passive_maker =
-            strategy.ends_with("_maker") || strategy == "mined_panic_flight_winner_g1_1";
+        let is_passive_maker = policy::strategy_route_profile(strategy)
+            .map(|p| p.role == "maker")
+            .unwrap_or_else(|| {
+                strategy.ends_with("_maker") || strategy == "mined_panic_flight_winner_g1_1"
+            });
         let effective_tail_px = if is_passive_maker {
             price
         } else {
             live_ask.filter(|a| *a > Decimal::ZERO).unwrap_or(price)
         };
-        let early_tail_cap = if matches!(
-            strategy,
-            "btc_vol_breakout_5m_taker" | "sol_xrp_late_confirm_taker"
-        ) {
-            DEFAULT_HIGH_VOL_MAX_ENTRY_PX
-        } else {
-            SMART_ROUTE_EARLY_HIGH_PRICE_CAP
-        };
+        let early_tail_cap = policy::strategy_route_profile(strategy)
+            .map(|p| p.early_tail_cap)
+            .unwrap_or(SMART_ROUTE_EARLY_HIGH_PRICE_CAP);
         if effective_tail_px > early_tail_cap && time_left_sec > SMART_ROUTE_LATE_LOCKIN_SEC {
             return Some(format!(
                 "smart_route_asymmetric_tail: effective price {effective_tail_px} > {early_tail_cap} with {time_left_sec}s left (> {SMART_ROUTE_LATE_LOCKIN_SEC}s lock-in window; strategy `{strategy}`)"
@@ -1303,8 +1390,10 @@ impl SpotPanicGuard {
             && ask > Decimal::ZERO
         {
             let spread = ask - bid;
-            let max_l2_spread = if !is_taker && strategy == "thin_book_spread_5m_maker" {
-                rust_decimal_macros::dec!(0.07)
+            let max_l2_spread = if !is_taker {
+                policy::strategy_route_profile(strategy)
+                    .map(|p| p.max_spread)
+                    .unwrap_or(SMART_ROUTE_DIRECTIONAL_MAX_SPREAD)
             } else {
                 SMART_ROUTE_DIRECTIONAL_MAX_SPREAD
             };
@@ -1665,6 +1754,7 @@ impl SpotPanicGuard {
                     .max(now_ms.saturating_add(60_000));
             }
             self.refresh_micro_vol_tier_state(now_ms);
+            self.refresh_single_asset_regime_throttled(&key, now_ms);
         }
         let move_1m = drop.max(rise);
         if move_1m >= DEFAULT_ASSET_SPIKE_1M_PCT {
@@ -1841,10 +1931,15 @@ impl SpotPanicGuard {
             self.drain_pending = true;
         }
 
-        if entry.peak_depth >= min_baseline && depth <= entry.peak_depth * drain_ratio_floor {
+        let just_drained =
+            entry.peak_depth >= min_baseline && depth <= entry.peak_depth * drain_ratio_floor;
+        if just_drained {
             entry.drained_at_ms = Some(now_ms);
         } else if entry.peak_depth > Decimal::ZERO && depth >= entry.peak_depth * dec!(0.60) {
             entry.drained_at_ms = None;
+        }
+        if just_drained && let Some(asset_key) = self.token_assets.get(token_id).cloned() {
+            self.refresh_single_asset_regime_throttled(&asset_key, now_ms);
         }
 
         let recent_drained = self
@@ -2042,6 +2137,7 @@ impl SpotPanicGuard {
         }
         self.refresh_micro_vol_tier_state(now_ms);
         self.refresh_market_pattern(now_ms);
+        self.refresh_asset_regimes(now_ms);
     }
 
     fn is_high_vol_specialist(strategy: &str) -> bool {
@@ -2077,34 +2173,33 @@ impl SpotPanicGuard {
         None
     }
 
-    /// Returns `Some(reason)` when a Smart-Routed directional opening BUY price
-    /// exceeds `smart_route_max_entry_px` (default `0.65`, env
-    /// `BK_SMART_ROUTE_MAX_ENTRY_PX`; `0` or `>= 1` disables).
-    /// Exempts pair collectors, passive market makers, atomic batches,
-    /// high-vol specialists (`elevated_*` / `panic_*`, which are capped by
-    /// `high_vol_max_entry_px = 0.92` + `payoff_size_scale`), and strict
-    /// `HighConvictionConfig` mode.
+    /// Enforces declarative per-strategy `max_entry_px` from [`STRATEGY_ROUTE_PROFILES`]
+    /// for registered active strategies and falls back to `smart_route_max_entry_px`
+    /// (`0.65`) for unlisted directional strategies.
     pub fn blocks_smart_route_entry_price(&self, price: Decimal, strategy: &str) -> Option<String> {
         if !self.cfg.enabled || !self.auto_route || self.cfg.high_conviction.enabled {
             return None;
         }
-        let cap = self.cfg.smart_route_max_entry_px;
-        if cap <= Decimal::ZERO || cap >= Decimal::ONE {
-            return None;
-        }
         if strategy.starts_with("pair_")
-            || Self::is_high_vol_specialist(strategy)
             || strategy == "atomic_batch"
             || strategy == "passive_market_maker"
-            || strategy == "mined_panic_flight_winner_g1_1"
-            || strategy == "sol_xrp_late_confirm_taker"
-            || strategy == "btc_vol_breakout_5m_taker"
-            || strategy == "early_impulse_5m_taker"
-            || strategy == "mid_band_impulse_5m_taker"
-            || strategy == "thin_book_spread_5m_maker"
+            || strategy == "cross_venue_arb"
             || strategy.contains("market_maker")
             || strategy.contains("slow_mm")
         {
+            return None;
+        }
+        if let Some(profile) = policy::strategy_route_profile(strategy) {
+            if price > profile.max_entry_px {
+                return Some(format!(
+                    "smart_route_entry_price_cap: buy price {price} exceeds profile cap {} (strategy `{strategy}`)",
+                    profile.max_entry_px
+                ));
+            }
+            return None;
+        }
+        let cap = self.cfg.smart_route_max_entry_px;
+        if cap <= Decimal::ZERO || cap >= Decimal::ONE || Self::is_high_vol_specialist(strategy) {
             return None;
         }
         let is_smart_routed = strategy.ends_with("_maker")

@@ -233,6 +233,7 @@ fn route_soft_gate_preserves_resident_vm_without_rebuild_or_state_loss() {
 fn smart_route_active_pool_honors_registered_pool_and_defensive_mined_gate() {
     let mut guard = SpotPanicGuard::new(SpotPanicConfig::default());
     guard.set_registered_strategies(vec![
+        "btc_vol_breakout_5m_taker".to_string(),
         "elevated_vol_breakout_maker".to_string(),
         "custom_balanced_specialist".to_string(),
         "pair_passive_bad".to_string(),
@@ -241,7 +242,11 @@ fn smart_route_active_pool_honors_registered_pool_and_defensive_mined_gate() {
     guard.tick(T0 + 1_000);
 
     let pool = guard.smart_route_active_pool(T0 + 1_000);
-    assert!(pool.contains(&"elevated_vol_breakout_maker".to_string()));
+    assert!(pool.contains(&"btc_vol_breakout_5m_taker".to_string()));
+    assert!(
+        !pool.contains(&"elevated_vol_breakout_maker".to_string()),
+        "high-vol breakout specialist must stay dormant in CalmRange"
+    );
     assert!(pool.contains(&"custom_balanced_specialist".to_string()));
     assert!(
         !pool.contains(&"pair_passive_bad".to_string()),

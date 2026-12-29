@@ -1360,36 +1360,39 @@ mod tests {
     #[test]
     fn should_auto_govern_exempts_canonical_builtins_until_tracked_and_reset_clears_all() {
         let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
-        assert!(!reg.should_auto_govern("ask_exhaustion_5m_maker"));
-        assert!(!reg.should_auto_govern("obi_pressure_5m_maker"));
-        assert!(!reg.should_auto_govern("vol_squeeze_5m_maker"));
+        assert!(!reg.should_auto_govern("btc_vol_breakout_5m_taker"));
+        assert!(!reg.should_auto_govern("early_impulse_5m_taker"));
+        assert!(!reg.should_auto_govern("thin_book_spread_5m_maker"));
         assert!(reg.should_auto_govern("mined_calm_late_lockin"));
         assert!(reg.should_auto_govern("custom_experimental_strat"));
 
-        reg.admit("ask_exhaustion_5m_maker");
-        assert!(reg.should_auto_govern("ask_exhaustion_5m_maker"));
+        reg.admit("btc_vol_breakout_5m_taker");
+        assert!(reg.should_auto_govern("btc_vol_breakout_5m_taker"));
 
         reg.set_operator_override(
-            "obi_pressure_5m_maker",
+            "early_impulse_5m_taker",
             OperatorGateOverride {
                 force_retire: true,
                 reason: Some("manual_halt".into()),
                 ..Default::default()
             },
         );
-        assert!(reg.should_auto_govern("obi_pressure_5m_maker"));
-        reg.evaluate_and_apply("obi_pressure_5m_maker", &[], 1_700_000_000_000);
+        assert!(reg.should_auto_govern("early_impulse_5m_taker"));
+        reg.evaluate_and_apply("early_impulse_5m_taker", &[], 1_700_000_000_000);
         assert_eq!(
-            reg.state_of("obi_pressure_5m_maker"),
+            reg.state_of("early_impulse_5m_taker"),
             LifecycleState::Retired
         );
         assert_eq!(reg.archived_records().len(), 1);
 
         reg.reset_all();
-        assert!(!reg.is_tracked("ask_exhaustion_5m_maker"));
-        assert!(!reg.is_tracked("obi_pressure_5m_maker"));
+        assert!(!reg.is_tracked("btc_vol_breakout_5m_taker"));
+        assert!(!reg.is_tracked("early_impulse_5m_taker"));
         assert!(reg.archived_records().is_empty());
-        assert_eq!(reg.active_size_scale("obi_pressure_5m_maker"), Decimal::ONE);
+        assert_eq!(
+            reg.active_size_scale("early_impulse_5m_taker"),
+            Decimal::ONE
+        );
     }
 
     #[test]
@@ -1404,7 +1407,7 @@ mod tests {
             rolling_bootstrap_ci: None,
         };
         let mut degraded = BTreeMap::new();
-        degraded.insert("vol_squeeze_5m_maker".to_string(), 1_700_000_000_000);
+        degraded.insert("thin_book_spread_5m_maker".to_string(), 1_700_000_000_000);
         degraded.insert("mined_stale_candidate".to_string(), 1_700_000_000_000);
         degraded.insert("custom_zombie".to_string(), 1_700_000_000_000);
         let state = LifecyclePersistenceState {
@@ -1412,17 +1415,17 @@ mod tests {
             degraded_since_ms: degraded,
             archived: vec![
                 mk_archive(
-                    "ask_exhaustion_5m_maker",
+                    "btc_vol_breakout_5m_taker",
                     1_700_000_001_000,
                     "rolling_ev_floor_breach: rolling_n=33 mean=$-0.30 < 0 and lower_95=$-5.76 < floor=$-0.50",
                 ),
                 mk_archive(
-                    "ask_exhaustion_5m_maker",
+                    "btc_vol_breakout_5m_taker",
                     1_700_000_099_000,
                     "rolling_ev_floor_breach: duplicate restart row",
                 ),
                 mk_archive(
-                    "obi_pressure_5m_maker",
+                    "early_impulse_5m_taker",
                     1_700_000_002_000,
                     "drawdown_breach: max_dd=$114.12 > limit=$100",
                 ),
@@ -1446,18 +1449,18 @@ mod tests {
         let purged = reg.purge_canonical_auto_retirements();
         assert_eq!(purged, 3);
         assert_ne!(
-            reg.state_of("ask_exhaustion_5m_maker"),
+            reg.state_of("btc_vol_breakout_5m_taker"),
             LifecycleState::Retired
         );
         assert_eq!(
-            reg.active_size_scale("ask_exhaustion_5m_maker"),
+            reg.active_size_scale("btc_vol_breakout_5m_taker"),
             Decimal::ONE
         );
         assert_ne!(
-            reg.state_of("obi_pressure_5m_maker"),
+            reg.state_of("early_impulse_5m_taker"),
             LifecycleState::Retired
         );
-        assert_eq!(reg.degraded_since("vol_squeeze_5m_maker"), None);
+        assert_eq!(reg.degraded_since("thin_book_spread_5m_maker"), None);
         assert_eq!(reg.state_of("mined_bad_candidate"), LifecycleState::Retired);
         assert_eq!(
             reg.state_of("elevated_vol_breakout_maker"),

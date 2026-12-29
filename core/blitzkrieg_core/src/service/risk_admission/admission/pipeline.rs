@@ -983,15 +983,6 @@ impl Core {
                 (0, 0, 0)
             };
         let base_same_dir_cap = self.config.positions.max_same_direction_per_round;
-        let effective_base_cap = if base_same_dir_cap == 2
-            && self.spot_panic_guard.is_enabled()
-            && self.spot_panic_guard.auto_route_enabled()
-            && self.spot_panic_guard.tracked_asset_count() >= 5
-        {
-            5
-        } else {
-            base_same_dir_cap
-        };
         let today_idx = crate::position::utc_day_index(now_ms);
         let account_day_realized: Decimal = self
             .positions
@@ -1012,23 +1003,24 @@ impl Core {
         let small_account = acct_equity > Decimal::ZERO && acct_equity < Decimal::from(200);
         let daily_dd_breached = acct_equity > Decimal::ZERO
             && account_day_realized < -(acct_equity * Decimal::new(2, 2));
+        let regime_cap =
+            if self.spot_panic_guard.is_enabled() && self.spot_panic_guard.auto_route_enabled() {
+                self.spot_panic_guard
+                    .effective_same_direction_cap(&req.asset, base_same_dir_cap)
+            } else {
+                base_same_dir_cap
+            };
         let defensive_round_cap = (self.spot_panic_guard.is_enabled()
             && self.spot_panic_guard.auto_route_enabled()
             && (self.spot_panic_guard.is_elevated()
                 || self.spot_panic_guard.market_pattern().is_defensive()
-                || self.spot_panic_guard.market_pattern()
-                    == crate::spot_panic::MarketPattern::Divergence
                 || recent_loss_streak >= 2))
             || daily_dd_breached
             || small_account;
-        let same_dir_cap = if effective_base_cap > 1 && defensive_round_cap {
-            if small_account || effective_base_cap <= 2 {
-                1
-            } else {
-                2
-            }
+        let same_dir_cap = if regime_cap > 1 && defensive_round_cap {
+            1
         } else {
-            effective_base_cap
+            regime_cap
         };
         if same_dir_cap > 0 && !is_pair_or_arb && !is_operator_manual {
             let target_slot = if req.round_slot > 0 {
@@ -1216,6 +1208,19 @@ impl Core {
                     .blocks_high_vol_entry_price(req.price, &req.strategy)
             {
                 return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+            }
+            if !is_pair_or_arb {
+                let token_regime = self
+                    .token_regimes
+                    .get(&req.token_id)
+                    .map(|(_, machine)| machine.state());
+                if let Some(reason) = self.spot_panic_guard.blocks_smart_route_v3_admission(
+                    &req.asset,
+                    &req.strategy,
+                    token_regime,
+                ) {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
             }
             if !is_pair_or_arb
                 && let Some(reason) = self

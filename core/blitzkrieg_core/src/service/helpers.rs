@@ -643,6 +643,18 @@ pub(super) fn classify_rejection(err: &crate::model::CoreError) -> String {
         "risk.srCondDedup".to_string()
     } else if msg.starts_with("smart_route_entry_price_cap") {
         "risk.srPriceCap".to_string()
+    } else if msg.starts_with("smart_route_macro_regime") {
+        "risk.srMacroRegime".to_string()
+    } else if msg.starts_with("smart_route_asset_stress") {
+        "risk.srAssetStress".to_string()
+    } else if msg.starts_with("smart_route_asset_vol_tier") {
+        "risk.srAssetVolTier".to_string()
+    } else if msg.starts_with("smart_route_asset_regime") {
+        "risk.srAssetRegime".to_string()
+    } else if msg.starts_with("smart_route_token_regime") {
+        "risk.srTokenRegime".to_string()
+    } else if msg.starts_with("smart_route_excluded_strategy") {
+        "risk.srExcluded".to_string()
     } else if msg.starts_with("spot_panic_halt") || msg.starts_with("spot_regime_unsure") {
         "risk.spotPanic".to_string()
     } else if msg.starts_with("asset_spot_spike_halt") {

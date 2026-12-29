@@ -307,6 +307,8 @@ pub struct Core {
     /// Off-lock background persistence worker enabled by the live/dry server.
     /// `None` in unit tests so direct disk assertions stay synchronous.
     async_persist: Option<Arc<crate::async_persist::AsyncPersistWorker>>,
+    /// Unified, mode-agnostic Blitzkrieg Fast-Path Pipeline latency telemetry.
+    fastpath: Arc<crate::fastpath::FastPathTelemetry>,
     /// Feed/decision counters for observability (P4 diagnostics).
     stats: CoreStats,
     /// 环境差异排查探针（任务二 1-3）的全部内核侧记账，分组收拢（issue

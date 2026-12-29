@@ -56,9 +56,14 @@ pub(crate) async fn handle_engine(
                     }
                     let c = core.lock().await;
                     let mut stats = c.engine_stats();
+                    let mut fp_snap = c.fastpath().snapshot();
                     stats["strategies"] = serde_json::json!(c.strategy_stats_for_account(a));
                     stats["diagnostics"] = c.diagnostics_view(a, now);
                     drop(c);
+                    let (hits, misses) = session.read_cache.counters();
+                    fp_snap.read_cache_hits = hits;
+                    fp_snap.read_cache_misses = misses;
+                    stats["fastPath"] = serde_json::to_value(fp_snap).unwrap_or(Value::Null);
                     session
                         .read_cache
                         .put_stats_for_account(a, now, stats.clone());
@@ -68,7 +73,14 @@ pub(crate) async fn handle_engine(
                     if let Some(cached) = session.read_cache.get_stats(now) {
                         return Ok(cached);
                     }
-                    let stats = core.lock().await.engine_stats();
+                    let c = core.lock().await;
+                    let mut stats = c.engine_stats();
+                    let mut fp_snap = c.fastpath().snapshot();
+                    drop(c);
+                    let (hits, misses) = session.read_cache.counters();
+                    fp_snap.read_cache_hits = hits;
+                    fp_snap.read_cache_misses = misses;
+                    stats["fastPath"] = serde_json::to_value(fp_snap).unwrap_or(Value::Null);
                     session.read_cache.put_stats(now, stats.clone());
                     Ok(stats)
                 }

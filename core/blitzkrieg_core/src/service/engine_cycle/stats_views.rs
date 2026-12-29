@@ -378,6 +378,11 @@ impl Core {
         rows
     }
 
+    /// Shared Fast-Path Pipeline latency telemetry handle.
+    pub fn fastpath(&self) -> &std::sync::Arc<crate::fastpath::FastPathTelemetry> {
+        &self.fastpath
+    }
+
     /// Diagnostic snapshot: feed counters + engine trend/confirmed state.
     pub fn engine_stats(&self) -> serde_json::Value {
         self.engine_stats_at(now_ms())

@@ -84,6 +84,9 @@ pub mod exit_fees;
 pub mod exit_policy;
 pub mod extension;
 pub mod fair_value;
+/// Blitzkrieg Fast-Path Pipeline: unified, mode-agnostic hot-path latency
+/// telemetry and control/data-plane observability backbone.
+pub mod fastpath;
 pub mod fee_audit;
 /// #426: cross-venue hedge execution — the atomic two-leg state machine,
 /// the fully-fee-loaded feasibility gate, and the hedge audit trail. The

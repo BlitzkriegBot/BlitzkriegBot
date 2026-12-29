@@ -149,6 +149,9 @@ impl Core {
         // the first leg's fill sees the token open.
         self.release_pair_completion_counterparts();
         self.stats.evaluations += 1;
+        let _eval_timer = self
+            .fastpath
+            .start_owned(crate::fastpath::PipelineStage::EvalCycle);
         // Replay fast path: a quiet tick skips the Lua call entirely. Between
         // engine inputs (book/top/spot/rollover — the dirty wake) the only
         // strategy inputs that move are the round clock's integer-second

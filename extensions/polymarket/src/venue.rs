@@ -1025,12 +1025,36 @@ async fn prewarm_loop(clients: TradeClients, mut rx: mpsc::Receiver<Vec<String>>
             }
         }
         let ids = prewarm_ids(&tokens);
-        // Always warm the hot `local_clock` client; if the clock guard is
-        // currently on `server_time`, warm that twin as well so a mode flip
-        // never triggers a cold cache miss on the critical order path.
-        prewarm_tokens(&clients.local_clock, &ids).await;
-        if crate::clock_guard::CLOCK_GUARD.use_server_time() {
-            prewarm_tokens(&clients.server_time, &ids).await;
+        // Proactively warm BOTH `local_clock` and `server_time` twins in
+        // parallel so a mid-round clock-guard flip never hits cold SDK
+        // DashMap caches (`tick_size`, `neg_risk`, `fee_rate_bps`) on an
+        // urgent TP/SL exit or hedge order.
+        tokio::join!(
+            prewarm_tokens(&clients.local_clock, &ids),
+            prewarm_tokens(&clients.server_time, &ids),
+        );
+    }
+}
+
+/// Retry once after a short delay when a prewarm metadata fetch hits a
+/// transient HTTP blip so the first live order/exit on a new round token
+/// does not pay a synchronous cold lookup.
+async fn prewarm_with_retry<T, E, F, Fut>(label: &'static str, token: U256, mut fetch: F)
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    if let Err(first_err) = fetch().await {
+        // hft-allow-sleep: bounded background prewarm retry off the order critical path
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        if let Err(second_err) = fetch().await {
+            tracing::debug!(
+                token = %token,
+                first_error = %first_err,
+                error = %second_err,
+                "{label} prewarm failed after retry"
+            );
         }
     }
 }
@@ -1050,25 +1074,16 @@ async fn prewarm_tokens<
         set.spawn(async move {
             let is_v2 = lookup_position_system(&id.to_string()) == Some(PositionSystem::V2Position);
             if is_v2 {
-                let (tick, fee) = tokio::join!(c.tick_size(id), c.fee_rate_bps(id));
-                if let Err(e) = tick {
-                    tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
-                }
-                if let Err(e) = fee {
-                    tracing::debug!(token = %id, error = %e, "fee_rate_bps prewarm failed");
-                }
+                tokio::join!(
+                    prewarm_with_retry("tick_size", id, || c.tick_size(id)),
+                    prewarm_with_retry("fee_rate_bps", id, || c.fee_rate_bps(id)),
+                );
             } else {
-                let (tick, neg, fee) =
-                    tokio::join!(c.tick_size(id), c.neg_risk(id), c.fee_rate_bps(id));
-                if let Err(e) = tick {
-                    tracing::debug!(token = %id, error = %e, "tick_size prewarm failed");
-                }
-                if let Err(e) = neg {
-                    tracing::debug!(token = %id, error = %e, "neg_risk prewarm failed");
-                }
-                if let Err(e) = fee {
-                    tracing::debug!(token = %id, error = %e, "fee_rate_bps prewarm failed");
-                }
+                tokio::join!(
+                    prewarm_with_retry("tick_size", id, || c.tick_size(id)),
+                    prewarm_with_retry("neg_risk", id, || c.neg_risk(id)),
+                    prewarm_with_retry("fee_rate_bps", id, || c.fee_rate_bps(id)),
+                );
             }
         });
         if set.len() >= 8 {
@@ -2741,6 +2756,18 @@ mod tests {
             }
         });
         (format!("http://{addr}/"), hits)
+    }
+
+    #[tokio::test]
+    async fn prewarm_with_retry_recovers_from_transient_first_failure() {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let attempts_c = std::sync::Arc::clone(&attempts);
+        super::prewarm_with_retry("tick_size", U256::from(42u64), move || {
+            let n = attempts_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move { if n == 0 { Err("transient 502") } else { Ok(()) } }
+        })
+        .await;
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

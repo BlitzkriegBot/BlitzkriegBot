@@ -87,11 +87,11 @@ const makeCore = (socketPath, extraArgs = []) => new CoreClient({
   noOrderLog: true,     // and must not restore a prior harness's resting orders
   noPositionLog: true,  // nor its open positions (keeps co-located cores independent)
   // The entry-only slippage guard is a separate risk feature with its own
-  // kernel tests. Pinning it off here keeps the order-machine fixtures from
-  // being refused by an unrelated guard (its `0.40 vs 0.45` outside-the-limit
-  // probe is a deliberate 0.05 gap, above the 0.02 default), so this gate
-  // continues to describe FOK/ledger semantics and nothing else.
-  envExtra: { BK_MAX_SLIPPAGE_TOLERANCE: '0' },
+  // kernel tests, and production Dry defaults to the realistic `live-vps`
+  // latency/TradeThrough model. Pinning `BK_DRY_FILL_MODEL=identity` and
+  // disabling the slippage guard here keeps this deterministic order-machine
+  // parity gate focused on synchronous FOK/maker/ledger semantics.
+  envExtra: { BK_MAX_SLIPPAGE_TOLERANCE: '0', BK_DRY_FILL_MODEL: 'identity' },
   extraArgs,
 });
 
@@ -144,7 +144,7 @@ try {
   roundSec = rd.effectiveSec;
 
   const fee04 = await quoteFee(0.4);
-  const fee05 = await quoteFee(0.5);
+  const fee045 = await quoteFee(0.45);
   assertPinnedFeeModel(fee04);
 
   // 1. Taker fills immediately, spends 0.4*5=2. A live FOK needs resting
@@ -223,25 +223,23 @@ try {
   const afterCancel = await rpc.listOrders(c);
   check('cancelled status', afterCancel.orders.find((o) => o.internalKey === 'k3').status === 'CANCELLED');
 
-  // 5. maker_then_taker escalates after timeout.
+  // 5. maker_then_taker escalates after timeout (within unified 8-cent entry chase cap).
   const mtt = await rpc.placeOrder(c, { ...order('maker_then_taker', 'mt1', 0.4, 5, 'k4', 'XRP'), makerTimeoutMs: 100 });
   check('maker_then_taker rests LIVE', mtt.status === 'LIVE');
-  await rpc.bookSnapshot(c, 'mt1', [], [[0.5, 100]]); // no depth inside 0.40
+  await rpc.bookSnapshot(c, 'mt1', [], [[0.45, 100]]); // no depth inside 0.40, within 8c chase cap
   await sleep(260);
   const escalated = (await rpc.listOrders(c)).orders.some((o) => o.internalKey.endsWith(':escalated') && o.status === 'FILLED');
   check('maker_then_taker escalated to a filled taker', escalated);
 
-  // Ledger final: taker 2 + crossed maker 2 + escalated taker 2.5 = 6.5 of
+  // Ledger final: taker 2 + crossed maker 2 + escalated taker 2.25 = 6.25 of
   // notional, and the cancelled order released its reservation. The escalated
-  // leg takes the ask the book is actually offering (0.50), not the maker's
+  // leg takes the ask the book is actually offering (0.45), not the maker's
   // rejected passive limit — a live FOK reprices; the two taker legs carry a
   // fee at their own prices, the crossed one is a *maker* fill and is free.
-  // Balance 100 - 6.5 - fee(0.4) - fee(0.5) at the kernel's own quoted rates.
+  // Balance 100 - 6.25 - fee(0.4) - fee(0.45) at the kernel's own quoted rates.
   const bal = await rpc.balance(c);
-  // The kernel books Decimal; this sum is Number float (93.3285 arrived as
-  // 93.32849999999999 once the fee crossed to the official curve, #995).
-  // Compare at the ledger's money scale instead of `===`.
-  const expectedFinal = 100 - 6.5 - feeUsdFor(fee04, 5) - feeUsdFor(fee05, 5);
+  // The kernel books Decimal; compare at the ledger's money scale instead of `===`.
+  const expectedFinal = 100 - 6.25 - feeUsdFor(fee04, 5) - feeUsdFor(fee045, 5);
   check('final balance reflects 3 fills, net of taker fees',
     Math.abs(bal.balance - expectedFinal) < 1e-6 && bal.reserved === 0,
     `${JSON.stringify(bal)} != ${expectedFinal}`);
@@ -263,10 +261,13 @@ try {
   check('taker with no book on the opposing side -> REJECTED', noBook.status === 'REJECTED', JSON.stringify(noBook));
 
   // (b) depth exists but none of it is inside the limit (0.45 > our 0.40): the
-  //     order may not lift a price worse than it states.
+  //     unified Dry=Live liquidity preflight refuses at admission with WOULD_CROSS
+  //     rather than placing a doomed order that lifts a worse price.
   await rpc.bookSnapshot(c, 'tk-out', [], [[0.45, 100]]);
-  const outside = await rpc.placeOrder(c, order('taker', 'tk-out', 0.4, 5, 'k-out', 'SOL'));
-  check('taker whose depth is all outside its limit -> REJECTED', outside.status === 'REJECTED', JSON.stringify(outside));
+  let outsideCode;
+  try { await rpc.placeOrder(c, order('taker', 'tk-out', 0.4, 5, 'k-out', 'SOL')); }
+  catch (e) { outsideCode = e.coreCode; }
+  check('taker whose depth is all outside its limit -> WOULD_CROSS', outsideCode === 'WOULD_CROSS', `got ${outsideCode}`);
 
   // (c) enough depth inside the limit, but it takes TWO levels: the fill is the
   //     volume-weighted price of the walk (2@0.39 + 3@0.40 = 0.396), not the
@@ -335,8 +336,8 @@ try {
   check('profit exit closes the position', (await rpc.positions(pc)).positions.length === 0);
   check('POSITION_CLOSED event carries realised PnL', positionClosed !== null && positionClosed.netPnlUsd > 0, JSON.stringify(positionClosed));
 
-  // 9. Manual flatten via positions.exit.
-  await rpc.bookSnapshot(pc, 'pos2', [], [[0.40, 100]]);
+  // 9. Manual flatten via positions.exit (mirror bid depth for unified exit preflight).
+  await rpc.bookSnapshot(pc, 'pos2', [[0.39, 100]], [[0.40, 100]]);
   await rpc.placeOrder(pc, order('taker', 'pos2', 0.4, 5, 'kp2', 'BNB'));
   const flat = await rpc.exitPositions(pc);
   check('manual flatten closes open positions', flat.closed === 1, JSON.stringify(flat));

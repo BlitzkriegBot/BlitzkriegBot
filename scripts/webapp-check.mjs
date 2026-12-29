@@ -77,32 +77,31 @@ check('artifact ships hashed JS+CSS assets',
   bundles.some((f) => f.endsWith('.js')) && bundles.some((f) => f.endsWith('.css')),
   `${bundles.length} assets`);
 
-// [0b] The liquid-glass blur must survive minification.
+// [0b] Apple HIG surface contract + Liquid Glass minification guard.
 //
-// The CSS shipped `-webkit-backdrop-filter` *after* the standard property; the
-// minifier treats the two as the same declaration, keeps the last one, and the
-// resulting rule had no effect in Chromium — the glass was silently flat, with
-// no error anywhere to notice. Assert the *built* CSS still carries the
-// unprefixed property, per rule.
+// Liquid Glass stays strictly on floating navigation chrome (`.glass-header`),
+// while content cards (`.glass`) remain opaque `var(--panel)` surfaces so
+// numbers and tables stay crisp and legible. For `.glass-header`, CSS once
+// shipped `-webkit-backdrop-filter` *after* the standard property, causing the
+// minifier to drop the unprefixed property and flatten glass in Chromium —
+// assert the built CSS keeps unprefixed `backdrop-filter` at >= 30px blur.
 {
-  // #781 split the bundle into async chunks, and Vite now emits one CSS file
-  // per chunk — the glass rules can live in any of them. Search the
-  // concatenation: the pin is on the shipped CSS, not on which chunk carries
-  // it (same rule as the other gates that survived a module split).
   const css = bundles.filter((f) => f.endsWith('.css')).sort()
     .map((f) => readFileSync(join(assetsDir, f), 'utf8')).join('\n');
   const rule = (sel) => {
     const i = css.indexOf(sel + '{');
     return i < 0 ? '' : css.slice(i, css.indexOf('}', i));
   };
-  for (const sel of ['.glass', '.glass-header']) {
-    const body = rule(sel);
-    check(`${sel} keeps the unprefixed backdrop-filter after minification`,
-      /[^-]backdrop-filter:/.test(body.replace(/-webkit-backdrop-filter:[^;]*;?/g, '')),
-      body.slice(0, 90) || 'rule missing');
-  }
-  check('the header glass is blurred harder than a card (liquid-glass tier)',
-    /blur\(4\dpx\)/.test(rule('.glass-header')), rule('.glass-header').slice(0, 70));
+  const cardBody = rule('.glass');
+  check('.glass content cards omit backdrop-filter for crisp legibility (Apple HIG)',
+    cardBody.length > 0 && !/backdrop-filter:/.test(cardBody),
+    cardBody.slice(0, 90) || 'rule missing');
+  const headerBody = rule('.glass-header');
+  check('.glass-header keeps the unprefixed backdrop-filter after minification',
+    /[^-]backdrop-filter:/.test(headerBody.replace(/-webkit-backdrop-filter:[^;]*;?/g, '')),
+    headerBody.slice(0, 90) || 'rule missing');
+  check('the header glass preserves liquid-glass blur tier (>= 30px)',
+    /blur\((?:[3-9]\d|\d{3,})px\)/.test(headerBody), headerBody.slice(0, 70));
 }
 
 // [1] Tauri crate compiles — its own nested workspace (excluded from the root

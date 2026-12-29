@@ -422,3 +422,94 @@ fn high_vol_and_mined_replacement_makers_load_and_fire_on_impulse_and_panic_drop
     // Verify `elevated_range_expand_maker` loads cleanly when present.
     let _ = load_optional_adapter("elevated_range_expand_maker");
 }
+
+#[test]
+fn mid_band_impulse_fires_in_balanced_ask_band_caps_limit_and_honors_thesis_death() {
+    let mut a = load_optional_adapter("mid_band_impulse_5m_taker")
+        .expect("mid_band_impulse_5m_taker must be present and loadable");
+    let exp = BASE_MS + 300_000;
+    let markets = all_four_markets(exp);
+    let t0 = BASE_MS + 100_000; // tl = 200s
+    a.on_round(SLOT, 200, t0);
+
+    let make_mid_books = |ts: i64, up_bid: Decimal, up_ask: Decimal| {
+        let mut books = HashMap::new();
+        for m in &markets {
+            books.insert(
+                m.up_token_id.clone(),
+                make_book(&m.up_token_id, up_bid, up_ask, dec!(100), dec!(100), ts),
+            );
+            books.insert(
+                m.down_token_id.clone(),
+                make_book(
+                    &m.down_token_id,
+                    Decimal::ONE - up_ask,
+                    Decimal::ONE - up_bid,
+                    dec!(100),
+                    dec!(100),
+                    ts,
+                ),
+            );
+        }
+        books
+    };
+
+    // Flat baseline -> must stay silent.
+    for sec in [0_i64, 3, 6] {
+        let ts = t0 + sec * 1_000;
+        let books = make_mid_books(ts, dec!(0.64), dec!(0.66));
+        let fresh = |t: &str| books.get(t).cloned();
+        a.on_spot("BTC:RAW", dec!(60000), ts);
+        a.on_spot("SOL:RAW", dec!(150), ts);
+        feed_books(&mut a, &books, ts);
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 200 - sec, ts, &fresh));
+        assert!(cands.is_empty(), "must stay silent on flat baseline");
+    }
+
+    // Fast +12 bps 5s impulse on BTC & +18 bps on SOL at ask=0.75 -> limit must cap at px_max=0.76!
+    let ts_imp = t0 + 12_000;
+    let books_imp = make_mid_books(ts_imp, dec!(0.73), dec!(0.75));
+    let fresh_imp = |t: &str| books_imp.get(t).cloned();
+    a.on_spot("BTC:RAW", dec!(60072), ts_imp);
+    a.on_spot("SOL:RAW", dec!(150.27), ts_imp);
+    feed_books(&mut a, &books_imp, ts_imp);
+    let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 188, ts_imp, &fresh_imp));
+    assert!(
+        !cands.is_empty(),
+        "mid_band_impulse_5m_taker must fire on fast +12 bps mid-band impulse"
+    );
+    assert!(
+        cands.iter().all(|c| c.token_id.ends_with("-up")),
+        "impulse must only fire UP legs: {cands:?}"
+    );
+    assert!(
+        cands.iter().all(|c| c.price <= dec!(0.76)),
+        "marketable limit must never exceed px_max=0.76: {cands:?}"
+    );
+
+    // Spot reversal <= -20 bps from open -> thesis_death fires.
+    let ts_rev = t0 + 25_000;
+    a.on_spot("BTC:RAW", dec!(59880), ts_rev);
+    let books_rev = make_mid_books(ts_rev, dec!(0.40), dec!(0.42));
+    let fresh_rev = |t: &str| books_rev.get(t).cloned();
+    let held = vec![HeldPosition {
+        strategy: "mid_band_impulse_5m_taker".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-btc".into(),
+        token_id: "tok-btc-up".into(),
+        direction: "up".into(),
+        shares: "20".into(),
+        entry_price: "0.75".into(),
+        round_slot: SLOT,
+    }];
+    let _ = a.find_candidates(
+        &StrategyCtx::new(&markets, SLOT, 175, ts_rev, &fresh_rev).with_positions(&held),
+    );
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-btc-up"),
+        "expected thesis_death_exit on -20 bps reversal: {exits:?}"
+    );
+}

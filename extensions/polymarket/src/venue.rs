@@ -1363,71 +1363,56 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
         .order_type(order_type)
         .post_only(post_only);
 
-    let mut build_ms = 0u64;
-    let mut sign_ms = 0u64;
-    let post_ms: u64;
-    let resp_res: CoreResult<PostOrderResponse> = if order.fill_policy == FillPolicy::Taker {
-        // Taker (`FAK`) orders match immediately and return `trade_ids` without
-        // on-chain `transaction_hashes`. The SDK's `post_order` blocks up to 30s
-        // polling `GET /data/trades` inside `resolve_transaction_hashes` (which
-        // trips our 10s `TRADE_CMD_TIMEOUT` and leaves `venue_order_id = None`).
-        // Build + EIP-712 sign via the official SDK, then POST directly with L2
-        // HMAC headers so `orderID` is returned and bound in one HTTP RTT.
-        let retry_builder = builder.clone();
-        let t_build = std::time::Instant::now();
-        let signable = builder
-            .build()
-            .await
-            .map_err(|e| map_sdk_err(&e.to_string()))?;
-        build_ms = t_build.elapsed().as_millis() as u64;
-        let t_sign = std::time::Instant::now();
-        let signed = client
-            .sign(signer, signable)
-            .await
-            .map_err(|e| map_sdk_err(&e.to_string()))?;
-        sign_ms = t_sign.elapsed().as_millis() as u64;
-        let t_post = std::time::Instant::now();
-        let post_res = match l2_post_order(post_ctx, &signed).await {
-            Ok(r) => Ok(r),
-            Err(e)
-                if e.message
+    // Build + EIP-712 sign via the official SDK, then POST directly through
+    // our dedicated `trade_http` keep-alive (`tcp_nodelay`) client with L2 HMAC
+    // headers for BOTH Taker (`FAK`) and Maker (`GTC post_only`) orders.
+    // This guarantees a single HTTP RTT when local clock guard is warm, avoids
+    // SDK `resolve_transaction_hashes` polling stalls, and emits full per-stage
+    // (`build_ms` / `sign_ms` / `post_ms`) latency telemetry across every policy.
+    let retry_builder = builder.clone();
+    let t_build = std::time::Instant::now();
+    let signable = builder
+        .build()
+        .await
+        .map_err(|e| map_sdk_err(&e.to_string()))?;
+    let build_ms = t_build.elapsed().as_millis() as u64;
+    let t_sign = std::time::Instant::now();
+    let signed = client
+        .sign(signer, signable)
+        .await
+        .map_err(|e| map_sdk_err(&e.to_string()))?;
+    let sign_ms = t_sign.elapsed().as_millis() as u64;
+    let t_post = std::time::Instant::now();
+    let resp_res: CoreResult<PostOrderResponse> = match l2_post_order(post_ctx, &signed).await {
+        Ok(r) => Ok(r),
+        Err(e)
+            if e.message
+                .to_ascii_lowercase()
+                .contains("order_version_mismatch")
+                || e.raw
+                    .as_deref()
+                    .unwrap_or_default()
                     .to_ascii_lowercase()
-                    .contains("order_version_mismatch")
-                    || e.raw
-                        .as_deref()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase()
-                        .contains("order_version_mismatch") =>
-            {
-                // The stale-version order was rejected before matching; feed it
-                // once through `client.post_order` so the SDK invalidates and
-                // refreshes its cached exchange version, then re-sign and post
-                // directly via `l2_post_order` without blocking 30s in
-                // `resolve_transaction_hashes`.
-                let _ = client.post_order(signed).await;
-                let fresh_signable = retry_builder
-                    .build()
-                    .await
-                    .map_err(|err| map_sdk_err(&err.to_string()))?;
-                let fresh_signed = client
-                    .sign(signer, fresh_signable)
-                    .await
-                    .map_err(|err| map_sdk_err(&err.to_string()))?;
-                l2_post_order(post_ctx, &fresh_signed).await
-            }
-            Err(e) => Err(e),
-        };
-        post_ms = t_post.elapsed().as_millis() as u64;
-        post_res
-    } else {
-        let t_post = std::time::Instant::now();
-        let post_res = builder
-            .build_sign_and_post(signer)
-            .await
-            .map_err(|e| map_sdk_err(&e.to_string()));
-        post_ms = t_post.elapsed().as_millis() as u64;
-        post_res
+                    .contains("order_version_mismatch") =>
+        {
+            // The stale-version order was rejected before matching; feed it
+            // once through `client.post_order` so the SDK invalidates and
+            // refreshes its cached exchange version, then re-sign and post
+            // directly via `l2_post_order` in a single HTTP RTT.
+            let _ = client.post_order(signed).await;
+            let fresh_signable = retry_builder
+                .build()
+                .await
+                .map_err(|err| map_sdk_err(&err.to_string()))?;
+            let fresh_signed = client
+                .sign(signer, fresh_signable)
+                .await
+                .map_err(|err| map_sdk_err(&err.to_string()))?;
+            l2_post_order(post_ctx, &fresh_signed).await
+        }
+        Err(e) => Err(e),
     };
+    let post_ms = t_post.elapsed().as_millis() as u64;
 
     let total_ms = started.elapsed().as_millis() as u64;
     let clock_rtt_ms = crate::clock_guard::CLOCK_GUARD.last_rtt_ms();

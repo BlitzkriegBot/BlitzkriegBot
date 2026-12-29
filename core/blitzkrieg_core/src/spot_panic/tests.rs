@@ -572,27 +572,38 @@ fn payoff_size_scale_applies_bilateral_price_band_risk_parity() {
     let mut g = SpotPanicGuard::default();
     let maker = "elevated_vol_breakout_maker";
     let taker = "btc_vol_breakout_5m_taker";
+    let mid_taker = "mid_band_impulse_5m_taker";
     let mined = "mined_mid_spot_accel";
-    for strat in [maker, taker, mined] {
+    for strat in [maker, taker, mid_taker, mined] {
         // Convex cheap band (< 0.40): 0.85x
         assert_eq!(g.payoff_size_scale(strat, dec!(0.25)), dec!(0.85));
         assert_eq!(g.payoff_size_scale(strat, dec!(0.39)), dec!(0.85));
-        // Coin-flip / high-variance zone (0.40..=0.60): 0.45x
+        // Coin-flip / high-variance zone (0.40..0.55): 0.45x
         assert_eq!(g.payoff_size_scale(strat, dec!(0.40)), dec!(0.45));
         assert_eq!(g.payoff_size_scale(strat, dec!(0.48)), dec!(0.45));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.60)), dec!(0.45));
-        // Mid-confidence band (0.60..=0.75): 0.60x
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.61)), dec!(0.60));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.75)), dec!(0.60));
-        // High-confidence band (0.75..=0.85): 0.50x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.54)), dec!(0.45));
+        // Latency-resilient mid-band sweet spot (0.55..=0.76): 0.75x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.55)), dec!(0.75));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.68)), dec!(0.75));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.76)), dec!(0.75));
+        // High-confidence band (0.76..=0.85): 0.50x
         assert_eq!(g.payoff_size_scale(strat, dec!(0.80)), dec!(0.50));
         assert_eq!(g.payoff_size_scale(strat, dec!(0.85)), dec!(0.50));
-        // Extreme negative-odds tail (0.85..=0.90): 0.30x; super-tail (> 0.90): 0.18x
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.86)), dec!(0.30));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.90)), dec!(0.30));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.91)), dec!(0.18));
-        assert_eq!(g.payoff_size_scale(strat, dec!(0.94)), dec!(0.18));
+        // Extreme negative-odds tail (0.85..=0.90): 0.35x; super-tail (> 0.90): 0.20x
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.86)), dec!(0.35));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.90)), dec!(0.35));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.91)), dec!(0.20));
+        assert_eq!(g.payoff_size_scale(strat, dec!(0.94)), dec!(0.20));
     }
+    // Mid-band impulse Takers follow standard early-entry light sizing above 0.65.
+    assert_eq!(
+        g.early_entry_size_scale(mid_taker, dec!(0.64), 210),
+        Decimal::ONE
+    );
+    assert_eq!(
+        g.early_entry_size_scale(mid_taker, dec!(0.74), 210),
+        dec!(0.50)
+    );
     // Non-smart-routed legacy, market-maker, and pair strategies stay untouched.
     assert_eq!(
         g.payoff_size_scale("late_favorite", dec!(0.48)),

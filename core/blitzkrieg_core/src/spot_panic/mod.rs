@@ -844,6 +844,7 @@ impl SpotPanicGuard {
         "sol_xrp_late_confirm_taker",
         "btc_vol_breakout_5m_taker",
         "early_impulse_5m_taker",
+        "mid_band_impulse_5m_taker",
         "mid_reversion_5m_taker",
         "thin_book_spread_5m_maker",
         "spot_pm_lead_lag",
@@ -1196,6 +1197,7 @@ impl SpotPanicGuard {
             } else if strategy == "sol_xrp_late_confirm_taker"
                 || strategy == "btc_vol_breakout_5m_taker"
                 || strategy == "early_impulse_5m_taker"
+                || strategy == "mid_band_impulse_5m_taker"
                 || strategy == "elevated_vol_breakout_maker"
                 || strategy == "mined_panic_flight_winner_g1_1"
             {
@@ -2098,6 +2100,7 @@ impl SpotPanicGuard {
             || strategy == "sol_xrp_late_confirm_taker"
             || strategy == "btc_vol_breakout_5m_taker"
             || strategy == "early_impulse_5m_taker"
+            || strategy == "mid_band_impulse_5m_taker"
             || strategy == "thin_book_spread_5m_maker"
             || strategy.contains("market_maker")
             || strategy.contains("slow_mm")
@@ -2204,12 +2207,11 @@ impl SpotPanicGuard {
         self.cfg.elevated_size_scale
     }
 
-    /// Returns `< 1.0` (default `0.50`) when a high-price (`> 0.65`)
-    /// negative-asymmetry 5m Maker opening BUY fires early in a round
-    /// (`time_left_sec > early_entry_cutoff_secs`, default `120s`).
-    /// Cheap-convexity entries (`<= 0.65`) and tail entries (`<= 120s`) stay
-    /// at full `1.0x` size so positive-convexity setups are not unnecessarily
-    /// halved.
+    /// Returns `< 1.0` (default `0.50`) when a high-price (`> 0.65`, or `> 0.76`
+    /// for mid-band directional Takers) negative-asymmetry 5m opening BUY fires
+    /// early in a round (`time_left_sec > early_entry_cutoff_secs`, default `120s`).
+    /// Cheap-convexity entries (`<= 0.65`), mid-band impulse Takers (`<= 0.76`),
+    /// and tail entries (`<= 120s`) stay at full `1.0x` size.
     pub fn early_entry_size_scale(
         &self,
         strategy: &str,
@@ -2240,17 +2242,13 @@ impl SpotPanicGuard {
     }
 
     /// Bilateral price-band risk-parity size multiplier for binary-option opening BUY entries.
-    /// - Convex cheap entries (`< 0.40`) keep `0.85x` sizing (low dollar cost per share and
-    ///   favorable merge/payout convexity, bounded downstream by `clamp_hedge_pair_share_cap`).
-    /// - Coin-flip maximum-variance zone (`0.40..=0.60`) is throttled to `0.45x` to curb
-    ///   high-variance `$0.45–$0.55` notional blowups.
-    /// - Mid-confidence band (`0.60..=0.75`) scales to `0.60x`.
-    /// - High-price negative-odds tail (`> 0.75`) steps down (`0.50x` for `0.75..=0.85`,
-    ///   `0.30x` for `> 0.85`) because payout is capped at $1.00.
-    ///
-    /// Applies to Smart-Routed directional strategies (`*_maker`, `mined_*`, and
-    /// canonical managed directional takers) while exempting delta-neutral `pair_*`,
-    /// market makers, and non-smart-routed legacy strategies.
+    /// - Convex cheap entries (`< 0.40`) keep `0.85x` sizing.
+    /// - Coin-flip maximum-variance zone (`0.40..0.55`) is throttled to `0.45x`.
+    /// - Latency-resilient mid-band sweet spot (`0.55..=0.76`) carries `0.75x`
+    ///   sizing (bounded variance under 1,000ms RTT while lifting R:R allocation).
+    /// - High-price negative-odds tail (`> 0.76`) steps down (`0.50x` for
+    ///   `0.76..=0.85`, `0.35x` for `0.85..=0.90`, `0.20x` for `> 0.90`)
+    ///   because binary payout is capped at `$1.00`.
     pub fn payoff_size_scale(&self, strategy: &str, price: Decimal) -> Decimal {
         let is_canonical_taker = matches!(
             strategy,
@@ -2258,6 +2256,7 @@ impl SpotPanicGuard {
                 | "btc_vol_breakout_5m_taker"
                 | "early_impulse_5m_taker"
                 | "mid_reversion_5m_taker"
+                | "mid_band_impulse_5m_taker"
         );
         let is_managed_directional =
             (strategy.ends_with("_maker") || strategy.starts_with("mined_") || is_canonical_taker)
@@ -2271,21 +2270,21 @@ impl SpotPanicGuard {
         {
             return Decimal::ONE;
         }
-        if is_contrarian_strategy(strategy) && price <= dec!(0.60) {
+        if is_contrarian_strategy(strategy) && price <= dec!(0.55) {
             return dec!(0.45);
         }
         if price < dec!(0.40) {
             dec!(0.85)
-        } else if price <= dec!(0.60) {
+        } else if price < dec!(0.55) {
             dec!(0.45)
-        } else if price <= dec!(0.75) {
-            dec!(0.60)
+        } else if price <= dec!(0.76) {
+            dec!(0.75)
         } else if price <= dec!(0.85) {
             dec!(0.50)
         } else if price <= dec!(0.90) {
-            dec!(0.30)
+            dec!(0.35)
         } else {
-            dec!(0.18)
+            dec!(0.20)
         }
     }
 

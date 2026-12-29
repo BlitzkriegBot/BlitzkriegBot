@@ -539,6 +539,10 @@ impl Engine {
         self.scanner.market_for_token(token)
     }
 
+    pub fn active_markets(&self) -> &[crate::model::CryptoMarket] {
+        self.scanner.markets()
+    }
+
     /// RFC-661 M1: the venue-qualified market lookup — `venue`'s OWN row for
     /// `token`. The same-byte token under two venues is two instruments; each
     /// resolves to itself. `None` when this venue holds no row for the token

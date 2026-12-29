@@ -229,8 +229,31 @@ export interface AutoRouteFilteredStrategyDoc {
   detail?: string
 }
 
+export interface AssetRegimeSnapshotDoc {
+  asset: string
+  spotRegime:
+    | 'calm_range'
+    | 'trend_clean'
+    | 'vol_expansion'
+    | 'chop_whipsaw'
+    | 'liquidity_stress'
+    | string
+  volTier: 'dead_calm' | 'active' | 'high_vol' | 'shock' | string
+  vol180sBps: number
+  normVol180sBps: number
+  efficiencyRatio: number
+  whipsawFlips: number
+  drainedTokens: number
+  confidencePct: number
+  reason: string
+  upTokenRegime?: string | null
+  downTokenRegime?: string | null
+  allowedStrategies: string[]
+}
+
 export interface StrategyAutoRouteStatusDoc {
   accountId?: string
+  routingVersion?: string
   enabled: boolean
   guardEnabled: boolean
   regime: 'normal_confidence' | 'low_liquidity' | 'extreme_panic' | 'unsure' | string
@@ -239,6 +262,7 @@ export interface StrategyAutoRouteStatusDoc {
   patternReason?: string
   patternHoldRemainingSecs?: number
   patternMetrics?: MarketPatternMetricsDoc
+  assetRegimes?: AssetRegimeSnapshotDoc[]
   confidenceIndex: number
   reason: string
   cooldownRemainingSecs: number

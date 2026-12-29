@@ -731,7 +731,7 @@ fn boot_db_overlay_heals_legacy_builtin_graveyard_retirements() {
     let bad_trades: Vec<crate::trade::TradeRecord> = (0..40)
         .map(|i| crate::trade::TradeRecord {
             id: format!("t-{i}"),
-            strategy: "ask_exhaustion_5m_maker".to_string(),
+            strategy: "btc_vol_breakout_5m_taker".to_string(),
             asset: "BTC".to_string(),
             direction: "UP".to_string(),
             token_id: format!("tok-{i}"),
@@ -771,7 +771,7 @@ fn boot_db_overlay_heals_legacy_builtin_graveyard_retirements() {
             t
         })
         .collect();
-    reg.evaluate_and_apply("ask_exhaustion_5m_maker", &bad_trades, 1_700_050_000_000);
+    reg.evaluate_and_apply("btc_vol_breakout_5m_taker", &bad_trades, 1_700_050_000_000);
     reg.evaluate_and_apply("mined_bad_v1", &mined_trades, 1_700_050_000_000);
     let mut legacy_state = reg.export_persistence_state();
     // Simulate historical duplicate archive rows from repeated restarts.
@@ -794,12 +794,13 @@ fn boot_db_overlay_heals_legacy_builtin_graveyard_retirements() {
 
     // Canonical built-in is healed; mined strategy remains buried; duplicates cleaned.
     assert_ne!(
-        core.lifecycle_registry.state_of("ask_exhaustion_5m_maker"),
+        core.lifecycle_registry
+            .state_of("btc_vol_breakout_5m_taker"),
         crate::lifecycle_gate::LifecycleState::Retired
     );
     assert_eq!(
         core.lifecycle_registry
-            .active_size_scale("ask_exhaustion_5m_maker"),
+            .active_size_scale("btc_vol_breakout_5m_taker"),
         Decimal::ONE
     );
     assert_eq!(

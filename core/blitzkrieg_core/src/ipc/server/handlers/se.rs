@@ -262,10 +262,30 @@ pub(crate) async fn handle_se(
                 .map(|a| a.strategies.clone())
                 .unwrap_or_else(|| c.enabled_strategy_names());
             let preview = c.preview_auto_route(now);
+            let mut asset_regimes = c.spot_panic_guard.asset_regime_snapshots();
+            if let Some(eng) = c.engine() {
+                for row in &mut asset_regimes {
+                    if let Some(m) = eng
+                        .active_markets()
+                        .iter()
+                        .find(|m| m.asset.eq_ignore_ascii_case(&row.asset))
+                    {
+                        row.up_token_regime = c
+                            .token_regimes
+                            .get(&m.up_token_id)
+                            .map(|(_, machine)| machine.state().as_str().to_string());
+                        row.down_token_regime = c
+                            .token_regimes
+                            .get(&m.down_token_id)
+                            .map(|(_, machine)| machine.state().as_str().to_string());
+                    }
+                }
+            }
             let g = &c.spot_panic_guard;
             let pat = g.market_pattern_snapshot(now);
             Ok(serde_json::json!({
                 "accountId": resolved_acct,
+                "routingVersion": "v3",
                 "enabled": acct_enabled,
                 "guardEnabled": g.is_enabled(),
                 "regime": g.regime_wire_name(),
@@ -274,6 +294,7 @@ pub(crate) async fn handle_se(
                 "patternReason": pat.reason,
                 "patternHoldRemainingSecs": pat.hold_remaining_secs,
                 "patternMetrics": pat.metrics,
+                "assetRegimes": asset_regimes,
                 "confidenceIndex": g.confidence_index(now),
                 "reason": g.last_reason(),
                 "cooldownRemainingSecs": g.cooldown_remaining_secs(now),

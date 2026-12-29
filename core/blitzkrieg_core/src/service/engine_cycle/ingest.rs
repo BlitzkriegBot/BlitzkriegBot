@@ -219,6 +219,10 @@ impl Core {
             crate::engine::DataEvent::RoundMarkets { markets, .. } => {
                 self.note_family_feed_markets(markets, now_ms);
                 for m in markets {
+                    self.spot_panic_guard
+                        .register_token_asset(&m.up_token_id, &m.asset);
+                    self.spot_panic_guard
+                        .register_token_asset(&m.down_token_id, &m.asset);
                     if m.expires_at_ms > 0 {
                         self.spot_panic_guard
                             .register_token_expiry(&m.up_token_id, m.expires_at_ms);

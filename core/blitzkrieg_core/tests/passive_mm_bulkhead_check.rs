@@ -339,21 +339,20 @@ fn market_making_phase0_shadow_blocks_opening_entries_auto_routes_off_and_keeps_
     assert_eq!(st0.phase, "phase0_shadow");
     assert!(!st0.live_entries_allowed);
 
-    // 2. Register both elevated_vol_breakout_maker and passive_market_maker, enable
+    // 2. Register both btc_vol_breakout_5m_taker and passive_market_maker, enable
     //    passive_market_maker manually; auto-routing in Normal regime must enable
-    //    elevated_vol_breakout_maker while actively disabling passive_market_maker.
+    //    btc_vol_breakout_5m_taker while actively disabling passive_market_maker.
     let loaded = load_lua_package(&package_dir()).expect("passive_market_maker package must load");
     let adapter = LuaEngineAdapter::new(loaded.strategy, loaded.tunables).declare_entry_maker(true);
     let normal_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../user_layer/strategies_lua/elevated_vol_breakout_maker");
+        .join("../../user_layer/strategies_lua/btc_vol_breakout_5m_taker");
     let normal_loaded =
-        load_lua_package(&normal_dir).expect("elevated_vol_breakout_maker package must load");
-    let normal_adapter = LuaEngineAdapter::new(normal_loaded.strategy, normal_loaded.tunables)
-        .declare_entry_maker(true);
+        load_lua_package(&normal_dir).expect("btc_vol_breakout_5m_taker package must load");
+    let normal_adapter = LuaEngineAdapter::new(normal_loaded.strategy, normal_loaded.tunables);
     let mut engine = Engine::new(EngineConfig::default());
     engine
         .register_user_strategy(Box::new(normal_adapter), "test".to_string())
-        .expect("register elevated_vol_breakout_maker");
+        .expect("register btc_vol_breakout_5m_taker");
     engine
         .register_user_strategy(Box::new(adapter), "test".to_string())
         .expect("register passive_market_maker");
@@ -371,8 +370,8 @@ fn market_making_phase0_shadow_blocks_opening_entries_auto_routes_off_and_keeps_
     );
     assert!(
         c.enabled_strategy_names()
-            .contains(&"elevated_vol_breakout_maker".to_string()),
-        "Normal regime must keep elevated_vol_breakout_maker enabled"
+            .contains(&"btc_vol_breakout_5m_taker".to_string()),
+        "Normal regime must keep btc_vol_breakout_5m_taker enabled"
     );
     assert!(
         !c.enabled_strategy_names()

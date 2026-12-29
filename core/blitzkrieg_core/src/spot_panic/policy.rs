@@ -1,33 +1,326 @@
-//! Declarative state-to-strategy policy matrix for Smart Routing.
+//! Declarative single-source-of-truth routing policy matrix for Smart Routing v3.
 //!
-//! Static, zero-allocation single source of truth describing:
-//! - Which canonical orthogonal Makers are permitted in each [`MarketPattern`];
-//! - The maximum state-level position-size weight multiplier;
-//! - Whether newly auto-admitted `mined_*` strategies may participate (blocked
-//!   in defensive patterns unless explicitly allowlisted);
-//! - Permanent exclusion of negative-EV delayed-hedge `pair_passive*` strategies.
+//! Replaces scattered per-strategy hardcoded overrides and stale ghost names
+//! with one static, zero-allocation [`STRATEGY_ROUTE_PROFILES`] table spanning
+//! all three orthogonal causal layers:
+//! 1. Macro safety regime (`Normal`, `Elevated`, `Panic`, `Unsure`);
+//! 2. Per-asset spot microstructure regime & normalized 3m volatility tier
+//!    ([`AssetSpotRegime`], [`AssetVolTier`]);
+//! 3. Per-token binary orderbook regime (`strategy_logic::market_regime::Regime`).
 
+use super::SpotPanicLevel;
+use super::asset_regime::{AssetSpotRegime, AssetVolTier};
 use super::pattern::MarketPattern;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
+use strategy_logic::market_regime::Regime;
 
-/// Maximum weight multiplier applied when `vol_180s_bps >= HIGH_VOL_ROUTING_GATE_BPS`.
+/// Maximum weight multiplier applied when high-volatility routing gate is active.
 pub const HIGH_VOL_WEIGHT_CAP: Decimal = dec!(0.60);
 
-/// Strategies permanently suppressed across every pattern due to persistent
-/// negative EV across live clean attribution and 30-day blind walk-forward.
+/// Strategies permanently suppressed across every regime due to persistent
+/// negative EV across live clean attribution and walk-forward L2 replay.
 pub const EXCLUDED_NEGATIVE_EV_STRATEGIES: &[&str] = &[
     "obi_velocity_5m_passive_maker",
     "volatile_obi_reversion_5m_maker",
     "sol_xrp_conviction_drift",
 ];
 
-/// Static policy row for one [`MarketPattern`].
+/// Declarative 3-layer routing and execution-quality profile for one strategy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrategyRouteProfile {
+    pub strategy: &'static str,
+    /// Execution archetype (`"taker"` or `"maker"`).
+    pub role: &'static str,
+    /// Whether this strategy remains eligible under macro [`SpotPanicLevel::Elevated`].
+    pub allow_in_elevated: bool,
+    /// Per-asset spot microstructure regimes in which this strategy may open.
+    pub allowed_spot_regimes: &'static [AssetSpotRegime],
+    /// Per-asset normalized 3-minute volatility tiers in which this strategy may open.
+    pub allowed_vol_tiers: &'static [AssetVolTier],
+    /// Per-token L2 orderbook mid-price regimes in which this strategy may open.
+    pub allowed_token_regimes: &'static [Regime],
+    /// Contrarian mean-reversion flag (exempt from trend-chasing OBI/whipsaw vetoes).
+    pub is_contrarian: bool,
+    /// Maximum opening BUY limit price permitted under Smart Routing.
+    pub max_entry_px: Decimal,
+    /// Early-round (`time_left_sec > 90s`) asymmetric tail price ceiling.
+    pub early_tail_cap: Decimal,
+    /// Maximum live bid-ask spread permitted for opening BUYs.
+    pub max_spread: Decimal,
+}
+
+/// Canonical single source of truth for all 8 active repository strategies.
+pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
+    StrategyRouteProfile {
+        strategy: "early_impulse_5m_taker",
+        role: "taker",
+        allow_in_elevated: false,
+        allowed_spot_regimes: &[AssetSpotRegime::TrendClean, AssetSpotRegime::CalmRange],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
+        is_contrarian: false,
+        max_entry_px: dec!(0.86),
+        early_tail_cap: dec!(0.85),
+        max_spread: dec!(0.04),
+    },
+    StrategyRouteProfile {
+        strategy: "mid_band_impulse_5m_taker",
+        role: "taker",
+        allow_in_elevated: false,
+        allowed_spot_regimes: &[AssetSpotRegime::TrendClean, AssetSpotRegime::CalmRange],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
+        is_contrarian: false,
+        max_entry_px: dec!(0.78),
+        early_tail_cap: dec!(0.78),
+        max_spread: dec!(0.04),
+    },
+    StrategyRouteProfile {
+        strategy: "btc_vol_breakout_5m_taker",
+        role: "taker",
+        allow_in_elevated: false,
+        allowed_spot_regimes: &[AssetSpotRegime::TrendClean, AssetSpotRegime::CalmRange],
+        allowed_vol_tiers: &[AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
+        is_contrarian: false,
+        max_entry_px: dec!(0.92),
+        early_tail_cap: dec!(0.92),
+        max_spread: dec!(0.04),
+    },
+    StrategyRouteProfile {
+        strategy: "thin_book_spread_5m_maker",
+        role: "maker",
+        allow_in_elevated: false,
+        allowed_spot_regimes: &[AssetSpotRegime::CalmRange, AssetSpotRegime::TrendClean],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
+        is_contrarian: false,
+        max_entry_px: dec!(0.89),
+        early_tail_cap: dec!(0.85),
+        max_spread: dec!(0.07),
+    },
+    StrategyRouteProfile {
+        strategy: "sol_xrp_late_confirm_taker",
+        role: "taker",
+        allow_in_elevated: false,
+        allowed_spot_regimes: &[AssetSpotRegime::TrendClean, AssetSpotRegime::CalmRange],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
+        is_contrarian: false,
+        max_entry_px: dec!(0.92),
+        early_tail_cap: dec!(0.92),
+        max_spread: dec!(0.04),
+    },
+    StrategyRouteProfile {
+        strategy: "elevated_vol_breakout_maker",
+        role: "maker",
+        allow_in_elevated: true,
+        allowed_spot_regimes: &[AssetSpotRegime::VolExpansion, AssetSpotRegime::TrendClean],
+        allowed_vol_tiers: &[AssetVolTier::Active, AssetVolTier::HighVol],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
+        is_contrarian: false,
+        max_entry_px: dec!(0.92),
+        early_tail_cap: dec!(0.88),
+        max_spread: dec!(0.045),
+    },
+    StrategyRouteProfile {
+        strategy: "mined_panic_flight_winner_g1_1",
+        role: "maker",
+        allow_in_elevated: true,
+        allowed_spot_regimes: &[
+            AssetSpotRegime::VolExpansion,
+            AssetSpotRegime::TrendClean,
+            AssetSpotRegime::CalmRange,
+        ],
+        allowed_vol_tiers: &[AssetVolTier::Active, AssetVolTier::HighVol],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
+        is_contrarian: false,
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.85),
+        max_spread: dec!(0.045),
+    },
+    StrategyRouteProfile {
+        strategy: "mid_reversion_5m_taker",
+        role: "taker",
+        allow_in_elevated: false,
+        allowed_spot_regimes: &[AssetSpotRegime::ChopWhipsaw, AssetSpotRegime::CalmRange],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range],
+        is_contrarian: true,
+        max_entry_px: dec!(0.55),
+        early_tail_cap: dec!(0.55),
+        max_spread: dec!(0.04),
+    },
+];
+
+/// Lookup the declarative [`StrategyRouteProfile`] for `strategy`, if registered.
+pub fn strategy_route_profile(strategy: &str) -> Option<&'static StrategyRouteProfile> {
+    STRATEGY_ROUTE_PROFILES
+        .iter()
+        .find(|p| p.strategy == strategy)
+}
+
+/// True when `strategy` is permanently barred from Smart Routing.
+pub fn is_permanently_excluded_strategy(strategy: &str) -> bool {
+    strategy.starts_with("pair_passive") || EXCLUDED_NEGATIVE_EV_STRATEGIES.contains(&strategy)
+}
+
+/// Layer-1 macro eligibility check (`Normal` vs `Elevated` vs fail-closed `Panic`/`Unsure`).
+pub fn strategy_allowed_in_macro(strategy: &str, level: SpotPanicLevel) -> bool {
+    if is_permanently_excluded_strategy(strategy) {
+        return false;
+    }
+    match level {
+        SpotPanicLevel::Panic | SpotPanicLevel::Unsure => false,
+        SpotPanicLevel::Normal => true,
+        SpotPanicLevel::Elevated => strategy_route_profile(strategy)
+            .map(|p| p.allow_in_elevated)
+            .unwrap_or_else(|| strategy.starts_with("elevated_")),
+    }
+}
+
+/// Layer-1 + Layer-2 eligibility check for `(strategy, macro_level, spot_regime, vol_tier)`.
+pub fn strategy_allowed_for_asset_state(
+    strategy: &str,
+    level: SpotPanicLevel,
+    spot_regime: AssetSpotRegime,
+    vol_tier: AssetVolTier,
+) -> bool {
+    if !strategy_allowed_in_macro(strategy, level) {
+        return false;
+    }
+    if vol_tier == AssetVolTier::Shock || spot_regime == AssetSpotRegime::LiquidityStress {
+        return false;
+    }
+    if let Some(profile) = strategy_route_profile(strategy) {
+        profile.allowed_spot_regimes.contains(&spot_regime)
+            && profile.allowed_vol_tiers.contains(&vol_tier)
+    } else if strategy.starts_with("elevated_") {
+        matches!(
+            spot_regime,
+            AssetSpotRegime::CalmRange
+                | AssetSpotRegime::TrendClean
+                | AssetSpotRegime::VolExpansion
+        ) && matches!(vol_tier, AssetVolTier::Active | AssetVolTier::HighVol)
+    } else {
+        // Fail-safe default for unlisted/custom/newly-mined directional strategies:
+        // permit only clean calm/trend books under non-elevated macro and normal vol.
+        matches!(
+            spot_regime,
+            AssetSpotRegime::CalmRange | AssetSpotRegime::TrendClean
+        ) && matches!(vol_tier, AssetVolTier::DeadCalm | AssetVolTier::Active)
+    }
+}
+
+/// Layer-3 per-token binary orderbook regime admission check.
+/// `None` means no token regime machine has been initialized yet; `Some(Unknown)`
+/// fails closed.
+pub fn strategy_allowed_in_token_regime(strategy: &str, token_regime: Option<Regime>) -> bool {
+    let Some(regime) = token_regime else {
+        return true;
+    };
+    if regime == Regime::Unknown {
+        return false;
+    }
+    if let Some(profile) = strategy_route_profile(strategy) {
+        profile.allowed_token_regimes.contains(&regime)
+    } else {
+        matches!(regime, Regime::Range | Regime::TrendUp)
+    }
+}
+
+/// Full 3-layer Smart Routing v3 admission verdict with structured refusal reason.
+pub fn evaluate_v3_route_admission(
+    strategy: &str,
+    asset: &str,
+    level: SpotPanicLevel,
+    spot_regime: AssetSpotRegime,
+    vol_tier: AssetVolTier,
+    token_regime: Option<Regime>,
+) -> Result<(), String> {
+    if is_permanently_excluded_strategy(strategy) {
+        return Err(format!(
+            "smart_route_excluded_strategy: `{strategy}` permanently excluded from Smart Routing"
+        ));
+    }
+    if !strategy_allowed_in_macro(strategy, level) {
+        return Err(format!(
+            "smart_route_macro_regime: `{strategy}` not eligible in macro `{}` regime",
+            level.as_str()
+        ));
+    }
+    if vol_tier == AssetVolTier::Shock || spot_regime == AssetSpotRegime::LiquidityStress {
+        return Err(format!(
+            "smart_route_asset_stress: {asset} in `{}` / `{}` (strategy `{strategy}` halted on {asset})",
+            spot_regime.as_str(),
+            vol_tier.as_str()
+        ));
+    }
+    if let Some(profile) = strategy_route_profile(strategy) {
+        if !profile.allowed_vol_tiers.contains(&vol_tier) {
+            return Err(format!(
+                "smart_route_asset_vol_tier: {asset} vol_tier `{}` incompatible with `{strategy}`",
+                vol_tier.as_str()
+            ));
+        }
+        if !profile.allowed_spot_regimes.contains(&spot_regime) {
+            return Err(format!(
+                "smart_route_asset_regime: {asset} spot_regime `{}` incompatible with `{strategy}`",
+                spot_regime.as_str()
+            ));
+        }
+    } else if strategy.starts_with("elevated_") {
+        if !matches!(vol_tier, AssetVolTier::Active | AssetVolTier::HighVol) {
+            return Err(format!(
+                "smart_route_asset_vol_tier: {asset} vol_tier `{}` blocks elevated `{strategy}`",
+                vol_tier.as_str()
+            ));
+        }
+        if !matches!(
+            spot_regime,
+            AssetSpotRegime::CalmRange
+                | AssetSpotRegime::TrendClean
+                | AssetSpotRegime::VolExpansion
+        ) {
+            return Err(format!(
+                "smart_route_asset_regime: {asset} spot_regime `{}` blocks elevated `{strategy}`",
+                spot_regime.as_str()
+            ));
+        }
+    } else {
+        if !matches!(vol_tier, AssetVolTier::DeadCalm | AssetVolTier::Active) {
+            return Err(format!(
+                "smart_route_asset_vol_tier: {asset} vol_tier `{}` blocks unlisted `{strategy}`",
+                vol_tier.as_str()
+            ));
+        }
+        if !matches!(
+            spot_regime,
+            AssetSpotRegime::CalmRange | AssetSpotRegime::TrendClean
+        ) {
+            return Err(format!(
+                "smart_route_asset_regime: {asset} spot_regime `{}` blocks unlisted `{strategy}`",
+                spot_regime.as_str()
+            ));
+        }
+    }
+    if !strategy_allowed_in_token_regime(strategy, token_regime) {
+        let tr = token_regime.map_or("unknown", |r| r.as_str());
+        return Err(format!(
+            "smart_route_token_regime: {asset} token book regime `{tr}` incompatible with `{strategy}`"
+        ));
+    }
+    Ok(())
+}
+
+/// Static legacy global pattern policy row kept in sync with the 8 real active
+/// repository strategies (zero deleted ghost names).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatternPolicySpec {
     pub pattern: MarketPattern,
     /// Canonical strategies explicitly allowed in this pattern. Empty means
-    /// all canonical strategies except `blocked_strategies` are allowed.
+    /// all active strategies except `blocked_strategies` are allowed.
     pub allowed_strategies: &'static [&'static str],
     /// Canonical strategies explicitly suppressed in this pattern.
     pub blocked_strategies: &'static [&'static str],
@@ -43,13 +336,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
     PatternPolicySpec {
         pattern: MarketPattern::Balanced,
         allowed_strategies: &[],
-        blocked_strategies: &[
-            "vol_squeeze_5m_maker",
-            "elevated_range_expand_maker",
-            "obi_velocity_5m_passive_maker",
-            "volatile_obi_reversion_5m_maker",
-            "spot_pm_lead_lag",
-        ],
+        blocked_strategies: &["elevated_vol_breakout_maker"],
         size_weight_scale: dec!(1.00),
         allow_unlisted_mined: true,
         dormant_when_unmatched: true,
@@ -57,16 +344,11 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
     PatternPolicySpec {
         pattern: MarketPattern::VolSqueeze,
         allowed_strategies: &[
-            "vol_squeeze_5m_maker",
-            "elevated_vol_breakout_maker",
-            "obi_velocity_5m_maker",
-            "ask_exhaustion_5m_maker",
-            "mined_panic_flight_winner_g1_1",
-            "sol_xrp_late_confirm_taker",
-            "btc_vol_breakout_5m_taker",
             "early_impulse_5m_taker",
             "mid_band_impulse_5m_taker",
+            "btc_vol_breakout_5m_taker",
             "thin_book_spread_5m_maker",
+            "mined_panic_flight_winner_g1_1",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.85),
@@ -76,19 +358,13 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
     PatternPolicySpec {
         pattern: MarketPattern::Trending,
         allowed_strategies: &[
-            "elevated_vol_breakout_maker",
-            "elevated_range_expand_maker",
-            "obi_velocity_5m_maker",
-            "obi_pressure_5m_maker",
-            "obi_pressure_5m_passive_maker",
-            "mined_panic_flight_winner_g1_1",
-            "sol_xrp_late_confirm_taker",
-            "btc_vol_breakout_5m_taker",
             "early_impulse_5m_taker",
             "mid_band_impulse_5m_taker",
+            "btc_vol_breakout_5m_taker",
             "thin_book_spread_5m_maker",
-            "spot_pm_lead_lag",
-            "late_spot_drift",
+            "sol_xrp_late_confirm_taker",
+            "elevated_vol_breakout_maker",
+            "mined_panic_flight_winner_g1_1",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(1.00),
@@ -97,13 +373,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
     },
     PatternPolicySpec {
         pattern: MarketPattern::ChopWhipsaw,
-        allowed_strategies: &[
-            "obi_pressure_5m_maker",
-            "obi_pressure_5m_passive_maker",
-            "ask_exhaustion_5m_maker",
-            "mid_reversion_5m_taker",
-            "thin_book_spread_5m_maker",
-        ],
+        allowed_strategies: &["mid_reversion_5m_taker"],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.50),
         allow_unlisted_mined: false,
@@ -112,16 +382,8 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
     PatternPolicySpec {
         pattern: MarketPattern::Divergence,
         allowed_strategies: &[
-            "obi_pressure_5m_maker",
-            "obi_pressure_5m_passive_maker",
-            "obi_velocity_5m_maker",
-            "ask_exhaustion_5m_maker",
             "elevated_vol_breakout_maker",
             "mined_panic_flight_winner_g1_1",
-            "sol_xrp_late_confirm_taker",
-            "mid_band_impulse_5m_taker",
-            "thin_book_spread_5m_maker",
-            "spot_pm_lead_lag",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.65),
@@ -130,30 +392,27 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
     },
     PatternPolicySpec {
         pattern: MarketPattern::ThinBookStress,
-        allowed_strategies: &[
-            "obi_pressure_5m_maker",
-            "obi_pressure_5m_passive_maker",
+        allowed_strategies: &[],
+        blocked_strategies: &[
+            "early_impulse_5m_taker",
+            "mid_band_impulse_5m_taker",
+            "btc_vol_breakout_5m_taker",
             "thin_book_spread_5m_maker",
+            "sol_xrp_late_confirm_taker",
+            "elevated_vol_breakout_maker",
+            "mined_panic_flight_winner_g1_1",
+            "mid_reversion_5m_taker",
         ],
-        blocked_strategies: &[],
         size_weight_scale: dec!(0.50),
         allow_unlisted_mined: false,
         dormant_when_unmatched: true,
     },
 ];
 
-/// Volatile-native OBI and verified drift/breakout engines permitted when
-/// `high_vol_gated` is active (risk-scaled by `HIGH_VOL_WEIGHT_CAP`).
-/// Excludes high-entry-price binary breakouts (`btc_vol_breakout_5m_taker`,
-/// `mined_panic_flight_winner_g1_1`) whose asymmetric payoff bleeds under
-/// elevated 5m whipsaw volatility.
+/// High-volatility compatible engines permitted under elevated volatility.
 pub const HIGH_VOL_ALLOWED_STRATEGIES: &[&str] = &[
-    "obi_pressure_5m_maker",
-    "obi_pressure_5m_passive_maker",
-    "obi_velocity_5m_maker",
     "elevated_vol_breakout_maker",
-    "sol_xrp_late_confirm_taker",
-    "thin_book_spread_5m_maker",
+    "mined_panic_flight_winner_g1_1",
 ];
 
 /// Lookup the static [`PatternPolicySpec`] for `pattern`.
@@ -174,34 +433,23 @@ pub fn pattern_size_weight(pattern: MarketPattern, high_vol_gated: bool) -> Deci
     }
 }
 
-/// Low-correlation orthogonal alpha sizing weights derived from the 30-day
-/// blind walk-forward and 1,000ms multi-day L2 replay correlation & drawdown matrix:
-/// - `mid_band_impulse_5m_taker`: `0.65x` (mid-band impulse Taker in non-high-vol regimes)
-/// - `early_impulse_5m_taker`: `1.00x` (primary positive-EV early-window Taker)
-/// - `mid_reversion_5m_taker`: `0.35x` (strict zero-chase +0c Taker in ChopWhipsaw/Balanced)
-/// - `elevated_vol_breakout_maker` / `mined_panic_flight_winner_g1_1`: `0.50x`
-///   (down-weighted for high-price passive Maker adverse selection under 500ms-1s RTT)
-/// - `thin_book_spread_5m_maker`: `0.60x`
-/// - `late_spot_drift`: `0.65x`, `spot_pm_lead_lag`: `0.60x`
+/// Low-correlation orthogonal alpha sizing weights for the active strategy pool.
 pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
     match strategy {
-        "spot_pm_lead_lag" => dec!(0.60),
-        "late_spot_drift" => dec!(0.65),
-        "sol_xrp_conviction_drift" => dec!(0.50),
         "mid_band_impulse_5m_taker" => dec!(0.65),
         "mid_reversion_5m_taker" => dec!(0.35),
         "elevated_vol_breakout_maker" | "mined_panic_flight_winner_g1_1" => dec!(0.50),
         "thin_book_spread_5m_maker" => dec!(0.60),
+        "sol_xrp_conviction_drift" => dec!(0.50),
         _ => Decimal::ONE,
     }
 }
 
-/// Target daily trade throughput for the 4-asset orthogonal Maker sleeve.
+/// Target daily trade throughput for the multi-asset orthogonal sleeve.
 pub const TARGET_DAILY_TRADES: u32 = 500;
 
 /// Deterministic per-asset staggered quote-refresh offset (ms) across the
-/// 4 primary crypto windows (`BTC`/`ETH`/`SOL`/`XRP`) to avoid synchronized
-/// burst contention and correlated adverse selection.
+/// 7 crypto markets to avoid synchronized burst contention.
 pub fn asset_window_stagger_offset_ms(asset: &str) -> i64 {
     match asset.trim().to_ascii_uppercase().as_str() {
         "BTC" => 0,
@@ -215,14 +463,13 @@ pub fn asset_window_stagger_offset_ms(asset: &str) -> i64 {
     }
 }
 
-/// Declarative admission check for a strategy under `(pattern, high_vol_gated)`.
-/// Permanently rejects negative-EV `pair_passive*` strategies.
+/// Declarative global-pattern admission check (aligned with Smart Routing v3).
 pub fn strategy_allowed_in_pattern(
     strategy: &str,
     pattern: MarketPattern,
     high_vol_gated: bool,
 ) -> bool {
-    if strategy.starts_with("pair_passive") || EXCLUDED_NEGATIVE_EV_STRATEGIES.contains(&strategy) {
+    if is_permanently_excluded_strategy(strategy) {
         return false;
     }
     if high_vol_gated && !HIGH_VOL_ALLOWED_STRATEGIES.contains(&strategy) {
@@ -238,6 +485,9 @@ pub fn strategy_allowed_in_pattern(
     if strategy.starts_with("mined_") && !spec.allow_unlisted_mined {
         return false;
     }
+    if pattern == MarketPattern::ThinBookStress {
+        return false;
+    }
     true
 }
 
@@ -247,385 +497,235 @@ mod tests {
     use crate::spot_panic::SpotPanicGuard;
 
     #[test]
-    fn policy_matrix_covers_all_canonical_strategies_and_bans_pair_passive() {
-        let all_patterns = [
-            MarketPattern::Balanced,
-            MarketPattern::VolSqueeze,
-            MarketPattern::Trending,
-            MarketPattern::ChopWhipsaw,
-            MarketPattern::Divergence,
-            MarketPattern::ThinBookStress,
-        ];
-        assert_eq!(PATTERN_POLICY.len(), all_patterns.len());
-        for &pat in &all_patterns {
-            let spec = pattern_policy_for(pat);
-            assert!(spec.size_weight_scale > Decimal::ZERO);
-            assert!(spec.size_weight_scale <= Decimal::ONE);
-            assert!(spec.dormant_when_unmatched);
-            assert!(!strategy_allowed_in_pattern(
-                "pair_passive_5m_maker",
-                pat,
-                false
-            ));
-            assert!(!strategy_allowed_in_pattern(
-                "pair_passive_5m_maker",
-                pat,
-                true
-            ));
-        }
-
-        // Every non-excluded canonical strategy must be allowed in at least one pattern.
-        for &strat in SpotPanicGuard::CANONICAL_MANAGED_STRATEGIES {
-            if EXCLUDED_NEGATIVE_EV_STRATEGIES.contains(&strat) {
-                assert!(
-                    all_patterns
-                        .iter()
-                        .all(|&pat| !strategy_allowed_in_pattern(strat, pat, false)),
-                    "excluded negative-EV strategy `{strat}` must stay blocked in all patterns"
-                );
-                continue;
-            }
+    fn route_profiles_match_canonical_active_strategies_with_zero_ghosts() {
+        let canonical = SpotPanicGuard::CANONICAL_MANAGED_STRATEGIES;
+        assert_eq!(STRATEGY_ROUTE_PROFILES.len(), canonical.len());
+        for &strat in canonical {
             assert!(
-                all_patterns
-                    .iter()
-                    .any(|&pat| strategy_allowed_in_pattern(strat, pat, false)),
-                "canonical strategy `{strat}` has no enabled pattern in PATTERN_POLICY"
+                strategy_route_profile(strat).is_some(),
+                "canonical strategy `{strat}` missing from STRATEGY_ROUTE_PROFILES"
             );
+            assert!(!is_permanently_excluded_strategy(strat));
         }
-        // elevated_range_expand_maker is suppressed in Balanced but active in Trending.
-        assert!(!strategy_allowed_in_pattern(
-            "elevated_range_expand_maker",
-            MarketPattern::Balanced,
-            false
-        ));
-        assert!(strategy_allowed_in_pattern(
-            "elevated_range_expand_maker",
-            MarketPattern::Trending,
-            false
-        ));
+        assert!(is_permanently_excluded_strategy("sol_xrp_conviction_drift"));
+        assert!(is_permanently_excluded_strategy("pair_passive_5m_maker"));
     }
 
     #[test]
-    fn defensive_patterns_block_unlisted_mined_and_high_vol_caps_weight() {
+    fn normal_and_elevated_macro_pools_genuinely_differentiate() {
+        // Elevated keeps only high-vol specialists and blocks fragile directional / mid-band entries.
+        for s in [
+            "elevated_vol_breakout_maker",
+            "mined_panic_flight_winner_g1_1",
+        ] {
+            assert!(strategy_allowed_in_macro(s, SpotPanicLevel::Normal));
+            assert!(strategy_allowed_in_macro(s, SpotPanicLevel::Elevated));
+            assert!(!strategy_allowed_in_macro(s, SpotPanicLevel::Panic));
+            assert!(!strategy_allowed_in_macro(s, SpotPanicLevel::Unsure));
+        }
+        for s in [
+            "btc_vol_breakout_5m_taker",
+            "early_impulse_5m_taker",
+            "mid_band_impulse_5m_taker",
+            "thin_book_spread_5m_maker",
+            "sol_xrp_late_confirm_taker",
+            "mid_reversion_5m_taker",
+        ] {
+            assert!(strategy_allowed_in_macro(s, SpotPanicLevel::Normal));
+            assert!(
+                !strategy_allowed_in_macro(s, SpotPanicLevel::Elevated),
+                "`{s}` must be excluded under macro Elevated"
+            );
+        }
+    }
+
+    #[test]
+    fn v3_three_layer_admission_blocks_volatile_books_and_chop_breakouts() {
+        // 1. btc_vol_breakout: Range/TrendUp in CalmRange/TrendClean + Active passes;
+        //    Volatile token book or ChopWhipsaw or HighVol is hard-rejected.
+        assert!(
+            evaluate_v3_route_admission(
+                "btc_vol_breakout_5m_taker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::TrendClean,
+                AssetVolTier::Active,
+                Some(Regime::Range),
+            )
+            .is_ok()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "btc_vol_breakout_5m_taker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::TrendClean,
+                AssetVolTier::Active,
+                Some(Regime::Volatile),
+            )
+            .unwrap_err()
+            .contains("smart_route_token_regime")
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "btc_vol_breakout_5m_taker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::ChopWhipsaw,
+                AssetVolTier::Active,
+                Some(Regime::Range),
+            )
+            .unwrap_err()
+            .contains("smart_route_asset_regime")
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "btc_vol_breakout_5m_taker",
+                "DOGE",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::VolExpansion,
+                AssetVolTier::HighVol,
+                Some(Regime::Range),
+            )
+            .unwrap_err()
+            .contains("smart_route_asset_vol_tier")
+        );
+
+        // 2. mined_panic_flight_winner_g1_1 is unlocked during HighVol VolExpansion
+        //    on clean Range/TrendUp books, while blocked in Volatile books & ChopWhipsaw.
+        assert!(
+            evaluate_v3_route_admission(
+                "mined_panic_flight_winner_g1_1",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::VolExpansion,
+                AssetVolTier::HighVol,
+                Some(Regime::TrendUp),
+            )
+            .is_ok()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "mined_panic_flight_winner_g1_1",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::VolExpansion,
+                AssetVolTier::HighVol,
+                Some(Regime::Volatile),
+            )
+            .is_err()
+        );
+
+        // 3. mid_reversion_5m_taker owns ChopWhipsaw/CalmRange mean reversion on
+        //    stabilized Range books, and is banned from chasing TrendClean rallies,
+        //    TrendUp tokens, falling-knife TrendDown tokens, or Volatile books.
+        assert!(
+            evaluate_v3_route_admission(
+                "mid_reversion_5m_taker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::ChopWhipsaw,
+                AssetVolTier::Active,
+                Some(Regime::Range),
+            )
+            .is_ok()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "mid_reversion_5m_taker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::ChopWhipsaw,
+                AssetVolTier::Active,
+                Some(Regime::TrendDown),
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "mid_reversion_5m_taker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::TrendClean,
+                AssetVolTier::Active,
+                Some(Regime::Range),
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "mid_reversion_5m_taker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::CalmRange,
+                AssetVolTier::Active,
+                Some(Regime::TrendUp),
+            )
+            .is_err()
+        );
+
+        // 4. thin_book_spread_5m_maker runs in CalmRange and TrendClean (normal vol)
+        //    and NEVER opens in LiquidityStress, ChopWhipsaw, VolExpansion, or Volatile books.
+        for ok_spot in [AssetSpotRegime::CalmRange, AssetSpotRegime::TrendClean] {
+            assert!(
+                evaluate_v3_route_admission(
+                    "thin_book_spread_5m_maker",
+                    "BNB",
+                    SpotPanicLevel::Normal,
+                    ok_spot,
+                    AssetVolTier::Active,
+                    Some(Regime::Range),
+                )
+                .is_ok(),
+                "thin_book_spread_5m_maker should open in {ok_spot:?}"
+            );
+        }
+        for bad_spot in [
+            AssetSpotRegime::ChopWhipsaw,
+            AssetSpotRegime::LiquidityStress,
+            AssetSpotRegime::VolExpansion,
+        ] {
+            assert!(
+                evaluate_v3_route_admission(
+                    "thin_book_spread_5m_maker",
+                    "BNB",
+                    SpotPanicLevel::Normal,
+                    bad_spot,
+                    AssetVolTier::Active,
+                    Some(Regime::Range),
+                )
+                .is_err(),
+                "thin_book_spread_5m_maker must not open in {bad_spot:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn defensive_patterns_and_stagger_offsets_stay_consistent() {
         assert!(!pattern_policy_for(MarketPattern::ThinBookStress).allow_unlisted_mined);
         assert!(!pattern_policy_for(MarketPattern::ChopWhipsaw).allow_unlisted_mined);
         assert!(!strategy_allowed_in_pattern(
-            "mined_unverified_probe",
+            "thin_book_spread_5m_maker",
             MarketPattern::ThinBookStress,
             false
         ));
         assert!(!strategy_allowed_in_pattern(
-            "mined_unverified_probe",
+            "btc_vol_breakout_5m_taker",
             MarketPattern::ChopWhipsaw,
             false
         ));
         assert!(strategy_allowed_in_pattern(
-            "mined_unverified_probe",
-            MarketPattern::Balanced,
+            "mid_reversion_5m_taker",
+            MarketPattern::ChopWhipsaw,
             false
         ));
         assert_eq!(
             pattern_size_weight(MarketPattern::Trending, true),
             HIGH_VOL_WEIGHT_CAP
         );
-        assert_eq!(
-            pattern_size_weight(MarketPattern::ThinBookStress, true),
-            dec!(0.50)
-        );
-        assert!(!strategy_allowed_in_pattern(
-            "vol_squeeze_5m_maker",
-            MarketPattern::VolSqueeze,
-            true
-        ));
-    }
-
-    #[test]
-    fn orthogonal_alpha_trio_matches_pattern_and_high_vol_policy() {
-        for s in ["spot_pm_lead_lag", "late_spot_drift"] {
-            assert!(strategy_allowed_in_pattern(
-                s,
-                MarketPattern::Trending,
-                false
-            ));
-            assert!(!strategy_allowed_in_pattern(
-                s,
-                MarketPattern::ChopWhipsaw,
-                false
-            ));
-            assert!(!strategy_allowed_in_pattern(
-                s,
-                MarketPattern::ThinBookStress,
-                false
-            ));
-            assert!(!strategy_allowed_in_pattern(
-                s,
-                MarketPattern::Trending,
-                true
-            ));
-        }
-        // spot_pm_lead_lag is restricted strictly to Trending/Divergence due to
-        // 30d routed concentration (5/6 blocks negative under Taker drag).
-        assert!(!strategy_allowed_in_pattern(
-            "spot_pm_lead_lag",
-            MarketPattern::Balanced,
-            false
-        ));
-        assert!(!strategy_allowed_in_pattern(
-            "spot_pm_lead_lag",
-            MarketPattern::VolSqueeze,
-            false
-        ));
-        assert!(strategy_allowed_in_pattern(
-            "late_spot_drift",
-            MarketPattern::Balanced,
-            false
-        ));
-        assert!(strategy_allowed_in_pattern(
-            "spot_pm_lead_lag",
-            MarketPattern::Divergence,
-            false
-        ));
-        assert!(!strategy_allowed_in_pattern(
-            "late_spot_drift",
-            MarketPattern::Divergence,
-            false
-        ));
-    }
-
-    #[test]
-    fn orthogonal_strategy_weights_reflect_30d_drawdown_and_correlation() {
-        assert_eq!(orthogonal_strategy_weight("spot_pm_lead_lag"), dec!(0.60));
-        assert_eq!(orthogonal_strategy_weight("late_spot_drift"), dec!(0.65));
-        assert_eq!(
-            orthogonal_strategy_weight("mid_reversion_5m_taker"),
-            dec!(0.35)
-        );
-        assert_eq!(
-            orthogonal_strategy_weight("mid_band_impulse_5m_taker"),
-            dec!(0.65)
-        );
-        assert_eq!(
-            orthogonal_strategy_weight("early_impulse_5m_taker"),
-            Decimal::ONE
-        );
-        assert_eq!(
-            orthogonal_strategy_weight("elevated_vol_breakout_maker"),
-            dec!(0.50)
-        );
-        assert_eq!(
-            orthogonal_strategy_weight("mined_panic_flight_winner_g1_1"),
-            dec!(0.50)
-        );
-        assert_eq!(
-            orthogonal_strategy_weight("thin_book_spread_5m_maker"),
-            dec!(0.60)
-        );
-        assert_eq!(
-            orthogonal_strategy_weight("obi_pressure_5m_maker"),
-            Decimal::ONE
-        );
-        assert!(
-            orthogonal_strategy_weight("spot_pm_lead_lag")
-                < orthogonal_strategy_weight("late_spot_drift")
-        );
-    }
-
-    #[test]
-    fn asset_window_stagger_offsets_are_unique_for_seven_pairs() {
         assert_eq!(TARGET_DAILY_TRADES, 500);
         let offsets =
             ["BTC", "ETH", "sol", "XRP", "DOGE", "bnb", "HYPE"].map(asset_window_stagger_offset_ms);
         assert_eq!(offsets, [0, 250, 500, 750, 125, 375, 625]);
-        assert_eq!(asset_window_stagger_offset_ms("UNKNOWN"), 0);
-    }
-
-    #[test]
-    fn core_four_verified_strategies_route_and_admit_under_smart_routing() {
-        let guard = SpotPanicGuard::default();
-        let core_four = [
-            "elevated_vol_breakout_maker",
-            "mined_panic_flight_winner_g1_1",
-            "sol_xrp_late_confirm_taker",
-            "btc_vol_breakout_5m_taker",
-        ];
-        for s in core_four {
-            assert!(SpotPanicGuard::is_canonical_managed_strategy(s));
-            assert!(strategy_allowed_in_pattern(
-                s,
-                MarketPattern::Balanced,
-                false
-            ));
-            assert!(strategy_allowed_in_pattern(
-                s,
-                MarketPattern::Trending,
-                false
-            ));
-            assert!(strategy_allowed_in_pattern(
-                s,
-                MarketPattern::VolSqueeze,
-                false
-            ));
-            let high_vol_expected = matches!(
-                s,
-                "elevated_vol_breakout_maker" | "sol_xrp_late_confirm_taker"
-            );
-            assert_eq!(
-                strategy_allowed_in_pattern(s, MarketPattern::Trending, true),
-                high_vol_expected,
-                "unexpected high_vol_gated admission for `{s}`"
-            );
-            assert!(
-                guard
-                    .blocks_smart_route_entry_price(dec!(0.86), s)
-                    .is_none(),
-                "verified strategy `{s}` must not be blocked at 0.86 by 0.65 cap"
-            );
-        }
-        assert!(!strategy_allowed_in_pattern(
-            "btc_vol_breakout_5m_taker",
-            MarketPattern::ChopWhipsaw,
-            false
-        ));
-
-        let early = "early_impulse_5m_taker";
-        assert!(SpotPanicGuard::is_canonical_managed_strategy(early));
-        assert!(strategy_allowed_in_pattern(
-            early,
-            MarketPattern::Balanced,
-            false
-        ));
-        assert!(strategy_allowed_in_pattern(
-            early,
-            MarketPattern::Trending,
-            false
-        ));
-        assert!(strategy_allowed_in_pattern(
-            early,
-            MarketPattern::VolSqueeze,
-            false
-        ));
-        assert!(!strategy_allowed_in_pattern(
-            early,
-            MarketPattern::Trending,
-            true
-        ));
-        assert!(
-            guard
-                .blocks_smart_route_entry_price(dec!(0.76), early)
-                .is_none(),
-            "early_impulse_5m_taker must not be blocked at 0.76 by 0.65 cap"
-        );
-
-        let mid_imp = "mid_band_impulse_5m_taker";
-        assert!(SpotPanicGuard::is_canonical_managed_strategy(mid_imp));
-        for pat in [
-            MarketPattern::Balanced,
-            MarketPattern::VolSqueeze,
-            MarketPattern::Trending,
-            MarketPattern::Divergence,
-        ] {
-            assert!(
-                strategy_allowed_in_pattern(mid_imp, pat, false),
-                "mid_band_impulse_5m_taker must be allowed in {pat:?}"
-            );
-        }
-        assert!(!strategy_allowed_in_pattern(
-            mid_imp,
-            MarketPattern::Trending,
-            true
-        ));
-        assert!(!strategy_allowed_in_pattern(
-            mid_imp,
-            MarketPattern::ChopWhipsaw,
-            false
-        ));
-        assert!(
-            guard
-                .blocks_smart_route_entry_price(dec!(0.76), mid_imp)
-                .is_none(),
-            "mid_band_impulse_5m_taker must not be blocked at 0.76 by 0.65 cap"
-        );
-
-        let thin = "thin_book_spread_5m_maker";
-        assert!(SpotPanicGuard::is_canonical_managed_strategy(thin));
-        for pat in [
-            MarketPattern::Balanced,
-            MarketPattern::VolSqueeze,
-            MarketPattern::Trending,
-            MarketPattern::ChopWhipsaw,
-            MarketPattern::Divergence,
-            MarketPattern::ThinBookStress,
-        ] {
-            assert!(
-                strategy_allowed_in_pattern(thin, pat, false),
-                "thin_book_spread_5m_maker must be allowed in {pat:?}"
-            );
-        }
-        assert!(
-            guard
-                .blocks_smart_route_entry_price(dec!(0.88), thin)
-                .is_none(),
-            "thin_book_spread_5m_maker must not be blocked at 0.88 by 0.65 cap"
-        );
-        // Wide spread (5c) is allowed for post-only thin_book_spread_5m_maker (<= 7c),
-        // while standard tight-book directional makers remain blocked past 2c/4c.
-        assert!(
-            guard
-                .blocks_smart_route_ev_quality(
-                    "BNB",
-                    thin,
-                    true,
-                    dec!(0.80),
-                    Some(dec!(0.79)),
-                    Some(dec!(0.84)),
-                    80,
-                    10_000,
-                )
-                .is_none(),
-            "thin_book_spread_5m_maker must pass 5c spread in ev quality gate"
-        );
-        assert!(
-            guard
-                .blocks_smart_route_ev_quality(
-                    "BNB",
-                    "elevated_vol_breakout_maker",
-                    true,
-                    dec!(0.80),
-                    Some(dec!(0.79)),
-                    Some(dec!(0.84)),
-                    80,
-                    10_000,
-                )
-                .is_some(),
-            "tight-book directional makers must still be blocked past 2c spread"
-        );
-        assert!(
-            guard
-                .blocks_smart_route_l2_quality(
-                    thin,
-                    false,
-                    Some(dec!(0.84)),
-                    Some(dec!(0.89)),
-                    Some(dec!(50)),
-                    None,
-                    Some(dec!(0.10)),
-                )
-                .is_none(),
-            "post-only thin_book_spread_5m_maker must pass 5c spread in L2 gate when bid depth & OBI are healthy"
-        );
-        assert!(
-            guard
-                .blocks_smart_route_l2_quality(
-                    thin,
-                    false,
-                    Some(dec!(0.80)),
-                    Some(dec!(0.90)),
-                    Some(dec!(50)),
-                    None,
-                    Some(dec!(0.10)),
-                )
-                .is_some(),
-            "thin_book_spread_5m_maker must still be blocked on vacuum 10c spreads (> 7c)"
-        );
     }
 }

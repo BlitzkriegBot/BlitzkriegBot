@@ -32,7 +32,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
 <section class="bb-sec" id="v046-highlights">
   <p class="bb-eyebrow">New in v0.4.6 · 旗舰实盘升级</p>
   <h2 class="bb-h2">v0.4.6 核心卖点 · 为真实盘口与低配 VPS 锻造</h2>
-  <p class="bb-lede">v0.4.5 以来 270+ 个 PR、760+ 次提交（主线累计 2,630+ 次提交）。从「智能合成对冲止损/止盈 + 洗盘/逆共识/重仓分级风控」到「11 套 l2-delay 验真正交 Maker 与微波动路由 v2」、从「4 舱资金隔离与 2H2G 高性能内核」到「链上自动 Redeem/Merge 与做市自愈闭环」，每一刀都直指实盘真实摩擦与回撤根因。</p>
+  <p class="bb-lede">v0.4.5 以来 270+ 个 PR、760+ 次提交（主线累计 2,630+ 次提交）。从「智能合成对冲止损/止盈 + 洗盘/逆共识/重仓分级风控」到「三层立体智能路由 v3（宏观 × 单币现货 × 单 Token 盘口）与 8 套现役正交策略池」、从「4 舱资金隔离与 2H2G 高性能内核」到「链上自动 Redeem/Merge 与做市自愈闭环」，每一刀都直指实盘真实摩擦与回撤根因。</p>
   <div class="bb-bento">
     <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">
       <span class="bb-bento-kicker">Smart Synthetic Hedge-Exit · S4c</span>
@@ -43,16 +43,16 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
     <article class="bb-bento-card bb-bento-feature bb-span-7">
       <div class="bb-bento-head">
         <div>
-          <span class="bb-bento-kicker">Micro-Vol v2 · 6 Patterns · 11 Orthogonal Makers</span>
-          <h3>11 套 l2-delay 验真正交 Maker 与微波动路由 v2</h3>
+          <span class="bb-bento-kicker">Smart Routing v3 · Macro × Asset × Token Book</span>
+          <h3>三层立体智能路由 v3 与 8 套现役正交策略池</h3>
         </div>
         <a class="bb-bento-link" href="./regime-detector">形态与路由 →</a>
       </div>
-      <p>在宏观 4 态下叠加 3 分钟微波动分层（<code>18/28 bps</code>）与 6 大微观形态实时识别，<code>Panic / Unsure</code> 严格 fail-closed 空池；策略库收敛为 11 套 OOS 验真纯 Maker，并接入 L2 深度/点差/逆向 OBI 门与洗盘/零共识否决。</p>
+      <p>宏观 4 态安全熔断（<code>Normal / Elevated / Panic / Unsure</code>，其中 <code>Elevated</code> 真正收窄至高波专精策略子集，<code>Panic / Unsure</code> 严格 fail-closed 空池），下沉叠加<strong>单币归一化 3 分钟微波动 + 5 大现货微形态（互不连坐）</strong>与<strong>单 Token L2 盘口体制（<code>Range / TrendUp / TrendDown / Volatile</code>）</strong>，以单一声明式 <code>StrategyRouteProfile</code> 精准路由 8 套现役 Maker/Taker 策略并收紧同轮跨币同向集中度。</p>
       <div class="bb-bento-chips">
-        <span>11 正交 Maker 池</span>
-        <span>微波动路由 v2</span>
-        <span>L2 质量 + 4 舱隔离</span>
+        <span>三层立体路由 v3</span>
+        <span>单币隔离互不连坐</span>
+        <span>L2 毒盘硬拦截</span>
       </div>
     </article>
     <article class="bb-bento-card bb-bento-feature bb-span-7">
@@ -85,10 +85,10 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   <p class="bb-lede">不赌单边方向、不靠情绪盯盘。BlitzkriegBot 把微观订单流、实时行情体制检测、自动策略路由与影子进化引擎合为一体，在 5m / 15m 预测市场里持续捕捉可重复的正期望（+EV）边缘。</p>
   <div class="bb-bento">
     <article class="bb-bento-card bb-bento-hero-stat is-accent bb-span-5">
-      <span class="bb-bento-kicker">Regime &amp; Pattern Auto Routing</span>
-      <div class="bb-bento-metric">4 × 6 立体体制</div>
-      <h3>宏观体制 × 微波动 × 微观形态立体路由</h3>
-      <p>宏观识别 <code>Normal / Elevated / Panic / Unsure</code> 四态，叠加 3 分钟微波动与 6 大盘口形态，自动路由 11 套验真正交 Maker，仅豁免跨所套利。</p>
+      <span class="bb-bento-kicker">Smart Routing v3 · Single Source of Truth</span>
+      <div class="bb-bento-metric">三层立体路由</div>
+      <h3>宏观 4 态 × 单币现货 × 单 Token 盘口</h3>
+      <p>宏观识别 <code>Normal / Elevated / Panic / Unsure</code> 四态，单币独立判定归一化微波动与 5 态现货形态，叠加单 Token 盘口 <code>FastTokenRegime</code> 硬拦截 <code>Volatile / TrendDown</code>，精准路由 8 套现役正交策略，仅豁免跨所套利与做市舱。</p>
     </article>
     <article class="bb-bento-card bb-bento-feature bb-span-7">
       <div class="bb-bento-head">
@@ -524,7 +524,7 @@ description: 独立交易者的 TradingOS —— Market-Agnostic Core、Risk-Fir
   <div class="bb-cards">
     <article class="bb-card"><h3>01 快速开始</h3><p class="bb-card-lead">安装、以 dry 模式启动，并查术语。</p><p class="bb-card-foot"><a href="./getting-started">快速开始</a> · <a href="./glossary">术语表</a> · <a href="./community">社群</a></p></article>
     <article class="bb-card"><h3>02 核心架构与概念</h3><p class="bb-card-lead">内核、策略、场地插件和多账户如何共存。</p><p class="bb-card-foot"><a href="./architecture">架构与运行模型</a> · <a href="./accounts">多账户与隔离</a></p></article>
-    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">西蒙斯自愈策略挖掘引擎、11 套 l2-delay 验真正交 Maker 与微波动路由 v2、影子进化 2.0、Slow-MM 做市与跨所套利。</p><p class="bb-card-foot"><a href="./strategy-miner">西蒙斯策略挖掘引擎</a> · <a href="./shadow-evolution">影子进化 2.0</a> · <a href="./regime-detector">智能路由</a> · <a href="./arbitrage">跨所套利</a></p></article>
+    <article class="bb-card"><h3>03 策略与交易引擎</h3><p class="bb-card-lead">西蒙斯自愈策略挖掘引擎、三层立体智能路由 v3（8 套现役正交 Maker/Taker 池）、影子进化 2.0、Slow-MM 做市与跨所套利。</p><p class="bb-card-foot"><a href="./strategy-miner">西蒙斯策略挖掘引擎</a> · <a href="./shadow-evolution">影子进化 2.0</a> · <a href="./regime-detector">智能路由</a> · <a href="./arbitrage">跨所套利</a></p></article>
     <article class="bb-card"><h3>04 风控、账本与资金</h3><p class="bb-card-lead">智能合成对冲止损、动态资金舱壁、官方资金口径与 live 严格现金闭合。</p><p class="bb-card-foot"><a href="./risk-and-ledger">账本与风控</a> · <a href="./CAPACITY_AND_EQUITY">容量与权益</a></p></article>
     <article class="bb-card"><h3>05 运维、性能与带宽</h3><p class="bb-card-lead">2H2G 高性能内核、升级、异步落盘，以及延迟与流量优化。</p><p class="bb-card-foot"><a href="./operations">运行与升级</a> · <a href="./latency-and-bandwidth">延迟与带宽</a></p></article>
     <article class="bb-card"><h3>06 面板与 API</h3><p class="bb-card-lead">Vue 面板入口、Slow-MM 做市工作台，以及本机网关如何接到内核。</p><p class="bb-card-foot"><a href="./panel-and-api">面板与 API</a></p></article>

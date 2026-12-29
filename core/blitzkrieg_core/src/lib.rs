@@ -115,6 +115,7 @@ pub mod ome;
 pub mod orderflow_obs;
 pub mod round_id;
 pub mod round_id_migrate;
+pub mod smart_sizing;
 pub mod spot_panic;
 // #648 C: the #352 on-chain pull (Polymarket Data/Gamma/CLOB APIs → the
 // backtest JSONL event stream, with resume + cache + SHA256 manifests) MOVED

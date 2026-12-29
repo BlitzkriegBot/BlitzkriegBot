@@ -894,6 +894,24 @@ impl Core {
                 );
                 continue;
             }
+            // Pre-sizing per-order notional ceiling: bound `req.size` to the
+            // account's deployable per-order budget BEFORE Smart Sizing scales
+            // within `[scale_floor, 1.00]` so conviction differentiation across
+            // `[0.40, 1.00]` is never flattened against a post-sizing cap.
+            if !is_hedge_taker_rescue
+                && !req_is_hedge
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && req.price > rust_decimal::Decimal::ZERO
+                && let Some(cap) = self.risk.per_order_cap(req.account_id.as_str())
+                && req.price * req.size > cap
+            {
+                let capped =
+                    blitzkrieg_market_api::unified_execution::floor_binary_shares(cap / req.price);
+                if capped > rust_decimal::Decimal::ZERO && capped < req.size {
+                    req.size = capped;
+                }
+            }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
             // lifecycle probation, and Fractional Kelly edge sizing runs BEFORE
             // Smart-Route execution upgrade so L2 sweep-walk inspects the actual
@@ -1629,6 +1647,21 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
+            // Pre-sizing per-order notional ceiling (event-driven parity).
+            if !is_hedge_taker_rescue
+                && !req_is_hedge
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && req.price > rust_decimal::Decimal::ZERO
+                && let Some(cap) = self.risk.per_order_cap(req.account_id.as_str())
+                && req.price * req.size > cap
+            {
+                let capped =
+                    blitzkrieg_market_api::unified_execution::floor_binary_shares(cap / req.price);
+                if capped > rust_decimal::Decimal::ZERO && capped < req.size {
+                    req.size = capped;
+                }
+            }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
             // lifecycle probation, and Fractional Kelly edge sizing (event-driven parity).
             if req.side == crate::model::Side::Buy
@@ -2257,78 +2290,52 @@ impl Core {
         live_quant: bool,
         now_ms: i64,
     ) -> bool {
-        let regime_scale = self
+        let spot_regime_scale = self
             .spot_panic_guard
             .size_scale_for(strategy_name)
             .min(self.spot_panic_guard.pattern_size_weight());
-        if regime_scale <= Decimal::ZERO {
-            self.record_signal_audit_req(
-                req,
-                "quant_sizing",
-                "skipped",
-                "sizing.regime_zero",
-                format!(
-                    "regime_scale=0 (regime={})",
-                    self.spot_panic_guard.regime_wire_name()
-                ),
-                None,
-                Some(time_left_sec),
-                now_ms,
-            );
-            return false;
-        }
-        let orthogonal_scale =
-            if self.spot_panic_guard.is_enabled() && self.spot_panic_guard.auto_route_enabled() {
-                crate::spot_panic::policy::orthogonal_strategy_weight(strategy_name)
-            } else {
-                Decimal::ONE
-            };
         let probation_scale = if live_quant {
             self.lifecycle_registry.active_size_scale(strategy_name)
         } else {
             Decimal::ONE
         };
-        if probation_scale <= Decimal::ZERO {
-            self.record_signal_audit_req(
-                req,
-                "quant_sizing",
-                "skipped",
-                "sizing.probation_zero",
-                "lifecycle probation_scale=0 (strategy quarantined/retired)".to_string(),
-                None,
-                Some(time_left_sec),
-                now_ms,
-            );
-            return false;
-        }
-        let early_scale =
-            self.spot_panic_guard
-                .early_entry_size_scale(strategy_name, req.price, time_left_sec);
-        let mut payoff_scale = self
-            .spot_panic_guard
-            .payoff_size_scale(strategy_name, req.price);
+        let round_dur_sec = self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+        let token_regime = self
+            .token_regimes
+            .get(&req.token_id)
+            .map(|(_, machine)| machine.state());
+
         let mut dd_scale = Decimal::ONE;
-        let mut kelly_scale = Decimal::ONE;
+        let mut raw_kelly: Option<Decimal> = None;
         let mut corr_scale = Decimal::ONE;
+        let mut has_corr_peers = false;
         let mut calib_scale = Decimal::ONE;
-        let mut obi_scale = Decimal::ONE;
-        let mut depth_scale = Decimal::ONE;
-        let mut turbulence_scale = Decimal::ONE;
-        let mut loss_streak_scale = Decimal::ONE;
-        let mut conviction_boost = Decimal::ONE;
-        let mut cap_kelly_upside = false;
+        let mut calib_cap_upside = false;
+        let mut max_depth_shares: Option<Decimal> = None;
+        let mut obi_opt: Option<Decimal> = None;
+        let mut whipsaw_flips = 0u32;
+        let mut asset_vol_180s_bps = 0.0_f64;
+        let mut account_recent_losses = 0u32;
+        let mut strategy_perf_scale = Decimal::ONE;
+
         if live_quant {
-            if self.spot_panic_guard.is_enabled() && self.spot_panic_guard.auto_route_enabled() {
+            let guard_auto =
+                self.spot_panic_guard.is_enabled() && self.spot_panic_guard.auto_route_enabled();
+            if guard_auto {
                 let (recent_losses, _, _) =
                     self.recent_directional_loss_streak(&req.account_id, now_ms);
-                if recent_losses >= 2 {
-                    loss_streak_scale = rust_decimal_macros::dec!(0.50);
-                    cap_kelly_upside = true;
-                } else if recent_losses == 1 {
-                    loss_streak_scale = rust_decimal_macros::dec!(0.75);
-                    cap_kelly_upside = true;
+                account_recent_losses = recent_losses;
+                if let Some(hist) = self.recent_verified_trades.get(strategy_name) {
+                    let acct = req.account_id.as_str();
+                    strategy_perf_scale = crate::smart_sizing::strategy_bayesian_perf_scale(
+                        hist.iter()
+                            .rev()
+                            .filter(|t| t.account_id.as_str() == acct)
+                            .map(|t| t.net_pnl_pct),
+                    );
                 }
             }
+
             let cur_eq = self.account_total_equity(&req.account_id);
             if cur_eq > Decimal::ZERO {
                 let has_open = self
@@ -2336,9 +2343,8 @@ impl Core {
                     .open_positions()
                     .iter()
                     .any(|p| p.account_id == req.account_id && p.shares > Decimal::ZERO);
-                // In LIVE mode, never ratchet peak equity while positions are open:
-                // ledger.available() + open_basis can momentarily double-count principal
-                // before venue cash sync reflects spent USDC.
+                // When peak ratcheting is flat-only, never raise peak equity while
+                // positions are open so spent cash vs open basis cannot double-count.
                 if self.policies.sizing.ratchet_peak_only_when_flat && has_open {
                     if let Some(&peak) = self.account_peak_equity.get(req.account_id.as_str()) {
                         dd_scale = crate::fair_value::drawdown_size_scale(peak, cur_eq);
@@ -2356,40 +2362,46 @@ impl Core {
                     dd_scale = crate::fair_value::drawdown_size_scale(*peak, cur_eq);
                 }
             }
+
             let req_dir = crate::service::parse_direction(&req.direction);
             let is_up = matches!(req_dir, crate::model::SignalDirection::Up);
-            let round_dur_sec = self.round_family_of_token(req.account_id.as_str(), &req.token_id);
             let book_ref = self.books.get(&req.token_id);
-            if req.mode == crate::model::FillPolicy::Taker
-                && req.size > Decimal::ZERO
+            if req.size > Decimal::ZERO
                 && let Some(b) = book_ref
-                && !b.asks.is_empty()
             {
-                // Cap single Taker BUY participation at 35% of visible top-5 ask depth
-                // so one order cannot sweep through a thin book and amplify slippage.
-                const MAX_TAKER_DEPTH_PARTICIPATION: Decimal = rust_decimal_macros::dec!(0.35);
-                let visible_ask_shares: Decimal = b.asks.iter().take(5).map(|(_, s)| *s).sum();
-                let max_safe_shares = visible_ask_shares * MAX_TAKER_DEPTH_PARTICIPATION;
-                if max_safe_shares > Decimal::ZERO && req.size > max_safe_shares {
-                    depth_scale = (max_safe_shares / req.size).min(Decimal::ONE);
+                if req.mode == crate::model::FillPolicy::Taker && !b.asks.is_empty() {
+                    // Cap single Taker BUY participation at 35% of visible top-5 ask depth
+                    // so one order cannot sweep through a thin book and amplify slippage.
+                    const MAX_TAKER_DEPTH_PARTICIPATION: Decimal = rust_decimal_macros::dec!(0.35);
+                    let visible_ask_shares: Decimal = b.asks.iter().take(5).map(|(_, s)| *s).sum();
+                    let max_safe_shares = visible_ask_shares * MAX_TAKER_DEPTH_PARTICIPATION;
+                    if max_safe_shares > Decimal::ZERO {
+                        max_depth_shares = Some(max_safe_shares);
+                    }
                 }
-            }
-            let obi_opt =
-                book_ref.and_then(|b| b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS));
-            if let Some(obi) = obi_opt {
-                if obi <= crate::spot_panic::SMART_ROUTE_ADVERSE_OBI_FLOOR {
-                    cap_kelly_upside = true;
-                }
-                if obi <= crate::spot_panic::SMART_ROUTE_SEVERE_OBI_FLOOR {
-                    obi_scale = rust_decimal_macros::dec!(0.75);
-                } else if self.spot_panic_guard.auto_route_enabled()
-                    && obi <= rust_decimal_macros::dec!(-0.50)
+                if guard_auto
+                    && crate::smart_sizing::classify_strategy(strategy_name)
+                        != crate::smart_sizing::StrategyArchetype::Exempt
+                    && !b.bids.is_empty()
                 {
-                    obi_scale = rust_decimal_macros::dec!(0.85);
-                    cap_kelly_upside = true;
+                    // Exit-liquidity awareness: cap Smart-Routed managed directional opening
+                    // size at 65% of visible top-5 bid depth so an emergency stop-loss never
+                    // wipes out a thin altcoin bid book and suffers multi-tick exit slippage.
+                    const MAX_BID_EXIT_LIQUIDITY_PARTICIPATION: Decimal =
+                        rust_decimal_macros::dec!(0.65);
+                    let visible_bid_shares: Decimal = b.bids.iter().take(5).map(|(_, s)| *s).sum();
+                    let max_exit_shares = visible_bid_shares * MAX_BID_EXIT_LIQUIDITY_PARTICIPATION;
+                    if max_exit_shares > Decimal::ZERO {
+                        max_depth_shares = Some(match max_depth_shares {
+                            Some(cur) => cur.min(max_exit_shares),
+                            None => max_exit_shares,
+                        });
+                    }
                 }
             }
-            let mut raw_kelly_non_positive = false;
+            obi_opt =
+                book_ref.and_then(|b| b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS));
+
             if let Some(est) = self.fair_value_engine.estimate_fair_prob_for_duration(
                 &req.asset,
                 is_up,
@@ -2417,32 +2429,14 @@ impl Core {
                     self.realized_slippage
                         .expected_taker_slippage(strategy_name)
                 };
-                let raw_kelly = crate::fair_value::kelly_edge_size_scale(
+                raw_kelly = Some(crate::fair_value::kelly_edge_size_scale(
                     est.fair_prob,
                     l2_buy_px,
                     fee_per_share + slip_per_share,
-                );
-                // Contrarian mean-reversion (`reversion_fade_5m_maker`) buys
-                // oversold dips whose stabilized rebounds sit near or above the
-                // lagged BS spot fair-value while falling knives look like a
-                // huge positive edge; keep `kelly_scale` neutral (`1.0x`) so
-                // stabilized winners are never throttled smaller than falling knives.
-                kelly_scale = if strategy_name == "reversion_fade_5m_maker"
-                    || strategy_name == "mid_reversion_5m_taker"
-                {
-                    Decimal::ONE
-                } else if raw_kelly <= Decimal::ZERO {
-                    raw_kelly_non_positive = true;
-                    rust_decimal_macros::dec!(0.40)
-                } else {
-                    raw_kelly
-                };
+                ));
             }
-            // Portfolio correlation Kelly discount: inspect sibling strategies
-            // currently holding same-direction open positions or resting opening
-            // BUY orders on this account. Correlated peers (`r > 0.70`) shrink
-            // effective bet size by `1 / sqrt(N_eff)` and cap upward Kelly tilt
-            // at `<= 1.0x` so pseudo-diversified strategies never double-lever.
+
+            // Portfolio empirical correlation discount over active same-direction peers.
             if !self.strategy_corr_pairs.is_empty() {
                 let mut same_dir_peers: Vec<String> = self
                     .positions
@@ -2472,22 +2466,18 @@ impl Core {
                         same_dir_peers.push(o.strategy.clone());
                     }
                 }
-                let (c_scale, has_corr_peers) = crate::attribution::portfolio_correlation_scale(
+                let (c_scale, corr_hit) = crate::attribution::portfolio_correlation_scale(
                     strategy_name,
                     &same_dir_peers,
                     &self.strategy_corr_pairs,
                 );
                 corr_scale = c_scale;
-                if has_corr_peers {
-                    cap_kelly_upside = true;
+                if corr_hit {
+                    has_corr_peers = true;
                 }
             }
-            // Unified directional concentration discount under Smart Routing
-            // (covers `*_maker`, `*_taker`, and `mined_*` Directional strategies):
-            // penalizes both same-asset multi-strategy stacking (beta = 1.0)
-            // and cross-asset same-direction crypto stacking (beta = 0.75)
-            // even on cold start before `strategy_corr_pairs` warms up,
-            // taking the tighter of empirical and structural discounts.
+
+            // Structural directional concentration discount under Smart Routing.
             let is_smart_routed_directional = self.spot_panic_guard.auto_route_enabled()
                 && (strategy_name.ends_with("_maker")
                     || strategy_name.ends_with("_taker")
@@ -2543,300 +2533,194 @@ impl Core {
                 );
                 if has_conc {
                     corr_scale = corr_scale.min(conc_scale);
-                    cap_kelly_upside = true;
+                    has_corr_peers = true;
                 }
-            }
-            // Online Fair-Value probability calibration guard: throttle leverage
-            // automatically when high-probability tail (`p >= 0.80`) predictions
-            // systematically overestimate realized settlement win rates.
-            let (fv_c_scale, fv_cap_upside) = self.fair_value_engine.calibration_size_scale();
-            calib_scale = fv_c_scale;
-            if fv_cap_upside {
-                cap_kelly_upside = true;
-            }
-            // Asymmetric Conviction Sizing under Smart Routing (directional non-contrarian):
-            // 1. Compress high-variance mid-band (`0.60..0.78`) and turbulent/whipsaw
-            //    regimes where realized reversal stop-losses cluster (`PF < 0.5`).
-            // 2. Amplify clean, low-turbulence, microstructure-confirmed high-probability
-            //    winners (`0.78..=0.93`) toward the operator's full `1.00x` budget ceiling
-            //    without ever exceeding `1.00x` or overriding active drawdown/correlation caps.
-            if is_smart_routed_directional
-                && !crate::spot_panic::is_contrarian_strategy(strategy_name)
-            {
-                let whipsaw_flips = self.spot_panic_guard.round_whipsaw_flips(
+                whipsaw_flips = self.spot_panic_guard.round_whipsaw_flips(
                     &req.asset,
                     req.round_slot,
                     round_dur_sec,
                     now_ms,
                 );
-                let asset_vol_180s_bps =
-                    self.spot_panic_guard.micro_vol_180s_bps(&req.asset, now_ms);
-                let (aligned_peers, tracked_peers) = self.spot_panic_guard.cross_asset_consensus(
-                    is_up,
-                    req.round_slot,
-                    round_dur_sec,
-                    now_ms,
-                );
-                let spot_30s_aligned = self
-                    .spot_panic_guard
-                    .spot_return_bps(&req.asset, 30_000, now_ms)
-                    .is_some_and(|r| if is_up { r >= 0.0 } else { r <= 0.0 });
+                asset_vol_180s_bps = self.spot_panic_guard.micro_vol_180s_bps(&req.asset, now_ms);
+            }
 
-                if whipsaw_flips >= 2 || asset_vol_180s_bps >= 30.0 {
-                    turbulence_scale = rust_decimal_macros::dec!(0.55);
-                    cap_kelly_upside = true;
-                } else if whipsaw_flips == 1 || asset_vol_180s_bps >= 22.0 {
-                    turbulence_scale = rust_decimal_macros::dec!(0.75);
-                    cap_kelly_upside = true;
-                }
+            let (fv_c_scale, fv_cap_upside) = self.fair_value_engine.calibration_size_scale();
+            calib_scale = fv_c_scale;
+            calib_cap_upside = fv_cap_upside;
+        }
 
-                // Rule L1: High-variance mid-band (`0.60..0.78`) must never receive upward
-                // Kelly leverage from lagged BS spot-vol estimates; compress notional to
-                // contain early reversal stop-loss tails.
-                if req.price >= rust_decimal_macros::dec!(0.60)
-                    && req.price < rust_decimal_macros::dec!(0.78)
-                {
-                    payoff_scale = payoff_scale.min(rust_decimal_macros::dec!(0.35));
-                    cap_kelly_upside = true;
-                }
+        let is_polymarket = self
+            .accounts
+            .account(&req.account_id)
+            .is_some_and(|a| a.venue.eq_ignore_ascii_case("polymarket"));
 
-                // Tighten non-positive Kelly scale in turbulent or mid-band setups so
-                // weak setups lose less than half as much as clean high-conviction trades.
-                if raw_kelly_non_positive
-                    && (turbulence_scale < Decimal::ONE
-                        || req.price < rust_decimal_macros::dec!(0.78))
-                {
-                    kelly_scale = rust_decimal_macros::dec!(0.25);
-                }
+        let sizing_input = crate::smart_sizing::SmartSizingInput {
+            strategy: strategy_name,
+            price: req.price,
+            raw_shares: req.size,
+            time_left_sec,
+            round_duration_sec: round_dur_sec,
+            guard_enabled: self.spot_panic_guard.is_enabled(),
+            auto_route_enabled: self.spot_panic_guard.auto_route_enabled(),
+            payoff_sizing_enabled: self.spot_panic_guard.payoff_sizing_enabled(),
+            live_quant,
+            spot_regime_scale,
+            pattern_is_defensive: self.spot_panic_guard.market_pattern().is_defensive(),
+            token_regime,
+            whipsaw_flips,
+            asset_vol_180s_bps,
+            obi: obi_opt,
+            raw_kelly,
+            calib_scale,
+            calib_cap_upside,
+            max_depth_shares,
+            strategy_perf_scale,
+            account_recent_losses,
+            dd_scale,
+            probation_scale,
+            corr_scale,
+            has_corr_peers,
+            is_polymarket,
+            floor_skip_rule: self.policies.sizing.floor_skip_rule,
+        };
 
-                // Rule W1: Amplify clean high-conviction winners (`0.78..=0.92`) toward
-                // full `1.00x` configured budget when drawdown/correlation/probation/
-                // depth/OBI throttles are clean and the market is not in a defensive
-                // pattern. Breakout strategies naturally operate during elevated
-                // `vol_180s`, so routine volatility must not disable Rule W1.
-                let all_risk_clean = loss_streak_scale == Decimal::ONE
-                    && dd_scale == Decimal::ONE
-                    && probation_scale == Decimal::ONE
-                    && calib_scale == Decimal::ONE
-                    && corr_scale == Decimal::ONE
-                    && depth_scale == Decimal::ONE
-                    && obi_scale == Decimal::ONE
-                    && whipsaw_flips == 0
-                    && !self.spot_panic_guard.market_pattern().is_defensive();
-                let obi_floor = if req.price >= rust_decimal_macros::dec!(0.80) {
-                    crate::spot_panic::SMART_ROUTE_ADVERSE_OBI_FLOOR
-                } else {
-                    rust_decimal_macros::dec!(-0.10)
-                };
-                let microstructure_supportive = obi_opt.is_none_or(|o| o >= obi_floor)
-                    && (tracked_peers < 2 || aligned_peers >= 1);
-                if all_risk_clean
-                    && microstructure_supportive
-                    && req.price >= rust_decimal_macros::dec!(0.78)
-                    && req.price <= rust_decimal_macros::dec!(0.92)
-                {
-                    let clean_floor = if req.price <= rust_decimal_macros::dec!(0.88) {
-                        rust_decimal_macros::dec!(0.90)
-                    } else if kelly_scale >= Decimal::ONE {
-                        rust_decimal_macros::dec!(0.75)
-                    } else {
-                        rust_decimal_macros::dec!(0.60)
-                    };
-                    payoff_scale = payoff_scale.max(clean_floor);
-                    let momentum_confirmed = spot_30s_aligned
-                        || obi_opt.is_some_and(|o| o >= rust_decimal_macros::dec!(0.15))
-                        || aligned_peers >= 2;
-                    if raw_kelly_non_positive && momentum_confirmed {
-                        // Do not let lagged BS spot-vol crush a clean microstructure-confirmed
-                        // high-WR breakout down to 0.15x (or deadlock small-equity accounts).
-                        kelly_scale = kelly_scale.max(rust_decimal_macros::dec!(0.85));
-                    } else if kelly_scale >= Decimal::ONE && momentum_confirmed {
-                        conviction_boost = rust_decimal_macros::dec!(1.15);
+        match crate::smart_sizing::compute_smart_sizing(&sizing_input) {
+            crate::smart_sizing::SmartSizingDecision::Skip { reason, breakdown } => {
+                match reason {
+                    crate::smart_sizing::SizingSkipReason::RegimeZero => {
+                        self.record_signal_audit_req(
+                            req,
+                            "quant_sizing",
+                            "skipped",
+                            "sizing.regime_zero",
+                            format!(
+                                "regime_scale=0 (regime={})",
+                                self.spot_panic_guard.regime_wire_name()
+                            ),
+                            None,
+                            Some(time_left_sec),
+                            now_ms,
+                        );
+                    }
+                    crate::smart_sizing::SizingSkipReason::ProbationZero => {
+                        self.record_signal_audit_req(
+                            req,
+                            "quant_sizing",
+                            "skipped",
+                            "sizing.probation_zero",
+                            "lifecycle probation_scale=0 (strategy quarantined/retired)"
+                                .to_string(),
+                            None,
+                            Some(time_left_sec),
+                            now_ms,
+                        );
+                    }
+                    crate::smart_sizing::SizingSkipReason::BelowVenueFloor => {
+                        if self.policies.sizing.warn_on_floor_skip {
+                            tracing::warn!(
+                                target: "strategy",
+                                strategy = %strategy_name,
+                                req_size = %req.size,
+                                scaled = %breakdown.scaled_shares,
+                                venue_floor = %breakdown.venue_floor,
+                                strat_prior = %breakdown.strategy_prior,
+                                time_window = %breakdown.time_window_scale,
+                                payoff_scale = %breakdown.payoff_scale,
+                                token_regime_scale = %breakdown.token_regime_scale,
+                                regime_scale = %breakdown.spot_regime_scale,
+                                turbulence_scale = %breakdown.turbulence_scale,
+                                perf_scale = %breakdown.strategy_perf_scale,
+                                dd_scale = %breakdown.dd_scale,
+                                probation_scale = %breakdown.probation_scale,
+                                calib_scale = %breakdown.calib_scale,
+                                scale = %breakdown.combined_scale,
+                                "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
+                            );
+                        } else {
+                            tracing::info!(
+                                target: "strategy",
+                                strategy = %strategy_name,
+                                req_size = %req.size,
+                                scaled = %breakdown.scaled_shares,
+                                venue_floor = %breakdown.venue_floor,
+                                strat_prior = %breakdown.strategy_prior,
+                                time_window = %breakdown.time_window_scale,
+                                payoff_scale = %breakdown.payoff_scale,
+                                token_regime_scale = %breakdown.token_regime_scale,
+                                regime_scale = %breakdown.spot_regime_scale,
+                                turbulence_scale = %breakdown.turbulence_scale,
+                                perf_scale = %breakdown.strategy_perf_scale,
+                                dd_scale = %breakdown.dd_scale,
+                                probation_scale = %breakdown.probation_scale,
+                                calib_scale = %breakdown.calib_scale,
+                                scale = %breakdown.combined_scale,
+                                "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
+                            );
+                        }
+                        self.record_signal_audit_req(
+                            req,
+                            "quant_sizing",
+                            "skipped",
+                            "sizing.tiered_quant_below_venue_floor",
+                            format!(
+                                "req_size={} * combined_scale={} = {} < venue_floor={} (prior={} early={} payoff={} tok_regime={} kelly={} regime={} turbulence={} perf={} dd={} corr={} obi={} depth={} prob={} calib={})",
+                                req.size,
+                                breakdown.combined_scale,
+                                breakdown.scaled_shares,
+                                breakdown.venue_floor,
+                                breakdown.strategy_prior,
+                                breakdown.time_window_scale,
+                                breakdown.payoff_scale,
+                                breakdown.token_regime_scale,
+                                breakdown.kelly_scale,
+                                breakdown.spot_regime_scale,
+                                breakdown.turbulence_scale,
+                                breakdown.strategy_perf_scale,
+                                breakdown.dd_scale,
+                                breakdown.corr_scale,
+                                breakdown.obi_scale,
+                                breakdown.depth_scale,
+                                breakdown.probation_scale,
+                                breakdown.calib_scale
+                            ),
+                            Some(breakdown.scaled_shares),
+                            Some(time_left_sec),
+                            now_ms,
+                        );
                     }
                 }
+                return false;
             }
-            if cap_kelly_upside {
-                kelly_scale = kelly_scale.min(Decimal::ONE);
-                conviction_boost = Decimal::ONE;
-            }
-            // Preserve per-trade profit on Smart-Routed high-confidence trades
-            // (`price >= 0.78`) with confirmed positive Kelly edge (`kelly_scale >= 1.0`),
-            // while keeping the mid-high variance-zone (`< 0.78`) compressed.
-            if self.spot_panic_guard.auto_route_enabled()
-                && kelly_scale >= Decimal::ONE
-                && req.price >= rust_decimal_macros::dec!(0.78)
-            {
-                let floor = if req.price <= crate::spot_panic::SMART_ROUTE_EARLY_HIGH_PRICE_CAP {
-                    rust_decimal_macros::dec!(0.75)
-                } else {
-                    rust_decimal_macros::dec!(0.55)
-                };
-                payoff_scale = payoff_scale.max(floor);
-            }
-        }
-        // 3-bucket orthogonal sizing: take min() within volatility and drawdown
-        // buckets so `vol_180s` (regime vs turbulence) and losses (dd vs streak)
-        // are never double-counted into crushing winning setups to 0.15x.
-        let vol_bucket = regime_scale.min(turbulence_scale);
-        let dd_bucket = dd_scale.min(loss_streak_scale);
-        let downside_scale = early_scale
-            * payoff_scale
-            * vol_bucket
-            * orthogonal_scale
-            * dd_bucket
-            * probation_scale
-            * corr_scale
-            * calib_scale
-            * obi_scale
-            * depth_scale;
-        let scale_floor = if crate::spot_panic::is_contrarian_strategy(strategy_name) {
-            rust_decimal_macros::dec!(0.06)
-        } else {
-            rust_decimal_macros::dec!(0.15)
-        };
-        let combined_scale = (downside_scale * kelly_scale * conviction_boost)
-            .clamp(scale_floor, Decimal::ONE)
-            .round_dp(4);
-        if combined_scale != Decimal::ONE {
-            let scaled = blitzkrieg_market_api::unified_execution::floor_binary_shares(
-                req.size * combined_scale,
-            );
-            let is_poly = self
-                .accounts
-                .account(&req.account_id)
-                .is_some_and(|a| a.venue.eq_ignore_ascii_case("polymarket"));
-            let venue_floor = if is_poly {
-                Decimal::from(5).min(req.size)
-            } else {
-                Decimal::ONE.min(req.size)
-            };
-            // Small-bankroll integrity: on Polymarket (5-share minimum lot) in both Dry
-            // and Live modes, exclude `dd_scale` from the hard skip check so drawdown
-            // scaling only scales down larger sizes toward the 5-share floor and never
-            // acts as a backdoor account freeze on minimum-lot orders.
-            let non_dd_scale = (early_scale
-                * payoff_scale
-                * vol_bucket
-                * orthogonal_scale
-                * probation_scale
-                * corr_scale
-                * calib_scale
-                * obi_scale
-                * depth_scale
-                * loss_streak_scale
-                * kelly_scale
-                * conviction_boost)
-                .clamp(scale_floor, Decimal::ONE)
-                .round_dp(4);
-            let scaled_non_dd = blitzkrieg_market_api::unified_execution::floor_binary_shares(
-                req.size * non_dd_scale,
-            );
-            let severe_risk_throttle = probation_scale < Decimal::ONE
-                || calib_scale < Decimal::ONE
-                || corr_scale < Decimal::ONE
-                || depth_scale < Decimal::ONE;
-            // In LIVE mode, soft pricing/regime/turbulence/OBI multipliers alone must not
-            // starve a small account's 5-share Polymarket minimum-lot orders into zero trades;
-            // only hard-skip in LIVE when an active risk throttle (probation / calibration /
-            // correlation / depth) is engaged.
-            let should_skip_below_floor = match self.policies.sizing.floor_skip_rule {
-                crate::service::policies::FloorSkipRule::SevereThrottleOnly => {
-                    severe_risk_throttle && scaled_non_dd < venue_floor / Decimal::TWO
-                }
-                crate::service::policies::FloorSkipRule::SevereOrSoftHalf => {
-                    non_dd_scale <= rust_decimal_macros::dec!(0.50)
-                        || (severe_risk_throttle && scaled_non_dd < venue_floor / Decimal::TWO)
-                }
-            };
-            if is_poly
-                && non_dd_scale < Decimal::ONE
-                && scaled_non_dd < venue_floor
-                && should_skip_below_floor
-            {
-                if self.policies.sizing.warn_on_floor_skip {
-                    tracing::warn!(
-                        target: "strategy",
-                        strategy = %strategy_name,
-                        req_size = %req.size,
-                        scaled = %scaled,
-                        venue_floor = %venue_floor,
-                        payoff_scale = %payoff_scale,
-                        regime_scale = %regime_scale,
-                        turbulence_scale = %turbulence_scale,
-                        dd_scale = %dd_scale,
-                        probation_scale = %probation_scale,
-                        calib_scale = %calib_scale,
-                        scale = %combined_scale,
-                        "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
-                    );
-                } else {
+            crate::smart_sizing::SmartSizingDecision::Admit {
+                adjusted_shares,
+                breakdown,
+            } => {
+                if adjusted_shares > Decimal::ZERO && adjusted_shares != req.size {
                     tracing::info!(
                         target: "strategy",
                         strategy = %strategy_name,
-                        req_size = %req.size,
-                        scaled = %scaled,
-                        venue_floor = %venue_floor,
-                        payoff_scale = %payoff_scale,
-                        regime_scale = %regime_scale,
-                        turbulence_scale = %turbulence_scale,
-                        dd_scale = %dd_scale,
-                        probation_scale = %probation_scale,
-                        calib_scale = %calib_scale,
-                        scale = %combined_scale,
-                        "tiered_quant_sizing_below_venue_floor: skipping order instead of overriding risk throttle back to 5-share floor"
-                    );
-                }
-                self.record_signal_audit_req(
-                    req,
-                    "quant_sizing",
-                    "skipped",
-                    "sizing.tiered_quant_below_venue_floor",
-                    format!(
-                        "req_size={} * combined_scale={} = {} < venue_floor={} (payoff={} kelly={} regime={} turbulence={} early={} dd={} corr={} obi={} depth={} prob={} calib={})",
+                        time_left_sec,
+                        price = %req.price,
+                        strat_prior = %breakdown.strategy_prior,
+                        early_scale = %breakdown.time_window_scale,
+                        payoff_scale = %breakdown.payoff_scale,
+                        token_regime_scale = %breakdown.token_regime_scale,
+                        regime_scale = %breakdown.spot_regime_scale,
+                        turbulence_scale = %breakdown.turbulence_scale,
+                        perf_scale = %breakdown.strategy_perf_scale,
+                        dd_scale = %breakdown.dd_scale,
+                        probation_scale = %breakdown.probation_scale,
+                        corr_scale = %breakdown.corr_scale,
+                        calib_scale = %breakdown.calib_scale,
+                        depth_scale = %breakdown.depth_scale,
+                        kelly_scale = %breakdown.kelly_scale,
+                        scale = %breakdown.combined_scale,
+                        "smart entry sizing: {} -> {} shares",
                         req.size,
-                        combined_scale,
-                        scaled,
-                        venue_floor,
-                        payoff_scale,
-                        kelly_scale,
-                        regime_scale,
-                        turbulence_scale,
-                        early_scale,
-                        dd_scale,
-                        corr_scale,
-                        obi_scale,
-                        depth_scale,
-                        probation_scale,
-                        calib_scale
-                    ),
-                    Some(scaled),
-                    Some(time_left_sec),
-                    now_ms,
-                );
-                return false;
-            }
-            let adjusted = scaled.max(venue_floor).min(req.size);
-            if adjusted > Decimal::ZERO && adjusted != req.size {
-                tracing::info!(
-                    target: "strategy",
-                    strategy = %strategy_name,
-                    time_left_sec,
-                    price = %req.price,
-                    early_scale = %early_scale,
-                    payoff_scale = %payoff_scale,
-                    regime_scale = %regime_scale,
-                    dd_scale = %dd_scale,
-                    probation_scale = %probation_scale,
-                    corr_scale = %corr_scale,
-                    calib_scale = %calib_scale,
-                    depth_scale = %depth_scale,
-                    kelly_scale = %kelly_scale,
-                    scale = %combined_scale,
-                    "tiered quant entry sizing: {} -> {} shares",
-                    req.size,
-                    adjusted
-                );
-                req.size = adjusted;
+                        adjusted_shares
+                    );
+                    req.size = adjusted_shares;
+                }
             }
         }
         // L2 limit-depth cap for Taker BUYs: on thin alt-coin books (SOL/XRP/DOGE/BNB/HYPE),
@@ -3543,8 +3427,9 @@ mod startup_warmup_tests {
         .expect("spread arb xrp up fill");
 
         // 1. Same-direction ETH UP (2nd active directional asset alongside BTC UP):
-        // bilateral payoff_scale (0.45x at 0.52) stacks with ~0.7559x cross-asset discount
-        // (20 * 0.45 * 0.7559 ~= 6.80 shares), ignoring pair_*, spread_arb, and expired rounds.
+        // mid-round favorite (0.80 @ 150s -> 0.80 prior * 1.00 payoff = 0.80x) stacks
+        // with ~0.7559x cross-asset discount (100 * 0.80 * 0.7559 ~= 60.47 -> 60 shares),
+        // ignoring pair_*, spread_arb, and expired rounds.
         let mut eth_up = OrderRequest {
             strategy: "late_drift_5m_maker".into(),
             asset: "ETH".into(),
@@ -3552,8 +3437,8 @@ mod startup_warmup_tests {
             token_id: "tok-eth-up".into(),
             condition_id: "cond-eth".into(),
             side: Side::Buy,
-            price: dec!(0.52),
-            size: dec!(20),
+            price: dec!(0.80),
+            size: dec!(100),
             mode: FillPolicy::Taker,
             internal_key: "calm-eth-up".into(),
             round_slot: active_slot,
@@ -3562,19 +3447,19 @@ mod startup_warmup_tests {
         assert!(core.apply_tiered_quant_sizing(
             &mut eth_up,
             "late_drift_5m_maker",
-            100,
+            150,
             true,
             now_ms
         ));
         assert_eq!(
             eth_up.size,
-            dec!(6),
-            "expected floored whole-integer share count from ~0.45x * 0.7559x combined payoff + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
+            dec!(60),
+            "expected floored whole-integer share count from 0.80x * 0.7559x combined smart sizing + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
             eth_up.size
         );
 
         // 2. Opposite-direction ETH DOWN while BTC UP is open: zero cross-asset discount
-        // (only the 0.45x bilateral payoff_scale at 0.52 applies -> 9 shares).
+        // (only 0.80 prior * 1.00 payoff = 0.80x applies -> 80 shares).
         let mut eth_dn = OrderRequest {
             strategy: "late_drift_5m_maker".into(),
             asset: "ETH".into(),
@@ -3582,8 +3467,8 @@ mod startup_warmup_tests {
             token_id: "tok-eth-dn".into(),
             condition_id: "cond-eth".into(),
             side: Side::Buy,
-            price: dec!(0.52),
-            size: dec!(20),
+            price: dec!(0.80),
+            size: dec!(100),
             mode: FillPolicy::Taker,
             internal_key: "calm-eth-dn".into(),
             round_slot: active_slot,
@@ -3592,14 +3477,14 @@ mod startup_warmup_tests {
         assert!(core.apply_tiered_quant_sizing(
             &mut eth_dn,
             "late_drift_5m_maker",
-            100,
+            150,
             true,
             now_ms
         ));
         assert_eq!(
             eth_dn.size,
-            dec!(9),
-            "opposite-direction ETH DOWN must not be discounted by BTC UP (only 0.45x payoff_scale at 0.52)"
+            dec!(80),
+            "opposite-direction ETH DOWN must not be discounted by BTC UP (only 0.80x smart sizing applies)"
         );
     }
 
@@ -3650,7 +3535,15 @@ mod startup_warmup_tests {
         .expect("btc up fill");
 
         // 1. Non-maker directional taker strategy stacking BTC UP on cold start
-        // (empty strategy_corr_pairs, auto_route on): 1/sqrt(2) ~= 0.7071.
+        // (empty strategy_corr_pairs, auto_route on): 0.72x smart baseline * 1/sqrt(2) (~0.7071)
+        // -> floor(100 * 0.5091) = 50 shares (capped at 35% of 100-share ask book = 35 shares,
+        // so seed a deeper ask book to isolate the pure concentration discount).
+        core.book_snapshot(
+            "tok-btc-up",
+            vec![(dec!(0.79), dec!(500))],
+            vec![(dec!(0.80), dec!(500))],
+            now_ms,
+        );
         let mut taker_btc_up = OrderRequest {
             strategy: "btc_impulse_taker".into(),
             asset: "BTC".into(),
@@ -3658,8 +3551,8 @@ mod startup_warmup_tests {
             token_id: "tok-btc-up".into(),
             condition_id: "cond-btc".into(),
             side: Side::Buy,
-            price: dec!(0.52),
-            size: dec!(20),
+            price: dec!(0.80),
+            size: dec!(100),
             mode: FillPolicy::Taker,
             internal_key: "strat-b-btc-up".into(),
             round_slot: active_slot,
@@ -3668,18 +3561,19 @@ mod startup_warmup_tests {
         assert!(core.apply_tiered_quant_sizing(
             &mut taker_btc_up,
             "btc_impulse_taker",
-            100,
+            150,
             true,
             now_ms
         ));
         assert_eq!(
             taker_btc_up.size,
-            dec!(14),
-            "expected floored whole-integer ~0.7071x same-asset multi-strategy discount, got {}",
+            dec!(56),
+            "expected floored whole-integer 0.80x * ~0.7071x same-asset multi-strategy discount, got {}",
             taker_btc_up.size
         );
 
-        // 2. Non-maker directional strategy entering ETH UP alongside BTC UP: 1/sqrt(1.75) ~= 0.7559.
+        // 2. Non-maker directional strategy entering ETH UP alongside BTC UP:
+        // 0.80x smart baseline * 1/sqrt(1.75) (~0.7559) -> 60 shares.
         let mut taker_eth_up = OrderRequest {
             strategy: "eth_impulse_taker".into(),
             asset: "ETH".into(),
@@ -3687,8 +3581,8 @@ mod startup_warmup_tests {
             token_id: "tok-eth-up".into(),
             condition_id: "cond-eth".into(),
             side: Side::Buy,
-            price: dec!(0.52),
-            size: dec!(20),
+            price: dec!(0.80),
+            size: dec!(100),
             mode: FillPolicy::Taker,
             internal_key: "strat-b-eth-up".into(),
             round_slot: active_slot,
@@ -3697,20 +3591,19 @@ mod startup_warmup_tests {
         assert!(core.apply_tiered_quant_sizing(
             &mut taker_eth_up,
             "eth_impulse_taker",
-            100,
+            150,
             true,
             now_ms
         ));
         assert_eq!(
             taker_eth_up.size,
-            dec!(15),
-            "expected floored whole-integer ~0.7559x cross-asset discount for non-maker directional strategy, got {}",
+            dec!(60),
+            "expected floored whole-integer 0.80x * ~0.7559x cross-asset discount for non-maker directional strategy, got {}",
             taker_eth_up.size
         );
 
-        // 3. Unpromoted mined_* directional strategy stacks bilateral 0.30x payoff_scale,
-        // 0.7071x same-asset discount, and 0.25x Probation scale -> clamped at 0.15x floor.
-        // Use 40 shares so the 0.15x target (6.0) stays above Polymarket's 5-share venue floor.
+        // 3. Unpromoted mined_* directional strategy stacks 0.80x smart baseline,
+        // 0.7071x same-asset discount, and 0.25x Probation scale -> ~0.1414x -> 14 shares.
         let mut mined_btc_up = OrderRequest {
             strategy: "mined_btc_impulse_taker".into(),
             asset: "BTC".into(),
@@ -3718,8 +3611,8 @@ mod startup_warmup_tests {
             token_id: "tok-btc-up".into(),
             condition_id: "cond-btc".into(),
             side: Side::Buy,
-            price: dec!(0.52),
-            size: dec!(40),
+            price: dec!(0.80),
+            size: dec!(100),
             mode: FillPolicy::Taker,
             internal_key: "strat-mined-btc-up".into(),
             round_slot: active_slot,
@@ -3728,17 +3621,20 @@ mod startup_warmup_tests {
         assert!(core.apply_tiered_quant_sizing(
             &mut mined_btc_up,
             "mined_btc_impulse_taker",
-            100,
+            150,
             true,
             now_ms
         ));
         assert_eq!(
             mined_btc_up.size,
-            dec!(6),
-            "expected 0.15x floor from combined payoff + correlation + probation discount for mined_* strategy"
+            dec!(14),
+            "expected combined smart + correlation + probation discount (14 shares) for mined_* strategy, got {}",
+            mined_btc_up.size
         );
 
-        // 4. Expired prior-round position on a correlated peer must NOT discount next round.
+        // 4. Expired prior-round position on a correlated peer must NOT discount next round:
+        // early window (>180s -> 0.95x) * 0.80 prior * 1.00 payoff = 0.76x -> 76 shares
+        // (zero correlation discount from expired BTC UP position).
         core.strategy_corr_pairs.insert(
             crate::attribution::canonical_strategy_pair("late_drift_5m_maker", "sol_impulse_taker"),
             0.95,
@@ -3750,8 +3646,8 @@ mod startup_warmup_tests {
             token_id: "tok-sol-up".into(),
             condition_id: "cond-sol".into(),
             side: Side::Buy,
-            price: dec!(0.52),
-            size: dec!(20),
+            price: dec!(0.80),
+            size: dec!(100),
             mode: FillPolicy::Taker,
             internal_key: "strat-c-sol-up".into(),
             round_slot: expired_slot + 600,
@@ -3768,7 +3664,7 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             next_round_sol.size,
-            dec!(20),
+            dec!(76),
             "expired prior-round correlated peer must not discount the next round"
         );
     }
@@ -3945,12 +3841,12 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        // Even with default kelly_scale = 1.0, coin-flip <= 0.60 stays at 0.45x
-        // stacked with elevated_vol_breakout_maker's 0.50x orthogonal weight
-        // (floor(212 * 0.45 * 0.50) = 47); the 20% complete-set cap preserves 47.
-        assert_eq!(coinflip.size, dec!(47));
+        // Coin-flip 0.48 in the gamma-cliff window (100s left) compresses cleanly
+        // to the Smart-Route 0.08x floor (floor(212 * 0.08) = 16 shares); the 20%
+        // complete-set cap preserves 16.
+        assert_eq!(coinflip.size, dec!(16));
         core.clamp_hedge_pair_share_cap(&mut coinflip, "elevated_vol_breakout_maker");
-        assert_eq!(coinflip.size, dec!(47));
+        assert_eq!(coinflip.size, dec!(16));
 
         let mut high_conf = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),
@@ -3997,6 +3893,7 @@ mod startup_warmup_tests {
             ..Default::default()
         });
         core.set_balance(dec!(500));
+        core.spot_panic_guard.set_auto_route(false);
         let now_ms = 1_700_000_200_000_i64;
         let slot = (now_ms / 300_000) * 300;
 
@@ -4404,38 +4301,54 @@ mod startup_warmup_tests {
         );
         assert_eq!(small_clean.size, dec!(5));
 
-        // 3. Toxic mid-band (`0.65`) must be compressed <= 0.35x even with positive BS Kelly.
+        // 3. High-variance coin-flip zone (`0.48`) and gamma-cliff window (`90s`)
+        //    must compress sharply <= 35 shares even with ample book liquidity.
         core.book_snapshot(
-            "tok-asym-mid",
-            vec![(dec!(0.64), dec!(500))],
-            vec![(dec!(0.65), dec!(500))],
+            "tok-asym-coinflip",
+            vec![(dec!(0.47), dec!(500))],
+            vec![(dec!(0.48), dec!(500))],
             t_now,
         );
-        let mut mid_band = OrderRequest {
+        let mut coinflip_zone = OrderRequest {
             strategy: "early_impulse_5m_taker".into(),
             asset: "BTC".into(),
             direction: "up".into(),
-            token_id: "tok-asym-mid".into(),
+            token_id: "tok-asym-coinflip".into(),
             condition_id: "cond-asym".into(),
             side: Side::Buy,
-            price: dec!(0.65),
+            price: dec!(0.48),
             size: dec!(100),
             mode: FillPolicy::Taker,
-            internal_key: "asym-mid".into(),
+            internal_key: "asym-coinflip".into(),
             round_slot: slot,
             account_id: default_account_id(),
         };
         assert!(core.apply_tiered_quant_sizing(
-            &mut mid_band,
+            &mut coinflip_zone,
             "early_impulse_5m_taker",
-            180,
+            150,
             true,
             t_now
         ));
         assert!(
-            mid_band.size <= dec!(35),
-            "high-variance mid-band (0.65) must be compressed <= 35 shares, got {}",
-            mid_band.size
+            coinflip_zone.size <= dec!(35),
+            "coin-flip variance zone (0.48) must be compressed <= 35 shares, got {}",
+            coinflip_zone.size
+        );
+
+        let mut gamma_cliff = clean_win.clone();
+        gamma_cliff.size = dec!(100);
+        assert!(core.apply_tiered_quant_sizing(
+            &mut gamma_cliff,
+            "btc_vol_breakout_5m_taker",
+            90,
+            true,
+            t_now
+        ));
+        assert!(
+            gamma_cliff.size <= dec!(25),
+            "gamma-cliff window (90s left) must be compressed <= 25 shares, got {}",
+            gamma_cliff.size
         );
 
         // 4. Turbulent/whipsaw setup (`>= 2` sign flips across round open) must compress size

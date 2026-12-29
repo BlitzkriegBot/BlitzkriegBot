@@ -3,11 +3,11 @@
   "version": "0.2.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "4887d5502f5fc16030b42d779a8d31cb88aa24b9fb60955a4798a830730ff19d",
+  "sha256": "cff455e8daea31ee2b36dd5cc026a76fa15f3f1489aae8f1bf51a7443bb9a47b",
   "author": "BlitzkriegBot",
-  "description": "[High-Vol Chop Mid-Band (70-255s Left)] Zero-lag :RAW spot confirmed-rebound 0%-fee Maker buying 0.34-0.46 chop overshoots with L2 OBI/pair-sum/vol60/MAD shields (1 fill/round), paired with 0%-fee A+B < 1.00 profit-hedge merge and :RAW breakout thesis-death exit.",
+  "description": "[High-Vol Chop Mid-Band (70-255s Left)] Zero-lag :RAW spot confirmed-rebound strict zero-chase (+0c limit) Taker buying 0.34-0.46 chop overshoots with L2 OBI/pair-sum/vol60/MAD shields (1 fill/round) and -12 bps :RAW breakout thesis-death exit.",
   "holds_to_settlement": true,
-  "entry_maker": true,
+  "entry_maker": false,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
@@ -130,9 +130,15 @@
     },
     "td_rev_bps": {
       "type": "decimal",
-      "default": "-18.0",
+      "default": "-12.0",
       "min": "-50.0",
       "max": "-5.0"
+    },
+    "taker_slip_ticks": {
+      "type": "int",
+      "default": "0",
+      "min": "0",
+      "max": "2"
     },
     "assets": {
       "type": "string",

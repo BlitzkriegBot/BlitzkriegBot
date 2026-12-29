@@ -65,6 +65,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "sol_xrp_late_confirm_taker",
             "btc_vol_breakout_5m_taker",
             "early_impulse_5m_taker",
+            "mid_band_impulse_5m_taker",
             "thin_book_spread_5m_maker",
         ],
         blocked_strategies: &[],
@@ -84,6 +85,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "sol_xrp_late_confirm_taker",
             "btc_vol_breakout_5m_taker",
             "early_impulse_5m_taker",
+            "mid_band_impulse_5m_taker",
             "thin_book_spread_5m_maker",
             "spot_pm_lead_lag",
             "late_spot_drift",
@@ -117,6 +119,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "elevated_vol_breakout_maker",
             "mined_panic_flight_winner_g1_1",
             "sol_xrp_late_confirm_taker",
+            "mid_band_impulse_5m_taker",
             "thin_book_spread_5m_maker",
             "spot_pm_lead_lag",
         ],
@@ -172,18 +175,23 @@ pub fn pattern_size_weight(pattern: MarketPattern, high_vol_gated: bool) -> Deci
 }
 
 /// Low-correlation orthogonal alpha sizing weights derived from the 30-day
-/// blind walk-forward and L2 replay correlation & drawdown matrix:
-/// - `late_spot_drift`: `0.65x`
-/// - `spot_pm_lead_lag`: `0.60x`
-/// - `early_impulse_5m_taker`: `1.00x` (primary positive-EV L2 alpha sleeve)
-/// - `mid_reversion_5m_taker`: `0.50x` (0%-fee Maker entry eliminates quadratic
-///   mid-band taker fee drag; half-weight contains ChopWhipsaw/Balanced tails)
+/// blind walk-forward and 1,000ms multi-day L2 replay correlation & drawdown matrix:
+/// - `mid_band_impulse_5m_taker`: `0.65x` (mid-band impulse Taker in non-high-vol regimes)
+/// - `early_impulse_5m_taker`: `1.00x` (primary positive-EV early-window Taker)
+/// - `mid_reversion_5m_taker`: `0.35x` (strict zero-chase +0c Taker in ChopWhipsaw/Balanced)
+/// - `elevated_vol_breakout_maker` / `mined_panic_flight_winner_g1_1`: `0.50x`
+///   (down-weighted for high-price passive Maker adverse selection under 500ms-1s RTT)
+/// - `thin_book_spread_5m_maker`: `0.60x`
+/// - `late_spot_drift`: `0.65x`, `spot_pm_lead_lag`: `0.60x`
 pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
     match strategy {
         "spot_pm_lead_lag" => dec!(0.60),
         "late_spot_drift" => dec!(0.65),
         "sol_xrp_conviction_drift" => dec!(0.50),
-        "mid_reversion_5m_taker" => dec!(0.50),
+        "mid_band_impulse_5m_taker" => dec!(0.65),
+        "mid_reversion_5m_taker" => dec!(0.35),
+        "elevated_vol_breakout_maker" | "mined_panic_flight_winner_g1_1" => dec!(0.50),
+        "thin_book_spread_5m_maker" => dec!(0.60),
         _ => Decimal::ONE,
     }
 }
@@ -390,11 +398,27 @@ mod tests {
         assert_eq!(orthogonal_strategy_weight("late_spot_drift"), dec!(0.65));
         assert_eq!(
             orthogonal_strategy_weight("mid_reversion_5m_taker"),
-            dec!(0.50)
+            dec!(0.35)
+        );
+        assert_eq!(
+            orthogonal_strategy_weight("mid_band_impulse_5m_taker"),
+            dec!(0.65)
         );
         assert_eq!(
             orthogonal_strategy_weight("early_impulse_5m_taker"),
             Decimal::ONE
+        );
+        assert_eq!(
+            orthogonal_strategy_weight("elevated_vol_breakout_maker"),
+            dec!(0.50)
+        );
+        assert_eq!(
+            orthogonal_strategy_weight("mined_panic_flight_winner_g1_1"),
+            dec!(0.50)
+        );
+        assert_eq!(
+            orthogonal_strategy_weight("thin_book_spread_5m_maker"),
+            dec!(0.60)
         );
         assert_eq!(
             orthogonal_strategy_weight("obi_pressure_5m_maker"),
@@ -487,9 +511,39 @@ mod tests {
         ));
         assert!(
             guard
-                .blocks_smart_route_entry_price(dec!(0.84), early)
+                .blocks_smart_route_entry_price(dec!(0.76), early)
                 .is_none(),
-            "early_impulse_5m_taker must not be blocked at 0.84 by 0.65 cap"
+            "early_impulse_5m_taker must not be blocked at 0.76 by 0.65 cap"
+        );
+
+        let mid_imp = "mid_band_impulse_5m_taker";
+        assert!(SpotPanicGuard::is_canonical_managed_strategy(mid_imp));
+        for pat in [
+            MarketPattern::Balanced,
+            MarketPattern::VolSqueeze,
+            MarketPattern::Trending,
+            MarketPattern::Divergence,
+        ] {
+            assert!(
+                strategy_allowed_in_pattern(mid_imp, pat, false),
+                "mid_band_impulse_5m_taker must be allowed in {pat:?}"
+            );
+        }
+        assert!(!strategy_allowed_in_pattern(
+            mid_imp,
+            MarketPattern::Trending,
+            true
+        ));
+        assert!(!strategy_allowed_in_pattern(
+            mid_imp,
+            MarketPattern::ChopWhipsaw,
+            false
+        ));
+        assert!(
+            guard
+                .blocks_smart_route_entry_price(dec!(0.76), mid_imp)
+                .is_none(),
+            "mid_band_impulse_5m_taker must not be blocked at 0.76 by 0.65 cap"
         );
 
         let thin = "thin_book_spread_5m_maker";

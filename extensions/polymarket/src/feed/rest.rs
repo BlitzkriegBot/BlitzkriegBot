@@ -205,12 +205,16 @@ pub(super) async fn poly_rest_loop_with_ws(
                     // which replays byte-for-byte on the local clock alone.
                     // #932: the venue's own minimum rides the batch — None
                     // only when the venue's answer lacks the field.
-                    batch.push((
-                        book.asset_id.to_string(),
-                        Some(book.min_order_size),
+                    batch.push(BatchBook {
+                        token_id: book.asset_id.to_string(),
+                        min_order_size: Some(book.min_order_size),
                         bids,
                         asks,
-                    ));
+                        source_ts_ms: (b_ts > 0).then_some(b_ts),
+                        source_priority: Some(
+                            blitzkrieg_bk_contract::BookUpdate::SOURCE_PRIORITY_REST,
+                        ),
+                    });
                 }
                 let n = batch.len();
                 if !batch.is_empty()

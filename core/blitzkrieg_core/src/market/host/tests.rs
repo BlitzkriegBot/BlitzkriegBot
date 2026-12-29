@@ -547,6 +547,8 @@ async fn on_books_applies_the_whole_batch_under_one_lock() {
         asks: vec![(rust_decimal_macros::dec!(0.60), dec!(10))],
         ts_ms: 20_000,
         min_order_size: None,
+        source_ts_ms: None,
+        source_priority: None,
     };
     host.on_books(
         vec![
@@ -743,6 +745,8 @@ async fn consumer_rows_read_the_reused_stream_and_stay_venue_distinct() {
         asks: vec![(dec!(0.55), dec!(10))],
         ts_ms: 20_000,
         min_order_size: None,
+        source_ts_ms: None,
+        source_priority: None,
     })
     .await;
 
@@ -809,6 +813,8 @@ async fn on_books_ws_delta_without_min_order_size_preserves_rest_floor() {
             asks: vec![(dec!(0.51), dec!(50))],
             ts_ms: 1_000,
             min_order_size: Some(dec!(5)),
+            source_ts_ms: None,
+            source_priority: None,
         }],
         1_000,
     )
@@ -831,6 +837,8 @@ async fn on_books_ws_delta_without_min_order_size_preserves_rest_floor() {
             asks: vec![(dec!(0.52), dec!(60))],
             ts_ms: 1_200,
             min_order_size: None,
+            source_ts_ms: None,
+            source_priority: None,
         }],
         1_200,
     )
@@ -914,6 +922,8 @@ async fn stale_book_tick_past_lag_budget_is_dropped_before_engine_ingest() {
         )],
         ts_ms: now - 800,
         min_order_size: None,
+        source_ts_ms: None,
+        source_priority: None,
     })
     .await;
     assert_eq!(
@@ -934,6 +944,8 @@ async fn stale_book_tick_past_lag_budget_is_dropped_before_engine_ingest() {
         )],
         ts_ms: now - 50,
         min_order_size: None,
+        source_ts_ms: None,
+        source_priority: None,
     })
     .await;
     assert_eq!(
@@ -941,4 +953,80 @@ async fn stale_book_tick_past_lag_budget_is_dropped_before_engine_ingest() {
         Some(1),
         "a fresh tick within 500ms must enter the engine"
     );
+}
+
+#[tokio::test]
+async fn book_coalescer_blocks_stale_rest_overwriting_newer_ws_within_and_across_flushes() {
+    let mut core_val = Core::new(crate::service::CoreConfig::default());
+    core_val.enable_engine(crate::engine::Engine::new(
+        crate::engine::EngineConfig::default(),
+    ));
+    let core = std::sync::Arc::new(tokio::sync::Mutex::new(core_val));
+    let host = CoreHost::new(std::sync::Arc::clone(&core)).with_max_tick_lag_ms(0);
+    host.enable_book_coalescing(60_000);
+
+    // Same flush window: newer WS arrives first, older REST arrives second.
+    host.on_books(
+        vec![blitzkrieg_market_api::BookUpdate {
+            token_id: "tok-race".into(),
+            bids: vec![(dec!(0.58), dec!(20))],
+            asks: vec![(dec!(0.60), dec!(20))],
+            ts_ms: 2_000,
+            min_order_size: None,
+            source_ts_ms: Some(1_700_000_002_000),
+            source_priority: Some(blitzkrieg_market_api::BookUpdate::SOURCE_PRIORITY_WS),
+        }],
+        2_000,
+    )
+    .await;
+    host.on_books(
+        vec![blitzkrieg_market_api::BookUpdate {
+            token_id: "tok-race".into(),
+            bids: vec![(dec!(0.44), dec!(20))],
+            asks: vec![(dec!(0.45), dec!(20))],
+            ts_ms: 2_050,
+            min_order_size: Some(dec!(5)),
+            source_ts_ms: Some(1_700_000_001_500),
+            source_priority: Some(blitzkrieg_market_api::BookUpdate::SOURCE_PRIORITY_REST),
+        }],
+        2_050,
+    )
+    .await;
+    host.flush_coalesced_books().await;
+
+    {
+        let c = core.lock().await;
+        let eng = c.engine().unwrap();
+        assert_eq!(eng.book_snapshot("tok-race").unwrap().best_ask, dec!(0.60));
+        assert_eq!(eng.venue_min_shares("tok-race"), Some(dec!(5)));
+    }
+
+    // Across flushes: another older REST poll arrives after flush 1.
+    host.on_books(
+        vec![blitzkrieg_market_api::BookUpdate {
+            token_id: "tok-race".into(),
+            bids: vec![(dec!(0.40), dec!(20))],
+            asks: vec![(dec!(0.41), dec!(20))],
+            ts_ms: 2_100,
+            min_order_size: Some(dec!(5)),
+            source_ts_ms: Some(1_700_000_001_800),
+            source_priority: Some(blitzkrieg_market_api::BookUpdate::SOURCE_PRIORITY_REST),
+        }],
+        2_100,
+    )
+    .await;
+    host.flush_coalesced_books().await;
+
+    {
+        let c = core.lock().await;
+        assert_eq!(
+            c.engine()
+                .unwrap()
+                .book_snapshot("tok-race")
+                .unwrap()
+                .best_ask,
+            dec!(0.60),
+            "stale REST arriving in a later flush must not overwrite newer WS quote"
+        );
+    }
 }

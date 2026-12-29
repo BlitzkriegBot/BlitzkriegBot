@@ -398,6 +398,26 @@ pub struct BookUpdate {
         with = "decimal::opt"
     )]
     pub min_order_size: Option<Decimal>,
+    /// Authoritative upstream venue revision timestamp in Unix milliseconds
+    /// (e.g. Polymarket CLOB `book.timestamp` / WS `price_change.timestamp`).
+    /// `None` when the venue does not supply one. Used strictly for per-token
+    /// cross-channel monotonicity so older in-flight snapshots never overwrite
+    /// newer quotes; never used as a wall-clock staleness check because quiet
+    /// books legitimately carry an older last-mutation timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ts_ms: Option<i64>,
+    /// Optional channel authority rank used to break ties when two updates
+    /// carry the exact same `source_ts_ms` (higher wins: live WS outranks REST
+    /// polling). `None` = unspecified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_priority: Option<u8>,
+}
+
+impl BookUpdate {
+    /// Tie-break authority rank for REST poll snapshots.
+    pub const SOURCE_PRIORITY_REST: u8 = 0;
+    /// Tie-break authority rank for live WebSocket snapshots/deltas.
+    pub const SOURCE_PRIORITY_WS: u8 = 1;
 }
 
 /// Top-of-book-only update (price_change / best_bid_ask carry no depth).

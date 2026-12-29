@@ -323,6 +323,26 @@ struct CoalescedBook {
     asks: BookLevels,
     min_order_size: Option<rust_decimal::Decimal>,
     ts_ms: i64,
+    source_ts_ms: Option<i64>,
+    source_priority: Option<u8>,
+}
+
+fn coalesced_book_should_replace(existing: &CoalescedBook, incoming: &api::BookUpdate) -> bool {
+    match (
+        existing.source_ts_ms.filter(|&t| t > 0),
+        incoming.source_ts_ms.filter(|&t| t > 0),
+    ) {
+        (Some(ex_ts), Some(in_ts)) => {
+            if in_ts < ex_ts {
+                false
+            } else if in_ts > ex_ts {
+                true
+            } else {
+                incoming.source_priority.unwrap_or(0) >= existing.source_priority.unwrap_or(0)
+            }
+        }
+        _ => true,
+    }
 }
 
 struct CoalescedTop {
@@ -357,19 +377,33 @@ impl BookCoalescer {
             .mailbox
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let prev_min = mb
-            .books
-            .get(&update.token_id)
-            .and_then(|existing| existing.min_order_size);
-        mb.books.insert(
-            update.token_id,
-            CoalescedBook {
-                bids: update.bids,
-                asks: update.asks,
-                min_order_size: update.min_order_size.or(prev_min),
-                ts_ms: update.ts_ms,
-            },
-        );
+        if let Some(existing) = mb.books.get_mut(&update.token_id) {
+            if coalesced_book_should_replace(existing, &update) {
+                let merged_min = update.min_order_size.or(existing.min_order_size);
+                *existing = CoalescedBook {
+                    bids: update.bids,
+                    asks: update.asks,
+                    min_order_size: merged_min,
+                    ts_ms: update.ts_ms,
+                    source_ts_ms: update.source_ts_ms,
+                    source_priority: update.source_priority,
+                };
+            } else if existing.min_order_size.is_none() && update.min_order_size.is_some() {
+                existing.min_order_size = update.min_order_size;
+            }
+        } else {
+            mb.books.insert(
+                update.token_id,
+                CoalescedBook {
+                    bids: update.bids,
+                    asks: update.asks,
+                    min_order_size: update.min_order_size,
+                    ts_ms: update.ts_ms,
+                    source_ts_ms: update.source_ts_ms,
+                    source_priority: update.source_priority,
+                },
+            );
+        }
         drop(mb);
         self.notify.notify_one();
     }
@@ -384,19 +418,33 @@ impl BookCoalescer {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for u in updates {
             let eff_ts = if u.ts_ms > 0 { u.ts_ms } else { ts_ms };
-            let prev_min = mb
-                .books
-                .get(&u.token_id)
-                .and_then(|existing| existing.min_order_size);
-            mb.books.insert(
-                u.token_id,
-                CoalescedBook {
-                    bids: u.bids,
-                    asks: u.asks,
-                    min_order_size: u.min_order_size.or(prev_min),
-                    ts_ms: eff_ts,
-                },
-            );
+            if let Some(existing) = mb.books.get_mut(&u.token_id) {
+                if coalesced_book_should_replace(existing, &u) {
+                    let merged_min = u.min_order_size.or(existing.min_order_size);
+                    *existing = CoalescedBook {
+                        bids: u.bids,
+                        asks: u.asks,
+                        min_order_size: merged_min,
+                        ts_ms: eff_ts,
+                        source_ts_ms: u.source_ts_ms,
+                        source_priority: u.source_priority,
+                    };
+                } else if existing.min_order_size.is_none() && u.min_order_size.is_some() {
+                    existing.min_order_size = u.min_order_size;
+                }
+            } else {
+                mb.books.insert(
+                    u.token_id,
+                    CoalescedBook {
+                        bids: u.bids,
+                        asks: u.asks,
+                        min_order_size: u.min_order_size,
+                        ts_ms: eff_ts,
+                        source_ts_ms: u.source_ts_ms,
+                        source_priority: u.source_priority,
+                    },
+                );
+            }
         }
         drop(mb);
         self.notify.notify_one();
@@ -436,27 +484,32 @@ impl BookCoalescer {
         let fp = Arc::clone(c.fastpath());
         fp.record_since(crate::fastpath::PipelineStage::CoreLockWait, lock_started);
         let now = now_ms();
-        let mut fresh_books: Vec<(String, BookLevels, BookLevels)> =
-            Vec::with_capacity(books.len());
+        let mut fresh_books: Vec<api::BookUpdate> = Vec::with_capacity(books.len());
         let mut max_book_ts: i64 = 0;
         for (token_id, b) in books {
             if is_host_tick_stale(b.ts_ms, now, self.max_tick_lag_ms) {
                 fp.inc_stale_books_dropped();
                 continue;
             }
-            if let Some(min) = b.min_order_size {
-                c.note_venue_min_shares(&token_id, Some(min));
-            }
             if b.ts_ms > max_book_ts {
                 max_book_ts = b.ts_ms;
             }
-            fresh_books.push((token_id, b.bids, b.asks));
+            fresh_books.push(api::BookUpdate {
+                token_id,
+                bids: b.bids,
+                asks: b.asks,
+                ts_ms: b.ts_ms,
+                min_order_size: b.min_order_size,
+                source_ts_ms: b.source_ts_ms,
+                source_priority: b.source_priority,
+            });
         }
         let mut applied = false;
         if !fresh_books.is_empty() {
             let batch_ts = if max_book_ts > 0 { max_book_ts } else { now };
-            c.engine_on_books(fresh_books, batch_ts);
-            applied = true;
+            if c.engine_on_book_updates(fresh_books, batch_ts) > 0 {
+                applied = true;
+            }
         }
         for (token_id, t) in tops {
             if is_host_tick_stale(t.ts_ms, now, self.max_tick_lag_ms) {
@@ -751,6 +804,18 @@ impl MarketHost for CoreHost {
                 );
                 return;
             }
+            if let Some(min) = update.min_order_size {
+                c.note_venue_min_shares(&update.token_id, Some(min));
+            }
+            if !c.accept_book_revision(
+                &update.token_id,
+                &update.bids,
+                &update.asks,
+                update.source_ts_ms,
+                update.source_priority,
+            ) {
+                return;
+            }
             c.engine_on_data(
                 crate::engine::DataEvent::Book {
                     token_id: update.token_id,
@@ -811,22 +876,9 @@ impl MarketHost for CoreHost {
                 );
                 return;
             }
-            for u in &updates {
-                // Only apply explicit declarations: WebSocket book updates omit
-                // `min_order_size` (`None`), which means "metadata absent on
-                // this delta", NOT "the venue repealed its minimum order size".
-                if let Some(min) = u.min_order_size {
-                    c.note_venue_min_shares(&u.token_id, Some(min));
-                }
+            if c.engine_on_book_updates(updates, ts_ms) > 0 {
+                c.notify_eval();
             }
-            c.engine_on_books(
-                updates
-                    .into_iter()
-                    .map(|u| (u.token_id, u.bids, u.asks))
-                    .collect(),
-                ts_ms,
-            );
-            c.notify_eval();
             fp.record_since(crate::fastpath::PipelineStage::BookIngest, ingest_started);
         })
     }
@@ -1647,6 +1699,8 @@ mod poison_heal_tests {
                 asks: vec![(dec!(0.42), dec!(10))],
                 ts_ms: 1_000,
                 min_order_size: Some(dec!(5)),
+                source_ts_ms: None,
+                source_priority: None,
             }],
             1_000,
         )
@@ -1660,6 +1714,8 @@ mod poison_heal_tests {
                 asks: vec![(ask, dec!(12))],
                 ts_ms: 1_000 + i,
                 min_order_size: None,
+                source_ts_ms: None,
+                source_priority: None,
             })
             .await;
         }

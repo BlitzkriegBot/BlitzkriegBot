@@ -1989,6 +1989,14 @@ fn profit_hedge_maker_thresholds_fast_tp_for_obi_pressure_preserves_other_convex
             HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT,
         )
     );
+    assert_eq!(
+        profit_hedge_maker_thresholds("mid_reversion_5m_taker"),
+        (
+            HOLDER_PROFIT_HEDGE_MAKER_ARM_PCT,
+            HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_ARM_PCT,
+            HOLDER_PROFIT_HEDGE_MAKER_PULLBACK_DROP_PCT,
+        )
+    );
 }
 
 #[test]

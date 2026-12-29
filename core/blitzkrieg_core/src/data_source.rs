@@ -320,11 +320,13 @@ impl EventArchive {
         let _ = old.into_inner().map(|mut f| f.flush());
         // 2. Move it aside.
         if let Err(e) = std::fs::rename(&self.path, &rotated) {
-            tracing::warn!(
-                path = %self.path.display(),
-                target = %rotated.display(),
-                error = %e,
-                "event archive: rotate failed; keeping the current segment open"
+            // Leaving `self.file` pointed at the temp sink while `stopped == false`
+            // would silently swallow subsequent events and report `recording = true,
+            // dropped = 0`. Stop loudly instead so callers see `stopped_reason = "rotate"`
+            // and subsequent events increment `dropped` without touching the sink file.
+            self.stop(
+                "rotate",
+                &format!("rotate rename to {} failed: {e}", rotated.display()),
             );
             return;
         }
@@ -661,6 +663,9 @@ impl DataSink for EventArchive {
         // growing until the session cap silences it.
         if self.rotate_bytes > 0 && self.segment_bytes >= self.rotate_bytes {
             self.rotate();
+            if self.stopped {
+                return;
+            }
             // Floor first: a breached volume deletes the oldest rotated
             // segments (never the live one) before recording continues.
             self.enforce_min_free();

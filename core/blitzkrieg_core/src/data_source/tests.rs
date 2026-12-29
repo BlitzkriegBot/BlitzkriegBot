@@ -833,3 +833,112 @@ fn recording_accessor_matches_status_without_depending_on_a_fresh_statvfs() {
     assert!(!a.status().recording);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn rotate_rename_failure_stops_recording_without_writing_temp_sink() {
+    let uniq = format!(
+        "bk-archive-rotfail-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let dir = std::env::temp_dir().join(&uniq);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 255-byte filename: valid for open/write on POSIX filesystems, but
+    // inserting the UTC segment stamp pushes the rename target past NAME_MAX
+    // (255 bytes) so `std::fs::rename` deterministically fails with ENAMETOOLONG.
+    let long_name = format!("{}.jsonl", "a".repeat(255 - ".jsonl".len()));
+    assert_eq!(long_name.len(), 255);
+    let fail_path = dir.join(&long_name);
+    let sink_path = std::env::temp_dir().join(format!("bk-archive-sink-{}", std::process::id()));
+    let sink_len_before = std::fs::metadata(&sink_path).map(|m| m.len()).unwrap_or(0);
+
+    // One encoded spot event is ~45 bytes; rotate_bytes=70 rotates right after
+    // event 2, leaving events 3 and 4 to run after the failed rename.
+    let mut failing = EventArchive::open_with_rotation(&fail_path, 0, 70).unwrap();
+    for i in 0..4i64 {
+        let ev = DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(1),
+            now_ms: 1_757_851_200_000 + i * 1_000,
+            trade_time: None,
+        };
+        failing.record_at(event_at_ms(&ev), &ev);
+    }
+    failing.flush();
+
+    let st = failing.status();
+    assert!(
+        !st.recording && !failing.recording(),
+        "failed rotate rename must stop recording: {st:?}"
+    );
+    assert_eq!(
+        st.stopped_reason.as_deref(),
+        Some("rotate"),
+        "stopped_reason must report rotate failure: {st:?}"
+    );
+    assert_eq!(st.segments, 0, "no segment succeeded in rotating");
+    assert_eq!(
+        st.events, 2,
+        "only the two pre-rotation events were persisted: {st:?}"
+    );
+    assert_eq!(
+        st.dropped, 2,
+        "post-failure events must be counted as dropped: {st:?}"
+    );
+
+    let sink_len_after = std::fs::metadata(&sink_path).map(|m| m.len()).unwrap_or(0);
+    assert_eq!(
+        sink_len_after, sink_len_before,
+        "no event bytes may be written to the temporary sink file after rotate failure"
+    );
+
+    let mut replay = ReplaySource::open(&fail_path).unwrap();
+    let mut replayed = 0u64;
+    while replay.next_event().is_some() {
+        replayed += 1;
+    }
+    assert_eq!(replay.skipped_lines(), 0);
+    assert_eq!(
+        replayed, st.events,
+        "on-disk file must contain exactly the reported pre-failure events"
+    );
+
+    // Normal control path with the same 4 events and rotate threshold: succeeds
+    // cleanly, stays recording, drops 0, and replays all 4 events across segments.
+    let ok_dir = std::env::temp_dir().join(format!("{uniq}-ok"));
+    std::fs::create_dir_all(&ok_dir).unwrap();
+    let ok_path = ok_dir.join("events.jsonl");
+    let mut normal = EventArchive::open_with_rotation(&ok_path, 0, 70).unwrap();
+    for i in 0..4i64 {
+        let ev = DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(1),
+            now_ms: 1_757_851_200_000 + i * 1_000,
+            trade_time: None,
+        };
+        normal.record_at(event_at_ms(&ev), &ev);
+    }
+    normal.flush();
+    let ok_st = normal.status();
+    assert!(
+        ok_st.recording,
+        "normal rotation keeps recording: {ok_st:?}"
+    );
+    assert_eq!(ok_st.stopped_reason, None);
+    assert_eq!(ok_st.events, 4);
+    assert_eq!(ok_st.dropped, 0);
+    assert!(ok_st.segments >= 1);
+    let mut seg_src = SegmentSource::open_dir(&ok_path).unwrap();
+    let mut ok_replayed = 0u64;
+    while seg_src.next_event().is_some() {
+        ok_replayed += 1;
+    }
+    assert_eq!(ok_replayed, 4);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&ok_dir);
+}

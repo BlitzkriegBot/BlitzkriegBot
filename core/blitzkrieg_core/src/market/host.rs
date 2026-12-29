@@ -420,6 +420,7 @@ impl BookCoalescer {
     }
 
     async fn flush(&self, core: &Arc<AsyncMutex<Core>>) {
+        let flush_started = std::time::Instant::now();
         let (books, tops) = {
             let mut mb = self
                 .mailbox
@@ -430,13 +431,17 @@ impl BookCoalescer {
             }
             (std::mem::take(&mut mb.books), std::mem::take(&mut mb.tops))
         };
+        let lock_started = std::time::Instant::now();
         let mut c = core.lock().await;
+        let fp = Arc::clone(c.fastpath());
+        fp.record_since(crate::fastpath::PipelineStage::CoreLockWait, lock_started);
         let now = now_ms();
         let mut fresh_books: Vec<(String, BookLevels, BookLevels)> =
             Vec::with_capacity(books.len());
         let mut max_book_ts: i64 = 0;
         for (token_id, b) in books {
             if is_host_tick_stale(b.ts_ms, now, self.max_tick_lag_ms) {
+                fp.inc_stale_books_dropped();
                 continue;
             }
             if let Some(min) = b.min_order_size {
@@ -455,6 +460,7 @@ impl BookCoalescer {
         }
         for (token_id, t) in tops {
             if is_host_tick_stale(t.ts_ms, now, self.max_tick_lag_ms) {
+                fp.inc_stale_books_dropped();
                 continue;
             }
             c.engine_on_data(
@@ -471,6 +477,7 @@ impl BookCoalescer {
         if applied {
             c.notify_eval();
         }
+        fp.record_since(crate::fastpath::PipelineStage::BookIngest, flush_started);
     }
 }
 
@@ -520,6 +527,7 @@ pub struct CoreHost {
     feed_reuse: std::sync::Arc<std::sync::Mutex<Option<FeedReuse>>>,
     pending_cancels_len:
         std::sync::Arc<std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicUsize>>>,
+    fastpath: std::sync::Arc<std::sync::OnceLock<Arc<crate::fastpath::FastPathTelemetry>>>,
     max_tick_lag_ms: i64,
     book_coalescer: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<BookCoalescer>>>>,
 }
@@ -548,8 +556,10 @@ pub(crate) fn is_host_tick_stale(tick_ts_ms: i64, now: i64, budget_ms: i64) -> b
 impl CoreHost {
     pub fn new(core: Arc<AsyncMutex<Core>>) -> Self {
         let cell = std::sync::Arc::new(std::sync::OnceLock::new());
+        let fp_cell = std::sync::Arc::new(std::sync::OnceLock::new());
         if let Ok(c) = core.try_lock() {
             let _ = cell.set(c.pending_cancels_len());
+            let _ = fp_cell.set(Arc::clone(c.fastpath()));
         }
         Self {
             core,
@@ -558,6 +568,7 @@ impl CoreHost {
             poll_admission: std::sync::Arc::new(std::sync::Mutex::new(None)),
             feed_reuse: std::sync::Arc::new(std::sync::Mutex::new(None)),
             pending_cancels_len: cell,
+            fastpath: fp_cell,
             max_tick_lag_ms: resolve_max_tick_lag_ms(),
             book_coalescer: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
@@ -688,6 +699,7 @@ impl CoreHost {
             poll_admission: std::sync::Arc::clone(&self.poll_admission),
             feed_reuse: std::sync::Arc::clone(&self.feed_reuse),
             pending_cancels_len: std::sync::Arc::clone(&self.pending_cancels_len),
+            fastpath: std::sync::Arc::clone(&self.fastpath),
             max_tick_lag_ms: self.max_tick_lag_ms,
             book_coalescer: std::sync::Arc::clone(&self.book_coalescer),
         }
@@ -758,8 +770,12 @@ impl MarketHost for CoreHost {
     /// 批内共享一个批次时间戳（`ts_ms`），feed 层保证它来自同一次拉取。
     fn on_books<'a>(&'a self, updates: Vec<api::BookUpdate>, ts_ms: i64) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            let ingest_started = std::time::Instant::now();
             let pre_now = now_ms();
             if is_host_tick_stale(ts_ms, pre_now, self.max_tick_lag_ms) {
+                if let Some(fp) = self.fastpath.get() {
+                    fp.inc_stale_books_dropped();
+                }
                 tracing::warn!(
                     batch_len = updates.len(),
                     tick_ts_ms = ts_ms,
@@ -778,9 +794,14 @@ impl MarketHost for CoreHost {
                 coalescer.push_books(updates, ts_ms);
                 return;
             }
+            let lock_started = std::time::Instant::now();
             let mut c = self.core.lock().await;
+            let fp = Arc::clone(c.fastpath());
+            let _ = self.fastpath.set(Arc::clone(&fp));
+            fp.record_since(crate::fastpath::PipelineStage::CoreLockWait, lock_started);
             let post_now = now_ms();
             if is_host_tick_stale(ts_ms, post_now, self.max_tick_lag_ms) {
+                fp.inc_stale_books_dropped();
                 tracing::warn!(
                     batch_len = updates.len(),
                     tick_ts_ms = ts_ms,
@@ -806,6 +827,7 @@ impl MarketHost for CoreHost {
                 ts_ms,
             );
             c.notify_eval();
+            fp.record_since(crate::fastpath::PipelineStage::BookIngest, ingest_started);
         })
     }
 
@@ -858,8 +880,12 @@ impl MarketHost for CoreHost {
 
     fn on_spot(&self, update: api::SpotUpdate) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            let ingest_started = std::time::Instant::now();
             let pre_now = now_ms();
             if is_host_tick_stale(update.ts_ms, pre_now, self.max_tick_lag_ms) {
+                if let Some(fp) = self.fastpath.get() {
+                    fp.inc_stale_spots_dropped();
+                }
                 tracing::warn!(
                     asset = %update.asset,
                     tick_ts_ms = update.ts_ms,
@@ -869,9 +895,14 @@ impl MarketHost for CoreHost {
                 );
                 return;
             }
+            let lock_started = std::time::Instant::now();
             let mut c = self.core.lock().await;
+            let fp = Arc::clone(c.fastpath());
+            let _ = self.fastpath.set(Arc::clone(&fp));
+            fp.record_since(crate::fastpath::PipelineStage::CoreLockWait, lock_started);
             let now = now_ms();
             if is_host_tick_stale(update.ts_ms, now, self.max_tick_lag_ms) {
+                fp.inc_stale_spots_dropped();
                 tracing::warn!(
                     asset = %update.asset,
                     tick_ts_ms = update.ts_ms,
@@ -895,6 +926,7 @@ impl MarketHost for CoreHost {
             if before_fp != after_fp || before_fp.is_none() {
                 c.notify_eval();
             }
+            fp.record_since(crate::fastpath::PipelineStage::SpotIngest, ingest_started);
         })
     }
 
@@ -1066,7 +1098,11 @@ impl MarketHost for CoreHost {
     fn take_pending_orders<'a>(&'a self, plugin: &str) -> BoxFuture<'a, Vec<api::PendingOrder>> {
         let plugin = plugin.to_string();
         Box::pin(async move {
+            let lock_started = std::time::Instant::now();
             let c = self.core.lock().await;
+            let fp = Arc::clone(c.fastpath());
+            let _ = self.fastpath.set(Arc::clone(&fp));
+            fp.record_since(crate::fastpath::PipelineStage::CoreLockWait, lock_started);
             // Per-venue executor drain (multi-plugin): each executor pulls only
             // the orders whose EXECUTION venue names ITS plugin — the placing
             // account's binding resolves its OWN (venue, token) dual-key row
@@ -1089,13 +1125,17 @@ impl MarketHost for CoreHost {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
             let legacy_all = active.is_empty();
+            let drain_now = now_ms();
             c.pending_unbound()
                 .iter()
                 .filter(|o| {
                     let venue = c.execution_venue_of(o.account_id.as_str(), &o.token_id);
                     legacy_all || venue == plugin || (venue.is_empty() && plugin == active)
                 })
-                .map(pending_to_api)
+                .map(|o| {
+                    fp.note_order_dispatched(&o.order_id, o.submitted_at_ms, drain_now);
+                    pending_to_api(o)
+                })
                 .collect()
         })
     }
@@ -1177,7 +1217,12 @@ impl MarketHost for CoreHost {
     fn on_order_accepted(&self, core_order_id: &str, venue_order_id: &str) -> BoxFuture<'_, ()> {
         let (core_id, venue_id) = (core_order_id.to_string(), venue_order_id.to_string());
         Box::pin(async move {
+            let lock_started = std::time::Instant::now();
             let mut c = self.core.lock().await;
+            let fp = Arc::clone(c.fastpath());
+            let _ = self.fastpath.set(Arc::clone(&fp));
+            fp.record_since(crate::fastpath::PipelineStage::CoreLockWait, lock_started);
+            fp.note_order_ack(&core_id);
             if let Err(e) = c.bind_venue(&core_id, venue_id, now_ms()) {
                 c.emit_error(e);
             }
@@ -1192,7 +1237,12 @@ impl MarketHost for CoreHost {
         let core_id = core_order_id.to_string();
         Box::pin(async move {
             let err = error.map(|e| error_from_api(&e));
+            let lock_started = std::time::Instant::now();
             let mut c = self.core.lock().await;
+            let fp = Arc::clone(c.fastpath());
+            let _ = self.fastpath.set(Arc::clone(&fp));
+            fp.record_since(crate::fastpath::PipelineStage::CoreLockWait, lock_started);
+            fp.note_order_ack(&core_id);
             if let Err(e) = c.reject_live_result(&core_id, err, now_ms()) {
                 c.emit_error(e);
             }

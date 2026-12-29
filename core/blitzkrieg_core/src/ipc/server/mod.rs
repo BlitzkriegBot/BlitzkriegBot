@@ -480,7 +480,20 @@ async fn handle_line(
         method::SYSTEM_HEARTBEAT_SET => {
             handlers::system::handle_system(method, core, peer, update_state, session, params).await
         }
-        method::RISK_LIMITS => handlers::risk::handle_risk(method, core, peer, params).await,
+        method::RISK_LIMITS => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::RiskLimits, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::risk::handle_risk(method, core, peer, params).await;
+                if let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::RiskLimits, now, v.clone());
+                }
+                r
+            }
+        }
         method::SYSTEM_UPDATE_CONFIGURE => {
             handlers::system::handle_system(method, core, peer, update_state, session, params).await
         }
@@ -505,8 +518,40 @@ async fn handle_line(
         method::RISK_TRADING_WINDOWS_SET => {
             handlers::risk::handle_risk(method, core, peer, params).await
         }
-        method::RISK_SOUL_STATUS => handlers::risk::handle_risk(method, core, peer, params).await,
-        method::RISK_REJECTIONS => handlers::risk::handle_risk(method, core, peer, params).await,
+        method::RISK_SOUL_STATUS => {
+            let unfiltered = params.as_object().is_none_or(|m| m.is_empty());
+            let now = now_ms();
+            if unfiltered
+                && let Some(cached) = session.read_cache.get(CacheSlot::RiskSoulStatus, now)
+            {
+                Ok(cached)
+            } else {
+                let r = handlers::risk::handle_risk(method, core, peer, params).await;
+                if unfiltered && let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::RiskSoulStatus, now, v.clone());
+                }
+                r
+            }
+        }
+        method::RISK_REJECTIONS => {
+            let unfiltered = params.as_object().is_none_or(|m| m.is_empty());
+            let now = now_ms();
+            if unfiltered
+                && let Some(cached) = session.read_cache.get(CacheSlot::RiskRejections, now)
+            {
+                Ok(cached)
+            } else {
+                let r = handlers::risk::handle_risk(method, core, peer, params).await;
+                if unfiltered && let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::RiskRejections, now, v.clone());
+                }
+                r
+            }
+        }
         method::ROUND_DURATION_GET => {
             handlers::round::handle_round(method, core, peer, host, registry, data_plane, params)
                 .await
@@ -549,7 +594,21 @@ async fn handle_line(
             }
         }
         method::ORDER_FLOW_SNAPSHOT => {
-            handlers::order::handle_order(method, core, session, params).await
+            let unfiltered = params.as_object().is_none_or(|m| m.is_empty());
+            let now = now_ms();
+            if unfiltered
+                && let Some(cached) = session.read_cache.get(CacheSlot::OrderFlowSnapshot, now)
+            {
+                Ok(cached)
+            } else {
+                let r = handlers::order::handle_order(method, core, session, params).await;
+                if unfiltered && let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::OrderFlowSnapshot, now, v.clone());
+                }
+                r
+            }
         }
         method::ORDER_CANCEL_REMAINING => {
             handlers::order::handle_order(method, core, session, params).await
@@ -636,7 +695,20 @@ async fn handle_line(
                 r
             }
         }
-        method::NOTIFY_STATUS => handlers::notify::handle_notify(method, core, params).await,
+        method::NOTIFY_STATUS => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::NotifyStatus, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::notify::handle_notify(method, core, params).await;
+                if let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::NotifyStatus, now, v.clone());
+                }
+                r
+            }
+        }
         method::NOTIFY_SET => handlers::notify::handle_notify(method, core, params).await,
         method::NOTIFY_TEST => handlers::notify::handle_notify(method, core, params).await,
         method::NOTIFY_CLAWBOT_QR => handlers::notify::handle_notify(method, core, params).await,
@@ -719,11 +791,48 @@ async fn handle_line(
         method::ARB_CONFIG_SET => handlers::arb::handle_arb(method, core, registry, params).await,
         method::ARB_CONFIG_GET => handlers::arb::handle_arb(method, core, registry, params).await,
         method::ARB_CONFIG_CLEAR => handlers::arb::handle_arb(method, core, registry, params).await,
-        method::ARB_STATUS => handlers::arb::handle_arb(method, core, registry, params).await,
+        method::ARB_STATUS => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::ArbStatus, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::arb::handle_arb(method, core, registry, params).await;
+                if let Ok(ref v) = r {
+                    session.read_cache.put(CacheSlot::ArbStatus, now, v.clone());
+                }
+                r
+            }
+        }
         method::HEDGE_CONFIG_GET => handlers::hedge::handle_hedge(method, core, params).await,
         method::HEDGE_CONFIG_SET => handlers::hedge::handle_hedge(method, core, params).await,
-        method::HEDGE_STATUS => handlers::hedge::handle_hedge(method, core, params).await,
-        method::SLOW_MM_STATUS => handlers::slow_mm::handle_slow_mm(method, core, params).await,
+        method::HEDGE_STATUS => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::HedgeStatus, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::hedge::handle_hedge(method, core, params).await;
+                if let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::HedgeStatus, now, v.clone());
+                }
+                r
+            }
+        }
+        method::SLOW_MM_STATUS => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::SlowMmStatus, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::slow_mm::handle_slow_mm(method, core, params).await;
+                if let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::SlowMmStatus, now, v.clone());
+                }
+                r
+            }
+        }
         method::SLOW_MM_CONFIG_SET => handlers::slow_mm::handle_slow_mm(method, core, params).await,
         method::SLOW_MM_RESET => handlers::slow_mm::handle_slow_mm(method, core, params).await,
         method::EXTENSION_LIST => {
@@ -803,11 +912,53 @@ async fn handle_line(
                 r
             }
         }
-        method::STRATEGY_AUTO_ROUTE_STATUS => handlers::se::handle_se(method, core, params).await,
+        method::STRATEGY_AUTO_ROUTE_STATUS => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::AutoRouteStatus, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::se::handle_se(method, core, params).await;
+                if let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::AutoRouteStatus, now, v.clone());
+                }
+                r
+            }
+        }
         method::STRATEGY_AUTO_ROUTE_SET => handlers::se::handle_se(method, core, params).await,
-        method::STRATEGY_GRAVEYARD_STATUS => handlers::se::handle_se(method, core, params).await,
+        method::STRATEGY_GRAVEYARD_STATUS => {
+            let now = now_ms();
+            if let Some(cached) = session.read_cache.get(CacheSlot::GraveyardStatus, now) {
+                Ok(cached)
+            } else {
+                let r = handlers::se::handle_se(method, core, params).await;
+                if let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::GraveyardStatus, now, v.clone());
+                }
+                r
+            }
+        }
         method::STRATEGY_GRAVEYARD_SET => handlers::se::handle_se(method, core, params).await,
-        method::QUANT_TELEMETRY => handlers::se::handle_se(method, core, params).await,
+        method::QUANT_TELEMETRY => {
+            let unfiltered = params.as_object().is_none_or(|m| m.is_empty());
+            let now = now_ms();
+            if unfiltered
+                && let Some(cached) = session.read_cache.get(CacheSlot::QuantTelemetry, now)
+            {
+                Ok(cached)
+            } else {
+                let r = handlers::se::handle_se(method, core, params).await;
+                if unfiltered && let Ok(ref v) = r {
+                    session
+                        .read_cache
+                        .put(CacheSlot::QuantTelemetry, now, v.clone());
+                }
+                r
+            }
+        }
         method::ENGINE_ROUND => {
             handlers::engine::handle_engine(method, core, registry, session, params).await
         }

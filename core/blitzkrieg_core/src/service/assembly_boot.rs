@@ -1068,6 +1068,7 @@ impl Core {
             order_db,
             position_db,
             async_persist: None,
+            fastpath: Arc::new(crate::fastpath::FastPathTelemetry::new()),
             stats: CoreStats::default(),
             // 探针从零开始：没有 tick/spot/NTP 历史（与 stats 同一生命期，
             // 会话作用域）。

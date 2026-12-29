@@ -12,6 +12,7 @@ use crate::model::Mode;
 use arc_swap::ArcSwapOption;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Immutable boot identity served by `core.ready` without locking `Core`.
@@ -48,6 +49,19 @@ pub(crate) struct ReadCache {
     market_list: ArcSwapOption<TimedJson>,
     se_status: ArcSwapOption<TimedJson>,
     se_proposals: ArcSwapOption<TimedJson>,
+    risk_limits: ArcSwapOption<TimedJson>,
+    risk_soul_status: ArcSwapOption<TimedJson>,
+    risk_rejections: ArcSwapOption<TimedJson>,
+    auto_route_status: ArcSwapOption<TimedJson>,
+    graveyard_status: ArcSwapOption<TimedJson>,
+    quant_telemetry: ArcSwapOption<TimedJson>,
+    order_flow_snapshot: ArcSwapOption<TimedJson>,
+    hedge_status: ArcSwapOption<TimedJson>,
+    arb_status: ArcSwapOption<TimedJson>,
+    slow_mm_status: ArcSwapOption<TimedJson>,
+    notify_status: ArcSwapOption<TimedJson>,
+    hits: AtomicU64,
+    misses: AtomicU64,
 }
 
 /// Identifies a single lock-free cache slot in [`ReadCache`].
@@ -63,6 +77,17 @@ pub(crate) enum CacheSlot {
     MarketList,
     SeStatus,
     SeProposals,
+    RiskLimits,
+    RiskSoulStatus,
+    RiskRejections,
+    AutoRouteStatus,
+    GraveyardStatus,
+    QuantTelemetry,
+    OrderFlowSnapshot,
+    HedgeStatus,
+    ArbStatus,
+    SlowMmStatus,
+    NotifyStatus,
 }
 
 /// Max TTL (ms) for fast-changing live trading state (`balance`, `positions`,
@@ -90,7 +115,28 @@ impl ReadCache {
             market_list: ArcSwapOption::empty(),
             se_status: ArcSwapOption::empty(),
             se_proposals: ArcSwapOption::empty(),
+            risk_limits: ArcSwapOption::empty(),
+            risk_soul_status: ArcSwapOption::empty(),
+            risk_rejections: ArcSwapOption::empty(),
+            auto_route_status: ArcSwapOption::empty(),
+            graveyard_status: ArcSwapOption::empty(),
+            quant_telemetry: ArcSwapOption::empty(),
+            order_flow_snapshot: ArcSwapOption::empty(),
+            hedge_status: ArcSwapOption::empty(),
+            arb_status: ArcSwapOption::empty(),
+            slow_mm_status: ArcSwapOption::empty(),
+            notify_status: ArcSwapOption::empty(),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
         }
+    }
+
+    /// Lock-free `(hits, misses)` counters surfaced in `engine.stats.fastPath`.
+    pub(crate) fn counters(&self) -> (u64, u64) {
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+        )
     }
 
     /// Disabled cache (TTL = 0) for direct `handle_line` tests that expect
@@ -139,10 +185,18 @@ impl ReadCache {
             .engine_stats_by_account
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let entry = guard.get(account)?;
+        let entry = match guard.get(account) {
+            Some(e) => e,
+            None => {
+                self.misses.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+        };
         if now_ms.saturating_sub(entry.updated_at_ms) < self.ttl_ms {
+            self.hits.fetch_add(1, Ordering::Relaxed);
             Some(entry.value.clone())
         } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
             None
         }
     }
@@ -201,6 +255,17 @@ impl ReadCache {
         self.market_list.store(None);
         self.se_status.store(None);
         self.se_proposals.store(None);
+        self.risk_limits.store(None);
+        self.risk_soul_status.store(None);
+        self.risk_rejections.store(None);
+        self.auto_route_status.store(None);
+        self.graveyard_status.store(None);
+        self.quant_telemetry.store(None);
+        self.order_flow_snapshot.store(None);
+        self.hedge_status.store(None);
+        self.arb_status.store(None);
+        self.slow_mm_status.store(None);
+        self.notify_status.store(None);
     }
 
     fn slot_ref(&self, slot: CacheSlot) -> &ArcSwapOption<TimedJson> {
@@ -215,6 +280,17 @@ impl ReadCache {
             CacheSlot::MarketList => &self.market_list,
             CacheSlot::SeStatus => &self.se_status,
             CacheSlot::SeProposals => &self.se_proposals,
+            CacheSlot::RiskLimits => &self.risk_limits,
+            CacheSlot::RiskSoulStatus => &self.risk_soul_status,
+            CacheSlot::RiskRejections => &self.risk_rejections,
+            CacheSlot::AutoRouteStatus => &self.auto_route_status,
+            CacheSlot::GraveyardStatus => &self.graveyard_status,
+            CacheSlot::QuantTelemetry => &self.quant_telemetry,
+            CacheSlot::OrderFlowSnapshot => &self.order_flow_snapshot,
+            CacheSlot::HedgeStatus => &self.hedge_status,
+            CacheSlot::ArbStatus => &self.arb_status,
+            CacheSlot::SlowMmStatus => &self.slow_mm_status,
+            CacheSlot::NotifyStatus => &self.notify_status,
         }
     }
 
@@ -241,10 +317,15 @@ impl ReadCache {
             return None;
         }
         let guard = slot.load();
-        let entry = guard.as_deref()?;
+        let Some(entry) = guard.as_deref() else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
+            return None;
+        };
         if now_ms.saturating_sub(entry.updated_at_ms) < ttl_ms {
+            self.hits.fetch_add(1, Ordering::Relaxed);
             Some(entry.value.clone())
         } else {
+            self.misses.fetch_add(1, Ordering::Relaxed);
             None
         }
     }
@@ -293,5 +374,17 @@ mod tests {
         cache.invalidate_all();
         assert!(cache.get(CacheSlot::StrategyList, 1050).is_none());
         assert!(cache.get_stats_for_account("acct-a", 1050).is_none());
+
+        // Control-plane offload slots & hit/miss counters.
+        cache.put(
+            CacheSlot::AutoRouteStatus,
+            2000,
+            serde_json::json!({"ok": true}),
+        );
+        assert!(cache.get(CacheSlot::AutoRouteStatus, 2050).is_some());
+        assert!(cache.get(CacheSlot::AutoRouteStatus, 2200).is_none());
+        let (hits, misses) = cache.counters();
+        assert!(hits >= 5, "expected hits >= 5, got {hits}");
+        assert!(misses >= 5, "expected misses >= 5, got {misses}");
     }
 }

@@ -820,6 +820,9 @@ impl Core {
     /// Event-driven TP/SL fast-path: evaluate protective exits immediately on
     /// fresh book/spot arrival without waiting for the next housekeeping tick.
     pub fn run_exit_checks_fast(&mut self, now_ms: i64) -> CoreResult<()> {
+        let _exit_timer = self
+            .fastpath
+            .start_owned(crate::fastpath::PipelineStage::ExitCheck);
         self.run_exit_checks(now_ms)?;
         self.fast_path.fast_dirty_tokens.clear();
         self.emit_suppressed_stops();

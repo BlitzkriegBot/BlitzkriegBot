@@ -23,20 +23,7 @@ impl Core {
         if let (Some(b), Some(a)) = (best_bid, best_ask) {
             self.observe_token_regime(token_id, (b + a) / Decimal::TWO, now_ms);
         }
-        self.books.insert(
-            token_id.to_string(),
-            Book {
-                bids,
-                asks,
-                received_ms: now_ms,
-                ..Default::default()
-            },
-        );
-        let seq = self
-            .book_snapshot_seq
-            .entry(token_id.to_string())
-            .or_insert(0);
-        *seq = seq.saturating_add(1);
+        self.mirror_full_book(token_id, &bids, &asks, now_ms);
         let ids: Vec<String> = self
             .ome
             .live_orders()

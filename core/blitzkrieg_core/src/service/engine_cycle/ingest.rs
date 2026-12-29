@@ -414,32 +414,7 @@ impl Core {
                         .on_book_mid(&asset, token_id, mid, *event_ms);
                     self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
                 }
-                if let Some(book) = self.books.get_mut(token_id) {
-                    book.prev_best_ask_size = book.best_ask_size();
-                    book.bids.clear();
-                    book.bids.extend_from_slice(bids);
-                    book.asks.clear();
-                    book.asks.extend_from_slice(asks);
-                    // #462: keep the FEED's receive time — the freshness
-                    // gates downstream must age THIS book by when the
-                    // venue last spoke, not by the host's tick clock.
-                    book.received_ms = *event_ms;
-                } else {
-                    self.books.insert(
-                        token_id.clone(),
-                        crate::sim::Book {
-                            bids: bids.clone(),
-                            asks: asks.clone(),
-                            received_ms: *event_ms,
-                            prev_best_ask_size: None,
-                        },
-                    );
-                }
-                if let Some(seq) = self.book_snapshot_seq.get_mut(token_id.as_str()) {
-                    *seq = seq.saturating_add(1);
-                } else {
-                    self.book_snapshot_seq.insert(token_id.clone(), 1);
-                }
+                self.mirror_full_book(token_id, bids, asks, *event_ms);
                 MirroredTokens::One(token_id.as_str())
             }
             // 盘口批次原子化：整批按事件顺序逐本镜像（每本自己的批次时间戳
@@ -461,29 +436,7 @@ impl Core {
                             .on_book_mid(&asset, token_id, mid, *event_ms);
                         self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
                     }
-                    if let Some(book) = self.books.get_mut(token_id) {
-                        book.prev_best_ask_size = book.best_ask_size();
-                        book.bids.clear();
-                        book.bids.extend_from_slice(bids);
-                        book.asks.clear();
-                        book.asks.extend_from_slice(asks);
-                        book.received_ms = *event_ms;
-                    } else {
-                        self.books.insert(
-                            token_id.clone(),
-                            crate::sim::Book {
-                                bids: bids.clone(),
-                                asks: asks.clone(),
-                                received_ms: *event_ms,
-                                prev_best_ask_size: None,
-                            },
-                        );
-                    }
-                    if let Some(seq) = self.book_snapshot_seq.get_mut(token_id.as_str()) {
-                        *seq = seq.saturating_add(1);
-                    } else {
-                        self.book_snapshot_seq.insert(token_id.clone(), 1);
-                    }
+                    self.mirror_full_book(token_id, bids, asks, *event_ms);
                 }
                 MirroredTokens::Many(books.iter().map(|(t, _, _)| t.as_str()).collect())
             }
@@ -507,23 +460,38 @@ impl Core {
                 // L2 depth tiers so TopOfBook ticks never wipe multi-level OBI
                 // or sweep-VWAP liquidity down to a synthetic 1-share book.
                 if bid.is_some() || ask.is_some() {
-                    if let Some(book) = self.books.get_mut(token_id) {
-                        book.prev_best_ask_size = book.best_ask_size();
+                    let changed = if let Some(book) = self.books.get_mut(token_id) {
+                        let prev_best_ask_size = book.best_ask_size();
+                        let mut mutated = false;
                         if let Some(b) = bid {
+                            let before = book.bids.len();
                             // Drop stale levels strictly above the new best bid.
                             book.bids.retain(|(p, _)| *p <= b);
+                            if book.bids.len() != before {
+                                mutated = true;
+                            }
                             if !book.bids.iter().any(|(p, _)| *p == b) {
                                 book.bids.push((b, Decimal::ONE));
+                                mutated = true;
                             }
                         }
                         if let Some(a) = ask {
+                            let before = book.asks.len();
                             // Drop stale levels strictly below the new best ask.
                             book.asks.retain(|(p, _)| *p >= a);
+                            if book.asks.len() != before {
+                                mutated = true;
+                            }
                             if !book.asks.iter().any(|(p, _)| *p == a) {
                                 book.asks.push((a, Decimal::ONE));
+                                mutated = true;
                             }
                         }
+                        if mutated {
+                            book.prev_best_ask_size = prev_best_ask_size;
+                        }
                         book.received_ms = *event_ms;
+                        mutated
                     } else {
                         let mut bids = Vec::with_capacity(usize::from(bid.is_some()));
                         if let Some(b) = bid {
@@ -542,11 +510,14 @@ impl Core {
                                 prev_best_ask_size: None,
                             },
                         );
-                    }
-                    if let Some(seq) = self.book_snapshot_seq.get_mut(token_id.as_str()) {
-                        *seq = seq.saturating_add(1);
-                    } else {
-                        self.book_snapshot_seq.insert(token_id.clone(), 1);
+                        true
+                    };
+                    if changed {
+                        if let Some(seq) = self.book_snapshot_seq.get_mut(token_id.as_str()) {
+                            *seq = seq.saturating_add(1);
+                        } else {
+                            self.book_snapshot_seq.insert(token_id.clone(), 1);
+                        }
                     }
                     MirroredTokens::One(token_id.as_str())
                 } else {
@@ -760,6 +731,158 @@ impl Core {
     /// （zero-tick 名单全部假警、stream break 对批式 venue 永久失明）。
     /// 两写点对齐 `engine_on_data` 的 Book/Books 臂：先归档（回放所见 =
     /// 引擎所见），再在镜像前逐本 note_tick（与单事件路径同口径）。
+    /// Compare two L2 depth ladders for exact price/size equality, tolerating
+    /// opposite level ordering (e.g. REST ascending vs WS descending) with
+    /// zero heap allocation.
+    pub(crate) fn book_levels_eq(a: &[(Decimal, Decimal)], b: &[(Decimal, Decimal)]) -> bool {
+        if a == b {
+            return true;
+        }
+        a.len() == b.len() && a.len() > 1 && a.iter().zip(b.iter().rev()).all(|(x, y)| x == y)
+    }
+
+    /// Mirror a full L2 book snapshot into `self.books`, always refreshing
+    /// `received_ms` (so quiet unchanged books stay fresh) while advancing
+    /// `book_snapshot_seq` and `prev_best_ask_size` ONLY when the L2 levels
+    /// actually changed or the token is newly observed.
+    pub(crate) fn mirror_full_book(
+        &mut self,
+        token_id: &str,
+        bids: &[(Decimal, Decimal)],
+        asks: &[(Decimal, Decimal)],
+        received_ms: i64,
+    ) -> bool {
+        let changed = if let Some(book) = self.books.get_mut(token_id) {
+            let levels_changed =
+                !Self::book_levels_eq(&book.bids, bids) || !Self::book_levels_eq(&book.asks, asks);
+            if levels_changed {
+                book.prev_best_ask_size = book.best_ask_size();
+                book.bids.clear();
+                book.bids.extend_from_slice(bids);
+                book.asks.clear();
+                book.asks.extend_from_slice(asks);
+            }
+            book.received_ms = received_ms;
+            levels_changed
+        } else {
+            self.books.insert(
+                token_id.to_string(),
+                crate::sim::Book {
+                    bids: bids.to_vec(),
+                    asks: asks.to_vec(),
+                    received_ms,
+                    prev_best_ask_size: None,
+                },
+            );
+            true
+        };
+        if changed {
+            if let Some(seq) = self.book_snapshot_seq.get_mut(token_id) {
+                *seq = seq.saturating_add(1);
+            } else {
+                self.book_snapshot_seq.insert(token_id.to_string(), 1);
+            }
+        }
+        changed
+    }
+
+    /// Enforce per-token cross-channel revision monotonicity using the venue's
+    /// authoritative `source_ts_ms` and channel tie-break `source_priority`.
+    ///
+    /// - Strictly older `source_ts_ms` is unconditionally rejected so an
+    ///   in-flight REST snapshot never rolls back a newer WebSocket quote.
+    /// - Same-millisecond lower-priority snapshots (e.g. REST vs WS) are
+    ///   rejected whenever levels differ, while identical quiet-book polls are
+    ///   allowed through to refresh `received_ms` without downgrading priority
+    ///   or incrementing `book_snapshot_seq`.
+    /// - Untimed updates (`None` or `<= 0`) pass through unchanged.
+    pub(crate) fn accept_book_revision(
+        &mut self,
+        token_id: &str,
+        bids: &[(Decimal, Decimal)],
+        asks: &[(Decimal, Decimal)],
+        source_ts_ms: Option<i64>,
+        source_priority: Option<u8>,
+    ) -> bool {
+        let Some(in_ts) = source_ts_ms.filter(|&t| t > 0) else {
+            return true;
+        };
+        let in_prio = source_priority.unwrap_or(0);
+        if let Some(&(prev_ts, prev_prio)) = self.book_source_watermark.get(token_id) {
+            if in_ts < prev_ts {
+                self.fastpath().inc_stale_books_dropped();
+                tracing::debug!(
+                    token_id,
+                    incoming_source_ts_ms = in_ts,
+                    watermark_source_ts_ms = prev_ts,
+                    incoming_priority = in_prio,
+                    watermark_priority = prev_prio,
+                    "dropped out-of-order book snapshot with older venue timestamp"
+                );
+                return false;
+            }
+            if in_ts == prev_ts && in_prio < prev_prio {
+                let levels_same = self.books.get(token_id).is_some_and(|b| {
+                    Self::book_levels_eq(&b.bids, bids) && Self::book_levels_eq(&b.asks, asks)
+                });
+                if !levels_same {
+                    self.fastpath().inc_stale_books_dropped();
+                    tracing::debug!(
+                        token_id,
+                        source_ts_ms = in_ts,
+                        incoming_priority = in_prio,
+                        watermark_priority = prev_prio,
+                        "dropped lower-priority conflicting same-ms book snapshot"
+                    );
+                    return false;
+                }
+                // Identical quiet-book poll: allow freshness refresh while keeping
+                // the higher channel authority rank.
+                return true;
+            }
+        }
+        self.book_source_watermark
+            .insert(token_id.to_string(), (in_ts, in_prio));
+        true
+    }
+
+    /// Host-facing batch book entry point carrying per-token venue metadata
+    /// (`min_order_size`, `source_ts_ms`, `source_priority`). Always absorbs
+    /// explicit `min_order_size` declarations and filters out stale cross-channel
+    /// revisions before applying the accepted batch via [`Self::engine_on_books`].
+    ///
+    /// Returns the number of accepted books applied to the engine.
+    pub fn engine_on_book_updates(
+        &mut self,
+        updates: Vec<blitzkrieg_market_api::BookUpdate>,
+        ts_ms: i64,
+    ) -> usize {
+        let mut accepted: Vec<BatchBook> = Vec::with_capacity(updates.len());
+        for u in updates {
+            // Only apply explicit declarations: WebSocket book updates omit
+            // `min_order_size` (`None`), which means "metadata absent on this
+            // delta", NOT "the venue repealed its minimum order size".
+            if let Some(min) = u.min_order_size {
+                self.note_venue_min_shares(&u.token_id, Some(min));
+            }
+            if !self.accept_book_revision(
+                &u.token_id,
+                &u.bids,
+                &u.asks,
+                u.source_ts_ms,
+                u.source_priority,
+            ) {
+                continue;
+            }
+            accepted.push((u.token_id, u.bids, u.asks));
+        }
+        let n = accepted.len();
+        if n > 0 {
+            self.engine_on_books(accepted, ts_ms);
+        }
+        n
+    }
+
     pub fn engine_on_books(&mut self, books: Vec<BatchBook>, ts_ms: i64) {
         // #351：与 engine_on_data 同序 —— 先推进在途 taker 腿，再让本批书
         // 落进引擎（腿按「事件到达时」的盘口撮合，永远不与本批同瞬）。
@@ -801,29 +924,7 @@ impl Core {
                     .on_book_mid(&asset, token_id, mid, ts_ms);
                 self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, ts_ms);
             }
-            if let Some(book) = self.books.get_mut(token_id) {
-                book.prev_best_ask_size = book.best_ask_size();
-                book.bids.clear();
-                book.bids.extend_from_slice(bids);
-                book.asks.clear();
-                book.asks.extend_from_slice(asks);
-                book.received_ms = ts_ms;
-            } else {
-                self.books.insert(
-                    token_id.clone(),
-                    crate::sim::Book {
-                        bids: bids.clone(),
-                        asks: asks.clone(),
-                        received_ms: ts_ms,
-                        prev_best_ask_size: None,
-                    },
-                );
-            }
-            if let Some(seq) = self.book_snapshot_seq.get_mut(token_id.as_str()) {
-                *seq = seq.saturating_add(1);
-            } else {
-                self.book_snapshot_seq.insert(token_id.clone(), 1);
-            }
+            self.mirror_full_book(token_id, bids, asks, ts_ms);
         }
         for (token_id, _, _) in &books {
             if !self.fast_path.fast_dirty_tokens.contains(token_id) {

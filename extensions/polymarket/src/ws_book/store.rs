@@ -86,12 +86,23 @@ impl CoalescedBatch {
     }
 
     pub(crate) fn push(&mut self, book: BatchBook, ts_ms: i64) {
-        let token_id = book.0.clone();
-        if !self.pending.contains_key(&token_id) {
+        let token_id = book.token_id.clone();
+        if let Some(existing) = self.pending.get_mut(&token_id) {
+            let incoming_stale = match (
+                existing.source_ts_ms.filter(|&t| t > 0),
+                book.source_ts_ms.filter(|&t| t > 0),
+            ) {
+                (Some(ex_ts), Some(in_ts)) => in_ts < ex_ts,
+                _ => false,
+            };
+            if !incoming_stale {
+                *existing = book;
+            }
+        } else {
             self.order.push(token_id.clone());
+            self.pending.insert(token_id, book);
         }
-        self.pending.insert(token_id, book);
-        self.last_ts_ms = ts_ms;
+        self.last_ts_ms = self.last_ts_ms.max(ts_ms);
     }
 
     pub(crate) fn push_many(&mut self, books: Vec<BatchBook>, ts_ms: i64) {
@@ -119,13 +130,21 @@ struct TokenBook {
     bids: BTreeMap<Decimal, Decimal>,
     asks: BTreeMap<Decimal, Decimal>,
     initialized: bool,
+    last_venue_ts_ms: Option<i64>,
 }
 
 impl TokenBook {
     fn to_batch_book(&self, token_id: &str) -> BatchBook {
         let bids = self.bids.iter().rev().map(|(p, s)| (*p, *s)).collect();
         let asks = self.asks.iter().map(|(p, s)| (*p, *s)).collect();
-        (token_id.to_string(), None, bids, asks)
+        BatchBook {
+            token_id: token_id.to_string(),
+            min_order_size: None,
+            bids,
+            asks,
+            source_ts_ms: self.last_venue_ts_ms,
+            source_priority: Some(blitzkrieg_bk_contract::BookUpdate::SOURCE_PRIORITY_WS),
+        }
     }
 }
 
@@ -175,7 +194,18 @@ impl LocalBookStore {
             }
         }
 
+        let incoming_ts = (update.timestamp > 0).then_some(update.timestamp);
         let entry = self.books.entry(asset_id.clone()).or_default();
+        if entry.initialized
+            && let (Some(in_ts), Some(prev_ts)) = (incoming_ts, entry.last_venue_ts_ms)
+            && in_ts < prev_ts
+        {
+            return (None, true);
+        }
+        if let Some(in_ts) = incoming_ts {
+            entry.last_venue_ts_ms =
+                Some(entry.last_venue_ts_ms.map_or(in_ts, |prev| prev.max(in_ts)));
+        }
         let changed = !entry.initialized || entry.bids != bids || entry.asks != asks;
         if changed {
             entry.bids = bids;
@@ -197,6 +227,7 @@ impl LocalBookStore {
         let mut dirty_set: HashSet<String> = HashSet::new();
         let mut saw_subscribed = false;
 
+        let incoming_ts = (change.timestamp > 0).then_some(change.timestamp);
         for item in &change.price_changes {
             let asset_id = item.asset_id.to_string();
             if !subscribed.contains(&asset_id) {
@@ -213,6 +244,15 @@ impl LocalBookStore {
             };
             if !entry.initialized {
                 continue;
+            }
+            if let (Some(in_ts), Some(prev_ts)) = (incoming_ts, entry.last_venue_ts_ms)
+                && in_ts < prev_ts
+            {
+                continue;
+            }
+            if let Some(in_ts) = incoming_ts {
+                entry.last_venue_ts_ms =
+                    Some(entry.last_venue_ts_ms.map_or(in_ts, |prev| prev.max(in_ts)));
             }
             let side_map = match item.side {
                 SdkSide::Buy => &mut entry.bids,
@@ -267,24 +307,45 @@ mod tests {
         assert!(batch.drain().is_none());
 
         batch.push(
-            ("t1".into(), None, vec![(dec("0.50"), dec("10"))], vec![]),
+            BatchBook {
+                token_id: "t1".into(),
+                min_order_size: None,
+                bids: vec![(dec("0.50"), dec("10"))],
+                asks: vec![],
+                source_ts_ms: Some(1_700_000_000_100),
+                source_priority: Some(blitzkrieg_bk_contract::BookUpdate::SOURCE_PRIORITY_WS),
+            },
             100,
         );
         batch.push(
-            ("t2".into(), None, vec![(dec("0.40"), dec("5"))], vec![]),
+            BatchBook {
+                token_id: "t2".into(),
+                min_order_size: None,
+                bids: vec![(dec("0.40"), dec("5"))],
+                asks: vec![],
+                source_ts_ms: Some(1_700_000_000_105),
+                source_priority: Some(blitzkrieg_bk_contract::BookUpdate::SOURCE_PRIORITY_WS),
+            },
             105,
         );
         batch.push(
-            ("t1".into(), None, vec![(dec("0.52"), dec("20"))], vec![]),
+            BatchBook {
+                token_id: "t1".into(),
+                min_order_size: None,
+                bids: vec![(dec("0.52"), dec("20"))],
+                asks: vec![],
+                source_ts_ms: Some(1_700_000_000_112),
+                source_priority: Some(blitzkrieg_bk_contract::BookUpdate::SOURCE_PRIORITY_WS),
+            },
             112,
         );
 
         let (books, ts) = batch.drain().expect("non-empty batch");
         assert_eq!(ts, 112);
         assert_eq!(books.len(), 2);
-        assert_eq!(books[0].0, "t1");
-        assert_eq!(books[0].2, vec![(dec("0.52"), dec("20"))]);
-        assert_eq!(books[1].0, "t2");
+        assert_eq!(books[0].token_id, "t1");
+        assert_eq!(books[0].bids, vec![(dec("0.52"), dec("20"))]);
+        assert_eq!(books[1].token_id, "t2");
         assert!(batch.drain().is_none());
     }
 
@@ -321,17 +382,40 @@ mod tests {
 
         let (batch, saw) = store.apply_book_update(&update, &subs);
         assert!(saw);
-        let (id, min_sz, bids, asks) = batch.expect("first snapshot emits");
-        assert_eq!(id, "1001");
-        assert_eq!(min_sz, None);
+        let b = batch.expect("first snapshot emits");
+        assert_eq!(b.token_id, "1001");
+        assert_eq!(b.min_order_size, None);
+        assert_eq!(b.source_ts_ms, Some(1_700_000_000_000));
         assert_eq!(
-            bids,
+            b.source_priority,
+            Some(blitzkrieg_bk_contract::BookUpdate::SOURCE_PRIORITY_WS)
+        );
+        assert_eq!(
+            b.bids,
             vec![(dec("0.45"), dec("20")), (dec("0.40"), dec("10"))]
         );
         assert_eq!(
-            asks,
+            b.asks,
             vec![(dec("0.50"), dec("5")), (dec("0.55"), dec("15"))]
         );
+
+        // An older WS snapshot arriving out of order must be dropped without
+        // rolling back the newer local book.
+        let older = BookUpdate::builder()
+            .asset_id(U256::from(1001u64))
+            .market(B256::ZERO)
+            .timestamp(1_699_999_999_500)
+            .bids(vec![
+                OrderBookLevel::builder()
+                    .price(dec("0.30"))
+                    .size(dec("99"))
+                    .build(),
+            ])
+            .asks(vec![])
+            .build();
+        let (stale_batch, stale_saw) = store.apply_book_update(&older, &subs);
+        assert!(stale_saw);
+        assert!(stale_batch.is_none());
 
         let (dup_batch, dup_saw) = store.apply_book_update(&update, &subs);
         assert!(dup_saw);
@@ -425,12 +509,33 @@ mod tests {
         let (batch, saw) = store.apply_price_change(&delta, &subs);
         assert!(saw);
         assert_eq!(batch.len(), 1);
-        let (_, _, bids, asks) = &batch[0];
         assert_eq!(
-            bids,
-            &vec![(dec("0.46"), dec("12")), (dec("0.45"), dec("20"))]
+            batch[0].bids,
+            vec![(dec("0.46"), dec("12")), (dec("0.45"), dec("20"))]
         );
-        assert!(asks.is_empty());
+        assert!(batch[0].asks.is_empty());
+        assert_eq!(batch[0].source_ts_ms, Some(1_700_000_000_003));
+        assert_eq!(
+            batch[0].source_priority,
+            Some(blitzkrieg_bk_contract::BookUpdate::SOURCE_PRIORITY_WS)
+        );
+
+        // An older WS price_change must not roll back the newer delta.
+        let older_delta = PriceChange::builder()
+            .market(B256::ZERO)
+            .timestamp(1_700_000_000_002)
+            .price_changes(vec![
+                PriceChangeBatchEntry::builder()
+                    .asset_id(U256::from(1001u64))
+                    .price(dec("0.46"))
+                    .size(dec("0"))
+                    .side(SdkSide::Buy)
+                    .build(),
+            ])
+            .build();
+        let (stale, saw_stale) = store.apply_price_change(&older_delta, &subs);
+        assert!(saw_stale);
+        assert!(stale.is_empty());
     }
 
     #[test]

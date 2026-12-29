@@ -1205,6 +1205,7 @@ impl Core {
             account_peak_equity: HashMap::new(),
             live_toxicity_trackers: HashMap::new(),
             book_snapshot_seq: HashMap::new(),
+            book_source_watermark: HashMap::new(),
             maker_last_fill_book_seq: HashMap::new(),
             maker_arrival_checked: HashSet::new(),
         };

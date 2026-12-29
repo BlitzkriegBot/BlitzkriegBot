@@ -513,3 +513,196 @@ fn mid_band_impulse_fires_in_balanced_ask_band_caps_limit_and_honors_thesis_deat
         "expected thesis_death_exit on -20 bps reversal: {exits:?}"
     );
 }
+
+#[test]
+fn mined_panic_flight_exact_decimal_boundaries_and_manifest_consistency() {
+    let manifest_raw = std::fs::read_to_string(
+        strategy_dir("mined_panic_flight_winner_g1_1").join("manifest.json"),
+    )
+    .expect("read mined_panic_flight_winner_g1_1 manifest.json");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&manifest_raw).expect("parse manifest.json");
+    let desc = manifest["description"]
+        .as_str()
+        .expect("manifest description");
+    let default_spread = manifest["tunables"]["max_spread"]["default"]
+        .as_str()
+        .expect("max_spread default");
+    assert_eq!(default_spread, "0.045");
+    assert!(
+        desc.contains("spread <= 0.045"),
+        "manifest description must agree with max_spread default 0.045: {desc}"
+    );
+
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("BTC", exp), make_market("ETH", exp)];
+    let mk_books =
+        |ts: i64, btc_bid: Decimal, btc_ask: Decimal, eth_bid: Decimal, eth_ask: Decimal| {
+            let mut books = HashMap::new();
+            books.insert(
+                "tok-btc-up".into(),
+                make_book("tok-btc-up", btc_bid, btc_ask, dec!(500), dec!(500), ts),
+            );
+            books.insert(
+                "tok-btc-down".into(),
+                make_book(
+                    "tok-btc-down",
+                    Decimal::ONE - btc_ask,
+                    Decimal::ONE - btc_bid,
+                    dec!(500),
+                    dec!(500),
+                    ts,
+                ),
+            );
+            books.insert(
+                "tok-eth-up".into(),
+                make_book("tok-eth-up", eth_bid, eth_ask, dec!(500), dec!(500), ts),
+            );
+            books.insert(
+                "tok-eth-down".into(),
+                make_book(
+                    "tok-eth-down",
+                    Decimal::ONE - eth_ask,
+                    Decimal::ONE - eth_bid,
+                    dec!(500),
+                    dec!(500),
+                    ts,
+                ),
+            );
+            books
+        };
+
+    let load = || {
+        load_optional_adapter("mined_panic_flight_winner_g1_1")
+            .expect("mined_panic_flight_winner_g1_1 package must load")
+    };
+
+    // Case 1: exact 0.045 spread (0.800 / 0.845, float subtraction gives 0.04500000000000004)
+    // AND exact +22 bps BTC (90000 -> 90198, float ratio gives 21.999999999999996)
+    // AND exact +33 bps ETH (3000 -> 3009.9) must BOTH pass inclusively.
+    let mut a = load();
+    let t0 = BASE_MS + 100_000;
+    a.on_round(SLOT, 200, t0);
+    let b0 = mk_books(t0, dec!(0.800), dec!(0.845), dec!(0.800), dec!(0.845));
+    let f0 = |t: &str| b0.get(t).cloned();
+    a.on_spot("BTC:RAW", dec!(90000), t0);
+    a.on_spot("ETH:RAW", dec!(3000), t0);
+    feed_books(&mut a, &b0, t0);
+    assert!(
+        a.find_candidates(&StrategyCtx::new(&markets, SLOT, 200, t0, &f0))
+            .is_empty(),
+        "flat open spot must not fire"
+    );
+
+    let t1 = t0 + 5_000;
+    let b1 = mk_books(t1, dec!(0.800), dec!(0.845), dec!(0.800), dec!(0.845));
+    let f1 = |t: &str| b1.get(t).cloned();
+    a.on_spot("BTC:RAW", dec!(90198), t1); // exact +22.0 bps
+    a.on_spot("ETH:RAW", dec!(3009.9), t1); // exact +33.0 bps (= 22 * 1.50)
+    feed_books(&mut a, &b1, t1);
+    let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 195, t1, &f1));
+    assert!(
+        cands
+            .iter()
+            .any(|c| c.token_id == "tok-btc-up" && c.price == dec!(0.80)),
+        "exact 0.045 spread and exact +22 bps must trigger BTC UP maker entry: {cands:?}"
+    );
+    assert!(
+        cands
+            .iter()
+            .any(|c| c.token_id == "tok-eth-up" && c.price == dec!(0.80)),
+        "exact 0.045 spread and exact +33 bps alt threshold must trigger ETH UP entry: {cands:?}"
+    );
+
+    // Case 2: exact +6 bps BTC alignment (90000 -> 90054) must allow ETH (+33 bps),
+    // while +5.99 bps BTC alignment (90053.99) must reject ETH.
+    let mut align_ok = load();
+    align_ok.on_round(SLOT + 1, 200, t0);
+    align_ok.on_spot("BTC:RAW", dec!(90000), t0);
+    align_ok.on_spot("ETH:RAW", dec!(3000), t0);
+    let _ = align_ok.find_candidates(&StrategyCtx::new(&markets, SLOT + 1, 200, t0, &f0));
+    align_ok.on_spot("BTC:RAW", dec!(90054), t1); // exact +6.0 bps
+    align_ok.on_spot("ETH:RAW", dec!(3009.9), t1); // exact +33.0 bps
+    let cands_align = align_ok.find_candidates(&StrategyCtx::new(&markets, SLOT + 1, 195, t1, &f1));
+    assert!(
+        cands_align.iter().any(|c| c.token_id == "tok-eth-up"),
+        "exact +6 bps BTC alignment must allow ETH entry: {cands_align:?}"
+    );
+
+    let mut align_rej = load();
+    align_rej.on_round(SLOT + 2, 200, t0);
+    align_rej.on_spot("BTC:RAW", dec!(90000), t0);
+    align_rej.on_spot("ETH:RAW", dec!(3000), t0);
+    let _ = align_rej.find_candidates(&StrategyCtx::new(&markets, SLOT + 2, 200, t0, &f0));
+    align_rej.on_spot("BTC:RAW", dec!(90053.99), t1); // < +6.0 bps
+    align_rej.on_spot("ETH:RAW", dec!(3009.9), t1);
+    let cands_align_rej =
+        align_rej.find_candidates(&StrategyCtx::new(&markets, SLOT + 2, 195, t1, &f1));
+    assert!(
+        cands_align_rej.is_empty(),
+        "below +6 bps BTC alignment must reject ETH: {cands_align_rej:?}"
+    );
+
+    // Case 3: strictly outside boundaries (spread = 0.046 OR s_open = 21.999... bps) must reject.
+    let mut spread_rej = load();
+    spread_rej.on_round(SLOT + 3, 200, t0);
+    spread_rej.on_spot("BTC:RAW", dec!(90000), t0);
+    let b_wide = mk_books(t1, dec!(0.800), dec!(0.846), dec!(0.800), dec!(0.846));
+    let f_wide = |t: &str| b_wide.get(t).cloned();
+    let _ = spread_rej.find_candidates(&StrategyCtx::new(&markets, SLOT + 3, 200, t0, &f_wide));
+    spread_rej.on_spot("BTC:RAW", dec!(90198), t1);
+    assert!(
+        spread_rej
+            .find_candidates(&StrategyCtx::new(&markets, SLOT + 3, 195, t1, &f_wide))
+            .is_empty(),
+        "spread 0.046 > 0.045 must reject"
+    );
+
+    let mut sop_rej = load();
+    sop_rej.on_round(SLOT + 4, 200, t0);
+    sop_rej.on_spot("BTC:RAW", dec!(90000), t0);
+    let _ = sop_rej.find_candidates(&StrategyCtx::new(&markets, SLOT + 4, 200, t0, &f0));
+    sop_rej.on_spot("BTC:RAW", dec!(90197.99), t1);
+    assert!(
+        sop_rej
+            .find_candidates(&StrategyCtx::new(&markets, SLOT + 4, 195, t1, &f1))
+            .is_empty(),
+        "s_open below +22 bps (90197.99 vs 90000) must reject"
+    );
+
+    // Case 4: exact -10 bps thesis-death boundary (90000 -> 89910) fires inclusively,
+    // while 89910.01 (-9.9989 bps) does not.
+    let held = vec![HeldPosition {
+        strategy: "mined_panic_flight_winner_g1_1".into(),
+        account_id: default_account_id().to_string(),
+        condition_id: "cond-btc".into(),
+        token_id: "tok-btc-up".into(),
+        direction: "up".into(),
+        shares: "10".into(),
+        entry_price: "0.80".into(),
+        round_slot: SLOT,
+    }];
+    let t2 = t1 + 5_000;
+    let b2 = mk_books(t2, dec!(0.60), dec!(0.62), dec!(0.60), dec!(0.62));
+    let f2 = |t: &str| b2.get(t).cloned();
+    a.on_spot("BTC:RAW", dec!(89910.01), t2);
+    let _ =
+        a.find_candidates(&StrategyCtx::new(&markets, SLOT, 190, t2, &f2).with_positions(&held));
+    assert!(
+        a.take_exit_intents().is_empty(),
+        "-9.9989 bps must not trigger -10 bps thesis death"
+    );
+    let t3 = t2 + 1_000;
+    let b3 = mk_books(t3, dec!(0.60), dec!(0.62), dec!(0.60), dec!(0.62));
+    let f3 = |t: &str| b3.get(t).cloned();
+    a.on_spot("BTC:RAW", dec!(89910), t3); // exact -10.0 bps
+    let _ =
+        a.find_candidates(&StrategyCtx::new(&markets, SLOT, 189, t3, &f3).with_positions(&held));
+    let exits = a.take_exit_intents();
+    assert!(
+        exits
+            .iter()
+            .any(|e| e.reason == "thesis_death_exit" && e.token_id == "tok-btc-up"),
+        "exact -10 bps reversal must trigger thesis_death_exit: {exits:?}"
+    );
+}

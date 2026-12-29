@@ -920,3 +920,235 @@ fn always_on_live_toxicity_pauses_strategy_even_when_shadow_evolution_disabled()
         "always-on toxicity monitor must pause strategy even when shadow_evolution is off"
     );
 }
+
+#[test]
+fn l2_strict_repeated_identical_book_delivery_does_not_inflate_maker_fills() {
+    let mut strict = core_with(crate::sim::fill_model_preset("l2-strict").unwrap());
+    // Seed passive book so the post-only maker rests cleanly on submission and
+    // passes the 150ms arrival check without crossing.
+    strict.engine_on_books(
+        vec![(
+            "tok_dedup".into(),
+            vec![(dec!(0.49), dec!(100))],
+            vec![(dec!(0.52), dec!(100))],
+        )],
+        1_000,
+    );
+    let mut ord = buy(FillPolicy::Maker, dec!(0.50), dec!(20));
+    ord.token_id = "tok_dedup".into();
+    ord.internal_key = "k_dedup".into();
+    let (id, st) = strict.place(ord, 0, 1_000).unwrap();
+    assert!(st.is_live());
+
+    // Arrival check at 1_200 (>= 1_150) on unchanged passive book rests cleanly.
+    strict.engine_on_books(
+        vec![(
+            "tok_dedup".into(),
+            vec![(dec!(0.49), dec!(100))],
+            vec![(dec!(0.52), dec!(100))],
+        )],
+        1_200,
+    );
+    assert_eq!(strict.ome().get(&id).unwrap().filled_size, Decimal::ZERO);
+
+    // First delivery of a 10-share piercing ask at 0.49 fills once according to
+    // the l2-strict queue-share model (strictly bounded below the 10-share depth).
+    let model = crate::sim::fill_model_preset("l2-strict").unwrap();
+    let expected_first = model.maker_fill_size(&id, dec!(20), dec!(10));
+    assert!(
+        expected_first > Decimal::ZERO && expected_first < dec!(10),
+        "l2-strict queue share must produce a partial fill against 10 piercing shares: {expected_first}"
+    );
+    let piercing_bids = vec![(dec!(0.48), dec!(50))];
+    let piercing_asks = vec![(dec!(0.49), dec!(10)), (dec!(0.50), dec!(20))];
+    strict.engine_on_books(
+        vec![(
+            "tok_dedup".into(),
+            piercing_bids.clone(),
+            piercing_asks.clone(),
+        )],
+        1_300,
+    );
+    assert_eq!(
+        strict.ome().get(&id).unwrap().filled_size,
+        expected_first,
+        "first piercing delivery must fill exactly one l2-strict chunk"
+    );
+    let seq_after_first = strict.book_snapshot_seq["tok_dedup"];
+
+    // Deliver the exact same unchanged book 9 more times (10 total deliveries):
+    // seq must NOT advance, filled_size must stay at expected_first (never 20),
+    // and received_ms must keep refreshing so the quiet book stays fresh.
+    for i in 1..=9_i64 {
+        strict.engine_on_books(
+            vec![(
+                "tok_dedup".into(),
+                piercing_bids.clone(),
+                piercing_asks.clone(),
+            )],
+            1_300 + i * 100,
+        );
+    }
+    assert_eq!(
+        strict.book_snapshot_seq["tok_dedup"], seq_after_first,
+        "repeated identical deliveries must not advance book_snapshot_seq"
+    );
+    assert_eq!(
+        strict.books["tok_dedup"].received_ms, 2_200,
+        "repeated identical deliveries must still refresh received_ms"
+    );
+    assert_eq!(
+        strict.ome().get(&id).unwrap().filled_size,
+        expected_first,
+        "10 identical deliveries of 10-share piercing depth must not inflate fills"
+    );
+
+    // Reversed level order (e.g. REST vs WS sort direction) for the exact same
+    // levels is still treated as unchanged.
+    strict.book_snapshot(
+        "tok_dedup",
+        piercing_bids.clone(),
+        vec![(dec!(0.50), dec!(20)), (dec!(0.49), dec!(10))],
+        2_250,
+    );
+    assert_eq!(strict.book_snapshot_seq["tok_dedup"], seq_after_first);
+    assert_eq!(strict.ome().get(&id).unwrap().filled_size, expected_first);
+
+    // A genuinely new book revision (15 piercing shares) DOES advance
+    // book_snapshot_seq and fills the next chunk cleanly.
+    let expected_second = model.maker_fill_size(&id, dec!(20) - expected_first, dec!(15));
+    assert!(expected_second > Decimal::ZERO);
+    strict.engine_on_books(
+        vec![(
+            "tok_dedup".into(),
+            piercing_bids,
+            vec![(dec!(0.49), dec!(15)), (dec!(0.50), dec!(20))],
+        )],
+        2_300,
+    );
+    assert_eq!(strict.book_snapshot_seq["tok_dedup"], seq_after_first + 1);
+    assert_eq!(
+        strict.ome().get(&id).unwrap().filled_size,
+        expected_first + expected_second,
+        "a genuine new piercing book revision must advance the partial fill"
+    );
+}
+
+#[test]
+fn stale_cross_channel_rest_book_never_rolls_back_ws_or_triggers_dry_maker_fill() {
+    use blitzkrieg_market_api::BookUpdate;
+
+    let mut strict = core_with(crate::sim::fill_model_preset("l2-strict").unwrap());
+    strict.enable_engine(crate::engine::Engine::new(
+        crate::engine::EngineConfig::default(),
+    ));
+
+    // 1. Live WS update establishes the book at ask=0.60 with venue_ts=2000.
+    let ws_live = BookUpdate {
+        token_id: "tok_mono".into(),
+        bids: vec![(dec!(0.58), dec!(50))],
+        asks: vec![(dec!(0.60), dec!(50))],
+        ts_ms: 1_000,
+        min_order_size: None,
+        source_ts_ms: Some(1_700_000_002_000),
+        source_priority: Some(BookUpdate::SOURCE_PRIORITY_WS),
+    };
+    assert_eq!(
+        strict.engine_on_book_updates(vec![ws_live.clone()], 1_000),
+        1
+    );
+
+    let mut ord = buy(FillPolicy::Maker, dec!(0.50), dec!(10));
+    ord.token_id = "tok_mono".into();
+    ord.internal_key = "k_mono".into();
+    let (id, st) = strict.place(ord, 0, 1_000).unwrap();
+    assert!(st.is_live());
+
+    // Pass arrival check at t=1_200 on the same live WS quote.
+    assert_eq!(
+        strict.engine_on_book_updates(vec![ws_live.clone()], 1_200),
+        1
+    );
+    let seq_after_ws = strict.book_snapshot_seq["tok_mono"];
+    assert_eq!(strict.ome().get(&id).unwrap().filled_size, Decimal::ZERO);
+
+    // 2. In-flight REST snapshot taken earlier (venue_ts=1500) arrives later with
+    //    a stale ask=0.45 that would pierce our 0.50 bid. It MUST be rejected,
+    //    must NOT roll back asks, and must NOT trigger a DRY maker fill, while
+    //    still recording its explicit min_order_size metadata.
+    let stale_rest = BookUpdate {
+        token_id: "tok_mono".into(),
+        bids: vec![(dec!(0.44), dec!(50))],
+        asks: vec![(dec!(0.45), dec!(50))],
+        ts_ms: 1_300,
+        min_order_size: Some(dec!(5)),
+        source_ts_ms: Some(1_700_000_001_500),
+        source_priority: Some(BookUpdate::SOURCE_PRIORITY_REST),
+    };
+    assert_eq!(strict.engine_on_book_updates(vec![stale_rest], 1_300), 0);
+    assert_eq!(
+        strict.books["tok_mono"].asks,
+        vec![(dec!(0.60), dec!(50))],
+        "older REST snapshot must never roll back newer WS quotes"
+    );
+    assert_eq!(
+        strict.ome().get(&id).unwrap().filled_size,
+        Decimal::ZERO,
+        "older REST snapshot must never trigger a bogus DRY maker fill"
+    );
+    assert_eq!(
+        strict.engine().unwrap().venue_min_shares("tok_mono"),
+        Some(dec!(5)),
+        "explicit min_order_size metadata is still absorbed safely"
+    );
+
+    // 3. Conflicting same-ms REST snapshot (venue_ts=2000, REST < WS, different ask)
+    //    must also be rejected.
+    let same_ms_conflict_rest = BookUpdate {
+        token_id: "tok_mono".into(),
+        bids: vec![(dec!(0.44), dec!(50))],
+        asks: vec![(dec!(0.45), dec!(50))],
+        ts_ms: 1_350,
+        min_order_size: Some(dec!(5)),
+        source_ts_ms: Some(1_700_000_002_000),
+        source_priority: Some(BookUpdate::SOURCE_PRIORITY_REST),
+    };
+    assert_eq!(
+        strict.engine_on_book_updates(vec![same_ms_conflict_rest], 1_350),
+        0
+    );
+    assert_eq!(strict.ome().get(&id).unwrap().filled_size, Decimal::ZERO);
+
+    // 4. Quiet-book identical REST poll (venue_ts=2000, same levels) refreshes
+    //    received_ms without bumping seq or downgrading WS priority.
+    let quiet_rest = BookUpdate {
+        token_id: "tok_mono".into(),
+        bids: vec![(dec!(0.58), dec!(50))],
+        asks: vec![(dec!(0.60), dec!(50))],
+        ts_ms: 1_400,
+        min_order_size: Some(dec!(5)),
+        source_ts_ms: Some(1_700_000_002_000),
+        source_priority: Some(BookUpdate::SOURCE_PRIORITY_REST),
+    };
+    assert_eq!(strict.engine_on_book_updates(vec![quiet_rest], 1_400), 1);
+    assert_eq!(strict.books["tok_mono"].received_ms, 1_400);
+    assert_eq!(strict.book_snapshot_seq["tok_mono"], seq_after_ws);
+
+    // 5. Genuinely newer REST revision (venue_ts=3000) advances the book and
+    //    legitimately fills the resting maker order per the l2-strict queue share.
+    let model = crate::sim::fill_model_preset("l2-strict").unwrap();
+    let expected_fill = model.maker_fill_size(&id, dec!(10), dec!(50));
+    assert!(expected_fill > Decimal::ZERO);
+    let newer_rest = BookUpdate {
+        token_id: "tok_mono".into(),
+        bids: vec![(dec!(0.47), dec!(50))],
+        asks: vec![(dec!(0.48), dec!(50))],
+        ts_ms: 1_500,
+        min_order_size: Some(dec!(5)),
+        source_ts_ms: Some(1_700_000_003_000),
+        source_priority: Some(BookUpdate::SOURCE_PRIORITY_REST),
+    };
+    assert_eq!(strict.engine_on_book_updates(vec![newer_rest], 1_500), 1);
+    assert_eq!(strict.books["tok_mono"].asks, vec![(dec!(0.48), dec!(50))]);
+    assert_eq!(strict.ome().get(&id).unwrap().filled_size, expected_fill);
+}

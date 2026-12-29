@@ -896,18 +896,20 @@ mod tests {
         let (ev_tx, mut ev_rx) = mpsc::channel(8);
         let (h_tx, _h_rx) = watch::channel(false);
         let sample = || {
-            vec![(
-                "tok-1".to_string(),
-                None,
-                vec![(
+            vec![BatchBook {
+                token_id: "tok-1".to_string(),
+                min_order_size: None,
+                bids: vec![(
                     rust_decimal_macros::dec!(0.64),
                     rust_decimal_macros::dec!(50),
                 )],
-                vec![(
+                asks: vec![(
                     rust_decimal_macros::dec!(0.65),
                     rust_decimal_macros::dec!(50),
                 )],
-            )]
+                source_ts_ms: Some(1_700_000_000_000),
+                source_priority: Some(blitzkrieg_bk_contract::BookUpdate::SOURCE_PRIORITY_WS),
+            }]
         };
         // First frame on a quiet stream flushes immediately (0ms delay).
         let out1 = sess.emit_books(sample(), true, 1_000, &ev_tx, &h_tx).await;

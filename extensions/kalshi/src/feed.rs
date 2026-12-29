@@ -165,6 +165,8 @@ pub(crate) fn spawn_feed_with(
                             asks,
                             min_order_size: None, // kalshi feed carries no venue minimum; the band stays local
                             ts_ms: now_ms(),
+                            source_ts_ms: None,
+                            source_priority: None,
                         })
                         .await;
                     }

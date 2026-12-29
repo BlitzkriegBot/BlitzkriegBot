@@ -307,6 +307,8 @@ fn book_update_golden() {
         asks: vec![(d("0.56"), d("30.25"))],
         ts_ms: TS,
         min_order_size: None,
+        source_ts_ms: None,
+        source_priority: None,
     };
     // Depth levels are plain Decimals → JSON STRINGS, not numbers.
     assert_round_trip(
@@ -326,12 +328,30 @@ fn book_update_golden() {
         asks: vec![(d("0.50"), d("5"))],
         ts_ms: TS,
         min_order_size: Some(d("5")),
+        source_ts_ms: None,
+        source_priority: None,
     };
     assert_round_trip(
         &declared,
         concat!(
             r#"{"tokenId":"tok-down","bids":[["0.40","5"]],"asks":[["0.50","5"]],"#,
             r#""tsMs":1000000000000,"minOrderSize":5.0}"#
+        ),
+    );
+    let stamped = BookUpdate {
+        token_id: "tok-down".into(),
+        bids: vec![(d("0.40"), d("5"))],
+        asks: vec![(d("0.50"), d("5"))],
+        ts_ms: TS,
+        min_order_size: Some(d("5")),
+        source_ts_ms: Some(TS - 12),
+        source_priority: Some(BookUpdate::SOURCE_PRIORITY_WS),
+    };
+    assert_round_trip(
+        &stamped,
+        concat!(
+            r#"{"tokenId":"tok-down","bids":[["0.40","5"]],"asks":[["0.50","5"]],"#,
+            r#""tsMs":1000000000000,"minOrderSize":5.0,"sourceTsMs":999999999988,"sourcePriority":1}"#
         ),
     );
 }

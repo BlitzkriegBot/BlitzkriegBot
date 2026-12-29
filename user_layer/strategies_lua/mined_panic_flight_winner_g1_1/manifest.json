@@ -1,7 +1,7 @@
 {
   "api": "1.0",
   "author": "BlitzkriegBot-StrategyMiner",
-  "description": "Favorite-Anchor 5m Maker (px [0.78, 0.85] early / <=0.90 late, tl [30, 240]s, spread <= 0.015, s_open >= 22 bps, BTC-aligned) with -10 bps spot-reversal thesis-death exit",
+  "description": "Favorite-Anchor 5m Maker (px [0.78, 0.85] early / <=0.90 late, tl [30, 240]s, spread <= 0.045, s_open >= 22 bps, BTC-aligned) with -10 bps spot-reversal thesis-death exit",
   "entry": "strategy.lua",
   "entry_maker": true,
   "gate_exemptions": {
@@ -11,7 +11,7 @@
   },
   "holds_to_settlement": true,
   "name": "mined_panic_flight_winner_g1_1",
-  "sha256": "c547a0071dcf83eec90829c93627dcfb35f6b612ce65161af7c62538226cc3d4",
+  "sha256": "1a105a03314af204a129d5557fc90ba9a609804cd92b68a591a426ebf3672ac4",
   "tunables": {
     "max_px": {
       "default": "0.85",

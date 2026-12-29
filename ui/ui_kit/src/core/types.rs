@@ -330,6 +330,16 @@ pub struct StrategyStatsRow {
     #[serde(default)]
     pub losses: u64,
     #[serde(default)]
+    pub round_trades: u64,
+    #[serde(default)]
+    pub round_wins: u64,
+    #[serde(default)]
+    pub round_losses: u64,
+    #[serde(default)]
+    pub round_flat: u64,
+    #[serde(default)]
+    pub round_win_rate: f64,
+    #[serde(default)]
     pub net_pnl_usd: f64,
     #[serde(default)]
     pub rejection_causes: Option<std::collections::BTreeMap<String, u64>>,

@@ -287,6 +287,11 @@
       "rejectionCauses": {
         "venue.NotAuthenticated": 1
       },
+      "roundFlat": 0,
+      "roundLosses": 0,
+      "roundTrades": 0,
+      "roundWinRate": 0.0,
+      "roundWins": 0,
       "sizeWeight": null,
       "sizingSource": "global",
       "source": "",

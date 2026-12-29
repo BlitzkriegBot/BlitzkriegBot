@@ -78,6 +78,7 @@ impl Core {
             }
             acc.fees_usd += entry_fee + exit_fee;
             acc.net_pnl_usd += closed.net_pnl_usd;
+            acc.record_round_pnl(&closed.condition_id, &closed.id, closed.net_pnl_usd);
         }
         let daily_pnl = self.positions.daily_pnl_for(closed.account_id.as_str());
         self.emit(Event::PositionClosed {

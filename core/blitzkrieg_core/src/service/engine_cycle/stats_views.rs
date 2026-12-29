@@ -90,8 +90,15 @@ impl Core {
                         for (cause, n) in &one.rejection_causes {
                             *acc.rejection_causes.entry(cause.clone()).or_default() += n;
                         }
+                        for (round_key, net) in &one.round_net_pnl {
+                            *acc.round_net_pnl
+                                .entry(format!("{a}:{round_key}"))
+                                .or_insert(Decimal::ZERO) += *net;
+                        }
                     }
                 }
+                let (round_trades, round_wins, round_losses, round_flat, round_win_rate) =
+                    acc.round_tally();
                 let opens: Vec<&crate::position::OpenPosition> = self
                     .positions
                     .open_positions()
@@ -198,6 +205,11 @@ impl Core {
                     "closedTrades": acc.closed_trades,
                     "wins": acc.wins,
                     "losses": acc.losses,
+                    "roundTrades": round_trades,
+                    "roundWins": round_wins,
+                    "roundLosses": round_losses,
+                    "roundFlat": round_flat,
+                    "roundWinRate": round_win_rate,
                     "feesUsd": dec_json(acc.fees_usd),
                     "netPnlUsd": dec_json(acc.net_pnl_usd),
                 });
@@ -339,9 +351,16 @@ impl Core {
             } else {
                 serde_json::json!(one.rejection_causes)
             };
+            let (round_trades, round_wins, round_losses, round_flat, round_win_rate) =
+                one.round_tally();
             row["closedTrades"] = serde_json::json!(one.closed_trades);
             row["wins"] = serde_json::json!(one.wins);
             row["losses"] = serde_json::json!(one.losses);
+            row["roundTrades"] = serde_json::json!(round_trades);
+            row["roundWins"] = serde_json::json!(round_wins);
+            row["roundLosses"] = serde_json::json!(round_losses);
+            row["roundFlat"] = serde_json::json!(round_flat);
+            row["roundWinRate"] = serde_json::json!(round_win_rate);
             row["feesUsd"] = dec_json(one.fees_usd);
             row["netPnlUsd"] = dec_json(one.net_pnl_usd);
             // Gate counts follow the account too: the engine folds them per

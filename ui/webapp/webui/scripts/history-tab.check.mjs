@@ -328,6 +328,35 @@ check('collapsePairTrades collapses ordinary-strategy settled UP+DOWN hedge-exit
   assert.ok(Math.abs(out[0].netPnlUsd - 1.34) < 1e-6, `net PnL should be +1.34 (1 win), got ${out[0].netPnlUsd}`)
 })
 
+check('collapsePairTrades folds partial opposite-leg merge micro-fills back into trailing_stop parent leg', () => {
+  const rows = [
+    {
+      id: 'hft-215', strategy: 'mid_reversion_5m_taker', asset: 'BTC', direction: 'up',
+      conditionId: 'cond-btc-partial-1', accountId: 'default',
+      entryPrice: 0.21, exitPrice: 0.50, shares: 25, feesUsd: 0,
+      netPnlUsd: 7.25, exitReason: 'merge', entryTime: 1000, exitTime: 2000,
+    },
+    {
+      id: 'hft-216', strategy: 'mid_reversion_5m_taker', asset: 'BTC', direction: 'up',
+      conditionId: 'cond-btc-partial-1', accountId: 'default',
+      entryPrice: 0.14, exitPrice: 0.50, shares: 13, feesUsd: 0,
+      netPnlUsd: 4.68, exitReason: 'merge', entryTime: 2000, exitTime: 2100,
+    },
+    {
+      id: 'hft-213', strategy: 'mid_reversion_5m_taker', asset: 'BTC', direction: 'down',
+      conditionId: 'cond-btc-partial-1', accountId: 'default',
+      entryPrice: 0.35, exitPrice: 0.5957, shares: 113, feesUsd: 2.448,
+      netPnlUsd: 25.312, exitReason: 'trailing_stop', entryTime: 500, exitTime: 4000,
+    },
+  ]
+  const out = collapsePairTrades(rows)
+  assert.equal(out.length, 1, 'partial merge fragments + trailing_stop parent must collapse into 1 round')
+  assert.equal(out[0].direction, 'pair')
+  assert.equal(out[0].shares, 113)
+  assert.equal(out[0].pairLegCount, 3)
+  assert.ok(Math.abs(out[0].netPnlUsd - 37.242) < 1e-4, `got ${out[0].netPnlUsd}`)
+})
+
 check('collapsePairPositions collapses open UP+DOWN hedge-exit legs into one locked PAIR row', () => {
   const pos = [
     {

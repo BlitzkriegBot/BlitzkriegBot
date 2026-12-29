@@ -32,6 +32,12 @@ export interface StrategyStatsRow {
   closedTrades: number
   wins: number
   losses: number
+  /** True round-level collapsed trade/win/loss counters (folding merge micro-legs back into their parent round). Older cores omit. */
+  roundTrades?: number
+  roundWins?: number
+  roundLosses?: number
+  roundFlat?: number
+  roundWinRate?: number
   netPnlUsd: string | number
   rejectionCauses: RejectionCauses | null
   /** E27 (§8.3): declared modes as §2.3 wire objects; `null` = undeclared. Older cores omit. */

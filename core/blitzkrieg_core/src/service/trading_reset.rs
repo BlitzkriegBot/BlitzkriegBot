@@ -292,6 +292,7 @@ impl Core {
         self.pending_cancels_len
             .store(0, std::sync::atomic::Ordering::Release);
         self.books.clear();
+        self.token_regimes.clear();
         // #834 cycle 1: the freeze/circuit-breaker five-liner collapsed into
         // the state book that owns it.
         self.freeze_book.reset_for_account(account_id.as_str());

@@ -2241,6 +2241,10 @@ impl SpotPanicGuard {
         }
     }
 
+    pub fn payoff_sizing_enabled(&self) -> bool {
+        self.cfg.payoff_sizing_enabled
+    }
+
     /// Bilateral price-band risk-parity size multiplier for binary-option opening BUY entries.
     /// - Convex cheap entries (`< 0.40`) keep `0.85x` sizing.
     /// - Coin-flip maximum-variance zone (`0.40..0.55`) is throttled to `0.45x`.

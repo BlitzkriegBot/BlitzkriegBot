@@ -1009,6 +1009,7 @@ impl Core {
             intent_audit,
             positions,
             books: HashMap::new(),
+            token_regimes: HashMap::new(),
             exit_reason_ledger: ExitReasonLedger {
                 exit_reasons: HashMap::new(),
                 exit_reason_order: VecDeque::new(),

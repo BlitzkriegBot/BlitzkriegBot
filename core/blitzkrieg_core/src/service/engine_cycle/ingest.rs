@@ -409,6 +409,7 @@ impl Core {
                 if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
                     let asset = self.books_asset(token_id).unwrap_or_default();
                     let mid = (best_bid + best_ask) / Decimal::TWO;
+                    self.observe_token_regime(token_id, mid, *event_ms);
                     self.hedge_regime_guard
                         .on_book_mid(&asset, token_id, mid, *event_ms);
                     self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
@@ -430,6 +431,7 @@ impl Core {
                     if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
                         let asset = self.books_asset(token_id).unwrap_or_default();
                         let mid = (best_bid + best_ask) / Decimal::TWO;
+                        self.observe_token_regime(token_id, mid, *event_ms);
                         self.hedge_regime_guard
                             .on_book_mid(&asset, token_id, mid, *event_ms);
                         self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
@@ -448,12 +450,10 @@ impl Core {
                 let ask = best_ask.filter(|a| *a > Decimal::ZERO);
                 if let (Some(b), Some(a)) = (bid, ask) {
                     let asset = self.books_asset(token_id).unwrap_or_default();
-                    self.hedge_regime_guard.on_book_mid(
-                        &asset,
-                        token_id,
-                        (b + a) / Decimal::TWO,
-                        *event_ms,
-                    );
+                    let mid = (b + a) / Decimal::TWO;
+                    self.observe_token_regime(token_id, mid, *event_ms);
+                    self.hedge_regime_guard
+                        .on_book_mid(&asset, token_id, mid, *event_ms);
                     self.feed_slow_mm_book(&asset, token_id, b, a, *event_ms);
                 }
                 // Only update when we actually have a side, and preserve cached
@@ -919,6 +919,7 @@ impl Core {
             if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
                 let asset = self.books_asset(token_id).unwrap_or_default();
                 let mid = (best_bid + best_ask) / Decimal::TWO;
+                self.observe_token_regime(token_id, mid, ts_ms);
                 self.hedge_regime_guard
                     .on_book_mid(&asset, token_id, mid, ts_ms);
                 self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, ts_ms);
@@ -988,5 +989,37 @@ impl Core {
         if self.replay_sched() {
             self.fast_path.fast_eval_wake = true;
         }
+    }
+
+    /// Feed a two-sided book midpoint into the bounded per-token causal
+    /// `MarketRegime` state machine. Identical across Live, Dry, and Backtest.
+    pub(crate) fn observe_token_regime(&mut self, token_id: &str, mid: Decimal, ts_ms: i64) {
+        const MAX_TRACKED_TOKEN_REGIMES: usize = 256;
+        const STALE_TOKEN_REGIME_MS: i64 = 600_000;
+        if let Some((last_ts, machine)) = self.token_regimes.get_mut(token_id) {
+            *last_ts = (*last_ts).max(ts_ms);
+            machine.on_price(ts_ms, mid);
+            return;
+        }
+        if self.token_regimes.len() >= MAX_TRACKED_TOKEN_REGIMES {
+            let cutoff = ts_ms.saturating_sub(STALE_TOKEN_REGIME_MS);
+            self.token_regimes
+                .retain(|_, (last_ts, _)| *last_ts >= cutoff);
+            if self.token_regimes.len() >= MAX_TRACKED_TOKEN_REGIMES
+                && let Some(oldest_key) = self
+                    .token_regimes
+                    .iter()
+                    .min_by_key(|(_, (last_ts, _))| *last_ts)
+                    .map(|(k, _)| k.clone())
+            {
+                self.token_regimes.remove(&oldest_key);
+            }
+        }
+        let mut machine = crate::smart_sizing::FastTokenRegime::new(
+            strategy_logic::market_regime::MarketRegimeConfig::default(),
+        );
+        machine.on_price(ts_ms, mid);
+        self.token_regimes
+            .insert(token_id.to_string(), (ts_ms, machine));
     }
 }

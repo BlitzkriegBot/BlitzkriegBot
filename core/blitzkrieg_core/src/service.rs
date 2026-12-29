@@ -187,6 +187,9 @@ pub struct Core {
     intent_audit: crate::arbitration::AuditSink,
     pub(crate) positions: PositionManager,
     books: HashMap<TokenId, Book>,
+    /// Causal online per-token mid-price regime trackers (`(last_seen_ms, FastTokenRegime)`),
+    /// O(1) amortized and fed identically across Live, Dry, and Backtest book updates.
+    pub(crate) token_regimes: HashMap<TokenId, (i64, crate::smart_sizing::FastTokenRegime)>,
     /// Traffic-economy first: one high-freq feed per (venue, family),
     /// refcounted across accounts. Placeholders are one row per
     /// (venue, family, asset) for venues that have a configured account.

@@ -1870,6 +1870,16 @@ impl Core {
             let explicit_target = pos
                 .target_exit_price
                 .filter(|t| *t > pos.entry_price && *t < Decimal::ONE);
+            // High-probability hold-to-settlement entries (>= 0.80) without an
+            // explicit strategy TP target must ride to 0%-fee $1.00 settlement:
+            // posting a passive opposite-leg merge at 0.90 caps upside to +2-3c
+            // while retaining full -80..-90c tail exposure.
+            if holds_to_settlement
+                && explicit_target.is_none()
+                && pos.entry_price >= Decimal::new(80, 2)
+            {
+                continue;
+            }
             let tp_held = if let Some(t) = explicit_target {
                 t
             } else if holds_to_settlement {
@@ -1924,7 +1934,7 @@ impl Core {
             let profit_maker_armed = effective_exit_cfg.trailing_enabled
                 && (peak_pnl_pct >= direct_arm_pct || pullback_maker_armed);
             let near_settlement_lock =
-                pos.entry_price < Decimal::new(80, 2) && held_mark >= Decimal::new(85, 2);
+                pos.entry_price < Decimal::new(80, 2) && held_mark >= Decimal::new(93, 2);
             let dynamic_opp = if profit_maker_armed || near_settlement_lock {
                 base_tp_opp.max(post_only_cap)
             } else {
@@ -4348,6 +4358,69 @@ mod hedge_exit_tests {
             remaining,
             dec!(21),
             "FAK partial close of 71 shares against 50-share bid must leave 21 shares open"
+        );
+    }
+
+    #[test]
+    fn profit_hedge_maker_skips_high_prob_holder_entries_to_preserve_settlement_upside() {
+        let mut core = make_dry_core_with_balance(dec!(200), true);
+        core.positions.set_holder_stop_overrides(
+            [("btc_vol_breakout_5m_taker".into(), dec!(60))]
+                .into_iter()
+                .collect(),
+        );
+        let mut req = OrderRequest {
+            token_id: "tok_up".into(),
+            condition_id: "cond_btc_5m".into(),
+            side: Side::Buy,
+            mode: FillPolicy::Taker,
+            price: dec!(0.88),
+            size: dec!(20),
+            internal_key: "entry:default:tok_up:hi".into(),
+            strategy: "btc_vol_breakout_5m_taker".into(),
+            asset: "BTC".into(),
+            direction: "up".into(),
+            round_slot: 0,
+            account_id: crate::model::default_account_id(),
+        };
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.87), dec!(100))],
+            vec![(dec!(0.88), dec!(100))],
+            5_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.10), dec!(100))],
+            vec![(dec!(0.12), dec!(100))],
+            5_000,
+        );
+        core.place(req.clone(), 0, 5_000)
+            .expect("open 0.88 position");
+        req.token_id = "tok_dn".into();
+        // UP rallies to 0.92; opposite ask is 0.08 -> must NOT cap a 0.88 holder with passive merge.
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.92), dec!(100))],
+            vec![(dec!(0.93), dec!(100))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.07), dec!(100))],
+            vec![(dec!(0.08), dec!(100))],
+            10_000,
+        );
+        core.sync_hedge_exit_makers(10_000);
+        let live_makers: Vec<_> = core
+            .ome
+            .live_for("tok_dn", Side::Buy)
+            .into_iter()
+            .filter(|o| o.internal_key.starts_with("exit-hedge-maker:"))
+            .collect();
+        assert!(
+            live_makers.is_empty(),
+            "high-prob >= 0.80 hold-to-settlement entries must not post passive profit-hedge makers"
         );
     }
 }

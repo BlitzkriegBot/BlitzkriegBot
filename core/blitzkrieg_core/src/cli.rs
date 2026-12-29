@@ -688,13 +688,13 @@ pub const FLAGS: &[FlagSpec] = &[
     ),
     flag(
         "--fill-model",
-        "<identity|l2-delay>",
-        "#862: a named fill-model PRESET (a whole model, not one dial). \
+        "<identity|l2-delay|l2-strict|live-vps|live-vps-400|live-vpn|l2-delay-1s>",
+        "Named fill-model PRESET (a whole execution model, not one dial). \
          `l2-delay` = 150 ms taker decision→venue + 150 ms report RTT, \
          level-by-level FOK taker walk on the mirrored L2, and STRICT \
-         trade-through maker fills (a resting order fills only when the market \
-         pierces its price, never on a mere touch). Mutually exclusive with \
-         --backtest-mode (the ladder re-prices these dials).",
+         trade-through maker fills; `live-vpn` = 500 ms one-way (~1s RTT); \
+         `l2-delay-1s` = 1,000 ms one-way execution latency stress profile. \
+         Mutually exclusive with --backtest-mode.",
     ),
     flag(
         "--fee-model",

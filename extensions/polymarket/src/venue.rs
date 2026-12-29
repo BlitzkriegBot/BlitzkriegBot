@@ -513,6 +513,7 @@ pub async fn spawn_from_env(
         .tcp_nodelay(true)
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(10))
+        .pool_max_idle_per_host(8)
         .pool_idle_timeout(std::time::Duration::from_secs(90))
         .tcp_keepalive(std::time::Duration::from_secs(15))
         .user_agent(SWEEP_UA)
@@ -533,9 +534,10 @@ pub async fn spawn_from_env(
         ws_credentials.clone(),
         signer_checksum.clone(),
     )?;
-    // Warm the dedicated order-egress HTTP/1.1 keep-alive connection immediately
-    // and keep it hot every 45s (below the 90s pool_idle_timeout) so live
-    // `POST /order` never pays a cold TCP+TLS handshake on quiet intervals.
+    // Pre-warm a pool of 3 concurrent HTTP/1.1 keep-alive TCP+TLS sockets on
+    // `trade_http` immediately and refresh them every 45s (below the 90s idle
+    // timeout) so simultaneous Cancel + Urgent Exit + Entry bursts never pay a
+    // cold 2-3 RTT TCP+TLS handshake on the critical path.
     {
         let keepalive_http = trade_http.clone();
         let keepalive_url = sweep_url(&url, "/time");
@@ -544,21 +546,38 @@ pub async fn spawn_from_env(
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                let sent_ms = local_now_ms();
-                if let Ok(Ok(resp)) = tokio::time::timeout(
-                    std::time::Duration::from_secs(4),
-                    keepalive_http.get(&keepalive_url).send(),
-                )
-                .await
-                    && let Ok(text) = resp.text().await
-                    && let Ok(server_s) = text.trim().parse::<i64>()
+                let probe = || {
+                    let h = keepalive_http.clone();
+                    let u = keepalive_url.clone();
+                    async move {
+                        let sent_ms = local_now_ms();
+                        if let Ok(Ok(resp)) = tokio::time::timeout(
+                            std::time::Duration::from_secs(4),
+                            h.get(&u).send(),
+                        )
+                        .await
+                            && let Ok(text) = resp.text().await
+                            && let Ok(server_s) = text.trim().parse::<i64>()
+                        {
+                            let recv_ms = local_now_ms();
+                            let rtt_ms = recv_ms.saturating_sub(sent_ms).max(0);
+                            return Some((
+                                crate::clock_guard::offset_from_server_time(
+                                    sent_ms, recv_ms, server_s,
+                                ),
+                                rtt_ms,
+                            ));
+                        }
+                        None
+                    }
+                };
+                let (r1, r2, r3) = tokio::join!(probe(), probe(), probe());
+                if let Some((offset_ms, rtt_ms)) = [r1, r2, r3]
+                    .into_iter()
+                    .flatten()
+                    .min_by_key(|(_, rtt)| *rtt)
                 {
-                    let recv_ms = local_now_ms();
-                    let rtt_ms = recv_ms.saturating_sub(sent_ms).max(0);
-                    crate::clock_guard::CLOCK_GUARD.record_probe(
-                        crate::clock_guard::offset_from_server_time(sent_ms, recv_ms, server_s),
-                        rtt_ms,
-                    );
+                    crate::clock_guard::CLOCK_GUARD.record_probe(offset_ms, rtt_ms);
                 }
             }
         });
@@ -812,7 +831,11 @@ async fn actor_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
 struct L2PostCtx {
     http: reqwest::Client,
     gamma_http: Option<reqwest::Client>,
+    router: crate::nex::NexEngineAdapter,
     post_order_url: String,
+    cancel_order_url: String,
+    cancel_orders_url: String,
+    cancel_all_url: String,
     time_url: String,
     secret_bytes: std::sync::Arc<[u8]>,
     poly_address: reqwest::header::HeaderValue,
@@ -847,11 +870,18 @@ impl L2PostCtx {
             .parse()
             .map_err(|e| anyhow::anyhow!("POLY_PASSPHRASE header: {e}"))?;
         let post_order_url = sweep_url(&host_url, "/order");
+        let cancel_order_url = sweep_url(&host_url, "/order");
+        let cancel_orders_url = sweep_url(&host_url, "/orders");
+        let cancel_all_url = sweep_url(&host_url, "/cancel-all");
         let time_url = sweep_url(&host_url, "/time");
         Ok(Self {
             http,
             gamma_http,
+            router: crate::nex::NexEngineAdapter::from_env(),
             post_order_url,
+            cancel_order_url,
+            cancel_orders_url,
+            cancel_all_url,
             time_url,
             secret_bytes,
             poly_address,
@@ -1084,45 +1114,48 @@ async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
             venue_order_id,
             reply,
         } => {
-            let res =
-                match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_order(&venue_order_id))
-                    .await
-                {
-                    Ok(Ok(resp)) => check_single_cancel_response(&venue_order_id, &resp),
-                    Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
-                    Err(_) => Err(CoreError::new(
-                        CoreErrorCode::Timeout,
-                        format!(
-                            "venue cancel timed out after {}s",
-                            TRADE_CMD_TIMEOUT.as_secs()
-                        ),
-                    )),
-                };
+            let res = match tokio::time::timeout(
+                TRADE_CMD_TIMEOUT,
+                l2_delete_order(post_ctx, &venue_order_id),
+            )
+            .await
+            {
+                Ok(Ok(resp)) => check_single_cancel_response(&venue_order_id, &resp),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(CoreError::new(
+                    CoreErrorCode::Timeout,
+                    format!(
+                        "venue cancel timed out after {}s",
+                        TRADE_CMD_TIMEOUT.as_secs()
+                    ),
+                )),
+            };
             let _ = reply.send(res);
         }
         VenueCmd::CancelBatch {
             venue_order_ids,
             reply,
         } => {
-            let refs: Vec<&str> = venue_order_ids.iter().map(String::as_str).collect();
-            let res =
-                match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_orders(&refs)).await {
-                    Ok(Ok(resp)) => Ok(classify_batch_cancel_response(&venue_order_ids, &resp)),
-                    Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
-                    Err(_) => Err(CoreError::new(
-                        CoreErrorCode::Timeout,
-                        format!(
-                            "venue batch cancel timed out after {}s",
-                            TRADE_CMD_TIMEOUT.as_secs()
-                        ),
-                    )),
-                };
+            let res = match tokio::time::timeout(
+                TRADE_CMD_TIMEOUT,
+                l2_delete_orders(post_ctx, &venue_order_ids),
+            )
+            .await
+            {
+                Ok(Ok(resp)) => Ok(classify_batch_cancel_response(&venue_order_ids, &resp)),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(CoreError::new(
+                    CoreErrorCode::Timeout,
+                    format!(
+                        "venue batch cancel timed out after {}s",
+                        TRADE_CMD_TIMEOUT.as_secs()
+                    ),
+                )),
+            };
             let _ = reply.send(res);
         }
         VenueCmd::CancelAll { reply } => {
-            let res = match tokio::time::timeout(TRADE_CMD_TIMEOUT, client.cancel_all_orders())
-                .await
-            {
+            let res = match tokio::time::timeout(TRADE_CMD_TIMEOUT, l2_delete_all(post_ctx)).await {
                 Ok(Ok(resp)) => {
                     let failed: Vec<String> = resp
                         .not_canceled
@@ -1139,7 +1172,7 @@ async fn serve_trade_cmd<S: alloy::signers::Signer + Sync>(
                         ))
                     }
                 }
-                Ok(Err(e)) => Err(map_sdk_err(&e.to_string())),
+                Ok(Err(e)) => Err(e),
                 Err(_) => Err(CoreError::new(
                     CoreErrorCode::Timeout,
                     format!(
@@ -1256,7 +1289,7 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
     order: &PendingOrder,
 ) -> CoreResult<VenuePlace> {
     use crate::nex::PolymarketOrderRouter as _;
-    let router = crate::nex::NexEngineAdapter::from_env();
+    let router = &post_ctx.router;
     router.check_order_allowed_with_key(order.side, &order.internal_key)?;
     let token = U256::from_str(&order.token_id)
         .map_err(|e| CoreError::new(CoreErrorCode::InvalidParams, format!("bad token id: {e}")))?;
@@ -1442,19 +1475,20 @@ async fn sdk_place<S: alloy::signers::Signer + Sync>(
     })
 }
 
-/// Compute Polymarket L2 HMAC-SHA256 signature for `POST /order` over
-/// `"{ts}POST/order{body}"` using pre-decoded secret bytes and streaming updates
-/// (no per-order base64 decode or concatenated payload string).
-fn l2_post_order_signature_bytes(
+/// Compute Polymarket L2 HMAC-SHA256 signature over `"{ts}{method}{path}{body}"`
+/// using pre-decoded secret bytes and streaming updates (no per-request base64
+/// decode or concatenated payload string).
+fn l2_signed_request_signature_bytes(
     secret_bytes: &[u8],
     ts_str: &str,
+    method: &str,
     path: &str,
     body_json: &str,
 ) -> CoreResult<String> {
     let mut mac = Hmac::<Sha256>::new_from_slice(secret_bytes)
         .map_err(|e| CoreError::new(CoreErrorCode::NotAuthenticated, format!("hmac key: {e}")))?;
     mac.update(ts_str.as_bytes());
-    mac.update(b"POST");
+    mac.update(method.as_bytes());
     mac.update(path.as_bytes());
     if body_json.as_bytes().contains(&b'\'') {
         let sign_body = body_json.replace('\'', "\"");
@@ -1463,6 +1497,133 @@ fn l2_post_order_signature_bytes(
         mac.update(body_json.as_bytes());
     }
     Ok(URL_SAFE.encode(mac.finalize().into_bytes()))
+}
+
+fn l2_post_order_signature_bytes(
+    secret_bytes: &[u8],
+    ts_str: &str,
+    path: &str,
+    body_json: &str,
+) -> CoreResult<String> {
+    l2_signed_request_signature_bytes(secret_bytes, ts_str, "POST", path, body_json)
+}
+
+async fn l2_timestamp_sec(ctx: &L2PostCtx) -> CoreResult<i64> {
+    if !crate::clock_guard::CLOCK_GUARD.use_server_time()
+        && let Some(offset_ms) = crate::clock_guard::CLOCK_GUARD.last_offset_ms()
+    {
+        return Ok(local_now_ms().saturating_sub(offset_ms) / 1_000);
+    }
+    ctx.http
+        .get(&ctx.time_url)
+        .send()
+        .await
+        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time fetch: {e}")))?
+        .json::<serde_json::Value>()
+        .await
+        .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time body: {e}")))?
+        .as_i64()
+        .ok_or_else(|| CoreError::new(CoreErrorCode::VenueError, "/time: not a number"))
+}
+
+fn parse_cancel_orders_response(
+    path: &str,
+    status: reqwest::StatusCode,
+    body: &[u8],
+) -> CoreResult<polymarket_client_sdk_v2::clob::types::response::CancelOrdersResponse> {
+    if !status.is_success() {
+        let text = String::from_utf8_lossy(body);
+        let head = &text[..text.len().min(400)];
+        if matches!(status.as_u16(), 408 | 502 | 503 | 504 | 520 | 522 | 524) {
+            return Err(CoreError::new(
+                CoreErrorCode::Timeout,
+                format!("DELETE {path} ambiguous status {status}: {head}"),
+            ));
+        }
+        return Err(map_sdk_err(&format!(
+            "DELETE {path} -> status {status}: {head}"
+        )));
+    }
+    serde_json::from_slice(body).map_err(|e| {
+        let text = String::from_utf8_lossy(body);
+        let head = &text[..text.len().min(300)];
+        CoreError::new(
+            CoreErrorCode::VenueError,
+            format!("DELETE {path} decode after 2xx: {e} (body={head})"),
+        )
+    })
+}
+
+async fn l2_delete_raw(
+    ctx: &L2PostCtx,
+    url: &str,
+    path: &str,
+    body_json: Option<String>,
+) -> CoreResult<polymarket_client_sdk_v2::clob::types::response::CancelOrdersResponse> {
+    let ts = l2_timestamp_sec(ctx).await?;
+    let ts_str = ts.to_string();
+    let sign_body = body_json.as_deref().unwrap_or("");
+    let sig =
+        l2_signed_request_signature_bytes(&ctx.secret_bytes, &ts_str, "DELETE", path, sign_body)?;
+
+    let mut headers = reqwest::header::HeaderMap::with_capacity(6);
+    headers.insert("POLY_ADDRESS", ctx.poly_address.clone());
+    headers.insert("POLY_API_KEY", ctx.poly_api_key.clone());
+    headers.insert("POLY_PASSPHRASE", ctx.poly_passphrase.clone());
+    headers.insert("POLY_SIGNATURE", sig.parse().expect("POLY_SIGNATURE"));
+    headers.insert("POLY_TIMESTAMP", ts_str.parse().expect("POLY_TIMESTAMP"));
+    if body_json.is_some() {
+        headers.insert(CONTENT_TYPE, ctx.content_type_json.clone());
+    }
+
+    let req = ctx.http.delete(url).headers(headers);
+    let req = match body_json {
+        Some(body) => req.body(body),
+        None => req,
+    };
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| map_l2_transport_err("DELETE", path, &e))?;
+    let status = resp.status();
+    let bytes = resp.bytes().await.map_err(|e| {
+        CoreError::new(
+            CoreErrorCode::Timeout,
+            format!("DELETE {path} body read interrupted: {e}"),
+        )
+    })?;
+    parse_cancel_orders_response(path, status, &bytes)
+}
+
+/// Cancel a single resting order directly over the pre-warmed `tcp_nodelay`
+/// `trade_http` pool in a single HTTP RTT when local clock guard is warm.
+async fn l2_delete_order(
+    ctx: &L2PostCtx,
+    order_id: &str,
+) -> CoreResult<polymarket_client_sdk_v2::clob::types::response::CancelOrdersResponse> {
+    let body = serde_json::json!({ "orderID": order_id }).to_string();
+    l2_delete_raw(ctx, &ctx.cancel_order_url, "/order", Some(body)).await
+}
+
+/// Batch-cancel multiple orders in one atomic `DELETE /orders` RTT over `trade_http`.
+async fn l2_delete_orders(
+    ctx: &L2PostCtx,
+    order_ids: &[String],
+) -> CoreResult<polymarket_client_sdk_v2::clob::types::response::CancelOrdersResponse> {
+    let body = serde_json::to_string(order_ids).map_err(|e| {
+        CoreError::new(
+            CoreErrorCode::InvalidParams,
+            format!("encode cancel_orders body: {e}"),
+        )
+    })?;
+    l2_delete_raw(ctx, &ctx.cancel_orders_url, "/orders", Some(body)).await
+}
+
+/// Cancel all open orders via direct `DELETE /cancel-all` over `trade_http`.
+async fn l2_delete_all(
+    ctx: &L2PostCtx,
+) -> CoreResult<polymarket_client_sdk_v2::clob::types::response::CancelOrdersResponse> {
+    l2_delete_raw(ctx, &ctx.cancel_all_url, "/cancel-all", None).await
 }
 
 #[cfg(test)]
@@ -1517,22 +1678,7 @@ fn parse_post_order_response(
 /// venue's immediate `PostOrderResponse` (with `orderID`) in one HTTP RTT.
 async fn l2_post_order(ctx: &L2PostCtx, signed: &SignedOrder) -> CoreResult<PostOrderResponse> {
     const PATH: &str = "/order";
-    let ts = if !crate::clock_guard::CLOCK_GUARD.use_server_time()
-        && let Some(offset_ms) = crate::clock_guard::CLOCK_GUARD.last_offset_ms()
-    {
-        local_now_ms().saturating_sub(offset_ms) / 1_000
-    } else {
-        ctx.http
-            .get(&ctx.time_url)
-            .send()
-            .await
-            .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time fetch: {e}")))?
-            .json::<serde_json::Value>()
-            .await
-            .map_err(|e| CoreError::new(CoreErrorCode::VenueError, format!("/time body: {e}")))?
-            .as_i64()
-            .ok_or_else(|| CoreError::new(CoreErrorCode::VenueError, "/time: not a number"))?
-    };
+    let ts = l2_timestamp_sec(ctx).await?;
 
     let body_json = serde_json::to_string(signed).map_err(|e| {
         CoreError::new(
@@ -1558,7 +1704,7 @@ async fn l2_post_order(ctx: &L2PostCtx, signed: &SignedOrder) -> CoreResult<Post
         .body(body_json)
         .send()
         .await
-        .map_err(|e| map_post_transport_err(PATH, &e))?;
+        .map_err(|e| map_l2_transport_err("POST", PATH, &e))?;
     let status = resp.status();
     let bytes = resp.bytes().await.map_err(|e| {
         CoreError::new(
@@ -1569,19 +1715,19 @@ async fn l2_post_order(ctx: &L2PostCtx, signed: &SignedOrder) -> CoreResult<Post
     parse_post_order_response(status, &bytes)
 }
 
-fn map_post_transport_err(path: &str, err: &reqwest::Error) -> CoreError {
+fn map_l2_transport_err(method: &str, path: &str, err: &reqwest::Error) -> CoreError {
     if err.is_timeout() || err.is_request() || err.is_body() || err.is_decode() {
         // Once HTTP bytes may have reached the venue, treat transport/reset
         // errors as Timeout so the kernel keeps the reservation locked until
-        // reconciliation proves whether the order landed.
+        // reconciliation proves whether the request landed.
         if !err.is_connect() {
             return CoreError::new(
                 CoreErrorCode::Timeout,
-                format!("POST {path} uncertain transport error: {err}"),
+                format!("{method} {path} uncertain transport error: {err}"),
             );
         }
     }
-    map_sdk_err(&format!("POST {path}: {err}"))
+    map_sdk_err(&format!("{method} {path}: {err}"))
 }
 
 fn is_already_terminal_cancel_reason(reason: &str) -> bool {
@@ -3561,5 +3707,49 @@ mod tests {
         assert_eq!(batch.canceled, vec!["ord-ok", "ord-gone"]);
         assert_eq!(batch.not_canceled.len(), 1);
         assert_eq!(batch.not_canceled[0].0, "ord-stuck");
+    }
+
+    #[test]
+    fn l2_delete_signature_and_cancel_response_parser_handle_direct_cancels() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let body = r#"{"orderID":"0xord-1"}"#;
+        let sig = l2_signed_request_signature_bytes(secret, "1700000000", "DELETE", "/order", body)
+            .expect("DELETE /order signature must succeed");
+        let mut mac = Hmac::<Sha256>::new_from_slice(secret).unwrap();
+        mac.update(format!("1700000000DELETE/order{body}").as_bytes());
+        assert_eq!(sig, URL_SAFE.encode(mac.finalize().into_bytes()));
+
+        // Empty-body DELETE /cancel-all signs timestamp + method + path only.
+        let sig_all =
+            l2_signed_request_signature_bytes(secret, "1700000001", "DELETE", "/cancel-all", "")
+                .expect("DELETE /cancel-all signature must succeed");
+        let mut mac_all = Hmac::<Sha256>::new_from_slice(secret).unwrap();
+        mac_all.update(b"1700000001DELETE/cancel-all");
+        assert_eq!(sig_all, URL_SAFE.encode(mac_all.finalize().into_bytes()));
+
+        let ok_raw = br#"{"canceled":["0xord-1"],"not_canceled":{"0xord-2":"already matched"}}"#;
+        let parsed = parse_cancel_orders_response("/orders", reqwest::StatusCode::OK, ok_raw)
+            .expect("200 cancel response must decode");
+        assert_eq!(parsed.canceled, vec!["0xord-1".to_string()]);
+        assert_eq!(
+            parsed.not_canceled.get("0xord-2").map(String::as_str),
+            Some("already matched")
+        );
+
+        let err_504 = parse_cancel_orders_response(
+            "/order",
+            reqwest::StatusCode::GATEWAY_TIMEOUT,
+            b"gateway timeout",
+        )
+        .expect_err("504 must map to Timeout");
+        assert_eq!(err_504.code, CoreErrorCode::Timeout);
+
+        let err_400 = parse_cancel_orders_response(
+            "/order",
+            reqwest::StatusCode::BAD_REQUEST,
+            b"bad order id",
+        )
+        .expect_err("400 must fail");
+        assert_ne!(err_400.code, CoreErrorCode::Timeout);
     }
 }

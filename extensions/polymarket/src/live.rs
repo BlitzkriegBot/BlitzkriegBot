@@ -260,125 +260,190 @@ pub async fn spawn_if_configured(
         let mut cancel_latency = CancelLatencyTracker::default();
         let mut rate_limited_idle = false;
 
+        // Persistent non-blocking JoinSets eliminate egress head-of-line blocking:
+        // an in-flight 300ms-1,000ms order or cancel HTTP RTT never stalls newly
+        // arriving urgent TP/SL exits, cancels, or sibling-asset entries.
+        enum CancelBatchResult {
+            Single {
+                id: String,
+                started: Instant,
+                res: blitzkrieg_bk_contract::CoreResult<()>,
+            },
+            Batch {
+                ids: Vec<String>,
+                started: Instant,
+                res: blitzkrieg_bk_contract::CoreResult<crate::venue::CancelBatchOutcome>,
+            },
+        }
+        struct PlaceTaskOutcome {
+            core_order_id: String,
+            token_id: String,
+            res: blitzkrieg_bk_contract::CoreResult<crate::venue::VenuePlace>,
+        }
+        let mut in_flight_cancels: tokio::task::JoinSet<CancelBatchResult> =
+            tokio::task::JoinSet::new();
+        let mut in_flight_places: tokio::task::JoinSet<PlaceTaskOutcome> =
+            tokio::task::JoinSet::new();
+        let mut in_flight_place_ids: std::collections::HashMap<tokio::task::Id, String> =
+            std::collections::HashMap::new();
+
         loop {
+            let mut should_drain_queues = false;
             if rate_limited_idle {
                 // Avoid 100% CPU `core.lock()` busy-spin during HTTP 429 backoff
                 // when only throttled non-urgent BUY entries remain pending.
                 let remaining_ms =
                     rate_limit_until_ms.saturating_sub(now_ms()).clamp(10, 250) as u64;
                 tokio::select! {
+                    biased;
+                    Some(joined) = in_flight_cancels.join_next(), if !in_flight_cancels.is_empty() => {
+                        handle_cancel_completion(
+                            &host,
+                            &venue,
+                            &mut cancel_gate,
+                            &mut cancel_latency,
+                            &mut in_flight_cancels,
+                            joined,
+                        ).await;
+                    }
+                    Some(joined) = in_flight_places.join_next_with_id(), if !in_flight_places.is_empty() => {
+                        handle_place_join(
+                            &host,
+                            &venue,
+                            &self_check_in_flight,
+                            &mut cancel_gate,
+                            &recent_placements,
+                            &placements_in_flight,
+                            &mut in_flight_place_ids,
+                            &mut place_failures,
+                            &mut rate_limit_streak,
+                            &mut next_probe_ok_ms,
+                            &mut rate_limit_until_ms,
+                            joined,
+                        ).await;
+                    }
                     // hft-allow-sleep: bounded HTTP 429 rate-limit backoff preventing core.lock() busy-spin
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(remaining_ms)) => {}
-                    _ = tick.tick() => {}
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(remaining_ms)) => {
+                        rate_limited_idle = false;
+                        should_drain_queues = true;
+                    }
+                    _ = tick.tick() => {
+                        rate_limited_idle = false;
+                        should_drain_queues = true;
+                    }
                 }
-                rate_limited_idle = false;
             } else if let Some(wake) = host.wait_order_activity_for("polymarket") {
                 tokio::select! {
-                    _ = wake => {}
-                    _ = tick.tick() => {}
+                    biased;
+                    Some(joined) = in_flight_cancels.join_next(), if !in_flight_cancels.is_empty() => {
+                        handle_cancel_completion(
+                            &host,
+                            &venue,
+                            &mut cancel_gate,
+                            &mut cancel_latency,
+                            &mut in_flight_cancels,
+                            joined,
+                        ).await;
+                        should_drain_queues = true;
+                    }
+                    Some(joined) = in_flight_places.join_next_with_id(), if !in_flight_places.is_empty() => {
+                        handle_place_join(
+                            &host,
+                            &venue,
+                            &self_check_in_flight,
+                            &mut cancel_gate,
+                            &recent_placements,
+                            &placements_in_flight,
+                            &mut in_flight_place_ids,
+                            &mut place_failures,
+                            &mut rate_limit_streak,
+                            &mut next_probe_ok_ms,
+                            &mut rate_limit_until_ms,
+                            joined,
+                        ).await;
+                        should_drain_queues = true;
+                    }
+                    _ = wake => {
+                        should_drain_queues = true;
+                    }
+                    _ = tick.tick() => {
+                        should_drain_queues = true;
+                    }
                 }
             } else {
-                tick.tick().await;
+                tokio::select! {
+                    biased;
+                    Some(joined) = in_flight_cancels.join_next(), if !in_flight_cancels.is_empty() => {
+                        handle_cancel_completion(
+                            &host,
+                            &venue,
+                            &mut cancel_gate,
+                            &mut cancel_latency,
+                            &mut in_flight_cancels,
+                            joined,
+                        ).await;
+                    }
+                    Some(joined) = in_flight_places.join_next_with_id(), if !in_flight_places.is_empty() => {
+                        handle_place_join(
+                            &host,
+                            &venue,
+                            &self_check_in_flight,
+                            &mut cancel_gate,
+                            &recent_placements,
+                            &placements_in_flight,
+                            &mut in_flight_place_ids,
+                            &mut place_failures,
+                            &mut rate_limit_streak,
+                            &mut next_probe_ok_ms,
+                            &mut rate_limit_until_ms,
+                            joined,
+                        ).await;
+                    }
+                    _ = tick.tick() => {
+                        should_drain_queues = true;
+                    }
+                }
+            }
+
+            if !should_drain_queues {
+                continue;
             }
 
             cancel_gate.begin_tick(now_ms());
 
-            // 1) Cancels always run immediately (never throttled by 429 entry backoff).
-            //    When 2+ cancels arrive together (e.g. SpotPanic / QuoteFade flush),
-            //    issue one atomic batch `DELETE /orders` in a single HTTP RTT, falling
-            //    back to concurrent per-order cancels if the batch rejects.
-            let mut cancel_strikes = 0u32;
+            // 1) Cancels always dispatch immediately onto the concurrent cancel
+            //    JoinSet (never throttled by 429 entry backoff and never blocking
+            //    sibling order or urgent exit dispatch).
             let cancel_ids = host.take_pending_cancels("polymarket").await;
             if !cancel_ids.is_empty() {
                 let cancel_started = Instant::now();
-                let cancel_count = cancel_ids.len();
-                if cancel_count == 1 {
+                let venue_c = Arc::clone(&venue);
+                if cancel_ids.len() == 1 {
                     let id = cancel_ids.into_iter().next().unwrap_or_default();
-                    match venue.cancel(id.clone()).await {
-                        Ok(()) => {
-                            cancel_gate.record_cancel_ok(&id);
-                            host.note_orphan_cancelled(&id).await;
+                    in_flight_cancels.spawn(async move {
+                        let res = venue_c.cancel(id.clone()).await;
+                        CancelBatchResult::Single {
+                            id,
+                            started: cancel_started,
+                            res,
                         }
-                        Err(e) => {
-                            cancel_strikes += 1;
-                            cancel_gate.record_cancel_failed(&id, now_ms());
-                            eprintln!("polymarket-extension: venue cancel failed for {id}: {e}");
-                            host.report_error(e).await;
-                        }
-                    }
+                    });
                 } else {
-                    match venue.cancel_batch(cancel_ids.clone()).await {
-                        Ok(outcome) => {
-                            for id in &outcome.canceled {
-                                cancel_gate.record_cancel_ok(id);
-                                host.note_orphan_cancelled(id).await;
-                            }
-                            for (id, reason) in outcome.not_canceled {
-                                cancel_strikes += 1;
-                                cancel_gate.record_cancel_failed(&id, now_ms());
-                                let err = CoreError::new(
-                                    CoreErrorCode::VenueError,
-                                    format!("venue batch cancel refused {id}: {reason}"),
-                                );
-                                eprintln!(
-                                    "polymarket-extension: venue batch cancel did not cancel {id}: {reason}"
-                                );
-                                host.report_error(err).await;
-                            }
+                    let ids = cancel_ids;
+                    in_flight_cancels.spawn(async move {
+                        let res = venue_c.cancel_batch(ids.clone()).await;
+                        CancelBatchResult::Batch {
+                            ids,
+                            started: cancel_started,
+                            res,
                         }
-                        Err(batch_err) => {
-                            eprintln!(
-                                "polymarket-extension: batch cancel of {cancel_count} orders failed ({batch_err}), falling back to concurrent single cancels"
-                            );
-                            let mut cancel_set = tokio::task::JoinSet::new();
-                            for id in cancel_ids {
-                                let venue = Arc::clone(&venue);
-                                cancel_set.spawn(async move {
-                                    let res = venue.cancel(id.clone()).await;
-                                    (id, res)
-                                });
-                            }
-                            while let Some(joined) = cancel_set.join_next().await {
-                                match joined {
-                                    Ok((id, Ok(()))) => {
-                                        cancel_gate.record_cancel_ok(&id);
-                                        host.note_orphan_cancelled(&id).await;
-                                    }
-                                    Ok((id, Err(e))) => {
-                                        cancel_strikes += 1;
-                                        cancel_gate.record_cancel_failed(&id, now_ms());
-                                        eprintln!(
-                                            "polymarket-extension: venue cancel failed for {id}: {e}"
-                                        );
-                                        host.report_error(e).await;
-                                    }
-                                    Err(e) => {
-                                        cancel_strikes += 1;
-                                        cancel_gate.record_cancel_failed("", now_ms());
-                                        eprintln!(
-                                            "polymarket-extension: cancel task join error: {e}"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                let elapsed_ms = cancel_started.elapsed().as_millis() as u64;
-                cancel_latency.record(elapsed_ms);
-                let p95 = cancel_latency.p95_ms();
-                if elapsed_ms >= CANCEL_LATENCY_WARN_MS || p95 >= CANCEL_LATENCY_WARN_MS {
-                    eprintln!(
-                        "polymarket-extension: cancel latency high count={cancel_count} rtt_ms={elapsed_ms} p50_ms={} p95_ms={p95}",
-                        cancel_latency.p50_ms()
-                    );
+                    });
                 }
             }
 
-            // 1b) Submit locally-accepted orders (exponential 429 cooldown that
-            //     NEVER throttles urgent closing SELLs or synthetic hedge exits).
-            //     Failed cancels on known tokens isolate ONLY those tokens instead
-            //     of freezing sibling markets across the entire tick.
+            // 1b) Submit locally-accepted orders immediately onto the persistent
+            //     place JoinSet so urgent exits & sibling entries fire in parallel
+            //     with zero head-of-line delay.
             let place_now = now_ms();
             if !cancel_gate.is_globally_held() {
                 let pending = host.take_pending_orders("polymarket").await;
@@ -418,114 +483,189 @@ pub async fn spawn_if_configured(
                 if total_allowed > 0 {
                     placements_in_flight
                         .fetch_add(total_allowed, std::sync::atomic::Ordering::SeqCst);
-                    let submitted_ids: Vec<String> = urgent_allowed
-                        .iter()
-                        .chain(normal_allowed.iter())
-                        .map(|o| o.core_order_id.clone())
-                        .collect();
-                    let mut completed_ids: std::collections::HashSet<String> =
-                        std::collections::HashSet::with_capacity(total_allowed);
-                    if total_allowed == 1 {
-                        let (is_urgent, order) = if let Some(o) = urgent_allowed.into_iter().next()
-                        {
-                            (true, o)
-                        } else {
-                            (false, normal_allowed.into_iter().next().unwrap())
-                        };
+                    // Spawn urgent exits first onto the priority lane so TP/SL
+                    // & hedge orders never queue behind normal entries.
+                    for order in urgent_allowed {
+                        let venue_p = Arc::clone(&venue);
                         let core_order_id = order.core_order_id.clone();
                         let token_id = order.token_id.clone();
-                        let res = if is_urgent {
-                            venue.place_urgent(order).await
-                        } else {
-                            venue.place(order).await
-                        };
-                        placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                        completed_ids.insert(core_order_id.clone());
-                        handle_place_outcome(
-                            &host,
-                            &venue,
-                            &self_check_in_flight,
-                            &mut cancel_gate,
-                            &recent_placements,
-                            &mut place_failures,
-                            &mut rate_limit_streak,
-                            &mut next_probe_ok_ms,
-                            &mut rate_limit_until_ms,
-                            core_order_id,
-                            token_id,
-                            res,
-                        )
-                        .await;
-                    } else {
-                        let mut place_set = tokio::task::JoinSet::new();
-                        // Spawn urgent exits first onto the priority lane so TP/SL
-                        // & hedge orders never queue behind normal entries.
-                        for order in urgent_allowed {
-                            let venue = Arc::clone(&venue);
-                            let core_order_id = order.core_order_id.clone();
-                            let token_id = order.token_id.clone();
-                            place_set.spawn(async move {
-                                let res = venue.place_urgent(order).await;
-                                (core_order_id, token_id, res)
-                            });
-                        }
-                        for order in normal_allowed {
-                            let venue = Arc::clone(&venue);
-                            let core_order_id = order.core_order_id.clone();
-                            let token_id = order.token_id.clone();
-                            place_set.spawn(async move {
-                                let res = venue.place(order).await;
-                                (core_order_id, token_id, res)
-                            });
-                        }
-                        while let Some(joined) = place_set.join_next().await {
-                            placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                            match joined {
-                                Ok((core_order_id, token_id, res)) => {
-                                    completed_ids.insert(core_order_id.clone());
-                                    handle_place_outcome(
-                                        &host,
-                                        &venue,
-                                        &self_check_in_flight,
-                                        &mut cancel_gate,
-                                        &recent_placements,
-                                        &mut place_failures,
-                                        &mut rate_limit_streak,
-                                        &mut next_probe_ok_ms,
-                                        &mut rate_limit_until_ms,
-                                        core_order_id,
-                                        token_id,
-                                        res,
-                                    )
-                                    .await;
-                                }
-                                Err(e) => {
-                                    eprintln!("polymarket-extension: place task join error: {e}");
-                                }
+                        let tracked_id = core_order_id.clone();
+                        let abort_h = in_flight_places.spawn(async move {
+                            let res = venue_p.place_urgent(order).await;
+                            PlaceTaskOutcome {
+                                core_order_id,
+                                token_id,
+                                res,
                             }
-                        }
+                        });
+                        in_flight_place_ids.insert(abort_h.id(), tracked_id);
                     }
-                    // Any order whose spawned task panicked never reported an
-                    // outcome; mark it place-uncertain (`on_place_timeout`) so
-                    // `take_pending_orders` never re-submits it in an infinite
-                    // 500ms loop.
-                    for id in submitted_ids {
-                        if !completed_ids.contains(&id) {
-                            host.on_place_timeout(&id).await;
-                            host.report_error(CoreError::new(
-                                CoreErrorCode::Timeout,
-                                format!(
-                                    "place task panicked for order {id} — holding reservation until reconcile"
-                                ),
-                            ))
-                            .await;
-                        }
+                    for order in normal_allowed {
+                        let venue_p = Arc::clone(&venue);
+                        let core_order_id = order.core_order_id.clone();
+                        let token_id = order.token_id.clone();
+                        let tracked_id = core_order_id.clone();
+                        let abort_h = in_flight_places.spawn(async move {
+                            let res = venue_p.place(order).await;
+                            PlaceTaskOutcome {
+                                core_order_id,
+                                token_id,
+                                res,
+                            }
+                        });
+                        in_flight_place_ids.insert(abort_h.id(), tracked_id);
                     }
                 }
             } else if cancel_gate.is_globally_held() {
                 eprintln!(
-                    "polymarket-extension: {cancel_strikes} untracked venue cancel(s) failed — order placement held globally this tick"
+                    "polymarket-extension: untracked venue cancel failure active — order placement held globally this tick"
                 );
+            }
+        }
+
+        async fn handle_cancel_completion(
+            host: &Arc<dyn MarketHost>,
+            venue: &Arc<crate::venue::LiveVenue>,
+            cancel_gate: &mut CancelIsolationGate,
+            cancel_latency: &mut CancelLatencyTracker,
+            in_flight_cancels: &mut tokio::task::JoinSet<CancelBatchResult>,
+            joined: Result<CancelBatchResult, tokio::task::JoinError>,
+        ) {
+            match joined {
+                Ok(CancelBatchResult::Single { id, started, res }) => {
+                    match res {
+                        Ok(()) => {
+                            cancel_gate.record_cancel_ok(&id);
+                            host.note_orphan_cancelled(&id).await;
+                        }
+                        Err(e) => {
+                            cancel_gate.record_cancel_failed(&id, now_ms());
+                            eprintln!("polymarket-extension: venue cancel failed for {id}: {e}");
+                            host.report_error(e).await;
+                        }
+                    }
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    cancel_latency.record(elapsed_ms);
+                    let p95 = cancel_latency.p95_ms();
+                    if elapsed_ms >= CANCEL_LATENCY_WARN_MS || p95 >= CANCEL_LATENCY_WARN_MS {
+                        eprintln!(
+                            "polymarket-extension: cancel latency high count=1 rtt_ms={elapsed_ms} p50_ms={} p95_ms={p95}",
+                            cancel_latency.p50_ms()
+                        );
+                    }
+                }
+                Ok(CancelBatchResult::Batch { ids, started, res }) => {
+                    let cancel_count = ids.len();
+                    match res {
+                        Ok(outcome) => {
+                            for id in &outcome.canceled {
+                                cancel_gate.record_cancel_ok(id);
+                                host.note_orphan_cancelled(id).await;
+                            }
+                            for (id, reason) in outcome.not_canceled {
+                                cancel_gate.record_cancel_failed(&id, now_ms());
+                                let err = CoreError::new(
+                                    CoreErrorCode::VenueError,
+                                    format!("venue batch cancel refused {id}: {reason}"),
+                                );
+                                eprintln!(
+                                    "polymarket-extension: venue batch cancel did not cancel {id}: {reason}"
+                                );
+                                host.report_error(err).await;
+                            }
+                            let elapsed_ms = started.elapsed().as_millis() as u64;
+                            cancel_latency.record(elapsed_ms);
+                            let p95 = cancel_latency.p95_ms();
+                            if elapsed_ms >= CANCEL_LATENCY_WARN_MS || p95 >= CANCEL_LATENCY_WARN_MS
+                            {
+                                eprintln!(
+                                    "polymarket-extension: cancel latency high count={cancel_count} rtt_ms={elapsed_ms} p50_ms={} p95_ms={p95}",
+                                    cancel_latency.p50_ms()
+                                );
+                            }
+                        }
+                        Err(batch_err) => {
+                            eprintln!(
+                                "polymarket-extension: batch cancel of {cancel_count} orders failed ({batch_err}), falling back to concurrent single cancels"
+                            );
+                            for id in ids {
+                                let venue_c = Arc::clone(venue);
+                                let retry_started = Instant::now();
+                                in_flight_cancels.spawn(async move {
+                                    let res = venue_c.cancel(id.clone()).await;
+                                    CancelBatchResult::Single {
+                                        id,
+                                        started: retry_started,
+                                        res,
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    cancel_gate.record_cancel_failed("", now_ms());
+                    eprintln!("polymarket-extension: cancel task join error: {e}");
+                }
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        async fn handle_place_join(
+            host: &Arc<dyn MarketHost>,
+            venue: &Arc<crate::venue::LiveVenue>,
+            self_check_in_flight: &Arc<std::sync::atomic::AtomicBool>,
+            cancel_gate: &mut CancelIsolationGate,
+            recent_placements: &Arc<std::sync::Mutex<Vec<(String, i64)>>>,
+            placements_in_flight: &Arc<std::sync::atomic::AtomicUsize>,
+            in_flight_place_ids: &mut std::collections::HashMap<tokio::task::Id, String>,
+            place_failures: &mut u32,
+            rate_limit_streak: &mut u32,
+            next_probe_ok_ms: &mut i64,
+            rate_limit_until_ms: &mut i64,
+            joined: Result<(tokio::task::Id, PlaceTaskOutcome), tokio::task::JoinError>,
+        ) {
+            placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            match joined {
+                Ok((
+                    task_id,
+                    PlaceTaskOutcome {
+                        core_order_id,
+                        token_id,
+                        res,
+                    },
+                )) => {
+                    in_flight_place_ids.remove(&task_id);
+                    handle_place_outcome(
+                        host,
+                        venue,
+                        self_check_in_flight,
+                        cancel_gate,
+                        recent_placements,
+                        place_failures,
+                        rate_limit_streak,
+                        next_probe_ok_ms,
+                        rate_limit_until_ms,
+                        core_order_id,
+                        token_id,
+                        res,
+                    )
+                    .await;
+                }
+                Err(e) => {
+                    let task_id = e.id();
+                    eprintln!("polymarket-extension: place task join error: {e}");
+                    if let Some(core_order_id) = in_flight_place_ids.remove(&task_id) {
+                        host.on_place_timeout(&core_order_id).await;
+                        host.report_error(CoreError::new(
+                            CoreErrorCode::Timeout,
+                            format!(
+                                "place task panicked for order {core_order_id} — holding reservation until reconcile"
+                            ),
+                        ))
+                        .await;
+                    }
+                }
             }
         }
     });

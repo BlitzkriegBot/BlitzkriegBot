@@ -364,3 +364,20 @@ fn polysimulator_only_deployment_keeps_polymarket_upstream_configured_and_live()
         plane_mixed.live_families
     );
 }
+
+#[test]
+fn default_core_config_keeps_ledger_paths_none_for_in_memory_isolation() {
+    let cfg = CoreConfig::default();
+    assert!(
+        cfg.trade_log_path.is_none(),
+        "CoreConfig::default().trade_log_path must be None so parallel tests do not share cwd data/"
+    );
+    assert!(
+        cfg.order_log_path.is_none(),
+        "CoreConfig::default().order_log_path must be None so parallel tests do not race on orders.jsonl"
+    );
+    assert!(
+        cfg.position_log_path.is_none(),
+        "CoreConfig::default().position_log_path must be None so parallel tests do not share positions.jsonl"
+    );
+}

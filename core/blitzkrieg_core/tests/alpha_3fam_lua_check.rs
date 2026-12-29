@@ -578,10 +578,10 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
         books.get(t).cloned()
     }));
 
-    // Spike +20 bps at tl=275s (outside max_tl=265s), then fade to +15 bps at tl=240s (r30 = -5 bps).
+    // Spike +20 bps at tl=275s (outside max_tl=235s), then fade to +15 bps at tl=240s (r30 = -5 bps).
     let s2_t1 = exp + 25_000; // tl = 275s
     a.on_spot("BTC:RAW", dec!(100_200.00), s2_t1);
-    set_pair(&mut books, "btc", dec!(0.78), dec!(0.79), s2_t1);
+    set_pair(&mut books, "btc", dec!(0.73), dec!(0.74), s2_t1);
     feed_books(&mut a, &books, s2_t1);
     let _ = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 275, s2_t1, &|t| {
         books.get(t).cloned()
@@ -589,7 +589,7 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
 
     let s2_t2 = exp + 60_000; // tl = 240s (35s after peak)
     a.on_spot("BTC:RAW", dec!(100_150.00), s2_t2); // sop=+15 bps, r60=+15 bps, r30=-5 bps
-    set_pair(&mut books, "btc", dec!(0.78), dec!(0.79), s2_t2);
+    set_pair(&mut books, "btc", dec!(0.73), dec!(0.74), s2_t2);
     feed_books(&mut a, &books, s2_t2);
     let cands_fade = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 240, s2_t2, &|t| {
         books.get(t).cloned()
@@ -599,7 +599,7 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
         "fading impulse (r30 = -5 bps < min_r30) must be blocked, got {cands_fade:?}"
     );
 
-    // 3) Price > px_max (0.87 > 0.86) must be blocked even when momentum resumes.
+    // 3) Price > px_max (0.87 > 0.84) must be blocked even when momentum resumes.
     let s2_t3 = exp + 95_000; // tl = 205s
     a.on_spot("BTC:RAW", dec!(100_220.00), s2_t3); // r30 = +7 bps
     set_pair(&mut books, "btc", dec!(0.86), dec!(0.87), s2_t3);
@@ -609,13 +609,13 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
     }));
     assert!(
         cands_hi.is_empty(),
-        "ask 0.87 > px_max=0.86 must be blocked, got {cands_hi:?}"
+        "ask 0.87 > px_max=0.84 must be blocked, got {cands_hi:?}"
     );
 
-    // 4) Valid calm persistent entry at 0.82 fires, and prompt -2.5 bps reversal triggers thesis_death_exit.
+    // 4) Valid calm persistent entry at 0.74 fires, and prompt -2.5 bps reversal triggers thesis_death_exit.
     let s2_t4 = exp + 97_000; // tl = 203s
     a.on_spot("BTC:RAW", dec!(100_220.00), s2_t4);
-    set_pair(&mut books, "btc", dec!(0.81), dec!(0.82), s2_t4);
+    set_pair(&mut books, "btc", dec!(0.73), dec!(0.74), s2_t4);
     feed_books(&mut a, &books, s2_t4);
     let cands_ok = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 203, s2_t4, &|t| {
         books.get(t).cloned()
@@ -633,7 +633,7 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
         token_id: "tok-btc-up".into(),
         direction: "up".into(),
         shares: "10".into(),
-        entry_price: "0.82".into(),
+        entry_price: "0.74".into(),
         round_slot: slot2,
     }];
     let s2_t5 = exp + 110_000; // tl = 190s

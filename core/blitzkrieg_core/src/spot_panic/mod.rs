@@ -844,6 +844,7 @@ impl SpotPanicGuard {
         "sol_xrp_late_confirm_taker",
         "btc_vol_breakout_5m_taker",
         "early_impulse_5m_taker",
+        "mid_band_impulse_5m_taker",
         "mid_reversion_5m_taker",
         "thin_book_spread_5m_maker",
         "spot_pm_lead_lag",
@@ -1196,6 +1197,7 @@ impl SpotPanicGuard {
             } else if strategy == "sol_xrp_late_confirm_taker"
                 || strategy == "btc_vol_breakout_5m_taker"
                 || strategy == "early_impulse_5m_taker"
+                || strategy == "mid_band_impulse_5m_taker"
                 || strategy == "elevated_vol_breakout_maker"
                 || strategy == "mined_panic_flight_winner_g1_1"
             {
@@ -2098,6 +2100,7 @@ impl SpotPanicGuard {
             || strategy == "sol_xrp_late_confirm_taker"
             || strategy == "btc_vol_breakout_5m_taker"
             || strategy == "early_impulse_5m_taker"
+            || strategy == "mid_band_impulse_5m_taker"
             || strategy == "thin_book_spread_5m_maker"
             || strategy.contains("market_maker")
             || strategy.contains("slow_mm")

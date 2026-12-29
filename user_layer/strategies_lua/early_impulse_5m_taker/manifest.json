@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "45f39000f6b7e7f158f52a1a7182330dd52b48a950d3b37497b54868a301e22e",
   "author": "BlitzkriegBot",
-  "description": "Early-Round Opening Impulse 5m Taker: captures persistent BTC-aligned opening breakouts in non-whipsaw books (tl 155-235s, sop >= 15 bps, imp >= 5 bps, r30 >= 4 bps, v3 <= 70 bps, snr >= 0.30, 20s token-mid MAD <= 0.025, alt 2.5x + BTC >= 12 bps, ba 0.60-0.84) with -2 bps spot-reversal thesis-death exit.",
+  "description": "Early-Round Opening Impulse 5m Taker: captures persistent BTC-aligned opening breakouts in non-whipsaw books (tl 155-235s, sop >= 12 bps, imp >= 5 bps, r30 >= 4 bps, v3 <= 75 bps, snr >= 0.20, 20s token-mid MAD <= 0.025, ba 0.60-0.84) with -2 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,SOL"
+      "default": "BTC,ETH,SOL"
     },
     "min_tl": {
       "type": "int",
@@ -80,7 +80,7 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.62",
+      "default": "0.60",
       "min": "0.45",
       "max": "0.85"
     },

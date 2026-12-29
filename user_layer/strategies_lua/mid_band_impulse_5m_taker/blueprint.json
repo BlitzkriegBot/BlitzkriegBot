@@ -1,0 +1,70 @@
+{
+  "version": 2,
+  "name": "mid_band_impulse_5m_taker",
+  "id": "mid_band_impulse_5m_taker",
+  "description": "Latency-Resilient Mid-Band Fast-Impulse 5m Taker: captures 5s :RAW spot impulse continuations in the balanced 0.55-0.76 ask band (tl 35-240s, sop >= 6*scale bps, r5 >= 6 bps, BTC-aligned, strict +2c limit capped at 0.76) with -18 bps spot-reversal thesis-death exit.",
+  "meta": {
+    "description": "Latency-Resilient Mid-Band Fast-Impulse 5m Taker: captures 5s :RAW spot impulse continuations in the balanced 0.55-0.76 ask band (tl 35-240s, sop >= 6*scale bps, r5 >= 6 bps, BTC-aligned, strict +2c limit capped at 0.76) with -18 bps spot-reversal thesis-death exit.",
+    "holds_to_settlement": true,
+    "entry_maker": false,
+    "once_per_round": true,
+    "thesis_death": true
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 35
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 240
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.55
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.76
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.05
+      }
+    }
+  ],
+  "edges": [
+    { "from": "c_tl_min", "to": "gate_and", "when": true },
+    { "from": "c_tl_max", "to": "gate_and", "when": true },
+    { "from": "c_px_min", "to": "gate_and", "when": true },
+    { "from": "c_px_max", "to": "gate_and", "when": true },
+    { "from": "gate_and", "to": "act_buy", "when": true }
+  ]
+}

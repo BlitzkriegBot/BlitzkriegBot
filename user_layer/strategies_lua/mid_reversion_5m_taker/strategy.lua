@@ -207,6 +207,15 @@ local function fmt_px(p)
     return string.format("%.2f", math.floor(clamped * 100 + 0.5) / 100)
 end
 
+local function strict_taker_px(ask, max_px, slip_ticks)
+    local ceil_c = math.ceil(ask * 100.0 - 1e-9) / 100.0
+    local ticks = tonumber(slip_ticks) or 0
+    if ticks < 0 then ticks = 0 end
+    if ticks > 2 then ticks = 2 end
+    local lim = math.min(max_px, ceil_c + ticks * 0.01)
+    return fmt_px(lim)
+end
+
 local function read_spot_num(asset)
     if asset == nil or bk.spot == nil then return nil end
     local raw = tonumber(bk.spot(asset .. ":RAW")) or tonumber(bk.spot(asset))
@@ -374,6 +383,7 @@ function bk_evaluate()
     local max_spread = num_param(params, "max_spread", 0.03)
     local min_ask_depth = num_param(params, "min_ask_depth", 80.0)
     local max_entries = int_param_num(params, "max_entries_per_round", 1)
+    local taker_slip_ticks = int_param_num(params, "taker_slip_ticks", 0)
     local assets_csv = (params and params.assets and params.assets ~= "") and tostring(params.assets) or "BTC"
 
     local markets = bk.markets()
@@ -512,14 +522,12 @@ function bk_evaluate()
                                         last_ms = now_ms,
                                     }
                                     last_global_attempt_ms = now_ms
-                                    local maker_px = math.min(max_px, math.min(ask - 0.01, bid))
-                                    if maker_px >= 0.02 and maker_px < ask then
-                                        out.entries[#out.entries + 1] = {
-                                            token = tok,
-                                            price = fmt_px(maker_px),
-                                            reason = "mid-reversion-5m-maker",
-                                        }
-                                    end
+                                    local taker_px = strict_taker_px(ask, max_px, taker_slip_ticks)
+                                    out.entries[#out.entries + 1] = {
+                                        token = tok,
+                                        price = taker_px,
+                                        reason = "mid-reversion-5m-taker",
+                                    }
                                     out.rejects = rej
                                     return out
                                 end
@@ -544,7 +552,7 @@ function bk_thesis_death(h)
     end
     local params = bk.params() or {}
     local td_min_tl = int_param_num(params, "td_min_tl", 35)
-    local td_rev_bps = num_param(params, "td_rev_bps", -18.0)
+    local td_rev_bps = num_param(params, "td_rev_bps", -12.0)
     local round = bk.round()
     if round == nil or type(round.time_left_sec) ~= "number" or round.time_left_sec < td_min_tl then
         return false

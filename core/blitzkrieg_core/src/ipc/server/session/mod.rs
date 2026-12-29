@@ -1065,6 +1065,7 @@ pub async fn run(
             let tick = tick_ms.max(10);
             let mut next_housekeeping = tokio::time::Instant::now();
             let mut last_eval_at: Option<tokio::time::Instant> = None;
+            let mut has_open_or_urgent = false;
             loop {
                 let run_housekeeping = tokio::select! {
                     _ = eval_notify.notified() => tokio::time::Instant::now() >= next_housekeeping,
@@ -1072,9 +1073,10 @@ pub async fn run(
                 };
                 // Enforce minimum interval between non-urgent evaluations so
                 // bursty WebSocket ticks do not saturate CPU on 2H2G hosts.
-                // Pending venue cancels (Quote Fade / Stop Loss) bypass this
-                // throttle immediately.
+                // Open positions (TP/SL fast-path), Panic regime, and pending
+                // venue cancels bypass this throttle immediately (0ms wait).
                 if !run_housekeeping
+                    && !has_open_or_urgent
                     && eval_min_interval_ms > 0
                     && pending_cancels_len.load(std::sync::atomic::Ordering::Acquire) == 0
                     && let Some(prev) = last_eval_at
@@ -1131,6 +1133,7 @@ pub async fn run(
                         (0, None, false)
                     }
                 };
+                has_open_or_urgent = urgent_fast_path;
                 watchdog.beat(now_ms());
                 if placed > 0 {
                     tracing::info!(placed, "engine placed entries");

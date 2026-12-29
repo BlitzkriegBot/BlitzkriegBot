@@ -216,6 +216,7 @@ fn format_ws_stats(
     )
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum FrameOutcome {
     Continue,
     Reconnect,
@@ -233,6 +234,7 @@ struct WsSessionState {
     stale_tracker: StaleLagTracker,
     pending_batch: CoalescedBatch,
     flush_deadline: Option<tokio::time::Instant>,
+    last_emit_at: Option<tokio::time::Instant>,
     coalesce_window: Duration,
 }
 
@@ -250,6 +252,7 @@ impl WsSessionState {
             stale_tracker: StaleLagTracker::default(),
             pending_batch: CoalescedBatch::new(),
             flush_deadline: None,
+            last_emit_at: None,
             coalesce_window,
         }
     }
@@ -327,8 +330,15 @@ impl WsSessionState {
         if books.is_empty() {
             return FrameOutcome::Continue;
         }
-        if self.coalesce_window.is_zero() {
+        let now_tok = tokio::time::Instant::now();
+        let leading_edge_ready = self.coalesce_window.is_zero()
+            || (self.flush_deadline.is_none()
+                && self.last_emit_at.is_none_or(|prev| {
+                    now_tok.saturating_duration_since(prev) >= self.coalesce_window
+                }));
+        if leading_edge_ready {
             self.batches_emitted += 1;
+            self.last_emit_at = Some(now_tok);
             if ev_tx
                 .send(FeedEvent::Books { books, now_ms: ts })
                 .await
@@ -340,7 +350,12 @@ impl WsSessionState {
         } else {
             self.pending_batch.push_many(books, ts);
             if self.flush_deadline.is_none() {
-                self.flush_deadline = Some(tokio::time::Instant::now() + self.coalesce_window);
+                let target = self
+                    .last_emit_at
+                    .map(|prev| prev + self.coalesce_window)
+                    .unwrap_or(now_tok + self.coalesce_window)
+                    .max(now_tok);
+                self.flush_deadline = Some(target);
             }
         }
         FrameOutcome::Continue
@@ -354,6 +369,7 @@ impl WsSessionState {
         self.flush_deadline = None;
         if let Some((books, ts)) = self.pending_batch.drain() {
             self.batches_emitted += 1;
+            self.last_emit_at = Some(tokio::time::Instant::now());
             if ev_tx
                 .send(FeedEvent::Books { books, now_ms: ts })
                 .await
@@ -872,5 +888,45 @@ mod tests {
         assert_eq!(parse_ws_coalesce_ms(Some("25")), 25);
         assert_eq!(parse_ws_coalesce_ms(Some("999")), MAX_WS_COALESCE_MS);
         assert_eq!(parse_ws_coalesce_ms(Some("invalid")), 15);
+    }
+
+    #[tokio::test]
+    async fn leading_edge_ws_book_update_emits_immediately_then_coalesces_burst() {
+        let mut sess = WsSessionState::new(Duration::from_millis(50));
+        let (ev_tx, mut ev_rx) = mpsc::channel(8);
+        let (h_tx, _h_rx) = watch::channel(false);
+        let sample = || {
+            vec![(
+                "tok-1".to_string(),
+                None,
+                vec![(
+                    rust_decimal_macros::dec!(0.64),
+                    rust_decimal_macros::dec!(50),
+                )],
+                vec![(
+                    rust_decimal_macros::dec!(0.65),
+                    rust_decimal_macros::dec!(50),
+                )],
+            )]
+        };
+        // First frame on a quiet stream flushes immediately (0ms delay).
+        let out1 = sess.emit_books(sample(), true, 1_000, &ev_tx, &h_tx).await;
+        assert_eq!(out1, FrameOutcome::Continue);
+        assert!(sess.flush_deadline.is_none());
+        assert!(
+            ev_rx.try_recv().is_ok(),
+            "leading-edge frame must emit with 0ms delay"
+        );
+
+        // Immediate burst frame inside the 50ms window coalesces into pending_batch.
+        let out2 = sess.emit_books(sample(), true, 1_005, &ev_tx, &h_tx).await;
+        assert_eq!(out2, FrameOutcome::Continue);
+        assert!(sess.flush_deadline.is_some());
+        assert!(
+            ev_rx.try_recv().is_err(),
+            "trailing burst frame must coalesce"
+        );
+        assert!(sess.flush_pending(&ev_tx, &h_tx).await);
+        assert!(ev_rx.try_recv().is_ok());
     }
 }

@@ -475,6 +475,10 @@ pub struct Core {
     /// Monotonic per-token book update sequence counter distinguishing distinct
     /// snapshots (even within the same millisecond) from unchanged books on ticks.
     pub(crate) book_snapshot_seq: HashMap<TokenId, u64>,
+    /// Per-token high-water `(source_ts_ms, source_priority)` from upstream venue
+    /// timestamps so stale cross-channel snapshots (e.g. in-flight REST arriving
+    /// after newer WS updates) cannot roll back quotes or trigger bogus fills.
+    pub(crate) book_source_watermark: HashMap<TokenId, (i64, u8)>,
     /// Per-order last-filled book sequence number preventing dry/backtest makers
     /// from double-filling unchanged book depth across repeated ticks.
     pub(crate) maker_last_fill_book_seq: HashMap<OrderId, u64>,

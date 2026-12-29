@@ -215,12 +215,18 @@ fn cadence_warning(poll_ms: u64) -> Option<String> {
 /// shape `MarketHost::on_books` carries, named so the event/loop literals stay
 /// readable. `min_order_size` rides the venue's own `/books` answer (issue
 /// #932): a `None` means the venue said nothing about a minimum this round.
-pub type BatchBook = (
-    String,
-    Option<Decimal>,
-    Vec<(Decimal, Decimal)>,
-    Vec<(Decimal, Decimal)>,
-);
+/// One token's L2 book in a batch delivered to the [`MarketHost`], carrying
+/// optional venue minimum size, upstream venue revision timestamp, and channel
+/// authority priority so cross-channel REST/WS races cannot roll back quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchBook {
+    pub token_id: String,
+    pub min_order_size: Option<Decimal>,
+    pub bids: Vec<(Decimal, Decimal)>,
+    pub asks: Vec<(Decimal, Decimal)>,
+    pub source_ts_ms: Option<i64>,
+    pub source_priority: Option<u8>,
+}
 
 /// Market-data event produced by the feed loops, consumed by the pump which
 /// forwards each one onto the [`MarketHost`].
@@ -270,12 +276,114 @@ pub fn is_tick_lag_stale(tick_ts_ms: i64, now_ms: i64, budget_ms: i64) -> bool {
     budget_ms > 0 && tick_ts_ms >= MIN_EPOCH_MS && now_ms.saturating_sub(tick_ts_ms) > budget_ms
 }
 
+fn book_levels_equal(a: &[(Decimal, Decimal)], b: &[(Decimal, Decimal)]) -> bool {
+    if a == b {
+        return true;
+    }
+    a.len() == b.len() && a.len() > 1 && a.iter().zip(b.iter().rev()).all(|(x, y)| x == y)
+}
+
+fn should_replace_book_update(existing: &BookUpdate, incoming: &BookUpdate) -> bool {
+    match (
+        existing.source_ts_ms.filter(|&t| t > 0),
+        incoming.source_ts_ms.filter(|&t| t > 0),
+    ) {
+        (Some(ex_ts), Some(in_ts)) => {
+            if in_ts < ex_ts {
+                false
+            } else if in_ts > ex_ts {
+                true
+            } else {
+                incoming.source_priority.unwrap_or(0) >= existing.source_priority.unwrap_or(0)
+            }
+        }
+        _ => true,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FeedBookWatermark {
+    source_ts_ms: i64,
+    source_priority: u8,
+    bids: Vec<(Decimal, Decimal)>,
+    asks: Vec<(Decimal, Decimal)>,
+}
+
+/// Cross-channel per-token revision filter maintained by the Polymarket feed
+/// pump across bursts so stale in-flight REST snapshots are dropped before
+/// reaching `MarketHost::on_books`.
+#[derive(Debug, Default)]
+struct FeedBookMonotonicGuard {
+    watermarks: std::collections::HashMap<String, FeedBookWatermark>,
+}
+
+impl FeedBookMonotonicGuard {
+    fn filter_batch(&mut self, updates: Vec<BookUpdate>) -> Vec<BookUpdate> {
+        let mut accepted = Vec::with_capacity(updates.len());
+        for u in updates {
+            let Some(in_ts) = u.source_ts_ms.filter(|&t| t > 0) else {
+                accepted.push(u);
+                continue;
+            };
+            let in_prio = u.source_priority.unwrap_or(0);
+            if let Some(prev) = self.watermarks.get_mut(&u.token_id) {
+                if in_ts < prev.source_ts_ms {
+                    tracing::debug!(
+                        token_id = %u.token_id,
+                        incoming_source_ts_ms = in_ts,
+                        watermark_source_ts_ms = prev.source_ts_ms,
+                        incoming_priority = in_prio,
+                        watermark_priority = prev.source_priority,
+                        "dropped stale polymarket feed update with older venue timestamp"
+                    );
+                    continue;
+                }
+                if in_ts == prev.source_ts_ms && in_prio < prev.source_priority {
+                    if !book_levels_equal(&prev.bids, &u.bids)
+                        || !book_levels_equal(&prev.asks, &u.asks)
+                    {
+                        tracing::debug!(
+                            token_id = %u.token_id,
+                            source_ts_ms = in_ts,
+                            incoming_priority = in_prio,
+                            watermark_priority = prev.source_priority,
+                            "dropped conflicting lower-priority same-ms polymarket feed update"
+                        );
+                        continue;
+                    }
+                    // Identical quiet-book poll: forward for freshness without
+                    // lowering the recorded channel priority.
+                    accepted.push(u);
+                    continue;
+                }
+                prev.source_ts_ms = in_ts;
+                prev.source_priority = in_prio;
+                prev.bids = u.bids.clone();
+                prev.asks = u.asks.clone();
+                accepted.push(u);
+            } else {
+                self.watermarks.insert(
+                    u.token_id.clone(),
+                    FeedBookWatermark {
+                        source_ts_ms: in_ts,
+                        source_priority: in_prio,
+                        bids: u.bids.clone(),
+                        asks: u.asks.clone(),
+                    },
+                );
+                accepted.push(u);
+            }
+        }
+        accepted
+    }
+}
+
 /// Drain and coalesce a burst of queued `FeedEvent`s into a single latest-per-token
 /// batch so WebSocket bursts never back up the FIFO channel behind `core.lock()`.
 ///
-/// Latest update wins per `token_id` while preserving any earlier `Some(min_order_size)`
-/// in the same burst when a subsequent WS delta omits it (`None`). `FeedEvent::Info`
-/// items encountered in the burst are logged immediately.
+/// Newest venue revision wins per `token_id` (falling back to arrival order when
+/// untimed) while preserving any `Some(min_order_size)` carried by either side
+/// in the same burst. `FeedEvent::Info` items are logged immediately.
 fn coalesce_feed_burst(
     first: FeedEvent,
     ev_rx: &mut mpsc::Receiver<FeedEvent>,
@@ -284,6 +392,22 @@ fn coalesce_feed_burst(
         std::collections::HashMap::new();
     let mut latest_ts_ms: i64 = 0;
     let mut frames: usize = 0;
+
+    let mut merge_update = |incoming: BookUpdate| {
+        if let Some(existing) = by_token.get_mut(&incoming.token_id) {
+            if should_replace_book_update(existing, &incoming) {
+                let merged_min = incoming.min_order_size.or(existing.min_order_size);
+                *existing = BookUpdate {
+                    min_order_size: merged_min,
+                    ..incoming
+                };
+            } else if existing.min_order_size.is_none() && incoming.min_order_size.is_some() {
+                existing.min_order_size = incoming.min_order_size;
+            }
+        } else {
+            by_token.insert(incoming.token_id.clone(), incoming);
+        }
+    };
 
     let mut fold = |ev: FeedEvent| match ev {
         FeedEvent::Book {
@@ -294,34 +418,29 @@ fn coalesce_feed_burst(
         } => {
             frames += 1;
             latest_ts_ms = latest_ts_ms.max(now_ms);
-            let prev_min = by_token.get(&token_id).and_then(|u| u.min_order_size);
-            by_token.insert(
-                token_id.clone(),
-                BookUpdate {
-                    token_id,
-                    bids,
-                    asks,
-                    ts_ms: now_ms,
-                    min_order_size: prev_min,
-                },
-            );
+            merge_update(BookUpdate {
+                token_id,
+                bids,
+                asks,
+                ts_ms: now_ms,
+                min_order_size: None,
+                source_ts_ms: None,
+                source_priority: None,
+            });
         }
         FeedEvent::Books { books, now_ms } => {
             frames += 1;
             latest_ts_ms = latest_ts_ms.max(now_ms);
-            for (token_id, min_order_size, bids, asks) in books {
-                let merged_min = min_order_size
-                    .or_else(|| by_token.get(&token_id).and_then(|u| u.min_order_size));
-                by_token.insert(
-                    token_id.clone(),
-                    BookUpdate {
-                        token_id,
-                        bids,
-                        asks,
-                        ts_ms: now_ms,
-                        min_order_size: merged_min,
-                    },
-                );
+            for b in books {
+                merge_update(BookUpdate {
+                    token_id: b.token_id,
+                    bids: b.bids,
+                    asks: b.asks,
+                    ts_ms: now_ms,
+                    min_order_size: b.min_order_size,
+                    source_ts_ms: b.source_ts_ms,
+                    source_priority: b.source_priority,
+                });
             }
         }
         FeedEvent::Info(msg) => {
@@ -349,11 +468,13 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
         resolve_max_tick_lag_ms(std::env::var("BK_MAX_TICK_LAG_MS").ok().as_deref());
 
     // Event pump: feed → host (the market seam). Drains and coalesces any
-    // queued WS/REST burst per token before acquiring `core.lock()` once.
+    // queued WS/REST burst per token before acquiring `core.lock()` once,
+    // enforcing cross-channel per-token revision monotonicity across bursts.
     {
         let host = host.clone();
         let mut ev_rx = ev_rx;
         tokio::spawn(async move {
+            let mut monotonic_guard = FeedBookMonotonicGuard::default();
             while let Some(ev) = ev_rx.recv().await {
                 let Some((updates, latest_ts_ms, frames)) = coalesce_feed_burst(ev, &mut ev_rx)
                 else {
@@ -369,6 +490,10 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
                         budget_ms = max_tick_lag_ms,
                         "stale book batch dropped at feed dequeue"
                     );
+                    continue;
+                }
+                let updates = monotonic_guard.filter_batch(updates);
+                if updates.is_empty() {
                     continue;
                 }
                 host.on_books(updates, latest_ts_ms).await;
@@ -931,8 +1056,10 @@ mod tests {
         };
         assert_eq!(books.len(), 2, "the whole poll batch rides one event");
         let mut seen: HashMap<String, Depth> = HashMap::new();
-        for (token_id, _min, bids, asks) in books {
-            seen.insert(token_id, (bids, asks));
+        for b in books {
+            assert_eq!(b.source_priority, Some(BookUpdate::SOURCE_PRIORITY_REST));
+            assert!(b.source_ts_ms.is_some_and(|t| t > 0));
+            seen.insert(b.token_id, (b.bids, b.asks));
         }
         let (bids, asks) = seen.get(&a).expect("no book for the first token");
         assert_eq!(bids, &vec![(dec("0.40"), dec("10"))]);
@@ -1005,10 +1132,10 @@ mod tests {
             panic!("expected a batch Books event, got {ev:?}");
         };
         assert_eq!(books.len(), 1);
-        let (token_id, _min, bids, asks) = &books[0];
-        assert_eq!(token_id, &a);
-        assert_eq!(bids, &vec![(dec("0.40"), dec("10"))]);
-        assert_eq!(asks, &vec![(dec("0.50"), dec("5"))]);
+        let book = &books[0];
+        assert_eq!(book.token_id, a);
+        assert_eq!(book.bids, vec![(dec("0.40"), dec("10"))]);
+        assert_eq!(book.asks, vec![(dec("0.50"), dec("5"))]);
     }
 
     #[test]
@@ -1441,12 +1568,14 @@ mod tests {
         let b = token(2);
 
         tx.send(FeedEvent::Books {
-            books: vec![(
-                a.clone(),
-                Some(dec("5")),
-                vec![(dec("0.40"), dec("10"))],
-                vec![(dec("0.50"), dec("5"))],
-            )],
+            books: vec![BatchBook {
+                token_id: a.clone(),
+                min_order_size: Some(dec("5")),
+                bids: vec![(dec("0.40"), dec("10"))],
+                asks: vec![(dec("0.50"), dec("5"))],
+                source_ts_ms: Some(1_700_000_001_000),
+                source_priority: Some(BookUpdate::SOURCE_PRIORITY_REST),
+            }],
             now_ms: 1_000,
         })
         .await
@@ -1456,18 +1585,22 @@ mod tests {
             .unwrap();
         tx.send(FeedEvent::Books {
             books: vec![
-                (
-                    a.clone(),
-                    None,
-                    vec![(dec("0.42"), dec("12"))],
-                    vec![(dec("0.48"), dec("8"))],
-                ),
-                (
-                    b.clone(),
-                    Some(dec("10")),
-                    vec![(dec("0.51"), dec("20"))],
-                    vec![(dec("0.59"), dec("15"))],
-                ),
+                BatchBook {
+                    token_id: a.clone(),
+                    min_order_size: None,
+                    bids: vec![(dec("0.42"), dec("12"))],
+                    asks: vec![(dec("0.48"), dec("8"))],
+                    source_ts_ms: Some(1_700_000_001_050),
+                    source_priority: Some(BookUpdate::SOURCE_PRIORITY_WS),
+                },
+                BatchBook {
+                    token_id: b.clone(),
+                    min_order_size: Some(dec("10")),
+                    bids: vec![(dec("0.51"), dec("20"))],
+                    asks: vec![(dec("0.59"), dec("15"))],
+                    source_ts_ms: Some(1_700_000_001_050),
+                    source_priority: Some(BookUpdate::SOURCE_PRIORITY_REST),
+                },
             ],
             now_ms: 1_050,
         })
@@ -1495,6 +1628,135 @@ mod tests {
         );
         let ub = by_tok.get(&b).expect("token b");
         assert_eq!(ub.min_order_size, Some(dec("10")));
+    }
+
+    #[tokio::test]
+    async fn coalesce_feed_burst_refuses_older_rest_snapshot_overwriting_newer_ws() {
+        let (tx, mut rx) = mpsc::channel::<FeedEvent>(16);
+        let tok = token(1);
+
+        // Newer WS update enters the queue first (venue_ts = 2_000).
+        tx.send(FeedEvent::Books {
+            books: vec![BatchBook {
+                token_id: tok.clone(),
+                min_order_size: None,
+                bids: vec![(dec("0.58"), dec("20"))],
+                asks: vec![(dec("0.60"), dec("20"))],
+                source_ts_ms: Some(1_700_000_002_000),
+                source_priority: Some(BookUpdate::SOURCE_PRIORITY_WS),
+            }],
+            now_ms: 2_010,
+        })
+        .await
+        .unwrap();
+        // In-flight REST response arrives later (local now_ms = 2_050) but carries
+        // an older venue timestamp (venue_ts = 1_500) with a stale crossing ask.
+        tx.send(FeedEvent::Books {
+            books: vec![BatchBook {
+                token_id: tok.clone(),
+                min_order_size: Some(dec("5")),
+                bids: vec![(dec("0.44"), dec("10"))],
+                asks: vec![(dec("0.45"), dec("10"))],
+                source_ts_ms: Some(1_700_000_001_500),
+                source_priority: Some(BookUpdate::SOURCE_PRIORITY_REST),
+            }],
+            now_ms: 2_050,
+        })
+        .await
+        .unwrap();
+
+        let first = rx.recv().await.unwrap();
+        let (updates, _latest_ts, frames) =
+            coalesce_feed_burst(first, &mut rx).expect("coalesced batch");
+        assert_eq!(frames, 2);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(
+            updates[0].asks,
+            vec![(dec("0.60"), dec("20"))],
+            "older REST snapshot must never roll back newer WS quotes inside a burst"
+        );
+        assert_eq!(updates[0].source_ts_ms, Some(1_700_000_002_000));
+        assert_eq!(
+            updates[0].min_order_size,
+            Some(dec("5")),
+            "min_order_size metadata from the REST poll is still preserved"
+        );
+    }
+
+    #[test]
+    fn monotonic_guard_drops_older_and_conflicting_same_ms_rest_across_batches() {
+        let mut guard = FeedBookMonotonicGuard::default();
+        let tok = token(1);
+
+        let mk = |ask: &str, vts: i64, prio: u8, min: Option<&str>| BookUpdate {
+            token_id: tok.clone(),
+            bids: vec![(dec("0.40"), dec("10"))],
+            asks: vec![(dec(ask), dec("10"))],
+            ts_ms: vts + 10,
+            min_order_size: min.map(dec),
+            source_ts_ms: Some(vts),
+            source_priority: Some(prio),
+        };
+
+        // 1. Fresh WS update establishes watermark at vts=2000 (WS).
+        let out1 = guard.filter_batch(vec![mk(
+            "0.60",
+            1_700_000_002_000,
+            BookUpdate::SOURCE_PRIORITY_WS,
+            None,
+        )]);
+        assert_eq!(out1.len(), 1);
+        assert_eq!(out1[0].asks, vec![(dec("0.60"), dec("10"))]);
+
+        // 2. Older in-flight REST poll (vts=1500) is dropped completely.
+        let out2 = guard.filter_batch(vec![mk(
+            "0.45",
+            1_700_000_001_500,
+            BookUpdate::SOURCE_PRIORITY_REST,
+            Some("5"),
+        )]);
+        assert!(out2.is_empty(), "strictly older REST poll must be dropped");
+
+        // 3. Conflicting same-ms REST poll (vts=2000, different ask) is dropped.
+        let out3 = guard.filter_batch(vec![mk(
+            "0.45",
+            1_700_000_002_000,
+            BookUpdate::SOURCE_PRIORITY_REST,
+            Some("5"),
+        )]);
+        assert!(
+            out3.is_empty(),
+            "conflicting same-ms REST snapshot must not overwrite WS"
+        );
+
+        // 4. Identical quiet-book REST poll (vts=2000, same levels) passes for
+        // freshness without downgrading WS authority.
+        let out4 = guard.filter_batch(vec![mk(
+            "0.60",
+            1_700_000_002_000,
+            BookUpdate::SOURCE_PRIORITY_REST,
+            Some("5"),
+        )]);
+        assert_eq!(out4.len(), 1);
+
+        // 5. Another conflicting same-ms REST poll is STILL blocked (priority stayed WS).
+        let out5 = guard.filter_batch(vec![mk(
+            "0.45",
+            1_700_000_002_000,
+            BookUpdate::SOURCE_PRIORITY_REST,
+            None,
+        )]);
+        assert!(out5.is_empty());
+
+        // 6. Newer REST update (vts=3000) advances watermark cleanly (WS failover).
+        let out6 = guard.filter_batch(vec![mk(
+            "0.58",
+            1_700_000_003_000,
+            BookUpdate::SOURCE_PRIORITY_REST,
+            Some("5"),
+        )]);
+        assert_eq!(out6.len(), 1);
+        assert_eq!(out6[0].asks, vec![(dec("0.58"), dec("10"))]);
     }
 
     #[tokio::test]

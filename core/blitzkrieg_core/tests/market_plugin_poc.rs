@@ -48,6 +48,8 @@ impl DataFeed for SyntheticSpotFeed {
                 asks: vec![(dec!(0.51), dec!(100))],
                 ts_ms: now_ms(),
                 min_order_size: None,
+                source_ts_ms: None,
+                source_priority: None,
             })
             .await;
             Ok(())

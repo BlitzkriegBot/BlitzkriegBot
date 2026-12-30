@@ -763,6 +763,18 @@ pub const FLAGS: &[FlagSpec] = &[
          grid across isolated parallel workers.",
     ),
     flag(
+        "--convert-bkbin",
+        "<out.bkbin>",
+        "Replay-only: convert the --backtest JSONL archive into a lossless \
+         compact binary .bkbin corpus and exit.",
+    ),
+    flag(
+        "--native-strategies",
+        "",
+        "Opt-in: execute canonical 5m strategies via their native Rust \
+         dual-track implementation instead of the Lua sandbox.",
+    ),
+    flag(
         "--onchain-fills",
         "<activity.jsonl>",
         "#355: seed the onchain pull universe from an /activity ledger file instead \

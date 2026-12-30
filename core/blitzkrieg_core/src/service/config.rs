@@ -370,6 +370,9 @@ pub struct CoreConfig {
     pub update_interval_secs: u64,
     /// Start with Shadow Evolution enabled (opt-in; default false).
     pub shadow_evolution_enabled: bool,
+    /// Opt-in native Rust dual-track execution for canonical 5m strategies
+    /// (default false; Lua remains the default runtime unless requested).
+    pub prefer_native_strategies: bool,
     /// Optional Shadow Evolution tuning (tests/ops). None = crate defaults.
     pub shadow_evolution_tuning: Option<ShadowEvolutionTuning>,
     /// Optional per-strategy entry caps, keyed by strategy name (P-1.1). An
@@ -796,6 +799,7 @@ impl Default for CoreConfig {
             update_auto: false,
             update_interval_secs: 0,
             shadow_evolution_enabled: false,
+            prefer_native_strategies: false,
             shadow_evolution_tuning: None,
             strategy_limits: HashMap::new(),
             virtual_limits: HashMap::new(),

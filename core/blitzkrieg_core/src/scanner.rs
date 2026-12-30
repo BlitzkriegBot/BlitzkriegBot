@@ -36,6 +36,8 @@ pub struct Scanner {
     /// token → venues holding it: distinguishes "unique candidate" from
     /// "ambiguous" (≥2 venues — refuse, never first-hit by insertion order).
     token_venues: HashMap<String, Vec<String>>,
+    /// Zero-allocation O(1) lookup for tokens belonging to a unique venue.
+    token_unique_index: HashMap<String, usize>,
     /// Venue-reported round end (ms), keyed by **(venue, duration sec)** — the
     /// multi-family clock key (B1a): a 15m close never freezes a 1h sibling's
     /// countdown; one clock per venue (Kalshi never moves Polymarket's expiry).
@@ -48,6 +50,9 @@ pub struct Scanner {
     /// naming no anchored grid. `&self` gate every tick → interior mutability;
     /// repeats are debug, never read by the refusal.
     off_pool_refusal_logged: std::sync::Mutex<HashSet<(String, i64)>>,
+    /// Monotonic revision bumped on every `set_markets` call so `Engine` can
+    /// reuse projected `Arc<[MarketInfo]>` views across ticks and strategies.
+    markets_rev: u64,
 }
 
 impl Scanner {
@@ -58,9 +63,11 @@ impl Scanner {
             grids: HashMap::new(),
             token_index: HashMap::new(),
             token_venues: HashMap::new(),
+            token_unique_index: HashMap::new(),
             actual_end_time_ms: HashMap::new(),
             clock_offset_ms: HashMap::new(),
             off_pool_refusal_logged: std::sync::Mutex::new(HashSet::new()),
+            markets_rev: 0,
         }
     }
 
@@ -146,13 +153,10 @@ impl Scanner {
 
     /// RFC-661 §4.3 legacy lookup: resolves ONLY on a unique candidate (the
     /// whole table holds exactly one row carrying this token). Ambiguity
-    /// (≥2 venues) refuses `None` — never first-hit by insertion order (#638).
+    /// (≥2 venues) refuses `None` — never first-hit by insertion order.
     pub fn market_for_token(&self, token: &str) -> Option<&CryptoMarket> {
-        let venues = self.token_venues.get(token)?;
-        if venues.len() != 1 {
-            return None;
-        }
-        self.market_for_token_on_venue(&venues[0], token)
+        let idx = *self.token_unique_index.get(token)?;
+        self.markets.get(idx)
     }
 
     /// The venues whose rows carry `token` (sorted, deterministic) — the
@@ -170,6 +174,7 @@ impl Scanner {
     fn rebuild_token_index(&mut self) {
         self.token_index.clear();
         self.token_venues.clear();
+        self.token_unique_index.clear();
         for (i, m) in self.markets.iter().enumerate() {
             for t in [&m.up_token_id, &m.down_token_id] {
                 self.token_index.insert((m.venue.clone(), t.clone()), i);
@@ -179,11 +184,23 @@ impl Scanner {
                 }
             }
         }
+        for (t, venues) in &self.token_venues {
+            if venues.len() == 1
+                && let Some(&idx) = self.token_index.get(&(venues[0].clone(), t.clone()))
+            {
+                self.token_unique_index.insert(t.clone(), idx);
+            }
+        }
     }
 
     pub fn set_markets(&mut self, markets: Vec<CryptoMarket>) {
         self.markets = markets;
+        self.markets_rev = self.markets_rev.wrapping_add(1);
         self.rebuild_token_index();
+    }
+
+    pub fn markets_rev(&self) -> u64 {
+        self.markets_rev
     }
 
     pub fn clock_offset_ms(&self) -> i64 {

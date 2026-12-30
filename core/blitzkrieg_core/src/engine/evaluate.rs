@@ -51,6 +51,7 @@ impl Engine {
             size_pct_skipped: 0,
             sizing_skips: Vec::new(),
             klines: crate::kline::KlineAggregator::with_default_intervals(),
+            klines_enabled: true,
             unified_mappings: std::collections::BTreeMap::new(),
             arb_leg_config: None,
             pair_declarations: Vec::new(),
@@ -58,6 +59,8 @@ impl Engine {
             venue_min_shares: HashMap::new(),
             trading_windows: HashMap::new(),
             raw_spot_eval_gate: HashMap::new(),
+            projected_books: HashMap::new(),
+            cached_markets_info: None,
         }
     }
 
@@ -666,14 +669,29 @@ impl Engine {
                     None => self.books.entry(token_id.clone()).or_default(),
                 };
                 b.apply_snapshot(&bids, &asks, now_ms);
-                let snap = b.snapshot(&token_id);
-                for s in &mut self.strategies {
-                    if s.enabled || !s.strategy.is_scripted() {
-                        s.strategy.on_book(&token_id, &snap, now_ms);
+                let need_snap = !self.near_miss.is_empty()
+                    || self.strategies.iter().any(|s| {
+                        (s.enabled || !s.strategy.is_scripted())
+                            && s.strategy.needs_full_on_book_snapshot()
+                    });
+                if need_snap {
+                    let snap = b.snapshot(&token_id);
+                    for s in &mut self.strategies {
+                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                            s.strategy.on_book(&token_id, &snap, now_ms);
+                        }
                     }
+                    self.near_miss.on_book(&token_id, &snap, now_ms);
+                    self.feed_klines(&token_id, &snap, now_ms);
+                } else {
+                    let mid = b.mid_price();
+                    for s in &mut self.strategies {
+                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                            s.strategy.on_book_mid(&token_id, mid, now_ms);
+                        }
+                    }
+                    self.feed_kline_price(&token_id, mid, now_ms);
                 }
-                self.near_miss.on_book(&token_id, &snap, now_ms);
-                self.feed_klines(&token_id, &snap, now_ms);
             }
             DataEvent::Books { .. } => {
                 // 盘口批次原子化：批事件不在本 match 里展开 —— 撕裂的根就是
@@ -697,14 +715,29 @@ impl Engine {
             } => {
                 let b = self.books.entry(token_id.clone()).or_default();
                 b.update_top(best_bid, best_ask, now_ms);
-                let snap = b.snapshot(&token_id);
-                for s in &mut self.strategies {
-                    if s.enabled || !s.strategy.is_scripted() {
-                        s.strategy.on_book(&token_id, &snap, now_ms);
+                let need_snap = !self.near_miss.is_empty()
+                    || self.strategies.iter().any(|s| {
+                        (s.enabled || !s.strategy.is_scripted())
+                            && s.strategy.needs_full_on_book_snapshot()
+                    });
+                if need_snap {
+                    let snap = b.snapshot(&token_id);
+                    for s in &mut self.strategies {
+                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                            s.strategy.on_book(&token_id, &snap, now_ms);
+                        }
                     }
+                    self.near_miss.on_book(&token_id, &snap, now_ms);
+                    self.feed_klines(&token_id, &snap, now_ms);
+                } else {
+                    let mid = b.mid_price();
+                    for s in &mut self.strategies {
+                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                            s.strategy.on_book_mid(&token_id, mid, now_ms);
+                        }
+                    }
+                    self.feed_kline_price(&token_id, mid, now_ms);
                 }
-                self.near_miss.on_book(&token_id, &snap, now_ms);
-                self.feed_klines(&token_id, &snap, now_ms);
             }
             DataEvent::Spot {
                 asset,
@@ -1266,20 +1299,34 @@ impl Engine {
     /// 撤单（与 [`Engine::on_data`] 的返回语义相同）。
     pub fn on_data_books(&mut self, books: &[BatchBook], now_ms: i64) -> Vec<(String, Decimal)> {
         self.bump_inputs();
+        let need_snap = !self.near_miss.is_empty()
+            || self.strategies.iter().any(|s| {
+                (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_full_on_book_snapshot()
+            });
         for (token_id, bids, asks) in books {
             let b = match self.books.get_mut(token_id) {
                 Some(b) => b,
                 None => self.books.entry(token_id.clone()).or_default(),
             };
             b.apply_snapshot(bids, asks, now_ms);
-            let snap = b.snapshot(token_id);
-            for s in &mut self.strategies {
-                if s.enabled || !s.strategy.is_scripted() {
-                    s.strategy.on_book(token_id, &snap, now_ms);
+            if need_snap {
+                let snap = b.snapshot(token_id);
+                for s in &mut self.strategies {
+                    if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                        s.strategy.on_book(token_id, &snap, now_ms);
+                    }
                 }
+                self.near_miss.on_book(token_id, &snap, now_ms);
+                self.feed_klines(token_id, &snap, now_ms);
+            } else {
+                let mid = b.mid_price();
+                for s in &mut self.strategies {
+                    if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                        s.strategy.on_book_mid(token_id, mid, now_ms);
+                    }
+                }
+                self.feed_kline_price(token_id, mid, now_ms);
             }
-            self.near_miss.on_book(token_id, &snap, now_ms);
-            self.feed_klines(token_id, &snap, now_ms);
         }
         self.drain_breaks()
     }
@@ -1302,8 +1349,16 @@ impl Engine {
     /// E29: fold one price tick (book mid or spot print) into the aggregator
     /// and dispatch the bars it closed. Non-positive prices are skipped: an
     /// empty or one-sided book has no honest price to fold.
+    pub fn set_klines_enabled(&mut self, enabled: bool) {
+        self.klines_enabled = enabled;
+    }
+
+    pub fn any_strategy_needs_on_kline(&self) -> bool {
+        self.strategies.iter().any(|s| s.strategy.needs_on_kline())
+    }
+
     fn feed_kline_price(&mut self, symbol: &str, price: Decimal, ts_ms: i64) {
-        if price <= Decimal::ZERO {
+        if !self.klines_enabled || price <= Decimal::ZERO {
             return;
         }
         let closed = self.klines.on_trade(symbol, price, Decimal::ONE, ts_ms);
@@ -1540,11 +1595,9 @@ impl Engine {
         self.funnel.eval_cycles += 1;
         let mut active_called = 0u64;
         {
-            let fresh = |token: &str| {
-                fresh_book(&self.books, token, now_ms, self.cfg.max_orderbook_stale_ms)
-            };
-            // Per-bound-family ctx views, precomputed only when family bindings exist.
+            let max_stale_ms = self.cfg.max_orderbook_stale_ms;
             let global = self.cfg.scanner.round_duration_sec;
+            // Per-bound-family ctx views, precomputed only when family bindings exist.
             let mut family_views: HashMap<i64, (RoundTiming, Vec<crate::model::CryptoMarket>)> =
                 HashMap::new();
             if !self.strategy_families.is_empty() || !self.account_round_durations.is_empty() {
@@ -1567,6 +1620,141 @@ impl Engine {
                     family_views.insert(f, (clock, markets));
                 }
             }
+            // Build immutable SharedTickView once per tick before looping over strategies.
+            let build_books_view = |markets_slice: &[crate::model::CryptoMarket],
+                                    projected: &mut HashMap<
+                String,
+                (
+                    u64,
+                    String,
+                    std::sync::Arc<blitzkrieg_strategy_api::BookUpdate>,
+                ),
+            >,
+                                    books: &HashMap<String, LocalBook>|
+             -> Vec<(
+                std::sync::Arc<blitzkrieg_strategy_api::BookUpdate>,
+                bool,
+            )> {
+                if projected.len() > 256 {
+                    let live: HashSet<&str> = markets_slice
+                        .iter()
+                        .flat_map(|m| [m.up_token_id.as_str(), m.down_token_id.as_str()])
+                        .collect();
+                    projected.retain(|k, _| live.contains(k.as_str()));
+                }
+                let mut out = Vec::with_capacity(markets_slice.len() * 2);
+                for m in markets_slice {
+                    for token in [&m.up_token_id, &m.down_token_id] {
+                        let is_fresh = books.get(token).is_some_and(|b| {
+                            !b.is_empty()
+                                && (max_stale_ms <= 0 || now_ms - b.timestamp() <= max_stale_ms)
+                        });
+                        if is_fresh {
+                            let b = &books[token];
+                            let rev = b.revision();
+                            let cache_hit = projected
+                                .get(token)
+                                .is_some_and(|(r, a, _)| *r == rev && a == &m.asset);
+                            let arc = if cache_hit {
+                                std::sync::Arc::clone(&projected[token].2)
+                            } else {
+                                let arc =
+                                    std::sync::Arc::new(b.project_book_update(token, &m.asset));
+                                projected.insert(
+                                    token.clone(),
+                                    (rev, m.asset.clone(), std::sync::Arc::clone(&arc)),
+                                );
+                                arc
+                            };
+                            out.push((arc, true));
+                        } else {
+                            let arc = projected
+                                .get(token)
+                                .map(|(_, _, a)| std::sync::Arc::clone(a))
+                                .unwrap_or_else(|| {
+                                    std::sync::Arc::new(blitzkrieg_strategy_api::BookUpdate {
+                                        symbol: token.clone(),
+                                        asset: m.asset.clone(),
+                                        ..Default::default()
+                                    })
+                                });
+                            out.push((arc, false));
+                        }
+                    }
+                }
+                out
+            };
+            let to_markets_info = |markets_slice: &[crate::model::CryptoMarket]|
+             -> std::sync::Arc<[blitzkrieg_strategy_api::MarketInfo]> {
+                markets_slice
+                    .iter()
+                    .map(|m| blitzkrieg_strategy_api::MarketInfo {
+                        asset: m.asset.clone(),
+                        condition_id: m.condition_id.clone(),
+                        up_token: m.up_token_id.clone(),
+                        down_token: m.down_token_id.clone(),
+                        expires_at_ms: m.expires_at_ms,
+                        slot: m.round_slot,
+                        round_duration_sec: m.round_duration_sec,
+                        neg_risk: m.neg_risk,
+                        venue: m.venue.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .into()
+            };
+            let has_scripted = self
+                .strategies
+                .iter()
+                .any(|s| s.enabled && s.strategy.needs_shared_tick_view());
+            let markets_rev = self.scanner.markets_rev();
+            let default_shared = if has_scripted {
+                let default_markets_info = match &self.cached_markets_info {
+                    Some((rev, arc)) if *rev == markets_rev => std::sync::Arc::clone(arc),
+                    _ => {
+                        let arc = to_markets_info(self.scanner.markets());
+                        self.cached_markets_info = Some((markets_rev, std::sync::Arc::clone(&arc)));
+                        arc
+                    }
+                };
+                Some(crate::strategies::SharedTickView {
+                    books: build_books_view(
+                        self.scanner.markets(),
+                        &mut self.projected_books,
+                        &self.books,
+                    ),
+                    markets_info: default_markets_info,
+                })
+            } else {
+                None
+            };
+            let family_shared: HashMap<i64, crate::strategies::SharedTickView> = if has_scripted {
+                family_views
+                    .iter()
+                    .map(|(f, (_, mkts))| {
+                        (
+                            *f,
+                            crate::strategies::SharedTickView {
+                                books: build_books_view(
+                                    mkts,
+                                    &mut self.projected_books,
+                                    &self.books,
+                                ),
+                                markets_info: to_markets_info(mkts),
+                            },
+                        )
+                    })
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+            let fresh = |token: &str| fresh_book(&self.books, token, now_ms, max_stale_ms);
+            let book_summary = |token: &str| {
+                let b = self.books.get(token)?;
+                if b.is_empty() || (max_stale_ms > 0 && now_ms - b.timestamp() > max_stale_ms) {
+                    return None;
+                }
+                Some(b.book_summary(true))
+            };
             // Reusable scratch buffers across strategies so per-scope filtering
             // avoids repeated heap allocations on every evaluation cycle.
             let mut held_buf: Vec<HeldPosition> = Vec::new();
@@ -1607,18 +1795,26 @@ impl Engine {
                                 .cloned(),
                         );
                     }
-                    let (slot, tleft, markets_ref) = if leg_accounts.is_some() {
+                    let (slot, tleft, markets_ref, shared_ref) = if leg_accounts.is_some() {
                         match self
                             .arb_leg_config
                             .as_ref()
                             .and_then(|c| c.round_duration_sec)
                             .filter(|d| *d > 0)
-                            .and_then(|f| family_views.get(&f))
+                            .and_then(|f| family_views.get(&f).map(|v| (f, v)))
                         {
-                            Some((clock, markets)) => {
-                                (clock.slot, clock.time_left_sec, &markets[..])
-                            }
-                            None => (round.slot, round.time_left_sec, self.scanner.markets()),
+                            Some((f, (clock, markets))) => (
+                                clock.slot,
+                                clock.time_left_sec,
+                                &markets[..],
+                                family_shared.get(&f).or(default_shared.as_ref()),
+                            ),
+                            None => (
+                                round.slot,
+                                round.time_left_sec,
+                                self.scanner.markets(),
+                                default_shared.as_ref(),
+                            ),
                         }
                     } else {
                         match Engine::instance_round_family_sec(
@@ -1626,18 +1822,30 @@ impl Engine {
                             self.arb_leg_config.as_ref(),
                             s,
                         )
-                        .and_then(|f| family_views.get(&f))
+                        .and_then(|f| family_views.get(&f).map(|v| (f, v)))
                         {
-                            Some((clock, markets)) => {
-                                (clock.slot, clock.time_left_sec, &markets[..])
-                            }
-                            None => (round.slot, round.time_left_sec, self.scanner.markets()),
+                            Some((f, (clock, markets))) => (
+                                clock.slot,
+                                clock.time_left_sec,
+                                &markets[..],
+                                family_shared.get(&f).or(default_shared.as_ref()),
+                            ),
+                            None => (
+                                round.slot,
+                                round.time_left_sec,
+                                self.scanner.markets(),
+                                default_shared.as_ref(),
+                            ),
                         }
                     };
-                    let ctx = StrategyCtx::new(markets_ref, slot, tleft, now_ms, &fresh)
+                    let mut ctx = StrategyCtx::new(markets_ref, slot, tleft, now_ms, &fresh)
+                        .with_book_summary(&book_summary)
                         .with_positions(&held_buf)
                         .with_unified_events(&unified_snapshot)
                         .with_pair_views(&pair_buf);
+                    if let Some(sv) = shared_ref {
+                        ctx = ctx.with_shared_view(sv);
+                    }
                     let strat_cands = s.strategy.find_candidates(&ctx);
                     let strat_exits = s.strategy.take_exit_intents();
                     if s.route_admitted && !s.wait_next_round {

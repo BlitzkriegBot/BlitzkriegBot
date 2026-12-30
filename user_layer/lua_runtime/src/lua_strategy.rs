@@ -15,18 +15,32 @@
 //! host-side and the poison handle's one-shot alert is what the core turns
 //! into a single RISK_ALERT naming this strategy (§6.3).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use blitzkrieg_strategy_api::{
     BookUpdate, Break, Entry, EntryPairDecl, Exit, FreshBook, HoldingView, Intents, Kline,
-    LuaEntryPoint, ParamBag, RoundContext, RoundInfo, SafeStrategy, StrategyMode,
+    LuaEntryPoint, MarketInfo, ParamBag, RoundContext, RoundInfo, SafeStrategy, StrategyMode,
 };
 use mlua::Value;
 
 use crate::bk_api::{
-    BkState, book_to_lua, holding_to_lua, install_bk, interval_name, kline_to_lua, round_to_lua,
+    BkState, PairViewRow, UnifiedEventView, book_to_lua, holding_to_lua, install_bk, interval_name,
+    kline_to_lua, round_to_lua,
 };
 use crate::sandbox::LuaSandbox;
+
+/// One tick input for `LuaStrategy::evaluate_shared` / `evaluate_batch`.
+#[derive(Debug, Clone)]
+pub struct SharedBatchTick {
+    pub round: RoundInfo,
+    pub markets: Arc<[MarketInfo]>,
+    pub books: Vec<(Arc<BookUpdate>, bool)>,
+    pub holdings: Vec<HoldingView>,
+    pub unified: Option<Vec<UnifiedEventView>>,
+    pub pairs: Option<Vec<PairViewRow>>,
+    pub params_update: Option<HashMap<String, String>>,
+}
 
 /// Observable sandbox health: what `strategy.list` diagnostics surface and
 /// what the core adapter logs on transitions (it owns `tracing`; this crate
@@ -63,11 +77,18 @@ pub struct LuaStrategy {
     /// same output on every tick between two input changes.
     reads_wall_clock: bool,
     /// Cached presence of optional Lua entry points so hot-path callers
-    /// (`on_book`/`on_round`/`on_kline`) skip globals lookups and book string
-    /// marshalling when the script never defined the callback.
+    /// skip globals lookups and book string marshalling when absent or empty.
     has_on_book: bool,
     has_on_round: bool,
     has_on_kline: bool,
+    /// Cached Lua registry handles for entry points (eliminates per-tick
+    /// global table string hashing on hot paths).
+    eval_key: mlua::RegistryKey,
+    on_book_key: Option<mlua::RegistryKey>,
+    on_round_key: Option<mlua::RegistryKey>,
+    on_kline_key: Option<mlua::RegistryKey>,
+    thesis_death_key: Option<mlua::RegistryKey>,
+    thesis_death_enable: bool,
     /// Opt-in nanosecond timing accumulators for offline backtest profiling.
     timing_enabled: bool,
     on_book_vm_ns: u64,
@@ -100,6 +121,65 @@ impl std::fmt::Debug for LuaStrategy {
     }
 }
 
+/// Conservative check for a syntactically empty global Lua callback such as
+/// `function bk_on_book(_update) end`. Returns `true` only when the symbol is
+/// referenced exactly once in `code` (so it cannot be reassigned dynamically)
+/// and the source span reported by Lua contains only the header and `end`.
+fn is_noop_lua_callback(code: &str, fn_name: &str, func: &mlua::Function) -> bool {
+    if code.matches(fn_name).count() != 1 {
+        return false;
+    }
+    let info = func.info();
+    let (Some(start_line), Some(end_line)) = (info.line_defined, info.last_line_defined) else {
+        return false;
+    };
+    if start_line == 0 || end_line < start_line {
+        return false;
+    }
+    let lines: Vec<&str> = code.lines().collect();
+    if end_line > lines.len() {
+        return false;
+    }
+    let mut cleaned = String::new();
+    for line in &lines[(start_line - 1)..end_line] {
+        if line.contains("--[[") || line.contains('\'') || line.contains('"') {
+            return false;
+        }
+        let body = match line.find("--") {
+            Some(idx) => &line[..idx],
+            None => line,
+        };
+        cleaned.push_str(body);
+        cleaned.push(' ');
+    }
+    let rest = cleaned.trim();
+    let Some(rest) = rest.strip_prefix("function") else {
+        return false;
+    };
+    if !rest.starts_with(char::is_whitespace) {
+        return false;
+    }
+    let rest = rest.trim_start();
+    let Some(rest) = rest.strip_prefix(fn_name) else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let Some(rest) = rest.strip_prefix('(') else {
+        return false;
+    };
+    let Some(close_idx) = rest.find(')') else {
+        return false;
+    };
+    let params = &rest[..close_idx];
+    if !params
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ',' | '.' | ' ' | '\t'))
+    {
+        return false;
+    }
+    rest[(close_idx + 1)..].trim() == "end"
+}
+
 impl LuaStrategy {
     /// Build from a validated package. `code` is the entry file's text; the
     /// caller (the core-side loader) has already checked the manifest, the
@@ -118,27 +198,47 @@ impl LuaStrategy {
         sandbox
             .load(code, &name)
             .map_err(|e| format!("entry script failed to load: {}", e.message()))?;
-        let evaluate = sandbox
+        let evaluate_fn = sandbox
             .global_function("bk_evaluate")
-            .map_err(|e| format!("globals unreadable: {e}"))?;
-        if evaluate.is_none() {
-            return Err("required entry point `bk_evaluate` is not defined".into());
-        }
-        let has_on_book = sandbox
+            .map_err(|e| format!("globals unreadable: {e}"))?
+            .ok_or_else(|| "required entry point `bk_evaluate` is not defined".to_string())?;
+        let eval_key = sandbox
+            .lua()
+            .create_registry_value(evaluate_fn)
+            .map_err(|e| format!("failed to cache bk_evaluate: {e}"))?;
+        let on_book_fn = sandbox
             .global_function("bk_on_book")
             .ok()
             .flatten()
-            .is_some();
-        let has_on_round = sandbox
+            .filter(|f| !is_noop_lua_callback(code, "bk_on_book", f));
+        let has_on_book = on_book_fn.is_some();
+        let on_book_key = on_book_fn.and_then(|f| sandbox.lua().create_registry_value(f).ok());
+        let on_round_fn = sandbox
             .global_function("bk_on_round")
             .ok()
             .flatten()
-            .is_some();
-        let has_on_kline = sandbox
+            .filter(|f| !is_noop_lua_callback(code, "bk_on_round", f));
+        let has_on_round = on_round_fn.is_some();
+        let on_round_key = on_round_fn.and_then(|f| sandbox.lua().create_registry_value(f).ok());
+        let on_kline_fn = sandbox
             .global_function("bk_on_kline")
             .ok()
             .flatten()
-            .is_some();
+            .filter(|f| !is_noop_lua_callback(code, "bk_on_kline", f));
+        let has_on_kline = on_kline_fn.is_some();
+        let on_kline_key = on_kline_fn.and_then(|f| sandbox.lua().create_registry_value(f).ok());
+        let thesis_death_key = sandbox
+            .global_function(LuaEntryPoint::ThesisDeath.global_name())
+            .ok()
+            .flatten()
+            .and_then(|f| sandbox.lua().create_registry_value(f).ok());
+        let thesis_death_enable = matches!(
+            sandbox
+                .lua()
+                .globals()
+                .raw_get::<Value>("BK_THESIS_DEATH_ENABLE"),
+            Ok(Value::Boolean(true))
+        );
         Ok(Self {
             name,
             version,
@@ -150,6 +250,12 @@ impl LuaStrategy {
             has_on_book,
             has_on_round,
             has_on_kline,
+            eval_key,
+            on_book_key,
+            on_round_key,
+            on_kline_key,
+            thesis_death_key,
+            thesis_death_enable,
             timing_enabled: false,
             on_book_vm_ns: 0,
             on_book_calls: 0,
@@ -294,7 +400,110 @@ impl LuaStrategy {
         }
     }
 
+    /// Execute the cached `bk_evaluate` closure and accumulate optional timings.
+    fn run_cached_evaluate(&mut self) -> Intents {
+        let eval_t0 = self.timing_enabled.then(std::time::Instant::now);
+        let mut parse_ns = 0u64;
+        let Ok(f) = self
+            .sandbox
+            .lua()
+            .registry_value::<mlua::Function>(&self.eval_key)
+        else {
+            self.note_err("bk_evaluate is not defined", false);
+            return Intents::none();
+        };
+        let intents = match self.sandbox.invoke("bk_evaluate", |_| f.call::<Value>(())) {
+            Ok(v) => {
+                self.note_ok();
+                self.note_rejects(&v);
+                let pt0 = self.timing_enabled.then(std::time::Instant::now);
+                let (intents, parse_err) = parse_intents(&v, self.name());
+                if let Some(ps) = pt0 {
+                    parse_ns = ps.elapsed().as_nanos() as u64;
+                }
+                if let Some(err) = parse_err {
+                    self.note_err(&err, false);
+                }
+                intents
+            }
+            Err(e) => {
+                self.note_err(e.message(), e.is_poison());
+                Intents::none()
+            }
+        };
+        if let Some(start) = eval_t0 {
+            let total_ns = start.elapsed().as_nanos() as u64;
+            self.eval_vm_ns = self
+                .eval_vm_ns
+                .saturating_add(total_ns.saturating_sub(parse_ns));
+            self.parse_intents_ns = self.parse_intents_ns.saturating_add(parse_ns);
+        }
+        intents
+    }
+
+    /// Single-lock evaluation path for shared `Arc<BookUpdate>` / `Arc<[MarketInfo]>`
+    /// tick views. Acquires `self.state` once to update round, markets, books,
+    /// holdings, and optional unified/pair/params payloads with zero String clones
+    /// for unchanged books or markets.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_shared(
+        &mut self,
+        round: RoundInfo,
+        markets: Arc<[MarketInfo]>,
+        books: &[(Arc<BookUpdate>, bool)],
+        holdings: &[HoldingView],
+        unified: Option<Vec<UnifiedEventView>>,
+        pairs: Option<Vec<PairViewRow>>,
+        params_update: Option<HashMap<String, String>>,
+    ) -> Intents {
+        {
+            let mut st = match self.state.lock() {
+                Ok(st) => st,
+                Err(_) => return Intents::none(),
+            };
+            st.note_round(round.slot, round.time_left_sec, round.now_ms);
+            st.set_markets_arc(markets);
+            for (book, fresh) in books {
+                st.put_book_arc(Arc::clone(book), Some(*fresh));
+            }
+            st.set_holdings_slice(holdings);
+            if let Some(u) = unified {
+                st.unified_events = u;
+            }
+            if let Some(p) = pairs {
+                st.pair_views = p;
+            }
+            if let Some(bag) = params_update {
+                st.set_params(bag);
+            }
+        }
+        let mut intents = self.run_cached_evaluate();
+        self.force_thesis_death_exits(&mut intents);
+        intents
+    }
+
+    /// Dedicated backtest batch evaluation helper: executes a sequence of ticks
+    /// identically to calling [`Self::evaluate_shared`] one by one while keeping
+    /// the call path hot and localized inside one Rust↔Lua frame.
+    pub fn evaluate_batch(&mut self, ticks: &[SharedBatchTick]) -> Vec<Intents> {
+        let mut out = Vec::with_capacity(ticks.len());
+        for tick in ticks {
+            let intents = self.evaluate_shared(
+                tick.round,
+                Arc::clone(&tick.markets),
+                &tick.books,
+                &tick.holdings,
+                tick.unified.clone(),
+                tick.pairs.clone(),
+                tick.params_update.clone(),
+            );
+            out.push(intents);
+        }
+        out
+    }
+
     /// Fetch an optional entry point; `None` (absent) is a clean no-op skip.
+    #[allow(dead_code)]
     fn optional_entry(&self, name: &str) -> Option<mlua::Function> {
         self.sandbox.global_function(name).ok().flatten()
     }
@@ -327,7 +536,12 @@ impl LuaStrategy {
     ///     declare per the template in `docs/thesis_death.md`).
     fn force_thesis_death_exits(&mut self, intents: &mut Intents) {
         let (holdings, markets, now_ms, round) = match self.state.lock() {
-            Ok(st) => (st.holdings.clone(), st.markets.clone(), st.now_ms, st.round),
+            Ok(st) => {
+                if st.holdings.is_empty() {
+                    return;
+                }
+                (st.holdings.clone(), st.markets.clone(), st.now_ms, st.round)
+            }
             Err(_) => return,
         };
         if holdings.is_empty() {
@@ -338,20 +552,14 @@ impl LuaStrategy {
         } else {
             round.map(|(_, _, ts)| ts).unwrap_or(0)
         };
-        // Declaration lookup, once per cycle: the package's own predicate
-        // wins; the boolean global opts into the stdlib default; neither
-        // declared = nothing to enforce.
-        let predicate = self.optional_entry(LuaEntryPoint::ThesisDeath.global_name());
+        let predicate = self
+            .thesis_death_key
+            .as_ref()
+            .and_then(|k| self.sandbox.lua().registry_value::<mlua::Function>(k).ok());
         let default_enabled = if predicate.is_some() {
             false
         } else {
-            matches!(
-                self.sandbox
-                    .lua()
-                    .globals()
-                    .raw_get::<Value>("BK_THESIS_DEATH_ENABLE"),
-                Ok(Value::Boolean(true))
-            )
+            self.thesis_death_enable
         };
         if predicate.is_none() && !default_enabled {
             return;
@@ -453,7 +661,10 @@ impl SafeStrategy for LuaStrategy {
         if !self.has_on_book {
             return;
         }
-        let Some(f) = self.optional_entry("bk_on_book") else {
+        let Some(ref key) = self.on_book_key else {
+            return;
+        };
+        let Ok(f) = self.sandbox.lua().registry_value::<mlua::Function>(key) else {
             return;
         };
         let t0 = self.timing_enabled.then(std::time::Instant::now);
@@ -484,11 +695,8 @@ impl SafeStrategy for LuaStrategy {
     }
 
     fn on_holdings(&mut self, holdings: &[HoldingView]) {
-        // Mirror of `on_eval_books`: overwrite the snapshot so `bk.holdings()`
-        // is authoritative for THIS evaluation cycle. Data-only — there is no
-        // Lua entry point for this hook (a position change is not a signal).
         if let Ok(mut st) = self.state.lock() {
-            st.holdings = holdings.to_vec();
+            st.set_holdings_slice(holdings);
         }
     }
 
@@ -501,7 +709,10 @@ impl SafeStrategy for LuaStrategy {
         if !self.has_on_round {
             return;
         }
-        let Some(f) = self.optional_entry("bk_on_round") else {
+        let Some(ref key) = self.on_round_key else {
+            return;
+        };
+        let Ok(f) = self.sandbox.lua().registry_value::<mlua::Function>(key) else {
             return;
         };
         match self.sandbox.invoke("bk_on_round", |lua| {
@@ -527,7 +738,10 @@ impl SafeStrategy for LuaStrategy {
         if !self.has_on_kline {
             return;
         }
-        let Some(f) = self.optional_entry("bk_on_kline") else {
+        let Some(ref key) = self.on_kline_key else {
+            return;
+        };
+        let Ok(f) = self.sandbox.lua().registry_value::<mlua::Function>(key) else {
             return;
         };
         match self.sandbox.invoke("bk_on_kline", |lua| {
@@ -548,53 +762,18 @@ impl SafeStrategy for LuaStrategy {
             // note_round (not a bare set): the #961 round-duration seed rides
             // the same update (slot change wipes it, a wider clock re-seeds).
             st.note_round(ctx.round.slot, ctx.round.time_left_sec, ctx.round.now_ms);
-            st.markets = ctx.markets.clone();
+            st.set_markets_arc(Arc::from(ctx.markets.as_slice()));
         }
-        let eval_t0 = self.timing_enabled.then(std::time::Instant::now);
-        let mut parse_ns = 0u64;
-        let mut intents = match self.optional_entry("bk_evaluate") {
-            None => {
-                // Checked at build; unreachable unless the strategy overwrote
-                // the global — which only harms itself.
-                self.note_err("bk_evaluate is not defined", false);
-                Intents::none()
-            }
-            Some(f) => match self.sandbox.invoke("bk_evaluate", |_| f.call::<Value>(())) {
-                Ok(v) => {
-                    self.note_ok();
-                    self.note_rejects(&v);
-                    let pt0 = self.timing_enabled.then(std::time::Instant::now);
-                    let (intents, parse_err) = parse_intents(&v, self.name());
-                    if let Some(ps) = pt0 {
-                        parse_ns = ps.elapsed().as_nanos() as u64;
-                    }
-                    if let Some(err) = parse_err {
-                        self.note_err(&err, false);
-                    }
-                    intents
-                }
-                Err(e) => {
-                    self.note_err(e.message(), e.is_poison());
-                    Intents::none()
-                }
-            },
-        };
+        let mut intents = self.run_cached_evaluate();
         // Forced thesis-death scan runs AFTER `bk_evaluate` — and also when it
         // errored: a buggy evaluate must not buy a position a way to hold.
         self.force_thesis_death_exits(&mut intents);
-        if let Some(start) = eval_t0 {
-            let total_ns = start.elapsed().as_nanos() as u64;
-            self.eval_vm_ns = self
-                .eval_vm_ns
-                .saturating_add(total_ns.saturating_sub(parse_ns));
-            self.parse_intents_ns = self.parse_intents_ns.saturating_add(parse_ns);
-        }
         intents
     }
 
     fn on_params(&mut self, params: &ParamBag) -> bool {
         if let Ok(mut st) = self.state.lock() {
-            st.params = params.0.clone();
+            st.set_params(params.0.clone());
         }
         true
     }
@@ -1271,5 +1450,170 @@ mod tests {
             "rolled-over holding from earlier slot must not trigger thesis_death_exit: {:?}",
             intents2.exits
         );
+    }
+
+    #[test]
+    fn noop_callback_detection_skips_empty_callbacks_and_keeps_nonempty() {
+        let empty_one_line = LuaStrategy::build(
+            "noop_one_line".into(),
+            "0.1.0".into(),
+            vec![],
+            "function bk_on_book(_u) end\nfunction bk_evaluate() return {} end",
+        )
+        .expect("build");
+        assert!(!empty_one_line.has_on_book());
+
+        let empty_multiline = LuaStrategy::build(
+            "noop_multiline".into(),
+            "0.1.0".into(),
+            vec![],
+            "function bk_on_book(_u)\n  -- intentionally empty\nend\nfunction bk_evaluate() return {} end",
+        )
+        .expect("build");
+        assert!(!empty_multiline.has_on_book());
+
+        let non_empty = LuaStrategy::build(
+            "nonempty_cb".into(),
+            "0.1.0".into(),
+            vec![],
+            "local n = 0\nfunction bk_on_book(_u)\n  n = n + 1\nend\nfunction bk_evaluate() return {} end",
+        )
+        .expect("build");
+        assert!(non_empty.has_on_book());
+    }
+
+    #[test]
+    fn bytecode_cache_hit_preserves_behavior_and_line_numbers() {
+        let code = "function bk_on_book(_u) end\nfunction bk_evaluate()\n  return { entries = { { token = 't1', price = '0.55', reason = 'ok' } } }\nend";
+        let mut s1 = LuaStrategy::build(
+            "cache_test_strat_unique".into(),
+            "0.1.0".into(),
+            vec![],
+            code,
+        )
+        .expect("build");
+        assert!(crate::sandbox::bytecode_cache_contains(
+            "cache_test_strat_unique",
+            code
+        ));
+        assert!(!s1.has_on_book());
+
+        // Second build hits the process-wide cache deterministically even under
+        // parallel test execution.
+        let mut s2 = LuaStrategy::build(
+            "cache_test_strat_unique".into(),
+            "0.1.0".into(),
+            vec![],
+            code,
+        )
+        .expect("build");
+        assert!(crate::sandbox::bytecode_cache_contains(
+            "cache_test_strat_unique",
+            code
+        ));
+        assert!(
+            !s2.has_on_book(),
+            "cached bytecode must preserve line info for noop detection"
+        );
+
+        let ctx = RoundContext {
+            round: RoundInfo {
+                slot: 1,
+                time_left_sec: 120,
+                now_ms: 1000,
+            },
+            markets: vec![],
+        };
+        let i1 = s1.evaluate(&ctx);
+        let i2 = s2.evaluate(&ctx);
+        assert_eq!(i1.entries.len(), 1);
+        assert_eq!(i1.entries.len(), i2.entries.len());
+        assert_eq!(i1.entries[0].token, i2.entries[0].token);
+        assert_eq!(i1.entries[0].price, i2.entries[0].price);
+        assert_eq!(i1.entries[0].reason, i2.entries[0].reason);
+    }
+
+    #[test]
+    fn evaluate_batch_matches_tick_by_tick_evaluate_shared() {
+        let code = "local seq = 0\nfunction bk_evaluate()\n  seq = seq + 1\n  local r = bk.round()\n  if seq == 2 then\n    return { entries = { { token = 'tok_a', price = '0.62', reason = 'r' .. tostring(r.slot) } } }\n  end\n  return {}\nend";
+        let mut s_shared =
+            LuaStrategy::build("batch_parity_test".into(), "0.1.0".into(), vec![], code)
+                .expect("build");
+        let mut s_batch =
+            LuaStrategy::build("batch_parity_test".into(), "0.1.0".into(), vec![], code)
+                .expect("build");
+        let markets: Arc<[blitzkrieg_strategy_api::MarketInfo]> = Arc::from([]);
+        let book_a = Arc::new(BookUpdate {
+            symbol: "tok_a".into(),
+            asset: "BTC".into(),
+            best_bid: Some("0.60".into()),
+            best_ask: Some("0.62".into()),
+            mid: Some("0.61".into()),
+            timestamp_ms: 1000,
+            ..Default::default()
+        });
+        let ticks = vec![
+            SharedBatchTick {
+                round: RoundInfo {
+                    slot: 10,
+                    time_left_sec: 200,
+                    now_ms: 1000,
+                },
+                markets: Arc::clone(&markets),
+                books: vec![(Arc::clone(&book_a), true)],
+                holdings: vec![],
+                unified: None,
+                pairs: None,
+                params_update: None,
+            },
+            SharedBatchTick {
+                round: RoundInfo {
+                    slot: 10,
+                    time_left_sec: 199,
+                    now_ms: 2000,
+                },
+                markets: Arc::clone(&markets),
+                books: vec![(Arc::clone(&book_a), true)],
+                holdings: vec![],
+                unified: None,
+                pairs: None,
+                params_update: None,
+            },
+            SharedBatchTick {
+                round: RoundInfo {
+                    slot: 11,
+                    time_left_sec: 299,
+                    now_ms: 3000,
+                },
+                markets: Arc::clone(&markets),
+                books: vec![(Arc::clone(&book_a), true)],
+                holdings: vec![],
+                unified: None,
+                pairs: None,
+                params_update: None,
+            },
+        ];
+
+        let batch_out = s_batch.evaluate_batch(&ticks);
+        assert_eq!(batch_out.len(), ticks.len());
+        for (tick, got_batch) in ticks.iter().zip(batch_out.iter()) {
+            let got_shared = s_shared.evaluate_shared(
+                tick.round,
+                Arc::clone(&tick.markets),
+                &tick.books,
+                &tick.holdings,
+                tick.unified.clone(),
+                tick.pairs.clone(),
+                tick.params_update.clone(),
+            );
+            assert_eq!(got_batch.entries.len(), got_shared.entries.len());
+            assert_eq!(got_batch.exits.len(), got_shared.exits.len());
+            assert_eq!(got_batch.breaks.len(), got_shared.breaks.len());
+            for (a, b) in got_batch.entries.iter().zip(got_shared.entries.iter()) {
+                assert_eq!(a.token, b.token);
+                assert_eq!(a.price, b.price);
+                assert_eq!(a.reason, b.reason);
+            }
+        }
     }
 }

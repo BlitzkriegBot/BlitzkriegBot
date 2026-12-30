@@ -17,6 +17,7 @@
 //! plugins and the core already share), so any crate in the graph may take
 //! it without forming a cycle.
 
+pub mod bkbin;
 pub mod events;
 pub mod market;
 pub mod replay;
@@ -24,10 +25,17 @@ pub mod replay;
 /// `Side` is a `blitzkrieg-market-api` type (one definition for core and
 /// plugins); re-exported so consumers of the stream contract — the kernel and
 /// the offline puller — name it from the same leaf they get `DataEvent` from.
+pub use bkbin::{
+    BKBIN_MAGIC, BkBinConvertStats, BkBinSource, BkBinWriter, PrefetchSource,
+    convert_jsonl_to_bkbin, is_bkbin_file,
+};
 pub use blitzkrieg_market_api::Side;
-pub use events::{BatchBook, CashflowKind, DataEvent, event_at_ms, event_from_json, event_to_json};
+pub use events::{
+    BatchBook, CashflowKind, DataEvent, event_at_ms, event_from_json, event_from_json_str,
+    event_to_json,
+};
 pub use market::CryptoMarket;
 pub use replay::{
     DataSource, ReplaySource, SegmentSource, SourceStats, TimedEvent, open_replay, open_replay_all,
-    resolve_segment_paths,
+    open_replay_auto, resolve_segment_paths,
 };

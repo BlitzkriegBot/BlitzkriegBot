@@ -216,9 +216,19 @@ impl TickHealth {
     pub fn note_tick(&mut self, token: &str, venue: &str, now_ms: i64) {
         self.window_ticks += 1;
         self.note_any_data(now_ms);
-        self.per_token
-            .insert(token.to_string(), (venue.to_string(), now_ms));
-        self.broken.remove(token); // 恢复 → 重新武装
+        if let Some((v, ts)) = self.per_token.get_mut(token) {
+            if v.as_str() != venue {
+                v.clear();
+                v.push_str(venue);
+            }
+            *ts = now_ms;
+        } else {
+            self.per_token
+                .insert(token.to_string(), (venue.to_string(), now_ms));
+        }
+        if !self.broken.is_empty() {
+            self.broken.remove(token); // 恢复 → 重新武装
+        }
     }
 
     /// 任一数据事件（spot/round 也算）到场的时刻——首个汇总窗口起点。

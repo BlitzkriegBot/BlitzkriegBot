@@ -217,35 +217,37 @@ impl Core {
                 self.spot_panic_guard.last_reason(),
                 now_ms,
             );
-            let hedge_open: Vec<_> = self
-                .positions
-                .open_positions()
-                .iter()
-                .filter(|p| crate::position::is_hedge_strategy(&p.strategy))
-                .collect();
             let mut aged_unpaired = 0usize;
             let mut near_force_hedge = 0usize;
-            for p in &hedge_open {
-                let has_counterpart = hedge_open.iter().any(|other| {
-                    other.account_id == p.account_id
-                        && other.condition_id == p.condition_id
-                        && other.direction != p.direction
-                        && other.shares > Decimal::ZERO
-                });
-                if !has_counterpart && p.shares > Decimal::ZERO {
-                    if now_ms.saturating_sub(p.entered_at_ms) >= 15_000 {
-                        aged_unpaired += 1;
-                    }
-                    let near = self
-                        .books
-                        .get(&p.token_id)
-                        .and_then(|b| b.best_bid())
-                        .is_some_and(|px| {
-                            px <= self.hedge_config.force_hedge_leg_price
-                                + rust_decimal_macros::dec!(0.08)
-                        });
-                    if near {
-                        near_force_hedge += 1;
+            if !self.positions.open_positions().is_empty() {
+                let hedge_open: Vec<_> = self
+                    .positions
+                    .open_positions()
+                    .iter()
+                    .filter(|p| crate::position::is_hedge_strategy(&p.strategy))
+                    .collect();
+                for p in &hedge_open {
+                    let has_counterpart = hedge_open.iter().any(|other| {
+                        other.account_id == p.account_id
+                            && other.condition_id == p.condition_id
+                            && other.direction != p.direction
+                            && other.shares > Decimal::ZERO
+                    });
+                    if !has_counterpart && p.shares > Decimal::ZERO {
+                        if now_ms.saturating_sub(p.entered_at_ms) >= 15_000 {
+                            aged_unpaired += 1;
+                        }
+                        let near = self
+                            .books
+                            .get(&p.token_id)
+                            .and_then(|b| b.best_bid())
+                            .is_some_and(|px| {
+                                px <= self.hedge_config.force_hedge_leg_price
+                                    + rust_decimal_macros::dec!(0.08)
+                            });
+                        if near {
+                            near_force_hedge += 1;
+                        }
                     }
                 }
             }
@@ -373,7 +375,10 @@ impl Core {
             // market stress AGAINST this leg (never triggered by unpaired-only
             // self-feedback or favorable moves), immediately retire any resting
             // opposite Maker and cross as Taker instead of dragging to 0.20/0.80.
-            if self.hedge_config.enabled && self.hedge_config.regime_gate_enabled {
+            if self.hedge_config.enabled
+                && self.hedge_config.regime_gate_enabled
+                && !self.positions.open_positions().is_empty()
+            {
                 const EARLY_RESCUE_MIN_AGE_MS: i64 = 10_000;
                 const EARLY_RESCUE_MAX_BOOK_AGE_MS: i64 = 5_000;
                 let adverse_threshold = rust_decimal_macros::dec!(0.08);
@@ -684,9 +689,11 @@ impl Core {
         }
 
         // Retry buffered fills (orders registered since the event arrived).
-        let pending = self.ome.drain_pending(now_ms)?;
-        for outcome in pending {
-            self.report_fill_outcome(outcome, now_ms);
+        if self.ome.pending_unknown_count() > 0 {
+            let pending = self.ome.drain_pending(now_ms)?;
+            for outcome in pending {
+                self.report_fill_outcome(outcome, now_ms);
+            }
         }
 
         // Settlement (issue #175): a position past its market's expiry has to

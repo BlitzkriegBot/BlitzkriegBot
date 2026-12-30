@@ -4,6 +4,7 @@
 //! so callback arguments and the read-only surface cannot drift.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use blitzkrieg_strategy_api::{
     BookUpdate, HoldingView, Kline, KlineInterval, MarketInfo, RoundInfo,
@@ -118,25 +119,34 @@ pub fn vwap_for_size(ladder: &[(String, String)], target: Decimal) -> Option<Vwa
 /// closures read on the same thread inside the VM call — no contention in
 /// practice, and a poisoned mutex is impossible without a panic in the
 /// adapter itself.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct BkState {
     pub now_ms: i64,
     /// `(slot, time_left_sec, now_ms)` of the live round, if any.
     pub round: Option<(i64, i64, i64)>,
-    pub markets: Vec<MarketInfo>,
+    pub markets: Arc<[MarketInfo]>,
     /// Last book per symbol (`on_book` pushes; `on_eval_books` overwrites with
-    /// the freshness verdict attached).
-    pub books: HashMap<String, BookUpdate>,
+    /// the freshness verdict attached). Stored behind `Arc` so shared tick
+    /// views across strategies pass pointers with zero string cloning.
+    pub books: HashMap<String, Arc<BookUpdate>>,
+    /// Monotonic revision per symbol bumped whenever `books[sym]` or `fresh[sym]`
+    /// changes — powers O(1) cache hits in `bk.book(symbol)`.
+    pub book_ver: HashMap<String, u64>,
+    pub book_ver_seq: u64,
     /// Freshness verdict per symbol, from the eval-books gate (`None` = not
     /// part of this evaluation).
     pub fresh: HashMap<String, bool>,
     /// This strategy's hot parameters (host config + shadow-evolution bag).
     pub params: HashMap<String, String>,
+    /// Monotonic revision bumped by `set_params` for O(1) `bk.params()` hits.
+    pub params_ver: u64,
     /// THIS strategy's open positions as of the start of this evaluation
     /// cycle (`bk.holdings()`), pushed by the adapter from the ctx's view.
     /// Empty until a host pushes one — `bk.holdings()` honestly returns an
     /// empty table, never another package's book.
     pub holdings: Vec<HoldingView>,
+    /// Monotonic revision bumped by `set_holdings` for O(1) `bk.holdings()` hits.
+    pub holdings_ver: u64,
     /// The active taker-fee schedule, as plain data (lua_runtime must not
     /// depend on the core): `name/rate/exponent` strings. `None` = no schedule
     /// in force — `bk.fees()` returns nil and a strategy that prices fees
@@ -157,24 +167,58 @@ pub struct BkState {
     /// `bk.spot_info().fresh == false`) so a dead spot feed cannot fool a
     /// live strategy. `None` keeps legacy/offline replay behaviour.
     pub spot_freshness_max_ms: Option<i64>,
-    /// #427: the confirmed cross-venue mappings (`bk.unified_events()`),
-    /// pushed by the adapter from the ctx's view. Empty until a host pushes
-    /// one — single-venue deployments answer an empty table, never an error.
+    /// Confirmed cross-venue mappings (`bk.unified_events()`), pushed by the
+    /// adapter from the ctx's view. Empty until a host pushes one.
     pub unified_events: Vec<UnifiedEventView>,
-    /// RFC 568 阶段一：THIS strategy's pair-book views (`bk.arb.pairs()`),
-    /// pushed by the adapter from the ctx's view（owner 过滤已在内核侧做完
-    /// —— 跨策略/跨账户不可见）。Empty until a host pushes one —— 策略读
-    /// 不到配对簿时按「无登记」处理，绝不视为错误。最终一致读数（允许滞
-    /// 后一拍，RFC 568 附注 2）。
+    /// Strategy pair-book views (`bk.arb.pairs()`), pushed by the adapter from
+    /// the ctx's view (owner-filtered kernel-side).
     pub pair_views: Vec<PairViewRow>,
-    /// #961: the largest `time_left_sec` seen in the CURRENT round — the
-    /// round-duration seed the default thesis-death predicate's time-weighted
-    /// band divides by (`note_round` resets it on a slot change and re-seeds
-    /// on every wider clock, the same convention lua_momentum's `tighten()`
-    /// uses Lua-side). 0 = no clock fact yet → the time-weighted condition
-    /// stays flat at the base band (fail toward the weaker check, never a
-    /// division by zero).
+    /// Largest `time_left_sec` seen in the CURRENT round — the round-duration
+    /// seed the default thesis-death predicate's time-weighted band divides by.
     pub round_duration_max_sec: i64,
+}
+
+impl Default for BkState {
+    fn default() -> Self {
+        Self {
+            now_ms: 0,
+            round: None,
+            markets: Arc::from([]),
+            books: HashMap::new(),
+            book_ver: HashMap::new(),
+            book_ver_seq: 0,
+            fresh: HashMap::new(),
+            params: HashMap::new(),
+            params_ver: 0,
+            holdings: Vec::new(),
+            holdings_ver: 0,
+            fee_schedule: None,
+            account: None,
+            klines: HashMap::new(),
+            spots: HashMap::new(),
+            spot_freshness_max_ms: None,
+            unified_events: Vec::new(),
+            pair_views: Vec::new(),
+            round_duration_max_sec: 0,
+        }
+    }
+}
+
+fn book_update_eq(a: &BookUpdate, b: &BookUpdate) -> bool {
+    a.timestamp_ms == b.timestamp_ms
+        && a.bid_levels == b.bid_levels
+        && a.ask_levels == b.ask_levels
+        && a.best_bid == b.best_bid
+        && a.best_ask == b.best_ask
+        && a.mid == b.mid
+        && a.obi == b.obi
+        && a.spread == b.spread
+        && a.spread_pct == b.spread_pct
+        && a.bid_depth == b.bid_depth
+        && a.ask_depth == b.ask_depth
+        && a.asset == b.asset
+        && a.bid_ladder == b.bid_ladder
+        && a.ask_ladder == b.ask_ladder
 }
 
 /// RFC 568 阶段一：one pair-book row as the `bk.arb.pairs()` wire row —
@@ -250,13 +294,70 @@ impl BkState {
         self.now_ms = now_ms;
     }
 
-    /// Overwrite the book of one symbol and stamp its freshness.
-    pub fn put_book(&mut self, update: BookUpdate, fresh: Option<bool>) {
+    /// Replace markets slice using pointer equality to skip redundant writes.
+    pub fn set_markets_arc(&mut self, markets: Arc<[MarketInfo]>) {
+        if !Arc::ptr_eq(&self.markets, &markets) {
+            self.markets = markets;
+        }
+    }
+
+    /// Replace params bag and bump `params_ver` for O(1) `bk.params()` caching.
+    pub fn set_params(&mut self, params: HashMap<String, String>) {
+        self.params = params;
+        self.params_ver = self.params_ver.wrapping_add(1).max(1);
+    }
+
+    /// Replace holdings slice and bump `holdings_ver` only when content changed.
+    pub fn set_holdings_slice(&mut self, holdings: &[HoldingView]) {
+        if self.holdings.is_empty() && holdings.is_empty() {
+            return;
+        }
+        let unchanged = self.holdings.len() == holdings.len()
+            && self.holdings.iter().zip(holdings.iter()).all(|(a, b)| {
+                a.strategy == b.strategy
+                    && a.condition_id == b.condition_id
+                    && a.token_id == b.token_id
+                    && a.direction == b.direction
+                    && a.shares == b.shares
+                    && a.entry_price == b.entry_price
+                    && a.round_slot == b.round_slot
+            });
+        if unchanged {
+            return;
+        }
+        self.holdings.clear();
+        self.holdings.extend_from_slice(holdings);
+        self.holdings_ver = self.holdings_ver.wrapping_add(1).max(1);
+    }
+
+    /// Overwrite the book of one symbol using a shared `Arc<BookUpdate>` — skips
+    /// cloning and version bumps when both pointer/content and freshness match.
+    pub fn put_book_arc(&mut self, update: Arc<BookUpdate>, fresh: Option<bool>) {
+        let symbol = update.symbol.as_str();
+        let fresh_unchanged = match fresh {
+            Some(f) => self.fresh.get(symbol).copied() == Some(f),
+            None => true,
+        };
+        if fresh_unchanged
+            && self
+                .books
+                .get(symbol)
+                .is_some_and(|prev| Arc::ptr_eq(prev, &update) || book_update_eq(prev, &update))
+        {
+            return;
+        }
         let symbol = update.symbol.clone();
         if let Some(f) = fresh {
             self.fresh.insert(symbol.clone(), f);
         }
-        self.books.insert(symbol, update);
+        self.books.insert(symbol.clone(), update);
+        self.book_ver_seq = self.book_ver_seq.wrapping_add(1).max(1);
+        self.book_ver.insert(symbol, self.book_ver_seq);
+    }
+
+    /// Overwrite the book of one symbol and stamp its freshness.
+    pub fn put_book(&mut self, update: BookUpdate, fresh: Option<bool>) {
+        self.put_book_arc(Arc::new(update), fresh);
     }
 
     /// Overwrite the latest spot `(price, ts_ms)` for one asset.
@@ -301,7 +402,7 @@ pub fn interval_name(interval: KlineInterval) -> &'static str {
 
 /// `{slot=, time_left_sec=, now_ms=}` — the `RoundInfo` table.
 pub fn round_to_lua(lua: &Lua, round: &RoundInfo) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
+    let t = lua.create_table_with_capacity(0, 3)?;
     t.raw_set("slot", round.slot)?;
     t.raw_set("time_left_sec", round.time_left_sec)?;
     t.raw_set("now_ms", round.now_ms)?;
@@ -315,7 +416,7 @@ pub fn round_to_lua(lua: &Lua, round: &RoundInfo) -> mlua::Result<Table> {
 /// side is empty or the host predates the ladders). `fresh` stamps the host's
 /// freshness verdict when the caller has one (the eval gate); absent otherwise.
 pub fn book_to_lua(lua: &Lua, u: &BookUpdate, fresh: Option<bool>) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
+    let t = lua.create_table_with_capacity(0, 12)?;
     t.raw_set("symbol", u.symbol.as_str())?;
     for (key, value) in [
         ("best_bid", &u.best_bid),
@@ -337,9 +438,9 @@ pub fn book_to_lua(lua: &Lua, u: &BookUpdate, fresh: Option<bool>) -> mlua::Resu
         None => t.raw_set("fresh", Value::Nil)?,
     }
     for (key, ladder) in [("bid_ladder", &u.bid_ladder), ("ask_ladder", &u.ask_ladder)] {
-        let arr = lua.create_table()?;
+        let arr = lua.create_table_with_capacity(ladder.len(), 0)?;
         for (i, (price, size)) in ladder.iter().enumerate() {
-            let row = lua.create_table()?;
+            let row = lua.create_table_with_capacity(0, 2)?;
             row.raw_set("price", price.as_str())?;
             row.raw_set("size", size.as_str())?;
             arr.raw_set(i as i64 + 1, row)?;
@@ -352,7 +453,7 @@ pub fn book_to_lua(lua: &Lua, u: &BookUpdate, fresh: Option<bool>) -> mlua::Resu
 /// One CLOSED bar as decimal STRINGS (`is_closed` is the only boolean — a
 /// strategy that forgot to check it would fire repeated signals, §6.6).
 pub fn kline_to_lua(lua: &Lua, k: &Kline) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
+    let t = lua.create_table_with_capacity(0, 11)?;
     t.raw_set("symbol", k.symbol.as_str())?;
     t.raw_set("interval", interval_name(k.interval))?;
     t.raw_set("open_time_ms", k.open_time_ms)?;
@@ -375,7 +476,7 @@ pub fn kline_to_lua(lua: &Lua, k: &Kline) -> mlua::Result<Table> {
 /// hand strategies the identical table, so a predicate tested against one
 /// surface reads the other unchanged.
 pub fn holding_to_lua(lua: &Lua, h: &HoldingView) -> mlua::Result<Table> {
-    let t = lua.create_table()?;
+    let t = lua.create_table_with_capacity(0, 7)?;
     t.raw_set("strategy", h.strategy.as_str())?;
     t.raw_set("condition_id", h.condition_id.as_str())?;
     t.raw_set("token_id", h.token_id.as_str())?;

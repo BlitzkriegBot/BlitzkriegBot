@@ -26,6 +26,7 @@ pub mod hot_params;
 pub mod parallel;
 pub mod profile;
 pub mod regime;
+pub mod shared_source;
 pub mod types;
 
 #[cfg(test)]
@@ -41,5 +42,6 @@ pub use parallel::{
     run_parallel_strategies, run_parallel_time_segments,
 };
 pub use profile::{BacktestProfileReport, BacktestProfiler, StageHistogram, StageProfileReport};
+pub use shared_source::{SharedEventBuffer, SharedTimeSegmentPlan, SliceDataSource};
 pub use types::*;
 pub use types::{MAX_MESSAGES, MAX_TRADE_LINES, json_decimal};

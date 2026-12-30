@@ -56,10 +56,15 @@ impl Core {
                 // 探针（任务二 1-3）：一次行情 tick。venue 拿得到就带，
                 // 拿不到记空标签（untagged）。纯内存 insert——回放性能
                 // 影响可忽略，且不改变任何既有语义。
-                let venue = self.venue_of_token(token_id);
+                let venue = self
+                    .engine
+                    .as_ref()
+                    .and_then(|e| e.market_for_token(token_id))
+                    .map(|m| m.venue.as_str())
+                    .unwrap_or("");
                 self.probe_health
                     .probe_ticks
-                    .note_tick(token_id, &venue, now_ms);
+                    .note_tick(token_id, venue, now_ms);
                 if self.replay_sched() {
                     self.fast_path.fast_eval_wake = true;
                 }
@@ -80,10 +85,15 @@ impl Core {
                 // 探针（任务二 1-3）：批内每本都是一次行情 tick（与逐事件
                 // 路径同口径）。
                 for (token, _, _) in books {
-                    let venue = self.venue_of_token(token);
+                    let venue = self
+                        .engine
+                        .as_ref()
+                        .and_then(|e| e.market_for_token(token))
+                        .map(|m| m.venue.as_str())
+                        .unwrap_or("");
                     self.probe_health
                         .probe_ticks
-                        .note_tick(token, &venue, now_ms);
+                        .note_tick(token, venue, now_ms);
                 }
                 if self.replay_sched() {
                     self.fast_path.fast_eval_wake = true;
@@ -101,10 +111,15 @@ impl Core {
                         self.shadow_evolution.record_ws_lag(lag_ms);
                     }
                 }
-                let venue = self.venue_of_token(token_id);
+                let venue = self
+                    .engine
+                    .as_ref()
+                    .and_then(|e| e.market_for_token(token_id))
+                    .map(|m| m.venue.as_str())
+                    .unwrap_or("");
                 self.probe_health
                     .probe_ticks
-                    .note_tick(token_id, &venue, now_ms);
+                    .note_tick(token_id, venue, now_ms);
                 if self.replay_sched() {
                     self.fast_path.fast_eval_wake = true;
                 }
@@ -411,12 +426,26 @@ impl Core {
                 self.spot_panic_guard
                     .on_book_bids(token_id, bids, *event_ms);
                 if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
-                    let asset = self.books_asset(token_id).unwrap_or_default();
                     let mid = (best_bid + best_ask) / Decimal::TWO;
                     self.observe_token_regime(token_id, mid, *event_ms);
+                    let asset = self
+                        .engine
+                        .as_ref()
+                        .and_then(|e| e.market_for_token(token_id))
+                        .map(|m| m.asset.as_str())
+                        .unwrap_or("");
                     self.hedge_regime_guard
-                        .on_book_mid(&asset, token_id, mid, *event_ms);
-                    self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
+                        .on_book_mid(asset, token_id, mid, *event_ms);
+                    if self.slow_mm.is_enabled() {
+                        let asset_owned = asset.to_string();
+                        self.feed_slow_mm_book(
+                            &asset_owned,
+                            token_id,
+                            best_bid,
+                            best_ask,
+                            *event_ms,
+                        );
+                    }
                 }
                 self.mirror_full_book(token_id, bids, asks, *event_ms);
                 MirroredTokens::One(token_id.as_str())
@@ -433,12 +462,26 @@ impl Core {
                     self.spot_panic_guard
                         .on_book_bids(token_id, bids, *event_ms);
                     if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
-                        let asset = self.books_asset(token_id).unwrap_or_default();
                         let mid = (best_bid + best_ask) / Decimal::TWO;
                         self.observe_token_regime(token_id, mid, *event_ms);
+                        let asset = self
+                            .engine
+                            .as_ref()
+                            .and_then(|e| e.market_for_token(token_id))
+                            .map(|m| m.asset.as_str())
+                            .unwrap_or("");
                         self.hedge_regime_guard
-                            .on_book_mid(&asset, token_id, mid, *event_ms);
-                        self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, *event_ms);
+                            .on_book_mid(asset, token_id, mid, *event_ms);
+                        if self.slow_mm.is_enabled() {
+                            let asset_owned = asset.to_string();
+                            self.feed_slow_mm_book(
+                                &asset_owned,
+                                token_id,
+                                best_bid,
+                                best_ask,
+                                *event_ms,
+                            );
+                        }
                     }
                     self.mirror_full_book(token_id, bids, asks, *event_ms);
                 }
@@ -453,12 +496,20 @@ impl Core {
                 let bid = best_bid.filter(|b| *b > Decimal::ZERO);
                 let ask = best_ask.filter(|a| *a > Decimal::ZERO);
                 if let (Some(b), Some(a)) = (bid, ask) {
-                    let asset = self.books_asset(token_id).unwrap_or_default();
                     let mid = (b + a) / Decimal::TWO;
                     self.observe_token_regime(token_id, mid, *event_ms);
+                    let asset = self
+                        .engine
+                        .as_ref()
+                        .and_then(|e| e.market_for_token(token_id))
+                        .map(|m| m.asset.as_str())
+                        .unwrap_or("");
                     self.hedge_regime_guard
-                        .on_book_mid(&asset, token_id, mid, *event_ms);
-                    self.feed_slow_mm_book(&asset, token_id, b, a, *event_ms);
+                        .on_book_mid(asset, token_id, mid, *event_ms);
+                    if self.slow_mm.is_enabled() {
+                        let asset_owned = asset.to_string();
+                        self.feed_slow_mm_book(&asset_owned, token_id, b, a, *event_ms);
+                    }
                 }
                 // Only update when we actually have a side, and preserve cached
                 // L2 depth tiers so TopOfBook ticks never wipe multi-level OBI
@@ -561,23 +612,11 @@ impl Core {
         // `book_snapshot` does — a crossing feed event is exactly when a
         // dry maker fill would happen at the venue, and skipping it made every
         // dry entry escalate to taker (a systematically more expensive economy).
-        if self.policies.execution.is_local_sim() {
+        if self.policies.execution.is_local_sim() && self.ome.has_live_orders() {
             match &mirrored_tokens {
                 MirroredTokens::None => {}
                 MirroredTokens::One(token) => {
-                    let ids: Vec<String> = self
-                        .ome
-                        .live_on_token(token)
-                        .into_iter()
-                        .filter(|o| rests_on_book(o.mode))
-                        .map(|o| o.order_id.clone())
-                        .collect();
-                    for id in ids {
-                        self.try_maker_fill(&id, now_ms);
-                    }
-                }
-                MirroredTokens::Many(tokens) => {
-                    for token in tokens {
+                    if self.ome.has_live_on_token(token) {
                         let ids: Vec<String> = self
                             .ome
                             .live_on_token(token)
@@ -587,6 +626,22 @@ impl Core {
                             .collect();
                         for id in ids {
                             self.try_maker_fill(&id, now_ms);
+                        }
+                    }
+                }
+                MirroredTokens::Many(tokens) => {
+                    for token in tokens {
+                        if self.ome.has_live_on_token(token) {
+                            let ids: Vec<String> = self
+                                .ome
+                                .live_on_token(token)
+                                .into_iter()
+                                .filter(|o| rests_on_book(o.mode))
+                                .map(|o| o.order_id.clone())
+                                .collect();
+                            for id in ids {
+                                self.try_maker_fill(&id, now_ms);
+                            }
                         }
                     }
                 }
@@ -907,10 +962,13 @@ impl Core {
         // #548：批内每本都是一次行情 tick（与 engine_on_data 的 Books 臂
         // 同口径）。归档/探针都只读 books 的形状，镜像写入在两者之后。
         for (token, _, _) in &books {
-            let venue = self.venue_of_token(token);
-            self.probe_health
-                .probe_ticks
-                .note_tick(token, &venue, ts_ms);
+            let venue = self
+                .engine
+                .as_ref()
+                .and_then(|e| e.market_for_token(token))
+                .map(|m| m.venue.as_str())
+                .unwrap_or("");
+            self.probe_health.probe_ticks.note_tick(token, venue, ts_ms);
         }
 
         let book_tokens: Vec<String> = books.iter().map(|(t, _, _)| t.clone()).collect();
@@ -921,12 +979,20 @@ impl Core {
         for (token_id, bids, asks) in &books {
             self.spot_panic_guard.on_book_bids(token_id, bids, ts_ms);
             if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
-                let asset = self.books_asset(token_id).unwrap_or_default();
                 let mid = (best_bid + best_ask) / Decimal::TWO;
                 self.observe_token_regime(token_id, mid, ts_ms);
+                let asset = self
+                    .engine
+                    .as_ref()
+                    .and_then(|e| e.market_for_token(token_id))
+                    .map(|m| m.asset.as_str())
+                    .unwrap_or("");
                 self.hedge_regime_guard
-                    .on_book_mid(&asset, token_id, mid, ts_ms);
-                self.feed_slow_mm_book(&asset, token_id, best_bid, best_ask, ts_ms);
+                    .on_book_mid(asset, token_id, mid, ts_ms);
+                if self.slow_mm.is_enabled() {
+                    let asset_owned = asset.to_string();
+                    self.feed_slow_mm_book(&asset_owned, token_id, best_bid, best_ask, ts_ms);
+                }
             }
             self.mirror_full_book(token_id, bids, asks, ts_ms);
         }
@@ -937,17 +1003,19 @@ impl Core {
         }
         // KI-1：与 engine_on_data 同规则 —— 本地结算内核在盘口事件落地时
         // 结算 resting maker 单（逐 token，跨整批）。
-        if self.policies.execution.is_local_sim() {
+        if self.policies.execution.is_local_sim() && self.ome.has_live_orders() {
             for (token_id, _, _) in &books {
-                let ids: Vec<String> = self
-                    .ome
-                    .live_on_token(token_id)
-                    .into_iter()
-                    .filter(|o| rests_on_book(o.mode))
-                    .map(|o| o.order_id.clone())
-                    .collect();
-                for id in ids {
-                    self.try_maker_fill(&id, ts_ms);
+                if self.ome.has_live_on_token(token_id) {
+                    let ids: Vec<String> = self
+                        .ome
+                        .live_on_token(token_id)
+                        .into_iter()
+                        .filter(|o| rests_on_book(o.mode))
+                        .map(|o| o.order_id.clone())
+                        .collect();
+                    for id in ids {
+                        self.try_maker_fill(&id, ts_ms);
+                    }
                 }
             }
         }

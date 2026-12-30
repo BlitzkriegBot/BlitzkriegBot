@@ -305,6 +305,134 @@ fn levels_json(levels: &[(Decimal, Decimal)]) -> Value {
     )
 }
 
+/// Direct typed serde fast-path avoiding `serde_json::Value` DOM allocation
+/// for the high-frequency archive event kinds (`spot`, `book`, `books`, `top`).
+/// Rare kinds and non-string edge cases fall back seamlessly to
+/// [`event_from_json`] so error and decimal semantics stay 100% identical.
+pub fn event_from_json_str(line: &str) -> Result<DataEvent, String> {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct FastEnvelope<'a> {
+        at: Option<i64>,
+        #[serde(borrow)]
+        k: Option<&'a str>,
+        #[serde(borrow)]
+        s: Option<&'a str>,
+        #[serde(borrow)]
+        p: Option<&'a str>,
+        #[serde(borrow)]
+        t: Option<&'a str>,
+        #[serde(borrow)]
+        bb: Option<Option<&'a str>>,
+        #[serde(borrow)]
+        ba: Option<Option<&'a str>>,
+        b: Option<Vec<[&'a str; 2]>>,
+        a: Option<Vec<[&'a str; 2]>>,
+        books: Option<Vec<FastBatchBook<'a>>>,
+    }
+
+    #[derive(Deserialize)]
+    struct FastBatchBook<'a> {
+        #[serde(borrow)]
+        t: &'a str,
+        b: Option<Vec<[&'a str; 2]>>,
+        a: Option<Vec<[&'a str; 2]>>,
+    }
+
+    fn parse_fast_levels(raw: Option<Vec<[&str; 2]>>) -> Result<Vec<(Decimal, Decimal)>, String> {
+        let Some(rows) = raw else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::with_capacity(rows.len());
+        for [p, s] in rows {
+            out.push((parse_decimal_str(p)?, parse_decimal_str(s)?));
+        }
+        Ok(out)
+    }
+
+    if let Ok(env) = serde_json::from_str::<FastEnvelope<'_>>(line)
+        && let (Some(now_ms), Some(kind)) = (env.at, env.k)
+    {
+        match kind {
+            "spot" => {
+                if let (Some(asset), Some(price_s)) = (env.s, env.p)
+                    && let Ok(price) = parse_decimal_str(price_s)
+                {
+                    let trade_time = match env.t {
+                        None => None,
+                        Some(t_s) => match t_s.parse::<i64>() {
+                            Ok(ts) => Some(ts),
+                            Err(e) => return Err(format!("bad trade_time `{t_s}`: {e}")),
+                        },
+                    };
+                    return Ok(DataEvent::Spot {
+                        asset: asset.to_string(),
+                        price,
+                        now_ms,
+                        trade_time,
+                    });
+                }
+            }
+            "book" => {
+                if let Some(tok) = env.t
+                    && let (Ok(bids), Ok(asks)) =
+                        (parse_fast_levels(env.b), parse_fast_levels(env.a))
+                {
+                    return Ok(DataEvent::Book {
+                        token_id: tok.to_string(),
+                        bids,
+                        asks,
+                        now_ms,
+                    });
+                }
+            }
+            "books" => {
+                if let Some(raw_books) = env.books {
+                    let mut books = Vec::with_capacity(raw_books.len());
+                    let mut ok = true;
+                    for item in raw_books {
+                        let (Ok(bids), Ok(asks)) =
+                            (parse_fast_levels(item.b), parse_fast_levels(item.a))
+                        else {
+                            ok = false;
+                            break;
+                        };
+                        books.push((item.t.to_string(), bids, asks));
+                    }
+                    if ok {
+                        return Ok(DataEvent::Books { books, now_ms });
+                    }
+                }
+            }
+            "top" => {
+                if let Some(tok) = env.t {
+                    let bb = match env.bb.flatten() {
+                        None => Some(None),
+                        Some(s) => parse_decimal_str(s).ok().map(Some),
+                    };
+                    let ba = match env.ba.flatten() {
+                        None => Some(None),
+                        Some(s) => parse_decimal_str(s).ok().map(Some),
+                    };
+                    if let (Some(best_bid), Some(best_ask)) = (bb, ba) {
+                        return Ok(DataEvent::TopOfBook {
+                            token_id: tok.to_string(),
+                            best_bid,
+                            best_ask,
+                            now_ms,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let value: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    event_from_json(&value)
+}
+
 /// Decode one archive line value back into a [`DataEvent`].
 pub fn event_from_json(v: &Value) -> Result<DataEvent, String> {
     let now_ms = v

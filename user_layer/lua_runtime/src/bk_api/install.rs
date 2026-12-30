@@ -1,5 +1,6 @@
 //! Registration plumbing for the read-only `bk.*` globals.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
@@ -34,7 +35,7 @@ struct Fp(String);
 
 impl Fp {
     fn new() -> Self {
-        Fp(String::new())
+        Fp(String::with_capacity(256))
     }
     fn field(&mut self, s: &str) -> &mut Self {
         self.0.push_str(s);
@@ -78,30 +79,22 @@ impl Fp {
 /// table needs none of them — `#` is 0 and iteration yields nothing, which
 /// is exactly the empty answer. Nested tables inside array projections are
 /// frozen recursively, so `ms[1].asset = 'x'` is refused the same way.
-fn guard_readonly(lua: &Lua, t: &Table) -> mlua::Result<Table> {
+fn guard_readonly(lua: &Lua, t: &Table, deny: &Function) -> mlua::Result<Table> {
     // Freeze children first: array rows become proxies before anyone can
     // reach them through __index. Plain-data trees, no cycles by construction.
-    for i in 1..=t.raw_len() {
+    let len = t.raw_len();
+    for i in 1..=len {
         let v: Value = t.raw_get(i as i64)?;
         if let Value::Table(inner) = v {
-            let frozen = guard_readonly(lua, &inner)?;
+            let frozen = guard_readonly(lua, &inner, deny)?;
             t.raw_set(i as i64, frozen)?;
         }
     }
-    let deny = lua.create_function(|_, (key, _): (Value, Value)| {
-        let name = match &key {
-            Value::String(s) => s.to_string_lossy(),
-            other => format!("{other:?}"),
-        };
-        Err::<(), _>(mlua::Error::runtime(format!(
-            "bk.* projections are read-only (attempt to set '{name}')"
-        )))
-    })?;
-    let proxy = lua.create_table()?;
-    let mt = lua.create_table()?;
+    let proxy = lua.create_table_with_capacity(0, 0)?;
+    let mt = lua.create_table_with_capacity(0, if len > 0 { 5 } else { 3 })?;
     mt.raw_set("__index", t.clone())?;
-    mt.raw_set("__newindex", deny)?;
-    if t.raw_len() > 0 {
+    mt.raw_set("__newindex", deny.clone())?;
+    if len > 0 {
         // `__len` must answer the DATA table's length — the proxy's own is 0.
         let data = t.clone();
         mt.raw_set(
@@ -123,11 +116,23 @@ fn guard_readonly(lua: &Lua, t: &Table) -> mlua::Result<Table> {
     Ok(proxy)
 }
 
+/// Maximum per-symbol cached book projections retained per Lua VM.
+const BOOK_CACHE_CAP: usize = 128;
+
 /// Install the `bk` table into the sandbox globals. Idempotent per state
 /// machine (each strategy owns its own `Lua`). Every table-returning closure
-/// renders through a content-keyed cache ([`ProjectionCache`]) — see #448.
+/// renders through a content/version-keyed cache.
 pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
-    let bk = lua.create_table()?;
+    let bk = lua.create_table_with_capacity(0, 14)?;
+    let deny = lua.create_function(|_, (key, _): (Value, Value)| {
+        let name = match &key {
+            Value::String(s) => s.to_string_lossy(),
+            other => format!("{other:?}"),
+        };
+        Err::<(), _>(mlua::Error::runtime(format!(
+            "bk.* projections are read-only (attempt to set '{name}')"
+        )))
+    })?;
 
     // -- bk.now_ms() --------------------------------------------------------
     {
@@ -144,19 +149,18 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // -- bk.round() ---------------------------------------------------------
     {
         let st = Arc::clone(&state);
-        let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
+        let deny = deny.clone();
+        type RoundCacheEntry = ((i64, i64, i64), mlua::RegistryKey);
+        let slot: std::cell::RefCell<Option<RoundCacheEntry>> = std::cell::RefCell::new(None);
         bk.raw_set(
             "round",
             lua.create_function(move |lua, ()| {
                 let st = st.lock().expect("bk state mutex");
                 match st.round {
                     None => Ok(Value::Nil),
-                    Some((slot_, time_left_sec, now)) => {
-                        let mut fp = Fp::new();
-                        let _ = fp.num(slot_).num(time_left_sec).num(now);
-                        let key = fp.done();
+                    Some(round_key @ (slot_, time_left_sec, now)) => {
                         if let Some((k, reg)) = slot.borrow().as_ref()
-                            && *k == key
+                            && *k == round_key
                         {
                             let t: Table = lua.registry_value(reg)?;
                             return Ok(Value::Table(t));
@@ -169,9 +173,9 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                                 now_ms: now,
                             },
                         )?;
-                        let t = guard_readonly(lua, &t)?;
+                        let t = guard_readonly(lua, &t, &deny)?;
                         let reg = lua.create_registry_value(t)?;
-                        *slot.borrow_mut() = Some((key, reg));
+                        *slot.borrow_mut() = Some((round_key, reg));
                         match slot.borrow().as_ref() {
                             Some((_, reg)) => {
                                 let t: Table = lua.registry_value(reg)?;
@@ -188,33 +192,25 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // -- bk.markets() -------------------------------------------------------
     {
         let st = Arc::clone(&state);
-        let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
+        let deny = deny.clone();
+        let slot: std::cell::RefCell<Option<(usize, usize, mlua::RegistryKey)>> =
+            std::cell::RefCell::new(None);
         bk.raw_set(
             "markets",
             lua.create_function(move |lua, ()| {
                 let st = st.lock().expect("bk state mutex");
-                let mut fp = Fp::new();
-                for m in &st.markets {
-                    fp.field(&m.asset)
-                        .field(&m.condition_id)
-                        .field(&m.up_token)
-                        .field(&m.down_token)
-                        .num(m.expires_at_ms)
-                        .num(m.slot)
-                        .num(m.round_duration_sec)
-                        .field(if m.neg_risk { "1" } else { "0" })
-                        .field(&m.venue);
-                }
-                let key = fp.done();
-                if let Some((k, reg)) = slot.borrow().as_ref()
-                    && *k == key
+                let ptr = st.markets.as_ptr() as usize;
+                let len = st.markets.len();
+                if let Some((kp, kl, reg)) = slot.borrow().as_ref()
+                    && *kp == ptr
+                    && *kl == len
                 {
                     let t: Table = lua.registry_value(reg)?;
                     return Ok(Value::Table(t));
                 }
-                let arr = lua.create_table()?;
+                let arr = lua.create_table_with_capacity(len, 0)?;
                 for (i, m) in st.markets.iter().enumerate() {
-                    let t = lua.create_table()?;
+                    let t = lua.create_table_with_capacity(0, 9)?;
                     t.raw_set("asset", m.asset.as_str())?;
                     t.raw_set("condition_id", m.condition_id.as_str())?;
                     t.raw_set("up_token", m.up_token.as_str())?;
@@ -223,7 +219,6 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                     t.raw_set("slot", m.slot)?;
                     t.raw_set("round_duration_sec", m.round_duration_sec)?;
                     t.raw_set("neg_risk", m.neg_risk)?;
-                    // #427: the listing venue, pure data (nil = undeclared).
                     if m.venue.is_empty() {
                         t.raw_set("venue", Value::Nil)?;
                     } else {
@@ -231,11 +226,11 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                     }
                     arr.raw_set(i as i64 + 1, t)?;
                 }
-                let arr = guard_readonly(lua, &arr)?;
+                let arr = guard_readonly(lua, &arr, &deny)?;
                 let reg = lua.create_registry_value(arr)?;
-                *slot.borrow_mut() = Some((key, reg));
+                *slot.borrow_mut() = Some((ptr, len, reg));
                 match slot.borrow().as_ref() {
-                    Some((_, reg)) => {
+                    Some((_, _, reg)) => {
                         let t: Table = lua.registry_value(reg)?;
                         Ok(Value::Table(t))
                     }
@@ -248,7 +243,9 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // -- bk.book(symbol) ----------------------------------------------------
     {
         let st = Arc::clone(&state);
-        let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
+        let deny = deny.clone();
+        type BookCache = HashMap<String, (u64, String, mlua::RegistryKey)>;
+        let cache: std::cell::RefCell<BookCache> = std::cell::RefCell::new(HashMap::new());
         bk.raw_set(
             "book",
             lua.create_function(move |lua, symbol: String| {
@@ -257,6 +254,16 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                     return Ok(Value::Nil);
                 };
                 let fresh = st.fresh.get(&symbol).copied();
+                let ver = st.book_ver.get(&symbol).copied().unwrap_or(0);
+                // O(1) version fast path for updates routed through put_book_arc.
+                if ver > 0
+                    && let Some((cv, _, reg)) = cache.borrow().get(&symbol)
+                    && *cv == ver
+                {
+                    let t: Table = lua.registry_value(reg)?;
+                    return Ok(Value::Table(t));
+                }
+                // Content-fingerprint fallback (handles direct test mutations of st.books).
                 let mut fp = Fp::new();
                 fp.field(&u.symbol).field(&u.asset);
                 for v in [
@@ -281,23 +288,22 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                     }
                 }
                 let key = fp.done();
-                if let Some((k, reg)) = slot.borrow().as_ref()
-                    && *k == key
+                if let Some((_, ck, reg)) = cache.borrow().get(&symbol)
+                    && *ck == key
                 {
                     let t: Table = lua.registry_value(reg)?;
                     return Ok(Value::Table(t));
                 }
                 let t = book_to_lua(lua, u, fresh)?;
-                let t = guard_readonly(lua, &t)?;
+                let t = guard_readonly(lua, &t, &deny)?;
                 let reg = lua.create_registry_value(t)?;
-                *slot.borrow_mut() = Some((key, reg));
-                match slot.borrow().as_ref() {
-                    Some((_, reg)) => {
-                        let t: Table = lua.registry_value(reg)?;
-                        Ok(Value::Table(t))
-                    }
-                    None => unreachable!("slot just stored"),
+                let out: Table = lua.registry_value(&reg)?;
+                let mut map = cache.borrow_mut();
+                if map.len() >= BOOK_CACHE_CAP && !map.contains_key(&symbol) {
+                    map.clear();
                 }
+                map.insert(symbol, (ver, key, reg));
+                Ok(Value::Table(out))
             })?,
         )?;
     }
@@ -305,34 +311,49 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // -- bk.params() --------------------------------------------------------
     {
         let st = Arc::clone(&state);
-        let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
+        let deny = deny.clone();
+        type ParamsCache = Option<(u64, String, mlua::RegistryKey)>;
+        let slot: std::cell::RefCell<ParamsCache> = std::cell::RefCell::new(None);
         bk.raw_set(
             "params",
             lua.create_function(move |lua, ()| {
                 let st = st.lock().expect("bk state mutex");
-                let mut fp = Fp::new();
-                // HashMap order is unstable — sort so equal content equals key.
-                let mut keys: Vec<&String> = st.params.keys().collect();
-                keys.sort_unstable();
-                for k in keys {
-                    let _ = fp.field(k).field(&st.params[k]);
-                }
-                let key = fp.done();
-                if let Some((k, reg)) = slot.borrow().as_ref()
-                    && *k == key
+                let ver = st.params_ver;
+                if ver > 0
+                    && let Some((cv, _, reg)) = slot.borrow().as_ref()
+                    && *cv == ver
                 {
                     let t: Table = lua.registry_value(reg)?;
                     return Ok(Value::Table(t));
                 }
-                let t = lua.create_table()?;
+                let key = if ver > 0 {
+                    String::new()
+                } else {
+                    let mut fp = Fp::new();
+                    let mut keys: Vec<&String> = st.params.keys().collect();
+                    keys.sort_unstable();
+                    for k in keys {
+                        let _ = fp.field(k).field(&st.params[k]);
+                    }
+                    fp.done()
+                };
+                if ver == 0
+                    && let Some((cv, ck, reg)) = slot.borrow().as_ref()
+                    && *cv == 0
+                    && *ck == key
+                {
+                    let t: Table = lua.registry_value(reg)?;
+                    return Ok(Value::Table(t));
+                }
+                let t = lua.create_table_with_capacity(0, st.params.len())?;
                 for (k, v) in &st.params {
                     t.raw_set(k.as_str(), v.as_str())?;
                 }
-                let t = guard_readonly(lua, &t)?;
+                let t = guard_readonly(lua, &t, &deny)?;
                 let reg = lua.create_registry_value(t)?;
-                *slot.borrow_mut() = Some((key, reg));
+                *slot.borrow_mut() = Some((ver, key, reg));
                 match slot.borrow().as_ref() {
-                    Some((_, reg)) => {
+                    Some((_, _, reg)) => {
                         let t: Table = lua.registry_value(reg)?;
                         Ok(Value::Table(t))
                     }
@@ -345,6 +366,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // -- bk.kline(symbol, interval) -----------------------------------------
     {
         let st = Arc::clone(&state);
+        let deny = deny.clone();
         let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
         bk.raw_set(
             "kline",
@@ -375,7 +397,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                     return Ok(Value::Table(t));
                 }
                 let t = kline_to_lua(lua, k)?;
-                let t = guard_readonly(lua, &t)?;
+                let t = guard_readonly(lua, &t, &deny)?;
                 let reg = lua.create_registry_value(t)?;
                 *slot.borrow_mut() = Some((key, reg));
                 match slot.borrow().as_ref() {
@@ -392,6 +414,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // -- bk.account() -------------------------------------------------------
     {
         let st = Arc::clone(&state);
+        let deny = deny.clone();
         let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
         bk.raw_set(
             "account",
@@ -415,7 +438,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                     let t: Table = lua.registry_value(reg)?;
                     return Ok(Value::Table(t));
                 }
-                let t = lua.create_table()?;
+                let t = lua.create_table_with_capacity(0, 6)?;
                 t.raw_set("id", a.id.as_str())?;
                 t.raw_set("name", a.name.as_str())?;
                 t.raw_set("market_type", a.market_type.as_str())?;
@@ -429,7 +452,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                         None => t.raw_set(key, Value::Nil)?,
                     }
                 }
-                let t = guard_readonly(lua, &t)?;
+                let t = guard_readonly(lua, &t, &deny)?;
                 let reg = lua.create_registry_value(t)?;
                 *slot.borrow_mut() = Some((key, reg));
                 match slot.borrow().as_ref() {
@@ -462,6 +485,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     }
     {
         let st = Arc::clone(&state);
+        let deny = deny.clone();
         bk.raw_set(
             "spot_info",
             lua.create_function(move |lua, asset: String| {
@@ -470,11 +494,11 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                 let Some((px, ts_ms)) = st.spots.get(&key) else {
                     return Ok(Value::Nil);
                 };
-                let t = lua.create_table()?;
+                let t = lua.create_table_with_capacity(0, 3)?;
                 t.raw_set("price", px.as_str())?;
                 t.raw_set("ts_ms", *ts_ms)?;
                 t.raw_set("fresh", st.spot_fresh(*ts_ms))?;
-                Ok(Value::Table(guard_readonly(lua, &t)?))
+                Ok(Value::Table(guard_readonly(lua, &t, &deny)?))
             })?,
         )?;
     }
@@ -482,41 +506,54 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // -- bk.holdings() ------------------------------------------------------
     {
         let st = Arc::clone(&state);
-        let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
+        let deny = deny.clone();
+        type HoldingsCache = Option<(u64, String, mlua::RegistryKey)>;
+        let slot: std::cell::RefCell<HoldingsCache> = std::cell::RefCell::new(None);
         bk.raw_set(
             "holdings",
             lua.create_function(move |lua, ()| {
                 let st = st.lock().expect("bk state mutex");
-                let mut fp = Fp::new();
-                for h in &st.holdings {
-                    let _ = fp
-                        .field(&h.condition_id)
-                        .field(&h.token_id)
-                        .field(&h.direction)
-                        .field(&h.shares)
-                        .field(&h.entry_price)
-                        .num(h.round_slot);
-                }
-                let key = fp.done();
-                if let Some((k, reg)) = slot.borrow().as_ref()
-                    && *k == key
+                let ver = st.holdings_ver;
+                if ver > 0
+                    && let Some((cv, _, reg)) = slot.borrow().as_ref()
+                    && *cv == ver
                 {
                     let t: Table = lua.registry_value(reg)?;
                     return Ok(Value::Table(t));
                 }
-                let arr = lua.create_table()?;
+                let key = if ver > 0 {
+                    String::new()
+                } else {
+                    let mut fp = Fp::new();
+                    for h in &st.holdings {
+                        let _ = fp
+                            .field(&h.condition_id)
+                            .field(&h.token_id)
+                            .field(&h.direction)
+                            .field(&h.shares)
+                            .field(&h.entry_price)
+                            .num(h.round_slot);
+                    }
+                    fp.done()
+                };
+                if ver == 0
+                    && let Some((cv, ck, reg)) = slot.borrow().as_ref()
+                    && *cv == 0
+                    && *ck == key
+                {
+                    let t: Table = lua.registry_value(reg)?;
+                    return Ok(Value::Table(t));
+                }
+                let arr = lua.create_table_with_capacity(st.holdings.len(), 0)?;
                 for (i, h) in st.holdings.iter().enumerate() {
-                    // One shared renderer (#961): the same row shape the
-                    // thesis-death callbacks receive, so a predicate tested
-                    // against bk.holdings() reads them unchanged.
                     let t = holding_to_lua(lua, h)?;
                     arr.raw_set(i as i64 + 1, t)?;
                 }
-                let arr = guard_readonly(lua, &arr)?;
+                let arr = guard_readonly(lua, &arr, &deny)?;
                 let reg = lua.create_registry_value(arr)?;
-                *slot.borrow_mut() = Some((key, reg));
+                *slot.borrow_mut() = Some((ver, key, reg));
                 match slot.borrow().as_ref() {
-                    Some((_, reg)) => {
+                    Some((_, _, reg)) => {
                         let t: Table = lua.registry_value(reg)?;
                         Ok(Value::Table(t))
                     }
@@ -529,14 +566,13 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // -- bk.fees() ----------------------------------------------------------
     {
         let st = Arc::clone(&state);
+        let deny = deny.clone();
         let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
         bk.raw_set(
             "fees",
             lua.create_function(move |lua, ()| {
                 let st = st.lock().expect("bk state mutex");
                 let Some(f) = &st.fee_schedule else {
-                    // No schedule in force: "unknown", never "free". A strategy
-                    // that prices fees must fail closed on nil.
                     return Ok(Value::Nil);
                 };
                 let mut fp = Fp::new();
@@ -548,11 +584,11 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                     let t: Table = lua.registry_value(reg)?;
                     return Ok(Value::Table(t));
                 }
-                let t = lua.create_table()?;
+                let t = lua.create_table_with_capacity(0, 3)?;
                 t.raw_set("name", f.name.as_str())?;
                 t.raw_set("rate", f.rate.as_str())?;
                 t.raw_set("exponent", f.exponent)?;
-                let t = guard_readonly(lua, &t)?;
+                let t = guard_readonly(lua, &t, &deny)?;
                 let reg = lua.create_registry_value(t)?;
                 *slot.borrow_mut() = Some((key, reg));
                 match slot.borrow().as_ref() {
@@ -569,6 +605,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // -- bk.unified_events() (#427) ------------------------------------------
     {
         let st = Arc::clone(&state);
+        let deny = deny.clone();
         let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
         bk.raw_set(
             "unified_events",
@@ -620,7 +657,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                     t.raw_set("listings", ls)?;
                     arr.raw_set(i as i64 + 1, t)?;
                 }
-                let arr = guard_readonly(lua, &arr)?;
+                let arr = guard_readonly(lua, &arr, &deny)?;
                 let reg = lua.create_registry_value(arr)?;
                 *slot.borrow_mut() = Some((key, reg));
                 match slot.borrow().as_ref() {
@@ -643,6 +680,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     // 重内核兜底），绝不视为错误。
     {
         let st = Arc::clone(&state);
+        let deny = deny.clone();
         let slot: std::cell::RefCell<CacheSlot> = std::cell::RefCell::new(None);
         let arb = lua.create_table()?;
         arb.raw_set(
@@ -687,7 +725,7 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
                     t.raw_set("legs", legs)?;
                     arr.raw_set(i as i64 + 1, t)?;
                 }
-                let arr = guard_readonly(lua, &arr)?;
+                let arr = guard_readonly(lua, &arr, &deny)?;
                 let reg = lua.create_registry_value(arr)?;
                 *slot.borrow_mut() = Some((key, reg));
                 match slot.borrow().as_ref() {

@@ -11,14 +11,20 @@
 
 use crate::model::OrderbookSnapshot;
 use rust_decimal::Decimal;
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default)]
 pub struct LocalBook {
-    /// price → size; BTreeMap keeps levels sorted for deterministic snapshots.
-    bids: BTreeMap<Decimal, Decimal>,
-    asks: BTreeMap<Decimal, Decimal>,
+    /// Sorted ascending by price: `bids.last()` is `best_bid`, `asks.first()` is `best_ask`.
+    bids: Vec<(Decimal, Decimal)>,
+    asks: Vec<(Decimal, Decimal)>,
+    /// Cached exact sum of sizes on each side, maintained on every mutation so
+    /// `book_summary()` and `project_book_update()` stay O(1) without scanning all levels.
+    bid_depth: Decimal,
+    ask_depth: Decimal,
     timestamp: i64,
+    /// Monotonic revision bumped on every mutation so `Engine` can reuse
+    /// projected `Arc<BookUpdate>` views across strategies in O(1).
+    revision: u64,
 }
 
 impl LocalBook {
@@ -28,18 +34,18 @@ impl LocalBook {
 
     /// Replace the book with a full snapshot from the market channel.
     ///
-    /// Levels are diffed into the existing maps instead of clear()+rebuild, so
-    /// the B-tree nodes are reused and repeated full snapshots don't churn
-    /// node allocations.
+    /// Reuses existing Vec buffers in-place with an O(N) fast path for already-sorted
+    /// snapshots, avoiding BTree node churn on every full book tick.
     pub fn apply_snapshot(
         &mut self,
         bids: &[(Decimal, Decimal)],
         asks: &[(Decimal, Decimal)],
         now_ms: i64,
     ) {
-        replace_levels(&mut self.bids, bids);
-        replace_levels(&mut self.asks, asks);
+        self.bid_depth = replace_levels(&mut self.bids, bids);
+        self.ask_depth = replace_levels(&mut self.asks, asks);
         self.timestamp = now_ms;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Merge incremental level updates (size 0 removes the level).
@@ -49,37 +55,26 @@ impl LocalBook {
         asks: &[(Decimal, Decimal)],
         now_ms: i64,
     ) {
-        apply_levels(&mut self.bids, bids);
-        apply_levels(&mut self.asks, asks);
+        apply_levels(&mut self.bids, &mut self.bid_depth, bids);
+        apply_levels(&mut self.asks, &mut self.ask_depth, asks);
         self.timestamp = now_ms;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Update only the top of book (used by price_change / best_bid_ask which do
     /// not carry full depth). Sizes are unknown, so we set a nominal size.
     ///
-    /// Locked-top semantics (issue #406 family, root cause of OPT-v2 §5.1):
+    /// Locked-top semantics (root cause of OPT-v2 §5.1):
     /// a locked book (`best_bid == best_ask`) is a legal venue state — two
     /// market makers quoting the same price on both sides — and the shared
     /// price must SURVIVE on both sides, so the mid is that price and the
-    /// snapshot stays two-sided. The original bounds (`> b` on asks, `< a` on
-    /// bids) deleted the shared level from BOTH sides on every locked top,
-    /// collapsing the book to one side and driving `mid_price` to 0 — the
-    /// structural zero-signal that starved every mid-dependent strategy on
-    /// top-only feeds. The bounds are therefore INCLUSIVE (`>=` / `<=`): a
-    /// level only leaves the book when it is strictly worse than the new
+    /// snapshot stays two-sided. The bounds are therefore INCLUSIVE (`>=` / `<=`):
+    /// a level only leaves the book when it is strictly worse than the new
     /// opposite best.
     ///
-    /// Crossed input (`best_bid > best_ask` — a feed glitch, not a state the
-    /// venue can be in for a binary book) never yields a crossed book. The
-    /// inclusive bounds already sweep the impossible quote: the new bid above
-    /// the ask is removed by the bid-side retain, so a crossed TOP on a fresh
-    /// book degrades to the ASK side only (the tighter, buyer-conservative
-    /// quote survives; old bids at or below the ask are untouched, so a stale
-    /// wide book stays a wide book). The residual case — pre-existing levels
-    /// that cross each other once both bounds applied — is clamped by the
-    /// final block: the bid side is pulled down to the best ask, locking the
-    /// book at that price. Either way the snapshot invariant `bb <= ba` holds.
-    /// Behavior is pinned by the `update_top_*` tests below.
+    /// Crossed input (`best_bid > best_ask`) never yields a crossed book:
+    /// residual pre-existing levels that cross after both bounds are clamped
+    /// by pulling the bid side down to the best ask.
     pub fn update_top(
         &mut self,
         best_bid: Option<Decimal>,
@@ -92,48 +87,170 @@ impl LocalBook {
         {
             // Drop only levels strictly WORSE than the new bid so best_bid
             // really is the best; a locked ask AT b stays (inclusive bound).
-            self.asks.retain(|p, _| *p >= b);
-            self.bids.insert(b, nominal);
+            retain_levels(&mut self.asks, &mut self.ask_depth, |p| p >= b);
+            upsert_level(&mut self.bids, &mut self.bid_depth, b, nominal);
             // Remove any bids above the new best (shouldn't happen, but be safe).
-            self.bids.retain(|p, _| *p <= b);
+            retain_levels(&mut self.bids, &mut self.bid_depth, |p| p <= b);
         }
         if let Some(a) = best_ask
             && a > Decimal::ZERO
         {
             // Inclusive bound: a locked bid AT a stays on the bid side.
-            self.bids.retain(|p, _| *p <= a);
-            self.asks.insert(a, nominal);
-            self.asks.retain(|p, _| *p >= a);
+            retain_levels(&mut self.bids, &mut self.bid_depth, |p| p <= a);
+            upsert_level(&mut self.asks, &mut self.ask_depth, a, nominal);
+            retain_levels(&mut self.asks, &mut self.ask_depth, |p| p >= a);
         }
         // Crossed-input clamp (best_bid > best_ask): keep the tighter (higher)
         // ask and retract the bid to it. Both quotes survive; the book becomes
         // locked at the ask instead of presenting an impossible spread.
         let (bb, ba) = (self.best_bid(), self.best_ask());
         if bb > Decimal::ZERO && ba > Decimal::ZERO && bb > ba {
-            self.bids.insert(ba, nominal);
-            self.bids.retain(|p, _| *p <= ba);
+            upsert_level(&mut self.bids, &mut self.bid_depth, ba, nominal);
+            retain_levels(&mut self.bids, &mut self.bid_depth, |p| p <= ba);
         }
         self.timestamp = now_ms;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Compute the two-sided mid price in O(1) without allocating a snapshot.
+    /// Matches `OrderbookSnapshot::from_sorted_levels` bit-for-bit.
+    pub fn mid_price(&self) -> Decimal {
+        let Some(&(best_bid, _)) = self.bids.last() else {
+            return Decimal::ZERO;
+        };
+        let Some(&(best_ask, _)) = self.asks.first() else {
+            return Decimal::ZERO;
+        };
+        if best_bid > Decimal::ZERO && best_ask > Decimal::ZERO {
+            (best_bid + best_ask) / Decimal::TWO
+        } else {
+            Decimal::ZERO
+        }
+    }
+
+    /// Compute a zero-allocation numeric summary for native Rust strategies in O(1).
+    pub fn book_summary(&self, fresh: bool) -> crate::strategies::BookSummary {
+        use rust_decimal::prelude::ToPrimitive;
+        let bid_opt = self.bids.last().map(|(p, _)| *p);
+        let ask_opt = self.asks.first().map(|(p, _)| *p);
+        let has_bid = bid_opt.is_some();
+        let has_ask = ask_opt.is_some();
+        let best_bid = bid_opt.unwrap_or(Decimal::ZERO);
+        let best_ask = ask_opt.unwrap_or(Decimal::ONE);
+        let mid = if has_bid && has_ask && best_bid > Decimal::ZERO && best_ask > Decimal::ZERO {
+            (best_bid + best_ask) / Decimal::TWO
+        } else {
+            Decimal::ZERO
+        };
+        let ask_depth = self.ask_depth;
+        let bid_depth = self.bid_depth;
+        crate::strategies::BookSummary {
+            best_bid: best_bid.to_f64().unwrap_or(0.0),
+            best_ask: best_ask.to_f64().unwrap_or(1.0),
+            best_bid_dec: bid_opt,
+            best_ask_dec: ask_opt,
+            mid: mid.to_f64().unwrap_or(0.0),
+            ask_depth: ask_depth.to_f64().unwrap_or(0.0),
+            bid_depth: bid_depth.to_f64().unwrap_or(0.0),
+            ask_depth_dec: ask_depth,
+            has_bid,
+            has_ask,
+            fresh,
+        }
+    }
+
+    /// Project directly from the sorted Vecs to the decimal-STRING
+    /// [`blitzkrieg_strategy_api::BookUpdate`] wire shape without cloning an
+    /// intermediate [`OrderbookSnapshot`]. Formulas match
+    /// `OrderbookSnapshot::from_sorted_levels` bit-for-bit.
+    pub fn project_book_update(
+        &self,
+        token_id: &str,
+        asset: &str,
+    ) -> blitzkrieg_strategy_api::BookUpdate {
+        let cap = blitzkrieg_strategy_api::LADDER_LEVELS;
+        let best_bid = self.bids.last().map(|(p, _)| *p).unwrap_or(Decimal::ZERO);
+        let best_ask = self.asks.first().map(|(p, _)| *p).unwrap_or(Decimal::ONE);
+        let bid_depth = self.bid_depth;
+        let ask_depth = self.ask_depth;
+        let mut bid_ladder = Vec::with_capacity(self.bids.len().min(cap));
+        for (p, s) in self.bids.iter().rev().take(cap) {
+            bid_ladder.push((p.to_string(), s.to_string()));
+        }
+        let mut ask_ladder = Vec::with_capacity(self.asks.len().min(cap));
+        for (p, s) in self.asks.iter().take(cap) {
+            ask_ladder.push((p.to_string(), s.to_string()));
+        }
+        let total = bid_depth + ask_depth;
+        let obi = if total > Decimal::ZERO {
+            (bid_depth - ask_depth) / total
+        } else {
+            Decimal::ZERO
+        };
+        let both_sides_quote = !self.bids.is_empty()
+            && !self.asks.is_empty()
+            && best_bid > Decimal::ZERO
+            && best_ask > Decimal::ZERO;
+        let mid_price = if both_sides_quote {
+            (best_bid + best_ask) / Decimal::TWO
+        } else {
+            Decimal::ZERO
+        };
+        let spread = if both_sides_quote {
+            best_ask - best_bid
+        } else {
+            Decimal::ZERO
+        };
+        let spread_pct = if mid_price > Decimal::ZERO {
+            (spread / mid_price) * Decimal::ONE_HUNDRED
+        } else {
+            Decimal::ZERO
+        };
+        blitzkrieg_strategy_api::BookUpdate {
+            symbol: token_id.to_string(),
+            asset: asset.to_string(),
+            best_bid: if self.bids.is_empty() {
+                None
+            } else {
+                Some(best_bid.to_string())
+            },
+            best_ask: if self.asks.is_empty() {
+                None
+            } else {
+                Some(best_ask.to_string())
+            },
+            mid: Some(mid_price.to_string()),
+            bid_depth: Some(bid_depth.to_string()),
+            ask_depth: Some(ask_depth.to_string()),
+            obi: Some(obi.to_string()),
+            spread: Some(spread.to_string()),
+            spread_pct: Some(spread_pct.to_string()),
+            timestamp_ms: self.timestamp,
+            bid_levels: self.bids.len(),
+            ask_levels: self.asks.len(),
+            bid_ladder,
+            ask_ladder,
+        }
     }
 
     pub fn best_bid(&self) -> Decimal {
-        self.bids
-            .keys()
-            .next_back()
-            .copied()
-            .unwrap_or(Decimal::ZERO)
+        self.bids.last().map(|(p, _)| *p).unwrap_or(Decimal::ZERO)
     }
     pub fn best_ask(&self) -> Decimal {
-        self.asks.keys().next().copied().unwrap_or(Decimal::ZERO)
+        self.asks.first().map(|(p, _)| *p).unwrap_or(Decimal::ZERO)
     }
 
     /// Build the immutable snapshot the strategy/exit layers consume.
     ///
-    /// BTreeMap iteration is already best-first on both sides, so the snapshot
-    /// skips `from_levels`' defensive sort (`from_sorted_levels`).
+    /// Both sides are kept sorted by price, so the snapshot skips
+    /// `from_levels`' defensive sort (`from_sorted_levels`).
     pub fn snapshot(&self, token_id: &str) -> OrderbookSnapshot {
-        let bids: Vec<(Decimal, Decimal)> = self.bids.iter().rev().map(|(p, s)| (*p, *s)).collect();
-        let asks: Vec<(Decimal, Decimal)> = self.asks.iter().map(|(p, s)| (*p, *s)).collect();
+        let bids: Vec<(Decimal, Decimal)> = self.bids.iter().rev().copied().collect();
+        let asks: Vec<(Decimal, Decimal)> = self.asks.clone();
         OrderbookSnapshot::from_sorted_levels(token_id.to_string(), bids, asks, self.timestamp)
     }
 
@@ -146,33 +263,127 @@ impl LocalBook {
     }
 }
 
-fn apply_levels(side: &mut BTreeMap<Decimal, Decimal>, levels: &[(Decimal, Decimal)]) {
-    for (p, s) in levels {
-        if *s <= Decimal::ZERO {
-            side.remove(p);
-        } else {
-            side.insert(*p, *s);
+fn upsert_level(
+    side: &mut Vec<(Decimal, Decimal)>,
+    depth: &mut Decimal,
+    price: Decimal,
+    size: Decimal,
+) {
+    match side.binary_search_by_key(&price, |(p, _)| *p) {
+        Ok(idx) => {
+            let old = side[idx].1;
+            side[idx].1 = size;
+            *depth += size - old;
+        }
+        Err(idx) => {
+            side.insert(idx, (price, size));
+            *depth += size;
         }
     }
 }
 
-/// Diff a full snapshot into an existing side: upsert incoming levels, then
-/// drop levels absent from the snapshot (zero-size levels are simply never
-/// upserted, so they fall out here). The O(existing × incoming) retain scan
-/// only runs when some level actually went stale; a snapshot whose price set
-/// is already fully known (the common tick) is a pure in-place upsert with no
-/// scan and no node churn.
-fn replace_levels(side: &mut BTreeMap<Decimal, Decimal>, levels: &[(Decimal, Decimal)]) {
-    let mut valid = 0usize;
-    for (p, s) in levels {
-        if *s > Decimal::ZERO {
-            side.insert(*p, *s);
-            valid += 1;
+fn retain_levels(
+    side: &mut Vec<(Decimal, Decimal)>,
+    depth: &mut Decimal,
+    mut keep: impl FnMut(Decimal) -> bool,
+) {
+    let mut removed = Decimal::ZERO;
+    side.retain(|&(p, s)| {
+        if keep(p) {
+            true
+        } else {
+            removed += s;
+            false
+        }
+    });
+    if !removed.is_zero() {
+        *depth -= removed;
+    }
+}
+
+fn apply_levels(
+    side: &mut Vec<(Decimal, Decimal)>,
+    depth: &mut Decimal,
+    levels: &[(Decimal, Decimal)],
+) {
+    for &(p, s) in levels {
+        match side.binary_search_by_key(&p, |(lp, _)| *lp) {
+            Ok(idx) => {
+                let old = side[idx].1;
+                if s <= Decimal::ZERO {
+                    side.remove(idx);
+                    *depth -= old;
+                } else {
+                    side[idx].1 = s;
+                    *depth += s - old;
+                }
+            }
+            Err(idx) => {
+                if s > Decimal::ZERO {
+                    side.insert(idx, (p, s));
+                    *depth += s;
+                }
+            }
         }
     }
-    if side.len() != valid {
-        side.retain(|p, _| levels.iter().any(|(np, ns)| np == p && *ns > Decimal::ZERO));
+}
+
+/// Replace an entire side from a snapshot, keeping `side` sorted ascending by
+/// price with strictly positive sizes and returning the exact depth sum.
+/// Fast-paths strictly ascending or strictly descending all-positive slices in
+/// O(N) without sorting; falls back to stable sort + last-wins dedup for
+/// arbitrary input.
+fn replace_levels(side: &mut Vec<(Decimal, Decimal)>, levels: &[(Decimal, Decimal)]) -> Decimal {
+    side.clear();
+    if levels.is_empty() {
+        return Decimal::ZERO;
     }
+    let mut all_pos = true;
+    let mut strict_asc = true;
+    let mut strict_desc = true;
+    let mut depth = Decimal::ZERO;
+    let mut prev_p: Option<Decimal> = None;
+    for &(p, s) in levels {
+        if s <= Decimal::ZERO {
+            all_pos = false;
+            break;
+        }
+        depth += s;
+        if let Some(pp) = prev_p {
+            if p <= pp {
+                strict_asc = false;
+            }
+            if p >= pp {
+                strict_desc = false;
+            }
+        }
+        prev_p = Some(p);
+    }
+    if all_pos && strict_asc {
+        side.extend_from_slice(levels);
+        return depth;
+    }
+    if all_pos && strict_desc {
+        side.extend(levels.iter().rev().copied());
+        return depth;
+    }
+    for &(p, s) in levels {
+        if s > Decimal::ZERO {
+            side.push((p, s));
+        }
+    }
+    side.sort_by_key(|(p, _)| *p);
+    let mut write = 0usize;
+    for read in 0..side.len() {
+        if write > 0 && side[write - 1].0 == side[read].0 {
+            side[write - 1].1 = side[read].1;
+        } else {
+            side[write] = side[read];
+            write += 1;
+        }
+    }
+    side.truncate(write);
+    side.iter().map(|(_, s)| *s).sum()
 }
 
 #[cfg(test)]

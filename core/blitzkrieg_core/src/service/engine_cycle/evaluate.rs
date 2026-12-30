@@ -76,7 +76,11 @@ impl Core {
     /// views. Shared by the event-driven gate so its fingerprint sees THIS
     /// cycle's values.
     fn push_engine_cycle_inputs(&mut self, now_ms: i64) {
-        let held_view = self.held_position_view();
+        let held_view = if self.positions.open_positions().is_empty() {
+            Vec::new()
+        } else {
+            self.held_position_view()
+        };
         let pair_views = self.cycle_pair_views();
         let Some(engine) = self.engine.as_mut() else {
             return;
@@ -143,6 +147,20 @@ impl Core {
         if let Some(engine) = self.engine.as_mut() {
             engine.set_profile_enabled(enabled);
         }
+    }
+
+    /// Enable or disable K-line bar aggregation inside the attached engine.
+    pub fn set_klines_enabled(&mut self, enabled: bool) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_klines_enabled(enabled);
+        }
+    }
+
+    /// True if any hosted strategy consumes `on_kline` callbacks.
+    pub fn any_strategy_needs_on_kline(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|e| e.any_strategy_needs_on_kline())
     }
 
     /// Drain accumulated per-strategy timing samples for backtest profiling.

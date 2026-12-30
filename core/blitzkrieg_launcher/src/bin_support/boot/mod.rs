@@ -347,6 +347,10 @@ pub(crate) struct Args {
     pub(crate) backtest_warmup_sec: i64,
     /// Parameter sweep axes: `(strategy, knob, values)` from `--backtest-sweep`.
     pub(crate) backtest_sweeps: Vec<(String, String, Vec<String>)>,
+    /// Optional output path to convert `--backtest` JSONL into a `.bkbin` corpus.
+    pub(crate) convert_bkbin: Option<String>,
+    /// Opt-in native Rust dual-track for canonical 5m strategies.
+    pub(crate) native_strategies: bool,
     /// MarketRegime evaluation over an archive (E16 / #98): label windows and
     /// score the online state machine against the offline labels.
     pub(crate) regime_eval: Option<String>,

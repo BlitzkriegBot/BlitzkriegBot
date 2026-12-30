@@ -73,10 +73,11 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 // The re-exports below keep every `crate::data_source::…` spelling in the
 // kernel compiling unchanged; there is no second definition anywhere.
 pub use blitzkrieg_data_model::{
-    DataSource, ReplaySource, SegmentSource, SourceStats, TimedEvent, open_replay, open_replay_all,
-    resolve_segment_paths,
+    BKBIN_MAGIC, BkBinConvertStats, BkBinSource, BkBinWriter, DataSource, PrefetchSource,
+    ReplaySource, SegmentSource, SourceStats, TimedEvent, convert_jsonl_to_bkbin, is_bkbin_file,
+    open_replay, open_replay_all, open_replay_auto, resolve_segment_paths,
 };
-pub use blitzkrieg_data_model::{event_at_ms, event_from_json, event_to_json};
+pub use blitzkrieg_data_model::{event_at_ms, event_from_json, event_from_json_str, event_to_json};
 
 /// Push side: where market-data events are recorded (live → archive).
 pub trait DataSink {

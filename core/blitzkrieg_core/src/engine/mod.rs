@@ -630,6 +630,7 @@ pub struct Engine {
     /// data path, whatever it carries). Closed bars dispatch `on_kline` and
     /// are drained by the host as `KLINE_UPDATE` events.
     klines: crate::kline::KlineAggregator,
+    klines_enabled: bool,
     /// #427: the latest confirmed cross-venue mapping per event id, keyed by
     /// event id. Pure strategy-layer state — the engine never trades on it,
     /// the read view (`unified_mappings()`) exposes it to the strategy host
@@ -671,6 +672,19 @@ pub struct Engine {
     /// `(last_eval_ms, last_eval_price)` so quiet sub-5bps ticks update the spot
     /// buffer and Quote Fade without triggering 40Hz full Lua evaluations.
     raw_spot_eval_gate: HashMap<String, (i64, Decimal)>,
+    /// Cached per-token `Arc<BookUpdate>` keyed by `(LocalBook::revision, asset)`
+    /// so unchanged books skip `Decimal::to_string()` and heap allocation across
+    /// both ticks and strategies.
+    projected_books: HashMap<
+        String,
+        (
+            u64,
+            String,
+            std::sync::Arc<blitzkrieg_strategy_api::BookUpdate>,
+        ),
+    >,
+    /// Cached `Arc<[MarketInfo]>` keyed by `Scanner::markets_rev`.
+    cached_markets_info: Option<(u64, std::sync::Arc<[blitzkrieg_strategy_api::MarketInfo]>)>,
 }
 
 /// RFC 568 阶段一：一条过了 scope 门的配对声明（engine → Core 的提交伴生

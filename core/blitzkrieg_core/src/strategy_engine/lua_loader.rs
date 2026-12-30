@@ -594,6 +594,10 @@ pub struct LuaEngineAdapter {
     arb_leg_config: Option<crate::account::CrossVenueArbConfig>,
     books_buf: Vec<FreshBook>,
     held_buf: Vec<HoldingView>,
+    last_params_ptr: Option<usize>,
+    params_dirty: bool,
+    had_unified: bool,
+    had_pairs: bool,
     profile_enabled: bool,
     profile_timing: crate::strategies::StrategyEvalTiming,
 }
@@ -648,6 +652,10 @@ impl LuaEngineAdapter {
             arb_leg_config: None,
             books_buf: Vec::with_capacity(16),
             held_buf: Vec::with_capacity(8),
+            last_params_ptr: None,
+            params_dirty: false,
+            had_unified: false,
+            had_pairs: false,
             profile_enabled: false,
             profile_timing: crate::strategies::StrategyEvalTiming::default(),
         }
@@ -687,6 +695,10 @@ impl LuaEngineAdapter {
             arb_leg_config: None,
             books_buf: Vec::with_capacity(16),
             held_buf: Vec::with_capacity(8),
+            last_params_ptr: None,
+            params_dirty: false,
+            had_unified: false,
+            had_pairs: false,
             profile_enabled: false,
             profile_timing: crate::strategies::StrategyEvalTiming::default(),
         }
@@ -817,6 +829,14 @@ impl EngineStrategy for LuaEngineAdapter {
         true
     }
 
+    fn needs_on_book(&self) -> bool {
+        self.inner.has_on_book()
+    }
+
+    fn needs_on_kline(&self) -> bool {
+        true
+    }
+
     fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, _now_ms: i64) {
         if !self.inner.has_on_book() {
             return;
@@ -873,178 +893,305 @@ impl EngineStrategy for LuaEngineAdapter {
 
     fn find_candidates(&mut self, ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
         let prof_start = self.profile_enabled.then(std::time::Instant::now);
-        // Refresh the token→asset labels and stage the eval context: the
-        // freshness verdict per token is the data form of the host's
-        // `fresh_book` gate (§6.6) — fresh rows carry the live snapshot,
-        // stale rows carry the last known book stamped `fresh = false`.
-        self.books_buf.clear();
-        for m in ctx.markets() {
-            self.assets.insert(m.up_token_id.clone(), m.asset.clone());
-            self.assets.insert(m.down_token_id.clone(), m.asset.clone());
-            for token in [&m.up_token_id, &m.down_token_id] {
-                match ctx.fresh_book(token) {
-                    Some(snap) => {
-                        let update = self.book_update(token, &snap);
-                        self.last_books.insert(token.to_string(), update.clone());
-                        self.books_buf.push(FreshBook {
-                            book: update,
-                            fresh: true,
-                        });
+        let (intents, marshal_ns) = if let Some(shared) = ctx.shared_view() {
+            // Fast path: reuse engine's per-tick Arc<BookUpdate> & Arc<[MarketInfo]>
+            // views with a single BkState mutex lock and zero unchanged-book clones.
+            if self.inner.has_on_book() {
+                for m in ctx.markets() {
+                    if !self.assets.contains_key(&m.up_token_id) {
+                        self.assets.insert(m.up_token_id.clone(), m.asset.clone());
                     }
-                    None => {
-                        let update = self.last_books.get(token).cloned().unwrap_or(BookUpdate {
-                            symbol: token.to_string(),
-                            asset: self.assets.get(token).cloned().unwrap_or_default(),
-                            ..Default::default()
-                        });
-                        self.books_buf.push(FreshBook {
-                            book: update,
-                            fresh: false,
-                        });
+                    if !self.assets.contains_key(&m.down_token_id) {
+                        self.assets.insert(m.down_token_id.clone(), m.asset.clone());
                     }
                 }
             }
-        }
-        // Hot parameters: the registry cell (when attached) merges the EVOLVED
-        // knobs over the manifest-default bag for this cycle (§6.6: same
-        // ParamRegistry). #393: MERGE, not replace — the cell only carries the
-        // knobs that declared domains, and a tunable without a domain must
-        // keep its manifest default, never vanish from `bk.params()`. A
-        // strategy with no cell (not evolvable) never runs this branch.
-        if let Some(cell) = &self.params_cell {
-            let params = (**cell.load()).clone();
-            let mut bag = self.defaults.clone();
-            for (k, v) in params.iter() {
-                bag.insert(k.to_string(), v.to_string());
+            self.held_buf.clear();
+            let strat_name = self.inner.name();
+            for p in ctx.held_positions() {
+                self.held_buf.push(HoldingView {
+                    strategy: strat_name.to_string(),
+                    condition_id: p.condition_id.clone(),
+                    token_id: p.token_id.clone(),
+                    direction: p.direction.clone(),
+                    shares: p.shares.clone(),
+                    entry_price: p.entry_price.clone(),
+                    round_slot: p.round_slot,
+                });
             }
-            if let Ok(mut st) = self.inner.state().lock() {
-                st.params = bag;
-            }
-        }
-        // 跨所套利弹窗 v2: the leg configuration rides the SAME params bag —
-        // merged OVER whatever the cell/defaults produced, so a strategy that
-        // declares no such tunables still reads its legs/pairs from
-        // `bk.params()`. Unconfigured = no entries = the strategy pairs
-        // nothing (fail-closed), exactly the pre-v2 shape.
-        if self.arb_leg_config.is_some() {
-            let bag_extra = self.arb_params();
-            if let Ok(mut st) = self.inner.state().lock() {
-                for (k, v) in bag_extra {
-                    st.params.insert(k, v);
-                }
-            }
-        }
-        self.inner.on_eval_books(&self.books_buf);
-        // THIS strategy's open positions, so `bk.holdings()` sees a gap-fill
-        // opportunity (a partially-filled pair leg). The host already sliced
-        // the view per strategy (engine.rs filters by name) — replay verbatim.
-        self.held_buf.clear();
-        let strat_name = self.inner.name().to_string();
-        for p in ctx.held_positions() {
-            self.held_buf.push(HoldingView {
-                strategy: strat_name.clone(),
-                condition_id: p.condition_id.clone(),
-                token_id: p.token_id.clone(),
-                direction: p.direction.clone(),
-                shares: p.shares.clone(),
-                entry_price: p.entry_price.clone(),
-                round_slot: p.round_slot,
-            });
-        }
-        self.inner.on_holdings(&self.held_buf);
-
-        // #427: the confirmed cross-venue mappings, so `bk.unified_events()`
-        // sees this cycle's world state. Same push pattern as holdings — the
-        // adapter translates the kernel type into the lua_runtime's plain-data
-        // view (lua_runtime must not depend on market_api).
-        let unified: Vec<UnifiedEventView> = ctx
-            .unified_events()
-            .iter()
-            .map(|e| UnifiedEventView {
-                id: e.id.clone(),
-                title: e.title.clone(),
-                status: match e.status {
-                    blitzkrieg_market_api::unified::EventStatus::Paired => "paired".to_string(),
-                    blitzkrieg_market_api::unified::EventStatus::SingleLegAvailable => {
-                        "singleLegAvailable".to_string()
+            let params_update = match &self.params_cell {
+                Some(cell) => {
+                    let loaded = cell.load();
+                    let ptr = Arc::as_ptr(&*loaded) as usize;
+                    if self.params_dirty || self.last_params_ptr != Some(ptr) {
+                        self.last_params_ptr = Some(ptr);
+                        self.params_dirty = false;
+                        let mut bag = self.defaults.clone();
+                        for (k, v) in loaded.iter() {
+                            bag.insert(k.to_string(), v.to_string());
+                        }
+                        if self.arb_leg_config.is_some() {
+                            for (k, v) in self.arb_params() {
+                                bag.insert(k, v);
+                            }
+                        }
+                        Some(bag)
+                    } else {
+                        None
                     }
-                },
-                discrepancies: e
-                    .discrepancies
-                    .iter()
-                    .map(|d| d.as_str().to_string())
-                    .collect(),
-                listings: e
-                    .listings
-                    .values()
-                    .map(|l| UnifiedListingView {
-                        venue: l.venue.as_str().to_string(),
-                        up_token: l.up_token_id.clone(),
-                        down_token: l.down_token_id.clone(),
-                        expires_at_ms: l.expires_at_ms,
-                    })
-                    .collect(),
-            })
-            .collect();
-        if let Ok(mut st) = self.inner.state().lock() {
-            st.unified_events = unified;
-        }
-
-        // RFC 568 阶段一：THIS strategy's pair-book views, so `bk.arb.pairs()`
-        // sees the kernel-side pairing state（owner 过滤已在内核做完）。Same
-        // push pattern as unified_events — the adapter translates the kernel
-        // type into the lua_runtime's plain-data view（lua_runtime 不依赖
-        // core 的 pair 模块）。最终一致读数（附注 2：允许滞后一拍）。
-        let pairs: Vec<PairViewRow> = ctx
-            .pair_views()
-            .iter()
-            .map(|p| PairViewRow {
-                id: p.id.clone(),
-                slot: p.slot,
-                status: p.status.clone(),
-                naked_token: p.naked_token.clone().unwrap_or_default(),
-                legs: p
-                    .legs
-                    .iter()
-                    .map(|l| PairLegRow {
-                        token: l.token.clone(),
-                        account_id: l.account_id.clone(),
-                        shares: l.shares.clone(),
-                        filled: l.filled.clone(),
-                    })
-                    .collect(),
-            })
-            .collect();
-        if let Ok(mut st) = self.inner.state().lock() {
-            st.pair_views = pairs;
-        }
-
-        let round_ctx = RoundContext {
-            round: RoundInfo {
+                }
+                None if self.params_dirty => {
+                    self.params_dirty = false;
+                    let mut bag = self.defaults.clone();
+                    if self.arb_leg_config.is_some() {
+                        for (k, v) in self.arb_params() {
+                            bag.insert(k, v);
+                        }
+                    }
+                    Some(bag)
+                }
+                None => None,
+            };
+            let unified = if ctx.unified_events().is_empty() {
+                if self.had_unified {
+                    self.had_unified = false;
+                    Some(Vec::new())
+                } else {
+                    None
+                }
+            } else {
+                self.had_unified = true;
+                Some(
+                    ctx.unified_events()
+                        .iter()
+                        .map(|e| UnifiedEventView {
+                            id: e.id.clone(),
+                            title: e.title.clone(),
+                            status: match e.status {
+                                blitzkrieg_market_api::unified::EventStatus::Paired => {
+                                    "paired".to_string()
+                                }
+                                blitzkrieg_market_api::unified::EventStatus::SingleLegAvailable => {
+                                    "singleLegAvailable".to_string()
+                                }
+                            },
+                            discrepancies: e
+                                .discrepancies
+                                .iter()
+                                .map(|d| d.as_str().to_string())
+                                .collect(),
+                            listings: e
+                                .listings
+                                .values()
+                                .map(|l| UnifiedListingView {
+                                    venue: l.venue.as_str().to_string(),
+                                    up_token: l.up_token_id.clone(),
+                                    down_token: l.down_token_id.clone(),
+                                    expires_at_ms: l.expires_at_ms,
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                )
+            };
+            let pairs = if ctx.pair_views().is_empty() {
+                if self.had_pairs {
+                    self.had_pairs = false;
+                    Some(Vec::new())
+                } else {
+                    None
+                }
+            } else {
+                self.had_pairs = true;
+                Some(
+                    ctx.pair_views()
+                        .iter()
+                        .map(|p| PairViewRow {
+                            id: p.id.clone(),
+                            slot: p.slot,
+                            status: p.status.clone(),
+                            naked_token: p.naked_token.clone().unwrap_or_default(),
+                            legs: p
+                                .legs
+                                .iter()
+                                .map(|l| PairLegRow {
+                                    token: l.token.clone(),
+                                    account_id: l.account_id.clone(),
+                                    shares: l.shares.clone(),
+                                    filled: l.filled.clone(),
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                )
+            };
+            let round = RoundInfo {
                 slot: ctx.round_slot(),
                 time_left_sec: ctx.time_left_sec(),
                 now_ms: ctx.now_ms(),
-            },
-            markets: ctx
-                .markets()
+            };
+            let m_ns = prof_start
+                .map(|s| s.elapsed().as_nanos() as u64)
+                .unwrap_or(0);
+            let intents = self.inner.evaluate_shared(
+                round,
+                Arc::clone(&shared.markets_info),
+                &shared.books,
+                &self.held_buf,
+                unified,
+                pairs,
+                params_update,
+            );
+            (intents, m_ns)
+        } else {
+            // Fallback path for direct/diagnostic callers without a SharedTickView.
+            self.books_buf.clear();
+            for m in ctx.markets() {
+                self.assets.insert(m.up_token_id.clone(), m.asset.clone());
+                self.assets.insert(m.down_token_id.clone(), m.asset.clone());
+                for token in [&m.up_token_id, &m.down_token_id] {
+                    match ctx.fresh_book(token) {
+                        Some(snap) => {
+                            let update = self.book_update(token, &snap);
+                            self.last_books.insert(token.to_string(), update.clone());
+                            self.books_buf.push(FreshBook {
+                                book: update,
+                                fresh: true,
+                            });
+                        }
+                        None => {
+                            let update =
+                                self.last_books.get(token).cloned().unwrap_or(BookUpdate {
+                                    symbol: token.to_string(),
+                                    asset: self.assets.get(token).cloned().unwrap_or_default(),
+                                    ..Default::default()
+                                });
+                            self.books_buf.push(FreshBook {
+                                book: update,
+                                fresh: false,
+                            });
+                        }
+                    }
+                }
+            }
+            if let Some(cell) = &self.params_cell {
+                let params = (**cell.load()).clone();
+                let mut bag = self.defaults.clone();
+                for (k, v) in params.iter() {
+                    bag.insert(k.to_string(), v.to_string());
+                }
+                if let Ok(mut st) = self.inner.state().lock() {
+                    st.set_params(bag);
+                }
+            }
+            if self.arb_leg_config.is_some() {
+                let bag_extra = self.arb_params();
+                if let Ok(mut st) = self.inner.state().lock() {
+                    let mut bag = st.params.clone();
+                    for (k, v) in bag_extra {
+                        bag.insert(k, v);
+                    }
+                    st.set_params(bag);
+                }
+            }
+            self.inner.on_eval_books(&self.books_buf);
+            self.held_buf.clear();
+            let strat_name = self.inner.name().to_string();
+            for p in ctx.held_positions() {
+                self.held_buf.push(HoldingView {
+                    strategy: strat_name.clone(),
+                    condition_id: p.condition_id.clone(),
+                    token_id: p.token_id.clone(),
+                    direction: p.direction.clone(),
+                    shares: p.shares.clone(),
+                    entry_price: p.entry_price.clone(),
+                    round_slot: p.round_slot,
+                });
+            }
+            self.inner.on_holdings(&self.held_buf);
+            let unified: Vec<UnifiedEventView> = ctx
+                .unified_events()
                 .iter()
-                .map(|m| MarketInfo {
-                    asset: m.asset.clone(),
-                    condition_id: m.condition_id.clone(),
-                    up_token: m.up_token_id.clone(),
-                    down_token: m.down_token_id.clone(),
-                    expires_at_ms: m.expires_at_ms,
-                    slot: m.round_slot,
-                    round_duration_sec: m.round_duration_sec,
-                    neg_risk: m.neg_risk,
-                    venue: m.venue.clone(),
+                .map(|e| UnifiedEventView {
+                    id: e.id.clone(),
+                    title: e.title.clone(),
+                    status: match e.status {
+                        blitzkrieg_market_api::unified::EventStatus::Paired => "paired".to_string(),
+                        blitzkrieg_market_api::unified::EventStatus::SingleLegAvailable => {
+                            "singleLegAvailable".to_string()
+                        }
+                    },
+                    discrepancies: e
+                        .discrepancies
+                        .iter()
+                        .map(|d| d.as_str().to_string())
+                        .collect(),
+                    listings: e
+                        .listings
+                        .values()
+                        .map(|l| UnifiedListingView {
+                            venue: l.venue.as_str().to_string(),
+                            up_token: l.up_token_id.clone(),
+                            down_token: l.down_token_id.clone(),
+                            expires_at_ms: l.expires_at_ms,
+                        })
+                        .collect(),
                 })
-                .collect(),
+                .collect();
+            if let Ok(mut st) = self.inner.state().lock() {
+                st.unified_events = unified;
+            }
+            let pairs: Vec<PairViewRow> = ctx
+                .pair_views()
+                .iter()
+                .map(|p| PairViewRow {
+                    id: p.id.clone(),
+                    slot: p.slot,
+                    status: p.status.clone(),
+                    naked_token: p.naked_token.clone().unwrap_or_default(),
+                    legs: p
+                        .legs
+                        .iter()
+                        .map(|l| PairLegRow {
+                            token: l.token.clone(),
+                            account_id: l.account_id.clone(),
+                            shares: l.shares.clone(),
+                            filled: l.filled.clone(),
+                        })
+                        .collect(),
+                })
+                .collect();
+            if let Ok(mut st) = self.inner.state().lock() {
+                st.pair_views = pairs;
+            }
+            let round_ctx = RoundContext {
+                round: RoundInfo {
+                    slot: ctx.round_slot(),
+                    time_left_sec: ctx.time_left_sec(),
+                    now_ms: ctx.now_ms(),
+                },
+                markets: ctx
+                    .markets()
+                    .iter()
+                    .map(|m| MarketInfo {
+                        asset: m.asset.clone(),
+                        condition_id: m.condition_id.clone(),
+                        up_token: m.up_token_id.clone(),
+                        down_token: m.down_token_id.clone(),
+                        expires_at_ms: m.expires_at_ms,
+                        slot: m.round_slot,
+                        round_duration_sec: m.round_duration_sec,
+                        neg_risk: m.neg_risk,
+                        venue: m.venue.clone(),
+                    })
+                    .collect(),
+            };
+            let m_ns = prof_start
+                .map(|s| s.elapsed().as_nanos() as u64)
+                .unwrap_or(0);
+            let intents = self.inner.evaluate(&round_ctx);
+            (intents, m_ns)
         };
-        let marshal_ns = prof_start
-            .map(|s| s.elapsed().as_nanos() as u64)
-            .unwrap_or(0);
-        let intents = self.inner.evaluate(&round_ctx);
         let out_start = self.profile_enabled.then(std::time::Instant::now);
 
         // Adopt the intent tables — the mirror of `foreign.rs`'s
@@ -1212,30 +1359,24 @@ impl EngineStrategy for LuaEngineAdapter {
         // Resolve only OUR cell (the foreign.rs pattern): no declared knobs →
         // no cell → the manifest defaults keep answering `bk.params()`.
         self.params_cell = registry.as_ref().and_then(|r| r.handle_for(self.name()));
+        self.last_params_ptr = None;
+        self.params_dirty = true;
     }
 
     fn set_string_params(&mut self, overrides: &[(String, String)]) {
-        // #916: the bag's START is the manifest defaults (`self.defaults` —
-        // the static map the per-cycle rebuild copies from, lua_loader.rs
-        // merge site). Merging HERE means the override survives every cycle —
-        // the registry-cell merge only overwrites the decimal knobs it
-        // carries, never these keys. A string tunable the manifest DOES
-        // declare replaces its default; the caller (the backtester) already
-        // refuses unknown knob names upstream, so an undeclared name cannot
-        // reach this line through the replay path.
         for (k, v) in overrides {
             self.defaults.insert(k.clone(), v.clone());
         }
+        self.params_dirty = true;
     }
 
     fn string_tunable_names(&self) -> Vec<String> {
         self.string_names.clone()
     }
 
-    /// 跨所套利弹窗 v2: store the leg configuration. The STAMP source and the
-    /// params entries both read this cell — one write, both consumers.
     fn set_arb_leg_config(&mut self, cfg: Option<crate::account::CrossVenueArbConfig>) {
         self.arb_leg_config = cfg;
+        self.params_dirty = true;
     }
 
     /// RFC 568 阶段一：本实例的注册账户（实例隔离维度）——配对声明经济键

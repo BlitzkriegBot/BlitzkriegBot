@@ -59,6 +59,9 @@ impl Core {
     /// True when at least one live, non-cancel-requested MarketMaking opening
     /// BUY order is currently resting in the OME.
     pub(crate) fn has_live_market_making_opening_buys(&self) -> bool {
+        if !self.ome.has_live_orders() {
+            return false;
+        }
         self.ome.live_orders().iter().any(|o| {
             o.status.is_live()
                 && !o.cancel_requested

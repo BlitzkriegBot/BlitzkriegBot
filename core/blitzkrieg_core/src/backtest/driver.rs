@@ -413,9 +413,19 @@ impl EventBacktester {
                     });
                 }
                 Event::OrderUpdate { order } => {
+                    let status_label = match order.status {
+                        crate::model::OrderStatus::Pending => "Pending",
+                        crate::model::OrderStatus::Live => "Live",
+                        crate::model::OrderStatus::PartiallyFilled => "PartiallyFilled",
+                        crate::model::OrderStatus::Filled => "Filled",
+                        crate::model::OrderStatus::Cancelled => "Cancelled",
+                        crate::model::OrderStatus::Rejected => "Rejected",
+                        crate::model::OrderStatus::Failed => "Failed",
+                        crate::model::OrderStatus::ForceClosed => "ForceClosed",
+                    };
                     self.order_status
-                        .insert(order.order_id.clone(), format!("{:?}", order.status));
-                    // Latest (size, filled) per order: the fill-rate view (#183)
+                        .insert(order.order_id.clone(), status_label.to_string());
+                    // Latest (size, filled) per order: the fill-rate view
                     // needs what was ASKED for against what TRADED, which the
                     // status alone cannot say.
                     self.order_sizes
@@ -534,6 +544,9 @@ impl Backtester for EventBacktester {
         let pending = std::mem::take(&mut self.pending_hot_params);
         if !pending.is_empty() {
             self.apply_hot_params(pending)?;
+        }
+        if !self.core.any_strategy_needs_on_kline() {
+            self.core.set_klines_enabled(false);
         }
         if let Some(prof) = self.profile.as_mut() {
             prof.wall_start = std::time::Instant::now();

@@ -143,6 +143,8 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
     let mut backtest_parallel_by = String::new();
     let mut backtest_warmup_sec: i64 = 300;
     let mut backtest_sweeps: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut convert_bkbin: Option<String> = None;
+    let mut native_strategies = false;
     let mut regime_eval: Option<String> = None;
     let mut regime_report: Option<String> = None;
     let mut regime_token: Option<String> = None;
@@ -771,6 +773,8 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
                     &mut backtest_parallel_by,
                     &mut backtest_warmup_sec,
                     &mut backtest_sweeps,
+                    &mut convert_bkbin,
+                    &mut native_strategies,
                 ) {
                     match blitzkrieg_core::cli::classify_unknown_arg(other, allow_unknown) {
                         blitzkrieg_core::cli::UnknownArg::Reject(msg) => {
@@ -1476,6 +1480,8 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         backtest_parallel_by,
         backtest_warmup_sec,
         backtest_sweeps,
+        convert_bkbin,
+        native_strategies,
         regime_eval,
         regime_report,
         regime_token,

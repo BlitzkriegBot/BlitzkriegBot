@@ -269,6 +269,8 @@ pub struct ShadowEvolution {
     price_model: price_model::OnlinePriceModel,
     last_spot: HashMap<String, Decimal>,
     prev_spot: HashMap<String, Decimal>,
+    last_tick_dispatch_ms: HashMap<String, i64>,
+    last_spot_dispatch_ms: HashMap<String, i64>,
     strategy_friction: HashMap<String, (Decimal, Decimal)>,
     epoch: Option<String>,
 }
@@ -361,6 +363,8 @@ impl ShadowEvolution {
             price_model: price_model::OnlinePriceModel::new(),
             last_spot: HashMap::new(),
             prev_spot: HashMap::new(),
+            last_tick_dispatch_ms: HashMap::new(),
+            last_spot_dispatch_ms: HashMap::new(),
             strategy_friction: HashMap::new(),
             epoch,
         };
@@ -713,6 +717,14 @@ impl ShadowEvolution {
         if !self.enabled {
             return;
         }
+        if self.cfg.min_spot_interval_ms > 0 && now_ms > 0 {
+            if let Some(&prev_ms) = self.last_spot_dispatch_ms.get(asset) {
+                if now_ms >= prev_ms && now_ms - prev_ms < self.cfg.min_spot_interval_ms {
+                    return;
+                }
+            }
+            self.last_spot_dispatch_ms.insert(asset.to_string(), now_ms);
+        }
         for u in self.units.iter_mut() {
             u.set.on_spot(asset, price, now_ms);
         }
@@ -851,6 +863,7 @@ impl ShadowEvolution {
         now_ms: i64,
     ) {
         self.token_expiry.clear();
+        self.last_tick_dispatch_ms.clear();
         for m in markets {
             self.token_expiry
                 .insert(m.up_token_id.clone(), m.expires_at_ms);
@@ -871,6 +884,15 @@ impl ShadowEvolution {
     pub fn on_tick(&mut self, token_id: &str, book: &OrderbookSnapshot, now_ms: i64) {
         if !self.enabled || self.round_markets.is_empty() {
             return;
+        }
+        if self.cfg.min_tick_interval_ms > 0 && now_ms > 0 {
+            if let Some(&prev_ms) = self.last_tick_dispatch_ms.get(token_id) {
+                if now_ms >= prev_ms && now_ms - prev_ms < self.cfg.min_tick_interval_ms {
+                    return;
+                }
+            }
+            self.last_tick_dispatch_ms
+                .insert(token_id.to_string(), now_ms);
         }
         let round_slot = self
             .round_markets

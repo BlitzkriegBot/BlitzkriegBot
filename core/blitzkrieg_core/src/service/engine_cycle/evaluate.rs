@@ -1269,9 +1269,16 @@ impl Core {
             } else {
                 self.config.entry_maker_timeout_ms
             };
+            let pending_batch =
+                self.plan_and_slice_entry_request(&mut req, maker_timeout, time_left_sec, now_ms);
             let audit_req = req.clone();
             match self.place(req, maker_timeout, now_ms) {
                 Ok((order_id, status)) => {
+                    if status != OrderStatus::Rejected
+                        && let Some(batch) = pending_batch
+                    {
+                        self.enqueue_pending_entry_batch(batch);
+                    }
                     self.record_signal_audit_req(
                         &audit_req,
                         "placed",
@@ -1979,9 +1986,16 @@ impl Core {
             } else {
                 self.config.entry_maker_timeout_ms
             };
+            let pending_batch =
+                self.plan_and_slice_entry_request(&mut req, maker_timeout, time_left_sec, now_ms);
             let audit_req = req.clone();
             match self.place(req, maker_timeout, now_ms) {
                 Ok((order_id, status)) => {
+                    if status != OrderStatus::Rejected
+                        && let Some(batch) = pending_batch
+                    {
+                        self.enqueue_pending_entry_batch(batch);
+                    }
                     self.record_signal_audit_req(
                         &audit_req,
                         "placed",

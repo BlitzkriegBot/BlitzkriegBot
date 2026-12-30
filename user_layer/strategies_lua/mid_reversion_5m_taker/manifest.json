@@ -1,29 +1,29 @@
 {
   "name": "mid_reversion_5m_taker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "cff455e8daea31ee2b36dd5cc026a76fa15f3f1489aae8f1bf51a7443bb9a47b",
+  "sha256": "55950dcab9e2b932bedf93cf208fcdfbb298c12758783bc03541ddd103f70615",
   "author": "BlitzkriegBot",
-  "description": "[High-Vol Chop Mid-Band (70-255s Left)] Zero-lag :RAW spot confirmed-rebound strict zero-chase (+0c limit) Taker buying 0.34-0.46 chop overshoots with L2 OBI/pair-sum/vol60/MAD shields (1 fill/round) and -12 bps :RAW breakout thesis-death exit.",
+  "description": "ChopWhipsaw & CalmRange Spot-Reclaim 5m Taker: enters 0.42-0.58 convexity contracts ONLY after underlying :RAW spot reclaims positive strike territory (sop >= +3 bps, r15 >= +7 bps, r5 >= +2.5 bps, BTC aligned, Parkinson BS fair-value edge >= 0.08) with -5 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
     "timing": true,
     "momentum": true,
-    "timing_min_time_left_sec": 35
+    "timing_min_time_left_sec": 30
   },
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.34",
-      "min": "0.15",
+      "default": "0.48",
+      "min": "0.25",
       "max": "0.55"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.46",
-      "min": "0.35",
+      "default": "0.62",
+      "min": "0.40",
       "max": "0.70"
     },
     "min_time_left": {
@@ -34,75 +34,51 @@
     },
     "max_time_left": {
       "type": "int",
-      "default": "255",
+      "default": "230",
       "min": "60",
       "max": "295"
     },
-    "min_drop": {
+    "min_reclaim_open_bps": {
       "type": "decimal",
-      "default": "0.08",
-      "min": "0.02",
-      "max": "0.25"
+      "default": "5.5",
+      "min": "-5.0",
+      "max": "20.0"
     },
-    "min_rebound": {
+    "max_reclaim_open_bps": {
       "type": "decimal",
-      "default": "0.04",
-      "min": "0.00",
-      "max": "0.10"
-    },
-    "max_adverse_open_bps": {
-      "type": "decimal",
-      "default": "6.0",
-      "min": "2.0",
-      "max": "40.0"
+      "default": "32.0",
+      "min": "10.0",
+      "max": "80.0"
     },
     "min_spot_ret15_bps": {
       "type": "decimal",
+      "default": "8.0",
+      "min": "1.0",
+      "max": "30.0"
+    },
+    "min_spot_ret5_bps": {
+      "type": "decimal",
       "default": "3.0",
-      "min": "-20.0",
-      "max": "15.0"
+      "min": "0.0",
+      "max": "20.0"
+    },
+    "min_bs_edge": {
+      "type": "decimal",
+      "default": "0.10",
+      "min": "0.02",
+      "max": "0.30"
+    },
+    "btc_align_bps": {
+      "type": "decimal",
+      "default": "4.0",
+      "min": "-10.0",
+      "max": "20.0"
     },
     "max_vol60_bps": {
       "type": "decimal",
-      "default": "25.0",
+      "default": "45.0",
       "min": "10.0",
       "max": "200.0"
-    },
-    "max_book_mad": {
-      "type": "decimal",
-      "default": "0.032",
-      "min": "0.010",
-      "max": "0.200"
-    },
-    "min_obi": {
-      "type": "decimal",
-      "default": "-0.35",
-      "min": "-0.95",
-      "max": "0.50"
-    },
-    "max_pair_sum": {
-      "type": "decimal",
-      "default": "1.04",
-      "min": "1.00",
-      "max": "1.15"
-    },
-    "alt_scale": {
-      "type": "decimal",
-      "default": "2.6",
-      "min": "1.0",
-      "max": "5.0"
-    },
-    "btc_max_adverse_open_bps": {
-      "type": "decimal",
-      "default": "3.5",
-      "min": "1.0",
-      "max": "40.0"
-    },
-    "btc_min_ret15_bps": {
-      "type": "decimal",
-      "default": "4.0",
-      "min": "-20.0",
-      "max": "20.0"
     },
     "max_spread": {
       "type": "decimal",
@@ -112,9 +88,15 @@
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "80.0",
+      "default": "30.0",
       "min": "0.0",
       "max": "2000.0"
+    },
+    "max_pair_sum": {
+      "type": "decimal",
+      "default": "1.04",
+      "min": "1.00",
+      "max": "1.15"
     },
     "max_entries_per_round": {
       "type": "int",
@@ -124,25 +106,37 @@
     },
     "td_min_tl": {
       "type": "int",
-      "default": "35",
+      "default": "30",
       "min": "10",
       "max": "120"
     },
     "td_rev_bps": {
       "type": "decimal",
-      "default": "-12.0",
-      "min": "-50.0",
-      "max": "-5.0"
+      "default": "-5.0",
+      "min": "-40.0",
+      "max": "-1.0"
     },
     "taker_slip_ticks": {
       "type": "int",
-      "default": "0",
+      "default": "1",
       "min": "0",
-      "max": "2"
+      "max": "3"
+    },
+    "retry_cooldown_ms": {
+      "type": "int",
+      "default": "5000",
+      "min": "1000",
+      "max": "30000"
+    },
+    "max_round_attempts": {
+      "type": "int",
+      "default": "2",
+      "min": "1",
+      "max": "5"
     },
     "assets": {
       "type": "string",
-      "default": "BTC"
+      "default": "BTC,ETH,XRP"
     }
   }
 }

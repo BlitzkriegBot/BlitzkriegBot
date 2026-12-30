@@ -36,10 +36,10 @@ stateDiagram-v2
     Unsure --> Normal_Confidence : 现货恢复新鲜且置信度回升
 ```
 
-| 市场状态（Regime） | 核心观测维度 | 路由动作（Smart Routing v3 · 现役 8 套正交 Maker/Taker 池，`user_layer/strategies_lua/`） |
+| 市场状态（Regime） | 核心观测维度 | 路由动作（Smart Routing v3 · 现役 12 套正交 Maker/Taker 池，`user_layer/strategies_lua/`） |
 | --- | --- | --- |
 | **Normal（`normal_confidence`）** | 现货波动可控、买盘深度充足、置信度 ≥ 60% | 全量开放至 **Layer 2（单币现货微体制）× Layer 3（单 Token L2 盘口体制）**，由单一声明式 `STRATEGY_ROUTE_PROFILES` 按 `(Asset, Token)` 精准准入 |
-| **Elevated（`low_liquidity`）** | 1h 波动 ≥ 2% 或 1m 急跌 ≥ 1%（美盘时段阈值收紧至 `0.70×`），或 Panic 恢复 300s 缓冲期 | **真正收窄策略池**：关闭高价负偏态、常规中段与薄盘策略，仅放行 2 套高波专精策略（`elevated_vol_breakout_maker`、`mined_panic_flight_winner_g1_1`），开仓规模 `0.50×`、同轮同向限额压至 `1` 笔 |
+| **Elevated（`low_liquidity`）** | 1h 波动 ≥ 2% 或 1m 急跌 ≥ 1%（美盘时段阈值收紧至 `0.70×`），或 Panic 恢复 300s 缓冲期 | **真正收窄策略池**：关闭高价负偏态、常规中段与薄盘策略，仅放行 3 套高波专精策略（`elevated_vol_breakout_maker`、`elevated_mid_surge_5m_maker`、`mined_panic_flight_winner_g1_1`），开仓规模 `0.50×`、同轮同向限额压至 `1` 笔 |
 | **Panic（`extreme_panic`）** | BTC 1m/15m/1h/24h 跌幅触线（2%/3%/3.5%/7%），≥2 币同步 1m 闪崩 ≥2.5%，或 15s 内 ≥4 个非临期 token 买盘抽干 ≥85% | **Fail-closed 空池**：推荐 **0 套**策略，物理级切断全部非豁免新开仓并撤销未成交开仓买单；宏观安全不变量不可被下层覆盖 |
 | **Unsure（`unsure`）** | 锚定现货缺失/过期超过 `60s`，置信度低于 `60%`，或 10s 流动性悬崖休眠 | **Fail-closed**：推荐 **0 套**策略，阻断全部新开仓（`size_scale = 0`），绝不强行选策略 |
 
@@ -52,10 +52,10 @@ stateDiagram-v2
 
 | 单币现货形态 | 实时判定特征（基于本币现货 + BTC 锚） | 切换纪律与路由效果 |
 | --- | --- | --- |
-| **`TrendClean`（干净单边）** | 本币 60s 效率比 `ER >= 0.50`、`flips <= 1`、且 BTC 未强反向 | 2 确认 + 20s 驻留；放行顺势/脉冲/突破与宽点差 Maker 组，**禁止 `mid_reversion` 逆势抄底** |
-| **`CalmRange`（温和均衡）** | 本币 `DeadCalm / Active`、`flips <= 1`、无剧烈单边 | 2 确认 + 20s 驻留；放行均衡/点差/早盘/中段/温和反抽，**禁止高波专精 `elevated_vol_breakout_maker`** |
-| **`VolExpansion`（有效高波扩张）** | 本币进入 `HighVol` 且 `ER >= 0.40`（有方向真突破） | 2 确认 + 30s 驻留；仅放行 `elevated_vol_breakout_maker`、`mined_panic_flight_winner_g1_1`，同轮同向限额 `1` 笔 |
-| **`ChopWhipsaw`（拉锯洗盘 · 防御）** | 本币开盘锚翻转 `flips >= 2` 且 `ER < 0.35`，或 `HighVol` 下 `ER < 0.35` | **0 延迟立即抢占** + 30s 冷却；切断全部顺势突破与薄盘 Maker，**仅放行 `mid_reversion_5m_taker`** |
+| **`TrendClean`（干净单边）** | 本币 60s 效率比 `ER >= 0.50`、`flips <= 1`、且 BTC 未强反向 | 2 确认 + 20s 驻留；放行顺势/脉冲/突破、回踩 Maker（`trend_pullback_5m_maker`）与宽点差 Maker 组，**禁止逆势抄底策略** |
+| **`CalmRange`（温和均衡）** | 本币 `DeadCalm / Active`、`flips <= 1`、无剧烈单边 | 2 确认 + 20s 驻留；放行极低波/温和漂移 Maker（`calm_drift_anchor_5m_maker`）、点差/早盘/中段/温和反抽，**禁止高波专精策略** |
+| **`VolExpansion`（有效高波扩张）** | 本币进入 `HighVol` 且 `ER >= 0.40`（有方向真突破） | 2 确认 + 30s 驻留；放行 3 套高波专精（`elevated_mid_surge_5m_maker`、`elevated_vol_breakout_maker`、`mined_panic_flight_winner_g1_1`），同轮同向限额 `1` 笔 |
+| **`ChopWhipsaw`（拉锯洗盘 · 防御）** | 本币开盘锚翻转 `flips >= 2` 且 `ER < 0.35`，或 `HighVol` 下 `ER < 0.35` | **0 延迟立即抢占** + 30s 冷却；切断全部顺势突破与薄盘 Maker，**仅放行现货收复反抽双引擎（`chop_reclaim_5m_maker`、`mid_reversion_5m_taker`）** |
 | **`LiquidityStress`（局部流动性抽干 · 防御）** | 本币关联非临期 Token 买盘深度骤降或单币 `Shock` | **0 延迟立即抢占** + 30s 冷却；**该币空池观望**，严禁任何策略（含 `thin_book_spread`）接飞刀 |
 
 3. **Layer 3 · 单 Token L2 盘口体制门（`FastTokenRegime`）**：对目标买入 Token 实时追踪 `Range / TrendUp / TrendDown / Volatile / Unknown`——顺势、突破与薄盘策略**仅允许 `Range / TrendUp`，硬性拒绝 `Volatile / TrendDown / Unknown`**；逆势均值回归（`mid_reversion_5m_taker`）仅允许企稳的 `Range` 盘口，硬性拒绝落刀中的 `TrendDown`、`TrendUp` 与 `Volatile`。

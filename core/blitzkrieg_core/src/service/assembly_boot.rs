@@ -1023,6 +1023,7 @@ impl Core {
             thesis_wick_warn_count: 0,
             hedge_exit_maker_cooldown_ms: std::collections::HashMap::new(),
             hedge_stop_maker_started: std::collections::HashMap::new(),
+            pending_entry_batches: std::collections::VecDeque::new(),
             entry_reject_logged: std::collections::HashSet::new(),
             engine: None,
             strategy_declarations: HashMap::new(),

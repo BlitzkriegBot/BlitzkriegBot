@@ -147,6 +147,8 @@ impl PositionManager {
         self.ladder_steps_done.remove(&pos.id);
         self.ladder_stop_floor.remove(&pos.id);
         self.partial_stop_tier_done.remove(&pos.id);
+        self.tiered_tp_done.remove(&pos.id);
+        self.tiered_stop_floor.remove(&pos.id);
 
         let closed = ClosedPosition {
             id: pos.id,

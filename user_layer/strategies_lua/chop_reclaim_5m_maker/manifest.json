@@ -1,0 +1,124 @@
+{
+  "name": "chop_reclaim_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "3b2e5e2bd094ca442055bd315603e5bcdb47490d58aac52346730eb93f063f89",
+  "author": "BlitzkriegBot",
+  "description": "ChopWhipsaw Spot-Reclaim 5m Maker: 0%-fee contrarian Maker on liquid majors (BTC/ETH/SOL/XRP) entering only after ITM spot reclaim (sop >= 6*scale bps, r15 >= 9*scale bps, r5 >= 3.5 bps, BTC aligned >= 4 bps, Parkinson BS lag >= 0.12, px 0.48-0.64, tl 75-235s) with -5 bps strike-anchored thesis-death exit.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 25
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "75",
+      "min": "30",
+      "max": "220"
+    },
+    "max_tl": {
+      "type": "int",
+      "default": "235",
+      "min": "90",
+      "max": "275"
+    },
+    "min_sop": {
+      "type": "decimal",
+      "default": "6.0",
+      "min": "0.0",
+      "max": "25.0"
+    },
+    "max_sop": {
+      "type": "decimal",
+      "default": "32.0",
+      "min": "8.0",
+      "max": "80.0"
+    },
+    "alt_sop_scale": {
+      "type": "decimal",
+      "default": "1.5",
+      "min": "1.0",
+      "max": "3.0"
+    },
+    "btc_align_bps": {
+      "type": "decimal",
+      "default": "4.0",
+      "min": "-10.0",
+      "max": "20.0"
+    },
+    "min_r15": {
+      "type": "decimal",
+      "default": "9.0",
+      "min": "2.0",
+      "max": "30.0"
+    },
+    "min_r5": {
+      "type": "decimal",
+      "default": "3.5",
+      "min": "0.0",
+      "max": "20.0"
+    },
+    "min_bs_edge": {
+      "type": "decimal",
+      "default": "0.12",
+      "min": "0.02",
+      "max": "0.35"
+    },
+    "px_min": {
+      "type": "decimal",
+      "default": "0.48",
+      "min": "0.25",
+      "max": "0.60"
+    },
+    "px_max": {
+      "type": "decimal",
+      "default": "0.64",
+      "min": "0.40",
+      "max": "0.75"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.01",
+      "max": "0.10"
+    },
+    "min_ask_depth": {
+      "type": "decimal",
+      "default": "20.0",
+      "min": "5.0",
+      "max": "1000.0"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "10",
+      "max": "120"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-5.0",
+      "min": "-30.0",
+      "max": "-1.0"
+    },
+    "retry_cooldown_ms": {
+      "type": "int",
+      "default": "6000",
+      "min": "1000",
+      "max": "30000"
+    },
+    "max_round_attempts": {
+      "type": "int",
+      "default": "2",
+      "min": "1",
+      "max": "5"
+    }
+  }
+}

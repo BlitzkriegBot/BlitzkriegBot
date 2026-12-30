@@ -322,8 +322,7 @@ local function bs_fair_value(asset, dir_sign, tl_sec)
 end
 
 local function pm_taker_fee(p)
-    local pq = p * (1.0 - p)
-    return 0.25 * pq * pq
+    return 0.07 * p * (1.0 - p)
 end
 
 local function reset_slot(slot)

@@ -1115,10 +1115,16 @@ pub struct PositionManager {
     /// policy's own stop — `move_stop_to` only ever moves the stop UP, never
     /// down. Dropped with the position, like the ledger above.
     ladder_stop_floor: std::collections::HashMap<String, Decimal>,
-    /// Highest multi-tier partial stop-loss tier (`1` or `2`) already emitted
-    /// per open position id. Prevents repeated partial trims at the same tier
-    /// and protects retained shares from the E31-b residual backstop.
+    /// Highest multi-tier partial stop-loss tier already emitted per open
+    /// position id. Prevents repeated partial trims at the same tier and
+    /// protects retained shares from the residual backstop.
     partial_stop_tier_done: std::collections::HashMap<String, u8>,
+    /// Highest position-size-scaled partial take-profit tier already emitted
+    /// per open position id.
+    tiered_tp_done: std::collections::HashMap<String, u8>,
+    /// Protective stop-floor price ratcheted upward by completed partial
+    /// take-profit tiers on medium/heavy/super-heavy positions.
+    tiered_stop_floor: std::collections::HashMap<String, Decimal>,
     /// Per-strategy trailing-stop overrides (the strategies' own declaration,
     /// `EngineStrategy::wants_trailing_exit`): `Some(true)` banks profit even
     /// when the kernel-wide trailing is off, `Some(false)` refuses it even
@@ -1228,6 +1234,8 @@ impl PositionManager {
             ladder_steps_done: Default::default(),
             ladder_stop_floor: Default::default(),
             partial_stop_tier_done: Default::default(),
+            tiered_tp_done: Default::default(),
+            tiered_stop_floor: Default::default(),
             trailing_overrides: Default::default(),
             holder_stop_overrides: Default::default(),
             account_equities: Default::default(),
@@ -1353,17 +1361,20 @@ impl PositionManager {
         self.ladder_steps_done.clear();
         self.ladder_stop_floor.clear();
         self.partial_stop_tier_done.clear();
+        self.tiered_tp_done.clear();
+        self.tiered_stop_floor.clear();
     }
 
-    /// Returns `true` when multi-tier partial stop-loss has already trimmed
-    /// at least one tranche on `position_id`, so remaining shares are held
-    /// intentionally until the next tier or full stop fires.
+    /// Returns `true` when multi-tier partial stop-loss or partial take-profit
+    /// has already trimmed at least one tranche on `position_id`, so remaining
+    /// shares are held intentionally until the next tier, stop floor, or expiry.
     pub fn has_partial_stop_fired(&self, position_id: &str) -> bool {
         self.partial_stop_tier_done
             .get(position_id)
             .copied()
             .unwrap_or(0)
             > 0
+            || self.tiered_tp_done.get(position_id).copied().unwrap_or(0) > 0
     }
     pub fn closed_positions(&self) -> &[ClosedPosition] {
         &self.closed

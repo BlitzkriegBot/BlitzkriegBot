@@ -290,7 +290,7 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
                             .unwrap_or(0.0)
                             * ds;
                         let btc_ok = m.asset == "BTC" || (btc_sp.is_some() && btc_open >= 2.0);
-                        if !(vol60 >= 18.0 && vol60 <= 120.0) {
+                        if !(18.0..=120.0).contains(&vol60) {
                             bump(&mut self.rejects, "v3_band");
                         } else if s_open < 8.0 {
                             bump(&mut self.rejects, "sop_band");

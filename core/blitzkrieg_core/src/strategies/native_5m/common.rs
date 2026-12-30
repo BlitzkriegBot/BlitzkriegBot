@@ -831,6 +831,7 @@ impl TokMidHistory {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub fn book_regime_ok(
         &self,
         tok: &str,

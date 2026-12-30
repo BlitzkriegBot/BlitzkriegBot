@@ -150,8 +150,8 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
     {
         let st = Arc::clone(&state);
         let deny = deny.clone();
-        let slot: std::cell::RefCell<Option<((i64, i64, i64), mlua::RegistryKey)>> =
-            std::cell::RefCell::new(None);
+        type RoundCacheEntry = ((i64, i64, i64), mlua::RegistryKey);
+        let slot: std::cell::RefCell<Option<RoundCacheEntry>> = std::cell::RefCell::new(None);
         bk.raw_set(
             "round",
             lua.create_function(move |lua, ()| {

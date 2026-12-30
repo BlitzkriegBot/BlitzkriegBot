@@ -489,7 +489,7 @@ impl LuaStrategy {
         let mut out = Vec::with_capacity(ticks.len());
         for tick in ticks {
             let intents = self.evaluate_shared(
-                tick.round.clone(),
+                tick.round,
                 Arc::clone(&tick.markets),
                 &tick.books,
                 &tick.holdings,

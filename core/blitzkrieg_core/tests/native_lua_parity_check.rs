@@ -312,12 +312,14 @@ fn native_and_lua_full_backtest_match_trades_sha256() {
     }
 
     let run = |prefer_native: bool| {
-        let mut cfg = CoreConfig::default();
-        cfg.engine_enabled = true;
-        cfg.default_round_duration_sec = 300;
-        cfg.lua_strategy_dir = Some(strategies_dir().to_string_lossy().to_string());
-        cfg.prefer_native_strategies = prefer_native;
-        cfg.enabled_strategies = vec!["btc_vol_breakout_5m_taker".into()];
+        let cfg = CoreConfig {
+            engine_enabled: true,
+            default_round_duration_sec: 300,
+            lua_strategy_dir: Some(strategies_dir().to_string_lossy().to_string()),
+            prefer_native_strategies: prefer_native,
+            enabled_strategies: vec!["btc_vol_breakout_5m_taker".into()],
+            ..Default::default()
+        };
         let mut bt = EventBacktester::new(
             BacktestConfig {
                 core: cfg,

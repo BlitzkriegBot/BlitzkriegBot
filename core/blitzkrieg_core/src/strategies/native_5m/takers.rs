@@ -384,7 +384,7 @@ impl EngineStrategy for NativeTaker5m {
                     };
                     let v3 = self.spot_hist.vol_range_bps(&asset, now_ms, 180_000);
                     let scale = if asset == "BTC" { 1.0 } else { alt_sop_scale };
-                    if !(v3 <= max_v3) {
+                    if v3.is_nan() || v3 > max_v3 {
                         bump(&mut self.rejects, "v3_band");
                     } else if sop.abs() < min_sop * scale {
                         bump(&mut self.rejects, "sop_band");

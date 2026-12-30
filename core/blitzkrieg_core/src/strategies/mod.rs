@@ -264,6 +264,7 @@ pub struct StrategyCtx<'a> {
     time_left_sec: i64,
     now_ms: i64,
     fresh_book: &'a dyn Fn(&str) -> Option<OrderbookSnapshot>,
+    #[allow(clippy::type_complexity)]
     book_summary: Option<&'a dyn Fn(&str) -> Option<BookSummary>>,
     /// THIS strategy's open positions, as of the start of this cycle. Empty
     /// unless the host pushes one (`Engine::set_positions_view`) — every

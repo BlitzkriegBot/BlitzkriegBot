@@ -136,6 +136,7 @@ pub(crate) fn run_convert_bkbin(src_path: &str, dst_path: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn backtest_once(
     archive: &str,
     cfg: CoreConfig,

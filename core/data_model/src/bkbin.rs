@@ -219,7 +219,7 @@ impl<W: Write> BkBinWriter<W> {
                 self.write_u8(TAG_BOOKS)?;
                 self.write_i64(*now_ms)?;
                 self.write_u32(count)?;
-                for ((_, bids, asks), tid) in books.iter().zip(ids.into_iter()) {
+                for ((_, bids, asks), tid) in books.iter().zip(ids) {
                     self.write_u32(tid)?;
                     self.write_levels(bids)?;
                     self.write_levels(asks)?;
@@ -302,7 +302,7 @@ impl<W: Write> BkBinWriter<W> {
                 self.write_u32(cid)?;
                 self.write_u8(u8::from(*neg_risk))?;
                 self.write_u32(count)?;
-                for ((_, pay), tid) in payouts.iter().zip(pids.into_iter()) {
+                for ((_, pay), tid) in payouts.iter().zip(pids) {
                     self.write_u32(tid)?;
                     self.write_dec(*pay)?;
                 }

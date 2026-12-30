@@ -734,6 +734,35 @@ pub const FLAGS: &[FlagSpec] = &[
          is refused.",
     ),
     flag(
+        "--backtest-profile",
+        "",
+        "Replay-only: enable the opt-in 8-stage HDR latency profiler and include \
+         the per-stage timing breakdown in the report (zero overhead when off).",
+    ),
+    flag(
+        "--backtest-jobs",
+        "<n>",
+        "Replay-only: number of isolated parallel worker threads (default 1).",
+    ),
+    flag(
+        "--backtest-parallel-by",
+        "<axis>",
+        "Replay-only: parallelization axis (time|strategies|assets) when \
+         --backtest-jobs > 1 or running matrix comparisons.",
+    ),
+    flag(
+        "--backtest-warmup-sec",
+        "<sec>",
+        "Replay-only: warmup history seconds prepended to each slice in \
+         time-segment parallel backtests (default 300).",
+    ),
+    flag(
+        "--backtest-sweep",
+        "<strategy>:<knob>=<v1,v2,...>",
+        "Replay-only: repeatable parameter sweep axis executed as a Cartesian \
+         grid across isolated parallel workers.",
+    ),
+    flag(
         "--onchain-fills",
         "<activity.jsonl>",
         "#355: seed the onchain pull universe from an /activity ledger file instead \

@@ -337,6 +337,16 @@ pub(crate) struct Args {
     /// Replay-only Smart Routing (`--auto-route`): mirror live regime-driven
     /// strategy switching during `--backtest`. Refused without `--backtest`.
     pub(crate) auto_route: bool,
+    /// Opt-in 8-stage profiling breakdown during `--backtest`.
+    pub(crate) backtest_profile: bool,
+    /// Number of parallel worker threads for `--backtest` (1 = serial default).
+    pub(crate) backtest_jobs: usize,
+    /// Parallelization axis for `--backtest`: `""` / `"time"` / `"strategies"` / `"assets"`.
+    pub(crate) backtest_parallel_by: String,
+    /// Warmup history (seconds) prepended to each slice in time-parallel backtests.
+    pub(crate) backtest_warmup_sec: i64,
+    /// Parameter sweep axes: `(strategy, knob, values)` from `--backtest-sweep`.
+    pub(crate) backtest_sweeps: Vec<(String, String, Vec<String>)>,
     /// MarketRegime evaluation over an archive (E16 / #98): label windows and
     /// score the online state machine against the offline labels.
     pub(crate) regime_eval: Option<String>,

@@ -590,6 +590,10 @@ pub struct BacktestReport {
     pub maker_rebate_usd: Decimal,
     /// True when the replay had to force `Mode::Dry` (it always does).
     pub forced_dry: bool,
+    /// Opt-in 8-stage profiling breakdown (`--backtest-profile`). Omitted from
+    /// JSON when disabled so default reports stay byte-identical.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<super::profile::BacktestProfileReport>,
 }
 
 impl BacktestReport {
@@ -748,6 +752,9 @@ impl BacktestReport {
             if more > 0 {
                 s.push_str(&format!("    … {more} more\n"));
             }
+        }
+        if let Some(prof) = &self.profile {
+            s.push_str(&prof.render_table());
         }
         s
     }

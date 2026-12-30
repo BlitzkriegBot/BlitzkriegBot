@@ -23,13 +23,23 @@
 
 pub mod driver;
 pub mod hot_params;
+pub mod parallel;
+pub mod profile;
 pub mod regime;
 pub mod types;
 
+#[cfg(test)]
+mod parallel_tests;
 #[cfg(test)]
 mod tests;
 
 pub use crate::sim::FillModel;
 pub use driver::EventBacktester;
+pub use parallel::{
+    ArchiveIndex, ParallelEntryReport, ParallelMatrixReport, SlicedArchiveSource, SweepAxis,
+    TimeSegmentPlan, run_jobs_parallel, run_parallel_assets, run_parallel_param_grid,
+    run_parallel_strategies, run_parallel_time_segments,
+};
+pub use profile::{BacktestProfileReport, BacktestProfiler, StageHistogram, StageProfileReport};
 pub use types::*;
 pub use types::{MAX_MESSAGES, MAX_TRADE_LINES, json_decimal};

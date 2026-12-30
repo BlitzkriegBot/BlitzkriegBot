@@ -29,4 +29,5 @@ pub use events::{BatchBook, CashflowKind, DataEvent, event_at_ms, event_from_jso
 pub use market::CryptoMarket;
 pub use replay::{
     DataSource, ReplaySource, SegmentSource, SourceStats, TimedEvent, open_replay, open_replay_all,
+    resolve_segment_paths,
 };

@@ -109,12 +109,11 @@ fn backtest_once(
     cfg: CoreConfig,
     tick_ms: i64,
     tail_ms: i64,
-    // #916: values stay strings; numeric-vs-word is decided against the
-    // strategy's manifest declaration in `backtest.rs` at apply time.
     knobs: &[(String, String, String)],
     report_path: Option<&str>,
     mode: &str,
     auto_route: bool,
+    profile_enabled: bool,
 ) -> blitzkrieg_core::backtest::BacktestReport {
     use blitzkrieg_core::backtest::{BacktestConfig, Backtester, EventBacktester};
     use blitzkrieg_core::data_source::open_replay_all;
@@ -124,8 +123,6 @@ fn backtest_once(
             "blitzkrieg-core: --backtest without --engine: no strategy will run (pass --engine)"
         );
     }
-    // Reads the archive plus any rotated segments beside it, so replaying a 24/7
-    // capture (which rotates) needs no manual concatenation.
     let src = match open_replay_all(archive) {
         Ok(s) => s,
         Err(e) => {
@@ -151,7 +148,8 @@ fn backtest_once(
             mode: mode.to_string(),
         },
         Box::new(src),
-    );
+    )
+    .with_profile(profile_enabled);
     eprintln!("blitzkrieg-core: {}", bt.describe());
     eprintln!(
         "blitzkrieg-core: replay is always dry (tick {} ms, tail {tail_ms} ms, seed ${})",
@@ -161,39 +159,38 @@ fn backtest_once(
     match bt.run() {
         Ok(report) => {
             print!("{}", report.render());
-            if let Some(p) = report_path {
-                match serde_json::to_string_pretty(&report) {
-                    Ok(json) => {
-                        match blitzkrieg_core::store::file_io::write_bytes(
-                            std::path::Path::new(p),
-                            format!("{json}\n"),
-                        ) {
-                            Ok(()) => println!("backtest report: {p}"),
-                            Err(e) => eprintln!("backtest: cannot write report {p}: {e}"),
-                        }
-                    }
-                    Err(e) => eprintln!("backtest: cannot encode report: {e}"),
-                }
-            }
+            write_report_json(report_path, serde_json::to_string_pretty(&report));
             report
         }
         Err(e) => {
-            // The reason goes to the structured channel (tracing writes to
-            // stderr in production); the bare stream write stays a static
-            // literal — kernel-derived text reaching the stream sink is the
-            // exact shape CodeQL's cleartext-logging check flags here (#693's
-            // fix, same family; the two-step format! variant still carried the
-            // taint edge to the sink, alert 203).
             tracing::error!(reason = %e, "backtest failed");
             eprintln!(
-                "blitzkrieg-core: backtest failed — the reason is in the error log line above (issue 699)"
+                "blitzkrieg-core: backtest failed — the reason is in the error log line above"
             );
             std::process::exit(2);
         }
     }
 }
 
-/// Historic single-run path (no `--backtest-mode`): byte-identical CLI surface.
+fn write_report_json(report_path: Option<&str>, encoded: Result<String, serde_json::Error>) {
+    if let Some(p) = report_path {
+        match encoded {
+            Ok(json) => {
+                match blitzkrieg_core::store::file_io::write_bytes(
+                    std::path::Path::new(p),
+                    format!("{json}\n"),
+                ) {
+                    Ok(()) => println!("backtest report: {p}"),
+                    Err(e) => eprintln!("backtest: cannot write report {p}: {e}"),
+                }
+            }
+            Err(e) => eprintln!("backtest: cannot encode report: {e}"),
+        }
+    }
+}
+
+/// Single-run or parallel backtest entrypoint.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_backtest(
     archive: &str,
     report_path: Option<&str>,
@@ -202,7 +199,138 @@ pub(crate) fn run_backtest(
     tail_ms: i64,
     knobs: Vec<(String, String, String)>,
     auto_route: bool,
+    profile_enabled: bool,
+    jobs: usize,
+    parallel_by: &str,
+    warmup_sec: i64,
+    sweeps: Vec<(String, String, Vec<String>)>,
 ) {
+    let archive_path = std::path::Path::new(archive);
+    if !sweeps.is_empty() {
+        let axes: Vec<blitzkrieg_core::backtest::SweepAxis> = sweeps
+            .into_iter()
+            .map(
+                |(strategy, knob, values)| blitzkrieg_core::backtest::SweepAxis {
+                    strategy,
+                    knob,
+                    values,
+                },
+            )
+            .collect();
+        match blitzkrieg_core::backtest::run_parallel_param_grid(
+            archive_path,
+            cfg,
+            &knobs,
+            &axes,
+            tick_ms,
+            tail_ms,
+            "",
+            auto_route,
+            jobs,
+            profile_enabled,
+        ) {
+            Ok(matrix) => {
+                print!("{}", matrix.render_table());
+                write_report_json(report_path, serde_json::to_string_pretty(&matrix));
+                return;
+            }
+            Err(e) => {
+                tracing::error!(reason = %e, "parallel parameter sweep failed");
+                eprintln!("blitzkrieg-core: parallel parameter sweep failed");
+                std::process::exit(2);
+            }
+        }
+    }
+    match parallel_by {
+        "strategies" => {
+            let strategies = if !cfg.enabled_strategies.is_empty() && !auto_route {
+                cfg.enabled_strategies.clone()
+            } else {
+                let guard = blitzkrieg_core::spot_panic::SpotPanicGuard::new(
+                    blitzkrieg_core::spot_panic::SpotPanicConfig::default(),
+                );
+                guard
+                    .managed_strategies()
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect()
+            };
+            match blitzkrieg_core::backtest::run_parallel_strategies(
+                archive_path,
+                cfg,
+                strategies,
+                tick_ms,
+                tail_ms,
+                &knobs,
+                "",
+                jobs,
+                profile_enabled,
+            ) {
+                Ok(matrix) => {
+                    print!("{}", matrix.render_table());
+                    write_report_json(report_path, serde_json::to_string_pretty(&matrix));
+                    return;
+                }
+                Err(e) => {
+                    tracing::error!(reason = %e, "parallel strategies backtest failed");
+                    eprintln!("blitzkrieg-core: parallel strategies backtest failed");
+                    std::process::exit(2);
+                }
+            }
+        }
+        "assets" => {
+            let assets = cfg.assets.clone();
+            match blitzkrieg_core::backtest::run_parallel_assets(
+                archive_path,
+                cfg,
+                assets,
+                tick_ms,
+                tail_ms,
+                &knobs,
+                "",
+                auto_route,
+                jobs,
+                profile_enabled,
+            ) {
+                Ok(matrix) => {
+                    print!("{}", matrix.render_table());
+                    write_report_json(report_path, serde_json::to_string_pretty(&matrix));
+                    return;
+                }
+                Err(e) => {
+                    tracing::error!(reason = %e, "parallel assets backtest failed");
+                    eprintln!("blitzkrieg-core: parallel assets backtest failed");
+                    std::process::exit(2);
+                }
+            }
+        }
+        "" | "time" if jobs > 1 => {
+            match blitzkrieg_core::backtest::run_parallel_time_segments(
+                archive_path,
+                cfg,
+                tick_ms,
+                tail_ms,
+                warmup_sec,
+                &knobs,
+                "",
+                auto_route,
+                jobs,
+                profile_enabled,
+            ) {
+                Ok(report) => {
+                    print!("{}", report.render());
+                    write_report_json(report_path, serde_json::to_string_pretty(&report));
+                    return;
+                }
+                Err(e) => {
+                    tracing::error!(reason = %e, "parallel time-segment backtest failed");
+                    eprintln!("blitzkrieg-core: parallel time-segment backtest failed");
+                    std::process::exit(2);
+                }
+            }
+        }
+        _ => {}
+    }
     let _ = backtest_once(
         archive,
         cfg,
@@ -212,6 +340,7 @@ pub(crate) fn run_backtest(
         report_path,
         "",
         auto_route,
+        profile_enabled,
     );
 }
 
@@ -232,6 +361,8 @@ pub(crate) fn run_mode_backtest(
     mode: &str,
     verify_latency_ms: i64,
     auto_route: bool,
+    profile_enabled: bool,
+    jobs: usize,
 ) {
     use rust_decimal::Decimal;
     let base_model = cfg.fill_model;
@@ -243,38 +374,80 @@ pub(crate) fn run_mode_backtest(
         }
     };
     let mut rows: Vec<(i64, blitzkrieg_core::backtest::BacktestReport)> = Vec::new();
-    for rung in rungs {
-        let model = match blitzkrieg_core::backtest::mode_rung_model(mode, base_model, rung) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("blitzkrieg-core: {e}");
-                std::process::exit(2);
-            }
-        };
-        cfg.fill_model = model;
-        // A leg submitted at the last event still needs the clock to reach
-        // its report_at: give the tail at least the full round trip.
-        let tail = tail_ms.max(rung.saturating_mul(2) + 100);
-        let rp: Option<String> = report_path.map(|p| {
-            if mode == "sweep" {
+    if rungs.len() > 1 && jobs > 1 {
+        let mut rung_tasks = Vec::with_capacity(rungs.len());
+        for rung in rungs {
+            let model = match blitzkrieg_core::backtest::mode_rung_model(mode, base_model, rung) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("blitzkrieg-core: {e}");
+                    std::process::exit(2);
+                }
+            };
+            let mut rung_cfg = cfg.clone();
+            rung_cfg.fill_model = model;
+            let tail = tail_ms.max(rung.saturating_mul(2) + 100);
+            let rp: Option<String> = report_path.map(|p| {
                 let stem = p.strip_suffix(".json").unwrap_or(p);
                 format!("{stem}-lat{rung}.json")
-            } else {
-                p.to_string()
-            }
-        });
-        eprintln!("=== backtest-mode {mode} @ latency {rung} ms ===");
-        let report = backtest_once(
-            archive,
-            cfg.clone(),
-            tick_ms,
-            tail,
-            &knobs,
-            rp.as_deref(),
-            mode,
-            auto_route,
+            });
+            rung_tasks.push((rung, rung_cfg, tail, rp));
+        }
+        let (results, _, _) = blitzkrieg_core::backtest::run_jobs_parallel(
+            jobs,
+            rung_tasks,
+            |_, (rung, rung_cfg, tail, rp)| {
+                eprintln!("=== backtest-mode {mode} @ latency {rung} ms ===");
+                let report = backtest_once(
+                    archive,
+                    rung_cfg.clone(),
+                    tick_ms,
+                    *tail,
+                    &knobs,
+                    rp.as_deref(),
+                    mode,
+                    auto_route,
+                    profile_enabled,
+                );
+                (*rung, report)
+            },
         );
-        rows.push((rung, report));
+        rows = results;
+    } else {
+        for rung in rungs {
+            let model = match blitzkrieg_core::backtest::mode_rung_model(mode, base_model, rung) {
+                Ok(m) => m,
+                Err(e) => {
+                    eprintln!("blitzkrieg-core: {e}");
+                    std::process::exit(2);
+                }
+            };
+            cfg.fill_model = model;
+            // A leg submitted at the last event still needs the clock to reach
+            // its report_at: give the tail at least the full round trip.
+            let tail = tail_ms.max(rung.saturating_mul(2) + 100);
+            let rp: Option<String> = report_path.map(|p| {
+                if mode == "sweep" {
+                    let stem = p.strip_suffix(".json").unwrap_or(p);
+                    format!("{stem}-lat{rung}.json")
+                } else {
+                    p.to_string()
+                }
+            });
+            eprintln!("=== backtest-mode {mode} @ latency {rung} ms ===");
+            let report = backtest_once(
+                archive,
+                cfg.clone(),
+                tick_ms,
+                tail,
+                &knobs,
+                rp.as_deref(),
+                mode,
+                auto_route,
+                profile_enabled,
+            );
+            rows.push((rung, report));
+        }
     }
     // The ladder table.
     let width = 10;

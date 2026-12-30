@@ -594,6 +594,8 @@ pub struct LuaEngineAdapter {
     arb_leg_config: Option<crate::account::CrossVenueArbConfig>,
     books_buf: Vec<FreshBook>,
     held_buf: Vec<HoldingView>,
+    profile_enabled: bool,
+    profile_timing: crate::strategies::StrategyEvalTiming,
 }
 
 impl LuaEngineAdapter {
@@ -646,6 +648,8 @@ impl LuaEngineAdapter {
             arb_leg_config: None,
             books_buf: Vec::with_capacity(16),
             held_buf: Vec::with_capacity(8),
+            profile_enabled: false,
+            profile_timing: crate::strategies::StrategyEvalTiming::default(),
         }
     }
 
@@ -683,6 +687,8 @@ impl LuaEngineAdapter {
             arb_leg_config: None,
             books_buf: Vec::with_capacity(16),
             held_buf: Vec::with_capacity(8),
+            profile_enabled: false,
+            profile_timing: crate::strategies::StrategyEvalTiming::default(),
         }
     }
 
@@ -815,9 +821,22 @@ impl EngineStrategy for LuaEngineAdapter {
         if !self.inner.has_on_book() {
             return;
         }
+        let mt0 = self.profile_enabled.then(std::time::Instant::now);
         let update = self.book_update(token_id, snap);
         self.last_books.insert(token_id.to_string(), update.clone());
+        let marshal_ns = mt0.map(|s| s.elapsed().as_nanos() as u64).unwrap_or(0);
         self.inner.on_book(&update);
+        if self.profile_enabled {
+            let (ob_vm_ns, ob_calls, _, _) = self.inner.take_timing_ns();
+            self.profile_timing.on_book_marshal_ns = self
+                .profile_timing
+                .on_book_marshal_ns
+                .saturating_add(marshal_ns);
+            self.profile_timing.on_book_vm_ns =
+                self.profile_timing.on_book_vm_ns.saturating_add(ob_vm_ns);
+            self.profile_timing.on_book_calls =
+                self.profile_timing.on_book_calls.saturating_add(ob_calls);
+        }
     }
 
     fn on_round(&mut self, slot: i64, time_left_sec: i64, now_ms: i64) {
@@ -853,6 +872,7 @@ impl EngineStrategy for LuaEngineAdapter {
     }
 
     fn find_candidates(&mut self, ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+        let prof_start = self.profile_enabled.then(std::time::Instant::now);
         // Refresh the token→asset labels and stage the eval context: the
         // freshness verdict per token is the data form of the host's
         // `fresh_book` gate (§6.6) — fresh rows carry the live snapshot,
@@ -1021,7 +1041,11 @@ impl EngineStrategy for LuaEngineAdapter {
                 })
                 .collect(),
         };
+        let marshal_ns = prof_start
+            .map(|s| s.elapsed().as_nanos() as u64)
+            .unwrap_or(0);
         let intents = self.inner.evaluate(&round_ctx);
+        let out_start = self.profile_enabled.then(std::time::Instant::now);
 
         // Adopt the intent tables — the mirror of `foreign.rs`'s
         // `adopt_eval_json`: exits/breaks buffer here, entries resolve to
@@ -1111,6 +1135,22 @@ impl EngineStrategy for LuaEngineAdapter {
                     break;
                 }
             }
+        }
+        if let Some(os) = out_start {
+            let adopt_ns = os.elapsed().as_nanos() as u64;
+            let (ob_vm_ns, ob_calls, eval_vm_ns, parse_ns) = self.inner.take_timing_ns();
+            self.profile_timing.on_book_vm_ns =
+                self.profile_timing.on_book_vm_ns.saturating_add(ob_vm_ns);
+            self.profile_timing.on_book_calls =
+                self.profile_timing.on_book_calls.saturating_add(ob_calls);
+            self.profile_timing.marshal_ns =
+                self.profile_timing.marshal_ns.saturating_add(marshal_ns);
+            self.profile_timing.lua_vm_ns =
+                self.profile_timing.lua_vm_ns.saturating_add(eval_vm_ns);
+            self.profile_timing.output_ns = self
+                .profile_timing
+                .output_ns
+                .saturating_add(parse_ns.saturating_add(adopt_ns));
         }
         candidates
     }
@@ -1265,10 +1305,20 @@ impl EngineStrategy for LuaEngineAdapter {
         }
     }
 
-    /// §6.3: the one-shot poison alert. Drained by the host exactly once and
+    /// The one-shot poison alert. Drained by the host exactly once and
     /// raised as a single RISK_ALERT naming this strategy.
     fn poison_alert(&mut self) -> Option<String> {
         self.inner.take_poison_alert()
+    }
+
+    fn set_profile_enabled(&mut self, enabled: bool) {
+        self.profile_enabled = enabled;
+        self.profile_timing = crate::strategies::StrategyEvalTiming::default();
+        self.inner.set_timing_enabled(enabled);
+    }
+
+    fn take_profile_timing(&mut self) -> crate::strategies::StrategyEvalTiming {
+        std::mem::take(&mut self.profile_timing)
     }
 }
 

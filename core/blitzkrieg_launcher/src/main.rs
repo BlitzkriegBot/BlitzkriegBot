@@ -1039,6 +1039,11 @@ async fn async_main(
                 args.backtest_tail_ms,
                 args.backtest_knobs,
                 args.auto_route,
+                args.backtest_profile,
+                args.backtest_jobs,
+                &args.backtest_parallel_by,
+                args.backtest_warmup_sec,
+                args.backtest_sweeps,
             );
         } else {
             run_mode_backtest(
@@ -1051,6 +1056,8 @@ async fn async_main(
                 &args.backtest_mode,
                 args.verify_latency_ms,
                 args.auto_route,
+                args.backtest_profile,
+                args.backtest_jobs,
             );
         }
         return Ok(());
@@ -1087,6 +1094,17 @@ async fn async_main(
         eprintln!(
             "blitzkrieg-core: --auto-route only applies to a replay; pass --backtest <archive.jsonl> \
              (live smart routing is controlled via BK_AUTO_STRATEGY_ROUTE / account settings)"
+        );
+        std::process::exit(2);
+    }
+    if args.backtest_profile
+        || args.backtest_jobs > 1
+        || !args.backtest_parallel_by.is_empty()
+        || !args.backtest_sweeps.is_empty()
+    {
+        eprintln!(
+            "blitzkrieg-core: --backtest-profile/--backtest-jobs/--backtest-parallel-by/--backtest-sweep \
+             only apply to a replay; pass --backtest <archive.jsonl>"
         );
         std::process::exit(2);
     }

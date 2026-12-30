@@ -184,7 +184,7 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
     let exp = BASE_MS + 300_000;
     let markets = vec![make_market("BTC", exp), make_market("ETH", exp)];
 
-    // 1. elevated_mid_surge_5m_maker: fires on high-vol mid-band surge & honors -4 bps thesis death.
+    // 1. elevated_mid_surge_5m_maker: fires on high-vol mid-high band surge & honors -4 bps thesis death.
     {
         let (mut a, entry_maker, holds) = load_adapter("elevated_mid_surge_5m_maker");
         assert!(entry_maker);
@@ -194,11 +194,11 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
         let mut books = HashMap::new();
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.64), dec!(0.66), ts0),
+            make_book("tok-btc-up", dec!(0.72), dec!(0.74), ts0),
         );
         books.insert(
             "tok-btc-down".into(),
-            make_book("tok-btc-down", dec!(0.34), dec!(0.36), ts0),
+            make_book("tok-btc-down", dec!(0.26), dec!(0.28), ts0),
         );
         a.on_spot("BTC:RAW", dec!(100_000), ts0);
         feed_books(&mut a, &books, ts0);
@@ -212,18 +212,18 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
         let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 180, ts1, &|t| {
             books.get(t).cloned()
         }));
-        let ts2 = BASE_MS + 150_000; // tl=150s in [95, 220]
-        a.on_spot("BTC:RAW", dec!(100_210), ts2); // sop=+21 bps, v3=26 bps >= 20, r15>=+10 bps
+        let ts2 = BASE_MS + 150_000; // tl=150s in [45, 245]
+        a.on_spot("BTC:RAW", dec!(100_210), ts2); // sop=+21 bps, v3=26 bps >= 11, r15>=+10 bps
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.64), dec!(0.66), ts2),
+            make_book("tok-btc-up", dec!(0.72), dec!(0.74), ts2),
         );
         feed_books(&mut a, &books, ts2);
         let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 150, ts2, &|t| {
             books.get(t).cloned()
         }));
         assert_eq!(cands.len(), 1, "elevated_mid_surge must fire: {cands:?}");
-        assert_eq!(cands[0].price, dec!(0.65));
+        assert_eq!(cands[0].price, dec!(0.73));
 
         let held = vec![HeldPosition {
             strategy: "elevated_mid_surge_5m_maker".into(),
@@ -232,7 +232,7 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
             token_id: "tok-btc-up".into(),
             direction: "up".into(),
             shares: "20".into(),
-            entry_price: "0.65".into(),
+            entry_price: "0.73".into(),
             round_slot: SLOT,
         }];
         let ts3 = ts2 + 10_000;

@@ -1,14 +1,14 @@
 -- calm_drift_anchor_5m_maker — CalmRange & DeadCalm Steady-Drift 5m Maker.
--- Regime: CalmRange x (DeadCalm | Active) (tl 20-115s, px 0.78-0.90, 0% Maker fee).
+-- Regime: CalmRange x (DeadCalm | Active) (tl 25-150s, px 0.74-0.88, 0% Maker fee).
 -- Fills the low-volatility DeadCalm and tight-spread CalmRange regime gap where high-vol
 -- breakouts and wide-spread makers stay idle: posts inside-spread / bid-join passive Maker
--- quotes on steady monotonic spot drifts (v3 <= 24 bps, adaptive sop >= 8 bps in DeadCalm /
--- 11 bps in Active, r30 >= 2 bps, r15 >= 0, BTC aligned, calm book MAD <= 0.018).
+-- quotes on steady monotonic spot drifts (v3 <= 32 bps, adaptive sop >= 6.5 bps in DeadCalm /
+-- 9.0 bps in Active, r30 >= 1.8 bps, r15 >= 0, BTC aligned, calm book MAD <= 0.020).
 --
 -- THESIS DEATH DECLARATION:
---   entry_thesis: Calm low-volatility tape (v3 <= 24 bps) exhibits steady monotonic drift
---                 above strike (sop >= adaptive threshold, r30 >= 2 bps, r15 >= 0, BTC aligned)
---                 on a tight, non-whipsaw binary orderbook (spread <= 0.03, mad20 <= 0.018).
+--   entry_thesis: Calm low-volatility tape (v3 <= 32 bps) exhibits steady monotonic drift
+--                 above strike (sop >= adaptive threshold, r30 >= 1.8 bps, r15 >= 0, BTC aligned)
+--                 on a tight, non-whipsaw binary orderbook (spread <= 0.03, mad20 <= 0.020).
 --   death_rule:   Underlying spot crosses back through round strike (sop * dir <= -2.5 * scale bps)
 --                 with >= 20s remaining.
 
@@ -363,23 +363,23 @@ function bk_evaluate()
     end
 
     local params = bk.params() or {}
-    local assets_csv = str_param(params, "assets", "ALL")
-    local min_tl = int_param(params, "min_tl", 20)
-    local max_tl = int_param(params, "max_tl", 115)
-    local max_v3 = num_param(params, "max_v3", 24.0)
-    local deadcalm_v3 = num_param(params, "deadcalm_v3", 9.0)
-    local min_sop_deadcalm = num_param(params, "min_sop_deadcalm", 8.0)
-    local min_sop_active = num_param(params, "min_sop_active", 11.0)
-    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.40)
+    local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP,DOGE")
+    local min_tl = int_param(params, "min_tl", 25)
+    local max_tl = int_param(params, "max_tl", 150)
+    local max_v3 = num_param(params, "max_v3", 32.0)
+    local deadcalm_v3 = num_param(params, "deadcalm_v3", 10.0)
+    local min_sop_deadcalm = num_param(params, "min_sop_deadcalm", 6.5)
+    local min_sop_active = num_param(params, "min_sop_active", 9.0)
+    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.30)
     local btc_align_bps = num_param(params, "btc_align_bps", 4.5)
-    local min_r30 = num_param(params, "min_r30", 2.0)
+    local min_r30 = num_param(params, "min_r30", 1.8)
     local min_r15 = num_param(params, "min_r15", 0.0)
-    local max_tok_mad = num_param(params, "max_tok_mad", 0.018)
-    local px_min = num_param(params, "px_min", 0.78)
-    local px_max = num_param(params, "px_max", 0.90)
+    local max_tok_mad = num_param(params, "max_tok_mad", 0.020)
+    local px_min = num_param(params, "px_min", 0.74)
+    local px_max = num_param(params, "px_max", 0.88)
     local max_spread = num_param(params, "max_spread", 0.03)
     local min_ask_depth = num_param(params, "min_ask_depth", 25.0)
-    local retry_cooldown_ms = int_param(params, "retry_cooldown_ms", 6000)
+    local retry_cooldown_ms = int_param(params, "retry_cooldown_ms", 5000)
     local max_round_attempts = int_param(params, "max_round_attempts", 3)
 
     local markets = bk.markets()

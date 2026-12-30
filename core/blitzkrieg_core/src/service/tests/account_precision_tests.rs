@@ -33,6 +33,9 @@ fn core() -> Core {
         dry_seed_balance: SEED,
         // Keep the fixture's arithmetic to the position, not the scheduler.
         auto_exits_enabled: false,
+        order_log_path: None,
+        trade_log_path: None,
+        position_log_path: None,
         ..Default::default()
     });
     c.set_balance(SEED);

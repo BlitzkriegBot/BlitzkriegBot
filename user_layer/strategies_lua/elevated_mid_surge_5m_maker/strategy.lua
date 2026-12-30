@@ -1,12 +1,12 @@
 -- elevated_mid_surge_5m_maker — High-Volatility / Elevated Mid-Band Surge 5m Maker.
--- Regime: VolExpansion x HighVol & Macro Elevated (tl 95-220s, px 0.52-0.78 <= 0.84, 0% Maker fee).
+-- Regime: VolExpansion x HighVol & Macro Elevated (tl 45-245s, px 0.70-0.82 <= 0.84, 0% Maker fee).
 -- Captures strong directional mid-band expansion moves during elevated volatility via passive
 -- inside-spread Maker quotes, with strike-anchored spot-reversal thesis-death protection.
 --
 -- THESIS DEATH DECLARATION:
---   entry_thesis: Asset spot is in a directional volatility expansion (v3 >= 20 bps,
---                 sop >= 14*scale bps, r15 >= 3 bps, BTC aligned >= 6 bps) while the
---                 winning binary contract sits in the convex 0.52-0.78 mid-band.
+--   entry_thesis: Asset spot is in a directional volatility expansion (v3 >= 11 bps,
+--                 sop >= 11*scale bps, r15 >= 3.5 bps, BTC aligned >= 3 bps) while the
+--                 winning binary contract sits in the 0.70-0.82 band.
 --   death_rule:   Underlying spot reverses through round open against our direction
 --                 (sop * dir <= -4.0 * scale bps) with >= 25s remaining.
 
@@ -323,20 +323,20 @@ function bk_evaluate()
     end
 
     local params = bk.params() or {}
-    local assets_csv = str_param(params, "assets", "ALL")
-    local min_tl = int_param(params, "min_tl", 95)
-    local max_tl = int_param(params, "max_tl", 220)
-    local min_v3 = num_param(params, "min_v3", 20.0)
-    local max_v3 = num_param(params, "max_v3", 220.0)
-    local min_sop = num_param(params, "min_sop", 14.0)
+    local assets_csv = str_param(params, "assets", "BTC,SOL,XRP,DOGE")
+    local min_tl = int_param(params, "min_tl", 45)
+    local max_tl = int_param(params, "max_tl", 245)
+    local min_v3 = num_param(params, "min_v3", 11.0)
+    local max_v3 = num_param(params, "max_v3", 300.0)
+    local min_sop = num_param(params, "min_sop", 11.0)
     local alt_sop_scale = num_param(params, "alt_sop_scale", 1.30)
-    local btc_align_bps = num_param(params, "btc_align_bps", 6.0)
-    local min_r15 = num_param(params, "min_r15", 3.0)
-    local px_min = num_param(params, "px_min", 0.52)
-    local px_max = num_param(params, "px_max", 0.78)
-    local max_spread = num_param(params, "max_spread", 0.045)
-    local min_ask_depth = num_param(params, "min_ask_depth", 25.0)
-    local retry_cooldown_ms = int_param(params, "retry_cooldown_ms", 6000)
+    local btc_align_bps = num_param(params, "btc_align_bps", 3.0)
+    local min_r15 = num_param(params, "min_r15", 3.5)
+    local px_min = num_param(params, "px_min", 0.70)
+    local px_max = num_param(params, "px_max", 0.82)
+    local max_spread = num_param(params, "max_spread", 0.055)
+    local min_ask_depth = num_param(params, "min_ask_depth", 15.0)
+    local retry_cooldown_ms = int_param(params, "retry_cooldown_ms", 4500)
     local max_round_attempts = int_param(params, "max_round_attempts", 3)
 
     local markets = bk.markets()

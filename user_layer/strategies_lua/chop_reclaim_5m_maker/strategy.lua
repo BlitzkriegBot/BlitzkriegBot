@@ -1,12 +1,12 @@
 -- chop_reclaim_5m_maker — ChopWhipsaw Spot-Reclaim & Fair-Value Lag 5m Maker.
--- Regime: ChopWhipsaw (DeadCalm / Active / HighVol, tl 75-235s, px 0.30-0.48, 0% Maker fee).
+-- Regime: ChopWhipsaw (DeadCalm / Active / HighVol, tl 50-250s, px 0.42-0.68, 0% Maker fee).
 -- Enters passively inside the spread ONLY AFTER underlying spot has already reclaimed positive
--- strike territory (sop >= 0 bps, r15 >= 7.5 bps, r5 >= 2.5 bps) while the binary contract still
--- lags >= 10c below calibrated Parkinson Black-Scholes fair value.
+-- strike territory (sop >= 4*scale bps, r15 >= 5.5*scale bps, r5 >= 3.5 bps) while the binary
+-- contract still lags >= 12c below calibrated Parkinson Black-Scholes fair value.
 --
 -- THESIS DEATH DECLARATION:
 --   entry_thesis: Underlying spot has reclaimed positive territory with accelerating 15s/5s
---                 reclaim velocity while the binary option remains deeply underpriced (0.30-0.48).
+--                 reclaim velocity while the binary option remains discounted (0.42-0.68).
 --   death_rule:   Underlying spot collapses back below round strike (sop * dir <= -5.0 * scale bps)
 --                 with >= 25s remaining.
 
@@ -342,22 +342,22 @@ function bk_evaluate()
     end
 
     local params = bk.params() or {}
-    local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP")
-    local min_tl = int_param(params, "min_tl", 75)
-    local max_tl = int_param(params, "max_tl", 235)
-    local min_sop = num_param(params, "min_sop", 6.0)
+    local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP,DOGE")
+    local min_tl = int_param(params, "min_tl", 50)
+    local max_tl = int_param(params, "max_tl", 250)
+    local min_sop = num_param(params, "min_sop", 4.0)
     local max_sop = num_param(params, "max_sop", 32.0)
     local alt_sop_scale = num_param(params, "alt_sop_scale", 1.5)
-    local btc_align_bps = num_param(params, "btc_align_bps", 4.0)
-    local min_r15 = num_param(params, "min_r15", 9.0)
+    local btc_align_bps = num_param(params, "btc_align_bps", 2.5)
+    local min_r15 = num_param(params, "min_r15", 5.5)
     local min_r5 = num_param(params, "min_r5", 3.5)
     local min_bs_edge = num_param(params, "min_bs_edge", 0.12)
-    local px_min = num_param(params, "px_min", 0.48)
-    local px_max = num_param(params, "px_max", 0.64)
-    local max_spread = num_param(params, "max_spread", 0.04)
-    local min_ask_depth = num_param(params, "min_ask_depth", 20.0)
-    local retry_cooldown_ms = int_param(params, "retry_cooldown_ms", 6000)
-    local max_round_attempts = int_param(params, "max_round_attempts", 2)
+    local px_min = num_param(params, "px_min", 0.42)
+    local px_max = num_param(params, "px_max", 0.68)
+    local max_spread = num_param(params, "max_spread", 0.05)
+    local min_ask_depth = num_param(params, "min_ask_depth", 15.0)
+    local retry_cooldown_ms = int_param(params, "retry_cooldown_ms", 3500)
+    local max_round_attempts = int_param(params, "max_round_attempts", 4)
 
     local markets = bk.markets()
     if markets == nil then out.rejects = rej; return out end

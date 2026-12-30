@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "b93aaed18f700d2b50cbdb2a88405525e97ad20c399fb6241bc4145a9e5f56e9",
+  "sha256": "a37cd97e83a5e12b50b18ce3c7de5fdd3bddc134fc5f4f5da6ee969ea176d1df",
   "author": "BlitzkriegBot",
-  "description": "TrendClean Micro-Pullback 5m Maker: 0%-fee passive Maker buying >= 2c temporary orderbook dips during clean directional spot trends (tl 45-200s, px 0.58-0.84, sop >= 12*scale bps, r30 >= 4 bps, BTC aligned) with -2.5 bps strike-anchored thesis-death exit.",
+  "description": "TrendClean Micro-Pullback 5m Maker: 0%-fee passive Maker buying >= 2c temporary orderbook dips during clean directional spot trends (tl 30-235s, px 0.72-0.86, sop >= 10*scale bps, r30 >= 2 bps, BTC aligned >= 3.5 bps) with -2.5 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {

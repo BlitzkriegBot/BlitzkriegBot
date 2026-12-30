@@ -23,6 +23,9 @@ fn cfg() -> CoreConfig {
         },
         dry_seed_balance: dec!(1000),
         auto_exits_enabled: false,
+        order_log_path: None,
+        trade_log_path: None,
+        position_log_path: None,
         ..Default::default()
     }
 }

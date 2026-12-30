@@ -136,7 +136,7 @@
     },
     "assets": {
       "type": "string",
-      "default": "ALL"
+      "default": "BTC,SOL,XRP,DOGE"
     }
   }
 }

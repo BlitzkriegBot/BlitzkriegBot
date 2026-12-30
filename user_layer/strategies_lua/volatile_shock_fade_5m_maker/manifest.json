@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "ALL"
+      "default": "BTC,ETH,SOL,XRP,DOGE"
     },
     "min_tl": {
       "type": "int",
@@ -62,13 +62,13 @@
     },
     "min_pullback": {
       "type": "decimal",
-      "default": "0.03",
+      "default": "0.04",
       "min": "0.01",
       "max": "0.20"
     },
     "min_r5_rebound": {
       "type": "decimal",
-      "default": "0.5",
+      "default": "1.0",
       "min": "-5.0",
       "max": "15.0"
     },

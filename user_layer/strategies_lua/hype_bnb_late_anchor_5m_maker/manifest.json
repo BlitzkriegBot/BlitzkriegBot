@@ -1,0 +1,124 @@
+{
+  "name": "hype_bnb_late_anchor_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "1449700b5c7e32168c4aa11800ac03c104973ad9963d403c1385d9bc3f72f94c",
+  "author": "BlitzkriegBot",
+  "description": "Dedicated HYPE & BNB 5m late-window settlement anchor Maker: 0%-fee passive inside-spread/best-bid BUY gated by spot displacement (sop >= 10 bps, r30 >= 0 bps), BTC macro alignment (>= 5 bps), 120s book stability (MAD <= 0.040), and -5 bps spot-reversal thesis-death exit.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 20
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "HYPE,BNB"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "20",
+      "min": "15",
+      "max": "60"
+    },
+    "max_tl": {
+      "type": "int",
+      "default": "120",
+      "min": "45",
+      "max": "150"
+    },
+    "min_sop": {
+      "type": "decimal",
+      "default": "10.0",
+      "min": "5.0",
+      "max": "60.0"
+    },
+    "min_r30": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "-5.0",
+      "max": "25.0"
+    },
+    "max_v3": {
+      "type": "decimal",
+      "default": "140.0",
+      "min": "30.0",
+      "max": "300.0"
+    },
+    "btc_align_bps": {
+      "type": "decimal",
+      "default": "5.0",
+      "min": "0.0",
+      "max": "30.0"
+    },
+    "max_tok_mad": {
+      "type": "decimal",
+      "default": "0.040",
+      "min": "0.005",
+      "max": "0.080"
+    },
+    "min_book_samples": {
+      "type": "int",
+      "default": "3",
+      "min": "2",
+      "max": "15"
+    },
+    "px_min": {
+      "type": "decimal",
+      "default": "0.72",
+      "min": "0.65",
+      "max": "0.90"
+    },
+    "px_max": {
+      "type": "decimal",
+      "default": "0.92",
+      "min": "0.80",
+      "max": "0.95"
+    },
+    "min_spread": {
+      "type": "decimal",
+      "default": "0.01",
+      "min": "0.01",
+      "max": "0.05"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.12",
+      "min": "0.03",
+      "max": "0.15"
+    },
+    "min_ask_depth": {
+      "type": "decimal",
+      "default": "5.0",
+      "min": "0.0",
+      "max": "500.0"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "10",
+      "max": "60"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-5.0",
+      "min": "-30.0",
+      "max": "0.0"
+    },
+    "retry_cooldown_ms": {
+      "type": "int",
+      "default": "4500",
+      "min": "1000",
+      "max": "30000"
+    },
+    "max_round_attempts": {
+      "type": "int",
+      "default": "3",
+      "min": "1",
+      "max": "5"
+    }
+  }
+}

@@ -50,12 +50,9 @@ const PLACE_FAILURE_PROBE: u32 = 3;
 /// Build the credentialed client, or `None` when the environment carries no
 /// key pair — the executor is then INERT (dry runs, or live without kalshi
 /// credentials). Same contract as the polymarket bridge's `spawn_if_configured`.
-fn credentials_from_env() -> Option<Credentials> {
-    let key_id = std::env::var("KALSHI_API_KEY_ID").ok()?;
-    let key_pem = std::env::var("KALSHI_RSA_PRIVATE_KEY").ok()?;
-    if key_id.is_empty() || key_pem.is_empty() {
-        return None;
-    }
+fn credentials_from_config(config: &ExecutorConfig) -> Option<Credentials> {
+    let key_id = config.credential("KALSHI_API_KEY_ID")?;
+    let key_pem = config.credential("KALSHI_RSA_PRIVATE_KEY")?;
     Some(Credentials { key_id, key_pem })
 }
 
@@ -197,17 +194,18 @@ fn to_fill(order_id: &str, trade: &VenueTradeInfo) -> MarketFill {
 /// background task runs until the process ends.
 pub async fn spawn_if_configured(
     host: Arc<dyn MarketHost>,
-    _config: ExecutorConfig,
+    config: ExecutorConfig,
 ) -> CoreResult<Option<tokio::task::JoinHandle<()>>> {
-    let Some(credentials) = credentials_from_env() else {
+    let Some(credentials) = credentials_from_config(&config) else {
         return Ok(None);
     };
+    let shutdown = config.shutdown.clone();
     let client = Arc::new(
         KalshiRest::new(rest_config(), Some(credentials)).map_err(|e| {
             CoreError::new(CoreErrorCode::VenueError, format!("kalshi client: {e}"))
         })?,
     );
-    let handle = tokio::spawn(executor_loop(host, client));
+    let handle = tokio::spawn(executor_loop(host, client, shutdown));
     Ok(Some(handle))
 }
 
@@ -218,7 +216,7 @@ pub async fn spawn_if_configured(
 /// the public surface, exactly like [`crate::feed::feed_tests_only_spawn`].
 #[doc(hidden)]
 pub fn executor_tests_only_spawn(host: Arc<dyn MarketHost>, client: Arc<KalshiRest>) {
-    tokio::spawn(executor_loop(host, client));
+    tokio::spawn(executor_loop(host, client, None));
 }
 
 /// One capability probe against the paths trading actually uses: balance
@@ -270,7 +268,11 @@ async fn self_check(client: &KalshiRest) -> SelfCheckReport {
     }
 }
 
-pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiRest>) {
+pub(crate) async fn executor_loop(
+    host: Arc<dyn MarketHost>,
+    client: Arc<KalshiRest>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
+) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut place_failures: u32 = 0;
@@ -315,9 +317,16 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<KalshiR
         Arc::clone(&host),
         Arc::clone(&client),
         Arc::clone(&recent_placements),
+        shutdown.clone(),
     ));
 
     loop {
+        if shutdown
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return;
+        }
         if let Some(wake) = host.wait_order_activity_for("kalshi") {
             tokio::select! {
                 _ = wake => {}
@@ -376,6 +385,7 @@ async fn reconcile_loop(
     host: Arc<dyn MarketHost>,
     client: Arc<KalshiRest>,
     recent_placements: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -385,6 +395,12 @@ async fn reconcile_loop(
 
     loop {
         tick.tick().await;
+        if shutdown
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return;
+        }
         since_sweep += 1;
         if since_sweep < SWEEP_EVERY_TICKS {
             continue;

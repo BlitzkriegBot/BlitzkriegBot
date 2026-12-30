@@ -313,6 +313,18 @@ impl Core {
         self.reconcile_for_venue_with_health(snap, venue, false)
     }
 
+    /// Reconcile a venue snapshot scoped strictly to one account so sibling
+    /// accounts on the same venue never treat each other's resting orders as ghosts.
+    pub fn reconcile_for_account_with_health(
+        &mut self,
+        snap: crate::reconcile::VenueSnapshot,
+        venue: &str,
+        account_id: &str,
+        trades_degraded: bool,
+    ) -> CoreResult<crate::reconcile::ReconcileReport> {
+        self.reconcile_scoped_inner(snap, venue, Some(account_id), trades_degraded)
+    }
+
     /// Reconcile a venue snapshot with an explicit `trades_degraded` signal
     /// (true when the venue's trade-history endpoint failed with 5xx).
     pub fn reconcile_for_venue_with_health(
@@ -321,13 +333,32 @@ impl Core {
         venue: &str,
         trades_degraded: bool,
     ) -> CoreResult<crate::reconcile::ReconcileReport> {
+        self.reconcile_scoped_inner(snap, venue, None, trades_degraded)
+    }
+
+    fn reconcile_scoped_inner(
+        &mut self,
+        snap: crate::reconcile::VenueSnapshot,
+        venue: &str,
+        account_scope: Option<&str>,
+        trades_degraded: bool,
+    ) -> CoreResult<crate::reconcile::ReconcileReport> {
         let live_before: HashSet<OrderId> = self
             .ome
             .live_orders()
             .into_iter()
             .map(|o| o.order_id.clone())
             .collect();
-        let report = if venue.is_empty() {
+        let report = if let Some(acct) = account_scope {
+            let skip: HashSet<OrderId> = self
+                .ome
+                .live_orders()
+                .into_iter()
+                .filter(|o| o.account_id.as_str() != acct)
+                .map(|o| o.order_id.clone())
+                .collect();
+            crate::reconcile::reconcile_scoped_with_health(self, &snap, &skip, trades_degraded)?
+        } else if venue.is_empty() {
             crate::reconcile::reconcile_scoped_with_health(
                 self,
                 &snap,
@@ -349,11 +380,12 @@ impl Core {
                 .consecutive_sweep_failures_by_venue
                 .remove(venue);
         }
-        // #1045: 冻结自愈只解 `VenueRejection` 闸门（带 FREEZE_AUTO_LIFT_MIN_MS
-        // debounce），`Manual`/`DailyLoss` 闸门对此无感。auto_lift_if_venue_healthy
-        // 内部已按 reason_kind 过滤，这里只需遍历全部闸门。
-        for account in self.account_gates().keys().cloned().collect::<Vec<_>>() {
-            self.auto_lift_if_venue_healthy(account.as_str(), Some(venue), snap.now_ms);
+        if let Some(acct) = account_scope {
+            self.auto_lift_if_venue_healthy(acct, Some(venue), snap.now_ms);
+        } else {
+            for account in self.account_gates().keys().cloned().collect::<Vec<_>>() {
+                self.auto_lift_if_venue_healthy(account.as_str(), Some(venue), snap.now_ms);
+            }
         }
         // #187: the venue axis lifts on the SAME evidence — a sweep that just
         // ran is proof the venue's transport works. Same debounce discipline as

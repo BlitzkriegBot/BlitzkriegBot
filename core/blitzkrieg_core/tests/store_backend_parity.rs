@@ -565,6 +565,36 @@ impl blitzkrieg_core::store::StoreApi for CoreSeamCarrier {
         Err(seam_not_driven("save_credentials"))
     }
 
+    fn save_account_credentials(
+        &self,
+        _account_id: &str,
+        _vars: &BTreeMap<String, String>,
+        _reset_keys: &[&str],
+    ) -> Result<(), blitzkrieg_core::model::CoreError> {
+        Err(seam_not_driven("save_account_credentials"))
+    }
+
+    fn delete_account_credentials(
+        &self,
+        _account_id: &str,
+    ) -> Result<(), blitzkrieg_core::model::CoreError> {
+        Err(seam_not_driven("delete_account_credentials"))
+    }
+
+    fn load_account_credentials(
+        &self,
+        _account_id: &str,
+    ) -> Result<BTreeMap<String, String>, blitzkrieg_core::model::CoreError> {
+        Err(seam_not_driven("load_account_credentials"))
+    }
+
+    fn list_account_credential_keys(
+        &self,
+        _account_id: &str,
+    ) -> Result<Vec<String>, blitzkrieg_core::model::CoreError> {
+        Err(seam_not_driven("list_account_credential_keys"))
+    }
+
     fn put_setting(
         &self,
         _scope: blitzkrieg_core::store::AccountScope<'_>,

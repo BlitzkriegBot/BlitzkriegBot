@@ -190,8 +190,8 @@ async fn live_executor_defers_mount_without_credentials_then_hot_mounts_on_crede
             .mounted
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .contains("simvenue"),
-        "missing credentials must not poison mounted set"
+            .contains_key("simvenue"),
+        "missing credentials must not poison mounted map"
     );
 
     // Step 2: market.credentials.set writes the key and triggers hot-mount.
@@ -211,16 +211,15 @@ async fn live_executor_defers_mount_without_credentials_then_hot_mounts_on_crede
         1,
         "executor must hot-mount immediately once required credentials are written"
     );
-    assert!(
-        live_executors
-            .mounted
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .contains("simvenue"),
-        "mounted set must record successful start"
-    );
+    let first_shutdown = live_executors
+        .mounted
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get("simvenue")
+        .map(|(_, s)| Arc::clone(s))
+        .expect("mounted map must record successful start");
 
-    // Step 3: repeated credentials update must remain idempotent (no duplicate start).
+    // Step 3: rotating credentials signals shutdown on the old executor and hot-restarts.
     let cred_set_again = rpc_with_subs(
         &core,
         &registry,
@@ -235,10 +234,14 @@ async fn live_executor_defers_mount_without_credentials_then_hot_mounts_on_crede
         cred_set_again.get("error").is_none(),
         "second cred set ok: {cred_set_again}"
     );
+    assert!(
+        first_shutdown.load(Ordering::SeqCst),
+        "rotating credentials must signal cooperative shutdown on the previous executor"
+    );
     assert_eq!(
         starts.load(Ordering::SeqCst),
-        1,
-        "mounted venue must not spawn a duplicate executor"
+        2,
+        "rotating credentials must hot-restart the executor with the updated credentials"
     );
 
     // Step 4: account.remove purges the venue's credentials when no other account uses it.

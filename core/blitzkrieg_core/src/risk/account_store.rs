@@ -86,6 +86,13 @@ pub const POLYMARKET_HEARTBEAT_META: &str = "polymarket_heartbeat_enabled";
 /// the plaintext value never lands anywhere on disk.
 pub const CREDENTIAL_META_PREFIX: &str = "credential.";
 
+/// `kernel_meta` key prefix for per-account encrypted credential values:
+/// `account_credential.<account_id>.<ENV_VAR_NAME>` → AES-256-GCM sealed blob,
+/// base64-encoded (`nonce || ciphertext || tag`). Separate from legacy global
+/// `CREDENTIAL_META_PREFIX` so per-account secrets are never injected into the
+/// process-global environment and never collide across sibling accounts.
+pub const ACCOUNT_CREDENTIAL_META_PREFIX: &str = "account_credential.";
+
 /// One row of the `accounts` table — the durable account book's raw shape.
 /// The boot parses these into `Account` values (fail-closed on malformed
 /// cells: a book that is not what was written must not trade).

@@ -49,6 +49,13 @@ const draft = ref<Record<string, string>>({
   POLYMARKET_FUNDER_ADDRESS: '',
 })
 
+const targetPolymarketAccount = computed(
+  () =>
+    store.accounts.find((a) => a.venue === 'polymarket') ??
+    store.accounts.find((a) => a.id === 'default' && !a.venue) ??
+    null,
+)
+
 const resolvedSet = computed(() => {
   const s = new Set<string>()
   for (const row of credRows.value) {
@@ -64,7 +71,11 @@ const missingKeys = computed(() =>
 )
 
 const needsWalletSetup = computed(
-  () => loaded.value && store.connected && missingKeys.value.length > 0,
+  () =>
+    loaded.value &&
+    store.connected &&
+    targetPolymarketAccount.value !== null &&
+    missingKeys.value.length > 0,
 )
 
 const open = computed(() => needsWalletSetup.value && !dismissedAfterSave.value)
@@ -76,9 +87,15 @@ const canSubmit = computed(() => {
 
 async function checkCredentials(): Promise<void> {
   if (!store.connected || checking.value) return
+  const target = targetPolymarketAccount.value
+  if (!target) {
+    loaded.value = true
+    credRows.value = []
+    return
+  }
   checking.value = true
   try {
-    const doc = await api.marketCredentials()
+    const doc = await api.marketCredentials({ accountId: target.id })
     credRows.value = Array.isArray(doc.rows) ? doc.rows : []
     loaded.value = true
     if (missingKeys.value.length === 0) {
@@ -94,12 +111,12 @@ async function checkCredentials(): Promise<void> {
 
 async function submit(): Promise<void> {
   if (!canSubmit.value) return
+  const target = targetPolymarketAccount.value
+  if (!target) return
   busy.value = true
   error.value = null
   okMsg.value = null
   try {
-    // `default` 为内核零配置保留账户（account.create 会显式拒绝 `default`），
-    // 直接加密保存 POLYMARKET_PRIVATE_KEY 与 POLYMARKET_FUNDER_ADDRESS 并热加载即可。
     const vars: Record<string, string> = {}
     for (const k of REQUIRED_WALLET_KEYS) {
       const val = (draft.value[k] ?? '').trim()
@@ -107,13 +124,13 @@ async function submit(): Promise<void> {
     }
     const res = await api.marketCredentialsSet({
       plugin: 'polymarket',
+      accountId: target.id,
       vars,
-      reason: 'panel default-wallet-setup',
+      reason: `panel wallet-setup ${target.id}`,
     })
     if (res.error) throw new Error(res.error)
 
-    okMsg.value =
-      '已为 default 账户加密保存钱包凭证并热加载至内核；Chainlink 将在 2 秒内自动派生 CLOB L2 凭证并接入官方 PolyBolt 60s TWAP。'
+    okMsg.value = `已为账户 ${target.id} 独立加密保存钱包凭证并热加载至内核。`
     savedThisSession.value = true
     draft.value = {
       POLYMARKET_PRIVATE_KEY: '',

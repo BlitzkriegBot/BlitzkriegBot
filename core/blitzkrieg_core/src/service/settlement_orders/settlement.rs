@@ -287,6 +287,17 @@ impl Core {
             .take_redemptions_for_venue(venue, untagged_fallback, now_ms)
     }
 
+    pub fn take_pending_redemptions_for_account(
+        &mut self,
+        venue: &str,
+        account_id: &str,
+        untagged_fallback: bool,
+        now_ms: i64,
+    ) -> Vec<blitzkrieg_market_api::RedemptionRequest> {
+        self.settlement
+            .take_redemptions_for_account(venue, account_id, untagged_fallback, now_ms)
+    }
+
     /// A redemption attempt came back.
     ///
     /// Success is the exact instant the payout becomes cash: the claim leaves the
@@ -433,6 +444,17 @@ impl Core {
     ) -> Vec<blitzkrieg_market_api::MergeRequest> {
         self.settlement
             .take_merges_for_venue(venue, untagged_fallback, now_ms)
+    }
+
+    pub fn take_pending_merges_for_account(
+        &mut self,
+        venue: &str,
+        account_id: &str,
+        untagged_fallback: bool,
+        now_ms: i64,
+    ) -> Vec<blitzkrieg_market_api::MergeRequest> {
+        self.settlement
+            .take_merges_for_account(venue, account_id, untagged_fallback, now_ms)
     }
 
     /// #461: a merge attempt came back. The SAME instant semantics as a

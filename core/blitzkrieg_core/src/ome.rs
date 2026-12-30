@@ -687,6 +687,17 @@ impl Ome {
             .filter_map(|o| o.venue_order_id.clone())
             .collect()
     }
+
+    pub fn known_venue_ids_for_account(
+        &self,
+        account_id: &str,
+    ) -> std::collections::HashSet<String> {
+        self.orders
+            .values()
+            .filter(|o| o.account_id.as_str() == account_id)
+            .filter_map(|o| o.venue_order_id.clone())
+            .collect()
+    }
     pub fn all(&self) -> Vec<&TrackedOrder> {
         self.by_submitted
             .iter()

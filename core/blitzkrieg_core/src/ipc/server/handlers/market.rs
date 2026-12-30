@@ -41,10 +41,18 @@ pub(crate) async fn handle_market(
             })
             .await
         }
-        method::MARKET_CREDENTIALS_STATUS => Ok(serde_json::to_value(
-            crate::market::credentials_status(registry),
-        )
-        .unwrap_or(Value::Null)),
+        method::MARKET_CREDENTIALS_STATUS => {
+            let p: CredentialsStatusParams = serde_json::from_value(params).unwrap_or_default();
+            let c = core.lock().await;
+            Ok(
+                serde_json::to_value(crate::market::credentials_status_for_account(
+                    registry,
+                    &c,
+                    p.account_id.as_deref(),
+                ))
+                .unwrap_or(Value::Null),
+            )
+        }
         method::MARKET_CREDENTIALS_SET => {
             typed(params, |p: SetCredentialsParams| {
                 let core = core.clone();
@@ -57,10 +65,20 @@ pub(crate) async fn handle_market(
                     let update =
                         crate::market::apply_credentials_set(registry, &core, &p, &actor, now_ms())
                             .await?;
-                    if !p.reset
-                        && let Some(plugin) = registry.get(&update.plugin)
-                    {
-                        let _ = live_executors.ensure_mounted(plugin.as_ref()).await;
+                    if p.reset {
+                        if let Some(ref aid) = update.account_id {
+                            live_executors.stop_account(aid);
+                        }
+                    } else if let Some(plugin) = registry.get(&update.plugin) {
+                        if let Some(ref aid) = update.account_id {
+                            let _ = live_executors
+                                .sync_account(&core, plugin.as_ref(), aid, true)
+                                .await;
+                        } else {
+                            let _ = live_executors
+                                .sync_venue_accounts(&core, plugin.as_ref(), true)
+                                .await;
+                        }
                     }
                     Ok(serde_json::to_value(update).unwrap_or(Value::Null))
                 }

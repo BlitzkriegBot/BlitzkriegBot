@@ -175,6 +175,9 @@ pub struct RedeemConfig {
     pub holder: Address,
     /// The address that signs the transaction.
     pub signer: Address,
+    /// Optional per-account private key (redacted in Debug). When `None`, falls
+    /// back to `POLYMARKET_PRIVATE_KEY` in the process environment.
+    pub private_key: Option<String>,
 }
 
 impl std::fmt::Debug for RedeemConfig {
@@ -184,6 +187,7 @@ impl std::fmt::Debug for RedeemConfig {
             .field("rpc_url", &self.rpc_url.as_ref().map(|_| "<redacted>"))
             .field("holder", &self.holder)
             .field("signer", &self.signer)
+            .field("has_private_key", &self.private_key.is_some())
             .finish()
     }
 }
@@ -389,7 +393,23 @@ impl RedeemConfig {
             rpc_url: Some(rpc_url),
             holder,
             signer,
+            private_key: None,
         })
+    }
+
+    pub fn with_private_key(mut self, private_key: String) -> Self {
+        if !private_key.trim().is_empty() {
+            self.private_key = Some(private_key);
+        }
+        self
+    }
+
+    fn resolve_signer(&self) -> anyhow::Result<PrivateKeySigner> {
+        if let Some(pk) = self.private_key.as_deref() {
+            let signer = LocalSigner::from_str(pk.trim())?.with_chain_id(Some(POLYGON));
+            return Ok(signer);
+        }
+        signer_from_env()
     }
 
     /// The check that decides whether a signed transaction from this wallet can
@@ -1098,7 +1118,7 @@ pub async fn redeem_claim(config: &RedeemConfig, request: &RedemptionRequest) ->
     let Some(rpc_url) = config.rpc_url.as_deref() else {
         return failed(manual(format!("{RPC_URL_VAR} is not set")));
     };
-    let signer = match signer_from_env() {
+    let signer = match config.resolve_signer() {
         Ok(s) => s,
         Err(e) => return failed(manual(format!("redeem signer unavailable: {e}"))),
     };
@@ -1546,7 +1566,7 @@ pub async fn merge_pairs(
     let Some(rpc_url) = config.rpc_url.as_deref() else {
         return fail(false, format!("{RPC_URL_VAR} is not set"));
     };
-    let signer = match signer_from_env() {
+    let signer = match config.resolve_signer() {
         Ok(s) => s,
         Err(e) => return fail(true, format!("merge signer unavailable: {e}")),
     };
@@ -1938,6 +1958,7 @@ mod tests {
             rpc_url: Some("http://127.0.0.1:1".to_string()),
             holder: addr(0xAA),
             signer: addr(0xBB),
+            private_key: None,
         };
         let failure = config.holder_check().unwrap_err();
         assert!(failure.manual, "a proxy-wallet holder needs a human");
@@ -2016,6 +2037,7 @@ mod tests {
             rpc_url: Some("http://127.0.0.1:1".to_string()),
             holder: safe,
             signer: owner,
+            private_key: None,
         };
         assert_eq!(
             proxy_cfg.execution_mode(),
@@ -2129,9 +2151,11 @@ mod tests {
             rpc_url: Some("https://polygon-mainnet.g.alchemy.com/v2/secret_alchemy_key_123".into()),
             holder: addr(0xAA),
             signer: addr(0xBB),
+            private_key: Some("0xsecret_privkey_hex_999".into()),
         };
         let cfg_dbg = format!("{cfg:?}");
         assert!(!cfg_dbg.contains("secret_alchemy_key_123"));
+        assert!(!cfg_dbg.contains("secret_privkey_hex_999"));
 
         let rel = RelayerConfig {
             url: DEFAULT_RELAYER_URL.into(),

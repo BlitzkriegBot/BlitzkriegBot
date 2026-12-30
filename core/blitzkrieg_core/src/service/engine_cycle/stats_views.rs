@@ -1009,7 +1009,8 @@ impl Core {
                     None,
                 );
             }
-            if acct.is_some_and(|a| !a.credential_keys.loaded) && !venue_reported {
+            let creds_loaded = self.is_account_credentials_loaded(account_id);
+            if acct.is_some() && !creds_loaded && !venue_reported {
                 push_item(
                     &mut items,
                     "live_credentials_missing",

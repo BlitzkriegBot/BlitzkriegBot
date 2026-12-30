@@ -948,13 +948,15 @@ pub async fn run(
         LiveExecutorRuntime::default()
     };
     if config.mode.may_trade() {
-        // Multi-plugin: EVERY selected plugin with an executor starts its own
-        // instance once its declared required credentials are present in env.
-        // Venues without credentials are deferred without being marked mounted
+        // Multi-plugin & multi-account: each account bound to an active plugin
+        // mounts its own isolated live executor once its credentials are ready.
+        // Accounts missing credentials are deferred without poisoning `mounted`
         // so later `market.credentials.set` hot-mounts succeed immediately.
         for p in &actives {
             if p.executor().is_some() {
-                let _ = live_executors.ensure_mounted(p.as_ref()).await;
+                let _ = live_executors
+                    .sync_venue_accounts(&core, p.as_ref(), false)
+                    .await;
             }
         }
     } else if config.mode.readonly() {

@@ -43,12 +43,35 @@ impl SettlementBook {
         untagged_fallback: bool,
         now_ms: i64,
     ) -> Vec<blitzkrieg_market_api::RedemptionRequest> {
+        self.take_redemptions_filtered(venue, None, untagged_fallback, now_ms)
+    }
+
+    pub fn take_redemptions_for_account(
+        &mut self,
+        venue: &str,
+        account_id: &str,
+        untagged_fallback: bool,
+        now_ms: i64,
+    ) -> Vec<blitzkrieg_market_api::RedemptionRequest> {
+        self.take_redemptions_filtered(venue, Some(account_id), untagged_fallback, now_ms)
+    }
+
+    fn take_redemptions_filtered(
+        &mut self,
+        venue: &str,
+        account_id: Option<&str>,
+        untagged_fallback: bool,
+        now_ms: i64,
+    ) -> Vec<blitzkrieg_market_api::RedemptionRequest> {
         let due: Vec<String> = self
             .claims
             .values()
             .filter(|c| {
+                let acct_ok =
+                    account_id.is_none_or(|a| c.account_id == a || c.account_id.is_empty());
                 !c.manual
                     && c.next_attempt_ms <= now_ms
+                    && acct_ok
                     && (c.venue == venue || (untagged_fallback && c.venue.is_empty()))
             })
             .map(|c| c.id.clone())

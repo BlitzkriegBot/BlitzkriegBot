@@ -28,10 +28,56 @@
 //! strategy is marked first, one [`PoisonHandle`] alert is recorded for the
 //! host to raise exactly once, and every later call is refused host-side.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mlua::{Error as LuaError, Function, HookTriggers, Lua, LuaOptions, StdLib, VmState};
+
+/// Process-wide Lua 5.4 bytecode cache keyed by `(chunk_name, source_text)`.
+/// Preserves line numbers (`dump(false)`) so error traces and no-op callback
+/// span checks behave identically across cache hits and misses.
+const BYTECODE_CACHE_CAP: usize = 256;
+type BytecodeCache = HashMap<(String, String), Arc<[u8]>>;
+static LUA_BYTECODE_CACHE: OnceLock<Mutex<BytecodeCache>> = OnceLock::new();
+
+fn bytecode_cache_get(chunk_name: &str, code: &str) -> Option<Arc<[u8]>> {
+    let map = LUA_BYTECODE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    map.lock()
+        .ok()?
+        .get(&(chunk_name.to_string(), code.to_string()))
+        .cloned()
+}
+
+fn bytecode_cache_put(chunk_name: &str, code: &str, bytes: Arc<[u8]>) {
+    let map = LUA_BYTECODE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = map.lock() {
+        if guard.len() >= BYTECODE_CACHE_CAP {
+            guard.clear();
+        }
+        guard.insert((chunk_name.to_string(), code.to_string()), bytes);
+    }
+}
+
+/// Number of entries currently resident in the Lua bytecode cache (diagnostics/tests).
+pub fn bytecode_cache_len() -> usize {
+    LUA_BYTECODE_CACHE
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.len()))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(crate) fn bytecode_cache_contains(chunk_name: &str, code: &str) -> bool {
+    LUA_BYTECODE_CACHE
+        .get()
+        .and_then(|m| {
+            m.lock()
+                .ok()
+                .map(|g| g.contains_key(&(chunk_name.to_string(), code.to_string())))
+        })
+        .unwrap_or(false)
+}
 
 /// §6.2: 16 MB per Lua state machine (`lua_gc` memory limit).
 pub const MEMORY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
@@ -218,13 +264,39 @@ impl LuaSandbox {
         self.poison.is_poisoned()
     }
 
-    /// Compile and run a chunk (defines the strategy's globals). The hook and
-    /// memory ceiling cover loading too — a `while true do end` at top level
-    /// dies here, before any callback exists.
+    /// Compile and run a chunk (defines the strategy's globals). Uses the
+    /// process-wide bytecode cache when already compiled with identical
+    /// `(chunk_name, code)`, preserving line info (`dump(false)`).
     pub fn load(&self, code: &str, chunk_name: &str) -> Result<(), InvokeError> {
-        self.invoke(&format!("load {chunk_name}"), |lua| {
-            lua.load(code).set_name(chunk_name.to_string()).exec()
-        })
+        self.load_cached(code, chunk_name)
+    }
+
+    /// Compile via the process-wide Lua 5.4 bytecode cache (or execute cached
+    /// binary chunk directly) inside the full sandbox hook + memory ceiling.
+    pub fn load_cached(&self, code: &str, chunk_name: &str) -> Result<(), InvokeError> {
+        if let Some(cached) = bytecode_cache_get(chunk_name, code) {
+            return self.invoke(&format!("load {chunk_name}"), |lua| {
+                lua.load(cached.as_ref())
+                    .set_name(chunk_name.to_string())
+                    .exec()
+            });
+        }
+        let mut compiled_bytes: Option<Arc<[u8]>> = None;
+        let res = self.invoke(&format!("load {chunk_name}"), |lua| {
+            let func = lua
+                .load(code)
+                .set_name(chunk_name.to_string())
+                .into_function()?;
+            let dumped: Vec<u8> = func.dump(false);
+            compiled_bytes = Some(Arc::from(dumped.into_boxed_slice()));
+            func.call::<()>(())
+        });
+        if res.is_ok()
+            && let Some(bytes) = compiled_bytes
+        {
+            bytecode_cache_put(chunk_name, code, bytes);
+        }
+        res
     }
 
     /// Fetch a global function (`None` when absent or not a function).

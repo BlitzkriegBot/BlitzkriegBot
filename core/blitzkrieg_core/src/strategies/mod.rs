@@ -231,6 +231,14 @@ pub struct HeldPosition {
     pub round_slot: i64,
 }
 
+/// Immutable per-tick projection constructed once by the engine and shared
+/// read-only across every strategy evaluated in that cycle.
+#[derive(Debug, Clone)]
+pub struct SharedTickView {
+    pub books: Vec<(std::sync::Arc<blitzkrieg_strategy_api::BookUpdate>, bool)>,
+    pub markets_info: std::sync::Arc<[blitzkrieg_strategy_api::MarketInfo]>,
+}
+
 /// Read-only host market view handed to a strategy for one evaluation cycle.
 pub struct StrategyCtx<'a> {
     markets: &'a [CryptoMarket],
@@ -251,6 +259,8 @@ pub struct StrategyCtx<'a> {
     /// 数据源)，as of this cycle. Empty unless the host pushes one — every
     /// existing call site keeps the old shape.
     pair_views: &'a [crate::pair::PairView],
+    /// Optional shared read-only tick projection built once per tick.
+    shared_view: Option<&'a SharedTickView>,
 }
 
 impl<'a> StrategyCtx<'a> {
@@ -270,7 +280,19 @@ impl<'a> StrategyCtx<'a> {
             held_positions: &[],
             unified_events: &[],
             pair_views: &[],
+            shared_view: None,
         }
+    }
+
+    /// Attach a pre-built read-only [`SharedTickView`] reused across strategies.
+    pub fn with_shared_view(mut self, view: &'a SharedTickView) -> Self {
+        self.shared_view = Some(view);
+        self
+    }
+
+    /// Read-only shared projection for this cycle, if the host built one.
+    pub fn shared_view(&self) -> Option<&'a SharedTickView> {
+        self.shared_view
     }
 
     /// The full constructor: same view plus THIS strategy's open positions

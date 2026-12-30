@@ -94,7 +94,7 @@ fn bk_surface_reads_host_state() {
         let mut s = st.lock().expect("lock");
         s.set_now(1_234_567);
         s.round = Some((42, 300, 1_234_567));
-        s.markets = vec![market()];
+        s.set_markets_arc(Arc::from(vec![market()]));
         s.put_book(book("0xup"), Some(true));
         s.params.insert("threshold".into(), "0.03".into());
         s.account = Some(AccountView {
@@ -925,4 +925,50 @@ fn bk_thesis_death_default_surface() {
     let bad: mlua::Function = sb.lua().globals().get("probe_bad").expect("probe_bad");
     let err = bad.call::<Value>(()).expect_err("loud");
     assert!(err.to_string().contains("entry_price"), "got: {err}");
+}
+
+#[test]
+fn bk_book_multi_symbol_cache_hits_and_invalidates_on_update() {
+    let (sb, st) = with_state();
+    let mut a = book("tok_a");
+    a.best_bid = Some("0.40".into());
+    let mut b = book("tok_b");
+    b.best_bid = Some("0.60".into());
+    let a_arc = Arc::new(a);
+    let b_arc = Arc::new(b);
+    let v_a0 = {
+        let mut s = st.lock().expect("lock");
+        s.put_book_arc(Arc::clone(&a_arc), Some(true));
+        s.put_book_arc(Arc::clone(&b_arc), Some(true));
+        s.book_ver["tok_a"]
+    };
+    // Re-putting the exact same Arc must not bump book_ver.
+    {
+        let mut s = st.lock().expect("lock");
+        s.put_book_arc(Arc::clone(&a_arc), Some(true));
+        assert_eq!(s.book_ver["tok_a"], v_a0);
+    }
+    sb.load(
+        "function read_pair() \
+            local a = bk.book('tok_a') \
+            local b = bk.book('tok_b') \
+            return a.best_bid .. '|' .. b.best_bid \
+         end",
+        "cache_probe",
+    )
+    .expect("load");
+    let f: mlua::Function = sb.lua().globals().get("read_pair").expect("read_pair");
+    assert_eq!(f.call::<String>(()).expect("first read"), "0.40|0.60");
+    // Second read hits cache cleanly.
+    assert_eq!(f.call::<String>(()).expect("cached read"), "0.40|0.60");
+
+    // Mutate only tok_a; tok_b must remain untouched while tok_a invalidates.
+    let mut a2 = book("tok_a");
+    a2.best_bid = Some("0.45".into());
+    {
+        let mut s = st.lock().expect("lock");
+        s.put_book_arc(Arc::new(a2), Some(true));
+        assert!(s.book_ver["tok_a"] > v_a0);
+    }
+    assert_eq!(f.call::<String>(()).expect("updated read"), "0.45|0.60");
 }

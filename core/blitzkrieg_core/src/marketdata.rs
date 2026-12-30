@@ -19,6 +19,9 @@ pub struct LocalBook {
     bids: BTreeMap<Decimal, Decimal>,
     asks: BTreeMap<Decimal, Decimal>,
     timestamp: i64,
+    /// Monotonic revision bumped on every mutation so `Engine` can reuse
+    /// projected `Arc<BookUpdate>` views across strategies in O(1).
+    revision: u64,
 }
 
 impl LocalBook {
@@ -40,6 +43,7 @@ impl LocalBook {
         replace_levels(&mut self.bids, bids);
         replace_levels(&mut self.asks, asks);
         self.timestamp = now_ms;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Merge incremental level updates (size 0 removes the level).
@@ -52,6 +56,7 @@ impl LocalBook {
         apply_levels(&mut self.bids, bids);
         apply_levels(&mut self.asks, asks);
         self.timestamp = now_ms;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Update only the top of book (used by price_change / best_bid_ask which do
@@ -114,6 +119,97 @@ impl LocalBook {
             self.bids.retain(|p, _| *p <= ba);
         }
         self.timestamp = now_ms;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Project directly from the sorted BTreeMaps to the decimal-STRING
+    /// [`blitzkrieg_strategy_api::BookUpdate`] wire shape without cloning an
+    /// intermediate [`OrderbookSnapshot`]. Formulas match
+    /// `OrderbookSnapshot::from_sorted_levels` bit-for-bit.
+    pub fn project_book_update(
+        &self,
+        token_id: &str,
+        asset: &str,
+    ) -> blitzkrieg_strategy_api::BookUpdate {
+        let cap = blitzkrieg_strategy_api::LADDER_LEVELS;
+        let mut bid_depth = Decimal::ZERO;
+        let mut bid_ladder = Vec::with_capacity(self.bids.len().min(cap));
+        let mut best_bid = Decimal::ZERO;
+        for (i, (p, s)) in self.bids.iter().rev().enumerate() {
+            if i == 0 {
+                best_bid = *p;
+            }
+            bid_depth += *s;
+            if i < cap {
+                bid_ladder.push((p.to_string(), s.to_string()));
+            }
+        }
+        let mut ask_depth = Decimal::ZERO;
+        let mut ask_ladder = Vec::with_capacity(self.asks.len().min(cap));
+        let mut best_ask = Decimal::ONE;
+        for (i, (p, s)) in self.asks.iter().enumerate() {
+            if i == 0 {
+                best_ask = *p;
+            }
+            ask_depth += *s;
+            if i < cap {
+                ask_ladder.push((p.to_string(), s.to_string()));
+            }
+        }
+        let total = bid_depth + ask_depth;
+        let obi = if total > Decimal::ZERO {
+            (bid_depth - ask_depth) / total
+        } else {
+            Decimal::ZERO
+        };
+        let both_sides_quote = !self.bids.is_empty()
+            && !self.asks.is_empty()
+            && best_bid > Decimal::ZERO
+            && best_ask > Decimal::ZERO;
+        let mid_price = if both_sides_quote {
+            (best_bid + best_ask) / Decimal::TWO
+        } else {
+            Decimal::ZERO
+        };
+        let spread = if both_sides_quote {
+            best_ask - best_bid
+        } else {
+            Decimal::ZERO
+        };
+        let spread_pct = if mid_price > Decimal::ZERO {
+            (spread / mid_price) * Decimal::ONE_HUNDRED
+        } else {
+            Decimal::ZERO
+        };
+        blitzkrieg_strategy_api::BookUpdate {
+            symbol: token_id.to_string(),
+            asset: asset.to_string(),
+            best_bid: if self.bids.is_empty() {
+                None
+            } else {
+                Some(best_bid.to_string())
+            },
+            best_ask: if self.asks.is_empty() {
+                None
+            } else {
+                Some(best_ask.to_string())
+            },
+            mid: Some(mid_price.to_string()),
+            bid_depth: Some(bid_depth.to_string()),
+            ask_depth: Some(ask_depth.to_string()),
+            obi: Some(obi.to_string()),
+            spread: Some(spread.to_string()),
+            spread_pct: Some(spread_pct.to_string()),
+            timestamp_ms: self.timestamp,
+            bid_levels: self.bids.len(),
+            ask_levels: self.asks.len(),
+            bid_ladder,
+            ask_ladder,
+        }
     }
 
     pub fn best_bid(&self) -> Decimal {

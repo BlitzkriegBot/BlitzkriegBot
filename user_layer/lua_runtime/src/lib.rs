@@ -35,5 +35,5 @@ pub use bk_api::{
     AccountView, BkState, FeeScheduleView, PairLegRow, PairViewRow, UnifiedEventView,
     UnifiedListingView,
 };
-pub use lua_strategy::{LuaHealth, LuaStrategy};
-pub use sandbox::{InvokeError, PoisonHandle};
+pub use lua_strategy::{LuaHealth, LuaStrategy, SharedBatchTick};
+pub use sandbox::{InvokeError, PoisonHandle, bytecode_cache_len};

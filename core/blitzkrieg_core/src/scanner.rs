@@ -48,6 +48,9 @@ pub struct Scanner {
     /// naming no anchored grid. `&self` gate every tick → interior mutability;
     /// repeats are debug, never read by the refusal.
     off_pool_refusal_logged: std::sync::Mutex<HashSet<(String, i64)>>,
+    /// Monotonic revision bumped on every `set_markets` call so `Engine` can
+    /// reuse projected `Arc<[MarketInfo]>` views across ticks and strategies.
+    markets_rev: u64,
 }
 
 impl Scanner {
@@ -61,6 +64,7 @@ impl Scanner {
             actual_end_time_ms: HashMap::new(),
             clock_offset_ms: HashMap::new(),
             off_pool_refusal_logged: std::sync::Mutex::new(HashSet::new()),
+            markets_rev: 0,
         }
     }
 
@@ -183,7 +187,12 @@ impl Scanner {
 
     pub fn set_markets(&mut self, markets: Vec<CryptoMarket>) {
         self.markets = markets;
+        self.markets_rev = self.markets_rev.wrapping_add(1);
         self.rebuild_token_index();
+    }
+
+    pub fn markets_rev(&self) -> u64 {
+        self.markets_rev
     }
 
     pub fn clock_offset_ms(&self) -> i64 {

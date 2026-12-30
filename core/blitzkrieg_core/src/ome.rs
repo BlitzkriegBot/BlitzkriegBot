@@ -704,6 +704,14 @@ impl Ome {
             .filter_map(|(_, id)| self.orders.get(id))
             .collect()
     }
+    pub fn has_live_orders(&self) -> bool {
+        !self.live_by_submitted.is_empty()
+    }
+    pub fn has_live_on_token(&self, token_id: &str) -> bool {
+        self.live_by_token
+            .get(token_id)
+            .is_some_and(|b| !b.is_empty())
+    }
     pub fn live_orders(&self) -> Vec<&TrackedOrder> {
         self.live_by_submitted
             .iter()

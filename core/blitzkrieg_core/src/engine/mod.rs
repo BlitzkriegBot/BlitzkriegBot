@@ -630,6 +630,7 @@ pub struct Engine {
     /// data path, whatever it carries). Closed bars dispatch `on_kline` and
     /// are drained by the host as `KLINE_UPDATE` events.
     klines: crate::kline::KlineAggregator,
+    klines_enabled: bool,
     /// #427: the latest confirmed cross-venue mapping per event id, keyed by
     /// event id. Pure strategy-layer state — the engine never trades on it,
     /// the read view (`unified_mappings()`) exposes it to the strategy host

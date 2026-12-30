@@ -421,6 +421,11 @@ pub trait EngineStrategy: Send + Sync {
         true
     }
 
+    /// Whether this strategy consumes closed K-line bars via `on_kline`.
+    fn needs_on_kline(&self) -> bool {
+        false
+    }
+
     /// Observe a book / top-of-book update (own trend/price state).
     fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, now_ms: i64);
 

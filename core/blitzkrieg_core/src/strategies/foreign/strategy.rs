@@ -405,6 +405,10 @@ impl EngineStrategy for ForeignStrategy {
     /// in closure order; the engine's on_kline path already guarantees both).
     /// The view is a borrowed decimal-STRING mirror of the shared `Kline` the
     /// Lua `bk_on_kline` table sees; missing symbol = never called.
+    fn needs_on_kline(&self) -> bool {
+        self.on_kline_fn.is_some()
+    }
+
     fn on_kline(&mut self, kline: &crate::kline::Kline) {
         let Some(f) = self.on_kline_fn else {
             return;

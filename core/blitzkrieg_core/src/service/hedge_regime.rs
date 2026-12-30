@@ -293,17 +293,20 @@ impl HedgeRegimeGuard {
         if !px.is_finite() || !(BOOK_MID_ACTIVE_MIN..=BOOK_MID_ACTIVE_MAX).contains(&px) {
             return;
         }
-        if !self.book_mids.contains_key(token_id)
-            && self.book_mids.len() >= MAX_TRACKED_BOOK_TOKENS
-            && let Some(oldest_key) = self
-                .book_mids
-                .iter()
-                .min_by_key(|(_, q)| q.back().map(|(ts, _)| *ts).unwrap_or(0))
-                .map(|(k, _)| k.clone())
-        {
-            self.book_mids.remove(&oldest_key);
-        }
-        let ring = self.book_mids.entry(token_id.to_string()).or_default();
+        let ring = if let Some(r) = self.book_mids.get_mut(token_id) {
+            r
+        } else {
+            if self.book_mids.len() >= MAX_TRACKED_BOOK_TOKENS
+                && let Some(oldest_key) = self
+                    .book_mids
+                    .iter()
+                    .min_by_key(|(_, q)| q.back().map(|(ts, _)| *ts).unwrap_or(0))
+                    .map(|(k, _)| k.clone())
+            {
+                self.book_mids.remove(&oldest_key);
+            }
+            self.book_mids.entry(token_id.to_string()).or_default()
+        };
         if let Some(last) = ring.back_mut() {
             if now_ms < last.0 {
                 return;

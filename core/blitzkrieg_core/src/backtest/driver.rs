@@ -545,6 +545,9 @@ impl Backtester for EventBacktester {
         if !pending.is_empty() {
             self.apply_hot_params(pending)?;
         }
+        if !self.core.any_strategy_needs_on_kline() {
+            self.core.set_klines_enabled(false);
+        }
         if let Some(prof) = self.profile.as_mut() {
             prof.wall_start = std::time::Instant::now();
         }

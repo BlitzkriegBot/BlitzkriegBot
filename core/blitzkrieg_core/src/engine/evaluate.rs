@@ -51,6 +51,7 @@ impl Engine {
             size_pct_skipped: 0,
             sizing_skips: Vec::new(),
             klines: crate::kline::KlineAggregator::with_default_intervals(),
+            klines_enabled: true,
             unified_mappings: std::collections::BTreeMap::new(),
             arb_leg_config: None,
             pair_declarations: Vec::new(),
@@ -1332,8 +1333,16 @@ impl Engine {
     /// E29: fold one price tick (book mid or spot print) into the aggregator
     /// and dispatch the bars it closed. Non-positive prices are skipped: an
     /// empty or one-sided book has no honest price to fold.
+    pub fn set_klines_enabled(&mut self, enabled: bool) {
+        self.klines_enabled = enabled;
+    }
+
+    pub fn any_strategy_needs_on_kline(&self) -> bool {
+        self.strategies.iter().any(|s| s.strategy.needs_on_kline())
+    }
+
     fn feed_kline_price(&mut self, symbol: &str, price: Decimal, ts_ms: i64) {
-        if price <= Decimal::ZERO {
+        if !self.klines_enabled || price <= Decimal::ZERO {
             return;
         }
         let closed = self.klines.on_trade(symbol, price, Decimal::ONE, ts_ms);

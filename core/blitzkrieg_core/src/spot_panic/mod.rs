@@ -526,6 +526,7 @@ pub struct SpotPanicGuard {
     asset_spike_until_ms: HashMap<String, i64>,
     /// Per-token recent bid-depth tracker (bounded to MAX_TRACKED_TOKENS).
     bid_depths: HashMap<String, BidDepthState>,
+    has_any_drained: bool,
     /// Known round expiry timestamps per token (`expires_at_ms`, bounded).
     token_expiries: HashMap<String, i64>,
     /// Token-to-asset symbol mapping for per-asset liquidity stress attribution.
@@ -571,6 +572,7 @@ impl SpotPanicGuard {
             round_spot_anchors: HashMap::new(),
             asset_spike_until_ms: HashMap::new(),
             bid_depths: HashMap::new(),
+            has_any_drained: false,
             token_expiries: HashMap::new(),
             token_assets: HashMap::new(),
             asset_regimes: HashMap::new(),
@@ -1859,33 +1861,38 @@ impl SpotPanicGuard {
             .unwrap_or(Decimal::ZERO);
         let depth: Decimal = bids.iter().take(3).map(|(_, sz)| *sz).sum();
 
-        if !self.bid_depths.contains_key(token_id)
-            && self.bid_depths.len() >= MAX_TRACKED_TOKENS
-            && let Some(oldest) = self
-                .bid_depths
-                .iter()
-                .min_by_key(|(_, st)| st.last_at_ms)
-                .map(|(k, _)| k.clone())
-        {
-            self.bid_depths.remove(&oldest);
-        }
-
         let drain_ratio_floor = (dec!(100) - self.cfg.bid_drain_pct) / dec!(100);
         let min_baseline = self.cfg.bid_drain_min_baseline;
 
-        let entry = self
-            .bid_depths
-            .entry(token_id.to_string())
-            .or_insert(BidDepthState {
-                first_seen_at_ms: now_ms,
-                peak_depth: depth,
-                peak_at_ms: now_ms,
-                last_depth: depth,
-                last_at_ms: now_ms,
-                drained_at_ms: None,
-                round_peak_bid: best_bid,
-                last_best_bid: best_bid,
-            });
+        let entry = if let Some(entry) = self.bid_depths.get_mut(token_id) {
+            entry
+        } else {
+            if self.bid_depths.len() >= MAX_TRACKED_TOKENS
+                && let Some(oldest) = self
+                    .bid_depths
+                    .iter()
+                    .min_by_key(|(_, st)| st.last_at_ms)
+                    .map(|(k, _)| k.clone())
+            {
+                self.bid_depths.remove(&oldest);
+            }
+            self.bid_depths.insert(
+                token_id.to_string(),
+                BidDepthState {
+                    first_seen_at_ms: now_ms,
+                    peak_depth: depth,
+                    peak_at_ms: now_ms,
+                    last_depth: depth,
+                    last_at_ms: now_ms,
+                    drained_at_ms: None,
+                    round_peak_bid: best_bid,
+                    last_best_bid: best_bid,
+                },
+            );
+            self.bid_depths
+                .get_mut(token_id)
+                .expect("bid depth entry just inserted")
+        };
         if best_bid > Decimal::ZERO {
             entry.last_best_bid = best_bid;
             if best_bid > entry.round_peak_bid {
@@ -1942,6 +1949,7 @@ impl SpotPanicGuard {
             entry.peak_depth >= min_baseline && depth <= entry.peak_depth * drain_ratio_floor;
         if just_drained {
             entry.drained_at_ms = Some(now_ms);
+            self.has_any_drained = true;
         } else if entry.peak_depth > Decimal::ZERO && depth >= entry.peak_depth * dec!(0.60) {
             entry.drained_at_ms = None;
         }
@@ -1949,27 +1957,30 @@ impl SpotPanicGuard {
             self.refresh_single_asset_regime_throttled(&asset_key, now_ms);
         }
 
-        let recent_drained = self
-            .bid_depths
-            .iter()
-            .filter(|(tok, st)| {
-                !self.is_token_expiring_soon(tok, now_ms)
-                    && now_ms.saturating_sub(st.first_seen_at_ms) >= BID_DRAIN_OPEN_WARMUP_MS
-                    && st
-                        .drained_at_ms
-                        .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
-            })
-            .count();
-
-        if recent_drained >= self.cfg.drain_tokens_trigger
-            && self.has_spot_stress_for_vacuum(now_ms)
-        {
-            let reason = format!(
-                "bid_depth_vacuum: {recent_drained} active token(s) lost >={}% top-3 bid depth within {}s",
-                self.cfg.bid_drain_pct,
-                BID_DRAIN_WINDOW_MS / 1_000
-            );
-            self.enter_panic(reason, now_ms);
+        if just_drained || self.has_any_drained {
+            let recent_drained = self
+                .bid_depths
+                .iter()
+                .filter(|(tok, st)| {
+                    !self.is_token_expiring_soon(tok, now_ms)
+                        && now_ms.saturating_sub(st.first_seen_at_ms) >= BID_DRAIN_OPEN_WARMUP_MS
+                        && st
+                            .drained_at_ms
+                            .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
+                })
+                .count();
+            if recent_drained == 0 {
+                self.has_any_drained = false;
+            } else if recent_drained >= self.cfg.drain_tokens_trigger
+                && self.has_spot_stress_for_vacuum(now_ms)
+            {
+                let reason = format!(
+                    "bid_depth_vacuum: {recent_drained} active token(s) lost >={}% top-3 bid depth within {}s",
+                    self.cfg.bid_drain_pct,
+                    BID_DRAIN_WINDOW_MS / 1_000
+                );
+                self.enter_panic(reason, now_ms);
+            }
         }
     }
 

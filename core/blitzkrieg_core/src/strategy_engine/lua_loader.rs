@@ -833,6 +833,10 @@ impl EngineStrategy for LuaEngineAdapter {
         self.inner.has_on_book()
     }
 
+    fn needs_on_kline(&self) -> bool {
+        true
+    }
+
     fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, _now_ms: i64) {
         if !self.inner.has_on_book() {
             return;

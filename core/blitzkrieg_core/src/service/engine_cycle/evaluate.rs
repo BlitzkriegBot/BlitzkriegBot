@@ -145,6 +145,20 @@ impl Core {
         }
     }
 
+    /// Enable or disable K-line bar aggregation inside the attached engine.
+    pub fn set_klines_enabled(&mut self, enabled: bool) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_klines_enabled(enabled);
+        }
+    }
+
+    /// True if any hosted strategy consumes `on_kline` callbacks.
+    pub fn any_strategy_needs_on_kline(&self) -> bool {
+        self.engine
+            .as_ref()
+            .is_some_and(|e| e.any_strategy_needs_on_kline())
+    }
+
     /// Drain accumulated per-strategy timing samples for backtest profiling.
     pub fn drain_backtest_strategy_timings(
         &mut self,

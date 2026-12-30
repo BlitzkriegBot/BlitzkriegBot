@@ -54,6 +54,15 @@ impl ExecutionPolicy {
     pub const fn terminates_cancel_locally(self) -> bool {
         !matches!(self.backend, ExecutionBackendKind::ExternalVenue)
     }
+
+    /// True when unbound live orders restored from disk after a crash must be
+    /// quarantined as `place_uncertain` instead of re-entering the live
+    /// executor's pending view (an external venue without client-order-id
+    /// idempotency may already have accepted the pre-crash POST).
+    #[inline]
+    pub const fn quarantines_unbound_orders_on_restart(self) -> bool {
+        matches!(self.backend, ExecutionBackendKind::ExternalVenue)
+    }
 }
 
 /// Risk-admission capabilities consumed by `admission/pipeline.rs` and `risk_filters.rs`.

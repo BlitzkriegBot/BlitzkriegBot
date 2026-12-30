@@ -752,3 +752,207 @@ fn replay_and_live_run_identical_exit_ladder() {
         "replay_scheduling + backtest_fast must produce identical exit outcome to live/dry"
     );
 }
+
+fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "{prefix}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create tempdir");
+    dir
+}
+
+#[test]
+fn note_place_timeout_persists_place_uncertain_across_restart() {
+    let dir = unique_temp_dir("bk-place-timeout-persist");
+    let order_log = dir.join("orders.jsonl");
+    let log_str = order_log.to_string_lossy().into_owned();
+
+    let make_live = |path: String| {
+        let mut c = Core::new(CoreConfig {
+            mode: Mode::Live,
+            order_log_path: Some(path),
+            trade_log_path: None,
+            position_log_path: None,
+            risk: RiskConfig {
+                systemic: crate::risk::limits::SystemicRiskLimits {
+                    account: crate::risk::limits::AccountRiskLimits {
+                        max_order_notional_usd: Bound::new(dec!(10), LimitSource::Flag),
+                        ..Default::default()
+                    },
+                    accounts: Default::default(),
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        c.set_balance(dec!(100));
+        c
+    };
+
+    let mut c = make_live(log_str.clone());
+    let (id, _) = c
+        .place(
+            order(FillPolicy::Taker, dec!(0.40), dec!(5), "k-to-1"),
+            0,
+            10,
+        )
+        .unwrap();
+    assert_eq!(c.pending_unbound().len(), 1);
+
+    c.note_place_timeout(&id);
+    assert!(
+        c.pending_unbound().is_empty(),
+        "place_uncertain order must leave pending_unbound immediately"
+    );
+    let persisted = std::fs::read_to_string(&order_log).expect("orders.jsonl exists");
+    assert!(
+        persisted.contains("\"placeUncertain\":true"),
+        "note_place_timeout must durably persist placeUncertain=true: {persisted}"
+    );
+    drop(c);
+
+    // After restart, the timed-out order must NOT re-enter pending_unbound,
+    // while its BUY reservation remains safely held for reconciliation.
+    let mut reborn = make_live(log_str);
+    assert_eq!(reborn.restore_orders(), 1);
+    assert!(
+        reborn.ome().get(&id).unwrap().place_uncertain,
+        "restored timed-out order must retain place_uncertain=true"
+    );
+    assert!(
+        reborn.pending_unbound().is_empty(),
+        "timed-out order must never re-enter pending_unbound after restart"
+    );
+    assert_eq!(
+        reborn.ledger().reserved(),
+        dec!(2.0),
+        "BUY reservation must stay held after restart"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restore_orders_quarantines_unbound_external_venue_orders_after_crash() {
+    let dir = unique_temp_dir("bk-restore-quarantine");
+    let order_log = dir.join("orders.jsonl");
+    let log_str = order_log.to_string_lossy().into_owned();
+
+    let make_live = |path: String| {
+        let mut c = Core::new(CoreConfig {
+            mode: Mode::Live,
+            order_log_path: Some(path),
+            trade_log_path: None,
+            position_log_path: None,
+            risk: RiskConfig {
+                systemic: crate::risk::limits::SystemicRiskLimits {
+                    account: crate::risk::limits::AccountRiskLimits {
+                        max_order_notional_usd: Bound::new(dec!(10), LimitSource::Flag),
+                        ..Default::default()
+                    },
+                    accounts: Default::default(),
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        c.set_balance(dec!(100));
+        c
+    };
+
+    // Simulate a crash (OOM / watchdog exit) while the POST is still in flight:
+    // orders.jsonl has Pending + venue_order_id=None + place_uncertain=false.
+    let mut c = make_live(log_str.clone());
+    let (id, _) = c
+        .place(
+            order(FillPolicy::Taker, dec!(0.40), dec!(5), "k-crash-1"),
+            0,
+            10,
+        )
+        .unwrap();
+    assert!(!c.ome().get(&id).unwrap().place_uncertain);
+    drop(c);
+
+    // Reboot: restore_orders must quarantine the unbound live order out of
+    // pending_unbound so restart never re-POSTs a stale pre-crash order.
+    let mut reborn = make_live(log_str);
+    assert_eq!(reborn.restore_orders(), 1);
+    assert!(
+        reborn.ome().get(&id).unwrap().place_uncertain,
+        "unbound pre-crash external-venue order must be quarantined on restore"
+    );
+    assert!(
+        reborn.pending_unbound().is_empty(),
+        "quarantined pre-crash order must not re-enter pending_unbound"
+    );
+    assert_eq!(
+        reborn.ledger().reserved(),
+        dec!(2.0),
+        "BUY reservation must remain intact until reconciliation resolves it"
+    );
+    let compacted = std::fs::read_to_string(&order_log).expect("compacted orders.jsonl");
+    assert!(
+        compacted.contains("\"placeUncertain\":true"),
+        "compacted order log must persist the quarantine flag: {compacted}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn resolve_place_timeouts_persists_probe_attempts_and_place_uncertain() {
+    let dir = unique_temp_dir("bk-probe-persist");
+    let order_log = dir.join("orders.jsonl");
+    let log_str = order_log.to_string_lossy().into_owned();
+
+    let make_live = |path: String| {
+        let mut c = Core::new(CoreConfig {
+            mode: Mode::Live,
+            order_log_path: Some(path),
+            trade_log_path: None,
+            position_log_path: None,
+            risk: RiskConfig {
+                systemic: crate::risk::limits::SystemicRiskLimits {
+                    account: crate::risk::limits::AccountRiskLimits {
+                        max_order_notional_usd: Bound::new(dec!(10), LimitSource::Flag),
+                        ..Default::default()
+                    },
+                    accounts: Default::default(),
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        c.set_balance(dec!(100));
+        c
+    };
+
+    let mut c = make_live(log_str.clone());
+    let (id, _) = c
+        .place(
+            order(FillPolicy::Taker, dec!(0.40), dec!(5), "k-probe-1"),
+            0,
+            10,
+        )
+        .unwrap();
+    c.reconcile(crate::reconcile::VenueSnapshot {
+        open_order_ids: vec![],
+        trades: vec![],
+        now_ms: 10 + PLACE_TIMEOUT_VERDICT_MS + 1,
+    })
+    .unwrap();
+    assert!(c.ome().get(&id).unwrap().place_uncertain);
+    assert!(c.ome().get(&id).unwrap().probe_attempts >= 1);
+    drop(c);
+
+    let mut reborn = make_live(log_str);
+    assert_eq!(reborn.restore_orders(), 1);
+    let restored = reborn.ome().get(&id).unwrap();
+    assert!(restored.place_uncertain);
+    assert!(restored.probe_attempts >= 1);
+    assert!(reborn.pending_unbound().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

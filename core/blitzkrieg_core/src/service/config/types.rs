@@ -196,8 +196,11 @@ pub struct InflightTaker {
     /// When the report (fill or kill) reaches the local books.
     pub report_at_ms: i64,
     /// Stage 1: the price the venue would have printed — walk VWAP plus the
-    /// model's slippage, full size (FOK is all-or-nothing).
+    /// model's slippage.
     pub matched_price: Option<Decimal>,
-    /// Stage 1: why the venue would have killed the FOK.
+    /// Stage 1: exact filled share quantity (full size for FOK, integer-floored
+    /// partial quantity for closing-SELL FAK).
+    pub matched_qty: Option<Decimal>,
+    /// Stage 1: why the venue would have killed the order.
     pub rejected_msg: Option<String>,
 }

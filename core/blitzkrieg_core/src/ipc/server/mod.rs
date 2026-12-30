@@ -288,12 +288,40 @@ impl AcceptErrState {
 /// account; §12.2's K-line subscription set shares the same scope and dies
 /// with the same connection — the Arc lets the event-forwarding task read
 /// the set concurrently while `handle_line` mutates it).
+/// Whether every environment variable declared by `plugin.required_credential_env()`
+/// is currently present and non-empty in the process environment.
+///
+/// Plugins declaring no required variables return `true` so credential-free
+/// executors continue to mount normally.
+pub(super) fn plugin_credentials_ready(plugin: &dyn blitzkrieg_market_api::MarketPlugin) -> bool {
+    plugin.required_credential_env().iter().all(|var| {
+        std::env::var(var)
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+    })
+}
+
+struct MountingGuard {
+    venue: String,
+    mounting: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+}
+
+impl Drop for MountingGuard {
+    fn drop(&mut self) {
+        self.mounting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.venue);
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct LiveExecutorRuntime {
     pub(super) may_trade: bool,
     pub(super) markets: Vec<String>,
     pub(super) concrete_host: Option<crate::market::host::CoreHost>,
     pub(super) mounted: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    pub(super) mounting: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl LiveExecutorRuntime {
@@ -304,9 +332,15 @@ impl LiveExecutorRuntime {
             .insert(venue.to_string());
     }
 
-    /// Hot-mount a venue's live order executor at runtime when the session
+    /// Mount a venue's live order executor at boot or runtime when the session
     /// already carries `may_trade` (Live mode). Dry / ReadOnly sessions have
     /// `may_trade = false` and return immediately, preserving E12-e.
+    ///
+    /// Defers without marking the venue mounted whenever any declared required
+    /// credential is missing from the process environment: plugin executors
+    /// stay inert (`Ok(None)` -> `Ok(())`) without credentials, so marking the
+    /// venue mounted on an inert start would permanently block later runtime
+    /// mounts after `market.credentials.set`.
     pub(super) async fn ensure_mounted(
         &self,
         plugin: &dyn blitzkrieg_market_api::MarketPlugin,
@@ -315,6 +349,16 @@ impl LiveExecutorRuntime {
             return false;
         }
         let venue = plugin.name();
+        if !plugin_credentials_ready(plugin) {
+            tracing::info!(
+                venue = %venue,
+                "live order executor mount deferred: required credentials absent"
+            );
+            eprintln!(
+                "blitzkrieg-core: live order executor deferred for {venue} (required credentials absent)"
+            );
+            return false;
+        }
         if self
             .mounted
             .lock()
@@ -326,18 +370,29 @@ impl LiveExecutorRuntime {
         let (Some(exec), Some(ch)) = (plugin.executor(), self.concrete_host.as_ref()) else {
             return false;
         };
+        {
+            let mut in_flight = self.mounting.lock().unwrap_or_else(|p| p.into_inner());
+            if !in_flight.insert(venue.to_string()) {
+                return false;
+            }
+        }
+        let _guard = MountingGuard {
+            venue: venue.to_string(),
+            mounting: Arc::clone(&self.mounting),
+        };
         let cfg = blitzkrieg_market_api::ExecutorConfig {
             markets: self.markets.clone(),
         };
         match exec.start(Arc::new(ch.for_plugin(venue)), cfg).await {
             Ok(()) => {
                 self.mark_mounted(venue);
-                tracing::info!(venue = %venue, "live order executor hot-mounted at runtime");
-                eprintln!("blitzkrieg-core: live order executor hot-mounted for {venue}");
+                tracing::info!(venue = %venue, "live order executor mounted");
+                eprintln!("blitzkrieg-core: live order executor started for {venue}");
                 true
             }
             Err(e) => {
-                tracing::warn!(venue = %venue, error = %e, "live order executor hot-mount skipped/failed");
+                tracing::warn!(venue = %venue, error = %e, "live order executor mount failed");
+                eprintln!("blitzkrieg-core: live executor failed to start for {venue}: {e}");
                 false
             }
         }

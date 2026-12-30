@@ -679,6 +679,27 @@ pub trait EngineStrategy: Send + Sync {
     fn arb_leg_accounts(&self) -> Option<Vec<String>> {
         None
     }
+
+    /// Enable or disable opt-in per-stage timing collection inside the strategy
+    /// adapter (used exclusively by `--backtest-profile`; zero overhead when off).
+    fn set_profile_enabled(&mut self, _enabled: bool) {}
+
+    /// Drain accumulated per-stage timing counters since the previous call.
+    fn take_profile_timing(&mut self) -> StrategyEvalTiming {
+        StrategyEvalTiming::default()
+    }
+}
+
+/// Accumulated nanosecond timings emitted by a strategy adapter when backtest
+/// stage profiling is enabled.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StrategyEvalTiming {
+    pub marshal_ns: u64,
+    pub lua_vm_ns: u64,
+    pub output_ns: u64,
+    pub on_book_marshal_ns: u64,
+    pub on_book_vm_ns: u64,
+    pub on_book_calls: u64,
 }
 
 #[cfg(test)]

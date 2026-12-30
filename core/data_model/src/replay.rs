@@ -189,64 +189,63 @@ pub struct SegmentSource {
     label: String,
 }
 
+/// Resolve every `.jsonl` segment path belonging to `path` (rotated siblings
+/// first in chronological write order, the live path last) — the exact ordering
+/// [`SegmentSource::open_dir`] uses, exposed so seek-based parallel slicing
+/// stays 100% consistent with serial replay.
+pub fn resolve_segment_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "events".into());
+    let live = path.file_name().map(|s| s.to_string_lossy().to_string());
+
+    let mut names: Vec<String> = Vec::new();
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read archive dir {}: {e}", dir.display()))?;
+    for e in entries.flatten() {
+        let Some(name) = e.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !name.ends_with(".jsonl") {
+            continue;
+        }
+        let is_mine = Some(&name) == live.as_ref() || is_rotated_segment(&stem, &name);
+        if is_mine {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        return Err(format!(
+            "no archive segments matching {} in {}",
+            path.display(),
+            dir.display()
+        ));
+    }
+    names.sort_by(|a, b| {
+        segment_sort_key(&stem, a, live.as_deref()).cmp(&segment_sort_key(
+            &stem,
+            b,
+            live.as_deref(),
+        ))
+    });
+    Ok(names.into_iter().map(|n| dir.join(n)).collect())
+}
+
 impl SegmentSource {
     /// Open every `.jsonl` segment that belongs to `path` (the archive itself plus
     /// its UTC-stamped siblings), in write order. Returns an error when nothing
     /// matched, so a typo in the path is still reported.
     pub fn open_dir(path: &Path) -> Result<Self, String> {
-        let dir = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let stem = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| "events".into());
-        let live = path.file_name().map(|s| s.to_string_lossy().to_string());
-
-        let mut names: Vec<String> = Vec::new();
-        let entries = std::fs::read_dir(dir)
-            .map_err(|e| format!("cannot read archive dir {}: {e}", dir.display()))?;
-        for e in entries.flatten() {
-            let Some(name) = e.file_name().to_str().map(str::to_string) else {
-                continue;
-            };
-            if !name.ends_with(".jsonl") {
-                continue;
-            }
-            // Belongs to this archive when it is the archive itself, or a rotated
-            // sibling in the exact shape the writer produces (`stem.<stamp>[-N].jsonl`).
-            // A loose prefix rule would swallow sibling datasets like the #352
-            // onchain `<stem>.trades.jsonl` and count every raw line malformed.
-            let is_mine = Some(&name) == live.as_ref() || is_rotated_segment(&stem, &name);
-            if is_mine {
-                names.push(name);
-            }
-        }
-        if names.is_empty() {
-            return Err(format!(
-                "no archive segments matching {} in {}",
-                path.display(),
-                dir.display()
-            ));
-        }
-        // Order by write time, derived from the name, not by raw bytes: a rotated
-        // segment is `stem.<stamp>[-<seq>].jsonl` and the live path is `stem.jsonl`.
-        // Raw lexicographic order would put `-0002` before `.jsonl` and the live
-        // path in the middle — replay would then mix different instants together.
-        names.sort_by(|a, b| {
-            segment_sort_key(&stem, a, live.as_deref()).cmp(&segment_sort_key(
-                &stem,
-                b,
-                live.as_deref(),
-            ))
-        });
-
-        let mut sources = Vec::with_capacity(names.len());
-        for name in &names {
-            let p = dir.join(name);
+        let paths = resolve_segment_paths(path)?;
+        let mut sources = Vec::with_capacity(paths.len());
+        for p in &paths {
             sources.push(
-                ReplaySource::open(&p)
+                ReplaySource::open(p)
                     .map_err(|e| format!("cannot open segment {}: {e}", p.display()))?,
             );
         }

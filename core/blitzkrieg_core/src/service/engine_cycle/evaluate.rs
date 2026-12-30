@@ -138,6 +138,23 @@ impl Core {
             .collect()
     }
 
+    /// Enable or disable opt-in backtest profiling on every hosted strategy.
+    pub fn set_backtest_profile_enabled(&mut self, enabled: bool) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_profile_enabled(enabled);
+        }
+    }
+
+    /// Drain accumulated per-strategy timing samples for backtest profiling.
+    pub fn drain_backtest_strategy_timings(
+        &mut self,
+    ) -> Vec<crate::strategies::StrategyEvalTiming> {
+        self.engine
+            .as_mut()
+            .map(|e| e.drain_strategy_timings())
+            .unwrap_or_default()
+    }
+
     pub fn engine_evaluate(&mut self, now_ms: i64) -> usize {
         if self.engine.is_none() {
             return 0;

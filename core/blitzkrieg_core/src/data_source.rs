@@ -74,6 +74,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 // kernel compiling unchanged; there is no second definition anywhere.
 pub use blitzkrieg_data_model::{
     DataSource, ReplaySource, SegmentSource, SourceStats, TimedEvent, open_replay, open_replay_all,
+    resolve_segment_paths,
 };
 pub use blitzkrieg_data_model::{event_at_ms, event_from_json, event_to_json};
 

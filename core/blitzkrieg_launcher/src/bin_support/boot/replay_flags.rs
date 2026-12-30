@@ -19,8 +19,98 @@ pub(super) fn parse_replay_and_noop_flags(
     fill_model: &mut Option<String>,
     dry_redeem_fail: &mut u32,
     dry_redeem_manual: &mut bool,
+    backtest_profile: &mut bool,
+    backtest_jobs: &mut usize,
+    backtest_parallel_by: &mut String,
+    backtest_warmup_sec: &mut i64,
+    backtest_sweeps: &mut Vec<(String, String, Vec<String>)>,
 ) -> bool {
     match a {
+        "--backtest-profile" => *backtest_profile = true,
+        "--backtest-jobs" => {
+            let n = num_value!(
+                it,
+                "--backtest-jobs",
+                usize,
+                "want a positive integer worker count"
+            );
+            if n == 0 {
+                bad_value(
+                    "--backtest-jobs",
+                    "0",
+                    "want a positive integer worker count (>= 1)",
+                );
+            }
+            *backtest_jobs = n;
+        }
+        "--backtest-parallel-by" => {
+            if let Some(raw) = it.next() {
+                match raw.as_str() {
+                    "time" | "strategies" | "assets" => *backtest_parallel_by = raw,
+                    _ => bad_value(
+                        "--backtest-parallel-by",
+                        &raw,
+                        "want time|strategies|assets (requires --backtest)",
+                    ),
+                }
+            }
+        }
+        "--backtest-warmup-sec" => {
+            let n = num_value!(
+                it,
+                "--backtest-warmup-sec",
+                i64,
+                "want a non-negative integer number of seconds"
+            );
+            if n < 0 {
+                bad_value(
+                    "--backtest-warmup-sec",
+                    &n.to_string(),
+                    "want a non-negative integer number of seconds",
+                );
+            }
+            *backtest_warmup_sec = n;
+        }
+        "--backtest-sweep" => {
+            if let Some(spec) = it.next() {
+                let Some((left, rhs)) = spec.split_once('=') else {
+                    bad_value(
+                        "--backtest-sweep",
+                        &spec,
+                        "want <strategy>:<knob>=<v1>,<v2>,...",
+                    );
+                };
+                let Some((strat, knob)) = left.split_once(':') else {
+                    bad_value(
+                        "--backtest-sweep",
+                        &spec,
+                        "want <strategy>:<knob>=<v1>,<v2>,...",
+                    );
+                };
+                let strat = strat.trim();
+                let knob = knob.trim();
+                let values: Vec<String> = rhs
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string)
+                    .collect();
+                if strat.is_empty() || knob.is_empty() || values.is_empty() {
+                    bad_value(
+                        "--backtest-sweep",
+                        &spec,
+                        "strategy, knob, and at least one comma-separated value are required",
+                    );
+                }
+                backtest_sweeps.push((strat.to_string(), knob.to_string(), values));
+            } else {
+                bad_value(
+                    "--backtest-sweep",
+                    "",
+                    "want <strategy>:<knob>=<v1>,<v2>,...",
+                );
+            }
+        }
         // #351 backtest mode: `mine` (zero latency, keep real friction),
         // `verify` (a real-latency dial set), `sweep` (latency ladder
         // 0..300). Only meaningful with --backtest; the mode re-prices

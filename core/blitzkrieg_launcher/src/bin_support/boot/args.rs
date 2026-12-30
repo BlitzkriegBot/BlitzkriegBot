@@ -138,6 +138,11 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
     let mut backtest_fast = false;
     // Replay-only Smart Routing (see `Args::auto_route`).
     let mut auto_route = false;
+    let mut backtest_profile = false;
+    let mut backtest_jobs: usize = 1;
+    let mut backtest_parallel_by = String::new();
+    let mut backtest_warmup_sec: i64 = 300;
+    let mut backtest_sweeps: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut regime_eval: Option<String> = None;
     let mut regime_report: Option<String> = None;
     let mut regime_token: Option<String> = None;
@@ -761,6 +766,11 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
                     &mut fill_model_preset,
                     &mut dry_redeem_fail,
                     &mut dry_redeem_manual,
+                    &mut backtest_profile,
+                    &mut backtest_jobs,
+                    &mut backtest_parallel_by,
+                    &mut backtest_warmup_sec,
+                    &mut backtest_sweeps,
                 ) {
                     match blitzkrieg_core::cli::classify_unknown_arg(other, allow_unknown) {
                         blitzkrieg_core::cli::UnknownArg::Reject(msg) => {
@@ -1461,6 +1471,11 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         canonical_sizing,
         backtest_fast,
         auto_route,
+        backtest_profile,
+        backtest_jobs,
+        backtest_parallel_by,
+        backtest_warmup_sec,
+        backtest_sweeps,
         regime_eval,
         regime_report,
         regime_token,

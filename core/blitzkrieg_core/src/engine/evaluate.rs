@@ -1479,6 +1479,31 @@ impl Engine {
     /// entry orders that should be placed. Pure w.r.t. the core: the caller
     /// places them and reports back tokens that got an order so repeats are
     /// suppressed this round.
+    /// Enable or disable opt-in strategy profiling across all hosted strategies.
+    pub fn set_profile_enabled(&mut self, enabled: bool) {
+        for s in &mut self.strategies {
+            s.strategy.set_profile_enabled(enabled);
+        }
+    }
+
+    /// Drain non-zero strategy timing samples accumulated since the last drain.
+    pub fn drain_strategy_timings(&mut self) -> Vec<crate::strategies::StrategyEvalTiming> {
+        let mut out = Vec::new();
+        for s in &mut self.strategies {
+            let t = s.strategy.take_profile_timing();
+            if t.marshal_ns > 0
+                || t.lua_vm_ns > 0
+                || t.output_ns > 0
+                || t.on_book_marshal_ns > 0
+                || t.on_book_vm_ns > 0
+                || t.on_book_calls > 0
+            {
+                out.push(t);
+            }
+        }
+        out
+    }
+
     pub fn evaluate(&mut self, now_ms: i64) -> Vec<crate::model::OrderRequest> {
         self.last_blocked.clear();
         self.last_exemptions.clear();

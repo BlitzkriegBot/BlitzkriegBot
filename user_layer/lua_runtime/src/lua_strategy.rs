@@ -68,6 +68,12 @@ pub struct LuaStrategy {
     has_on_book: bool,
     has_on_round: bool,
     has_on_kline: bool,
+    /// Opt-in nanosecond timing accumulators for offline backtest profiling.
+    timing_enabled: bool,
+    on_book_vm_ns: u64,
+    on_book_calls: u64,
+    eval_vm_ns: u64,
+    parse_intents_ns: u64,
 }
 
 /// Conservative source scan behind [`LuaStrategy::reads_wall_clock`]: any
@@ -144,6 +150,11 @@ impl LuaStrategy {
             has_on_book,
             has_on_round,
             has_on_kline,
+            timing_enabled: false,
+            on_book_vm_ns: 0,
+            on_book_calls: 0,
+            eval_vm_ns: 0,
+            parse_intents_ns: 0,
         })
     }
 
@@ -165,6 +176,31 @@ impl LuaStrategy {
     /// Whether the script defined `bk_on_kline`.
     pub fn has_on_kline(&self) -> bool {
         self.has_on_kline
+    }
+
+    /// Enable or disable opt-in nanosecond timing collection (used by offline
+    /// backtest profiling; zero `Instant::now()` overhead when disabled).
+    pub fn set_timing_enabled(&mut self, enabled: bool) {
+        self.timing_enabled = enabled;
+        self.on_book_vm_ns = 0;
+        self.on_book_calls = 0;
+        self.eval_vm_ns = 0;
+        self.parse_intents_ns = 0;
+    }
+
+    /// Drain accumulated `(on_book_vm_ns, on_book_calls, eval_vm_ns, parse_intents_ns)`.
+    pub fn take_timing_ns(&mut self) -> (u64, u64, u64, u64) {
+        let out = (
+            self.on_book_vm_ns,
+            self.on_book_calls,
+            self.eval_vm_ns,
+            self.parse_intents_ns,
+        );
+        self.on_book_vm_ns = 0;
+        self.on_book_calls = 0;
+        self.eval_vm_ns = 0;
+        self.parse_intents_ns = 0;
+        out
     }
 
     /// The one-shot poison alert (§6.3): the core emits it as a single
@@ -420,12 +456,19 @@ impl SafeStrategy for LuaStrategy {
         let Some(f) = self.optional_entry("bk_on_book") else {
             return;
         };
+        let t0 = self.timing_enabled.then(std::time::Instant::now);
         match self.sandbox.invoke("bk_on_book", |lua| {
             let t = book_to_lua(lua, update, None)?;
             f.call::<()>((t,))
         }) {
             Ok(()) => self.note_ok(),
             Err(e) => self.note_err(e.message(), e.is_poison()),
+        }
+        if let Some(start) = t0 {
+            self.on_book_vm_ns = self
+                .on_book_vm_ns
+                .saturating_add(start.elapsed().as_nanos() as u64);
+            self.on_book_calls = self.on_book_calls.saturating_add(1);
         }
     }
 
@@ -507,6 +550,8 @@ impl SafeStrategy for LuaStrategy {
             st.note_round(ctx.round.slot, ctx.round.time_left_sec, ctx.round.now_ms);
             st.markets = ctx.markets.clone();
         }
+        let eval_t0 = self.timing_enabled.then(std::time::Instant::now);
+        let mut parse_ns = 0u64;
         let mut intents = match self.optional_entry("bk_evaluate") {
             None => {
                 // Checked at build; unreachable unless the strategy overwrote
@@ -518,7 +563,11 @@ impl SafeStrategy for LuaStrategy {
                 Ok(v) => {
                     self.note_ok();
                     self.note_rejects(&v);
+                    let pt0 = self.timing_enabled.then(std::time::Instant::now);
                     let (intents, parse_err) = parse_intents(&v, self.name());
+                    if let Some(ps) = pt0 {
+                        parse_ns = ps.elapsed().as_nanos() as u64;
+                    }
                     if let Some(err) = parse_err {
                         self.note_err(&err, false);
                     }
@@ -530,11 +579,16 @@ impl SafeStrategy for LuaStrategy {
                 }
             },
         };
-        // #961: the forced thesis-death scan runs AFTER `bk_evaluate` — and
-        // also when it errored: a buggy evaluate must not buy a position a
-        // way to hold. The scan is the enforcement half of the hook; the
-        // strategy can never suppress its own death.
+        // Forced thesis-death scan runs AFTER `bk_evaluate` — and also when it
+        // errored: a buggy evaluate must not buy a position a way to hold.
         self.force_thesis_death_exits(&mut intents);
+        if let Some(start) = eval_t0 {
+            let total_ns = start.elapsed().as_nanos() as u64;
+            self.eval_vm_ns = self
+                .eval_vm_ns
+                .saturating_add(total_ns.saturating_sub(parse_ns));
+            self.parse_intents_ns = self.parse_intents_ns.saturating_add(parse_ns);
+        }
         intents
     }
 

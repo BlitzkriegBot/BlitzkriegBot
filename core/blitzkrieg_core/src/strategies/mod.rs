@@ -421,6 +421,14 @@ pub trait EngineStrategy: Send + Sync {
         true
     }
 
+    /// Whether this strategy needs a full `OrderbookSnapshot` (cloned bid/ask
+    /// depth ladders) in `on_book`, or only the scalar mid price via
+    /// [`Self::on_book_mid`]. Defaults to `self.needs_on_book()` for full
+    /// backwards compatibility.
+    fn needs_full_on_book_snapshot(&self) -> bool {
+        self.needs_on_book()
+    }
+
     /// Whether this strategy consumes closed K-line bars via `on_kline`.
     fn needs_on_kline(&self) -> bool {
         false
@@ -428,6 +436,10 @@ pub trait EngineStrategy: Send + Sync {
 
     /// Observe a book / top-of-book update (own trend/price state).
     fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, now_ms: i64);
+
+    /// Zero-allocation scalar mid-price book callback invoked when
+    /// `needs_on_book()` is true and `needs_full_on_book_snapshot()` is false.
+    fn on_book_mid(&mut self, _token_id: &str, _mid: Decimal, _now_ms: i64) {}
 
     /// A new round started (per-round state reset). Carries the round's real
     /// timing — the slot, seconds remaining, and the host clock at the

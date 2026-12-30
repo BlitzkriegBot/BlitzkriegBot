@@ -99,6 +99,10 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
         true
     }
 
+    fn needs_full_on_book_snapshot(&self) -> bool {
+        false
+    }
+
     fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, now_ms: i64) {
         let mid = snap.mid_price.to_f64().unwrap_or(0.0);
         let t = if snap.timestamp > 0 {
@@ -108,6 +112,13 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
         };
         if mid > 0.0 && t > 0 {
             self.mid_hist.record_on_book(token_id, mid, t);
+        }
+    }
+
+    fn on_book_mid(&mut self, token_id: &str, mid: Decimal, now_ms: i64) {
+        let mid_f = mid.to_f64().unwrap_or(0.0);
+        if mid_f > 0.0 && now_ms > 0 {
+            self.mid_hist.record_on_book(token_id, mid_f, now_ms);
         }
     }
 
@@ -197,15 +208,17 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
         let max_entries = self.params.int_floor("max_entries_per_round", 1);
 
         let markets = ctx.markets();
-        let mut spot_now: HashMap<String, f64> = HashMap::new();
         let ret = SpotRetention::AgeNoUpdateTail {
             min_dt_ms: 1000,
             cutoff_ms: 65_000,
         };
+        let mut btc_sp: Option<f64> = None;
         for m in markets {
             if let Some(sp) = self.spot_feed.read_raw_or_base(&m.asset, now_ms) {
                 self.spot_hist.record(&m.asset, sp, now_ms, ret);
-                spot_now.insert(m.asset.clone(), sp);
+                if m.asset == "BTC" {
+                    btc_sp = Some(sp);
+                }
             }
             for tok in [&m.up_token_id, &m.down_token_id] {
                 if let Some(b) = fresh_book_summary(ctx, tok)
@@ -221,23 +234,24 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
         if ctx.time_left_sec() < min_tl || ctx.time_left_sec() > max_tl {
             bump(&mut self.rejects, "tl_window");
         } else {
-            let held_toks: HashSet<&str> = ctx
-                .held_positions()
-                .iter()
-                .map(|h| h.token_id.as_str())
-                .collect();
-            let btc_sp = spot_now.get("BTC").copied();
+            let holdings = ctx.held_positions();
+            let held_toks: HashSet<&str> = if holdings.is_empty() {
+                HashSet::new()
+            } else {
+                holdings.iter().map(|h| h.token_id.as_str()).collect()
+            };
             for m in markets {
                 let cid = m.condition_id.as_str();
                 let used = self.round_entries.get(cid).copied().unwrap_or(0);
                 if !self.cached_filter.allows(&m.asset)
                     || used >= max_entries
-                    || held_toks.contains(m.up_token_id.as_str())
-                    || held_toks.contains(m.down_token_id.as_str())
+                    || (!held_toks.is_empty()
+                        && (held_toks.contains(m.up_token_id.as_str())
+                            || held_toks.contains(m.down_token_id.as_str())))
                 {
                     continue;
                 }
-                let sp = spot_now.get(&m.asset).copied();
+                let sp = self.spot_feed.read_raw_or_base(&m.asset, now_ms);
                 for (tok, is_up, ds) in [
                     (m.up_token_id.as_str(), true, 1.0),
                     (m.down_token_id.as_str(), false, -1.0),
@@ -523,19 +537,20 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
         let retry_cd = self.params.int_floor("retry_cooldown_ms", 4000);
         let max_att = self.params.int_floor("max_round_attempts", 3);
 
-        let mut spot_now: HashMap<String, Decimal> = HashMap::new();
-        if let Some(btc_sp) = self.spot_feed.read_raw_or_base_dec("BTC", now_ms) {
-            spot_now.insert("BTC".to_string(), btc_sp);
-            self.open_spot.entry("BTC".to_string()).or_insert(btc_sp);
+        let btc_now = self.spot_feed.read_raw_or_base_dec("BTC", now_ms);
+        if let Some(btc_sp) = btc_now
+            && !self.open_spot.contains_key("BTC")
+        {
+            self.open_spot.insert("BTC".to_string(), btc_sp);
         }
         for m in markets {
-            let sym = m.asset.to_ascii_uppercase();
-            if let Some(sp) = self.spot_feed.read_raw_or_base_dec(&sym, now_ms) {
-                spot_now.insert(sym.clone(), sp);
-                self.open_spot.entry(sym).or_insert(sp);
+            let sym = asset_upper_cow(&m.asset);
+            if let Some(sp) = self.spot_feed.read_raw_or_base_dec(sym.as_ref(), now_ms)
+                && !self.open_spot.contains_key(sym.as_ref())
+            {
+                self.open_spot.insert(sym.into_owned(), sp);
             }
         }
-        let btc_now = spot_now.get("BTC").copied();
         let btc_osp = self.open_spot.get("BTC").copied();
 
         let tick = Decimal::new(1, 2);
@@ -545,16 +560,19 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
 
         let mut out = Vec::new();
         for m in markets {
-            let asset = m.asset.to_ascii_uppercase();
+            let asset = asset_upper_cow(&m.asset);
             let cid = m.condition_id.as_str();
-            if !self.cached_filter.allows(&asset)
+            if !self.cached_filter.allows(asset.as_ref())
                 || self.round.filled_cond.contains(cid)
-                || held_map.contains(cid)
+                || (!held_map.is_empty() && held_map.contains(cid))
                 || !self.round.retry_ok(cid, now_ms, max_att, retry_cd)
             {
                 continue;
             }
-            let (Some(&sp), Some(&osp)) = (spot_now.get(&asset), self.open_spot.get(&asset)) else {
+            let (Some(sp), Some(&osp)) = (
+                self.spot_feed.read_raw_or_base_dec(asset.as_ref(), now_ms),
+                self.open_spot.get(asset.as_ref()),
+            ) else {
                 bump(&mut self.rejects, "no_spot");
                 continue;
             };
@@ -653,12 +671,12 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
                 let Some((raw_asset, ds)) = holding_asset_dir(h, markets) else {
                     continue;
                 };
-                let asset = raw_asset.to_ascii_uppercase();
+                let asset = asset_upper_cow(raw_asset);
                 let is_up = ds > 0.0;
-                let Some(sp) = self.spot_feed.read_raw_or_base_dec(&asset, now_ms) else {
+                let Some(sp) = self.spot_feed.read_raw_or_base_dec(asset.as_ref(), now_ms) else {
                     continue;
                 };
-                let Some(&osp) = self.open_spot.get(&asset) else {
+                let Some(&osp) = self.open_spot.get(asset.as_ref()) else {
                     continue;
                 };
                 if osp > Decimal::ZERO && Self::bps_le(sp, osp, is_up, td_bps) {

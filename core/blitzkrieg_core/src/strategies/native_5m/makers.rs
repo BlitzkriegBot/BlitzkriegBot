@@ -178,7 +178,7 @@ impl NativeMaker5m {
             MakerKind::ElevatedMidSurge | MakerKind::ChopReclaim => None,
         };
         for m in markets {
-            let asset = m.asset.to_ascii_uppercase();
+            let asset = asset_upper_cow(&m.asset);
             if let Some(sp) = self.spot_feed.read_raw_or_base(&asset, now_ms) {
                 self.spot_hist.record(&asset, sp, now_ms, ret);
             }
@@ -226,7 +226,7 @@ impl NativeMaker5m {
             let Some((raw_asset, dir_sign)) = holding_asset_dir(h, markets) else {
                 continue;
             };
-            let asset = raw_asset.to_ascii_uppercase();
+            let asset = asset_upper_cow(raw_asset);
             let Some(sop) = self.spot_hist.from_open_bps(&asset) else {
                 continue;
             };
@@ -366,7 +366,7 @@ impl EngineStrategy for NativeMaker5m {
                 let max_att = self.params.int_round("max_round_attempts", 3);
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -482,7 +482,7 @@ impl EngineStrategy for NativeMaker5m {
                 let max_att = self.params.int_floor("max_round_attempts", 3);
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -595,7 +595,7 @@ impl EngineStrategy for NativeMaker5m {
                 let max_att = self.params.int_floor("max_round_attempts", 3);
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -701,7 +701,7 @@ impl EngineStrategy for NativeMaker5m {
                 let max_att = self.params.int_round("max_round_attempts", 3);
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -809,7 +809,7 @@ impl EngineStrategy for NativeMaker5m {
                 let max_att = self.params.int_floor("max_round_attempts", 3);
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -912,7 +912,7 @@ impl EngineStrategy for NativeMaker5m {
                 let max_att = self.params.int_floor("max_round_attempts", 4);
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -1019,7 +1019,7 @@ impl EngineStrategy for NativeMaker5m {
                 let max_att = self.params.int_round("max_round_attempts", 4);
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)

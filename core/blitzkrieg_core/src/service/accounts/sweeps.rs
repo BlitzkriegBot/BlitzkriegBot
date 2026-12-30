@@ -21,19 +21,21 @@ impl Core {
         // filter. The expired ids are collected BEFORE the mutation pass (the
         // market lookup reads the engine).
         let mut expired: Vec<(String, i64, bool, bool, i64)> = Vec::new();
-        for o in self.ome.live_orders() {
-            if o.round_slot <= 0 {
-                continue;
-            }
-            let eff = self.order_eff_round_sec(o.account_id.as_str(), o);
-            if eff > 0 && now_ms >= crate::round_id::round_end_ms(o.round_slot, eff) {
-                expired.push((
-                    o.order_id.clone(),
-                    eff,
-                    o.venue_order_id.is_some(),
-                    o.place_uncertain,
-                    o.submitted_at_ms,
-                ));
+        if self.ome.has_live_orders() {
+            for o in self.ome.live_orders() {
+                if o.round_slot <= 0 {
+                    continue;
+                }
+                let eff = self.order_eff_round_sec(o.account_id.as_str(), o);
+                if eff > 0 && now_ms >= crate::round_id::round_end_ms(o.round_slot, eff) {
+                    expired.push((
+                        o.order_id.clone(),
+                        eff,
+                        o.venue_order_id.is_some(),
+                        o.place_uncertain,
+                        o.submitted_at_ms,
+                    ));
+                }
             }
         }
         let async_cancel = self.policies.reconcile.async_venue_cancel_on_expiry;
@@ -76,20 +78,27 @@ impl Core {
         // (`backfill_round_duration` never overwrites a non-0 stamp), so
         // running this every sweep is free. The families are resolved BEFORE
         // the mutable borrow (the market lookup reads the engine).
-        let families: std::collections::HashMap<String, i64> = self
+        if self
             .positions
             .open_positions()
             .iter()
-            .filter(|p| p.round_duration_sec == 0)
-            .map(|p| {
-                (
-                    p.token_id.clone(),
-                    self.round_family_of_token(p.account_id.as_str(), &p.token_id),
-                )
-            })
-            .collect();
-        self.positions
-            .backfill_round_families(|tok| families.get(tok).copied().unwrap_or(0));
+            .any(|p| p.round_duration_sec == 0)
+        {
+            let families: std::collections::HashMap<String, i64> = self
+                .positions
+                .open_positions()
+                .iter()
+                .filter(|p| p.round_duration_sec == 0)
+                .map(|p| {
+                    (
+                        p.token_id.clone(),
+                        self.round_family_of_token(p.account_id.as_str(), &p.token_id),
+                    )
+                })
+                .collect();
+            self.positions
+                .backfill_round_families(|tok| families.get(tok).copied().unwrap_or(0));
+        }
     }
 
     /// Adverse-selection guard for single-leg non-escalating `FillPolicy::Maker`
@@ -107,6 +116,9 @@ impl Core {
     /// full-round resting semantics.
     ///
     pub(crate) fn run_stale_maker_entry_sweep(&mut self, now_ms: i64) {
+        if !self.ome.has_live_orders() {
+            return;
+        }
         let ttl_ms = self.config.maker_entry_stale_ttl_ms;
         let max_drift = self.config.maker_entry_max_drift;
         if ttl_ms <= 0 && max_drift <= Decimal::ZERO {
@@ -242,6 +254,9 @@ impl Core {
     /// SELLs with opposite directional polarity) for that asset before slower
     /// binary orderbooks get run over by toxic flow.
     pub(crate) fn cancel_adverse_spot_makers(&mut self, asset: &str, now_ms: i64) {
+        if !self.ome.has_live_orders() {
+            return;
+        }
         let base_bps = self.fair_value_engine.quote_fade_bps();
         if !base_bps.is_finite() || base_bps <= 0.0 {
             return;
@@ -542,6 +557,9 @@ impl Core {
     /// walk) and any guard/placement refusal are the INFEASIBLE arm: the
     /// existing alert+flatten fallback below fires unchanged.
     pub(crate) fn run_pair_orphan_sweep(&mut self, now_ms: i64) {
+        if self.positions.open_positions().is_empty() {
+            return;
+        }
         /// Same-tick serial landing window for a pair's two legs (see the
         /// scope discipline above). Not a tunable.
         const PAIR_LAND_GRACE_MS: i64 = 5_000;

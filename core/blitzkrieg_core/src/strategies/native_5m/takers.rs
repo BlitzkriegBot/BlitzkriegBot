@@ -149,7 +149,7 @@ impl NativeTaker5m {
         }
         for m in markets {
             let asset = m.asset.as_str();
-            let upper = asset.to_ascii_uppercase();
+            let upper = asset_upper_cow(asset);
             if let Some(sp) = self.spot_feed.read_raw_or_base(&upper, now_ms) {
                 self.spot_hist.record(&upper, sp, now_ms, ret);
             }
@@ -187,7 +187,7 @@ impl NativeTaker5m {
             let Some((raw_asset, dir_sign)) = holding_asset_dir(h, markets) else {
                 continue;
             };
-            let asset = raw_asset.to_ascii_uppercase();
+            let asset = asset_upper_cow(raw_asset);
             let dead = match self.kind {
                 TakerKind::MidReversion => {
                     let Some(sp) = self.spot_feed.read_raw_or_base(&asset, now_ms) else {
@@ -360,7 +360,7 @@ impl EngineStrategy for NativeTaker5m {
                 let btc_sop = self.spot_hist.from_open_bps("BTC");
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -462,7 +462,7 @@ impl EngineStrategy for NativeTaker5m {
                 let btc_sop = self.spot_hist.from_open_bps("BTC");
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -568,7 +568,7 @@ impl EngineStrategy for NativeTaker5m {
                 let btc_sop = self.spot_hist.from_open_bps("BTC");
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -669,7 +669,7 @@ impl EngineStrategy for NativeTaker5m {
                 let btc_sop = self.spot_hist.from_open_bps("BTC");
 
                 for m in markets {
-                    let asset = m.asset.to_ascii_uppercase();
+                    let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
                         || self.round.filled_cond.contains(cid)
@@ -787,7 +787,7 @@ impl EngineStrategy for NativeTaker5m {
                         .map(|h| h.token_id.as_str())
                         .collect();
                     'outer: for m in markets {
-                        let asset = m.asset.to_ascii_uppercase();
+                        let asset = asset_upper_cow(&m.asset);
                         let cid = m.condition_id.as_str();
                         let Some(sp) = self.spot_feed.read_raw_or_base(&asset, now_ms) else {
                             continue;

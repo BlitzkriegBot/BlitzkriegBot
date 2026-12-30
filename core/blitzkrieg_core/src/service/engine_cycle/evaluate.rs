@@ -76,7 +76,11 @@ impl Core {
     /// views. Shared by the event-driven gate so its fingerprint sees THIS
     /// cycle's values.
     fn push_engine_cycle_inputs(&mut self, now_ms: i64) {
-        let held_view = self.held_position_view();
+        let held_view = if self.positions.open_positions().is_empty() {
+            Vec::new()
+        } else {
+            self.held_position_view()
+        };
         let pair_views = self.cycle_pair_views();
         let Some(engine) = self.engine.as_mut() else {
             return;

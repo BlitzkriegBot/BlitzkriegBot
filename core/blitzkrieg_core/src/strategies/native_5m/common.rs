@@ -258,10 +258,15 @@ impl ParamBag {
 
 /// Live spot feed mirror tracking exact latest `(price, ts_ms)` and freshness
 /// budget, identical to `BkState::spots` + `bk.spot(sym)`.
+///
+/// Split into dedicated `raw` (`"{asset}:RAW"`) and `base` (`"{asset}"`) maps
+/// so hot-path lookups never allocate a temporary `"{asset}:RAW"` `String`.
 #[derive(Debug, Default)]
 pub struct SpotFeed {
-    spots: HashMap<String, (f64, i64)>,
-    spots_dec: HashMap<String, (Decimal, i64)>,
+    raw: HashMap<String, (f64, i64)>,
+    base: HashMap<String, (f64, i64)>,
+    raw_dec: HashMap<String, (Decimal, i64)>,
+    base_dec: HashMap<String, (Decimal, i64)>,
     freshness_max_ms: Option<i64>,
 }
 
@@ -269,15 +274,19 @@ impl SpotFeed {
     #[inline]
     pub fn on_spot(&mut self, asset: &str, price: Decimal, ts_ms: i64) {
         let f = price.to_f64().unwrap_or(0.0);
-        if let Some(slot) = self.spots.get_mut(asset) {
+        let (f_map, d_map, key) = match asset.strip_suffix(":RAW") {
+            Some(base_key) => (&mut self.raw, &mut self.raw_dec, base_key),
+            None => (&mut self.base, &mut self.base_dec, asset),
+        };
+        if let Some(slot) = f_map.get_mut(key) {
             *slot = (f, ts_ms);
         } else {
-            self.spots.insert(asset.to_string(), (f, ts_ms));
+            f_map.insert(key.to_string(), (f, ts_ms));
         }
-        if let Some(slot) = self.spots_dec.get_mut(asset) {
+        if let Some(slot) = d_map.get_mut(key) {
             *slot = (price, ts_ms);
         } else {
-            self.spots_dec.insert(asset.to_string(), (price, ts_ms));
+            d_map.insert(key.to_string(), (price, ts_ms));
         }
     }
 
@@ -298,13 +307,12 @@ impl SpotFeed {
             }
             Some(p)
         };
-        let raw_key = raw_asset_key(asset);
-        if let Some(pair) = self.spots.get(raw_key.as_str()).copied()
+        if let Some(pair) = self.raw.get(asset).copied()
             && let Some(p) = check(pair)
         {
             return Some(p);
         }
-        self.spots.get(asset).copied().and_then(check)
+        self.base.get(asset).copied().and_then(check)
     }
 
     #[inline]
@@ -320,22 +328,24 @@ impl SpotFeed {
             }
             Some(p)
         };
-        let raw_key = raw_asset_key(asset);
-        if let Some(pair) = self.spots_dec.get(raw_key.as_str()).copied()
+        if let Some(pair) = self.raw_dec.get(asset).copied()
             && let Some(p) = check(pair)
         {
             return Some(p);
         }
-        self.spots_dec.get(asset).copied().and_then(check)
+        self.base_dec.get(asset).copied().and_then(check)
     }
 }
 
+/// Zero-allocation uppercase helper for asset symbols (borrows when already
+/// ASCII uppercase, which is true for all canonical venue symbols).
 #[inline]
-fn raw_asset_key(asset: &str) -> String {
-    let mut s = String::with_capacity(asset.len() + 4);
-    s.push_str(asset);
-    s.push_str(":RAW");
-    s
+pub fn asset_upper_cow(asset: &str) -> std::borrow::Cow<'_, str> {
+    if asset.bytes().all(|b| !b.is_ascii_lowercase()) {
+        std::borrow::Cow::Borrowed(asset)
+    } else {
+        std::borrow::Cow::Owned(asset.to_ascii_uppercase())
+    }
 }
 
 /// Per-asset spot history matching the exact Lua sampling/retention modes.

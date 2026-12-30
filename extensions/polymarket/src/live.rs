@@ -204,8 +204,12 @@ pub async fn spawn_if_configured(
     host: Arc<dyn MarketHost>,
     markets: Vec<String>,
 ) -> anyhow::Result<Option<tokio::task::JoinHandle<()>>> {
-    if std::env::var("POLYMARKET_PRIVATE_KEY").is_err()
-        || std::env::var("POLYMARKET_FUNDER_ADDRESS").is_err()
+    if std::env::var("POLYMARKET_PRIVATE_KEY")
+        .ok()
+        .is_none_or(|v| v.trim().is_empty())
+        || std::env::var("POLYMARKET_FUNDER_ADDRESS")
+            .ok()
+            .is_none_or(|v| v.trim().is_empty())
     {
         eprintln!(
             "polymarket-extension: live mode but POLYMARKET_* credentials absent — venue bridge disabled"

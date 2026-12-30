@@ -1004,30 +1004,57 @@ pub(crate) async fn handle_account(
             })
             .await
         }
-        method::ACCOUNT_REMOVE => {
-            typed(params, |p: AccountRemoveParams| {
-                let core = core.clone();
-                async move {
-                    let actor = p.actor.clone().unwrap_or_else(|| match peer {
-                        PeerAuth::SameUid { uid } => format!("uid:{uid}"),
-                        _ => "uid:unknown".to_string(),
-                    });
-                    let id = AccountId::from(p.id.as_str());
-                    let mut c = core.lock().await;
-                    c.remove_account_persisting(&id, &actor, p.reason.as_deref().unwrap_or(""))?;
-                    Ok(serde_json::to_value(AccountRemoveResult {
-                        id: id.as_str().to_string(),
-                        persisted: true,
-                        at_ms: now_ms(),
-                        actor,
-                        reason: p.reason,
-                        note: ACCOUNT_REMOVE_NOTE,
-                    })
-                    .unwrap_or(Value::Null))
+        method::ACCOUNT_REMOVE => typed(params, |p: AccountRemoveParams| {
+            let core = core.clone();
+            async move {
+                let actor = p.actor.clone().unwrap_or_else(|| match peer {
+                    PeerAuth::SameUid { uid } => format!("uid:{uid}"),
+                    _ => "uid:unknown".to_string(),
+                });
+                let id = AccountId::from(p.id.as_str());
+                let mut c = core.lock().await;
+                let removed_venue = c
+                    .accounts()
+                    .account(&id)
+                    .map(|a| a.venue.trim().to_string())
+                    .filter(|v| !v.is_empty());
+                c.remove_account_persisting(&id, &actor, p.reason.as_deref().unwrap_or(""))?;
+                if let Some(venue) = removed_venue {
+                    let venue_still_bound = c
+                        .accounts()
+                        .account_list()
+                        .iter()
+                        .any(|a| a.venue.trim() == venue);
+                    if !venue_still_bound && let Some(plugin) = registry.get(&venue) {
+                        let reset_keys = plugin.required_credential_env();
+                        if !reset_keys.is_empty() {
+                            let empty = std::collections::BTreeMap::new();
+                            if let Some(store) = c.store.as_deref()
+                                && let Err(e) = store.save_credentials(&empty, reset_keys)
+                            {
+                                tracing::warn!(
+                                    venue = %venue,
+                                    error = %e,
+                                    "account.remove: failed to purge venue credentials from store"
+                                );
+                            }
+                            crate::db::credentials::sync_process_env(&empty, reset_keys);
+                            c.refresh_account_credential_probes();
+                        }
+                    }
                 }
-            })
-            .await
-        }
+                Ok(serde_json::to_value(AccountRemoveResult {
+                    id: id.as_str().to_string(),
+                    persisted: true,
+                    at_ms: now_ms(),
+                    actor,
+                    reason: p.reason,
+                    note: ACCOUNT_REMOVE_NOTE,
+                })
+                .unwrap_or(Value::Null))
+            }
+        })
+        .await,
         method::ACCOUNT_JOURNAL => {
             typed(params, |p: AccountJournalParams| {
                 let core = core.clone();

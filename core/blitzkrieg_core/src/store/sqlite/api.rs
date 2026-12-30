@@ -632,35 +632,37 @@ impl crate::store::StoreApi for SqliteStore {
         // AES-256-GCM 封装后落 `kernel_meta.credential.<VAR>`（nonce ||
         // ciphertext || tag，base64）。`.env` 对内核只读；明文值除了加密
         // 行之外不落任何盘上位置。reset 分支按 plugin 声明表删行。
-        let manager = self.credentials.as_ref().ok_or_else(|| {
-            CoreError::new(
-                CoreErrorCode::NotAuthenticated,
-                "market.credentials.set: no credential master key — set BLITZKRIEG_DB_KEY \
-                 (base64 of 32 random bytes) and restart; nothing was written",
-            )
-        })?;
-        for (name, value) in vars {
-            let blob = manager.encrypt(value.as_bytes()).map_err(|e| {
+        if !vars.is_empty() {
+            let manager = self.credentials.as_ref().ok_or_else(|| {
                 CoreError::new(
                     CoreErrorCode::NotAuthenticated,
-                    format!("market.credentials.set: encrypt failed ({})", e.message),
+                    "market.credentials.set: no credential master key — set BLITZKRIEG_DB_KEY \
+                     (base64 of 32 random bytes) and restart; nothing was written",
                 )
             })?;
-            let b64 = crate::db::credentials::encode_blob(&blob);
-            self.risk
-                .save_kernel_meta(
-                    &format!(
-                        "{}{name}",
-                        crate::risk::account_store::CREDENTIAL_META_PREFIX
-                    ),
-                    &b64,
-                )
-                .map_err(|e| {
+            for (name, value) in vars {
+                let blob = manager.encrypt(value.as_bytes()).map_err(|e| {
                     CoreError::new(
-                        CoreErrorCode::Internal,
-                        format!("market.credentials.set: SQLite write failed: {e}"),
+                        CoreErrorCode::NotAuthenticated,
+                        format!("market.credentials.set: encrypt failed ({})", e.message),
                     )
                 })?;
+                let b64 = crate::db::credentials::encode_blob(&blob);
+                self.risk
+                    .save_kernel_meta(
+                        &format!(
+                            "{}{name}",
+                            crate::risk::account_store::CREDENTIAL_META_PREFIX
+                        ),
+                        &b64,
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!("market.credentials.set: SQLite write failed: {e}"),
+                        )
+                    })?;
+            }
         }
         for name in reset_keys {
             self.risk

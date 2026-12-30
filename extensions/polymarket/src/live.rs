@@ -10,7 +10,7 @@
 
 use crate::cancel_guard::{CANCEL_LATENCY_WARN_MS, CancelIsolationGate, CancelLatencyTracker};
 use crate::redeem::{self, RedeemConfig, RedeemOutcome};
-use crate::venue::{VenueEvent, spawn_from_env};
+use crate::venue::{VenueEvent, spawn_with_credentials};
 use alloy::primitives::Address;
 use blitzkrieg_bk_contract::net::now_ms;
 use blitzkrieg_bk_contract::{
@@ -204,17 +204,44 @@ pub async fn spawn_if_configured(
     host: Arc<dyn MarketHost>,
     markets: Vec<String>,
 ) -> anyhow::Result<Option<tokio::task::JoinHandle<()>>> {
-    if std::env::var("POLYMARKET_PRIVATE_KEY").is_err()
-        || std::env::var("POLYMARKET_FUNDER_ADDRESS").is_err()
-    {
+    let cfg = blitzkrieg_bk_contract::ExecutorConfig {
+        markets,
+        ..Default::default()
+    };
+    spawn_with_config(host, cfg).await
+}
+
+/// Spawn a live Polymarket executor using per-account credentials from `config`
+/// (falling back to process env only in legacy venue-wide mode).
+pub async fn spawn_with_config(
+    host: Arc<dyn MarketHost>,
+    config: blitzkrieg_bk_contract::ExecutorConfig,
+) -> anyhow::Result<Option<tokio::task::JoinHandle<()>>> {
+    let Some(pk) = config.credential("POLYMARKET_PRIVATE_KEY") else {
         eprintln!(
             "polymarket-extension: live mode but POLYMARKET_* credentials absent — venue bridge disabled"
         );
         return Ok(None);
-    }
+    };
+    let Some(funder_str) = config.credential("POLYMARKET_FUNDER_ADDRESS") else {
+        eprintln!(
+            "polymarket-extension: live mode but POLYMARKET_* credentials absent — venue bridge disabled"
+        );
+        return Ok(None);
+    };
+    let shutdown = config.shutdown.clone();
 
     let (evt_tx, mut evt_rx) = mpsc::channel::<VenueEvent>(256);
-    let venue = Arc::new(spawn_from_env(markets, evt_tx).await?);
+    let venue = Arc::new(
+        spawn_with_credentials(
+            pk.clone(),
+            funder_str,
+            config.markets,
+            evt_tx,
+            shutdown.clone(),
+        )
+        .await?,
+    );
     let (signer, funder) = (venue.signer.clone(), venue.funder.clone());
 
     // Redemption config, read once: a settled claim is redeemed on-chain by the
@@ -222,7 +249,7 @@ pub async fn spawn_if_configured(
     // (loudly, and only once per claim) when it is not — never left silently
     // un-redeemed while the ledger waits for cash.
     let redeem_cfg = match (Address::from_str(&signer), Address::from_str(&funder)) {
-        (Ok(s), Ok(h)) => RedeemConfig::from_env(s, h),
+        (Ok(s), Ok(h)) => RedeemConfig::from_env(s, h).map(|c| c.with_private_key(pk)),
         (s, h) => Err(RedemptionFailure {
             message: format!("signer/funder address unreadable: {s:?} / {h:?}"),
             manual: true,
@@ -378,6 +405,7 @@ pub async fn spawn_if_configured(
         Arc::clone(&recent_placements),
         Arc::clone(&placements_in_flight),
         redeem_cfg,
+        shutdown.clone(),
     ));
 
     // Coalescing background balance sync: fills notify this task instead of
@@ -387,10 +415,30 @@ pub async fn spawn_if_configured(
         let host = Arc::clone(&host);
         let venue = Arc::clone(&venue);
         let notify = Arc::clone(&balance_sync_notify);
+        let shutdown = shutdown.clone();
         async move {
+            let mut shutdown_tick = tokio::time::interval(Duration::from_secs(1));
+            shutdown_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
-                notify.notified().await;
-                sync_venue_balance(&host, &venue).await;
+                tokio::select! {
+                    _ = notify.notified() => {
+                        if shutdown
+                            .as_ref()
+                            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            return;
+                        }
+                        sync_venue_balance(&host, &venue).await;
+                    }
+                    _ = shutdown_tick.tick() => {
+                        if shutdown
+                            .as_ref()
+                            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            return;
+                        }
+                    }
+                }
             }
         }
     });
@@ -402,9 +450,31 @@ pub async fn spawn_if_configured(
     tokio::spawn({
         let host = Arc::clone(&host);
         let notify = Arc::clone(&balance_sync_notify);
+        let shutdown = shutdown.clone();
         async move {
-            while let Some(ev) = evt_rx.recv().await {
-                dispatch_venue_event(&host, &notify, ev).await;
+            let mut shutdown_tick = tokio::time::interval(Duration::from_secs(1));
+            shutdown_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    ev = evt_rx.recv() => {
+                        let Some(ev) = ev else { return; };
+                        if shutdown
+                            .as_ref()
+                            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            return;
+                        }
+                        dispatch_venue_event(&host, &notify, ev).await;
+                    }
+                    _ = shutdown_tick.tick() => {
+                        if shutdown
+                            .as_ref()
+                            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+                        {
+                            return;
+                        }
+                    }
+                }
             }
         }
     });
@@ -449,6 +519,12 @@ pub async fn spawn_if_configured(
         let mut place_tracker = PlaceDispatchTracker::default();
 
         loop {
+            if shutdown
+                .as_ref()
+                .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+            {
+                return;
+            }
             let mut should_drain_queues = false;
             // When any order is already in flight, already dispatched, capacity-
             // capped, rate-limited, or globally held, `take_pending_orders` is a
@@ -1019,6 +1095,7 @@ async fn polymarket_reconcile_loop(
     recent_placements: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
     placements_in_flight: Arc<std::sync::atomic::AtomicUsize>,
     redeem_cfg: Result<RedeemConfig, RedemptionFailure>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) {
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1034,6 +1111,12 @@ async fn polymarket_reconcile_loop(
 
     loop {
         tick.tick().await;
+        if shutdown
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return;
+        }
 
         let mut sync_balance_now = false;
         let queries = host.take_settlement_queries().await;

@@ -401,6 +401,16 @@ pub async fn spawn_from_env(
         .context("POLYMARKET_PRIVATE_KEY required for live mode")?;
     let funder_str =
         std::env::var("POLYMARKET_FUNDER_ADDRESS").context("POLYMARKET_FUNDER_ADDRESS required")?;
+    spawn_with_credentials(pk, funder_str, markets, events, None).await
+}
+
+pub async fn spawn_with_credentials(
+    pk: String,
+    funder_str: String,
+    markets: Vec<String>,
+    events: mpsc::Sender<VenueEvent>,
+    shutdown: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> anyhow::Result<LiveVenue> {
     let endpoints = crate::nex::resolve_endpoints();
     let url = endpoints.clob_url;
     let ws_url = endpoints.ws_url;
@@ -616,13 +626,13 @@ pub async fn spawn_from_env(
     // New-round tokens: warm the trade client's tick-size / neg-risk caches
     // in the background so the round's first order skips those two lookups.
     let (prewarm_tx, prewarm_rx) = mpsc::channel::<Vec<String>>(8);
-    let _ = PREWARM_TX.set(prewarm_tx);
+    register_prewarm_tx(prewarm_tx);
     tokio::spawn(prewarm_loop(trade_clients, prewarm_rx));
 
     // Always spawn the heartbeat loop; it re-reads `POLYMARKET_HEARTBEAT_ENABLED`
     // on every 5s tick (default ON) so Settings UI toggles apply within 5s without
     // restarting the process.
-    spawn_heartbeat_loop(client.clone());
+    spawn_heartbeat_loop(client.clone(), shutdown);
 
     tokio::spawn(async move {
         actor_loop(
@@ -666,13 +676,22 @@ fn parse_heartbeat_enabled(raw: Option<&str>) -> bool {
 /// Official CLOB dead-man's-switch heartbeat loop: sends `POST /v1/heartbeats` every 5s
 /// via the official SDK so resting orders are automatically cancelled ~10s after disconnect.
 /// Re-reads `POLYMARKET_HEARTBEAT_ENABLED` each tick so runtime toggles take effect without restart.
-fn spawn_heartbeat_loop(client: Client<Authenticated<Normal>>) {
+fn spawn_heartbeat_loop(
+    client: Client<Authenticated<Normal>>,
+    shutdown: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) {
     tokio::spawn(async move {
         let mut heartbeat_id = None;
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(5));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
+            if shutdown
+                .as_ref()
+                .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+            {
+                return;
+            }
             if !parse_heartbeat_enabled(
                 std::env::var("POLYMARKET_HEARTBEAT_ENABLED")
                     .ok()
@@ -976,14 +995,27 @@ async fn trade_loop<S: alloy::signers::Signer + Clone + Send + Sync + 'static>(
     }
 }
 
-/// Set once by the live venue; the book feed hints new round tokens here.
-static PREWARM_TX: std::sync::OnceLock<mpsc::Sender<Vec<String>>> = std::sync::OnceLock::new();
+/// Registered live venue prewarm channels; supports multiple concurrent
+/// Polymarket accounts and prunes closed channels automatically.
+static PREWARM_TXS: std::sync::LazyLock<std::sync::Mutex<Vec<mpsc::Sender<Vec<String>>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
-/// Hint the live venue that `tokens` are about to be traded. A no-op when no
-/// live venue runs in this process; never blocks (a full queue drops the hint,
-/// the order path then simply looks the values up itself).
+fn register_prewarm_tx(tx: mpsc::Sender<Vec<String>>) {
+    let mut guard = PREWARM_TXS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.retain(|s| !s.is_closed());
+    guard.push(tx);
+}
+
+/// Hint every active live venue that `tokens` are about to be traded. A no-op
+/// when no live venue runs in this process; never blocks.
 pub fn prewarm_hint(tokens: &[String]) {
-    if let Some(tx) = PREWARM_TX.get() {
+    let mut guard = PREWARM_TXS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.retain(|tx| !tx.is_closed());
+    for tx in guard.iter() {
         let _ = tx.try_send(tokens.to_vec());
     }
 }

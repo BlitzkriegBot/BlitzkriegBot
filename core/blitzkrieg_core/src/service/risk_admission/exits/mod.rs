@@ -586,10 +586,24 @@ impl Core {
         venue: String,
         venue_order_id: String,
     ) -> CoreResult<()> {
+        let account_id = self
+            .core_id_for_venue(&venue_order_id)
+            .and_then(|cid| self.ome.get(&cid))
+            .map(|o| o.account_id.as_str().to_string())
+            .unwrap_or_default();
+        self.queue_venue_cancel_for_account(venue, account_id, venue_order_id)
+    }
+
+    pub(crate) fn queue_venue_cancel_for_account(
+        &mut self,
+        venue: String,
+        account_id: String,
+        venue_order_id: String,
+    ) -> CoreResult<()> {
         if self
             .pending_venue_cancels
             .iter()
-            .any(|(_, id)| id == &venue_order_id)
+            .any(|(_, _, id)| id == &venue_order_id)
         {
             return Ok(());
         }
@@ -599,7 +613,8 @@ impl Core {
                 "venue-cancel queue full",
             ));
         }
-        self.pending_venue_cancels.push((venue, venue_order_id));
+        self.pending_venue_cancels
+            .push((venue, account_id, venue_order_id));
         self.pending_cancels_len.store(
             self.pending_venue_cancels.len(),
             std::sync::atomic::Ordering::Release,
@@ -630,7 +645,20 @@ impl Core {
         }
         self.pending_venue_cancels
             .iter()
-            .any(|(v, _)| v == venue || (untagged_fallback && v.is_empty()))
+            .any(|(v, _, _)| v == venue || (untagged_fallback && v.is_empty()))
+    }
+
+    pub fn has_pending_venue_cancels_for_account(
+        &self,
+        venue: &str,
+        account_id: &str,
+        untagged_fallback: bool,
+        legacy_all: bool,
+    ) -> bool {
+        self.pending_venue_cancels.iter().any(|(v, acct, _)| {
+            let acct_match = acct == account_id || acct.is_empty();
+            acct_match && (legacy_all || v == venue || (untagged_fallback && v.is_empty()))
+        })
     }
 
     pub fn take_pending_venue_cancels(&mut self) -> Vec<String> {
@@ -638,7 +666,7 @@ impl Core {
             .store(0, std::sync::atomic::Ordering::Release);
         std::mem::take(&mut self.pending_venue_cancels)
             .into_iter()
-            .map(|(_, id)| id)
+            .map(|(_, _, id)| id)
             .collect()
     }
 
@@ -653,11 +681,36 @@ impl Core {
     ) -> Vec<String> {
         let mut taken = Vec::new();
         let mut rest = Vec::new();
-        for (v, id) in std::mem::take(&mut self.pending_venue_cancels) {
+        for (v, acct, id) in std::mem::take(&mut self.pending_venue_cancels) {
             if v == venue || (untagged_fallback && v.is_empty()) {
                 taken.push(id);
             } else {
-                rest.push((v, id));
+                rest.push((v, acct, id));
+            }
+        }
+        self.pending_venue_cancels = rest;
+        self.pending_cancels_len.store(
+            self.pending_venue_cancels.len(),
+            std::sync::atomic::Ordering::Release,
+        );
+        taken
+    }
+
+    pub fn take_pending_venue_cancels_for_account(
+        &mut self,
+        venue: &str,
+        account_id: &str,
+        untagged_fallback: bool,
+        legacy_all: bool,
+    ) -> Vec<String> {
+        let mut taken = Vec::new();
+        let mut rest = Vec::new();
+        for (v, acct, id) in std::mem::take(&mut self.pending_venue_cancels) {
+            let acct_match = acct == account_id || acct.is_empty();
+            if acct_match && (legacy_all || v == venue || (untagged_fallback && v.is_empty())) {
+                taken.push(id);
+            } else {
+                rest.push((v, acct, id));
             }
         }
         self.pending_venue_cancels = rest;

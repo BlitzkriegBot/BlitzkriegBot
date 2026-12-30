@@ -222,6 +222,27 @@ pub trait StoreApi: Debug + Send + Sync {
         reset_keys: &[&str],
     ) -> Result<(), CoreError>;
 
+    /// Upsert or clear encrypted credential blobs scoped to a single account.
+    fn save_account_credentials(
+        &self,
+        account_id: &str,
+        vars: &BTreeMap<String, String>,
+        reset_keys: &[&str],
+    ) -> Result<(), CoreError>;
+
+    /// Delete every encrypted credential blob owned by `account_id`.
+    fn delete_account_credentials(&self, account_id: &str) -> Result<(), CoreError>;
+
+    /// Decrypt and return every credential key-value pair owned by `account_id`.
+    /// Callers must never serialize, log, or echo the returned values.
+    fn load_account_credentials(
+        &self,
+        account_id: &str,
+    ) -> Result<BTreeMap<String, String>, CoreError>;
+
+    /// Return only the credential variable NAMES stored for `account_id` (never values).
+    fn list_account_credential_keys(&self, account_id: &str) -> Result<Vec<String>, CoreError>;
+
     // ── Market plugin persisted cell ─────────────────────────────────────
 
     /// `market.plugin.set`: upsert the persisted market-plugin choice, or clear
@@ -538,6 +559,33 @@ pub mod test_support {
         ) -> Result<(), CoreError> {
             Err(not_driven("save_credentials"))
         }
+
+        fn save_account_credentials(
+            &self,
+            _account_id: &str,
+            _vars: &std::collections::BTreeMap<String, String>,
+            _reset_keys: &[&str],
+        ) -> Result<(), CoreError> {
+            Err(not_driven("save_account_credentials"))
+        }
+
+        fn delete_account_credentials(&self, _account_id: &str) -> Result<(), CoreError> {
+            Err(not_driven("delete_account_credentials"))
+        }
+
+        fn load_account_credentials(
+            &self,
+            _account_id: &str,
+        ) -> Result<std::collections::BTreeMap<String, String>, CoreError> {
+            Err(not_driven("load_account_credentials"))
+        }
+
+        fn list_account_credential_keys(
+            &self,
+            _account_id: &str,
+        ) -> Result<Vec<String>, CoreError> {
+            Err(not_driven("list_account_credential_keys"))
+        }
     }
 }
 
@@ -753,6 +801,39 @@ mod tests {
                 reset_keys
             ));
             Ok(())
+        }
+
+        fn save_account_credentials(
+            &self,
+            account_id: &str,
+            vars: &BTreeMap<String, String>,
+            reset_keys: &[&str],
+        ) -> Result<(), CoreError> {
+            self.log(format!(
+                "account-credentials:{account_id}:{:?}/{:?}",
+                vars.keys().collect::<Vec<_>>(),
+                reset_keys
+            ));
+            Ok(())
+        }
+
+        fn delete_account_credentials(&self, account_id: &str) -> Result<(), CoreError> {
+            self.log(format!("account-credentials-delete:{account_id}"));
+            Ok(())
+        }
+
+        fn load_account_credentials(
+            &self,
+            _account_id: &str,
+        ) -> Result<BTreeMap<String, String>, CoreError> {
+            Ok(BTreeMap::new())
+        }
+
+        fn list_account_credential_keys(
+            &self,
+            _account_id: &str,
+        ) -> Result<Vec<String>, CoreError> {
+            Ok(Vec::new())
         }
 
         fn put_setting(

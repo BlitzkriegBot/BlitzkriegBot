@@ -632,35 +632,37 @@ impl crate::store::StoreApi for SqliteStore {
         // AES-256-GCM 封装后落 `kernel_meta.credential.<VAR>`（nonce ||
         // ciphertext || tag，base64）。`.env` 对内核只读；明文值除了加密
         // 行之外不落任何盘上位置。reset 分支按 plugin 声明表删行。
-        let manager = self.credentials.as_ref().ok_or_else(|| {
-            CoreError::new(
-                CoreErrorCode::NotAuthenticated,
-                "market.credentials.set: no credential master key — set BLITZKRIEG_DB_KEY \
-                 (base64 of 32 random bytes) and restart; nothing was written",
-            )
-        })?;
-        for (name, value) in vars {
-            let blob = manager.encrypt(value.as_bytes()).map_err(|e| {
+        if !vars.is_empty() {
+            let manager = self.credentials.as_ref().ok_or_else(|| {
                 CoreError::new(
                     CoreErrorCode::NotAuthenticated,
-                    format!("market.credentials.set: encrypt failed ({})", e.message),
+                    "market.credentials.set: no credential master key — set BLITZKRIEG_DB_KEY \
+                     (base64 of 32 random bytes) and restart; nothing was written",
                 )
             })?;
-            let b64 = crate::db::credentials::encode_blob(&blob);
-            self.risk
-                .save_kernel_meta(
-                    &format!(
-                        "{}{name}",
-                        crate::risk::account_store::CREDENTIAL_META_PREFIX
-                    ),
-                    &b64,
-                )
-                .map_err(|e| {
+            for (name, value) in vars {
+                let blob = manager.encrypt(value.as_bytes()).map_err(|e| {
                     CoreError::new(
-                        CoreErrorCode::Internal,
-                        format!("market.credentials.set: SQLite write failed: {e}"),
+                        CoreErrorCode::NotAuthenticated,
+                        format!("market.credentials.set: encrypt failed ({})", e.message),
                     )
                 })?;
+                let b64 = crate::db::credentials::encode_blob(&blob);
+                self.risk
+                    .save_kernel_meta(
+                        &format!(
+                            "{}{name}",
+                            crate::risk::account_store::CREDENTIAL_META_PREFIX
+                        ),
+                        &b64,
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!("market.credentials.set: SQLite write failed: {e}"),
+                        )
+                    })?;
+            }
         }
         for name in reset_keys {
             self.risk
@@ -676,6 +678,136 @@ impl crate::store::StoreApi for SqliteStore {
                 })?;
         }
         Ok(())
+    }
+
+    fn save_account_credentials(
+        &self,
+        account_id: &str,
+        vars: &BTreeMap<String, String>,
+        reset_keys: &[&str],
+    ) -> Result<(), CoreError> {
+        let prefix = format!(
+            "{}{account_id}.",
+            crate::risk::account_store::ACCOUNT_CREDENTIAL_META_PREFIX
+        );
+        if !vars.is_empty() {
+            let manager = self.credentials.as_ref().ok_or_else(|| {
+                CoreError::new(
+                    CoreErrorCode::NotAuthenticated,
+                    "market.credentials.set: no credential master key — set BLITZKRIEG_DB_KEY \
+                     (base64 of 32 random bytes) and restart; nothing was written",
+                )
+            })?;
+            for (name, value) in vars {
+                let blob = manager.encrypt(value.as_bytes()).map_err(|e| {
+                    CoreError::new(
+                        CoreErrorCode::NotAuthenticated,
+                        format!("market.credentials.set: encrypt failed ({})", e.message),
+                    )
+                })?;
+                let b64 = crate::db::credentials::encode_blob(&blob);
+                self.risk
+                    .save_kernel_meta(&format!("{prefix}{name}"), &b64)
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!("market.credentials.set: SQLite write failed: {e}"),
+                        )
+                    })?;
+            }
+        }
+        for name in reset_keys {
+            self.risk
+                .delete_kernel_meta(&format!("{prefix}{name}"))
+                .map_err(|e| {
+                    CoreError::new(
+                        CoreErrorCode::Internal,
+                        format!("market.credentials.set: SQLite delete failed: {e}"),
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
+    fn delete_account_credentials(&self, account_id: &str) -> Result<(), CoreError> {
+        let prefix = format!(
+            "{}{account_id}.",
+            crate::risk::account_store::ACCOUNT_CREDENTIAL_META_PREFIX
+        );
+        let rows = self.risk.load_kernel_meta_by_prefix(&prefix).map_err(|e| {
+            CoreError::new(CoreErrorCode::Internal, format!("SQLite read failed: {e}"))
+        })?;
+        for (meta_key, _) in rows {
+            self.risk.delete_kernel_meta(&meta_key).map_err(|e| {
+                CoreError::new(
+                    CoreErrorCode::Internal,
+                    format!("SQLite delete failed for account credential: {e}"),
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    fn load_account_credentials(
+        &self,
+        account_id: &str,
+    ) -> Result<BTreeMap<String, String>, CoreError> {
+        use base64::Engine as _;
+        let prefix = format!(
+            "{}{account_id}.",
+            crate::risk::account_store::ACCOUNT_CREDENTIAL_META_PREFIX
+        );
+        let rows = self.risk.load_kernel_meta_by_prefix(&prefix).map_err(|e| {
+            CoreError::new(CoreErrorCode::Internal, format!("SQLite read failed: {e}"))
+        })?;
+        if rows.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let manager = self.credentials.as_ref().ok_or_else(|| {
+            CoreError::new(
+                CoreErrorCode::NotAuthenticated,
+                "cannot decrypt per-account credentials: BLITZKRIEG_DB_KEY is not set",
+            )
+        })?;
+        let mut out = BTreeMap::new();
+        for (meta_key, b64) in rows {
+            let Some(name) = meta_key.strip_prefix(&prefix) else {
+                continue;
+            };
+            let blob = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .map_err(|_| {
+                    CoreError::new(
+                        CoreErrorCode::Internal,
+                        format!("corrupt base64 in per-account credential row {name}"),
+                    )
+                })?;
+            let plain = manager.decrypt(&blob)?;
+            let value = String::from_utf8(plain).map_err(|_| {
+                CoreError::new(
+                    CoreErrorCode::Internal,
+                    format!("non-UTF-8 per-account credential row {name}"),
+                )
+            })?;
+            if !value.trim().is_empty() {
+                out.insert(name.to_string(), value);
+            }
+        }
+        Ok(out)
+    }
+
+    fn list_account_credential_keys(&self, account_id: &str) -> Result<Vec<String>, CoreError> {
+        let prefix = format!(
+            "{}{account_id}.",
+            crate::risk::account_store::ACCOUNT_CREDENTIAL_META_PREFIX
+        );
+        let rows = self.risk.load_kernel_meta_by_prefix(&prefix).map_err(|e| {
+            CoreError::new(CoreErrorCode::Internal, format!("SQLite read failed: {e}"))
+        })?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(k, _)| k.strip_prefix(&prefix).map(str::to_string))
+            .collect())
     }
 
     /// issue #47: config.json 直写替换为 SQLite persist 路径。market_plugin

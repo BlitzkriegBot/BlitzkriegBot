@@ -312,11 +312,8 @@ fn ledger_equity(b: &BalanceBody) -> LedgerEquity {
 /// Build the credentialed client, or `None` when the environment carries no
 /// API key — the executor is then INERT (dry runs). Same contract as the
 /// sibling executors' `spawn_if_configured`.
-fn credentials_from_env() -> Option<Credentials> {
-    let api_key = std::env::var("POLYSIM_API_KEY").ok()?;
-    if api_key.is_empty() {
-        return None;
-    }
+fn credentials_from_config(config: &ExecutorConfig) -> Option<Credentials> {
+    let api_key = config.credential("POLYSIM_API_KEY")?;
     Some(Credentials { api_key })
 }
 
@@ -329,14 +326,15 @@ fn rest_config() -> RestConfig {
 }
 
 /// Spawn the executor. Inert (Ok(None)) without credentials; otherwise a
-/// background task runs until the process ends.
+/// background task runs until the process ends or `config.shutdown` is set.
 pub async fn spawn_if_configured(
     host: Arc<dyn MarketHost>,
-    _config: ExecutorConfig,
+    config: ExecutorConfig,
 ) -> CoreResult<Option<tokio::task::JoinHandle<()>>> {
-    let Some(credentials) = credentials_from_env() else {
+    let Some(credentials) = credentials_from_config(&config) else {
         return Ok(None);
     };
+    let shutdown = config.shutdown.clone();
     let client = Arc::new(
         PolySimRest::new(rest_config(), Some(credentials)).map_err(|e| {
             CoreError::new(
@@ -345,7 +343,7 @@ pub async fn spawn_if_configured(
             )
         })?,
     );
-    let handle = tokio::spawn(executor_loop(host, client));
+    let handle = tokio::spawn(executor_loop(host, client, shutdown));
     Ok(Some(handle))
 }
 
@@ -355,7 +353,7 @@ pub async fn spawn_if_configured(
 /// source). Not part of the public surface.
 #[doc(hidden)]
 pub fn executor_tests_only_spawn(host: Arc<dyn MarketHost>, client: Arc<PolySimRest>) {
-    tokio::spawn(executor_loop(host, client));
+    tokio::spawn(executor_loop(host, client, None));
 }
 
 /// One capability probe against the paths trading actually uses: balance
@@ -411,7 +409,11 @@ struct ExecutorShared {
     placements: std::collections::HashMap<String, Placement>,
 }
 
-pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySimRest>) {
+pub(crate) async fn executor_loop(
+    host: Arc<dyn MarketHost>,
+    client: Arc<PolySimRest>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
+) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut place_failures: u32 = 0;
@@ -470,9 +472,16 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
         Arc::clone(&host),
         Arc::clone(&client),
         Arc::clone(&shared),
+        shutdown.clone(),
     ));
 
     loop {
+        if shutdown
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return;
+        }
         if let Some(wake) = host.wait_order_activity_for("polysimulator") {
             tokio::select! {
                 _ = wake => {}
@@ -591,6 +600,7 @@ async fn reconcile_loop(
     host: Arc<dyn MarketHost>,
     client: Arc<PolySimRest>,
     shared: Arc<std::sync::Mutex<ExecutorShared>>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -602,6 +612,12 @@ async fn reconcile_loop(
 
     loop {
         tick.tick().await;
+        if shutdown
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return;
+        }
         since_sweep += 1;
         let has_active_placements = shared
             .lock()

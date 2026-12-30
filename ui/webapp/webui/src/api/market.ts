@@ -88,6 +88,7 @@ export interface PluginCredentialRowDoc {
 
 /** `market.credentials.status` 读数。 */
 export interface CredentialsStatusDoc {
+  accountId?: string
   rows: PluginCredentialRowDoc[]
   error?: string
 }
@@ -95,6 +96,7 @@ export interface CredentialsStatusDoc {
 /** `market.credentials.set` 回执 —— written 只含变量名，值从不回显。 */
 export interface CredentialsUpdateDoc {
   plugin?: string
+  accountId?: string
   written?: string[]
   reset?: boolean
   atMs?: number
@@ -106,26 +108,29 @@ export interface CredentialsUpdateDoc {
 
 export const marketApi = {
   /**
-   * 插件页行情插件的读路径（`market.plugin.get`，#485，只读）：本会话
+   * 插件页行情插件的读路径（`market.plugin.get`，只读）：本会话
    * active、编译进内核的注册表、下次会话将选什么、是否被显式旗标钉住。
-   * 绑定即启用（2026-10-16 裁决）后本面板不再有 market.plugin.set 与
+   * 绑定即启用后本面板不再有 market.plugin.set 与
    * extension.enable/disable 写路径 —— 启用集合由账户绑定派生（账户切换器）。
    */
   marketPlugin: () => request<MarketPluginReadoutDoc>('/market-plugin'),
   /**
-   * 行情插件凭据的读路径（`market.credentials.status`，只读）：每插件所需
-   * env 变量名 + 下一会话解析到没有（真实 env 或持久格，env 优先），ready
-   * = executor 下一会话能动。值永不过线 —— 只有名字和有无。
+   * 行情插件凭据的读路径（`market.credentials.status`，只读）：传入
+   * `accountId` 时按该账户独立查询，不传时返回进程级视图。值永不过线。
    */
-  marketCredentials: () => request<CredentialsStatusDoc>('/market-credentials'),
+  marketCredentials: (params?: { accountId?: string }) =>
+    request<CredentialsStatusDoc>(
+      '/market-credentials',
+      {},
+      params?.accountId ? { accountId: params.accountId } : undefined,
+    ),
   /**
-   * 行情插件凭据的写路径（`market.credentials.set`）：next_session ——
-   * 值由内核持久化（唯一持久凭据格，仅属主可读），启动器下次启动时
-   * 加载（进程环境里已有的同名变量始终优先）。
-   * 未注册插件名 / 需求表外变量名在内核 plan-first 拒绝。
+   * 行情插件凭据的写路径（`market.credentials.set`）：传入 `accountId`
+   * 时按账户独立加密存储并即时热重载该账户执行器（零全局污染、无需重启）。
    */
   marketCredentialsSet: (body: {
     plugin: string
+    accountId?: string
     vars?: Record<string, string>
     reset?: boolean
     reason?: string

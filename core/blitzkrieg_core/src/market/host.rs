@@ -547,6 +547,11 @@ pub struct CoreHost {
     /// caller name across the frozen [`MarketHost`] ABI, so they need the
     /// handle to know itself.
     own_plugin: String,
+    /// Owning account id for per-account live executor handles (`""` = legacy
+    /// venue-wide handle). When non-empty, order/cancel drains, balance reports,
+    /// reconcile sweeps, orphan checks, and settlement drains are scoped to
+    /// this account so multiple accounts on the same venue never collide.
+    own_account: String,
     /// The SHARED "who owns untagged orders" cell, resolved once at assembly
     /// ([`CoreHost::set_active_plugin`]). Untagged round lists (legacy corpora,
     /// hosts that do not label markets) route their subscription here, and an
@@ -617,6 +622,7 @@ impl CoreHost {
         Self {
             core,
             own_plugin: String::new(),
+            own_account: String::new(),
             active_plugin: std::sync::Arc::new(std::sync::RwLock::new(String::new())),
             poll_admission: std::sync::Arc::new(std::sync::Mutex::new(None)),
             feed_reuse: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -748,6 +754,24 @@ impl CoreHost {
         Self {
             core: Arc::clone(&self.core),
             own_plugin: name.to_string(),
+            own_account: String::new(),
+            active_plugin: Arc::clone(&self.active_plugin),
+            poll_admission: std::sync::Arc::clone(&self.poll_admission),
+            feed_reuse: std::sync::Arc::clone(&self.feed_reuse),
+            pending_cancels_len: std::sync::Arc::clone(&self.pending_cancels_len),
+            fastpath: std::sync::Arc::clone(&self.fastpath),
+            max_tick_lag_ms: self.max_tick_lag_ms,
+            book_coalescer: std::sync::Arc::clone(&self.book_coalescer),
+        }
+    }
+
+    /// Return a handle scoped to a specific `(plugin, account_id)` executor
+    /// instance so multiple accounts on the same venue stay strictly isolated.
+    pub fn for_account(&self, plugin: &str, account_id: &str) -> Self {
+        Self {
+            core: Arc::clone(&self.core),
+            own_plugin: plugin.to_string(),
+            own_account: account_id.to_string(),
             active_plugin: Arc::clone(&self.active_plugin),
             poll_admission: std::sync::Arc::clone(&self.poll_admission),
             feed_reuse: std::sync::Arc::clone(&self.feed_reuse),
@@ -1178,9 +1202,13 @@ impl MarketHost for CoreHost {
                 .clone();
             let legacy_all = active.is_empty();
             let drain_now = now_ms();
+            let own_account = self.own_account.as_str();
             c.pending_unbound()
                 .iter()
                 .filter(|o| {
+                    if !own_account.is_empty() && o.account_id.as_str() != own_account {
+                        return false;
+                    }
                     let venue = c.execution_venue_of(o.account_id.as_str(), &o.token_id);
                     legacy_all || venue == plugin || (venue.is_empty() && plugin == active)
                 })
@@ -1217,7 +1245,14 @@ impl MarketHost for CoreHost {
                 .clone();
             let untagged_fallback = plugin == active && !active.is_empty();
             let legacy_all = active.is_empty();
-            if legacy_all {
+            if !self.own_account.is_empty() {
+                c.take_pending_venue_cancels_for_account(
+                    &plugin,
+                    &self.own_account,
+                    untagged_fallback,
+                    legacy_all,
+                )
+            } else if legacy_all {
                 c.take_pending_venue_cancels()
             } else {
                 c.take_pending_venue_cancels_for_venue(&plugin, untagged_fallback)
@@ -1249,13 +1284,25 @@ impl MarketHost for CoreHost {
             let legacy_all = active.is_empty();
             let notified = {
                 let c = self.core.lock().await;
+                let own_account = self.own_account.as_str();
                 let has_orders = c.pending_unbound().iter().any(|o| {
+                    if !own_account.is_empty() && o.account_id.as_str() != own_account {
+                        return false;
+                    }
                     let venue = c.execution_venue_of(o.account_id.as_str(), &o.token_id);
                     legacy_all || venue == plugin || (venue.is_empty() && plugin == active)
                 });
-                if has_orders
-                    || c.has_pending_venue_cancels_for_venue(&plugin, untagged_fallback, legacy_all)
-                {
+                let has_cancels = if !own_account.is_empty() {
+                    c.has_pending_venue_cancels_for_account(
+                        &plugin,
+                        own_account,
+                        untagged_fallback,
+                        legacy_all,
+                    )
+                } else {
+                    c.has_pending_venue_cancels_for_venue(&plugin, untagged_fallback, legacy_all)
+                };
+                if has_orders || has_cancels {
                     return;
                 }
                 let mut fut = Box::pin(c.order_activity_notify().notified_owned());
@@ -1382,7 +1429,12 @@ impl MarketHost for CoreHost {
             // reports fold into, #646). `None` = the venue has no unique owner,
             // and then a trade the plugin did not attribute itself stays
             // unattributed: the fold parks it instead of picking a book.
-            let cash_owner = c.account_owning_venue_cash(&venue);
+            let own_account = self.own_account.clone();
+            let cash_owner = if !own_account.is_empty() {
+                Some(crate::account::AccountId::from(own_account.as_str()))
+            } else {
+                c.account_owning_venue_cash(&venue)
+            };
             // Route any `FillStatus::Failed` trades from REST `/data/trades`
             // through `ingest_fill` so provisional fills whose User-WS revert
             // was missed are rolled back cleanly.
@@ -1435,7 +1487,17 @@ impl MarketHost for CoreHost {
                 degraded = snapshot.trades_degraded,
                 "core: reconcile snapshot"
             );
-            match c.reconcile_for_venue_with_health(snap, &venue, snapshot.trades_degraded) {
+            let reconcile_res = if !own_account.is_empty() {
+                c.reconcile_for_account_with_health(
+                    snap,
+                    &venue,
+                    &own_account,
+                    snapshot.trades_degraded,
+                )
+            } else {
+                c.reconcile_for_venue_with_health(snap, &venue, snapshot.trades_degraded)
+            };
+            match reconcile_res {
                 Ok(report) => {
                     for a in &report.actions {
                         tracing::info!(action = ?a, "core: reconcile action");
@@ -1473,28 +1535,40 @@ impl MarketHost for CoreHost {
 
     fn seed_balance(&self, venue: &str, balance: rust_decimal::Decimal) -> BoxFuture<'_, ()> {
         let venue = venue.to_string();
+        let own_account = self.own_account.clone();
         Box::pin(async move {
-            self.core.lock().await.realign_venue_cash(&venue, balance);
+            let mut c = self.core.lock().await;
+            if own_account.is_empty() {
+                c.realign_venue_cash(&venue, balance);
+            } else {
+                c.realign_account_cash(&own_account, &venue, balance);
+            }
         })
     }
 
     fn venue_free_balance(&self, venue: &str, free: rust_decimal::Decimal) -> BoxFuture<'_, ()> {
         let venue = venue.to_string();
+        let own_account = self.own_account.clone();
         Box::pin(async move {
-            // The reserved-aware fold (drift killer / drift surface) lives on
-            // Core and routes by the venue's own bound account (#532).
-            self.core.lock().await.fold_venue_free(&venue, free);
+            let mut c = self.core.lock().await;
+            if own_account.is_empty() {
+                c.fold_venue_free(&venue, free);
+            } else {
+                c.fold_account_venue_free(&own_account, &venue, free);
+            }
         })
     }
 
     fn known_venue_order_ids(&self) -> BoxFuture<'_, Vec<String>> {
+        let own_account = self.own_account.clone();
         Box::pin(async move {
-            self.core
-                .lock()
-                .await
-                .known_venue_ids()
-                .into_iter()
-                .collect()
+            let c = self.core.lock().await;
+            let ids = if own_account.is_empty() {
+                c.known_venue_ids()
+            } else {
+                c.known_venue_ids_for_account(&own_account)
+            };
+            ids.into_iter().collect()
         })
     }
 
@@ -1544,13 +1618,13 @@ impl MarketHost for CoreHost {
         Box::pin(async move {
             let now = now_ms();
             let bucket = self.own_plugin.clone();
+            let own_account = self.own_account.clone();
             let mut c = self.core.lock().await;
             if bucket.is_empty() {
                 c.take_pending_redemptions(now)
+            } else if !own_account.is_empty() {
+                c.take_pending_redemptions_for_account(&bucket, &own_account, true, now)
             } else {
-                // The handle's own bucket is also the untagged fallback: a
-                // claim stamped before the venue labels existed (legacy
-                // journal) drains to the single active plugin, as before.
                 c.take_pending_redemptions_for_venue(&bucket, true, now)
             }
         })
@@ -1574,9 +1648,12 @@ impl MarketHost for CoreHost {
         Box::pin(async move {
             let now = now_ms();
             let bucket = self.own_plugin.clone();
+            let own_account = self.own_account.clone();
             let mut c = self.core.lock().await;
             if bucket.is_empty() {
                 c.take_pending_merges(now)
+            } else if !own_account.is_empty() {
+                c.take_pending_merges_for_account(&bucket, &own_account, true, now)
             } else {
                 c.take_pending_merges_for_venue(&bucket, true, now)
             }

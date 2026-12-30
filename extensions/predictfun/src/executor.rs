@@ -67,15 +67,10 @@ const PLACE_FAILURE_PROBE: u32 = 3;
 /// contract as the sibling executors' `spawn_if_configured`. A JWT from the
 /// environment rides along; its absence just means the loop mints one from
 /// the wallet at startup.
-fn credentials_from_env() -> Option<(Credentials, String)> {
-    let api_key = std::env::var("PREDICT_API_KEY").ok()?;
-    let private_key = std::env::var("PREDICT_PRIVATE_KEY").ok()?;
-    if api_key.is_empty() || private_key.is_empty() {
-        return None;
-    }
-    let jwt = std::env::var("PREDICT_JWT_TOKEN")
-        .ok()
-        .filter(|j| !j.is_empty());
+fn credentials_from_config(config: &ExecutorConfig) -> Option<(Credentials, String)> {
+    let api_key = config.credential("PREDICT_API_KEY")?;
+    let private_key = config.credential("PREDICT_PRIVATE_KEY")?;
+    let jwt = config.credential("PREDICT_JWT_TOKEN");
     Some((
         Credentials {
             api_key: Some(api_key),
@@ -159,11 +154,12 @@ struct TokenIdentity {
 /// background task runs until the process ends.
 pub async fn spawn_if_configured(
     host: Arc<dyn MarketHost>,
-    _config: ExecutorConfig,
+    config: ExecutorConfig,
 ) -> CoreResult<Option<tokio::task::JoinHandle<()>>> {
-    let Some((credentials, private_key)) = credentials_from_env() else {
+    let Some((credentials, private_key)) = credentials_from_config(&config) else {
         return Ok(None);
     };
+    let shutdown = config.shutdown.clone();
     let signer = OrderSigner::from_hex_key(&private_key).map_err(|e| {
         CoreError::new(
             CoreErrorCode::InvalidParams,
@@ -175,7 +171,7 @@ pub async fn spawn_if_configured(
             CoreError::new(CoreErrorCode::VenueError, format!("predictfun client: {e}"))
         })?,
     );
-    let handle = tokio::spawn(executor_loop(host, client, signer));
+    let handle = tokio::spawn(executor_loop(host, client, signer, shutdown));
     Ok(Some(handle))
 }
 
@@ -190,7 +186,7 @@ pub fn executor_tests_only_spawn(
     client: Arc<PredictRest>,
     signer: OrderSigner,
 ) {
-    tokio::spawn(executor_loop(host, client, signer));
+    tokio::spawn(executor_loop(host, client, signer, None));
 }
 
 /// One capability probe against the paths trading actually uses: balance
@@ -249,6 +245,7 @@ pub(crate) async fn executor_loop(
     host: Arc<dyn MarketHost>,
     client: Arc<PredictRest>,
     signer: OrderSigner,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) {
     let signer = Arc::new(signer);
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
@@ -285,9 +282,16 @@ pub(crate) async fn executor_loop(
         Arc::clone(&client),
         Arc::clone(&signer),
         Arc::clone(&shared),
+        shutdown.clone(),
     ));
 
     loop {
+        if shutdown
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return;
+        }
         if let Some(wake) = host.wait_order_activity_for("predictfun") {
             tokio::select! {
                 _ = wake => {}
@@ -359,6 +363,7 @@ async fn reconcile_loop(
     client: Arc<PredictRest>,
     signer: Arc<OrderSigner>,
     shared: Arc<std::sync::Mutex<PredictShared>>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) {
     let mut tick = interval(Duration::from_millis(EXECUTOR_TICK_MS));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -367,6 +372,12 @@ async fn reconcile_loop(
 
     loop {
         tick.tick().await;
+        if shutdown
+            .as_ref()
+            .is_some_and(|s| s.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return;
+        }
         since_sweep += 1;
         if since_sweep < SWEEP_EVERY_TICKS {
             continue;

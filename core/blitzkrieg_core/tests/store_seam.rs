@@ -121,6 +121,10 @@ fn the_trait_declares_every_write_without_a_default_body() {
         "save_policy_section",
         "save_account_round_duration",
         "save_credentials",
+        "save_account_credentials",
+        "delete_account_credentials",
+        "load_account_credentials",
+        "list_account_credential_keys",
         "save_market_plugin",
         "load_market_plugin",
         // #192 (operator ruling 2026-11-25) DELETED `append_money_fact`:

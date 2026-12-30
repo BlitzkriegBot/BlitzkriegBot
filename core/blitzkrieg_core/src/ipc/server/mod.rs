@@ -288,59 +288,228 @@ impl AcceptErrState {
 /// account; §12.2's K-line subscription set shares the same scope and dies
 /// with the same connection — the Arc lets the event-forwarding task read
 /// the set concurrently while `handle_line` mutates it).
+struct MountingGuard {
+    key: String,
+    mounting: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+}
+
+impl Drop for MountingGuard {
+    fn drop(&mut self) {
+        self.mounting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.key);
+    }
+}
+
+/// Active executor entry: `(venue_name, cooperative_shutdown_flag)`.
+pub(super) type MountedExecutorHandle = (String, Arc<std::sync::atomic::AtomicBool>);
+/// Thread-safe registry of active live executors keyed by `account_id`.
+pub(super) type MountedExecutorMap =
+    Arc<std::sync::Mutex<std::collections::BTreeMap<String, MountedExecutorHandle>>>;
+
+/// Runtime registry of live order executors, keyed by `account_id` so multiple
+/// accounts on the same venue run isolated executors with independent
+/// credentials and cooperative shutdown handles.
 #[derive(Clone, Default)]
 pub(super) struct LiveExecutorRuntime {
     pub(super) may_trade: bool,
     pub(super) markets: Vec<String>,
     pub(super) concrete_host: Option<crate::market::host::CoreHost>,
-    pub(super) mounted: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    pub(super) mounted: MountedExecutorMap,
+    pub(super) mounting: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
 }
 
 impl LiveExecutorRuntime {
-    pub(super) fn mark_mounted(&self, venue: &str) {
-        self.mounted
+    /// Signal cooperative shutdown for `account_id`'s running live executor (if
+    /// any) and remove it from the active mount map.
+    pub(super) fn stop_account(&self, account_id: &str) -> bool {
+        let entry = self
+            .mounted
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(venue.to_string());
+            .remove(account_id);
+        if let Some((venue, shutdown)) = entry {
+            shutdown.store(true, std::sync::atomic::Ordering::Release);
+            tracing::info!(
+                account = %account_id,
+                venue = %venue,
+                "signalled live order executor shutdown"
+            );
+            eprintln!(
+                "blitzkrieg-core: live order executor stopped for {venue} (account={account_id})"
+            );
+            true
+        } else {
+            false
+        }
     }
 
-    /// Hot-mount a venue's live order executor at runtime when the session
-    /// already carries `may_trade` (Live mode). Dry / ReadOnly sessions have
-    /// `may_trade = false` and return immediately, preserving E12-e.
-    pub(super) async fn ensure_mounted(
+    /// Mount (or hot-rotate when `replace_existing = true`) one account's live
+    /// order executor on `plugin` using its own decrypted credentials.
+    ///
+    /// Defers cleanly without marking `account_id` mounted whenever any
+    /// declared required credential is absent.
+    pub(super) async fn ensure_account_mounted(
         &self,
         plugin: &dyn blitzkrieg_market_api::MarketPlugin,
+        account_id: &str,
+        credentials: std::collections::BTreeMap<String, String>,
+        replace_existing: bool,
     ) -> bool {
         if !self.may_trade {
             return false;
         }
         let venue = plugin.name();
-        if self
+        let required = plugin.required_credential_env();
+        let creds_ready = required
+            .iter()
+            .all(|var| credentials.get(*var).is_some_and(|v| !v.trim().is_empty()));
+        if !creds_ready {
+            tracing::info!(
+                account = %account_id,
+                venue = %venue,
+                "live order executor mount deferred: required credentials absent"
+            );
+            eprintln!(
+                "blitzkrieg-core: live order executor deferred for {venue} (account={account_id}, required credentials absent)"
+            );
+            return false;
+        }
+        if replace_existing {
+            self.stop_account(account_id);
+        } else if self
             .mounted
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .contains(venue)
+            .contains_key(account_id)
         {
             return false;
         }
         let (Some(exec), Some(ch)) = (plugin.executor(), self.concrete_host.as_ref()) else {
             return false;
         };
+        {
+            let mut in_flight = self.mounting.lock().unwrap_or_else(|p| p.into_inner());
+            if !in_flight.insert(account_id.to_string()) {
+                return false;
+            }
+        }
+        let _guard = MountingGuard {
+            key: account_id.to_string(),
+            mounting: Arc::clone(&self.mounting),
+        };
+        let shutdown = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let host = if account_id.is_empty() {
+            Arc::new(ch.for_plugin(venue))
+        } else {
+            Arc::new(ch.for_account(venue, account_id))
+        };
         let cfg = blitzkrieg_market_api::ExecutorConfig {
             markets: self.markets.clone(),
+            account_id: account_id.to_string(),
+            credentials,
+            shutdown: Some(Arc::clone(&shutdown)),
         };
-        match exec.start(Arc::new(ch.for_plugin(venue)), cfg).await {
+        match exec.start(host, cfg).await {
             Ok(()) => {
-                self.mark_mounted(venue);
-                tracing::info!(venue = %venue, "live order executor hot-mounted at runtime");
-                eprintln!("blitzkrieg-core: live order executor hot-mounted for {venue}");
+                self.mounted
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(account_id.to_string(), (venue.to_string(), shutdown));
+                tracing::info!(
+                    account = %account_id,
+                    venue = %venue,
+                    "live order executor mounted"
+                );
+                eprintln!(
+                    "blitzkrieg-core: live order executor started for {venue} (account={account_id})"
+                );
                 true
             }
             Err(e) => {
-                tracing::warn!(venue = %venue, error = %e, "live order executor hot-mount skipped/failed");
+                shutdown.store(true, std::sync::atomic::Ordering::Release);
+                tracing::warn!(
+                    account = %account_id,
+                    venue = %venue,
+                    error = %e,
+                    "live order executor mount failed"
+                );
+                eprintln!(
+                    "blitzkrieg-core: live executor failed to start for {venue} (account={account_id}): {e}"
+                );
                 false
             }
         }
+    }
+
+    /// Resolve `account_id`'s credentials from `Core` and mount (or rotate) its
+    /// live order executor on `plugin`.
+    pub(super) async fn sync_account(
+        &self,
+        core: &Arc<AsyncMutex<Core>>,
+        plugin: &dyn blitzkrieg_market_api::MarketPlugin,
+        account_id: &str,
+        replace_existing: bool,
+    ) -> bool {
+        if !self.may_trade {
+            return false;
+        }
+        let creds = {
+            let c = core.lock().await;
+            c.resolve_account_credentials_for_executor(
+                account_id,
+                plugin.name(),
+                plugin.required_credential_env(),
+            )
+        };
+        let Some(credentials) = creds else {
+            tracing::info!(
+                account = %account_id,
+                venue = %plugin.name(),
+                "live order executor mount deferred: required credentials absent"
+            );
+            return false;
+        };
+        self.ensure_account_mounted(plugin, account_id, credentials, replace_existing)
+            .await
+    }
+
+    /// Sync every account currently bound to `plugin` (plus the single-account
+    /// unbound legacy fallback so pre-binding deployments continue booting).
+    pub(super) async fn sync_venue_accounts(
+        &self,
+        core: &Arc<AsyncMutex<Core>>,
+        plugin: &dyn blitzkrieg_market_api::MarketPlugin,
+        replace_existing: bool,
+    ) -> bool {
+        if !self.may_trade {
+            return false;
+        }
+        let venue = plugin.name();
+        let target_ids: Vec<String> = {
+            let c = core.lock().await;
+            let list = c.accounts().account_list();
+            let mut bound: Vec<String> = list
+                .iter()
+                .filter(|a| a.venue.trim() == venue)
+                .map(|a| a.id.as_str().to_string())
+                .collect();
+            if bound.is_empty() && list.len() == 1 && list[0].venue.trim().is_empty() {
+                bound.push(list[0].id.as_str().to_string());
+            }
+            bound
+        };
+        let mut any_mounted = false;
+        for account_id in target_ids {
+            if self
+                .sync_account(core, plugin, &account_id, replace_existing)
+                .await
+            {
+                any_mounted = true;
+            }
+        }
+        any_mounted
     }
 }
 

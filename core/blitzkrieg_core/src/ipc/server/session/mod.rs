@@ -942,48 +942,21 @@ pub async fn run(
             markets: config.markets.clone(),
             concrete_host: Some(concrete_host.clone()),
             mounted: Default::default(),
+            mounting: Default::default(),
         }
     } else {
         LiveExecutorRuntime::default()
     };
     if config.mode.may_trade() {
-        // Multi-plugin: EVERY selected plugin with an executor starts its own
-        // instance. Orders/cancels drain venue-routed by their `plugin`
-        // argument; the settlement drains carry no caller name (frozen ABI),
-        // so the executor gets a `for_plugin` host handle whose `own_plugin`
-        // names ITSELF (#647) — the redemption/merge queues inside the host
-        // are venue-bucketed and this handle pulls only its own venue's
-        // claims (plus untagged ones, the single-plugin fallback). The shared
-        // `active_plugin` cell is NOT touched (#775): it stays the assembly's
-        // `actives[0]`, the one owner untagged ORDERS fall back to. Data-plane
-        // handles keep the empty own-plugin (legacy all-take); only the
-        // executor is named.
+        // Multi-plugin & multi-account: each account bound to an active plugin
+        // mounts its own isolated live executor once its credentials are ready.
+        // Accounts missing credentials are deferred without poisoning `mounted`
+        // so later `market.credentials.set` hot-mounts succeed immediately.
         for p in &actives {
-            if let Some(exec) = p.executor() {
-                // `markets` is the operator's global `--market` condition-id
-                // subscription list, not a per-venue allocation — it gates the
-                // user-WS subscribe set and is passed through untouched.
-                let cfg = blitzkrieg_market_api::ExecutorConfig {
-                    markets: config.markets.clone(),
-                };
-                match exec
-                    .start(Arc::new(concrete_host.for_plugin(p.name())), cfg)
-                    .await
-                {
-                    Ok(()) => {
-                        live_executors.mark_mounted(p.name());
-                        eprintln!(
-                            "blitzkrieg-core: live order executor started for {}",
-                            p.name()
-                        );
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "blitzkrieg-core: live executor failed to start for {}: {e}",
-                            p.name()
-                        )
-                    }
-                }
+            if p.executor().is_some() {
+                let _ = live_executors
+                    .sync_venue_accounts(&core, p.as_ref(), false)
+                    .await;
             }
         }
     } else if config.mode.readonly() {

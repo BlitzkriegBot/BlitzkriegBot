@@ -556,7 +556,45 @@ pub fn credentials_status(
             }
         })
         .collect();
-    CredentialsStatus { rows }
+    CredentialsStatus {
+        account_id: None,
+        rows,
+    }
+}
+
+/// Per-account credential status readout (`market.credentials.status` with
+/// `accountId`): reports only the variable NAMES satisfied for `account_id`
+/// (from its own encrypted DB rows, or safe legacy fallback when eligible).
+pub fn credentials_status_for_account(
+    registry: &registry::MarketPluginRegistry,
+    core: &crate::service::Core,
+    account_id: Option<&str>,
+) -> crate::schema::CredentialsStatus {
+    let Some(aid) = account_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return credentials_status(registry);
+    };
+    use crate::schema::{CredentialsStatus, PluginCredentialRow};
+    let rows = registry
+        .names()
+        .iter()
+        .filter_map(|n| registry.get(n))
+        .map(|p| {
+            let required_refs = p.required_credential_env();
+            let required: Vec<String> = required_refs.iter().map(|s| s.to_string()).collect();
+            let resolved = core.resolved_account_credential_vars(aid, p.name(), required_refs);
+            let ready = !required.is_empty() && resolved.len() == required.len();
+            PluginCredentialRow {
+                plugin: p.name().to_string(),
+                required_vars: required,
+                resolved_vars: resolved,
+                ready,
+            }
+        })
+        .collect();
+    CredentialsStatus {
+        account_id: Some(aid.to_string()),
+        rows,
+    }
 }
 
 /// `market.credentials.set`: validate every var name against the plugin's
@@ -625,32 +663,53 @@ pub async fn apply_credentials_set(
     } else {
         vars.keys().cloned().collect()
     };
+    let target_account = patch
+        .account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mut c = core.lock().await;
+    if let Some(ref aid) = target_account {
+        c.accounts()
+            .require(&crate::account::AccountId::from(aid.as_str()))?;
+    }
     {
         let store = c
             .store
             .as_deref()
             .expect("existence probed above — the lock serializes writers, none removes the store");
-        // The reset flag decides the branch; the allowed table is the remove
-        // set on reset, and irrelevant on upsert (the pre-seam semantics: a
-        // set with values NEVER removes — `reset_keys` must be empty then).
         let reset_keys: Vec<&str> = if patch.reset {
             allowed.to_vec()
         } else {
             Vec::new()
         };
-        store.save_credentials(&vars, &reset_keys).map_err(|e| {
-            CoreError::new(
-                CoreErrorCode::InvalidParams,
-                format!(
-                    "market.credentials.set: .env write failed, nothing changed: {}",
-                    e.message
-                ),
-            )
-        })?;
-        // Mirror the updated credentials into the live process environment so a
-        // runtime hot-mounted executor can read them immediately without a restart.
-        crate::db::credentials::sync_process_env(&vars, &reset_keys);
+        if let Some(ref aid) = target_account {
+            store
+                .save_account_credentials(aid, &vars, &reset_keys)
+                .map_err(|e| {
+                    CoreError::new(
+                        CoreErrorCode::InvalidParams,
+                        format!(
+                            "market.credentials.set: account credential write failed, nothing changed: {}",
+                            e.message
+                        ),
+                    )
+                })?;
+        } else {
+            store.save_credentials(&vars, &reset_keys).map_err(|e| {
+                CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "market.credentials.set: .env write failed, nothing changed: {}",
+                        e.message
+                    ),
+                )
+            })?;
+            // Mirror legacy venue-wide credentials into the live process environment so
+            // single-account or legacy callers observe them immediately without a restart.
+            crate::db::credentials::sync_process_env(&vars, &reset_keys);
+        }
     }
     c.refresh_account_credential_probes();
     tracing::info!(
@@ -658,12 +717,13 @@ pub async fn apply_credentials_set(
         actor = %actor,
         reason = patch.reason.as_deref().unwrap_or(""),
         plugin = %plugin,
+        account_id = target_account.as_deref().unwrap_or("<global>"),
         vars = ?written,
-        "credential keys written to .env — the launcher applies them at next \
-         start ({CREDENTIALS_SET_NOTE})"
+        "credential keys updated ({CREDENTIALS_SET_NOTE})"
     );
     Ok(CredentialsUpdate {
         plugin: plugin.to_string(),
+        account_id: target_account,
         written,
         reset: patch.reset,
         at_ms: now_ms,

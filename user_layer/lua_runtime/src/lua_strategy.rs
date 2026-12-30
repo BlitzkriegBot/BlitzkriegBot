@@ -1485,9 +1485,13 @@ mod tests {
     #[test]
     fn bytecode_cache_hit_preserves_behavior_and_line_numbers() {
         let code = "function bk_on_book(_u) end\nfunction bk_evaluate()\n  return { entries = { { token = 't1', price = '0.55', reason = 'ok' } } }\nend";
-        let mut s1 =
-            LuaStrategy::build("cache_test_strat_unique".into(), "0.1.0".into(), vec![], code)
-                .expect("build");
+        let mut s1 = LuaStrategy::build(
+            "cache_test_strat_unique".into(),
+            "0.1.0".into(),
+            vec![],
+            code,
+        )
+        .expect("build");
         assert!(crate::sandbox::bytecode_cache_contains(
             "cache_test_strat_unique",
             code
@@ -1496,9 +1500,13 @@ mod tests {
 
         // Second build hits the process-wide cache deterministically even under
         // parallel test execution.
-        let mut s2 =
-            LuaStrategy::build("cache_test_strat_unique".into(), "0.1.0".into(), vec![], code)
-                .expect("build");
+        let mut s2 = LuaStrategy::build(
+            "cache_test_strat_unique".into(),
+            "0.1.0".into(),
+            vec![],
+            code,
+        )
+        .expect("build");
         assert!(crate::sandbox::bytecode_cache_contains(
             "cache_test_strat_unique",
             code

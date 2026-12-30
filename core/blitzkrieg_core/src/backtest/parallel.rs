@@ -507,7 +507,7 @@ pub fn run_parallel_time_segments(
     let index = ArchiveIndex::scan(archive)?;
     let plans = index.plan_segments(jobs, warmup_sec.max(0).saturating_mul(1000));
     if jobs <= 1 || plans.len() <= 1 {
-        let src = crate::data_source::open_replay_all(&archive.to_string_lossy())?;
+        let src = crate::data_source::open_replay_auto(&archive.to_string_lossy())?;
         let mut bt = EventBacktester::new(
             BacktestConfig {
                 core: cfg,
@@ -518,7 +518,7 @@ pub fn run_parallel_time_segments(
                 auto_route,
                 mode: mode.to_string(),
             },
-            Box::new(src),
+            src,
         )
         .with_profile(profile_enabled);
         return bt.run();
@@ -821,14 +821,14 @@ fn run_matrix(
         cells,
         |_, (label, cfg, knobs, asset_filter)| -> Result<ParallelEntryReport, String> {
             let t0 = Instant::now();
-            let raw_src = crate::data_source::open_replay_all(&archive_str)?;
+            let raw_src = crate::data_source::open_replay_auto(&archive_str)?;
             let src: Box<dyn DataSource> = match asset_filter {
                 Some(asset) => Box::new(AssetFilterSource {
-                    inner: Box::new(raw_src),
+                    inner: raw_src,
                     asset: asset.clone(),
                     filtered_events: 0,
                 }),
-                None => Box::new(raw_src),
+                None => raw_src,
             };
             let mut bt = EventBacktester::new(
                 BacktestConfig {

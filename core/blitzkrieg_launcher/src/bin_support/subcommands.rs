@@ -104,6 +104,38 @@ pub(crate) fn run_regime_eval(
 /// the report so a mode runner can build its ladder table without a second
 /// replay.
 #[allow(clippy::too_many_arguments)]
+/// Convert a JSONL replay archive to a compact lossless `.bkbin` binary corpus.
+pub(crate) fn run_convert_bkbin(src_path: &str, dst_path: &str) {
+    let t0 = std::time::Instant::now();
+    match blitzkrieg_core::data_source::convert_jsonl_to_bkbin(
+        std::path::Path::new(src_path),
+        std::path::Path::new(dst_path),
+    ) {
+        Ok(st) => {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let ratio = if st.bkbin_bytes > 0 {
+                st.jsonl_bytes as f64 / st.bkbin_bytes as f64
+            } else {
+                0.0
+            };
+            println!(
+                "convert-bkbin: {src_path} -> {dst_path} | events={} spot={} malformed={} | jsonl={}B bkbin={}B ({:.2}x smaller) | {:.1}ms",
+                st.events,
+                st.spot_events,
+                st.malformed_lines,
+                st.jsonl_bytes,
+                st.bkbin_bytes,
+                ratio,
+                elapsed_ms
+            );
+        }
+        Err(e) => {
+            eprintln!("blitzkrieg-core: --convert-bkbin failed: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn backtest_once(
     archive: &str,
     cfg: CoreConfig,
@@ -116,14 +148,14 @@ fn backtest_once(
     profile_enabled: bool,
 ) -> blitzkrieg_core::backtest::BacktestReport {
     use blitzkrieg_core::backtest::{BacktestConfig, Backtester, EventBacktester};
-    use blitzkrieg_core::data_source::open_replay_all;
+    use blitzkrieg_core::data_source::open_replay_auto;
 
     if !cfg.engine_enabled {
         eprintln!(
             "blitzkrieg-core: --backtest without --engine: no strategy will run (pass --engine)"
         );
     }
-    let src = match open_replay_all(archive) {
+    let src = match open_replay_auto(archive) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("backtest: {e}");
@@ -147,7 +179,7 @@ fn backtest_once(
             auto_route,
             mode: mode.to_string(),
         },
-        Box::new(src),
+        src,
     )
     .with_profile(profile_enabled);
     eprintln!("blitzkrieg-core: {}", bt.describe());

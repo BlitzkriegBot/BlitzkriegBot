@@ -24,9 +24,17 @@ pub(super) fn parse_replay_and_noop_flags(
     backtest_parallel_by: &mut String,
     backtest_warmup_sec: &mut i64,
     backtest_sweeps: &mut Vec<(String, String, Vec<String>)>,
+    convert_bkbin: &mut Option<String>,
 ) -> bool {
     match a {
         "--backtest-profile" => *backtest_profile = true,
+        "--convert-bkbin" => {
+            if let Some(p) = it.next() {
+                *convert_bkbin = Some(p);
+            } else {
+                bad_value("--convert-bkbin", "", "want an output .bkbin file path");
+            }
+        }
         "--backtest-jobs" => {
             let n = num_value!(
                 it,

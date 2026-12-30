@@ -6,8 +6,7 @@
 //! in the kernel — recording is a live-core concern, reading a stream is the
 //! contract every consumer (backtester, offline tools) shares.
 
-use crate::events::{DataEvent, event_at_ms, event_from_json};
-use serde_json::Value;
+use crate::events::{DataEvent, event_at_ms, event_from_json_str};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -75,7 +74,7 @@ impl ReplaySource {
         let file = File::open(path)?;
         Ok(Self {
             path: path.to_path_buf(),
-            reader: BufReader::new(file),
+            reader: BufReader::with_capacity(256 * 1024, file),
             buf: String::new(),
             line_no: 0,
             events: 0,
@@ -115,18 +114,7 @@ impl DataSource for ReplaySource {
             if line.is_empty() {
                 continue;
             }
-            let value: Value = match serde_json::from_str(line) {
-                Ok(v) => v,
-                Err(e) => {
-                    self.skipped += 1;
-                    if !self.warned {
-                        tracing::warn!(line = self.line_no, error = %e, "replay source: skipping malformed lines");
-                        self.warned = true;
-                    }
-                    continue;
-                }
-            };
-            let event = match event_from_json(&value) {
+            let event = match event_from_json_str(line) {
                 Ok(ev) => ev,
                 Err(e) => {
                     self.skipped += 1;
@@ -311,6 +299,20 @@ impl DataSource for SegmentSource {
 /// source reports aggregate counters either way.
 pub fn open_replay_all(path: &str) -> Result<SegmentSource, String> {
     SegmentSource::open_dir(Path::new(path))
+}
+
+/// Auto-detect `.bkbin` (by extension or magic header) vs JSONL segment replay,
+/// wrapping the reader in a bounded background prefetch thread.
+pub fn open_replay_auto(path: &str) -> Result<Box<dyn DataSource + Send>, String> {
+    let p = Path::new(path);
+    if crate::bkbin::is_bkbin_file(p) {
+        let src = crate::bkbin::BkBinSource::open(p)
+            .map_err(|e| format!("cannot open bkbin archive {path}: {e}"))?;
+        Ok(Box::new(crate::bkbin::PrefetchSource::spawn(Box::new(src))))
+    } else {
+        let src = SegmentSource::open_dir(p)?;
+        Ok(Box::new(crate::bkbin::PrefetchSource::spawn(Box::new(src))))
+    }
 }
 
 /// Does `name` match the exact shape `next_segment_path` produces —

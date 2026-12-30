@@ -171,8 +171,8 @@ use bin_support::boot::{
     risk_state_path_for, round_duration_source_from, run_net_check,
 };
 use bin_support::subcommands::{
-    run_backtest, run_blueprint_compile, run_mode_backtest, run_regime_eval, run_replay,
-    run_replay_near_miss,
+    run_backtest, run_blueprint_compile, run_convert_bkbin, run_mode_backtest, run_regime_eval,
+    run_replay, run_replay_near_miss,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -1030,6 +1030,10 @@ async fn async_main(
         // #351: an explicit mode takes the mode runner (mine / verify /
         // sweep); an empty mode keeps the historic single-run shape so every
         // existing gate and script is byte-identical.
+        if let Some(out_path) = &args.convert_bkbin {
+            run_convert_bkbin(path, out_path);
+            return Ok(());
+        }
         if args.backtest_mode.is_empty() {
             run_backtest(
                 path,
@@ -1094,6 +1098,12 @@ async fn async_main(
         eprintln!(
             "blitzkrieg-core: --auto-route only applies to a replay; pass --backtest <archive.jsonl> \
              (live smart routing is controlled via BK_AUTO_STRATEGY_ROUTE / account settings)"
+        );
+        std::process::exit(2);
+    }
+    if args.convert_bkbin.is_some() {
+        eprintln!(
+            "blitzkrieg-core: --convert-bkbin only applies to a replay; pass --backtest <archive.jsonl>"
         );
         std::process::exit(2);
     }

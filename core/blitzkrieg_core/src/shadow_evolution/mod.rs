@@ -718,10 +718,11 @@ impl ShadowEvolution {
             return;
         }
         if self.cfg.min_spot_interval_ms > 0 && now_ms > 0 {
-            if let Some(&prev_ms) = self.last_spot_dispatch_ms.get(asset) {
-                if now_ms >= prev_ms && now_ms - prev_ms < self.cfg.min_spot_interval_ms {
-                    return;
-                }
+            if let Some(&prev_ms) = self.last_spot_dispatch_ms.get(asset)
+                && now_ms >= prev_ms
+                && now_ms - prev_ms < self.cfg.min_spot_interval_ms
+            {
+                return;
             }
             self.last_spot_dispatch_ms.insert(asset.to_string(), now_ms);
         }
@@ -886,10 +887,11 @@ impl ShadowEvolution {
             return;
         }
         if self.cfg.min_tick_interval_ms > 0 && now_ms > 0 {
-            if let Some(&prev_ms) = self.last_tick_dispatch_ms.get(token_id) {
-                if now_ms >= prev_ms && now_ms - prev_ms < self.cfg.min_tick_interval_ms {
-                    return;
-                }
+            if let Some(&prev_ms) = self.last_tick_dispatch_ms.get(token_id)
+                && now_ms >= prev_ms
+                && now_ms - prev_ms < self.cfg.min_tick_interval_ms
+            {
+                return;
             }
             self.last_tick_dispatch_ms
                 .insert(token_id.to_string(), now_ms);

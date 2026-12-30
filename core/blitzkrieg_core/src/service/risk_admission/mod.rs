@@ -44,6 +44,7 @@ impl Core {
 }
 
 mod admission;
+pub(crate) mod batched_exec;
 mod exit_jobs;
 pub(crate) use exit_jobs::HedgeStopMakerStart;
 mod exits;

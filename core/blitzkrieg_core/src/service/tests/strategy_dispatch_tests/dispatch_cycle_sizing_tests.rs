@@ -264,8 +264,14 @@ fn equity_sizing_scales_one_order_with_the_account() {
     let mut big = equity_core(dec!(480), dec!(20));
     feed_btc_dip(&mut big, now);
     assert_eq!(big.engine_evaluate(now + 1_000), 1);
-    // 96/0.44 = 218.18 → 218 shares: the same statement, 100× the account.
-    assert_eq!(big.list_orders()[0].size, dec!(218));
+    // 96/0.44 = 218.18 → 218 shares total across progressive scale-in batches
+    // (SuperHeavy 20%-equity order splits across batch 1 + queued follow-up batches).
+    let queued_big: Decimal = big
+        .pending_entry_batches
+        .iter()
+        .flat_map(|b| b.remaining_batches.iter().copied())
+        .sum();
+    assert_eq!(big.list_orders()[0].size + queued_big, dec!(218));
     // The panel states both the percentage and what it is worth here, so the
     // scaling is visible without re-deriving it from the flags.
     let small_stats = small.strategy_stats();

@@ -1,0 +1,136 @@
+{
+  "name": "calm_drift_anchor_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "d3f765a77b509effa49c57db8551575594612d460b8c06dac48f73cd60332416",
+  "author": "BlitzkriegBot",
+  "description": "CalmRange & DeadCalm Steady-Drift 5m Maker: 0%-fee passive Maker filling DeadCalm and tight-spread CalmRange tapes (tl 20-115s, px 0.78-0.90, v3 <= 24 bps, adaptive sop >= 8/11 bps, r30 >= 2 bps, BTC aligned, mad <= 0.018) with -2.5 bps strike-anchored thesis-death exit.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 20
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "15",
+      "max": "120"
+    },
+    "max_tl": {
+      "type": "int",
+      "default": "145",
+      "min": "40",
+      "max": "180"
+    },
+    "max_v3": {
+      "type": "decimal",
+      "default": "32.0",
+      "min": "10.0",
+      "max": "60.0"
+    },
+    "deadcalm_v3": {
+      "type": "decimal",
+      "default": "10.0",
+      "min": "4.0",
+      "max": "16.0"
+    },
+    "min_sop_deadcalm": {
+      "type": "decimal",
+      "default": "6.5",
+      "min": "3.0",
+      "max": "25.0"
+    },
+    "min_sop_active": {
+      "type": "decimal",
+      "default": "9.0",
+      "min": "5.0",
+      "max": "35.0"
+    },
+    "alt_sop_scale": {
+      "type": "decimal",
+      "default": "1.30",
+      "min": "1.0",
+      "max": "2.5"
+    },
+    "btc_align_bps": {
+      "type": "decimal",
+      "default": "4.0",
+      "min": "0.0",
+      "max": "20.0"
+    },
+    "min_r30": {
+      "type": "decimal",
+      "default": "1.5",
+      "min": "-5.0",
+      "max": "20.0"
+    },
+    "min_r15": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "-5.0",
+      "max": "15.0"
+    },
+    "max_tok_mad": {
+      "type": "decimal",
+      "default": "0.020",
+      "min": "0.005",
+      "max": "0.05"
+    },
+    "px_min": {
+      "type": "decimal",
+      "default": "0.72",
+      "min": "0.60",
+      "max": "0.90"
+    },
+    "px_max": {
+      "type": "decimal",
+      "default": "0.88",
+      "min": "0.75",
+      "max": "0.95"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.03",
+      "min": "0.01",
+      "max": "0.08"
+    },
+    "min_ask_depth": {
+      "type": "decimal",
+      "default": "25.0",
+      "min": "5.0",
+      "max": "1000.0"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "20",
+      "min": "10",
+      "max": "90"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-2.5",
+      "min": "-20.0",
+      "max": "-1.0"
+    },
+    "retry_cooldown_ms": {
+      "type": "int",
+      "default": "6000",
+      "min": "1000",
+      "max": "30000"
+    },
+    "max_round_attempts": {
+      "type": "int",
+      "default": "3",
+      "min": "1",
+      "max": "5"
+    }
+  }
+}

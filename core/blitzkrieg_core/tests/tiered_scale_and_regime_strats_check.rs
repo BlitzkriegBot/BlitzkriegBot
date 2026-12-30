@@ -1,0 +1,594 @@
+//! End-to-end verification for:
+//! 1. All 4 new Smart Routing v3 regime-specialist Lua strategy packages
+//!    (`elevated_mid_surge_5m_maker`, `chop_reclaim_5m_maker`,
+//!    `calm_drift_anchor_5m_maker`, `trend_pullback_5m_maker`);
+//! 2. Multi-strategy regime coverage across every tradeable Smart Routing v3 state;
+//! 3. Position-size-scaled multi-tier smart TP/SL ladders + collective drawdown acceleration;
+//! 4. Depth-aware batched scale-in entry planning (small atomic vs heavy multi-batch)
+//!    and adverse-move auto-abort + thin-bid exit batching.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use blitzkrieg_core::exit_policy::{
+    BookView, ExitConfig, PositionScaleTier, plan_entry_batches, plan_exit_sell_batch,
+};
+use blitzkrieg_core::model::{
+    CryptoMarket, ExitReason, OrderRole, OrderbookSnapshot, SignalDirection, default_account_id,
+};
+use blitzkrieg_core::position::{OpenParams, PositionConfig, PositionManager};
+use blitzkrieg_core::spot_panic::{
+    AssetSpotRegime, AssetVolTier, STRATEGY_ROUTE_PROFILES, SpotPanicLevel,
+    strategy_allowed_for_asset_state,
+};
+use blitzkrieg_core::strategies::{EngineStrategy, HeldPosition, StrategyCtx};
+use blitzkrieg_core::strategy_engine::lua_loader::{LuaEngineAdapter, load_lua_package};
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
+
+const SLOT: i64 = 5_700_200;
+const BASE_MS: i64 = SLOT * 300_000;
+
+fn load_adapter(name: &str) -> (LuaEngineAdapter, bool, bool) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../user_layer/strategies_lua")
+        .join(name);
+    let loaded = load_lua_package(&dir)
+        .unwrap_or_else(|e| panic!("failed to load Lua strategy `{name}`: {e}"));
+    let entry_maker = loaded.entry_maker;
+    let holds = loaded.holds_to_settlement;
+    (
+        LuaEngineAdapter::new(loaded.strategy, loaded.tunables),
+        entry_maker,
+        holds,
+    )
+}
+
+fn make_market(asset: &str, expires_at_ms: i64) -> CryptoMarket {
+    let lo = asset.to_ascii_lowercase();
+    CryptoMarket {
+        asset: asset.to_string(),
+        condition_id: format!("cond-{lo}"),
+        question_id: format!("q-{lo}"),
+        up_token_id: format!("tok-{lo}-up"),
+        down_token_id: format!("tok-{lo}-down"),
+        up_price: dec!(0.50),
+        down_price: dec!(0.50),
+        expires_at_ms,
+        round_slot: SLOT,
+        round_duration_sec: 300,
+        archive_verdict: false,
+        venue: String::new(),
+        neg_risk: false,
+        question: format!("{asset} 5m up or down"),
+    }
+}
+
+fn make_book(token: &str, bid: Decimal, ask: Decimal, ts: i64) -> OrderbookSnapshot {
+    OrderbookSnapshot::from_levels(
+        token.to_string(),
+        vec![(bid, dec!(400))],
+        vec![(ask, dec!(400))],
+        ts,
+    )
+}
+
+fn feed_books(a: &mut LuaEngineAdapter, books: &HashMap<String, OrderbookSnapshot>, ts: i64) {
+    for (tok, snap) in books {
+        a.on_book(tok, snap, ts);
+    }
+}
+
+#[test]
+fn smart_routing_v3_covers_every_tradeable_state_with_multiple_strategies() {
+    let tradeable_cells = [
+        (
+            "CalmRange x DeadCalm",
+            SpotPanicLevel::Normal,
+            AssetSpotRegime::CalmRange,
+            AssetVolTier::DeadCalm,
+        ),
+        (
+            "CalmRange x Active",
+            SpotPanicLevel::Normal,
+            AssetSpotRegime::CalmRange,
+            AssetVolTier::Active,
+        ),
+        (
+            "TrendClean x DeadCalm",
+            SpotPanicLevel::Normal,
+            AssetSpotRegime::TrendClean,
+            AssetVolTier::DeadCalm,
+        ),
+        (
+            "TrendClean x Active",
+            SpotPanicLevel::Normal,
+            AssetSpotRegime::TrendClean,
+            AssetVolTier::Active,
+        ),
+        (
+            "VolExpansion x HighVol",
+            SpotPanicLevel::Normal,
+            AssetSpotRegime::VolExpansion,
+            AssetVolTier::HighVol,
+        ),
+        (
+            "Macro Elevated x VolExpansion",
+            SpotPanicLevel::Elevated,
+            AssetSpotRegime::VolExpansion,
+            AssetVolTier::HighVol,
+        ),
+        (
+            "ChopWhipsaw x Active",
+            SpotPanicLevel::Normal,
+            AssetSpotRegime::ChopWhipsaw,
+            AssetVolTier::Active,
+        ),
+        (
+            "ChopWhipsaw x DeadCalm",
+            SpotPanicLevel::Normal,
+            AssetSpotRegime::ChopWhipsaw,
+            AssetVolTier::DeadCalm,
+        ),
+    ];
+
+    for (label, macro_lv, sr, vt) in tradeable_cells {
+        let active: Vec<&str> = STRATEGY_ROUTE_PROFILES
+            .iter()
+            .filter(|p| strategy_allowed_for_asset_state(p.strategy, macro_lv, sr, vt))
+            .map(|p| p.strategy)
+            .collect();
+        assert!(
+            active.len() >= 2,
+            "Smart Routing v3 cell `{label}` must have >= 2 orthogonal strategies, found: {active:?}"
+        );
+    }
+
+    // Fail-closed states must admit zero strategies.
+    for (macro_lv, sr, vt) in [
+        (
+            SpotPanicLevel::Panic,
+            AssetSpotRegime::TrendClean,
+            AssetVolTier::Active,
+        ),
+        (
+            SpotPanicLevel::Unsure,
+            AssetSpotRegime::CalmRange,
+            AssetVolTier::Active,
+        ),
+        (
+            SpotPanicLevel::Normal,
+            AssetSpotRegime::LiquidityStress,
+            AssetVolTier::Active,
+        ),
+        (
+            SpotPanicLevel::Normal,
+            AssetSpotRegime::VolExpansion,
+            AssetVolTier::Shock,
+        ),
+    ] {
+        let active: Vec<&str> = STRATEGY_ROUTE_PROFILES
+            .iter()
+            .filter(|p| strategy_allowed_for_asset_state(p.strategy, macro_lv, sr, vt))
+            .map(|p| p.strategy)
+            .collect();
+        assert!(
+            active.is_empty(),
+            "fail-closed state ({macro_lv:?}, {sr:?}, {vt:?}) must allow 0 strategies, got {active:?}"
+        );
+    }
+}
+
+#[test]
+fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
+    let exp = BASE_MS + 300_000;
+    let markets = vec![make_market("BTC", exp), make_market("ETH", exp)];
+
+    // 1. elevated_mid_surge_5m_maker: fires on high-vol mid-band surge & honors -4 bps thesis death.
+    {
+        let (mut a, entry_maker, holds) = load_adapter("elevated_mid_surge_5m_maker");
+        assert!(entry_maker);
+        assert!(holds);
+        let ts0 = BASE_MS + 60_000; // tl=240
+        a.on_round(SLOT, 240, ts0);
+        let mut books = HashMap::new();
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.64), dec!(0.66), ts0),
+        );
+        books.insert(
+            "tok-btc-down".into(),
+            make_book("tok-btc-down", dec!(0.34), dec!(0.36), ts0),
+        );
+        a.on_spot("BTC:RAW", dec!(100_000), ts0);
+        feed_books(&mut a, &books, ts0);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 240, ts0, &|t| {
+            books.get(t).cloned()
+        }));
+
+        // Create 25 bps range + +20 bps open surge + +10 bps 15s return at tl=150s.
+        let ts1 = BASE_MS + 120_000;
+        a.on_spot("BTC:RAW", dec!(99_950), ts1);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 180, ts1, &|t| {
+            books.get(t).cloned()
+        }));
+        let ts2 = BASE_MS + 150_000; // tl=150s in [95, 220]
+        a.on_spot("BTC:RAW", dec!(100_210), ts2); // sop=+21 bps, v3=26 bps >= 20, r15>=+10 bps
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.64), dec!(0.66), ts2),
+        );
+        feed_books(&mut a, &books, ts2);
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 150, ts2, &|t| {
+            books.get(t).cloned()
+        }));
+        assert_eq!(cands.len(), 1, "elevated_mid_surge must fire: {cands:?}");
+        assert_eq!(cands[0].price, dec!(0.65));
+
+        let held = vec![HeldPosition {
+            strategy: "elevated_mid_surge_5m_maker".into(),
+            account_id: default_account_id().to_string(),
+            condition_id: "cond-btc".into(),
+            token_id: "tok-btc-up".into(),
+            direction: "up".into(),
+            shares: "20".into(),
+            entry_price: "0.65".into(),
+            round_slot: SLOT,
+        }];
+        let ts3 = ts2 + 10_000;
+        a.on_spot("BTC:RAW", dec!(99_940), ts3); // -6 bps <= -4 bps
+        let _ = a.find_candidates(
+            &StrategyCtx::new(&markets, SLOT, 140, ts3, &|t| books.get(t).cloned())
+                .with_positions(&held),
+        );
+        let exits = a.take_exit_intents();
+        assert!(exits.iter().any(|e| e.reason == "thesis_death_exit"));
+    }
+
+    // 2. chop_reclaim_5m_maker: fires on discounted book after spot reclaims positive territory.
+    {
+        let (mut a, entry_maker, holds) = load_adapter("chop_reclaim_5m_maker");
+        assert!(entry_maker);
+        assert!(holds);
+        let ts0 = BASE_MS + 60_000;
+        a.on_round(SLOT, 240, ts0);
+        let mut books = HashMap::new();
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.52), dec!(0.54), ts0),
+        );
+        books.insert(
+            "tok-btc-down".into(),
+            make_book("tok-btc-down", dec!(0.46), dec!(0.48), ts0),
+        );
+        a.on_spot("BTC:RAW", dec!(100_000), ts0);
+        feed_books(&mut a, &books, ts0);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 240, ts0, &|t| {
+            books.get(t).cloned()
+        }));
+
+        // Dip to -8 bps, then reclaim to +8 bps (+16 bps 15s, +6 bps 5s) while UP lags at 0.53!
+        let ts1 = BASE_MS + 90_000;
+        a.on_spot("BTC:RAW", dec!(99_920), ts1);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 210, ts1, &|t| {
+            books.get(t).cloned()
+        }));
+        let ts2 = BASE_MS + 102_000;
+        a.on_spot("BTC:RAW", dec!(100_020), ts2);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 198, ts2, &|t| {
+            books.get(t).cloned()
+        }));
+        let ts3 = BASE_MS + 107_000; // tl=193s
+        a.on_spot("BTC:RAW", dec!(100_080), ts3); // sop=+8 bps, r15=+16 bps, r5=+6 bps
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.52), dec!(0.54), ts3),
+        );
+        feed_books(&mut a, &books, ts3);
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 193, ts3, &|t| {
+            books.get(t).cloned()
+        }));
+        assert_eq!(cands.len(), 1, "chop_reclaim_5m_maker must fire: {cands:?}");
+        assert_eq!(cands[0].price, dec!(0.53));
+    }
+
+    // 3. calm_drift_anchor_5m_maker: fires in DeadCalm/CalmRange on steady drift.
+    {
+        let (mut a, entry_maker, holds) = load_adapter("calm_drift_anchor_5m_maker");
+        assert!(entry_maker);
+        assert!(holds);
+        let ts0 = BASE_MS + 150_000;
+        a.on_round(SLOT, 150, ts0);
+        let mut books = HashMap::new();
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.82), dec!(0.84), ts0),
+        );
+        books.insert(
+            "tok-btc-down".into(),
+            make_book("tok-btc-down", dec!(0.16), dec!(0.18), ts0),
+        );
+        a.on_spot("BTC:RAW", dec!(100_000), ts0);
+        feed_books(&mut a, &books, ts0);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 150, ts0, &|t| {
+            books.get(t).cloned()
+        }));
+
+        let ts1 = BASE_MS + 190_000;
+        a.on_spot("BTC:RAW", dec!(100_090), ts1);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 110, ts1, &|t| {
+            books.get(t).cloned()
+        }));
+        let ts2 = BASE_MS + 210_000; // tl=90s, sop=+12 bps, v3=12 bps, r30=+12 bps, r15=+3 bps
+        a.on_spot("BTC:RAW", dec!(100_120), ts2);
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.83), dec!(0.85), ts2),
+        );
+        feed_books(&mut a, &books, ts2);
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 90, ts2, &|t| {
+            books.get(t).cloned()
+        }));
+        assert_eq!(cands.len(), 1, "calm_drift_anchor must fire: {cands:?}");
+        assert_eq!(cands[0].price, dec!(0.84));
+    }
+
+    // 4. trend_pullback_5m_maker: fires on >=2c book pullback during clean spot trend.
+    {
+        let (mut a, entry_maker, holds) = load_adapter("trend_pullback_5m_maker");
+        assert!(entry_maker);
+        assert!(holds);
+        let ts0 = BASE_MS + 100_000;
+        a.on_round(SLOT, 200, ts0);
+        let mut books = HashMap::new();
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.74), dec!(0.76), ts0),
+        );
+        books.insert(
+            "tok-btc-down".into(),
+            make_book("tok-btc-down", dec!(0.24), dec!(0.26), ts0),
+        );
+        a.on_spot("BTC:RAW", dec!(100_000), ts0);
+        feed_books(&mut a, &books, ts0);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 200, ts0, &|t| {
+            books.get(t).cloned()
+        }));
+
+        let ts1 = BASE_MS + 135_000;
+        a.on_spot("BTC:RAW", dec!(100_140), ts1);
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.76), dec!(0.78), ts1),
+        );
+        feed_books(&mut a, &books, ts1);
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 165, ts1, &|t| {
+            books.get(t).cloned()
+        }));
+
+        // Book dips 3c from 0.77 mid to 0.74 mid while spot remains +15 bps & r30=+15 bps.
+        let ts2 = BASE_MS + 142_000; // tl=158s
+        a.on_spot("BTC:RAW", dec!(100_150), ts2);
+        books.insert(
+            "tok-btc-up".into(),
+            make_book("tok-btc-up", dec!(0.73), dec!(0.75), ts2),
+        );
+        feed_books(&mut a, &books, ts2);
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 158, ts2, &|t| {
+            books.get(t).cloned()
+        }));
+        assert_eq!(cands.len(), 1, "trend_pullback must fire on dip: {cands:?}");
+        assert_eq!(cands[0].price, dec!(0.74));
+    }
+}
+
+#[test]
+fn size_scaled_tp_sl_and_collective_drawdown_behave_proportionally() {
+    let cfg = PositionConfig {
+        exit: ExitConfig {
+            holder_stop_pct: dec!(60),
+            stop_loss_pct: dec!(60),
+            simple_exit_enabled: true,
+            exit_grace_sec: 5,
+            partial_stop_enabled: true,
+            trailing_enabled: false,
+            ceiling_tp_price: dec!(0.98),
+            ..ExitConfig::default()
+        },
+        ..PositionConfig::default()
+    };
+    let mut pm = PositionManager::new(cfg);
+    let acct = default_account_id();
+    pm.set_account_equity(&acct, dec!(1000));
+    let mut holder_map = HashMap::new();
+    holder_map.insert("test_strat".to_string(), dec!(60));
+    pm.set_holder_stop_overrides(holder_map);
+
+    let entered_ms = 1_000_000i64;
+    let expires_ms = entered_ms + 240_000;
+    let open_filled = |pm: &mut PositionManager,
+                       asset: &str,
+                       tok: &str,
+                       cond: &str,
+                       px: Decimal,
+                       shares: Decimal|
+     -> String {
+        let p = pm.open(
+            OpenParams {
+                strategy: "test_strat".into(),
+                asset: asset.to_string(),
+                direction: SignalDirection::Up,
+                token_id: tok.into(),
+                condition_id: cond.into(),
+                account_id: acct.clone(),
+                venue: "polymarket".into(),
+                partner_token_id: String::new(),
+                entry_price: px,
+                expires_at_ms: expires_ms,
+                was_maker: true,
+                target_exit_price: None,
+                round_duration_sec: 300,
+                round_slot: SLOT,
+            },
+            entered_ms,
+        );
+        pm.apply_entry_fill(&p.id, shares, px, Decimal::ZERO, OrderRole::Maker);
+        p.id
+    };
+
+    // 1. Small position ($20 = 2% equity): stays atomic at +40% upside (no partial TP).
+    let small_id = open_filled(
+        &mut pm,
+        "BTC",
+        "tok-small",
+        "cond-small",
+        dec!(0.50),
+        dec!(40),
+    );
+    let small_book = |t: &str| {
+        (t == "tok-small").then(|| {
+            BookView::from_snapshot(&OrderbookSnapshot::from_levels(
+                t.to_string(),
+                vec![(dec!(0.78), dec!(500))],
+                vec![(dec!(0.79), dec!(500))],
+                entered_ms + 20_000,
+            ))
+        })
+    };
+    assert!(
+        pm.check_exits(&small_book, entered_ms + 20_000).is_empty(),
+        "small position ($20) must not emit partial TP"
+    );
+    let _ = pm.close(
+        &small_id,
+        dec!(0.78),
+        ExitReason::TakeProfit,
+        true,
+        entered_ms + 21_000,
+        "test",
+    );
+
+    // 2. SuperHeavy position ($200 = 20% equity, 400 shares at 0.50): emits T1 partial TP at 0.65 (30% upside),
+    //    then T2 at 0.78 (55% upside, ratcheting stop floor to breakeven 0.50!), then breaches breakeven floor!
+    let heavy_id = open_filled(
+        &mut pm,
+        "BTC",
+        "tok-heavy",
+        "cond-heavy",
+        dec!(0.50),
+        dec!(400),
+    );
+    assert_eq!(
+        PositionScaleTier::classify(dec!(200), dec!(400), dec!(1000)),
+        PositionScaleTier::SuperHeavy
+    );
+
+    let book_at = |px: Decimal, ts: i64| {
+        move |t: &str| {
+            (t == "tok-heavy").then(|| {
+                BookView::from_snapshot(&OrderbookSnapshot::from_levels(
+                    t.to_string(),
+                    vec![(px, dec!(500))],
+                    vec![(px + dec!(0.01), dec!(500))],
+                    ts,
+                ))
+            })
+        }
+    };
+    // T1: bid 0.65 -> closes 25% = 100 integer shares via 0%-fee Maker.
+    let reqs1 = pm.check_exits(
+        &book_at(dec!(0.65), entered_ms + 15_000),
+        entered_ms + 15_000,
+    );
+    assert_eq!(reqs1.len(), 1);
+    assert_eq!(reqs1[0].reason, ExitReason::TakeProfit);
+    assert!(reqs1[0].use_maker);
+    assert_eq!(reqs1[0].close_shares, Some(dec!(100)));
+    assert!(pm.has_partial_stop_fired(&heavy_id));
+
+    // T2: bid 0.78 -> closes 33% of remaining and raises stop floor to breakeven (0.50).
+    let reqs2 = pm.check_exits(
+        &book_at(dec!(0.78), entered_ms + 25_000),
+        entered_ms + 25_000,
+    );
+    assert_eq!(reqs2.len(), 1);
+    assert_eq!(reqs2[0].reason, ExitReason::TakeProfit);
+    assert!(reqs2[0].close_shares.is_some());
+
+    // Pullback to 0.49 breaches the ratcheted breakeven stop floor (0.50) -> closes remaining!
+    let reqs3 = pm.check_exits(
+        &book_at(dec!(0.49), entered_ms + 35_000),
+        entered_ms + 35_000,
+    );
+    assert_eq!(reqs3.len(), 1);
+    assert_eq!(reqs3[0].reason, ExitReason::BreakevenLock);
+    assert_eq!(reqs3[0].close_shares, None);
+    let _ = pm.close(
+        &heavy_id,
+        dec!(0.49),
+        ExitReason::BreakevenLock,
+        false,
+        entered_ms + 36_000,
+        "test",
+    );
+
+    // 3. Collective correlated drawdown: 2 sibling UP positions in same round both down -15%
+    //    promote Medium -> Heavy and trigger accelerated Tier-1 partial SL immediately!
+    let _p1 = open_filled(
+        &mut pm,
+        "BTC",
+        "tok-btc-col",
+        "cond-btc-col",
+        dec!(0.80),
+        dec!(50),
+    );
+    let _p2 = open_filled(
+        &mut pm,
+        "ETH",
+        "tok-eth-col",
+        "cond-eth-col",
+        dec!(0.80),
+        dec!(50),
+    );
+    // Both down -15% (0.80 -> 0.68): under collective drawdown stop cap is tightened to 40%,
+    // promoted tier is Heavy (T1 trigger = 30% of 40% = -12%), so BOTH emit T1 partial SL!
+    let col_books = |t: &str| {
+        if t == "tok-btc-col" || t == "tok-eth-col" {
+            Some(BookView::from_snapshot(&OrderbookSnapshot::from_levels(
+                t.to_string(),
+                vec![(dec!(0.68), dec!(500))],
+                vec![(dec!(0.69), dec!(500))],
+                entered_ms + 20_000,
+            )))
+        } else {
+            None
+        }
+    };
+    let col_reqs = pm.check_exits(&col_books, entered_ms + 20_000);
+    assert_eq!(
+        col_reqs.len(),
+        2,
+        "both correlated losing siblings must trigger accelerated Tier-1 partial SL: {col_reqs:?}"
+    );
+    for r in &col_reqs {
+        assert_eq!(r.reason, ExitReason::StopLoss);
+        assert!(
+            r.close_shares
+                .is_some_and(|s| s >= dec!(5) && s < dec!(50) && s.fract().is_zero()),
+            "partial SL tranche must be an integer >= 5 shares: {r:?}"
+        );
+    }
+
+    // 4. Verify depth-aware entry & exit batch integer invariants across scales.
+    let e_batches = plan_entry_batches(dec!(240), dec!(0.80), dec!(1000), Some(dec!(180)), dec!(5));
+    assert!(e_batches.len() >= 4);
+    assert_eq!(e_batches.iter().copied().sum::<Decimal>(), dec!(240));
+    assert!(
+        e_batches
+            .iter()
+            .all(|b| b.fract().is_zero() && *b >= dec!(5))
+    );
+
+    let x_batch = plan_exit_sell_batch(dec!(200), dec!(0.75), dec!(120), dec!(5));
+    assert_eq!(x_batch, dec!(54)); // floor(120 * 0.45) = 54
+}

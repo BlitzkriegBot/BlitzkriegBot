@@ -3,7 +3,7 @@
   "version": "0.1.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "5654dbac013c1297aef54a8f35d93d1e8a9b4ae191b4a1b1f458a8274cd03f6e",
+  "sha256": "966acc1992263acee6cf3a56846544d92139e9533fb1c418aadc957f574ebf86",
   "author": "BlitzkriegBot",
   "description": "SOL/XRP Late-Window Confirmed Drift Taker: immediate taker fill at best_ask on strong SOL/XRP spot drift (tl 20-130s, sop >= 15 bps, d30 >= 1 bps, ba 0.80-0.94).",
   "holds_to_settlement": true,
@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,SOL,XRP"
+      "default": "SOL,XRP,ETH,BNB"
     },
     "min_tl": {
       "type": "int",
@@ -26,25 +26,25 @@
     },
     "max_tl": {
       "type": "int",
-      "default": "90",
+      "default": "110",
       "min": "30",
       "max": "290"
     },
     "min_sop": {
       "type": "decimal",
-      "default": "8.0",
+      "default": "11.0",
       "min": "0.0",
       "max": "80.0"
     },
     "min_d30": {
       "type": "decimal",
-      "default": "0.0",
+      "default": "2.0",
       "min": "-999.0",
       "max": "50.0"
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "4.5",
+      "default": "5.0",
       "min": "-999.0",
       "max": "30.0"
     },
@@ -68,19 +68,19 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.78",
       "min": "0.05",
       "max": "0.95"
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.92",
+      "default": "0.90",
       "min": "0.10",
       "max": "0.98"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.04",
+      "default": "0.035",
       "min": "0.01",
       "max": "0.15"
     },
@@ -98,25 +98,25 @@
     },
     "thin_min_sop": {
       "type": "decimal",
-      "default": "8.0",
+      "default": "13.0",
       "min": "2.0",
       "max": "80.0"
     },
     "thin_btc_align_bps": {
       "type": "decimal",
-      "default": "6.0",
+      "default": "5.0",
       "min": "-20.0",
       "max": "30.0"
     },
     "thin_px_min": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.78",
       "min": "0.05",
       "max": "0.95"
     },
     "thin_max_tl": {
       "type": "int",
-      "default": "90",
+      "default": "110",
       "min": "20",
       "max": "290"
     },
@@ -128,7 +128,7 @@
     },
     "td_rev_bps": {
       "type": "decimal",
-      "default": "-12.0",
+      "default": "-6.0",
       "min": "-60.0",
       "max": "-5.0"
     },

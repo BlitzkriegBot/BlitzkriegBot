@@ -181,6 +181,7 @@ impl Core {
                     %reason,
                     "spot_panic_halt: cancelled resting opening BUY orders"
                 );
+                self.clear_pending_entry_batches();
             }
         }
         self.run_post_fill_toxicity_watch(now_ms);
@@ -546,6 +547,7 @@ impl Core {
         // where the clock moves without data events (the replay tail keeps
         // reporting legs after the last event). A no-op when no leg waits.
         self.drain_inflight_takers(now_ms);
+        self.drain_pending_entry_batches(now_ms);
         // Evict stale expired-round orderbooks (> 2h idle, no open position or
         // live order) and closed-position wick warning stamps so 7x24 runs on
         // 2H2G hosts keep bounded RSS. O(1) fast-path when below threshold.

@@ -319,6 +319,7 @@ impl Core {
     /// Verbatim from the loop it replaces (pure code motion, #963).
     pub(crate) fn submit_exit_jobs(&mut self, jobs: Vec<ExitJob>, now_ms: i64) {
         for job in jobs {
+            self.abort_pending_entry_batches_for_token(&job.token);
             let already_live = self
                 .ome
                 .live_for(&job.token, Side::Sell)
@@ -696,6 +697,55 @@ impl Core {
                 // resting `exit-hedge-maker:` order before executing a direct
                 // SELL so no orphaned opposite-leg buy fills afterwards.
                 let _ = self.cancel_resting_hedge_exit_makers_for_job(&job, now_ms);
+            }
+            // Depth-aware batched scale-out for large direct SELLs: when the
+            // remaining exit size exceeds 45% of live bid depth above
+            // `stub_bid_floor`, cap this tick's direct SELL batch so large
+            // positions unload progressively without sweeping a thin bid book
+            // in one catastrophic impact candle.
+            let is_atomic_arb_or_pair = job.strategy == "cross_venue_arb"
+                || job.strategy.starts_with("pair_")
+                || crate::position::is_hedge_strategy(&job.strategy)
+                || self
+                    .engine
+                    .as_ref()
+                    .is_some_and(|e| e.strategy_atomic_batch(&job.strategy));
+            if crate::exit_policy::tiered_scale_exec_enabled()
+                && !is_atomic_arb_or_pair
+                && direct_sell_size >= crate::exit_policy::EXIT_BATCH_MIN_SHARES
+                && let Some(book) = self.books.get(&job.token)
+            {
+                let avail_bid_depth: Decimal = book
+                    .bids
+                    .iter()
+                    .filter(|(p, s)| *p >= stub_bid_floor && *s > Decimal::ZERO)
+                    .map(|(_, s)| *s)
+                    .sum();
+                let min_shares = self
+                    .config
+                    .account_min_shares
+                    .get(job.account_id.as_str())
+                    .copied()
+                    .unwrap_or(self.config.min_shares)
+                    .max(Decimal::ONE);
+                let batched = crate::exit_policy::plan_exit_sell_batch(
+                    direct_sell_size,
+                    price,
+                    avail_bid_depth,
+                    min_shares,
+                );
+                if batched < direct_sell_size {
+                    tracing::info!(
+                        target: "exit",
+                        position_id = %job.position_id,
+                        token = %job.token,
+                        requested_shares = %direct_sell_size,
+                        batch_shares = %batched,
+                        avail_bid_depth = %avail_bid_depth,
+                        "depth-aware batched scale-out capped direct SELL slice"
+                    );
+                    direct_sell_size = batched;
+                }
             }
             let exit_maker_timeout_ms = exit_cfg.exit_maker_timeout_ms;
             let audit_intent_id = job.internal_key.clone();

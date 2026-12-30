@@ -223,6 +223,10 @@ pub struct Core {
     /// instead of being re-quoted.
     hedge_stop_maker_started:
         std::collections::HashMap<String, risk_admission::HedgeStopMakerStart>,
+    /// Bounded queue of follow-up integer-share entry batches for large orders
+    /// split by depth-aware scale-in planning (drained on virtual `tick`).
+    pending_entry_batches:
+        std::collections::VecDeque<risk_admission::batched_exec::PendingEntryBatch>,
     /// Entry-rejection tuples already logged (same 2026-11-08 find, entry
     /// side): while a gate holds (loss breaker, capacity, …) the strategy
     /// re-emits candidates every tick and the identical INFO line ran at

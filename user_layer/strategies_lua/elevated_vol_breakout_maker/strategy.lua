@@ -205,7 +205,11 @@ end
 
 local function record_spot(asset, now_ms)
     if asset == nil or bk.spot == nil or now_ms <= 0 then return nil end
-    local sp = tonumber(bk.spot(asset))
+    local raw = bk.spot(asset .. ":RAW")
+    local sp = raw ~= nil and tonumber(raw) or nil
+    if sp == nil or sp <= 0 then
+        sp = tonumber(bk.spot(asset))
+    end
     if sp == nil or sp <= 0 then return nil end
     if open_spot[asset] == nil then open_spot[asset] = sp end
     local h = spot_hist[asset]

@@ -306,12 +306,17 @@ pub fn classify_strategy(strategy: &str) -> StrategyArchetype {
         "early_impulse_5m_taker" | "btc_vol_breakout_5m_taker" | "mid_band_impulse_5m_taker" => {
             StrategyArchetype::PrimaryBreakoutTaker
         }
-        "thin_book_spread_5m_maker" => StrategyArchetype::ThinBookMaker,
-        "mid_reversion_5m_taker" | "reversion_fade_5m_maker" => StrategyArchetype::Contrarian,
-        "sol_xrp_late_confirm_taker" => StrategyArchetype::LateConfirmTaker,
-        "elevated_vol_breakout_maker" | "mined_panic_flight_winner_g1_1" => {
-            StrategyArchetype::DefensiveMaker
+        "thin_book_spread_5m_maker" | "hype_bnb_late_anchor_5m_maker" => {
+            StrategyArchetype::ThinBookMaker
         }
+        "mid_reversion_5m_taker"
+        | "chop_reclaim_5m_maker"
+        | "volatile_shock_fade_5m_maker"
+        | "reversion_fade_5m_maker" => StrategyArchetype::Contrarian,
+        "sol_xrp_late_confirm_taker" => StrategyArchetype::LateConfirmTaker,
+        "elevated_vol_breakout_maker"
+        | "elevated_mid_surge_5m_maker"
+        | "mined_panic_flight_winner_g1_1" => StrategyArchetype::DefensiveMaker,
         _ if strategy.ends_with("_maker")
             || strategy.ends_with("_taker")
             || strategy.starts_with("mined_") =>

@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "2e4629a2716ab405db00d62bba3167107beafe8f7332624d33c17d72b5ae1722",
+  "sha256": "7304e290d4aa823f51dacdea2d7e1be24441e9fd978008dc3f550a1ce9881047",
   "author": "BlitzkriegBot",
   "description": "Volatile-Regime Shock-Fade 5m Maker: 0%-fee inside-spread passive Maker buying dislocated pullback rebounds in non-trending high-MAD Volatile books (tl 35-230s, px 0.35-0.78, mad >= 0.014, |eff| < 0.55) with -6 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,

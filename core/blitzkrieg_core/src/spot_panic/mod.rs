@@ -53,9 +53,10 @@ pub use high_conviction::{
 pub use pattern::{MarketPattern, MarketPatternMetrics, MarketPatternSnapshot};
 pub use policy::{
     HIGH_VOL_ALLOWED_STRATEGIES, HIGH_VOL_WEIGHT_CAP, PATTERN_POLICY, PatternPolicySpec,
-    STRATEGY_ROUTE_PROFILES, StrategyRouteProfile, evaluate_v3_route_admission, pattern_policy_for,
-    pattern_size_weight, strategy_allowed_for_asset_state, strategy_allowed_in_macro,
-    strategy_allowed_in_pattern, strategy_allowed_in_token_regime, strategy_route_profile,
+    STRATEGY_ROUTE_PROFILES, StrategyRouteProfile, evaluate_v3_route_admission,
+    is_permanently_excluded_strategy, pattern_policy_for, pattern_size_weight,
+    strategy_allowed_for_asset_state, strategy_allowed_in_macro, strategy_allowed_in_pattern,
+    strategy_allowed_in_token_regime, strategy_route_profile,
 };
 
 pub const DEFAULT_ANCHOR_ASSET: &str = "BTC";
@@ -845,7 +846,7 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Static universe of the 12 active repository strategies managed by Smart Routing v3.
+    /// Static universe of the 14 active repository strategies managed by Smart Routing v3.
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
         "early_impulse_5m_taker",
         "mid_band_impulse_5m_taker",
@@ -854,9 +855,11 @@ impl SpotPanicGuard {
         "calm_drift_anchor_5m_maker",
         "trend_pullback_5m_maker",
         "sol_xrp_late_confirm_taker",
+        "hype_bnb_late_anchor_5m_maker",
         "elevated_vol_breakout_maker",
         "elevated_mid_surge_5m_maker",
         "mined_panic_flight_winner_g1_1",
+        "volatile_shock_fade_5m_maker",
         "mid_reversion_5m_taker",
         "chop_reclaim_5m_maker",
     ];
@@ -2145,7 +2148,9 @@ impl SpotPanicGuard {
     }
 
     fn is_high_vol_specialist(strategy: &str) -> bool {
-        strategy.starts_with("elevated_") || strategy.starts_with("panic_")
+        policy::strategy_route_profile(strategy).is_some_and(|p| p.allow_in_elevated)
+            || strategy.starts_with("elevated_")
+            || strategy.starts_with("panic_")
     }
 
     /// Returns `Some(reason)` when an opening BUY price exceeds the high-vol

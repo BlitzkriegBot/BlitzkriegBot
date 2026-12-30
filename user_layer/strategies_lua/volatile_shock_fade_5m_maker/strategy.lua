@@ -1,6 +1,6 @@
 -- volatile_shock_fade_5m_maker — Non-trending Volatile-Regime Shock-Fade 5m Maker.
--- Fills the MarketRegime::Volatile blind spot (token 120s MAD >= 0.015 ticks, |eff| < 0.50,
--- OR high 180s spot range v3 >= 22 bps) using 0%-fee passive inside-spread Maker BUY quotes
+-- Fills the MarketRegime::Volatile blind spot (token 120s MAD >= 0.014 ticks, |eff| < 0.55,
+-- with 180s spot range v3 in 18..320 bps) using 0%-fee passive inside-spread Maker BUY quotes
 -- after short-term book/spot dislocation rebounds, with strike-anchored thesis-death exits.
 
 -- BEGIN common/decimal.lua
@@ -372,7 +372,7 @@ function bk_evaluate()
     end
 
     local params = bk.params() or {}
-    local assets_csv = str_param(params, "assets", "ALL")
+    local assets_csv = str_param(params, "assets", "BTC,ETH,SOL,XRP,DOGE")
     local min_tl = int_param_num(params, "min_tl", 35)
     local max_tl = int_param_num(params, "max_tl", 230)
     local min_v3 = num_param(params, "min_v3", 18.0)
@@ -380,8 +380,8 @@ function bk_evaluate()
     local min_tok_mad = num_param(params, "min_tok_mad", 0.014)
     local max_abs_eff = num_param(params, "max_abs_eff", 0.55)
     local min_book_samples = int_param_num(params, "min_book_samples", 4)
-    local min_pullback = num_param(params, "min_pullback", 0.03)
-    local min_r5_rebound = num_param(params, "min_r5_rebound", 0.5)
+    local min_pullback = num_param(params, "min_pullback", 0.04)
+    local min_r5_rebound = num_param(params, "min_r5_rebound", 1.0)
     local min_sop_floor = num_param(params, "min_sop_floor", -8.0)
     local px_min = num_param(params, "px_min", 0.35)
     local px_max = num_param(params, "px_max", 0.78)

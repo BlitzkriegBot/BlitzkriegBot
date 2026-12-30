@@ -259,10 +259,12 @@ impl Core {
         let engine = self.engine.as_mut().expect("engine present");
         // Event-driven live evaluation: the inputs this real evaluation sees
         // (read after the pushes, before Lua — placements this cycle makes
-        // bump the epoch and so force one more real evaluation).
-        self.fast_path.live_eval_fingerprint = engine.inputs_fingerprint();
-        self.fast_path.live_next_stale_ms = engine.next_book_stale_ms(now_ms).unwrap_or(i64::MAX);
+        // bump the epoch and so force one more real evaluation). Replay mode
+        // never engages `live_event_eval_engaged()`, so skip the full book scan.
         if !replay_sched {
+            self.fast_path.live_eval_fingerprint = engine.inputs_fingerprint();
+            self.fast_path.live_next_stale_ms =
+                engine.next_book_stale_ms(now_ms).unwrap_or(i64::MAX);
             self.fast_path.fast_last_eval_ms = now_ms;
         }
         self.stats.lua_evaluations += 1;

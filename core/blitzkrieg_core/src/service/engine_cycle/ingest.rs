@@ -3,21 +3,30 @@
 
 use super::*;
 
-fn book_top_from_levels(
+fn book_summary_from_levels(
     bids: &[(Decimal, Decimal)],
     asks: &[(Decimal, Decimal)],
-) -> Option<(Decimal, Decimal)> {
-    let best_bid = bids
-        .iter()
-        .map(|(p, _)| *p)
-        .filter(|p| *p > Decimal::ZERO)
-        .max()?;
-    let best_ask = asks
-        .iter()
-        .map(|(p, _)| *p)
-        .filter(|p| *p > Decimal::ZERO)
-        .min()?;
-    Some((best_bid, best_ask))
+) -> (Decimal, Decimal, Option<Decimal>) {
+    let mut best_bid = Decimal::ZERO;
+    let mut top3_bid_depth = Decimal::ZERO;
+    for (idx, (p, sz)) in bids.iter().enumerate() {
+        if *p > best_bid {
+            best_bid = *p;
+        }
+        if idx < 3 {
+            top3_bid_depth += *sz;
+        }
+    }
+    let mut best_ask: Option<Decimal> = None;
+    for (p, _) in asks {
+        if *p > Decimal::ZERO {
+            best_ask = Some(match best_ask {
+                Some(cur) => cur.min(*p),
+                None => *p,
+            });
+        }
+    }
+    (best_bid, top3_bid_depth, best_ask)
 }
 
 impl Core {
@@ -423,9 +432,16 @@ impl Core {
                 asks,
                 now_ms: event_ms,
             } => {
-                self.spot_panic_guard
-                    .on_book_bids(token_id, bids, *event_ms);
-                if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
+                let (best_bid, top3_bid_depth, best_ask) = book_summary_from_levels(bids, asks);
+                self.spot_panic_guard.on_book_bid_summary(
+                    token_id,
+                    best_bid,
+                    top3_bid_depth,
+                    *event_ms,
+                );
+                if best_bid > Decimal::ZERO
+                    && let Some(best_ask) = best_ask
+                {
                     let mid = (best_bid + best_ask) / Decimal::TWO;
                     self.observe_token_regime(token_id, mid, *event_ms);
                     let asset = self
@@ -459,9 +475,16 @@ impl Core {
                 now_ms: event_ms,
             } => {
                 for (token_id, bids, asks) in books {
-                    self.spot_panic_guard
-                        .on_book_bids(token_id, bids, *event_ms);
-                    if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
+                    let (best_bid, top3_bid_depth, best_ask) = book_summary_from_levels(bids, asks);
+                    self.spot_panic_guard.on_book_bid_summary(
+                        token_id,
+                        best_bid,
+                        top3_bid_depth,
+                        *event_ms,
+                    );
+                    if best_bid > Decimal::ZERO
+                        && let Some(best_ask) = best_ask
+                    {
                         let mid = (best_bid + best_ask) / Decimal::TWO;
                         self.observe_token_regime(token_id, mid, *event_ms);
                         let asset = self
@@ -977,8 +1000,12 @@ impl Core {
         // 镜像（exit/mark 路径）：与 Batch 事件同语义 —— 每本 received_ms
         // 统一为批次时间戳。
         for (token_id, bids, asks) in &books {
-            self.spot_panic_guard.on_book_bids(token_id, bids, ts_ms);
-            if let Some((best_bid, best_ask)) = book_top_from_levels(bids, asks) {
+            let (best_bid, top3_bid_depth, best_ask) = book_summary_from_levels(bids, asks);
+            self.spot_panic_guard
+                .on_book_bid_summary(token_id, best_bid, top3_bid_depth, ts_ms);
+            if best_bid > Decimal::ZERO
+                && let Some(best_ask) = best_ask
+            {
                 let mid = (best_bid + best_ask) / Decimal::TWO;
                 self.observe_token_regime(token_id, mid, ts_ms);
                 let asset = self

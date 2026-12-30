@@ -477,7 +477,7 @@ struct BidDepthState {
 }
 
 #[derive(Debug, Clone)]
-struct RoundSpotAnchor {
+pub(super) struct RoundSpotAnchor {
     open_price: f64,
     last_sign: i8,
     flips: u32,
@@ -507,6 +507,7 @@ impl MicroVolTier {
 #[derive(Debug, Clone)]
 pub struct SpotPanicGuard {
     cfg: SpotPanicConfig,
+    anchor_asset_upper: String,
     /// 500ms-bucketed `(ts_ms, low, high)` samples for 1m anchor window (max 120 entries).
     fast_samples: VecDeque<(i64, Decimal, Decimal)>,
     /// 1-minute downsampled `(ts_ms, low, high)` samples for 15m/1h/24h anchor windows (max 1500 entries).
@@ -520,8 +521,8 @@ pub struct SpotPanicGuard {
     /// Per-asset 1s-bucketed `(ts_ms, price)` samples over 320s for causal 10s/30s/180s
     /// micro-volatility and momentum routing.
     asset_micro_samples: HashMap<String, VecDeque<(i64, f64)>>,
-    /// Per-`(asset, round_dur_sec, slot_idx)` causal round-open spot anchor & whipsaw flip counter.
-    round_spot_anchors: HashMap<(String, i64, i64), RoundSpotAnchor>,
+    /// Per-asset `(round_dur_sec, slot_idx)` causal round-open spot anchor & whipsaw flip counter.
+    round_spot_anchors: HashMap<String, HashMap<(i64, i64), RoundSpotAnchor>>,
     /// Per-asset 1m shock cooldown expiry timestamp (`until_ms`).
     asset_spike_until_ms: HashMap<String, i64>,
     /// Per-token recent bid-depth tracker (bounded to MAX_TRACKED_TOKENS).
@@ -549,6 +550,10 @@ pub struct SpotPanicGuard {
     /// When `Some`, [`Self::active_strategy_pool`] returns this list instead of
     /// the static fallback [`Self::CANONICAL_MANAGED_STRATEGIES`].
     registered_strategies: Option<Vec<String>>,
+    /// Dirty flag + exact next-change timestamp allowing `tick(now_ms)` to skip
+    /// redundant rescans in O(1) when no sample/timer/window boundary has changed.
+    tick_dirty: bool,
+    next_tick_change_ms: i64,
 }
 
 impl Default for SpotPanicGuard {
@@ -560,8 +565,10 @@ impl Default for SpotPanicGuard {
 impl SpotPanicGuard {
     pub fn new(cfg: SpotPanicConfig) -> Self {
         let auto_route = cfg.auto_route;
+        let anchor_asset_upper = cfg.anchor_asset.trim().to_ascii_uppercase();
         Self {
             cfg,
+            anchor_asset_upper,
             fast_samples: VecDeque::with_capacity(MAX_FAST_SAMPLES),
             slow_samples: VecDeque::with_capacity(64),
             last_spot_price: None,
@@ -589,6 +596,8 @@ impl SpotPanicGuard {
             liquidity_cliff: LiquidityCliffGuard::default(),
             pattern_state: pattern::PatternState::new(),
             registered_strategies: None,
+            tick_dirty: true,
+            next_tick_change_ms: 0,
         }
     }
 
@@ -649,6 +658,7 @@ impl SpotPanicGuard {
 
     pub fn set_auto_route(&mut self, enabled: bool) {
         self.auto_route = enabled;
+        self.tick_dirty = true;
     }
 
     pub fn is_unsure(&self) -> bool {
@@ -775,6 +785,7 @@ impl SpotPanicGuard {
 
     /// Explicitly transition the classifier into fail-closed `Unsure` state.
     pub fn enter_unsure(&mut self, reason: String, now_ms: i64) {
+        self.tick_dirty = true;
         self.last_reason = reason.clone();
         if self.level != SpotPanicLevel::Unsure {
             self.drain_pending = true;
@@ -876,19 +887,30 @@ impl SpotPanicGuard {
         Self::CANONICAL_MANAGED_STRATEGIES.contains(&strategy)
     }
 
-    /// Realized 3-minute spot range (high-low / low, in bps) for `asset`,
-    /// matching the exact 180s volatility horizon used by canonical 5m makers.
-    pub fn micro_vol_180s_bps(&self, asset: &str, now_ms: i64) -> f64 {
-        let key = asset.trim().to_ascii_uppercase();
-        let Some(ring) = self.asset_micro_samples.get(&key) else {
+    pub(super) fn round_anchor(
+        &self,
+        asset_key: &str,
+        dur_sec: i64,
+        slot_idx: i64,
+    ) -> Option<&RoundSpotAnchor> {
+        self.round_spot_anchors
+            .get(asset_key)
+            .and_then(|m| m.get(&(dur_sec, slot_idx)))
+    }
+
+    pub(super) fn micro_vol_180s_bps_key(&self, key: &str, now_ms: i64) -> f64 {
+        let Some(ring) = self.asset_micro_samples.get(key) else {
             return 0.0;
         };
         let cutoff = now_ms.saturating_sub(WINDOW_3M_MS);
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
         let mut count = 0usize;
-        for &(ts, px) in ring {
-            if ts >= cutoff && px > 0.0 {
+        for &(ts, px) in ring.iter().rev() {
+            if ts < cutoff {
+                break;
+            }
+            if px > 0.0 {
                 lo = lo.min(px);
                 hi = hi.max(px);
                 count += 1;
@@ -901,13 +923,20 @@ impl SpotPanicGuard {
         }
     }
 
+    /// Realized 3-minute spot range (high-low / low, in bps) for `asset`,
+    /// matching the exact 180s volatility horizon used by canonical 5m makers.
+    pub fn micro_vol_180s_bps(&self, asset: &str, now_ms: i64) -> f64 {
+        let key = asset.trim().to_ascii_uppercase();
+        self.micro_vol_180s_bps_key(&key, now_ms)
+    }
+
     /// Cross-asset realized 3-minute micro-volatility (maximum active 180s range
     /// in bps across monitored assets so single-asset vol expansion activates
     /// the calibrated Elevated/Panic maker pool promptly).
     pub fn cross_asset_micro_vol_180s_bps(&self, now_ms: i64) -> f64 {
         let mut max_vol = 0.0f64;
         for asset in self.asset_micro_samples.keys() {
-            let v = self.micro_vol_180s_bps(asset, now_ms);
+            let v = self.micro_vol_180s_bps_key(asset, now_ms);
             if v > max_vol {
                 max_vol = v;
             }
@@ -965,11 +994,13 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Signed underlying spot return (in bps) for `asset` over `window_ms`.
-    /// Requires at least 3 samples in the window to filter single-tick glitches.
-    pub fn spot_return_bps(&self, asset: &str, window_ms: i64, now_ms: i64) -> Option<f64> {
-        let key = asset.trim().to_ascii_uppercase();
-        let ring = self.asset_micro_samples.get(&key)?;
+    pub(super) fn spot_return_bps_key(
+        &self,
+        key: &str,
+        window_ms: i64,
+        now_ms: i64,
+    ) -> Option<f64> {
+        let ring = self.asset_micro_samples.get(key)?;
         if ring.len() < 3 {
             return None;
         }
@@ -978,14 +1009,18 @@ impl SpotPanicGuard {
             return None;
         }
         let cutoff = now_ms.saturating_sub(window_ms);
+        let start = ring.partition_point(|&(ts, _)| ts < cutoff);
         let mut ref_px = None;
         let mut count = 0usize;
-        for &(ts, px) in ring {
+        for &(ts, px) in ring.iter().skip(start) {
             if ts >= cutoff && px > 0.0 {
                 if ref_px.is_none() {
                     ref_px = Some(px);
                 }
                 count += 1;
+                if count >= 2 {
+                    break;
+                }
             }
         }
         if count < 2 {
@@ -993,6 +1028,13 @@ impl SpotPanicGuard {
         }
         let base = ref_px?;
         Some(((last_px - base) / base) * 10_000.0)
+    }
+
+    /// Signed underlying spot return (in bps) for `asset` over `window_ms`.
+    /// Requires at least 3 samples in the window to filter single-tick glitches.
+    pub fn spot_return_bps(&self, asset: &str, window_ms: i64, now_ms: i64) -> Option<f64> {
+        let key = asset.trim().to_ascii_uppercase();
+        self.spot_return_bps_key(&key, window_ms, now_ms)
     }
 
     /// Causal drawdown from the token's observed round-high peak `best_bid`.
@@ -1021,6 +1063,40 @@ impl SpotPanicGuard {
         (dur_sec, slot_idx)
     }
 
+    pub(super) fn cross_asset_consensus_both(
+        &self,
+        round_slot: i64,
+        round_dur_sec: i64,
+        now_ms: i64,
+    ) -> (usize, usize, usize) {
+        let (dur_sec, slot_idx) = Self::normalize_slot_idx(round_slot, round_dur_sec, now_ms);
+        let mut up_aligned = 0usize;
+        let mut dn_aligned = 0usize;
+        let mut tracked = 0usize;
+        for (asset, ring) in &self.asset_micro_samples {
+            let Some(&(last_ts, last_px)) = ring.back() else {
+                continue;
+            };
+            if last_px <= 0.0 || now_ms.saturating_sub(last_ts) > 30_000 {
+                continue;
+            }
+            let Some(anchor) = self.round_anchor(asset, dur_sec, slot_idx) else {
+                continue;
+            };
+            if anchor.open_price <= 0.0 {
+                continue;
+            }
+            tracked += 1;
+            let diff_bps = ((last_px - anchor.open_price) / anchor.open_price) * 10_000.0;
+            if diff_bps >= SMART_ROUTE_SIGN_DEADBAND_BPS {
+                up_aligned += 1;
+            } else if -diff_bps >= SMART_ROUTE_SIGN_DEADBAND_BPS {
+                dn_aligned += 1;
+            }
+        }
+        (up_aligned, dn_aligned, tracked)
+    }
+
     /// Counts `(aligned_assets, tracked_assets)` among monitored crypto spot feeds
     /// whose live spot has moved at least `2 bps` in `is_up`'s direction vs round open.
     pub fn cross_asset_consensus(
@@ -1030,34 +1106,13 @@ impl SpotPanicGuard {
         round_dur_sec: i64,
         now_ms: i64,
     ) -> (usize, usize) {
-        let (dur_sec, slot_idx) = Self::normalize_slot_idx(round_slot, round_dur_sec, now_ms);
-        let dir_sign = if is_up { 1.0 } else { -1.0 };
-        let mut aligned = 0usize;
-        let mut tracked = 0usize;
-        for (asset, ring) in &self.asset_micro_samples {
-            let Some(&(last_ts, last_px)) = ring.back() else {
-                continue;
-            };
-            if last_px <= 0.0 || now_ms.saturating_sub(last_ts) > 30_000 {
-                continue;
-            }
-            let Some(anchor) = self
-                .round_spot_anchors
-                .get(&(asset.clone(), dur_sec, slot_idx))
-            else {
-                continue;
-            };
-            if anchor.open_price <= 0.0 {
-                continue;
-            }
-            tracked += 1;
-            let diff_bps =
-                ((last_px - anchor.open_price) / anchor.open_price) * 10_000.0 * dir_sign;
-            if diff_bps >= SMART_ROUTE_SIGN_DEADBAND_BPS {
-                aligned += 1;
-            }
+        let (up_aligned, dn_aligned, tracked) =
+            self.cross_asset_consensus_both(round_slot, round_dur_sec, now_ms);
+        if is_up {
+            (up_aligned, tracked)
+        } else {
+            (dn_aligned, tracked)
         }
-        (aligned, tracked)
     }
 
     /// Returns signed spot displacement (in bps) AGAINST `held_is_up` vs round
@@ -1086,10 +1141,7 @@ impl SpotPanicGuard {
             if last_px <= 0.0 || now_ms.saturating_sub(last_ts) > 30_000 {
                 continue;
             }
-            let Some(anchor) = self
-                .round_spot_anchors
-                .get(&(asset.clone(), dur_sec, slot_idx))
-            else {
+            let Some(anchor) = self.round_anchor(asset, dur_sec, slot_idx) else {
                 continue;
             };
             if anchor.open_price <= 0.0 {
@@ -1112,8 +1164,7 @@ impl SpotPanicGuard {
     ) -> u32 {
         let key = asset.trim().to_ascii_uppercase();
         let (dur_sec, slot_idx) = Self::normalize_slot_idx(round_slot, round_dur_sec, now_ms);
-        self.round_spot_anchors
-            .get(&(key, dur_sec, slot_idx))
+        self.round_anchor(&key, dur_sec, slot_idx)
             .map(|a| a.flips)
             .unwrap_or(0)
     }
@@ -1514,28 +1565,25 @@ impl SpotPanicGuard {
         }
         let mut score: i32 = base;
         if let Some(cur) = self.last_spot_price {
-            let drop = self
-                .max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS)
-                .map_or(Decimal::ZERO, |peak_1m| pct_drop(peak_1m, cur));
-            let rise = self
-                .min_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS)
-                .map_or(Decimal::ZERO, |low_1m| pct_rise(low_1m, cur));
+            let (low_1m, peak_1m) =
+                self.min_max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS);
+            let drop = peak_1m.map_or(Decimal::ZERO, |p| pct_drop(p, cur));
+            let rise = low_1m.map_or(Decimal::ZERO, |l| pct_rise(l, cur));
             let move_1m = drop.max(rise);
-            let pen = (move_1m * dec!(15))
-                .to_string()
-                .parse::<f64>()
-                .unwrap_or(0.0) as i32;
+            let pen = (move_1m * dec!(15)).to_f64().unwrap_or(0.0) as i32;
             score -= pen.clamp(0, 40);
         }
-        let drained = self
-            .bid_depths
-            .values()
-            .filter(|st| {
-                st.drained_at_ms
-                    .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
-            })
-            .count() as i32;
-        score -= (drained * 15).clamp(0, 30);
+        if self.has_any_drained {
+            let drained = self
+                .bid_depths
+                .values()
+                .filter(|st| {
+                    st.drained_at_ms
+                        .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
+                })
+                .count() as i32;
+            score -= (drained * 15).clamp(0, 30);
+        }
         score.clamp(0, 100) as u8
     }
 
@@ -1557,6 +1605,7 @@ impl SpotPanicGuard {
         if !self.cfg.enabled || price <= Decimal::ZERO || now_ms <= 0 {
             return;
         }
+        self.tick_dirty = true;
         self.record_asset_fast_spot(asset, price, now_ms);
         if !asset.eq_ignore_ascii_case(&self.cfg.anchor_asset) {
             return;
@@ -1674,16 +1723,15 @@ impl SpotPanicGuard {
             ring.pop_front();
         }
 
-        let peak = ring
-            .iter()
-            .filter(|(t, _, _)| *t >= cutoff)
-            .map(|(_, _, hi)| *hi)
-            .max();
-        let low = ring
-            .iter()
-            .filter(|(t, _, _)| *t >= cutoff)
-            .map(|(_, lo, _)| *lo)
-            .min();
+        let mut peak: Option<Decimal> = None;
+        let mut low: Option<Decimal> = None;
+        for &(t, lo, hi) in ring.iter().rev() {
+            if t < cutoff {
+                break;
+            }
+            peak = Some(peak.map_or(hi, |m| m.max(hi)));
+            low = Some(low.map_or(lo, |m| m.min(lo)));
+        }
         let drop = peak.map_or(Decimal::ZERO, |p| pct_drop(p, price));
         let rise = low.map_or(Decimal::ZERO, |l| pct_rise(l, price));
 
@@ -1693,10 +1741,15 @@ impl SpotPanicGuard {
             && px_f.is_finite()
             && px_f > 0.0
         {
-            let mring = self
-                .asset_micro_samples
-                .entry(key.clone())
-                .or_insert_with(|| VecDeque::with_capacity(330));
+            let mring = if self.asset_micro_samples.contains_key(&key) {
+                self.asset_micro_samples
+                    .get_mut(&key)
+                    .expect("asset micro samples verified")
+            } else {
+                self.asset_micro_samples
+                    .entry(key.clone())
+                    .or_insert_with(|| VecDeque::with_capacity(330))
+            };
             if let Some(last) = mring.back_mut() {
                 if now_ms >= last.0 {
                     if now_ms.saturating_sub(last.0) < 1_000 {
@@ -1713,36 +1766,18 @@ impl SpotPanicGuard {
                 mring.pop_front();
             }
 
+            let asset_anchors = if self.round_spot_anchors.contains_key(&key) {
+                self.round_spot_anchors
+                    .get_mut(&key)
+                    .expect("round spot anchors verified")
+            } else {
+                self.round_spot_anchors.entry(key.clone()).or_default()
+            };
             for dur_sec in [300i64, 900i64, 3600i64] {
                 let dur_ms = dur_sec * 1_000;
                 let slot_idx = now_ms / dur_ms;
-                let anchor_key = (key.clone(), dur_sec, slot_idx);
-                if !self.round_spot_anchors.contains_key(&anchor_key) {
-                    let asset_entries = self
-                        .round_spot_anchors
-                        .keys()
-                        .filter(|(a, d, _)| a == &key && *d == dur_sec)
-                        .count();
-                    if asset_entries >= MAX_ROUND_ANCHORS_PER_ASSET
-                        && let Some(oldest_k) = self
-                            .round_spot_anchors
-                            .iter()
-                            .filter(|((a, d, _), _)| a == &key && *d == dur_sec)
-                            .min_by_key(|(_, st)| st.last_ts_ms)
-                            .map(|(k, _)| k.clone())
-                    {
-                        self.round_spot_anchors.remove(&oldest_k);
-                    }
-                    self.round_spot_anchors.insert(
-                        anchor_key,
-                        RoundSpotAnchor {
-                            open_price: px_f,
-                            last_sign: 0,
-                            flips: 0,
-                            last_ts_ms: now_ms,
-                        },
-                    );
-                } else if let Some(anchor) = self.round_spot_anchors.get_mut(&anchor_key) {
+                let slot_key = (dur_sec, slot_idx);
+                if let Some(anchor) = asset_anchors.get_mut(&slot_key) {
                     anchor.last_ts_ms = now_ms;
                     if anchor.open_price > 0.0 {
                         let diff_bps = ((px_f - anchor.open_price) / anchor.open_price) * 10_000.0;
@@ -1754,6 +1789,26 @@ impl SpotPanicGuard {
                             anchor.last_sign = sign;
                         }
                     }
+                } else {
+                    let dur_entries = asset_anchors.keys().filter(|(d, _)| *d == dur_sec).count();
+                    if dur_entries >= MAX_ROUND_ANCHORS_PER_ASSET
+                        && let Some(oldest_k) = asset_anchors
+                            .iter()
+                            .filter(|((d, _), _)| *d == dur_sec)
+                            .min_by_key(|(_, st)| st.last_ts_ms)
+                            .map(|(&k, _)| k)
+                    {
+                        asset_anchors.remove(&oldest_k);
+                    }
+                    asset_anchors.insert(
+                        slot_key,
+                        RoundSpotAnchor {
+                            open_price: px_f,
+                            last_sign: 0,
+                            flips: 0,
+                            last_ts_ms: now_ms,
+                        },
+                    );
                 }
             }
 
@@ -1797,6 +1852,7 @@ impl SpotPanicGuard {
         if expires_at_ms <= 0 || token_id.is_empty() {
             return;
         }
+        self.tick_dirty = true;
         if !self.token_expiries.contains_key(token_id)
             && self.token_expiries.len() >= MAX_TRACKED_TOKENS * 2
             && let Some(oldest) = self
@@ -1830,11 +1886,14 @@ impl SpotPanicGuard {
         let mut min_p: Option<Decimal> = None;
         let mut max_p: Option<Decimal> = None;
         let mut count = 0usize;
-        for (t, lo, hi) in &self.fast_samples {
-            if *t >= cutoff && *lo > Decimal::ZERO && *hi > Decimal::ZERO {
+        for &(t, lo, hi) in self.fast_samples.iter().rev() {
+            if t < cutoff {
+                break;
+            }
+            if lo > Decimal::ZERO && hi > Decimal::ZERO {
                 count += 1;
-                min_p = Some(min_p.map_or(*lo, |m| m.min(*lo)));
-                max_p = Some(max_p.map_or(*hi, |m| m.max(*hi)));
+                min_p = Some(min_p.map_or(lo, |m| m.min(lo)));
+                max_p = Some(max_p.map_or(hi, |m| m.max(hi)));
             }
         }
         if count < 2 {
@@ -1860,6 +1919,21 @@ impl SpotPanicGuard {
             .max()
             .unwrap_or(Decimal::ZERO);
         let depth: Decimal = bids.iter().take(3).map(|(_, sz)| *sz).sum();
+        self.on_book_bid_summary(token_id, best_bid, depth, now_ms);
+    }
+
+    /// Zero-scan variant of [`Self::on_book_bids`] for callers that have already
+    /// extracted `(best_bid, top3_bid_depth)` from the L2 snapshot.
+    pub fn on_book_bid_summary(
+        &mut self,
+        token_id: &str,
+        best_bid: Decimal,
+        depth: Decimal,
+        now_ms: i64,
+    ) {
+        if !self.cfg.enabled || now_ms <= 0 {
+            return;
+        }
 
         let drain_ratio_floor = (dec!(100) - self.cfg.bid_drain_pct) / dec!(100);
         let min_baseline = self.cfg.bid_drain_min_baseline;
@@ -1950,6 +2024,7 @@ impl SpotPanicGuard {
         if just_drained {
             entry.drained_at_ms = Some(now_ms);
             self.has_any_drained = true;
+            self.tick_dirty = true;
         } else if entry.peak_depth > Decimal::ZERO && depth >= entry.peak_depth * dec!(0.60) {
             entry.drained_at_ms = None;
         }
@@ -1990,16 +2065,29 @@ impl SpotPanicGuard {
         if now_ms <= 0 {
             return false;
         }
-        let offset_min = crate::risk::trading_window::resolve_tz_offset_min(
-            Some("America/New_York"),
-            -300,
-            now_ms,
-        );
-        let local_min = now_ms.div_euclid(60_000) + i64::from(offset_min);
-        let day_idx = local_min.div_euclid(1440);
-        let minute_of_day = local_min.rem_euclid(1440);
-        let iso_day = ((day_idx + 3).rem_euclid(7) + 1) as u8;
-        (1..=5).contains(&iso_day) && (540..1020).contains(&minute_of_day)
+        let minute_bucket = now_ms.div_euclid(60_000);
+        thread_local! {
+            static US_SESSION_CACHE: std::cell::Cell<(i64, bool)> =
+                const { std::cell::Cell::new((i64::MIN, false)) };
+        }
+        US_SESSION_CACHE.with(|cache| {
+            let (cached_min, cached_active) = cache.get();
+            if cached_min == minute_bucket {
+                return cached_active;
+            }
+            let offset_min = crate::risk::trading_window::resolve_tz_offset_min(
+                Some("America/New_York"),
+                -300,
+                now_ms,
+            );
+            let local_min = minute_bucket + i64::from(offset_min);
+            let day_idx = local_min.div_euclid(1440);
+            let minute_of_day = local_min.rem_euclid(1440);
+            let iso_day = ((day_idx + 3).rem_euclid(7) + 1) as u8;
+            let active = (1..=5).contains(&iso_day) && (540..1020).contains(&minute_of_day);
+            cache.set((minute_bucket, active));
+            active
+        })
     }
 
     fn us_session_floor_applies(&self, now_ms: i64) -> bool {
@@ -2023,12 +2111,10 @@ impl SpotPanicGuard {
             return true;
         };
         let cool_threshold = self.cfg.elevated_1h_move_pct / dec!(2);
-        let drop_ok = self
-            .max_price_since(&self.slow_samples, now_ms - WINDOW_15M_MS)
-            .is_none_or(|peak_15m| pct_drop(peak_15m, cur) < cool_threshold);
-        let rise_ok = self
-            .min_price_since(&self.slow_samples, now_ms - WINDOW_15M_MS)
-            .is_none_or(|low_15m| pct_rise(low_15m, cur) < cool_threshold);
+        let (low_15m, peak_15m) =
+            self.min_max_price_since(&self.slow_samples, now_ms - WINDOW_15M_MS);
+        let drop_ok = peak_15m.is_none_or(|p| pct_drop(p, cur) < cool_threshold);
+        let rise_ok = low_15m.is_none_or(|l| pct_rise(l, cur) < cool_threshold);
         drop_ok && rise_ok
     }
 
@@ -2037,27 +2123,91 @@ impl SpotPanicGuard {
             return false;
         };
         let (eff_1m, eff_1h) = self.effective_elevated_thresholds(now_ms);
-        if let Some(peak_1m) = self.max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS)
-            && pct_drop(peak_1m, cur) >= eff_1m
+        let (low_1m, peak_1m) = self.min_max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS);
+        if peak_1m.is_some_and(|p| pct_drop(p, cur) >= eff_1m)
+            || low_1m.is_some_and(|l| pct_rise(l, cur) >= eff_1m)
         {
             return true;
         }
-        if let Some(low_1m) = self.min_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS)
-            && pct_rise(low_1m, cur) >= eff_1m
+        let (low_1h, peak_1h) = self.min_max_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS);
+        peak_1h.is_some_and(|p| pct_drop(p, cur) >= eff_1h)
+            || low_1h.is_some_and(|l| pct_rise(l, cur) >= eff_1h)
+    }
+
+    fn compute_next_tick_change_ms(&self, now_ms: i64) -> i64 {
+        if self.has_any_drained
+            || self.level == SpotPanicLevel::Unsure
+            || self.pattern_state.pending_candidate.is_some()
+            || self.asset_regimes.values().any(|st| {
+                st.pending_candidate.is_some()
+                    || matches!(st.vol_tier, AssetVolTier::HighVol | AssetVolTier::Shock)
+            })
         {
-            return true;
+            return now_ms;
         }
-        if let Some(peak_1h) = self.max_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS)
-            && pct_drop(peak_1h, cur) >= eff_1h
-        {
-            return true;
+        let mut next = i64::MAX;
+        let bump = |next: &mut i64, ts: i64| {
+            if ts > now_ms {
+                *next = (*next).min(ts);
+            }
+        };
+        if self.last_spot_ts_ms > 0 && self.level != SpotPanicLevel::Panic {
+            bump(
+                &mut next,
+                self.last_spot_ts_ms
+                    .saturating_add(DEFAULT_SPOT_STALE_UNSURE_MS)
+                    .saturating_add(1),
+            );
         }
-        if let Some(low_1h) = self.min_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS)
-            && pct_rise(low_1h, cur) >= eff_1h
-        {
-            return true;
+        bump(&mut next, self.panic_until_ms);
+        bump(&mut next, self.elevated_until_ms);
+        bump(&mut next, self.micro_vol_elevated_until_ms);
+        bump(&mut next, self.pattern_state.hold_until_ms);
+        bump(&mut next, self.pattern_state.cooldown_until_ms);
+        for &until in self.asset_spike_until_ms.values() {
+            bump(&mut next, until);
         }
-        false
+        for st in self.asset_regimes.values() {
+            bump(&mut next, st.vol_hold_until_ms);
+            bump(&mut next, st.hold_until_ms);
+            bump(&mut next, st.cooldown_until_ms);
+        }
+        if self.cfg.us_session_floor_elevated {
+            bump(
+                &mut next,
+                (now_ms.div_euclid(60_000) + 1).saturating_mul(60_000),
+            );
+        }
+        bump(&mut next, (now_ms / 300_000 + 1).saturating_mul(300_000));
+
+        let next_window_expiry_dec =
+            |ring: &VecDeque<(i64, Decimal, Decimal)>, win: i64, next: &mut i64| {
+                let cutoff = now_ms.saturating_sub(win);
+                let idx = ring.partition_point(|&(t, _, _)| t < cutoff);
+                if let Some(&(t, _, _)) = ring.get(idx) {
+                    let exp = t.saturating_add(win).saturating_add(1);
+                    if exp > now_ms {
+                        *next = (*next).min(exp);
+                    }
+                }
+            };
+        next_window_expiry_dec(&self.fast_samples, WINDOW_1M_MS, &mut next);
+        next_window_expiry_dec(&self.slow_samples, WINDOW_15M_MS, &mut next);
+        next_window_expiry_dec(&self.slow_samples, WINDOW_1H_MS, &mut next);
+
+        for ring in self.asset_micro_samples.values() {
+            if let Some(&(last_ts, _)) = ring.back() {
+                bump(&mut next, last_ts.saturating_add(30_000).saturating_add(1));
+            }
+            for win in [45_000i64, WINDOW_1M_MS, WINDOW_3M_MS] {
+                let cutoff = now_ms.saturating_sub(win);
+                let idx = ring.partition_point(|&(t, _)| t < cutoff);
+                if let Some(&(t, _)) = ring.get(idx) {
+                    bump(&mut next, t.saturating_add(win).saturating_add(1));
+                }
+            }
+        }
+        next
     }
 
     /// Periodic clock advance: enforces fail-closed `Unsure` on stale anchor
@@ -2065,6 +2215,12 @@ impl SpotPanicGuard {
     /// volatility-confirmed US-session threshold tightening.
     pub fn tick(&mut self, now_ms: i64) {
         if !self.cfg.enabled || now_ms <= 0 {
+            return;
+        }
+        if !self.tick_dirty && now_ms < self.next_tick_change_ms {
+            for st in self.asset_regimes.values_mut() {
+                st.last_eval_ms = now_ms;
+            }
             return;
         }
         // Fail-closed: if the anchor spot feed was active and has gone silent
@@ -2156,6 +2312,8 @@ impl SpotPanicGuard {
         self.refresh_micro_vol_tier_state(now_ms);
         self.refresh_market_pattern(now_ms);
         self.refresh_asset_regimes(now_ms);
+        self.next_tick_change_ms = self.compute_next_tick_change_ms(now_ms);
+        self.tick_dirty = false;
     }
 
     fn is_high_vol_specialist(strategy: &str) -> bool {
@@ -2426,8 +2584,7 @@ impl SpotPanicGuard {
     fn evaluate_spot_triggers(&mut self, current_price: Decimal, now_ms: i64) {
         let (eff_elev_1m, eff_elev_1h) = self.effective_elevated_thresholds(now_ms);
 
-        let peak_1m = self.max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS);
-        let low_1m = self.min_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS);
+        let (low_1m, peak_1m) = self.min_max_price_since(&self.fast_samples, now_ms - WINDOW_1M_MS);
         let drop_1m = peak_1m.map_or(Decimal::ZERO, |p| pct_drop(p, current_price));
         let rise_1m = low_1m.map_or(Decimal::ZERO, |l| pct_rise(l, current_price));
         if drop_1m >= self.cfg.panic_1m_drop_pct {
@@ -2470,8 +2627,8 @@ impl SpotPanicGuard {
             );
         }
 
-        let peak_15m = self.max_price_since(&self.slow_samples, now_ms - WINDOW_15M_MS);
-        let low_15m = self.min_price_since(&self.slow_samples, now_ms - WINDOW_15M_MS);
+        let (low_15m, peak_15m) =
+            self.min_max_price_since(&self.slow_samples, now_ms - WINDOW_15M_MS);
         let drop_15m = peak_15m.map_or(Decimal::ZERO, |p| pct_drop(p, current_price));
         let rise_15m = low_15m.map_or(Decimal::ZERO, |l| pct_rise(l, current_price));
         if drop_15m >= self.cfg.panic_15m_drop_pct {
@@ -2497,7 +2654,8 @@ impl SpotPanicGuard {
             return;
         }
 
-        if let Some(peak_1h) = self.max_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS) {
+        let (low_1h, peak_1h) = self.min_max_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS);
+        if let Some(peak_1h) = peak_1h {
             let drop_1h = pct_drop(peak_1h, current_price);
             if drop_1h >= self.cfg.panic_1h_drop_pct {
                 self.enter_panic(
@@ -2519,7 +2677,7 @@ impl SpotPanicGuard {
                 );
             }
         }
-        if let Some(low_1h) = self.min_price_since(&self.slow_samples, now_ms - WINDOW_1H_MS) {
+        if let Some(low_1h) = low_1h {
             let rally_1h = pct_rise(low_1h, current_price);
             if rally_1h >= self.cfg.panic_1h_drop_pct {
                 self.enter_panic(
@@ -2542,7 +2700,9 @@ impl SpotPanicGuard {
             }
         }
 
-        if let Some(peak_24h) = self.max_price_since(&self.slow_samples, now_ms - WINDOW_24H_MS) {
+        let (low_24h, peak_24h) =
+            self.min_max_price_since(&self.slow_samples, now_ms - WINDOW_24H_MS);
+        if let Some(peak_24h) = peak_24h {
             let drop_24h = pct_drop(peak_24h, current_price);
             if drop_24h >= self.cfg.panic_24h_drop_pct {
                 self.enter_panic(
@@ -2555,7 +2715,7 @@ impl SpotPanicGuard {
                 return;
             }
         }
-        if let Some(low_24h) = self.min_price_since(&self.slow_samples, now_ms - WINDOW_24H_MS) {
+        if let Some(low_24h) = low_24h {
             let rally_24h = pct_rise(low_24h, current_price);
             if rally_24h >= self.cfg.panic_24h_drop_pct {
                 self.enter_panic(
@@ -2569,26 +2729,21 @@ impl SpotPanicGuard {
         }
     }
 
-    fn max_price_since(
+    fn min_max_price_since(
         &self,
         ring: &VecDeque<(i64, Decimal, Decimal)>,
         since_ms: i64,
-    ) -> Option<Decimal> {
-        ring.iter()
-            .filter(|(t, _, _)| *t >= since_ms)
-            .map(|(_, _, hi)| *hi)
-            .max()
-    }
-
-    fn min_price_since(
-        &self,
-        ring: &VecDeque<(i64, Decimal, Decimal)>,
-        since_ms: i64,
-    ) -> Option<Decimal> {
-        ring.iter()
-            .filter(|(t, _, _)| *t >= since_ms)
-            .map(|(_, lo, _)| *lo)
-            .min()
+    ) -> (Option<Decimal>, Option<Decimal>) {
+        let mut min_p: Option<Decimal> = None;
+        let mut max_p: Option<Decimal> = None;
+        for &(t, lo, hi) in ring.iter().rev() {
+            if t < since_ms {
+                break;
+            }
+            min_p = Some(min_p.map_or(lo, |m| m.min(lo)));
+            max_p = Some(max_p.map_or(hi, |m| m.max(hi)));
+        }
+        (min_p, max_p)
     }
 
     fn enter_panic(&mut self, reason: String, now_ms: i64) {

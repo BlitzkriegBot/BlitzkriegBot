@@ -13,7 +13,7 @@ use crate::spot_panic::SpotPanicLevel;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal_macros::dec;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 const WINDOW_RETENTION_MS: i64 = 320_000;
 const FAST_WINDOW_MS: i64 = 6_000;
@@ -165,12 +165,15 @@ pub struct HedgeRegimeGuard {
     market_shock_until_ms: i64,
     last_spot_ms: i64,
     last_eval_ms: i64,
+    tick_dirty: bool,
+    next_tick_change_ms: i64,
     sync_direction: &'static str,
     sync_count: usize,
     blocked_entries: u64,
     cancelled_resting: u64,
     samples: BTreeMap<String, VecDeque<(i64, f64)>>,
-    book_mids: BTreeMap<String, VecDeque<(i64, f64)>>,
+    book_mids: HashMap<String, VecDeque<(i64, f64)>>,
+    book_mids_next_prune_ms: i64,
     asset_book_shock_until_ms: BTreeMap<String, i64>,
     metrics: BTreeMap<String, AssetWindowMetrics>,
     transitions: Vec<HedgeRegimeTransition>,
@@ -197,12 +200,15 @@ impl HedgeRegimeGuard {
             market_shock_until_ms: 0,
             last_spot_ms: 0,
             last_eval_ms: 0,
+            tick_dirty: true,
+            next_tick_change_ms: 0,
             sync_direction: "neutral",
             sync_count: 0,
             blocked_entries: 0,
             cancelled_resting: 0,
             samples: BTreeMap::new(),
-            book_mids: BTreeMap::new(),
+            book_mids: HashMap::new(),
+            book_mids_next_prune_ms: i64::MAX,
             asset_book_shock_until_ms: BTreeMap::new(),
             metrics: BTreeMap::new(),
             transitions: Vec::new(),
@@ -215,6 +221,7 @@ impl HedgeRegimeGuard {
     pub fn set_config(&mut self, enabled: bool, cooldown_sec: i64) {
         self.enabled = enabled;
         self.cooldown_sec = cooldown_sec.clamp(15, 600);
+        self.tick_dirty = true;
         if !enabled {
             self.pending_drain_reason = None;
             self.pending_asset_drains.clear();
@@ -259,7 +266,7 @@ impl HedgeRegimeGuard {
             ring.pop_front();
         }
         let was_trending = self.metrics.get(&key).is_some_and(|m| m.trending);
-        let m = compute_asset_metrics(ring, now_ms);
+        let (m, _) = compute_asset_metrics_with_next_expiry(ring, now_ms);
         let now_trending = m.trending;
         let reason_if_new = now_trending.then(|| {
             format!(
@@ -275,6 +282,7 @@ impl HedgeRegimeGuard {
         {
             self.pending_asset_drains.push((key, reason));
         }
+        self.tick_dirty = true;
         self.recompute_global(now_ms, None);
     }
 
@@ -323,6 +331,13 @@ impl HedgeRegimeGuard {
         while ring.front().is_some_and(|(ts, _)| *ts < cutoff) {
             ring.pop_front();
         }
+        if let Some(&(front_ts, _)) = ring.front() {
+            self.book_mids_next_prune_ms = self.book_mids_next_prune_ms.min(
+                front_ts
+                    .saturating_add(BOOK_WINDOW_MS * 2)
+                    .saturating_add(1),
+            );
+        }
         if ring.len() < 2 {
             return;
         }
@@ -334,6 +349,7 @@ impl HedgeRegimeGuard {
         }
         let jump = max_px - min_px;
         if jump + 1e-9 >= BOOK_MID_JUMP_SHOCK {
+            self.tick_dirty = true;
             let asset_key = asset.trim().to_ascii_uppercase();
             let label = if asset_key.is_empty() {
                 token_id.to_string()
@@ -476,6 +492,7 @@ impl HedgeRegimeGuard {
         if let Some(reason) = stress_reason {
             // Shorter 45s cooldown for live unpaired stress so recovery is brisk once hedged.
             let stress_cd_ms = (self.cooldown_sec.min(45)) * 1_000;
+            self.tick_dirty = true;
             self.recompute_global(now_ms, Some((reason, stress_cd_ms, false)));
         }
     }
@@ -484,22 +501,73 @@ impl HedgeRegimeGuard {
         if now_ms <= 0 {
             return;
         }
+        if now_ms >= self.book_mids_next_prune_ms {
+            let book_cutoff = now_ms.saturating_sub(BOOK_WINDOW_MS * 2);
+            let mut next_prune = i64::MAX;
+            self.book_mids.retain(|_, ring| {
+                while ring.front().is_some_and(|(ts, _)| *ts < book_cutoff) {
+                    ring.pop_front();
+                }
+                if let Some(&(front_ts, _)) = ring.front() {
+                    next_prune = next_prune.min(
+                        front_ts
+                            .saturating_add(BOOK_WINDOW_MS * 2)
+                            .saturating_add(1),
+                    );
+                    true
+                } else {
+                    false
+                }
+            });
+            self.book_mids_next_prune_ms = next_prune;
+        }
+        if !self.tick_dirty && now_ms < self.next_tick_change_ms {
+            self.last_eval_ms = now_ms;
+            return;
+        }
+        let mut next_change_ms = i64::MAX;
         let cutoff = now_ms.saturating_sub(WINDOW_RETENTION_MS);
         for (asset, ring) in &mut self.samples {
             while ring.front().is_some_and(|(ts, _)| *ts < cutoff) {
                 ring.pop_front();
             }
-            let m = compute_asset_metrics(ring, now_ms);
-            self.metrics.insert(asset.clone(), m);
-        }
-        let book_cutoff = now_ms.saturating_sub(BOOK_WINDOW_MS * 2);
-        self.book_mids.retain(|_, ring| {
-            while ring.front().is_some_and(|(ts, _)| *ts < book_cutoff) {
-                ring.pop_front();
+            if let Some(&(front_ts, _)) = ring.front() {
+                next_change_ms = next_change_ms.min(
+                    front_ts
+                        .saturating_add(WINDOW_RETENTION_MS)
+                        .saturating_add(1),
+                );
             }
-            !ring.is_empty()
-        });
-        self.recompute_global(now_ms, None);
+            let (m, asset_next_expiry) = compute_asset_metrics_with_next_expiry(ring, now_ms);
+            next_change_ms = next_change_ms.min(asset_next_expiry);
+            if let Some(slot) = self.metrics.get_mut(asset) {
+                *slot = m;
+            } else {
+                self.metrics.insert(asset.clone(), m);
+            }
+        }
+        let bumped_timer = self.recompute_global(now_ms, None);
+        if bumped_timer {
+            self.tick_dirty = true;
+            self.next_tick_change_ms = 0;
+        } else {
+            if self.cooldown_until_ms > now_ms {
+                next_change_ms = next_change_ms.min(self.cooldown_until_ms);
+            }
+            if self.transition_until_ms > now_ms {
+                next_change_ms = next_change_ms.min(self.transition_until_ms);
+            }
+            if self.market_shock_until_ms > now_ms {
+                next_change_ms = next_change_ms.min(self.market_shock_until_ms);
+            }
+            for &u in self.asset_book_shock_until_ms.values() {
+                if u > now_ms {
+                    next_change_ms = next_change_ms.min(u);
+                }
+            }
+            self.tick_dirty = false;
+            self.next_tick_change_ms = next_change_ms;
+        }
     }
 
     pub fn take_transitions(&mut self) -> Vec<HedgeRegimeTransition> {
@@ -720,7 +788,11 @@ impl HedgeRegimeGuard {
         }
     }
 
-    fn recompute_global(&mut self, now_ms: i64, stress_trigger: Option<(String, i64, bool)>) {
+    fn recompute_global(
+        &mut self,
+        now_ms: i64,
+        stress_trigger: Option<(String, i64, bool)>,
+    ) -> bool {
         self.last_eval_ms = now_ms;
         self.asset_book_shock_until_ms.retain(|_, u| now_ms < *u);
         let mut sync_up = 0usize;
@@ -823,8 +895,10 @@ impl HedgeRegimeGuard {
         }
 
         let prev = self.state;
+        let mut bumped_timer = false;
         let (next_state, next_reason) =
             if let Some((reason, cd_ms, is_market_shock)) = shock_trigger {
+                bumped_timer = true;
                 self.cooldown_until_ms = self.cooldown_until_ms.max(now_ms.saturating_add(cd_ms));
                 if is_market_shock {
                     self.market_shock_until_ms =
@@ -838,6 +912,7 @@ impl HedgeRegimeGuard {
             } else if prev == HedgeMarketRegime::TrendShock && now_ms < self.cooldown_until_ms {
                 (HedgeMarketRegime::TrendShock, self.reason.clone())
             } else if self.sync_count >= 2 {
+                bumped_timer = true;
                 self.transition_until_ms = self
                     .transition_until_ms
                     .max(now_ms.saturating_add(MIN_TRANSITION_DWELL_MS));
@@ -853,6 +928,7 @@ impl HedgeRegimeGuard {
                     format!("趋势预警：{} 个币种{dir_cn}联动，保持警惕", self.sync_count),
                 )
             } else if any_trending {
+                bumped_timer = true;
                 self.transition_until_ms = self
                     .transition_until_ms
                     .max(now_ms.saturating_add(MIN_TRANSITION_DWELL_MS));
@@ -873,6 +949,7 @@ impl HedgeRegimeGuard {
                     ),
                 )
             } else if any_caution {
+                bumped_timer = true;
                 self.transition_until_ms = self
                     .transition_until_ms
                     .max(now_ms.saturating_add(MIN_TRANSITION_DWELL_MS));
@@ -910,20 +987,128 @@ impl HedgeRegimeGuard {
                 at_ms: now_ms,
             });
         }
+        bumped_timer
     }
 }
 
-fn compute_asset_metrics(ring: &VecDeque<(i64, f64)>, now_ms: i64) -> AssetWindowMetrics {
-    if ring.len() < 2 {
-        return AssetWindowMetrics::default();
+fn compute_asset_metrics_with_next_expiry(
+    ring: &VecDeque<(i64, f64)>,
+    now_ms: i64,
+) -> (AssetWindowMetrics, i64) {
+    let n = ring.len();
+    if n < 2 {
+        return (AssetWindowMetrics::default(), i64::MAX);
     }
-    let (ret_6s_bps, er_6s) = window_ret_and_er(ring, now_ms, FAST_WINDOW_MS, 2);
-    let (ret_30s_bps, er_30s) = window_ret_and_er(ring, now_ms, SHORT_WINDOW_MS, 3);
-    let (ret_60s_bps, er_60s) = window_ret_and_er(ring, now_ms, MEDIUM_WINDOW_MS, 3);
-    let vol_60s_bps = window_range_bps(ring, now_ms, MEDIUM_WINDOW_MS, 3);
-    let (ret_180s_bps, er_180s) = window_ret_and_er(ring, now_ms, SLOW_WINDOW_MS, 10);
-    let vol_180s_bps = window_range_bps(ring, now_ms, SLOW_WINDOW_MS, 10);
-    let vol_300s_bps = window_range_bps(ring, now_ms, MACRO_WINDOW_MS, 15);
+    let latest = ring[n - 1].1;
+    let c300 = now_ms.saturating_sub(MACRO_WINDOW_MS);
+    let c180 = now_ms.saturating_sub(SLOW_WINDOW_MS);
+    let c60 = now_ms.saturating_sub(MEDIUM_WINDOW_MS);
+    let c30 = now_ms.saturating_sub(SHORT_WINDOW_MS);
+    let c6 = now_ms.saturating_sub(FAST_WINDOW_MS);
+
+    let i300 = ring.partition_point(|&(ts, _)| ts < c300);
+    let i180 = i300 + ring.range(i300..).take_while(|&&(ts, _)| ts < c180).count();
+    let i60 = i180 + ring.range(i180..).take_while(|&&(ts, _)| ts < c60).count();
+    let i30 = i60 + ring.range(i60..).take_while(|&&(ts, _)| ts < c30).count();
+    let i6 = i30 + ring.range(i30..).take_while(|&&(ts, _)| ts < c6).count();
+
+    let mut next_expiry = i64::MAX;
+    for &(idx, win) in &[
+        (i300, MACRO_WINDOW_MS),
+        (i180, SLOW_WINDOW_MS),
+        (i60, MEDIUM_WINDOW_MS),
+        (i30, SHORT_WINDOW_MS),
+        (i6, FAST_WINDOW_MS),
+    ] {
+        if idx < n {
+            next_expiry = next_expiry.min(ring[idx].0.saturating_add(win).saturating_add(1));
+        }
+    }
+
+    let mut lo300 = f64::INFINITY;
+    let mut hi300 = f64::NEG_INFINITY;
+    let mut cnt300 = 0usize;
+    let mut lo180 = f64::INFINITY;
+    let mut hi180 = f64::NEG_INFINITY;
+    let mut cnt180 = 0usize;
+    let mut lo60 = f64::INFINITY;
+    let mut hi60 = f64::NEG_INFINITY;
+    let mut cnt60 = 0usize;
+
+    let mut path180 = 0.0_f64;
+    let mut path60 = 0.0_f64;
+    let mut path30 = 0.0_f64;
+    let mut path6 = 0.0_f64;
+
+    let mut prev_px = if i300 < n { ring[i300].1 } else { 0.0 };
+    for (offset, &(_, px)) in ring.range(i300..n).enumerate() {
+        let i = i300 + offset;
+        if px > 0.0 {
+            lo300 = lo300.min(px);
+            hi300 = hi300.max(px);
+            cnt300 += 1;
+            if i >= i180 {
+                lo180 = lo180.min(px);
+                hi180 = hi180.max(px);
+                cnt180 += 1;
+            }
+            if i >= i60 {
+                lo60 = lo60.min(px);
+                hi60 = hi60.max(px);
+                cnt60 += 1;
+            }
+        }
+        if i > i300 {
+            let step = (px - prev_px).abs();
+            if i > i180 {
+                path180 += step;
+            }
+            if i > i60 {
+                path60 += step;
+            }
+            if i > i30 {
+                path30 += step;
+            }
+            if i > i6 {
+                path6 += step;
+            }
+        }
+        prev_px = px;
+    }
+
+    let finalize_ret_er = |i0: usize, min_samples: usize, path: f64| -> (f64, f64) {
+        let count = n.saturating_sub(i0);
+        if count < min_samples.max(2) {
+            return (0.0, 0.0);
+        }
+        let first = ring[i0].1;
+        if first <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let net = latest - first;
+        let ret_bps = (net / first) * 10_000.0;
+        let er = if path > 1e-12 {
+            (net.abs() / path).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (ret_bps, er)
+    };
+    let finalize_range = |lo: f64, hi: f64, count: usize, min_samples: usize| -> f64 {
+        if count >= min_samples && lo > 0.0 && hi >= lo {
+            ((hi - lo) / lo) * 10_000.0
+        } else {
+            0.0
+        }
+    };
+
+    let (ret_6s_bps, er_6s) = finalize_ret_er(i6, 2, path6);
+    let (ret_30s_bps, er_30s) = finalize_ret_er(i30, 3, path30);
+    let (ret_60s_bps, er_60s) = finalize_ret_er(i60, 3, path60);
+    let vol_60s_bps = finalize_range(lo60, hi60, cnt60, 3);
+    let (ret_180s_bps, er_180s) = finalize_ret_er(i180, 10, path180);
+    let vol_180s_bps = finalize_range(lo180, hi180, cnt180, 10);
+    let vol_300s_bps = finalize_range(lo300, hi300, cnt300, 15);
 
     let er_6s_ok = er_6s == 0.0 || er_6s >= FAST_6S_ER_MIN;
     // Slow-bleed 3m/5m trend/volatility requires recent 60s activity so an old
@@ -959,88 +1144,25 @@ fn compute_asset_metrics(ring: &VecDeque<(i64, f64)>, now_ms: i64) -> AssetWindo
         0
     };
 
-    AssetWindowMetrics {
-        ret_6s_bps,
-        er_6s,
-        ret_30s_bps,
-        ret_60s_bps,
-        er_30s,
-        er_60s,
-        ret_180s_bps,
-        er_180s,
-        vol_180s_bps,
-        vol_300s_bps,
-        trending,
-        caution,
-        sync_dir,
-        fast_sync_dir,
-    }
-}
-
-fn window_range_bps(
-    ring: &VecDeque<(i64, f64)>,
-    now_ms: i64,
-    window_ms: i64,
-    min_samples: usize,
-) -> f64 {
-    let cutoff = now_ms.saturating_sub(window_ms);
-    let mut lo = f64::INFINITY;
-    let mut hi = f64::NEG_INFINITY;
-    let mut count = 0usize;
-    for &(ts, px) in ring {
-        if ts >= cutoff && px > 0.0 {
-            lo = lo.min(px);
-            hi = hi.max(px);
-            count += 1;
-        }
-    }
-    if count >= min_samples && lo > 0.0 && hi >= lo {
-        ((hi - lo) / lo) * 10_000.0
-    } else {
-        0.0
-    }
-}
-
-fn window_ret_and_er(
-    ring: &VecDeque<(i64, f64)>,
-    now_ms: i64,
-    window_ms: i64,
-    min_samples: usize,
-) -> (f64, f64) {
-    let Some(&(_, latest)) = ring.back() else {
-        return (0.0, 0.0);
-    };
-    let cutoff = now_ms.saturating_sub(window_ms);
-    let mut start_idx: Option<usize> = None;
-    for (idx, &(ts, _)) in ring.iter().enumerate() {
-        if ts >= cutoff {
-            start_idx = Some(idx);
-            break;
-        }
-    }
-    let Some(i0) = start_idx else {
-        return (0.0, 0.0);
-    };
-    let count = ring.len().saturating_sub(i0);
-    if count < min_samples.max(2) {
-        return (0.0, 0.0);
-    }
-    let first = ring[i0].1;
-    if first <= 0.0 {
-        return (0.0, 0.0);
-    }
-    let net = latest - first;
-    let ret_bps = (net / first) * 10_000.0;
-    let mut path = 0.0;
-    for i in (i0 + 1)..ring.len() {
-        path += (ring[i].1 - ring[i - 1].1).abs();
-    }
-    let er = if path > 1e-12 {
-        (net.abs() / path).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (ret_bps, er)
+    (
+        AssetWindowMetrics {
+            ret_6s_bps,
+            er_6s,
+            ret_30s_bps,
+            ret_60s_bps,
+            er_30s,
+            er_60s,
+            ret_180s_bps,
+            er_180s,
+            vol_180s_bps,
+            vol_300s_bps,
+            trending,
+            caution,
+            sync_dir,
+            fast_sync_dir,
+        },
+        next_expiry,
+    )
 }
 
 fn round1(v: f64) -> f64 {

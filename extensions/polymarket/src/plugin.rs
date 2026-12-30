@@ -245,7 +245,7 @@ impl OrderExecutor for PolymarketExecutor {
         Box::pin(async move {
             // The bridge reads POLYMARKET_* from the environment itself and stays
             // inert when they are absent (dry runs, or live without keys).
-            match crate::live::spawn_if_configured(host, config.markets).await {
+            match crate::live::spawn_with_config(host, config).await {
                 Ok(Some(_handle)) => Ok(()),
                 Ok(None) => {
                     eprintln!("polymarket-extension: live bridge inert (no credentials)");

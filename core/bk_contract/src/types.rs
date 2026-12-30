@@ -881,10 +881,58 @@ pub struct DiscoveryConfig {
 }
 
 /// Order-execution parameters.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ExecutorConfig {
     /// Condition ids to subscribe on the live user channel (empty = REST only).
     pub markets: Vec<String>,
+    /// Account id that owns this executor instance (`""` = legacy venue-wide mode).
+    pub account_id: String,
+    /// Decrypted credential key-value map scoped to this account.
+    /// Never serialized or printed in `Debug`.
+    pub credentials: std::collections::BTreeMap<String, String>,
+    /// Cooperative shutdown flag flipped when the owning account is removed or
+    /// its credentials are rotated, allowing background tasks to exit cleanly.
+    pub shutdown: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl ExecutorConfig {
+    /// True once cooperative shutdown has been requested for this executor.
+    pub fn is_shutdown(&self) -> bool {
+        self.shutdown
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Look up a credential value from the per-account map first; fall back to
+    /// the process environment only in legacy venue-wide mode (`account_id == ""`).
+    pub fn credential(&self, key: &str) -> Option<String> {
+        if let Some(v) = self.credentials.get(key) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+            return None;
+        }
+        if self.account_id.is_empty() {
+            return std::env::var(key)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+        }
+        None
+    }
+}
+
+impl std::fmt::Debug for ExecutorConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let cred_keys: Vec<&str> = self.credentials.keys().map(String::as_str).collect();
+        f.debug_struct("ExecutorConfig")
+            .field("markets", &self.markets)
+            .field("account_id", &self.account_id)
+            .field("credential_keys", &cred_keys)
+            .field("has_shutdown", &self.shutdown.is_some())
+            .finish()
+    }
 }
 
 // ── Plugin introspection (for `market.list`) ─────────────────────────────────

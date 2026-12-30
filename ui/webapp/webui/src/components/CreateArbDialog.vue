@@ -400,23 +400,30 @@ interface LegCredStatus {
   unknown: boolean
 }
 
-function legCredStatus(venue: string): LegCredStatus {
+function legCredStatus(venue: string, accountId: string): LegCredStatus {
   const row = credRows.value?.find((r) => r.plugin === venue)
-  if (!row) return { venue, ready: false, missingVars: [], unknown: true }
+  const acct = accountId ? store.accounts.find((a) => a.id === accountId) : undefined
+  if (!row) {
+    if (acct) {
+      return { venue, ready: acct.credentialsLoaded, missingVars: [], unknown: false }
+    }
+    return { venue, ready: false, missingVars: [], unknown: true }
+  }
   const resolved = new Set(row.resolvedVars)
+  const ready = acct ? acct.credentialsLoaded : row.ready
   return {
     venue,
-    ready: row.ready,
-    missingVars: row.requiredVars.filter((name) => !resolved.has(name)),
+    ready,
+    missingVars: ready ? [] : row.requiredVars.filter((name) => !resolved.has(name)),
     unknown: false,
   }
 }
 
 const legACred = computed<LegCredStatus | null>(() =>
-  legAVenue.value ? legCredStatus(legAVenue.value) : null,
+  legAVenue.value ? legCredStatus(legAVenue.value, legAAccount.value) : null,
 )
 const legBCred = computed<LegCredStatus | null>(() =>
-  legBVenue.value ? legCredStatus(legBVenue.value) : null,
+  legBVenue.value ? legCredStatus(legBVenue.value, legBAccount.value) : null,
 )
 
 /** 运行模式（快照顶层 mode；缺省读 dry —— 与各页面 isDry 同一谓词）。

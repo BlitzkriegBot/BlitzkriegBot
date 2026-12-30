@@ -26,21 +26,35 @@ pub struct PluginCredentialRow {
     pub ready: bool,
 }
 
+/// `market.credentials.status` params (optional `accountId` for per-account lookup).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CredentialsStatusParams {
+    #[serde(default)]
+    pub account_id: Option<String>,
+}
+
 /// `market.credentials.status` result.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CredentialsStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     pub rows: Vec<PluginCredentialRow>,
 }
 
 /// `market.credentials.set` params: `vars` maps ENV VAR NAMES to values for
-/// one plugin. Names are validated against the plugin's requirement table —
-/// an unknown name is refused (a typo must fail now, not as a silent inert
-/// executor). `reset: true` instead clears the plugin's cell entries.
+/// one plugin (and optionally a specific `accountId`). Names are validated
+/// against the plugin's requirement table — an unknown name is refused.
+/// `reset: true` instead clears the plugin's (or account's) entries.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetCredentialsParams {
     pub plugin: String,
+    /// Optional target account id. When present, credentials are stored and
+    /// hot-reloaded strictly for that account rather than globally.
+    #[serde(default)]
+    pub account_id: Option<String>,
     /// env var name → value. Empty map = clear the plugin's entries.
     #[serde(default)]
     pub vars: std::collections::BTreeMap<String, String>,
@@ -55,6 +69,8 @@ pub struct SetCredentialsParams {
 #[serde(rename_all = "camelCase")]
 pub struct CredentialsUpdate {
     pub plugin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     /// Var names written (or cleared).
     pub written: Vec<String>,
     pub reset: bool,

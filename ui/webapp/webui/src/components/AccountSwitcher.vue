@@ -15,12 +15,13 @@
  * and this component would not render one if there were.
  */
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
-import { Wallet, ChevronDown, Check, RefreshCw, Link2, Plus, Trash2, Timer, Coins } from 'lucide-vue-next'
+import { Wallet, ChevronDown, Check, RefreshCw, Link2, Plus, Trash2, Timer, Coins, KeyRound } from 'lucide-vue-next'
 import { api } from '../api/client'
 import { money } from '../lib/format'
 import { isOrdinaryStrategy } from '../lib/strategy-modes'
 import { usePanelStore, type PanelAccountRow } from '../stores/panel'
 import AddAccountDialog from './AddAccountDialog.vue'
+import AccountCredentialsDialog from './AccountCredentialsDialog.vue'
 import TradingAssetsDialog from './TradingAssetsDialog.vue'
 import ConfirmWordDialog from './ui/confirm/ConfirmWordDialog.vue'
 import Button from './ui/button/Button.vue'
@@ -286,7 +287,19 @@ const registeredVenues = computed<string[]>(() => {
     .map((p) => p.name)
     .filter(Boolean)
 })
-function onCreated(id: string): void {
+function onCreated(_id: string): void {
+  void refresh()
+  store.refresh()
+}
+
+// ── 账户独立 API 凭据管理（按账户查看、更换与清空，即时热重载）──────────
+const credDialogOpen = ref(false)
+const credDialogTarget = ref<AccountRow | null>(null)
+function openCredentials(a: AccountRow): void {
+  credDialogTarget.value = a
+  credDialogOpen.value = true
+}
+function onCredentialsSaved(_id: string): void {
   void refresh()
   store.refresh()
 }
@@ -589,6 +602,14 @@ onBeforeUnmount(() => {
               :title="a.venue ? `绑定交易所：${a.venue}（只能交易该 venue 的 token；绑定只在建户时设定）` : '未绑定（可交易任意交易所）'"
             >{{ venueLabel(a.venue) }}</span>
             <button
+              v-if="a.venue"
+              type="button"
+              class="shrink-0 rounded p-0.5 text-[10.5px] text-faint-fg transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+              :title="`配置或更换账户 ${a.id} 的独立 API 凭据（即时热重载）`"
+              :aria-label="`配置账户 ${a.id} API 凭据`"
+              @click.stop="openCredentials(a)"
+            ><KeyRound class="size-3" aria-hidden="true" /></button>
+            <button
               type="button"
               class="shrink-0 rounded p-0.5 text-[10.5px] text-faint-fg transition-colors hover:text-down focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-down/60"
               :title="`删除账户 ${a.id}（不可撤销；有持仓或最后一个账户时内核拒绝）`"
@@ -745,7 +766,15 @@ onBeforeUnmount(() => {
     <AddAccountDialog
       v-model:open="addOpen"
       :venues="registeredVenues"
+      :existing-ids="rows.map((a) => a.id)"
       @created="onCreated"
+    />
+    <AccountCredentialsDialog
+      v-if="credDialogTarget"
+      v-model:open="credDialogOpen"
+      :account-id="credDialogTarget.id"
+      :venue="credDialogTarget.venue ?? ''"
+      @saved="onCredentialsSaved"
     />
     <TradingAssetsDialog
       v-if="assetsDialogTarget"

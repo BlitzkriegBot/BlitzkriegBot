@@ -148,12 +148,35 @@ impl SettlementBook {
         untagged_fallback: bool,
         now_ms: i64,
     ) -> Vec<blitzkrieg_market_api::MergeRequest> {
+        self.take_merges_filtered(venue, None, untagged_fallback, now_ms)
+    }
+
+    pub fn take_merges_for_account(
+        &mut self,
+        venue: &str,
+        account_id: &str,
+        untagged_fallback: bool,
+        now_ms: i64,
+    ) -> Vec<blitzkrieg_market_api::MergeRequest> {
+        self.take_merges_filtered(venue, Some(account_id), untagged_fallback, now_ms)
+    }
+
+    fn take_merges_filtered(
+        &mut self,
+        venue: &str,
+        account_id: Option<&str>,
+        untagged_fallback: bool,
+        now_ms: i64,
+    ) -> Vec<blitzkrieg_market_api::MergeRequest> {
         let due: Vec<String> = self
             .merges
             .values()
             .filter(|m| {
+                let acct_ok =
+                    account_id.is_none_or(|a| m.account_id == a || m.account_id.is_empty());
                 !m.manual
                     && m.next_attempt_ms <= now_ms
+                    && acct_ok
                     && (m.venue == venue || (untagged_fallback && m.venue.is_empty()))
             })
             .map(|m| m.id.clone())

@@ -39,6 +39,14 @@ impl Core {
         self.ome.known_venue_ids()
     }
 
+    /// Venue order ids resting for a specific account (multi-account orphan isolation).
+    pub fn known_venue_ids_for_account(
+        &self,
+        account_id: &str,
+    ) -> std::collections::HashSet<String> {
+        self.ome.known_venue_ids_for_account(account_id)
+    }
+
     /// Cancel a venue order the OME has no record of. Used by the startup sweep
     /// to clear orphans left by a previous process/crash. No local state exists
     /// for these ids, so this is purely a venue-side action; the caller performs
@@ -112,6 +120,22 @@ impl Core {
             self.refuse_unbound_venue_cash(venue, b, "realign");
             return;
         };
+        self.realign_account_cash(target.as_str(), venue, b);
+    }
+
+    /// Realign a specific account's ledger cash directly from its own executor's
+    /// balance report so multiple accounts on the same venue never collide.
+    pub fn realign_account_cash(&mut self, account_id: &str, venue: &str, b: Decimal) {
+        let target = crate::account::AccountId::from(account_id);
+        if self.accounts.account(&target).is_none() {
+            tracing::warn!(
+                account = %account_id,
+                venue = %venue,
+                reported = %b,
+                "account cash report ignored: account no longer exists"
+            );
+            return;
+        }
         if self.policies.cash_authority.is_venue_synced() {
             let ts = now_ms();
             let previous = self
@@ -552,6 +576,13 @@ impl Core {
             self.refuse_unbound_venue_cash(venue, free, "fold");
             return;
         };
+        self.fold_account_venue_free(target.as_str(), venue, free);
+    }
+
+    /// Fold a specific account's free-balance report directly into that account's
+    /// ledger without ambiguity when several accounts share a venue.
+    pub fn fold_account_venue_free(&mut self, account_id: &str, venue: &str, free: Decimal) {
+        let target = crate::account::AccountId::from(account_id);
         let Ok(ledger) = self.accounts.ledger_of(&target) else {
             return;
         };
@@ -567,7 +598,7 @@ impl Core {
                     .is_none_or(|oe| oe <= Decimal::ZERO));
         if reserved == Decimal::ZERO {
             if needs_reanchor || balance != free {
-                self.realign_venue_cash(venue, free);
+                self.realign_account_cash(target.as_str(), venue, free);
                 if balance != free {
                     tracing::info!(
                         venue = %venue,
@@ -804,26 +835,7 @@ impl Core {
                         .sum()
                 };
                 let equity = balance + open_positions_value;
-                let has_explicit_keys = a.credential_keys.api_key_env.is_some()
-                    || a.credential_keys.secret_env.is_some()
-                    || a.credential_keys.passphrase_env.is_some()
-                    || a.credential_keys.private_key_env.is_some();
-                let credentials_loaded = if has_explicit_keys {
-                    a.credential_keys.loaded
-                } else if !a.venue.is_empty()
-                    && self
-                        .config
-                        .credential_vars
-                        .get(&a.venue)
-                        .is_some_and(|vars| !vars.is_empty())
-                {
-                    crate::service::engine_cycle::venue_credentials_ready(
-                        &a.venue,
-                        &self.config.credential_vars,
-                    )
-                } else {
-                    a.credential_keys.loaded
-                };
+                let credentials_loaded = self.is_account_credentials_loaded(id.as_str());
                 crate::schema::AccountView {
                     id: id.as_str().to_string(),
                     name: a.name.clone(),
@@ -857,6 +869,151 @@ impl Core {
     /// Re-probe every account's explicit `credential_keys` against the live
     /// process environment so runtime credential updates (`market.credentials.set`)
     /// are reflected immediately in `account.list`.
+    pub(crate) fn allow_legacy_env_fallback(&self, account_id: &str, venue: &str) -> bool {
+        let bound_count = self
+            .accounts
+            .account_list()
+            .iter()
+            .filter(|a| a.venue.trim() == venue)
+            .count();
+        bound_count <= 1 || account_id == "default"
+    }
+
+    /// Resolve only the credential variable NAMES currently satisfied for
+    /// `account_id` on `venue` (never loads or exposes secret values).
+    pub fn resolved_account_credential_vars(
+        &self,
+        account_id: &str,
+        venue: &str,
+        required_vars: &[&str],
+    ) -> Vec<String> {
+        if required_vars.is_empty() {
+            return Vec::new();
+        }
+        let acct_keys: Vec<String> = self
+            .store
+            .as_deref()
+            .and_then(|s| s.list_account_credential_keys(account_id).ok())
+            .unwrap_or_default();
+        if !acct_keys.is_empty() {
+            return required_vars
+                .iter()
+                .filter(|v| acct_keys.iter().any(|k| k == *v))
+                .map(|s| (*s).to_string())
+                .collect();
+        }
+        if self.allow_legacy_env_fallback(account_id, venue) {
+            return required_vars
+                .iter()
+                .filter(|v| {
+                    std::env::var(v)
+                        .ok()
+                        .is_some_and(|val| !val.trim().is_empty())
+                })
+                .map(|s| (*s).to_string())
+                .collect();
+        }
+        Vec::new()
+    }
+
+    /// True when every required credential variable for `account_id` on `venue`
+    /// is satisfied either by per-account encrypted rows or safe legacy fallback.
+    pub fn account_credentials_ready(
+        &self,
+        account_id: &str,
+        venue: &str,
+        required_vars: &[&str],
+    ) -> bool {
+        if required_vars.is_empty() {
+            return true;
+        }
+        self.resolved_account_credential_vars(account_id, venue, required_vars)
+            .len()
+            == required_vars.len()
+    }
+
+    /// Unified per-account credential readiness check used by `account.list`
+    /// and live diagnostics.
+    pub fn is_account_credentials_loaded(&self, account_id: &str) -> bool {
+        let Some(a) = self
+            .accounts
+            .account(&crate::account::AccountId::from(account_id))
+        else {
+            return false;
+        };
+        let explicit_vars: Vec<&str> = [
+            a.credential_keys.api_key_env.as_deref(),
+            a.credential_keys.secret_env.as_deref(),
+            a.credential_keys.passphrase_env.as_deref(),
+            a.credential_keys.private_key_env.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+        let venue = a.venue.trim();
+        if !venue.is_empty() {
+            let venue_vars: Vec<&str> = self
+                .config
+                .credential_vars
+                .get(venue)
+                .map(|v| v.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            let required: &[&str] = if !venue_vars.is_empty() {
+                &venue_vars
+            } else {
+                &explicit_vars
+            };
+            if !required.is_empty() {
+                // Per-account encrypted store rows are authoritative whenever present.
+                let acct_keys: Vec<String> = self
+                    .store
+                    .as_deref()
+                    .and_then(|s| s.list_account_credential_keys(account_id).ok())
+                    .unwrap_or_default();
+                if !acct_keys.is_empty() {
+                    return required.iter().all(|v| acct_keys.iter().any(|k| k == v));
+                }
+                if self.account_credentials_ready(account_id, venue, required) {
+                    return true;
+                }
+            }
+        }
+        a.credential_keys.loaded
+    }
+
+    /// Decrypt and return the per-account credential map required to start
+    /// `account_id`'s live executor on `venue`. Returns `None` when any required
+    /// variable is missing so the caller defers mounting cleanly.
+    pub fn resolve_account_credentials_for_executor(
+        &self,
+        account_id: &str,
+        venue: &str,
+        required_vars: &[&str],
+    ) -> Option<std::collections::BTreeMap<String, String>> {
+        let mut creds = self
+            .store
+            .as_deref()
+            .and_then(|s| s.load_account_credentials(account_id).ok())
+            .unwrap_or_default();
+        if required_vars.is_empty() {
+            return Some(creds);
+        }
+        if creds.is_empty() && self.allow_legacy_env_fallback(account_id, venue) {
+            for &var in required_vars {
+                if let Ok(val) = std::env::var(var)
+                    && !val.trim().is_empty()
+                {
+                    creds.insert(var.to_string(), val);
+                }
+            }
+        }
+        let all_present = required_vars
+            .iter()
+            .all(|var| creds.get(*var).is_some_and(|v| !v.trim().is_empty()));
+        all_present.then_some(creds)
+    }
+
     pub(crate) fn refresh_account_credential_probes(&mut self) {
         let ids: Vec<crate::account::AccountId> = self
             .accounts

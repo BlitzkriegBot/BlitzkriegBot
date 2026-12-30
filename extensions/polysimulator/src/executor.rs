@@ -508,39 +508,53 @@ pub(crate) async fn executor_loop(host: Arc<dyn MarketHost>, client: Arc<PolySim
                         host.on_order_accepted(&order.core_order_id, &venue_id)
                             .await;
                         if ack.crossed == Some(true) {
-                            let (price, size) = matched_ack_price_and_size(
-                                &order,
+                            if let Some((price, size)) = parse_matched_ack_price_and_size(
+                                order.side,
                                 ack.making_amount.as_deref(),
                                 ack.taking_amount.as_deref(),
-                            );
-                            let trade_id = format!("fill:{venue_id}");
-                            if let Ok(mut guard) = shared.lock() {
-                                guard.seen_trades.insert(trade_id.clone());
-                            }
-                            let fee = official_taker_fee_usd(price, size);
-                            eprintln!(
-                                "polysimulator-extension: immediate matched fill {trade_id} {} {size}@{price} role=taker official_taker_fee_usd={fee}",
-                                match order.side {
-                                    Side::Buy => "BUY",
-                                    Side::Sell => "SELL",
+                            ) {
+                                let trade_id = format!("fill:{venue_id}");
+                                if let Ok(mut guard) = shared.lock() {
+                                    guard.seen_trades.insert(trade_id.clone());
                                 }
-                            );
-                            host.on_fill(MarketFill {
-                                order_id: venue_id,
-                                trade_id: Some(trade_id),
-                                token_id: order.token_id.clone(),
-                                side: order.side,
-                                price,
-                                size,
-                                status: FillStatus::Matched,
-                                ts_ms: now_ms(),
-                                tx_hash: None,
-                                maker: Some(false),
-                                venue_fee_usd: None,
-                            })
-                            .await;
-                            // Immediately align local ledger cash to exchange truth after every buy/sell fill.
-                            sync_polysim_balance(&host, &client).await;
+                                let fee = official_taker_fee_usd(price, size);
+                                eprintln!(
+                                    "polysimulator-extension: immediate matched fill {trade_id} {} {size}@{price} role=taker official_taker_fee_usd={fee}",
+                                    match order.side {
+                                        Side::Buy => "BUY",
+                                        Side::Sell => "SELL",
+                                    }
+                                );
+                                host.on_fill(MarketFill {
+                                    order_id: venue_id,
+                                    trade_id: Some(trade_id),
+                                    token_id: order.token_id.clone(),
+                                    side: order.side,
+                                    price,
+                                    size,
+                                    status: FillStatus::Matched,
+                                    ts_ms: now_ms(),
+                                    tx_hash: None,
+                                    maker: Some(false),
+                                    venue_fee_usd: None,
+                                })
+                                .await;
+                                // Immediately align local ledger cash to exchange truth after every buy/sell fill.
+                                sync_polysim_balance(&host, &client).await;
+                            } else {
+                                eprintln!(
+                                    "polysimulator-extension: matched ack for {venue_id} missing/invalid makingAmount/takingAmount — deferring to filled_orders sweep without claiming dedup key"
+                                );
+                                if let Ok(mut guard) = shared.lock() {
+                                    guard.placements.insert(
+                                        venue_id,
+                                        Placement {
+                                            crossed: ack.crossed,
+                                            placed_ms: now_ms(),
+                                        },
+                                    );
+                                }
+                            }
                         } else if let Ok(mut guard) = shared.lock() {
                             guard.placements.insert(
                                 venue_id,
@@ -730,31 +744,31 @@ struct PlaceAck {
     taking_amount: Option<String>,
 }
 
-/// Derive `(fill_price, fill_size)` from a `matched` POST ack's 1e6-scaled
-/// `makingAmount` and `takingAmount` strings, falling back to the order's
-/// limit price and truncated share size if absent or malformed.
-fn matched_ack_price_and_size(
-    order: &PendingOrder,
+/// Parse `(fill_price, fill_size)` from a `matched` POST ack's 1e6-scaled
+/// `makingAmount` and `takingAmount` strings. Returns `None` when absent,
+/// malformed, or out-of-band so callers never fabricate a fill at the submit
+/// price or prematurely claim the `fill:{venue_id}` dedup key.
+fn parse_matched_ack_price_and_size(
+    side: Side,
     making_amount: Option<&str>,
     taking_amount: Option<&str>,
-) -> (Decimal, Decimal) {
+) -> Option<(Decimal, Decimal)> {
     let scale = Decimal::from(1_000_000u64);
-    let parsed = making_amount
+    let (making, taking) = making_amount
         .and_then(|m| m.trim().parse::<Decimal>().ok())
-        .zip(taking_amount.and_then(|t| t.trim().parse::<Decimal>().ok()));
-    if let Some((making, taking)) = parsed
-        && making > Decimal::ZERO
-        && taking > Decimal::ZERO
-    {
-        let (price, size) = match order.side {
-            Side::Buy => (making / taking, taking / scale),
-            Side::Sell => (taking / making, making / scale),
-        };
-        if price > Decimal::ZERO && price < Decimal::ONE && size > Decimal::ZERO {
-            return (price, size);
-        }
+        .zip(taking_amount.and_then(|t| t.trim().parse::<Decimal>().ok()))?;
+    if making <= Decimal::ZERO || taking <= Decimal::ZERO {
+        return None;
     }
-    (order.price, order.size.trunc())
+    let (price, size) = match side {
+        Side::Buy => (making / taking, taking / scale),
+        Side::Sell => (taking / making, making / scale),
+    };
+    if price > Decimal::ZERO && price < Decimal::ONE && size > Decimal::ZERO {
+        Some((price, size))
+    } else {
+        None
+    }
 }
 
 /// Default crossing tolerance for `FillPolicy::Taker` orders (1 tick = 0.01).
@@ -996,10 +1010,22 @@ async fn sweep(
     } else {
         Vec::new()
     };
-    let filled_res = if has_active_placements || !known.is_empty() || !open.is_empty() {
-        client.filled_orders().await
+    let (filled_orders, filled_degraded) = if has_active_placements
+        || !known.is_empty()
+        || !open.is_empty()
+    {
+        match client.filled_orders().await {
+            Ok(rows) => (rows, false),
+            Err(e) => {
+                eprintln!(
+                    "polysimulator-extension: filled_orders fetch failed — marking snapshot trades_degraded=true: {e}"
+                );
+                host.report_error(into_core_error(&e)).await;
+                (Vec::new(), true)
+            }
+        }
     } else {
-        Ok(Vec::new())
+        (Vec::new(), false)
     };
     let balance_res = client.balance().await;
     let now = now_ms();
@@ -1078,62 +1104,60 @@ async fn sweep(
             }
         }
 
-        if let Ok(filled) = filled_res {
-            for o in &filled {
-                let vid = o.venue_id();
-                let key = format!("fill:{}", vid);
-                if !known.contains(&vid) || guard.seen_trades.contains(&key) {
-                    continue;
-                }
-                if guard
-                    .placements
-                    .get(&vid)
-                    .is_some_and(|p| in_confirm_window(p, now))
-                {
-                    eprintln!(
-                        "polysimulator-extension: FILLED order {vid} deferred — inside the fill-confirmation window, books at the next sweep"
-                    );
-                    continue;
-                }
-                guard.seen_trades.insert(key);
-                let crossed = guard.placements.remove(&vid).and_then(|p| p.crossed);
-                let (Some(price), Some(size)) = (o.fill_price, o.quantity) else {
-                    eprintln!(
-                        "polysimulator-extension: FILLED order {} lacks fill_price/quantity — skipped",
-                        vid
-                    );
-                    continue;
-                };
-                if size <= Decimal::ZERO || price <= Decimal::ZERO || price >= Decimal::ONE {
-                    eprintln!(
-                        "polysimulator-extension: FILLED order {} out-of-band price/size ({price}×{size}) — skipped",
-                        vid
-                    );
-                    continue;
-                }
-                let ts_ms = o
-                    .filled_at
-                    .as_deref()
-                    .and_then(crate::types::iso_to_ms)
-                    .unwrap_or_else(now_ms);
-                matched.push(VenueTradeInfo {
-                    venue_order_id: vid,
-                    trade_id: format!("fill:{}", o.venue_id()),
-                    token_id: o.market_id.clone(),
-                    side: match o.side.as_deref().map(str::to_ascii_uppercase).as_deref() {
-                        Some("SELL") => Side::Sell,
-                        _ => Side::Buy,
-                    },
-                    size,
-                    price,
-                    ts_ms,
-                    tx_hash: None,
-                    maker: fill_role(crossed),
-                    account: None,
-                    venue_fee_usd: None,
-                    status: None,
-                });
+        for o in &filled_orders {
+            let vid = o.venue_id();
+            let key = format!("fill:{}", vid);
+            if !known.contains(&vid) || guard.seen_trades.contains(&key) {
+                continue;
             }
+            if guard
+                .placements
+                .get(&vid)
+                .is_some_and(|p| in_confirm_window(p, now))
+            {
+                eprintln!(
+                    "polysimulator-extension: FILLED order {vid} deferred — inside the fill-confirmation window, books at the next sweep"
+                );
+                continue;
+            }
+            let (Some(price), Some(size)) = (o.fill_price, o.quantity) else {
+                eprintln!(
+                    "polysimulator-extension: FILLED order {} lacks fill_price/quantity — skipped without claiming dedup key",
+                    vid
+                );
+                continue;
+            };
+            if size <= Decimal::ZERO || price <= Decimal::ZERO || price >= Decimal::ONE {
+                eprintln!(
+                    "polysimulator-extension: FILLED order {} out-of-band price/size ({price}×{size}) — skipped without claiming dedup key",
+                    vid
+                );
+                continue;
+            }
+            guard.seen_trades.insert(key);
+            let crossed = guard.placements.remove(&vid).and_then(|p| p.crossed);
+            let ts_ms = o
+                .filled_at
+                .as_deref()
+                .and_then(crate::types::iso_to_ms)
+                .unwrap_or_else(now_ms);
+            matched.push(VenueTradeInfo {
+                venue_order_id: vid,
+                trade_id: format!("fill:{}", o.venue_id()),
+                token_id: o.market_id.clone(),
+                side: match o.side.as_deref().map(str::to_ascii_uppercase).as_deref() {
+                    Some("SELL") => Side::Sell,
+                    _ => Side::Buy,
+                },
+                size,
+                price,
+                ts_ms,
+                tx_hash: None,
+                maker: fill_role(crossed),
+                account: None,
+                venue_fee_usd: None,
+                status: None,
+            });
         }
 
         let mut open_ids: Vec<String> = open.iter().map(|o| o.venue_id()).collect();
@@ -1171,7 +1195,7 @@ async fn sweep(
         open_order_ids: open_ids,
         trades: matched.clone(),
         now_ms: now_ms(),
-        trades_degraded: false,
+        trades_degraded: filled_degraded,
     };
     host.on_reconcile(snapshot).await;
     for trade in &matched {
@@ -1464,18 +1488,24 @@ mod tests {
             round_slot: 0,
         };
         assert_eq!(
-            matched_ack_price_and_size(&buy, Some("4950000"), Some("5000000")),
-            (Decimal::from_str("0.99").unwrap(), Decimal::from(5))
+            parse_matched_ack_price_and_size(buy.side, Some("4950000"), Some("5000000")),
+            Some((Decimal::from_str("0.99").unwrap(), Decimal::from(5)))
         );
         let mut sell = buy.clone();
         sell.side = Side::Sell;
         assert_eq!(
-            matched_ack_price_and_size(&sell, Some("5000000"), Some("4500000")),
-            (Decimal::from_str("0.90").unwrap(), Decimal::from(5))
+            parse_matched_ack_price_and_size(sell.side, Some("5000000"), Some("4500000")),
+            Some((Decimal::from_str("0.90").unwrap(), Decimal::from(5)))
         );
         assert_eq!(
-            matched_ack_price_and_size(&buy, None, None),
-            (Decimal::from_str("0.50").unwrap(), Decimal::from(5))
+            parse_matched_ack_price_and_size(buy.side, None, None),
+            None,
+            "missing ack amounts must not fabricate a fill or claim dedup key"
+        );
+        assert_eq!(
+            parse_matched_ack_price_and_size(buy.side, Some("0"), Some("5000000")),
+            None,
+            "zero ack amounts must return None"
         );
     }
 

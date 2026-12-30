@@ -59,11 +59,43 @@ impl Core {
         {
             self.next_id = max_id + 1;
         }
-        let live: Vec<crate::model::TrackedOrder> =
-            loaded.into_iter().filter(|o| o.status.is_live()).collect();
+        let quarantine_unbound = self
+            .policies
+            .execution
+            .quarantines_unbound_orders_on_restart();
+        let mut quarantined_unbound = 0usize;
+        let live: Vec<crate::model::TrackedOrder> = loaded
+            .into_iter()
+            .filter(|o| o.status.is_live())
+            .map(|mut o| {
+                if quarantine_unbound && o.venue_order_id.is_none() && !o.place_uncertain {
+                    // An unbound external-venue order recovered after a crash may
+                    // already have been POSTed before the process died. Quarantine
+                    // it out of `pending_unbound()` so restart never re-signs a
+                    // duplicate order on a stale round; keep its BUY reservation
+                    // held for reconciliation.
+                    o.place_uncertain = true;
+                    quarantined_unbound += 1;
+                }
+                o
+            })
+            .collect();
         let n = live.len();
         self.ome.restore(live.clone());
         db.compact(&live);
+        if quarantined_unbound > 0 {
+            tracing::warn!(
+                quarantined_unbound,
+                "quarantined unbound live order(s) as place_uncertain on restart to prevent duplicate venue re-submission"
+            );
+            self.emit(Event::RiskAlert {
+                code: CoreErrorCode::Timeout,
+                message: format!(
+                    "quarantined {quarantined_unbound} unbound live order(s) as place_uncertain \
+                     after restart (reservations kept for reconciliation; never auto-resubmitted)"
+                ),
+            });
+        }
         if n > 0 {
             let mut restored_notional = Decimal::ZERO;
             for o in &live {

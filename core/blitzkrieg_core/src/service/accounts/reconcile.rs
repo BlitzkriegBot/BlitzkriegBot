@@ -1281,6 +1281,11 @@ impl Core {
             if snap.now_ms - submitted_at < PLACE_TIMEOUT_VERDICT_MS {
                 continue;
             }
+            if self.ome.get(&id).is_some_and(|o| !o.place_uncertain)
+                && let Err(e) = self.ome.mark_place_uncertain(&id, snap.now_ms)
+            {
+                tracing::warn!(order = %id, error = %e, "could not stamp place-timeout flag");
+            }
             let probes = match self.ome.note_probe_attempt(&id, snap.now_ms) {
                 Ok(n) => n,
                 Err(e) => {
@@ -1288,6 +1293,7 @@ impl Core {
                     continue;
                 }
             };
+            self.emit_order(&id);
             // The venue's own trade history is the only probe answer this sweep
             // can actually read: a trade matching this order's token+side while
             // the order has no venue id is evidence the place DID reach the

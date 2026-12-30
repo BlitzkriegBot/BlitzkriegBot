@@ -275,8 +275,11 @@ impl Core {
         // Stop the re-submit: the drain is a live VIEW, so an unflagged order
         // is handed to the executor again on the next tick (500 ms) and
         // re-signed as a brand-new order at venues without a client-id dedupe.
+        // Persist immediately so a crash/restart never reloads `place_uncertain: false`.
         if let Err(e) = self.ome.mark_place_uncertain(id, submitted_at) {
             tracing::warn!(order = %id, error = %e, "could not stamp place-timeout flag");
+        } else {
+            self.emit_order(id);
         }
         self.emit(Event::RiskAlert {
             code: blitzkrieg_market_api::CoreErrorCode::Timeout,

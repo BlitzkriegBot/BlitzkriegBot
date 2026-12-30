@@ -35,6 +35,167 @@ const SWEEP_FAILURE_FREEZE: u32 = 3;
 /// spawned tasks can never race the same nonce on Polygon.
 const REDEEM_MAX_IN_FLIGHT: usize = 1;
 
+/// Hard cap on simultaneously in-flight `venue.place` HTTP tasks.
+/// Bounds JoinSet + channel memory under sudden bursts while giving headroom
+/// across both normal and urgent lanes.
+const MAX_IN_FLIGHT_PLACES: usize = 32;
+
+/// Bounded retention cap for core order IDs already submitted (or locally
+/// rejected) by this bridge instance. Polymarket has no client idempotency key,
+/// so a `core_order_id` must never be POSTed twice even if `take_pending_orders`
+/// still returns it in its live view.
+const DISPATCHED_ORDER_ID_CAP: usize = 4_096;
+
+#[derive(Default)]
+struct PlaceDispatchTracker {
+    in_flight_by_task: std::collections::HashMap<tokio::task::Id, String>,
+    in_flight_orders: std::collections::HashSet<String>,
+    dispatched_orders: std::collections::HashSet<String>,
+    dispatched_fifo: std::collections::VecDeque<String>,
+}
+
+impl PlaceDispatchTracker {
+    fn can_dispatch(&self, core_order_id: &str) -> bool {
+        !self.in_flight_orders.contains(core_order_id)
+            && !self.dispatched_orders.contains(core_order_id)
+    }
+
+    fn in_flight_len(&self) -> usize {
+        self.in_flight_orders.len()
+    }
+
+    fn available_slots(&self, max_in_flight: usize) -> usize {
+        max_in_flight.saturating_sub(self.in_flight_orders.len())
+    }
+
+    fn record_dispatched(&mut self, core_order_id: &str) {
+        if self.dispatched_orders.insert(core_order_id.to_string()) {
+            self.dispatched_fifo.push_back(core_order_id.to_string());
+            self.evict_if_over_cap();
+        }
+    }
+
+    fn mark_spawned(&mut self, task_id: tokio::task::Id, core_order_id: String) {
+        self.record_dispatched(&core_order_id);
+        self.in_flight_orders.insert(core_order_id.clone());
+        self.in_flight_by_task.insert(task_id, core_order_id);
+    }
+
+    fn take_task_order_id(&mut self, task_id: &tokio::task::Id) -> Option<String> {
+        self.in_flight_by_task.remove(task_id)
+    }
+
+    fn finish_in_flight(&mut self, core_order_id: &str) {
+        self.in_flight_orders.remove(core_order_id);
+        self.evict_if_over_cap();
+    }
+
+    fn evict_if_over_cap(&mut self) {
+        let mut attempts = 0usize;
+        let len_limit = self.dispatched_fifo.len();
+        while self.dispatched_orders.len() > DISPATCHED_ORDER_ID_CAP && attempts < len_limit {
+            attempts += 1;
+            let Some(oldest) = self.dispatched_fifo.pop_front() else {
+                break;
+            };
+            if self.in_flight_orders.contains(&oldest) {
+                self.dispatched_fifo.push_back(oldest);
+            } else {
+                self.dispatched_orders.remove(&oldest);
+            }
+        }
+    }
+}
+
+struct PlaceDispatchPlan {
+    rejected_for_cancel_gate: Vec<blitzkrieg_bk_contract::PendingOrder>,
+    urgent_to_spawn: Vec<blitzkrieg_bk_contract::PendingOrder>,
+    normal_to_spawn: Vec<blitzkrieg_bk_contract::PendingOrder>,
+    rate_limited_idle: bool,
+    defer_pending_view: bool,
+}
+
+fn is_urgent_exit_order(order: &blitzkrieg_bk_contract::PendingOrder) -> bool {
+    order.side == blitzkrieg_bk_contract::Side::Sell
+        || order.internal_key.starts_with("exit-hedge:")
+        || order.internal_key.starts_with("exit-hedge-maker:")
+        || order.internal_key.starts_with("exit-hedge-escape:")
+}
+
+fn plan_place_dispatch(
+    pending: Vec<blitzkrieg_bk_contract::PendingOrder>,
+    tracker: &PlaceDispatchTracker,
+    cancel_gate: &CancelIsolationGate,
+    place_now: i64,
+    rate_limit_until_ms: i64,
+    max_in_flight: usize,
+) -> PlaceDispatchPlan {
+    let rate_limited = place_now < rate_limit_until_ms;
+    let mut skipped_for_429 = false;
+    let mut skipped_already_dispatched = false;
+    let mut rejected_for_cancel_gate = Vec::new();
+    let mut urgent_candidates = Vec::new();
+    let mut normal_candidates = Vec::new();
+
+    for order in pending {
+        // Strict at-most-once guard: never re-spawn or re-reject an order
+        // already in flight or previously dispatched by this bridge.
+        if !tracker.can_dispatch(&order.core_order_id) {
+            skipped_already_dispatched = true;
+            continue;
+        }
+        let is_urgent_exit = is_urgent_exit_order(&order);
+        if rate_limited && !is_urgent_exit {
+            skipped_for_429 = true;
+            continue;
+        }
+        if cancel_gate.is_token_blocked(&order.token_id, place_now) {
+            rejected_for_cancel_gate.push(order);
+        } else if is_urgent_exit {
+            urgent_candidates.push(order);
+        } else {
+            normal_candidates.push(order);
+        }
+    }
+
+    let mut remaining_slots = tracker.available_slots(max_in_flight);
+    let mut deferred_for_capacity = false;
+    let mut urgent_to_spawn = Vec::new();
+    let mut normal_to_spawn = Vec::new();
+
+    for order in urgent_candidates {
+        if remaining_slots > 0 {
+            remaining_slots -= 1;
+            urgent_to_spawn.push(order);
+        } else {
+            deferred_for_capacity = true;
+        }
+    }
+    for order in normal_candidates {
+        if remaining_slots > 0 {
+            remaining_slots -= 1;
+            normal_to_spawn.push(order);
+        } else {
+            deferred_for_capacity = true;
+        }
+    }
+
+    let spawned_count = urgent_to_spawn.len() + normal_to_spawn.len();
+    let rate_limited_idle =
+        spawned_count == 0 && rejected_for_cancel_gate.is_empty() && skipped_for_429;
+    let has_in_flight_after = tracker.in_flight_len() + spawned_count > 0;
+    let defer_pending_view =
+        has_in_flight_after || skipped_already_dispatched || deferred_for_capacity;
+
+    PlaceDispatchPlan {
+        rejected_for_cancel_gate,
+        urgent_to_spawn,
+        normal_to_spawn,
+        rate_limited_idle,
+        defer_pending_view,
+    }
+}
+
 /// Spawn the live bridge if credentials are present. `markets` only gates the
 /// spawn (live with no markets = REST-only reconciliation); the user-WS
 /// subscribes to the account-wide user stream so fills for later rounds are
@@ -259,6 +420,7 @@ pub async fn spawn_if_configured(
         let mut cancel_gate = CancelIsolationGate::default();
         let mut cancel_latency = CancelLatencyTracker::default();
         let mut rate_limited_idle = false;
+        let mut pending_view_deferred = false;
 
         // Persistent non-blocking JoinSets eliminate egress head-of-line blocking:
         // an in-flight 300ms-1,000ms order or cancel HTTP RTT never stalls newly
@@ -284,55 +446,117 @@ pub async fn spawn_if_configured(
             tokio::task::JoinSet::new();
         let mut in_flight_places: tokio::task::JoinSet<PlaceTaskOutcome> =
             tokio::task::JoinSet::new();
-        let mut in_flight_place_ids: std::collections::HashMap<tokio::task::Id, String> =
-            std::collections::HashMap::new();
+        let mut place_tracker = PlaceDispatchTracker::default();
 
         loop {
             let mut should_drain_queues = false;
+            // When any order is already in flight, already dispatched, capacity-
+            // capped, rate-limited, or globally held, `take_pending_orders` is a
+            // live view that still contains that order until its HTTP RTT ends.
+            // Use `wait_order_activity()` (wakes ONLY on new Core submissions or
+            // cancels) instead of `wait_order_activity_for("polymarket")` so the
+            // egress actor never busy-spins on `core.lock()`.
+            let wake = if pending_view_deferred || rate_limited_idle {
+                host.wait_order_activity()
+            } else {
+                host.wait_order_activity_for("polymarket")
+            };
+
             if rate_limited_idle {
                 // Avoid 100% CPU `core.lock()` busy-spin during HTTP 429 backoff
-                // when only throttled non-urgent BUY entries remain pending.
+                // when only throttled non-urgent BUY entries remain pending, while
+                // still waking immediately for newly submitted cancels/urgent exits.
                 let remaining_ms =
                     rate_limit_until_ms.saturating_sub(now_ms()).clamp(10, 250) as u64;
-                tokio::select! {
-                    biased;
-                    Some(joined) = in_flight_cancels.join_next(), if !in_flight_cancels.is_empty() => {
-                        handle_cancel_completion(
-                            &host,
-                            &venue,
-                            &mut cancel_gate,
-                            &mut cancel_latency,
-                            &mut in_flight_cancels,
-                            joined,
-                        ).await;
+                if let Some(wake) = wake {
+                    tokio::select! {
+                        biased;
+                        Some(joined) = in_flight_cancels.join_next(), if !in_flight_cancels.is_empty() => {
+                            handle_cancel_completion(
+                                &host,
+                                &venue,
+                                &mut cancel_gate,
+                                &mut cancel_latency,
+                                &mut in_flight_cancels,
+                                joined,
+                            ).await;
+                        }
+                        Some(joined) = in_flight_places.join_next_with_id(), if !in_flight_places.is_empty() => {
+                            handle_place_join(
+                                &host,
+                                &venue,
+                                &self_check_in_flight,
+                                &mut cancel_gate,
+                                &recent_placements,
+                                &placements_in_flight,
+                                &mut place_tracker,
+                                &mut place_failures,
+                                &mut rate_limit_streak,
+                                &mut next_probe_ok_ms,
+                                &mut rate_limit_until_ms,
+                                joined,
+                            ).await;
+                        }
+                        _ = wake => {
+                            rate_limited_idle = false;
+                            pending_view_deferred = false;
+                            should_drain_queues = true;
+                        }
+                        // hft-allow-sleep: bounded HTTP 429 rate-limit backoff preventing core.lock() busy-spin
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(remaining_ms)) => {
+                            rate_limited_idle = false;
+                            pending_view_deferred = false;
+                            should_drain_queues = true;
+                        }
+                        _ = tick.tick() => {
+                            rate_limited_idle = false;
+                            pending_view_deferred = false;
+                            should_drain_queues = true;
+                        }
                     }
-                    Some(joined) = in_flight_places.join_next_with_id(), if !in_flight_places.is_empty() => {
-                        handle_place_join(
-                            &host,
-                            &venue,
-                            &self_check_in_flight,
-                            &mut cancel_gate,
-                            &recent_placements,
-                            &placements_in_flight,
-                            &mut in_flight_place_ids,
-                            &mut place_failures,
-                            &mut rate_limit_streak,
-                            &mut next_probe_ok_ms,
-                            &mut rate_limit_until_ms,
-                            joined,
-                        ).await;
-                    }
-                    // hft-allow-sleep: bounded HTTP 429 rate-limit backoff preventing core.lock() busy-spin
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(remaining_ms)) => {
-                        rate_limited_idle = false;
-                        should_drain_queues = true;
-                    }
-                    _ = tick.tick() => {
-                        rate_limited_idle = false;
-                        should_drain_queues = true;
+                } else {
+                    tokio::select! {
+                        biased;
+                        Some(joined) = in_flight_cancels.join_next(), if !in_flight_cancels.is_empty() => {
+                            handle_cancel_completion(
+                                &host,
+                                &venue,
+                                &mut cancel_gate,
+                                &mut cancel_latency,
+                                &mut in_flight_cancels,
+                                joined,
+                            ).await;
+                        }
+                        Some(joined) = in_flight_places.join_next_with_id(), if !in_flight_places.is_empty() => {
+                            handle_place_join(
+                                &host,
+                                &venue,
+                                &self_check_in_flight,
+                                &mut cancel_gate,
+                                &recent_placements,
+                                &placements_in_flight,
+                                &mut place_tracker,
+                                &mut place_failures,
+                                &mut rate_limit_streak,
+                                &mut next_probe_ok_ms,
+                                &mut rate_limit_until_ms,
+                                joined,
+                            ).await;
+                        }
+                        // hft-allow-sleep: bounded HTTP 429 rate-limit backoff preventing core.lock() busy-spin
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(remaining_ms)) => {
+                            rate_limited_idle = false;
+                            pending_view_deferred = false;
+                            should_drain_queues = true;
+                        }
+                        _ = tick.tick() => {
+                            rate_limited_idle = false;
+                            pending_view_deferred = false;
+                            should_drain_queues = true;
+                        }
                     }
                 }
-            } else if let Some(wake) = host.wait_order_activity_for("polymarket") {
+            } else if let Some(wake) = wake {
                 tokio::select! {
                     biased;
                     Some(joined) = in_flight_cancels.join_next(), if !in_flight_cancels.is_empty() => {
@@ -344,6 +568,7 @@ pub async fn spawn_if_configured(
                             &mut in_flight_cancels,
                             joined,
                         ).await;
+                        pending_view_deferred = false;
                         should_drain_queues = true;
                     }
                     Some(joined) = in_flight_places.join_next_with_id(), if !in_flight_places.is_empty() => {
@@ -354,19 +579,22 @@ pub async fn spawn_if_configured(
                             &mut cancel_gate,
                             &recent_placements,
                             &placements_in_flight,
-                            &mut in_flight_place_ids,
+                            &mut place_tracker,
                             &mut place_failures,
                             &mut rate_limit_streak,
                             &mut next_probe_ok_ms,
                             &mut rate_limit_until_ms,
                             joined,
                         ).await;
+                        pending_view_deferred = false;
                         should_drain_queues = true;
                     }
                     _ = wake => {
+                        pending_view_deferred = false;
                         should_drain_queues = true;
                     }
                     _ = tick.tick() => {
+                        pending_view_deferred = false;
                         should_drain_queues = true;
                     }
                 }
@@ -382,6 +610,8 @@ pub async fn spawn_if_configured(
                             &mut in_flight_cancels,
                             joined,
                         ).await;
+                        pending_view_deferred = false;
+                        should_drain_queues = true;
                     }
                     Some(joined) = in_flight_places.join_next_with_id(), if !in_flight_places.is_empty() => {
                         handle_place_join(
@@ -391,15 +621,18 @@ pub async fn spawn_if_configured(
                             &mut cancel_gate,
                             &recent_placements,
                             &placements_in_flight,
-                            &mut in_flight_place_ids,
+                            &mut place_tracker,
                             &mut place_failures,
                             &mut rate_limit_streak,
                             &mut next_probe_ok_ms,
                             &mut rate_limit_until_ms,
                             joined,
                         ).await;
+                        pending_view_deferred = false;
+                        should_drain_queues = true;
                     }
                     _ = tick.tick() => {
+                        pending_view_deferred = false;
                         should_drain_queues = true;
                     }
                 }
@@ -443,49 +676,42 @@ pub async fn spawn_if_configured(
 
             // 1b) Submit locally-accepted orders immediately onto the persistent
             //     place JoinSet so urgent exits & sibling entries fire in parallel
-            //     with zero head-of-line delay.
+            //     with zero head-of-line delay, while enforcing strict at-most-once
+            //     deduplication per `core_order_id` and bounded concurrency.
             let place_now = now_ms();
             if !cancel_gate.is_globally_held() {
                 let pending = host.take_pending_orders("polymarket").await;
-                let rate_limited = place_now < rate_limit_until_ms;
-                let mut skipped_for_429 = false;
-                let mut urgent_allowed = Vec::new();
-                let mut normal_allowed = Vec::new();
-                for order in pending {
-                    let is_urgent_exit = order.side == blitzkrieg_bk_contract::Side::Sell
-                        || order.internal_key.starts_with("exit-hedge:")
-                        || order.internal_key.starts_with("exit-hedge-maker:")
-                        || order.internal_key.starts_with("exit-hedge-escape:");
-                    if rate_limited && !is_urgent_exit {
-                        skipped_for_429 = true;
-                        continue;
-                    }
-                    if cancel_gate.is_token_blocked(&order.token_id, place_now) {
-                        let err = CoreError::new(
-                            CoreErrorCode::VenueError,
-                            format!(
-                                "per-token cancel isolation active for token {} — holding replacement order",
-                                order.token_id
-                            ),
-                        );
-                        host.on_order_rejected(&order.core_order_id, Some(err))
-                            .await;
-                    } else if is_urgent_exit {
-                        urgent_allowed.push(order);
-                    } else {
-                        normal_allowed.push(order);
-                    }
+                let plan = plan_place_dispatch(
+                    pending,
+                    &place_tracker,
+                    &cancel_gate,
+                    place_now,
+                    rate_limit_until_ms,
+                    MAX_IN_FLIGHT_PLACES,
+                );
+                for order in plan.rejected_for_cancel_gate {
+                    place_tracker.record_dispatched(&order.core_order_id);
+                    let err = CoreError::new(
+                        CoreErrorCode::VenueError,
+                        format!(
+                            "per-token cancel isolation active for token {} — holding replacement order",
+                            order.token_id
+                        ),
+                    );
+                    host.on_order_rejected(&order.core_order_id, Some(err))
+                        .await;
                 }
-                if urgent_allowed.is_empty() && normal_allowed.is_empty() && skipped_for_429 {
+                if plan.rate_limited_idle {
                     rate_limited_idle = true;
                 }
-                let total_allowed = urgent_allowed.len() + normal_allowed.len();
+                pending_view_deferred = plan.defer_pending_view;
+                let total_allowed = plan.urgent_to_spawn.len() + plan.normal_to_spawn.len();
                 if total_allowed > 0 {
                     placements_in_flight
                         .fetch_add(total_allowed, std::sync::atomic::Ordering::SeqCst);
                     // Spawn urgent exits first onto the priority lane so TP/SL
                     // & hedge orders never queue behind normal entries.
-                    for order in urgent_allowed {
+                    for order in plan.urgent_to_spawn {
                         let venue_p = Arc::clone(&venue);
                         let core_order_id = order.core_order_id.clone();
                         let token_id = order.token_id.clone();
@@ -498,9 +724,9 @@ pub async fn spawn_if_configured(
                                 res,
                             }
                         });
-                        in_flight_place_ids.insert(abort_h.id(), tracked_id);
+                        place_tracker.mark_spawned(abort_h.id(), tracked_id);
                     }
-                    for order in normal_allowed {
+                    for order in plan.normal_to_spawn {
                         let venue_p = Arc::clone(&venue);
                         let core_order_id = order.core_order_id.clone();
                         let token_id = order.token_id.clone();
@@ -513,10 +739,11 @@ pub async fn spawn_if_configured(
                                 res,
                             }
                         });
-                        in_flight_place_ids.insert(abort_h.id(), tracked_id);
+                        place_tracker.mark_spawned(abort_h.id(), tracked_id);
                     }
                 }
-            } else if cancel_gate.is_globally_held() {
+            } else {
+                pending_view_deferred = true;
                 eprintln!(
                     "polymarket-extension: untracked venue cancel failure active — order placement held globally this tick"
                 );
@@ -618,14 +845,13 @@ pub async fn spawn_if_configured(
             cancel_gate: &mut CancelIsolationGate,
             recent_placements: &Arc<std::sync::Mutex<Vec<(String, i64)>>>,
             placements_in_flight: &Arc<std::sync::atomic::AtomicUsize>,
-            in_flight_place_ids: &mut std::collections::HashMap<tokio::task::Id, String>,
+            place_tracker: &mut PlaceDispatchTracker,
             place_failures: &mut u32,
             rate_limit_streak: &mut u32,
             next_probe_ok_ms: &mut i64,
             rate_limit_until_ms: &mut i64,
             joined: Result<(tokio::task::Id, PlaceTaskOutcome), tokio::task::JoinError>,
         ) {
-            placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             match joined {
                 Ok((
                     task_id,
@@ -635,7 +861,9 @@ pub async fn spawn_if_configured(
                         res,
                     },
                 )) => {
-                    in_flight_place_ids.remove(&task_id);
+                    let tracked = place_tracker
+                        .take_task_order_id(&task_id)
+                        .unwrap_or_else(|| core_order_id.clone());
                     handle_place_outcome(
                         host,
                         venue,
@@ -651,11 +879,16 @@ pub async fn spawn_if_configured(
                         res,
                     )
                     .await;
+                    // Release the in-flight slot and atomic counter ONLY AFTER
+                    // `host.on_order_accepted` / `on_order_rejected` / `on_place_timeout`
+                    // has updated Core and `recent_placements` is recorded.
+                    place_tracker.finish_in_flight(&tracked);
+                    placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 }
                 Err(e) => {
                     let task_id = e.id();
                     eprintln!("polymarket-extension: place task join error: {e}");
-                    if let Some(core_order_id) = in_flight_place_ids.remove(&task_id) {
+                    if let Some(core_order_id) = place_tracker.take_task_order_id(&task_id) {
                         host.on_place_timeout(&core_order_id).await;
                         host.report_error(CoreError::new(
                             CoreErrorCode::Timeout,
@@ -664,7 +897,9 @@ pub async fn spawn_if_configured(
                             ),
                         ))
                         .await;
+                        place_tracker.finish_in_flight(&core_order_id);
                     }
+                    placements_in_flight.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
                 }
             }
         }
@@ -1056,13 +1291,226 @@ async fn polymarket_reconcile_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::REDEEM_MAX_IN_FLIGHT;
+    use super::{
+        DISPATCHED_ORDER_ID_CAP, MAX_IN_FLIGHT_PLACES, PlaceDispatchTracker, REDEEM_MAX_IN_FLIGHT,
+        plan_place_dispatch,
+    };
+    use crate::cancel_guard::CancelIsolationGate;
+    use blitzkrieg_bk_contract::{FillPolicy, PendingOrder, Side};
+    use rust_decimal_macros::dec;
+
+    fn sample_pending(id: &str, side: Side, internal_key: &str) -> PendingOrder {
+        PendingOrder {
+            core_order_id: id.to_string(),
+            token_id: "tok-up".to_string(),
+            condition_id: "cond-1".to_string(),
+            side,
+            fill_policy: FillPolicy::Taker,
+            price: dec!(0.55),
+            size: dec!(10),
+            internal_key: internal_key.to_string(),
+            strategy: "early_impulse_5m_taker".to_string(),
+            asset: "BTC".to_string(),
+            direction: "up".to_string(),
+            round_slot: 100,
+        }
+    }
 
     #[test]
     fn onchain_redeem_and_merge_are_strictly_serialized_per_wallet() {
         assert_eq!(
             REDEEM_MAX_IN_FLIGHT, 1,
             "concurrent redeem/merge tasks would race EOA and Gnosis Safe nonces on Polygon"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_order_is_dispatched_at_most_once_while_in_flight_and_after_completion() {
+        let mut tracker = PlaceDispatchTracker::default();
+        let cancel_gate = CancelIsolationGate::default();
+        let mut join_set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+
+        // First drain sees live_15 and spawns it once; defer_pending_view turns true
+        // so the actor parks on wait_order_activity() instead of busy-spinning.
+        let p1 = plan_place_dispatch(
+            vec![sample_pending("live_15", Side::Buy, "k-15")],
+            &tracker,
+            &cancel_gate,
+            1_000,
+            0,
+            MAX_IN_FLIGHT_PLACES,
+        );
+        assert_eq!(p1.normal_to_spawn.len(), 1);
+        assert!(p1.urgent_to_spawn.is_empty());
+        assert!(p1.defer_pending_view);
+        let h1 = join_set.spawn(async {});
+        tracker.mark_spawned(h1.id(), "live_15".to_string());
+
+        // 100 repeated snapshots of the same live view while live_15 is in flight
+        // must never spawn a duplicate POST and must keep defer_pending_view=true.
+        for _ in 0..100 {
+            let repeated = plan_place_dispatch(
+                vec![sample_pending("live_15", Side::Buy, "k-15")],
+                &tracker,
+                &cancel_gate,
+                1_005,
+                0,
+                MAX_IN_FLIGHT_PLACES,
+            );
+            assert!(repeated.normal_to_spawn.is_empty());
+            assert!(repeated.urgent_to_spawn.is_empty());
+            assert!(repeated.defer_pending_view);
+        }
+
+        // A brand-new order arriving while live_15 is still in flight dispatches
+        // in parallel while live_15 stays skipped.
+        let with_new = plan_place_dispatch(
+            vec![
+                sample_pending("live_15", Side::Buy, "k-15"),
+                sample_pending("live_16", Side::Buy, "k-16"),
+            ],
+            &tracker,
+            &cancel_gate,
+            1_010,
+            0,
+            MAX_IN_FLIGHT_PLACES,
+        );
+        assert_eq!(with_new.normal_to_spawn.len(), 1);
+        assert_eq!(with_new.normal_to_spawn[0].core_order_id, "live_16");
+        assert!(with_new.defer_pending_view);
+
+        // Even after live_15 finishes and leaves in_flight_orders, a stale view
+        // returning live_15 again must never re-POST it.
+        let tid = tracker.take_task_order_id(&h1.id()).unwrap();
+        assert_eq!(tid, "live_15");
+        tracker.finish_in_flight("live_15");
+        assert_eq!(tracker.in_flight_len(), 0);
+
+        let stale = plan_place_dispatch(
+            vec![sample_pending("live_15", Side::Buy, "k-15")],
+            &tracker,
+            &cancel_gate,
+            1_300,
+            0,
+            MAX_IN_FLIGHT_PLACES,
+        );
+        assert!(stale.normal_to_spawn.is_empty());
+        assert!(stale.urgent_to_spawn.is_empty());
+        assert!(stale.defer_pending_view);
+    }
+
+    #[test]
+    fn place_dispatch_bounds_concurrency_and_prioritizes_urgent_exits() {
+        let tracker = PlaceDispatchTracker::default();
+        let cancel_gate = CancelIsolationGate::default();
+        let mut pending = Vec::new();
+        for i in 0..40 {
+            pending.push(sample_pending(
+                &format!("live_buy_{i}"),
+                Side::Buy,
+                &format!("k-buy-{i}"),
+            ));
+        }
+        for i in 0..3 {
+            pending.push(sample_pending(
+                &format!("live_sell_{i}"),
+                Side::Sell,
+                &format!("k-sell-{i}"),
+            ));
+        }
+        for i in 0..2 {
+            pending.push(sample_pending(
+                &format!("live_hedge_{i}"),
+                Side::Buy,
+                &format!("exit-hedge:{i}"),
+            ));
+        }
+
+        let plan = plan_place_dispatch(
+            pending,
+            &tracker,
+            &cancel_gate,
+            1_000,
+            0,
+            MAX_IN_FLIGHT_PLACES,
+        );
+        assert_eq!(plan.urgent_to_spawn.len(), 5, "all urgent exits go first");
+        assert_eq!(
+            plan.urgent_to_spawn.len() + plan.normal_to_spawn.len(),
+            MAX_IN_FLIGHT_PLACES,
+            "total spawned tasks must never exceed MAX_IN_FLIGHT_PLACES"
+        );
+        assert!(plan.defer_pending_view);
+        // Unspawned orders remain eligible once capacity frees up.
+        assert!(tracker.can_dispatch("live_buy_39"));
+    }
+
+    #[test]
+    fn rate_limited_non_urgent_orders_wait_cleanly_while_urgent_exits_bypass() {
+        let tracker = PlaceDispatchTracker::default();
+        let cancel_gate = CancelIsolationGate::default();
+
+        // Only non-urgent BUY during 429 backoff -> rate_limited_idle, not dispatched.
+        let throttled = plan_place_dispatch(
+            vec![sample_pending("live_20", Side::Buy, "k-20")],
+            &tracker,
+            &cancel_gate,
+            1_000,
+            2_000,
+            MAX_IN_FLIGHT_PLACES,
+        );
+        assert!(throttled.normal_to_spawn.is_empty());
+        assert!(throttled.rate_limited_idle);
+        assert!(tracker.can_dispatch("live_20"));
+
+        // Urgent SELL bypasses 429 backoff immediately.
+        let mixed = plan_place_dispatch(
+            vec![
+                sample_pending("live_20", Side::Buy, "k-20"),
+                sample_pending("live_21", Side::Sell, "k-21"),
+            ],
+            &tracker,
+            &cancel_gate,
+            1_000,
+            2_000,
+            MAX_IN_FLIGHT_PLACES,
+        );
+        assert!(mixed.normal_to_spawn.is_empty());
+        assert_eq!(mixed.urgent_to_spawn.len(), 1);
+        assert_eq!(mixed.urgent_to_spawn[0].core_order_id, "live_21");
+        assert!(!mixed.rate_limited_idle);
+
+        // Once 429 backoff expires, live_20 is eligible and dispatches normally.
+        let unthrottled = plan_place_dispatch(
+            vec![sample_pending("live_20", Side::Buy, "k-20")],
+            &tracker,
+            &cancel_gate,
+            2_000,
+            2_000,
+            MAX_IN_FLIGHT_PLACES,
+        );
+        assert_eq!(unthrottled.normal_to_spawn.len(), 1);
+        assert_eq!(unthrottled.normal_to_spawn[0].core_order_id, "live_20");
+    }
+
+    #[tokio::test]
+    async fn dispatched_fifo_eviction_never_evicts_in_flight_orders() {
+        let mut tracker = PlaceDispatchTracker::default();
+        let mut join_set: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
+        let h = join_set.spawn(async {});
+        tracker.mark_spawned(h.id(), "live_stuck_in_flight".to_string());
+
+        for i in 0..(DISPATCHED_ORDER_ID_CAP + 64) {
+            tracker.record_dispatched(&format!("live_done_{i}"));
+        }
+
+        assert!(
+            !tracker.can_dispatch("live_stuck_in_flight"),
+            "an in-flight order must never be evicted from dedup tracking"
+        );
+        assert!(
+            tracker.dispatched_orders.len() <= DISPATCHED_ORDER_ID_CAP + 1,
+            "dispatched dedup cache must stay bounded"
         );
     }
 }

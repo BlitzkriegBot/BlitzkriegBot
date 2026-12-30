@@ -457,3 +457,66 @@ fn parallel_time_segments_matches_serial_on_independent_rounds() {
     assert_eq!(parallel.trades.net_pnl_usd, serial.trades.net_pnl_usd);
     assert!(parallel.profile.is_some());
 }
+
+#[test]
+fn shared_buffer_bkbin_parallel_time_and_strategies_match_serial() {
+    let tmp = TempDirGuard::new("bkbin-shared");
+    let jsonl = tmp.path().join("events.jsonl");
+    let bkbin = tmp.path().join("events.bkbin");
+    write_jsonl(&jsonl, &multi_round_events());
+    crate::data_source::convert_jsonl_to_bkbin(&jsonl, &bkbin).expect("convert to bkbin");
+
+    let serial = EventBacktester::new(
+        BacktestConfig {
+            core: core_cfg_for_fixtures(),
+            tick_ms: 50,
+            tail_ms: 5_000,
+            hot_params: Vec::new(),
+            progress: None,
+            auto_route: false,
+            mode: String::new(),
+        },
+        crate::data_source::open_replay_auto(&bkbin.to_string_lossy()).expect("open bkbin"),
+    )
+    .run()
+    .expect("serial bkbin replay");
+
+    let shared = super::shared_source::SharedEventBuffer::try_load(&bkbin)
+        .expect("load shared")
+        .expect("within size limit");
+    assert_eq!(shared.plan_time_segments(2, 0).len(), 2);
+
+    let from_slice = EventBacktester::new(
+        BacktestConfig {
+            core: core_cfg_for_fixtures(),
+            tick_ms: 50,
+            tail_ms: 5_000,
+            hot_params: Vec::new(),
+            progress: None,
+            auto_route: false,
+            mode: String::new(),
+        },
+        Box::new(shared.full_source()),
+    )
+    .run()
+    .expect("slice replay");
+    assert_eq!(from_slice.trades_sha256, serial.trades_sha256);
+    assert_eq!(from_slice.trades.net_pnl_usd, serial.trades.net_pnl_usd);
+
+    let par_time = run_parallel_time_segments(
+        &bkbin,
+        core_cfg_for_fixtures(),
+        50,
+        5_000,
+        0,
+        &[],
+        "",
+        false,
+        2,
+        true,
+    )
+    .expect("parallel bkbin time segments");
+    assert_eq!(par_time.trades.closed, serial.trades.closed);
+    assert_eq!(par_time.trades.net_pnl_usd, serial.trades.net_pnl_usd);
+    assert!(par_time.profile.is_some());
+}

@@ -37,6 +37,7 @@ use crate::service::CoreConfig;
 
 use super::driver::EventBacktester;
 use super::profile::BacktestProfiler;
+use super::shared_source::SharedEventBuffer;
 use super::types::{
     BacktestConfig, BacktestReport, Backtester, CashflowReport, FillStats, OrderCounts, TradeLine,
     TradeStats, json_decimal,
@@ -491,6 +492,13 @@ pub fn compute_trades_sha256(trades: &[TradeLine]) -> String {
 ///
 /// Falls back cleanly to a single serial replay when `jobs <= 1` or the archive
 /// contains fewer than 2 distinct round boundaries.
+#[derive(Debug, Clone, Copy)]
+struct SegmentOwnershipWindow {
+    own_start_ms: i64,
+    own_end_ms: i64,
+    is_last: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_parallel_time_segments(
     archive: &Path,
@@ -504,9 +512,8 @@ pub fn run_parallel_time_segments(
     jobs: usize,
     profile_enabled: bool,
 ) -> Result<BacktestReport, String> {
-    let index = ArchiveIndex::scan(archive)?;
-    let plans = index.plan_segments(jobs, warmup_sec.max(0).saturating_mul(1000));
-    if jobs <= 1 || plans.len() <= 1 {
+    let warmup_ms = warmup_sec.max(0).saturating_mul(1000);
+    if jobs <= 1 {
         let src = crate::data_source::open_replay_auto(&archive.to_string_lossy())?;
         let mut bt = EventBacktester::new(
             BacktestConfig {
@@ -525,54 +532,154 @@ pub fn run_parallel_time_segments(
     }
 
     let settle_pad_ms = cfg.default_round_duration_sec.max(60).saturating_mul(1000);
-    let paths_shared = &index.segment_paths;
     let base_cfg = &cfg;
     let knobs_shared = knobs;
     let mode_shared = mode;
 
-    let (worker_results, wall_ns, sum_cpu_ns) = run_jobs_parallel(
-        jobs,
-        plans.clone(),
-        |_, plan| -> Result<(BacktestReport, Option<BacktestProfiler>), String> {
-            let stop_after = if plan.is_last {
-                None
-            } else {
-                Some(plan.own_end_ms.saturating_add(settle_pad_ms))
-            };
-            let label = format!(
-                "slice {} [{}..{})",
-                plan.index, plan.own_start_ms, plan.own_end_ms
-            );
-            let src = SlicedArchiveSource::open(
-                paths_shared.clone(),
-                plan.start_file_idx,
-                plan.start_byte_offset,
-                stop_after,
-                label,
-            )?;
-            let seg_tail = if plan.is_last {
-                tail_ms
-            } else {
-                tail_ms.max(settle_pad_ms)
-            };
-            let mut bt = EventBacktester::new(
-                BacktestConfig {
-                    core: base_cfg.clone(),
-                    tick_ms,
-                    tail_ms: seg_tail,
-                    hot_params: knobs_shared.to_vec(),
-                    progress: None,
-                    auto_route,
-                    mode: mode_shared.to_string(),
+    // Fast path: decode `.bkbin` or medium `.jsonl` once into shared `Arc<Vec<TimedEvent>>`
+    // so all workers read zero-copy slices in RAM (also unlocks time-segment parallelism
+    // for binary `.bkbin` archives without JSONL line scanning).
+    let (windows, worker_results, wall_ns, sum_cpu_ns) =
+        if let Some(shared) = SharedEventBuffer::try_load(archive)? {
+            let shared_plans = shared.plan_time_segments(jobs, warmup_ms);
+            if shared_plans.len() <= 1 {
+                let mut bt = EventBacktester::new(
+                    BacktestConfig {
+                        core: cfg,
+                        tick_ms,
+                        tail_ms,
+                        hot_params: knobs.to_vec(),
+                        progress: None,
+                        auto_route,
+                        mode: mode.to_string(),
+                    },
+                    Box::new(shared.full_source()),
+                )
+                .with_profile(profile_enabled);
+                return bt.run();
+            }
+            let windows: Vec<SegmentOwnershipWindow> = shared_plans
+                .iter()
+                .map(|p| SegmentOwnershipWindow {
+                    own_start_ms: p.own_start_ms,
+                    own_end_ms: p.own_end_ms,
+                    is_last: p.is_last,
+                })
+                .collect();
+            let shared_ref = &shared;
+            let (res, wall_ns, sum_cpu_ns) = run_jobs_parallel(
+                jobs,
+                shared_plans,
+                |_, plan| -> Result<(BacktestReport, Option<BacktestProfiler>), String> {
+                    let stop_after = if plan.is_last {
+                        None
+                    } else {
+                        Some(plan.own_end_ms.saturating_add(settle_pad_ms))
+                    };
+                    let label = format!(
+                        "slice {} [{}..{})",
+                        plan.index, plan.own_start_ms, plan.own_end_ms
+                    );
+                    let src = shared_ref.slice(plan.start_idx..shared_ref.len(), stop_after, label);
+                    let seg_tail = if plan.is_last {
+                        tail_ms
+                    } else {
+                        tail_ms.max(settle_pad_ms)
+                    };
+                    let mut bt = EventBacktester::new(
+                        BacktestConfig {
+                            core: base_cfg.clone(),
+                            tick_ms,
+                            tail_ms: seg_tail,
+                            hot_params: knobs_shared.to_vec(),
+                            progress: None,
+                            auto_route,
+                            mode: mode_shared.to_string(),
+                        },
+                        Box::new(src),
+                    )
+                    .with_profile(profile_enabled);
+                    let report = bt.run()?;
+                    let prof = bt.take_profiler();
+                    Ok((report, prof))
                 },
-                Box::new(src),
-            )
-            .with_profile(profile_enabled);
-            let report = bt.run()?;
-            let prof = bt.take_profiler();
-            Ok((report, prof))
-        },
-    );
+            );
+            (windows, res, wall_ns, sum_cpu_ns)
+        } else {
+            // Streaming fallback for multi-GB JSONL archives exceeding SHARED_PRELOAD_MAX_BYTES.
+            let index = ArchiveIndex::scan(archive)?;
+            let plans = index.plan_segments(jobs, warmup_ms);
+            if plans.len() <= 1 {
+                let src = crate::data_source::open_replay_auto(&archive.to_string_lossy())?;
+                let mut bt = EventBacktester::new(
+                    BacktestConfig {
+                        core: cfg,
+                        tick_ms,
+                        tail_ms,
+                        hot_params: knobs.to_vec(),
+                        progress: None,
+                        auto_route,
+                        mode: mode.to_string(),
+                    },
+                    src,
+                )
+                .with_profile(profile_enabled);
+                return bt.run();
+            }
+            let windows: Vec<SegmentOwnershipWindow> = plans
+                .iter()
+                .map(|p| SegmentOwnershipWindow {
+                    own_start_ms: p.own_start_ms,
+                    own_end_ms: p.own_end_ms,
+                    is_last: p.is_last,
+                })
+                .collect();
+            let paths_shared = &index.segment_paths;
+            let (res, wall_ns, sum_cpu_ns) = run_jobs_parallel(
+                jobs,
+                plans,
+                |_, plan| -> Result<(BacktestReport, Option<BacktestProfiler>), String> {
+                    let stop_after = if plan.is_last {
+                        None
+                    } else {
+                        Some(plan.own_end_ms.saturating_add(settle_pad_ms))
+                    };
+                    let label = format!(
+                        "slice {} [{}..{})",
+                        plan.index, plan.own_start_ms, plan.own_end_ms
+                    );
+                    let src = SlicedArchiveSource::open(
+                        paths_shared.clone(),
+                        plan.start_file_idx,
+                        plan.start_byte_offset,
+                        stop_after,
+                        label,
+                    )?;
+                    let seg_tail = if plan.is_last {
+                        tail_ms
+                    } else {
+                        tail_ms.max(settle_pad_ms)
+                    };
+                    let mut bt = EventBacktester::new(
+                        BacktestConfig {
+                            core: base_cfg.clone(),
+                            tick_ms,
+                            tail_ms: seg_tail,
+                            hot_params: knobs_shared.to_vec(),
+                            progress: None,
+                            auto_route,
+                            mode: mode_shared.to_string(),
+                        },
+                        Box::new(src),
+                    )
+                    .with_profile(profile_enabled);
+                    let report = bt.run()?;
+                    let prof = bt.take_profiler();
+                    Ok((report, prof))
+                },
+            );
+            (windows, res, wall_ns, sum_cpu_ns)
+        };
 
     let mut owned_trades: Vec<TradeLine> = Vec::new();
     let mut merged_source_stats = SourceStats::default();
@@ -590,7 +697,7 @@ pub fn run_parallel_time_segments(
     let mut first_report: Option<BacktestReport> = None;
     let mut last_report: Option<BacktestReport> = None;
 
-    for (plan, res) in plans.iter().zip(worker_results) {
+    for (plan, res) in windows.iter().zip(worker_results) {
         let (rep, prof) = res?;
         if let (Some(dst), Some(src)) = (&mut merged_profiler, &prof) {
             dst.merge(src);
@@ -718,7 +825,7 @@ pub fn run_parallel_time_segments(
 
     let first = first_report.ok_or_else(|| "no parallel segment produced a report".to_string())?;
     let last = last_report.unwrap_or_else(|| first.clone());
-    let workers = jobs.clamp(1, plans.len());
+    let workers = jobs.clamp(1, windows.len());
     let profile_report = merged_profiler.map(|p| {
         p.finalize_with_wall(
             merged_source_stats.events,
@@ -733,7 +840,7 @@ pub fn run_parallel_time_segments(
         source: format!(
             "{} ({} parallel slices, warmup {}s)",
             archive.display(),
-            plans.len(),
+            windows.len(),
             warmup_sec.max(0)
         ),
         source_stats: merged_source_stats,
@@ -815,13 +922,22 @@ fn run_matrix(
     let n = cells.len();
     let workers = jobs.clamp(1, n.max(1));
     let archive_str = archive.to_string_lossy().to_string();
+    let shared = if n > 1 {
+        SharedEventBuffer::try_load(archive)?
+    } else {
+        None
+    };
+    let shared_ref = shared.as_ref();
 
     let (results, wall_ns, sum_cpu_ns) = run_jobs_parallel(
         jobs,
         cells,
         |_, (label, cfg, knobs, asset_filter)| -> Result<ParallelEntryReport, String> {
             let t0 = Instant::now();
-            let raw_src = crate::data_source::open_replay_auto(&archive_str)?;
+            let raw_src: Box<dyn DataSource> = match shared_ref {
+                Some(buf) => Box::new(buf.full_source()),
+                None => crate::data_source::open_replay_auto(&archive_str)?,
+            };
             let src: Box<dyn DataSource> = match asset_filter {
                 Some(asset) => Box::new(AssetFilterSource {
                     inner: raw_src,

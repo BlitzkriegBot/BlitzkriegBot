@@ -3,9 +3,9 @@
   "version": "0.1.1",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "966acc1992263acee6cf3a56846544d92139e9533fb1c418aadc957f574ebf86",
+  "sha256": "80e859896b121d3b9974b724bf9c7ca8dce730472ee401c5ac6c606eb0e75007",
   "author": "BlitzkriegBot",
-  "description": "SOL/XRP Late-Window Confirmed Drift Taker: immediate taker fill at best_ask on strong SOL/XRP spot drift (tl 20-130s, sop >= 15 bps, d30 >= 1 bps, ba 0.80-0.94).",
+  "description": "SOL/XRP Late-Window Confirmed Drift Taker: immediate taker fill at best_ask on confirmed spot drift (tl 15-110s, sop >= 11 bps, d30 >= 2 bps, ba 0.78-0.90).",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -95,30 +95,6 @@
       "default": "0.03",
       "min": "0.01",
       "max": "0.30"
-    },
-    "thin_min_sop": {
-      "type": "decimal",
-      "default": "13.0",
-      "min": "2.0",
-      "max": "80.0"
-    },
-    "thin_btc_align_bps": {
-      "type": "decimal",
-      "default": "5.0",
-      "min": "-20.0",
-      "max": "30.0"
-    },
-    "thin_px_min": {
-      "type": "decimal",
-      "default": "0.78",
-      "min": "0.05",
-      "max": "0.95"
-    },
-    "thin_max_tl": {
-      "type": "int",
-      "default": "110",
-      "min": "20",
-      "max": "290"
     },
     "td_min_tl": {
       "type": "int",

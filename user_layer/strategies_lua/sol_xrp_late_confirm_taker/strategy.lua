@@ -1,4 +1,4 @@
--- sol_xrp_late_confirm_taker — SOL/XRP Late-Window Confirmed Drift Taker: immediate taker fill at best_ask on strong SOL/XRP spot drift (tl 20-130s, sop >= 15 bps, d30 >= 1 bps, ba 0.80-0.94).
+-- sol_xrp_late_confirm_taker — SOL/XRP Late-Window Confirmed Drift Taker: immediate taker fill at best_ask on confirmed spot drift (tl 15-110s, sop >= 11 bps, d30 >= 2 bps, ba 0.78-0.90).
 
 -- BEGIN common/decimal.lua
 -- common/decimal.lua — the ONE exact-decimal helper block for every Lua
@@ -377,10 +377,6 @@ function bk_evaluate()
     local max_spread = num_param(params, "max_spread", 0.04)
     local deep_ask_depth = num_param(params, "deep_ask_depth", 25.0)
     local bs_min_edge = num_param(params, "bs_min_edge", 0.04)
-    local thin_min_sop = num_param(params, "thin_min_sop", 20.0)
-    local thin_btc_align_bps = num_param(params, "thin_btc_align_bps", 6.0)
-    local thin_px_min = num_param(params, "thin_px_min", 0.80)
-    local thin_max_tl = int_param_num(params, "thin_max_tl", 90)
     local taker_slip_ticks = int_param_num(params, "taker_slip_ticks", 2)
     local retry_cooldown_ms = int_param_num(params, "retry_cooldown_ms", 4000)
     local max_round_attempts = int_param_num(params, "max_round_attempts", 3)

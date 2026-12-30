@@ -118,13 +118,13 @@ function makeCore(label) {
     noOrderLog: true,
     noPositionLog: true,
     extraArgs: ['--no-auto-exits', '--max-positions', '99'],
-    envExtra: { ...ACCOUNT_ENV },
+    envExtra: { ...ACCOUNT_ENV, BK_DRY_FILL_MODEL: 'identity' },
   });
 }
 
 const order = (side, mode, tokenId, price, size, key, asset, account) => ({
   tokenId, conditionId: `cond-${tokenId}`, side, mode, price, size,
-  internalKey: key, strategy: 'acct', asset, direction: 'up',
+  internalKey: key, strategy: 'operator', asset, direction: 'up',
   roundSlot: 0, // "no round" (#457): a literal slot is a 1970 grid round the expiry sweep closes
   // E28 §9.2: an omitted accountId spends the process-active book (the 0.2
   // wire contract); an explicit one NAMES its account and always stands.

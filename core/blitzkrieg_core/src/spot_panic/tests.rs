@@ -309,6 +309,7 @@ fn managed_strategies_pool_is_unique_and_consistent_across_regimes() {
             "elevated_vol_breakout_maker",
             "elevated_mid_surge_5m_maker",
             "mined_panic_flight_winner_g1_1",
+            "volatile_shock_fade_5m_maker",
         ]
     );
     assert_eq!(
@@ -1769,6 +1770,7 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
             "elevated_vol_breakout_maker",
             "elevated_mid_surge_5m_maker",
             "mined_panic_flight_winner_g1_1",
+            "volatile_shock_fade_5m_maker",
         ]
     );
     assert_eq!(g.effective_same_direction_cap("BTC", 2), 1);

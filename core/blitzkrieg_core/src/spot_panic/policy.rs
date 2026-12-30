@@ -50,9 +50,9 @@ pub struct StrategyRouteProfile {
     pub max_spread: Decimal,
 }
 
-/// Canonical single source of truth for all 12 active repository strategies
-/// spanning every tradeable Smart Routing v3 market state with >=2 orthogonal
-/// specialists per regime.
+/// Canonical single source of truth for all 14 active repository strategies
+/// spanning every tradeable Smart Routing v3 market state (including Volatile
+/// orderbooks and dedicated HYPE/BNB late-window anchors).
 pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
     StrategyRouteProfile {
         strategy: "early_impulse_5m_taker",
@@ -62,8 +62,8 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
         allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.78),
-        early_tail_cap: dec!(0.78),
+        max_entry_px: dec!(0.80),
+        early_tail_cap: dec!(0.80),
         max_spread: dec!(0.04),
     },
     StrategyRouteProfile {
@@ -100,7 +100,7 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         is_contrarian: false,
         max_entry_px: dec!(0.89),
         early_tail_cap: dec!(0.85),
-        max_spread: dec!(0.07),
+        max_spread: dec!(0.08),
     },
     StrategyRouteProfile {
         strategy: "calm_drift_anchor_5m_maker",
@@ -122,9 +122,9 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
         allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.84),
-        early_tail_cap: dec!(0.84),
-        max_spread: dec!(0.04),
+        max_entry_px: dec!(0.86),
+        early_tail_cap: dec!(0.85),
+        max_spread: dec!(0.05),
     },
     StrategyRouteProfile {
         strategy: "sol_xrp_late_confirm_taker",
@@ -137,6 +137,18 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         max_entry_px: dec!(0.92),
         early_tail_cap: dec!(0.92),
         max_spread: dec!(0.04),
+    },
+    StrategyRouteProfile {
+        strategy: "hype_bnb_late_anchor_5m_maker",
+        role: "maker",
+        allow_in_elevated: false,
+        allowed_spot_regimes: &[AssetSpotRegime::CalmRange, AssetSpotRegime::TrendClean],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
+        is_contrarian: false,
+        max_entry_px: dec!(0.92),
+        early_tail_cap: dec!(0.88),
+        max_spread: dec!(0.12),
     },
     StrategyRouteProfile {
         strategy: "elevated_vol_breakout_maker",
@@ -160,7 +172,7 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         is_contrarian: false,
         max_entry_px: dec!(0.82),
         early_tail_cap: dec!(0.82),
-        max_spread: dec!(0.045),
+        max_spread: dec!(0.055),
     },
     StrategyRouteProfile {
         strategy: "mined_panic_flight_winner_g1_1",
@@ -179,6 +191,22 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         max_spread: dec!(0.045),
     },
     StrategyRouteProfile {
+        strategy: "volatile_shock_fade_5m_maker",
+        role: "maker",
+        allow_in_elevated: true,
+        allowed_spot_regimes: &[
+            AssetSpotRegime::VolExpansion,
+            AssetSpotRegime::ChopWhipsaw,
+            AssetSpotRegime::CalmRange,
+        ],
+        allowed_vol_tiers: &[AssetVolTier::Active, AssetVolTier::HighVol],
+        allowed_token_regimes: &[Regime::Volatile, Regime::Range],
+        is_contrarian: true,
+        max_entry_px: dec!(0.78),
+        early_tail_cap: dec!(0.78),
+        max_spread: dec!(0.08),
+    },
+    StrategyRouteProfile {
         strategy: "mid_reversion_5m_taker",
         role: "taker",
         allow_in_elevated: false,
@@ -188,7 +216,7 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         is_contrarian: true,
         max_entry_px: dec!(0.62),
         early_tail_cap: dec!(0.62),
-        max_spread: dec!(0.04),
+        max_spread: dec!(0.045),
     },
     StrategyRouteProfile {
         strategy: "chop_reclaim_5m_maker",
@@ -202,9 +230,9 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         ],
         allowed_token_regimes: &[Regime::Range],
         is_contrarian: true,
-        max_entry_px: dec!(0.64),
-        early_tail_cap: dec!(0.64),
-        max_spread: dec!(0.04),
+        max_entry_px: dec!(0.68),
+        early_tail_cap: dec!(0.68),
+        max_spread: dec!(0.05),
     },
 ];
 
@@ -404,6 +432,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "thin_book_spread_5m_maker",
             "calm_drift_anchor_5m_maker",
             "trend_pullback_5m_maker",
+            "hype_bnb_late_anchor_5m_maker",
             "mined_panic_flight_winner_g1_1",
         ],
         blocked_strategies: &[],
@@ -421,6 +450,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "calm_drift_anchor_5m_maker",
             "trend_pullback_5m_maker",
             "sol_xrp_late_confirm_taker",
+            "hype_bnb_late_anchor_5m_maker",
             "elevated_vol_breakout_maker",
             "elevated_mid_surge_5m_maker",
             "mined_panic_flight_winner_g1_1",
@@ -432,7 +462,11 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
     },
     PatternPolicySpec {
         pattern: MarketPattern::ChopWhipsaw,
-        allowed_strategies: &["mid_reversion_5m_taker", "chop_reclaim_5m_maker"],
+        allowed_strategies: &[
+            "mid_reversion_5m_taker",
+            "chop_reclaim_5m_maker",
+            "volatile_shock_fade_5m_maker",
+        ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.60),
         allow_unlisted_mined: false,
@@ -444,6 +478,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "elevated_vol_breakout_maker",
             "elevated_mid_surge_5m_maker",
             "mined_panic_flight_winner_g1_1",
+            "volatile_shock_fade_5m_maker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.65),
@@ -461,9 +496,11 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "calm_drift_anchor_5m_maker",
             "trend_pullback_5m_maker",
             "sol_xrp_late_confirm_taker",
+            "hype_bnb_late_anchor_5m_maker",
             "elevated_vol_breakout_maker",
             "elevated_mid_surge_5m_maker",
             "mined_panic_flight_winner_g1_1",
+            "volatile_shock_fade_5m_maker",
             "mid_reversion_5m_taker",
             "chop_reclaim_5m_maker",
         ],
@@ -478,6 +515,7 @@ pub const HIGH_VOL_ALLOWED_STRATEGIES: &[&str] = &[
     "elevated_vol_breakout_maker",
     "elevated_mid_surge_5m_maker",
     "mined_panic_flight_winner_g1_1",
+    "volatile_shock_fade_5m_maker",
 ];
 
 /// Lookup the static [`PatternPolicySpec`] for `pattern`.
@@ -503,12 +541,14 @@ pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
     match strategy {
         "mid_band_impulse_5m_taker" => dec!(0.75),
         "mid_reversion_5m_taker" | "chop_reclaim_5m_maker" => dec!(0.60),
+        "volatile_shock_fade_5m_maker" => dec!(0.65),
         "elevated_vol_breakout_maker"
         | "elevated_mid_surge_5m_maker"
         | "mined_panic_flight_winner_g1_1" => dec!(0.70),
-        "thin_book_spread_5m_maker" | "calm_drift_anchor_5m_maker" | "trend_pullback_5m_maker" => {
-            dec!(0.75)
-        }
+        "thin_book_spread_5m_maker"
+        | "calm_drift_anchor_5m_maker"
+        | "trend_pullback_5m_maker"
+        | "hype_bnb_late_anchor_5m_maker" => dec!(0.75),
         "sol_xrp_conviction_drift" => dec!(0.50),
         _ => Decimal::ONE,
     }
@@ -587,6 +627,7 @@ mod tests {
             "elevated_vol_breakout_maker",
             "elevated_mid_surge_5m_maker",
             "mined_panic_flight_winner_g1_1",
+            "volatile_shock_fade_5m_maker",
         ] {
             assert!(strategy_allowed_in_macro(s, SpotPanicLevel::Normal));
             assert!(strategy_allowed_in_macro(s, SpotPanicLevel::Elevated));
@@ -601,6 +642,7 @@ mod tests {
             "calm_drift_anchor_5m_maker",
             "trend_pullback_5m_maker",
             "sol_xrp_late_confirm_taker",
+            "hype_bnb_late_anchor_5m_maker",
             "mid_reversion_5m_taker",
             "chop_reclaim_5m_maker",
         ] {
@@ -771,6 +813,101 @@ mod tests {
                 "thin_book_spread_5m_maker must not open in {bad_spot:?}"
             );
         }
+
+        // 5. volatile_shock_fade_5m_maker owns Volatile orderbooks across
+        //    VolExpansion/ChopWhipsaw/CalmRange in Active/HighVol (Normal & Elevated),
+        //    while staying barred from TrendClean, LiquidityStress, Shock, and Panic.
+        assert!(
+            evaluate_v3_route_admission(
+                "volatile_shock_fade_5m_maker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::VolExpansion,
+                AssetVolTier::HighVol,
+                Some(Regime::Volatile),
+            )
+            .is_ok()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "volatile_shock_fade_5m_maker",
+                "ETH",
+                SpotPanicLevel::Elevated,
+                AssetSpotRegime::ChopWhipsaw,
+                AssetVolTier::Active,
+                Some(Regime::Volatile),
+            )
+            .is_ok()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "volatile_shock_fade_5m_maker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::TrendClean,
+                AssetVolTier::Active,
+                Some(Regime::Volatile),
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "volatile_shock_fade_5m_maker",
+                "BTC",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::VolExpansion,
+                AssetVolTier::Shock,
+                Some(Regime::Volatile),
+            )
+            .is_err()
+        );
+
+        // 6. hype_bnb_late_anchor_5m_maker opens on calm/trend HYPE & BNB books
+        //    and is blocked under HighVol, ChopWhipsaw, Volatile books, or Elevated macro.
+        assert!(
+            evaluate_v3_route_admission(
+                "hype_bnb_late_anchor_5m_maker",
+                "HYPE",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::CalmRange,
+                AssetVolTier::Active,
+                Some(Regime::Range),
+            )
+            .is_ok()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "hype_bnb_late_anchor_5m_maker",
+                "BNB",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::TrendClean,
+                AssetVolTier::DeadCalm,
+                Some(Regime::TrendUp),
+            )
+            .is_ok()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "hype_bnb_late_anchor_5m_maker",
+                "HYPE",
+                SpotPanicLevel::Elevated,
+                AssetSpotRegime::CalmRange,
+                AssetVolTier::Active,
+                Some(Regime::Range),
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate_v3_route_admission(
+                "hype_bnb_late_anchor_5m_maker",
+                "BNB",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::ChopWhipsaw,
+                AssetVolTier::Active,
+                Some(Regime::Range),
+            )
+            .is_err()
+        );
     }
 
     #[test]

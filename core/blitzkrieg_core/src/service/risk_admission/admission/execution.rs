@@ -379,6 +379,7 @@ impl Core {
                                 execute_at_ms: arrive,
                                 report_at_ms: order.report_at_ms.max(arrive),
                                 matched_price: None,
+                                matched_qty: None,
                                 rejected_msg: None,
                             });
                         } else {
@@ -758,9 +759,30 @@ impl Core {
                     _ => continue,
                 };
                 let book = self.books.get(&order.token_id).cloned().unwrap_or_default();
-                match book.walk_marketable(order.side, order.price, order.size) {
-                    Some((vwap, _)) => {
+                let close_sell = order.side == Side::Sell && is_close_intent(&order.internal_key);
+                let fill_slice = match book.walk_marketable(order.side, order.price, order.size) {
+                    Some((vwap, _)) => Some((order.size, vwap)),
+                    None if close_sell => {
+                        let partial_qty =
+                            blitzkrieg_market_api::unified_execution::floor_binary_shares(
+                                book.marketable_depth(order.side, order.price)
+                                    .min(order.size),
+                            );
+                        if partial_qty
+                            >= blitzkrieg_market_api::unified_execution::BINARY_CONTRACT_SHARE_STEP
+                        {
+                            book.walk_marketable(order.side, order.price, partial_qty)
+                                .map(|(vwap, _)| (partial_qty, vwap))
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                };
+                match fill_slice {
+                    Some((exec_qty, vwap)) => {
                         leg.matched_price = Some(model.apply_slippage(order.side, vwap));
+                        leg.matched_qty = Some(exec_qty);
                     }
                     None => leg.rejected_msg = Some(self.taker_refusal(&order, &book).message),
                 }
@@ -772,18 +794,21 @@ impl Core {
             }
             if let Some(price) = leg.matched_price {
                 let order = match self.ome.get(&leg.order_id) {
-                    // A cancel that won the race between match and report
-                    // leaves the order terminal: the venue never reports a
-                    // fill for an order it was told to forget.
-                    Some(o) if o.status.is_live() => o.clone(),
-                    Some(_) => continue,
+                    // Stage 1 already matched at execute_at_ms: a later cancel
+                    // cannot roll back a venue execution. OME absorbs late
+                    // fills on terminal/cancelled rows without resurrecting
+                    // status, and trade_id = order_id:execute_at_ms keeps
+                    // reporting idempotent.
+                    Some(o) => o.clone(),
                     None => continue,
                 };
+                let exec_qty = leg.matched_qty.unwrap_or(order.size);
+                let is_partial_fak = exec_qty < order.size;
                 let trade_id = format!("{}:{}", order.order_id, leg.execute_at_ms);
                 if let Err(e) = self.authoritative_fill(
                     &order.order_id,
                     &trade_id,
-                    order.size,
+                    exec_qty,
                     price,
                     false,
                     leg.report_at_ms,
@@ -794,6 +819,33 @@ impl Core {
                         "inflight taker fill could not be applied"
                     );
                     self.emit_error_at(e, leg.report_at_ms);
+                } else if is_partial_fak
+                    && self
+                        .ome
+                        .get(&order.order_id)
+                        .is_some_and(|o| o.status.is_live())
+                {
+                    if let Err(e) = self.ome.mark_terminal_with_evidence(
+                        &order.order_id,
+                        OrderStatus::Cancelled,
+                        crate::model::TerminalEvidenceSource::SimulatedReject,
+                        leg.report_at_ms,
+                    ) {
+                        tracing::error!(
+                            order = %order.order_id,
+                            error = %e,
+                            "mark_terminal cancelled after partial FAK failed"
+                        );
+                        self.emit_error_at(e, leg.report_at_ms);
+                    }
+                    if let Some(engine) = self.engine.as_mut() {
+                        engine.release_pending_token_for_strategy(
+                            order.account_id.as_str(),
+                            &order.strategy,
+                            &order.token_id,
+                        );
+                    }
+                    self.emit_order(&order.order_id);
                 }
             } else if let Some(msg) = leg.rejected_msg.take() {
                 let order = match self.ome.get(&leg.order_id) {

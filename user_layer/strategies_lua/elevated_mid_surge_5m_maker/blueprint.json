@@ -2,19 +2,19 @@
   "version": 2,
   "name": "elevated_mid_surge_5m_maker",
   "id": "elevated_mid_surge_5m_maker",
-  "description": "High-Volatility / Elevated Mid-Band Surge 5m Maker: 0%-fee inside-spread Maker for VolExpansion/HighVol and Macro Elevated (tl 95-220s, px 0.52-0.78) with strike-anchored thesis-death exit.",
+  "description": "High-Volatility / Elevated Mid-Band Surge 5m Maker: 0%-fee inside-spread Maker for VolExpansion/HighVol and Macro Elevated (tl 45-245s, px 0.70-0.82) with strike-anchored thesis-death exit.",
   "meta": {
-    "description": "High-Volatility / Elevated Mid-Band Surge 5m Maker: 0%-fee inside-spread Maker for VolExpansion/HighVol and Macro Elevated (tl 95-220s, px 0.52-0.78) with strike-anchored thesis-death exit.",
+    "description": "High-Volatility / Elevated Mid-Band Surge 5m Maker: 0%-fee inside-spread Maker for VolExpansion/HighVol and Macro Elevated (tl 45-245s, px 0.70-0.82) with strike-anchored thesis-death exit.",
     "holds_to_settlement": true,
     "entry_maker": true,
     "once_per_round": true,
     "thesis_death": true
   },
   "nodes": [
-    { "id": "c_tl_min", "type": "condition", "params": { "field": "tick.time_left_sec", "op": ">=", "value": 95 } },
-    { "id": "c_tl_max", "type": "condition", "params": { "field": "tick.time_left_sec", "op": "<=", "value": 220 } },
-    { "id": "c_px_min", "type": "condition", "params": { "field": "tick.price", "op": ">=", "value": 0.52 } },
-    { "id": "c_px_max", "type": "condition", "params": { "field": "tick.price", "op": "<=", "value": 0.78 } },
+    { "id": "c_tl_min", "type": "condition", "params": { "field": "tick.time_left_sec", "op": ">=", "value": 45 } },
+    { "id": "c_tl_max", "type": "condition", "params": { "field": "tick.time_left_sec", "op": "<=", "value": 245 } },
+    { "id": "c_px_min", "type": "condition", "params": { "field": "tick.price", "op": ">=", "value": 0.70 } },
+    { "id": "c_px_max", "type": "condition", "params": { "field": "tick.price", "op": "<=", "value": 0.82 } },
     { "id": "gate_and", "type": "logic_and", "params": {} },
     { "id": "act_buy", "type": "action_buy", "params": { "budget_ratio": 0.05 } }
   ],

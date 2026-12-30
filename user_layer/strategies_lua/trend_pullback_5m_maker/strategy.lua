@@ -1,13 +1,13 @@
 -- trend_pullback_5m_maker — TrendClean Micro-Pullback 5m Maker.
--- Regime: TrendClean x (DeadCalm | Active) (tl 45-200s, px 0.58-0.84, 0% Maker fee).
+-- Regime: TrendClean x (DeadCalm | Active) (tl 30-235s, px 0.72-0.86, 0% Maker fee).
 -- Enters passively inside the spread when an underlying asset in a clean directional trend
--- (sop >= 12*scale bps, r30 >= 4 bps, BTC aligned >= 5.5 bps) experiences a temporary 25s
+-- (sop >= 10*scale bps, r30 >= 2 bps, BTC aligned >= 3.5 bps) experiences a temporary 25s
 -- orderbook dip (drop25 >= 0.02), earning 0%-fee convexity without chasing ask sweeps.
 --
 -- THESIS DEATH DECLARATION:
---   entry_thesis: Asset spot holds a clean directional trend (sop >= 12*scale bps, r30 >= 4 bps,
+--   entry_thesis: Asset spot holds a clean directional trend (sop >= 10*scale bps, r30 >= 2 bps,
 --                 BTC aligned) while the binary token pulls back >= 2c from its 25s peak in the
---                 convex 0.58-0.84 band.
+--                 0.72-0.86 band.
 --   death_rule:   Underlying spot reverses through round strike (sop * dir <= -2.5 * scale bps)
 --                 with >= 25s remaining.
 
@@ -347,21 +347,21 @@ function bk_evaluate()
     end
 
     local params = bk.params() or {}
-    local assets_csv = str_param(params, "assets", "ALL")
-    local min_tl = int_param(params, "min_tl", 45)
-    local max_tl = int_param(params, "max_tl", 200)
-    local min_sop = num_param(params, "min_sop", 12.0)
-    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.50)
-    local btc_align_bps = num_param(params, "btc_align_bps", 5.5)
-    local min_r30 = num_param(params, "min_r30", 4.0)
+    local assets_csv = str_param(params, "assets", "BTC,SOL,XRP,DOGE")
+    local min_tl = int_param(params, "min_tl", 30)
+    local max_tl = int_param(params, "max_tl", 235)
+    local min_sop = num_param(params, "min_sop", 10.0)
+    local alt_sop_scale = num_param(params, "alt_sop_scale", 1.45)
+    local btc_align_bps = num_param(params, "btc_align_bps", 3.5)
+    local min_r30 = num_param(params, "min_r30", 2.0)
     local min_r15 = num_param(params, "min_r15", 0.0)
     local min_drop25 = num_param(params, "min_drop25", 0.02)
     local max_tok_mad = num_param(params, "max_tok_mad", 0.025)
-    local px_min = num_param(params, "px_min", 0.58)
-    local px_max = num_param(params, "px_max", 0.84)
-    local max_spread = num_param(params, "max_spread", 0.04)
-    local min_ask_depth = num_param(params, "min_ask_depth", 25.0)
-    local retry_cooldown_ms = int_param(params, "retry_cooldown_ms", 6000)
+    local px_min = num_param(params, "px_min", 0.72)
+    local px_max = num_param(params, "px_max", 0.86)
+    local max_spread = num_param(params, "max_spread", 0.05)
+    local min_ask_depth = num_param(params, "min_ask_depth", 15.0)
+    local retry_cooldown_ms = int_param(params, "retry_cooldown_ms", 4500)
     local max_round_attempts = int_param(params, "max_round_attempts", 3)
 
     local markets = bk.markets()

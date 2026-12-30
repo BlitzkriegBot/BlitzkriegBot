@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "d3f765a77b509effa49c57db8551575594612d460b8c06dac48f73cd60332416",
+  "sha256": "1a30c582ace2487027ad09e5dd9b8fb2a18ca061da693852a1888eb0fafac02d",
   "author": "BlitzkriegBot",
-  "description": "CalmRange & DeadCalm Steady-Drift 5m Maker: 0%-fee passive Maker filling DeadCalm and tight-spread CalmRange tapes (tl 20-115s, px 0.78-0.90, v3 <= 24 bps, adaptive sop >= 8/11 bps, r30 >= 2 bps, BTC aligned, mad <= 0.018) with -2.5 bps strike-anchored thesis-death exit.",
+  "description": "CalmRange & DeadCalm Steady-Drift 5m Maker: 0%-fee passive Maker filling DeadCalm and tight-spread CalmRange tapes (tl 25-150s, px 0.74-0.88, v3 <= 32 bps, adaptive sop >= 6.5/9 bps, r30 >= 1.8 bps, BTC aligned >= 4.5 bps, mad <= 0.020) with -2.5 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {

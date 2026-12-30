@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "3b2e5e2bd094ca442055bd315603e5bcdb47490d58aac52346730eb93f063f89",
+  "sha256": "1b862a5403cba8aef1e72ef65bfda67a2377ca9562dc691bd9316c276688a6a4",
   "author": "BlitzkriegBot",
-  "description": "ChopWhipsaw Spot-Reclaim 5m Maker: 0%-fee contrarian Maker on liquid majors (BTC/ETH/SOL/XRP) entering only after ITM spot reclaim (sop >= 6*scale bps, r15 >= 9*scale bps, r5 >= 3.5 bps, BTC aligned >= 4 bps, Parkinson BS lag >= 0.12, px 0.48-0.64, tl 75-235s) with -5 bps strike-anchored thesis-death exit.",
+  "description": "ChopWhipsaw Spot-Reclaim 5m Maker: 0%-fee contrarian Maker on liquid majors (BTC/ETH/SOL/XRP/DOGE) entering only after ITM spot reclaim (sop >= 4*scale bps, r15 >= 5.5*scale bps, r5 >= 3.5 bps, BTC aligned >= 2.5 bps, Parkinson BS lag >= 0.12, px 0.42-0.68, tl 50-250s) with -5 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {

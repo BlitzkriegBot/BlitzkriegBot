@@ -1413,3 +1413,43 @@ fn the_deep_cycle_fires_only_after_the_full_interval() {
     assert!(m.maybe_evolution_cycle(150_000).is_none());
     assert_eq!(m.cycle_info().1, 1);
 }
+
+#[test]
+fn on_tick_and_on_spot_throttle_within_min_interval_and_reset_on_round() {
+    let (a, _b) = strategies();
+    let refs: Vec<&dyn EngineStrategy> = vec![&a];
+    let mut cfg = fast_cfg(true, "throttle");
+    cfg.min_tick_interval_ms = 250;
+    cfg.min_spot_interval_ms = 250;
+    let dir = std::path::PathBuf::from(&cfg.audit_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut m = ShadowEvolution::new(cfg, &refs);
+    let mk = evo_market();
+    m.on_round(std::slice::from_ref(&mk), &[], 1_000);
+
+    // First tick at t=1_000 dispatches and stamps last_tick_dispatch_ms.
+    m.on_tick("t", &evo_book(0.45, 0.47), 1_000);
+    assert_eq!(m.last_tick_dispatch_ms.get("t").copied(), Some(1_000));
+
+    // Within 250ms: throttled (timestamp does not advance).
+    m.on_tick("t", &evo_book(0.45, 0.47), 1_100);
+    assert_eq!(m.last_tick_dispatch_ms.get("t").copied(), Some(1_000));
+
+    // At >= 250ms: dispatches again.
+    m.on_tick("t", &evo_book(0.45, 0.47), 1_250);
+    assert_eq!(m.last_tick_dispatch_ms.get("t").copied(), Some(1_250));
+
+    // Round rollover clears tick dispatch watermarks so opening ticks never drop.
+    m.on_round(std::slice::from_ref(&mk), &[], 1_300);
+    assert!(m.last_tick_dispatch_ms.is_empty());
+
+    // Spot throttle: always records latest spot price, but gates twin fanout.
+    m.on_spot_at("BTC", dec!(95000), 2_000);
+    assert_eq!(m.last_spot_dispatch_ms.get("BTC").copied(), Some(2_000));
+    m.on_spot_at("BTC", dec!(95050), 2_100);
+    assert_eq!(m.last_spot_dispatch_ms.get("BTC").copied(), Some(2_000));
+    assert_eq!(m.last_spot.get("BTC").copied(), Some(dec!(95050)));
+    m.on_spot_at("BTC", dec!(95100), 2_250);
+    assert_eq!(m.last_spot_dispatch_ms.get("BTC").copied(), Some(2_250));
+    let _ = std::fs::remove_dir_all(&dir);
+}

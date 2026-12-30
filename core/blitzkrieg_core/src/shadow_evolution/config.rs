@@ -100,6 +100,13 @@ pub struct ShadowEvolutionConfig {
     /// and calibration windows so pre-upgrade dynamics never pollute post-upgrade
     /// shadow evolution.
     pub epoch: Option<String>,
+    /// Minimum interval (ms) between shadow twin dispatches for the same token
+    /// in `on_tick`. Prevents high-frequency coalesced book batches from
+    /// starving `core.lock` across dozens of Lua twins (`0` = unthrottled).
+    pub min_tick_interval_ms: i64,
+    /// Minimum interval (ms) between shadow twin dispatches for the same asset
+    /// in `on_spot_at` (`0` = unthrottled).
+    pub min_spot_interval_ms: i64,
 }
 
 impl Default for ShadowEvolutionConfig {
@@ -123,6 +130,8 @@ impl Default for ShadowEvolutionConfig {
             proposal_ttl_secs: 7 * 24 * 3600,
             deep_dims: 2,
             epoch: None,
+            min_tick_interval_ms: 250,
+            min_spot_interval_ms: 250,
         }
     }
 }

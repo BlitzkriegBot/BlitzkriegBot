@@ -1290,6 +1290,8 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         true,
     );
     let shadow_evolution_enabled = shadow_evolution_flag || se_engine.value;
+    let shadow_evolution_explicit =
+        shadow_evolution_flag || (se_engine.is_explicit() && se_engine.value);
     if se_engine.is_explicit() {
         report.push(format!(
             "shadow_evolution.enabled={} ({})",
@@ -1390,6 +1392,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         // Resolved once, above, so the boot echo cannot disagree with what the
         // service is actually handed.
         shadow_evolution: shadow_evolution_enabled,
+        shadow_evolution_explicit,
         assets,
         se_min_samples,
         se_cooldown_secs,

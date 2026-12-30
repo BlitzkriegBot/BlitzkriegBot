@@ -1147,7 +1147,11 @@ async fn async_main(
         config.near_miss_path = None;
         shed.push("near_miss=off".to_string());
     }
-    if !perf.enable_shadow_engine && !args.shadow_evolution {
+    if should_shed_shadow_engine(
+        perf.enable_shadow_engine,
+        args.shadow_evolution_explicit,
+        config.shadow_evolution_enabled,
+    ) {
         config.shadow_evolution_enabled = false;
         shed.push("shadow_engine=off".to_string());
     }
@@ -1753,6 +1757,18 @@ pub(crate) fn resolve_backtest_exit_policy(
     }
 }
 
+/// Decide whether Elastic Low-Spec Mode should auto-shed the shadow evolution
+/// engine. Only sheds when the host profile disables `enable_shadow_engine`,
+/// shadow evolution is currently enabled, and the operator did not explicitly
+/// opt in via `--shadow-evolution` or `BK_SHADOW_EVOLUTION=true`/`SHADOW_ENABLED=true`.
+pub(crate) fn should_shed_shadow_engine(
+    perf_enable_shadow_engine: bool,
+    shadow_evolution_explicit: bool,
+    currently_enabled: bool,
+) -> bool {
+    !perf_enable_shadow_engine && !shadow_evolution_explicit && currently_enabled
+}
+
 /// One-shot CLOB `/time` RTT probe for `BK_DRY_FILL_MODEL=live-measured`.
 async fn probe_clob_rtt_ms() -> Option<i64> {
     #[cfg(feature = "polymarket")]
@@ -1762,6 +1778,86 @@ async fn probe_clob_rtt_ms() -> Option<i64> {
     #[cfg(not(feature = "polymarket"))]
     {
         None
+    }
+}
+
+#[cfg(test)]
+mod low_spec_shadow_shed_tests {
+    use super::should_shed_shadow_engine;
+    use crate::bin_support::boot::{EnvVars, parse_args};
+
+    fn env_with(pairs: &[(&str, &str)]) -> EnvVars {
+        EnvVars {
+            vars: pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn low_spec_sheds_default_shadow_evolution_but_respects_explicit_opt_in() {
+        let default_args = parse_args(&[], &EnvVars::default());
+        assert!(default_args.shadow_evolution);
+        assert!(!default_args.shadow_evolution_explicit);
+        assert!(
+            should_shed_shadow_engine(
+                false,
+                default_args.shadow_evolution_explicit,
+                default_args.shadow_evolution,
+            ),
+            "low-spec must shed shadow evolution when it is only ON by default"
+        );
+        assert!(
+            !should_shed_shadow_engine(
+                true,
+                default_args.shadow_evolution_explicit,
+                default_args.shadow_evolution,
+            ),
+            "standard profile must not shed shadow evolution"
+        );
+
+        let cli_opt_in = parse_args(&["--shadow-evolution".to_string()], &EnvVars::default());
+        assert!(cli_opt_in.shadow_evolution);
+        assert!(cli_opt_in.shadow_evolution_explicit);
+        assert!(
+            !should_shed_shadow_engine(
+                false,
+                cli_opt_in.shadow_evolution_explicit,
+                cli_opt_in.shadow_evolution,
+            ),
+            "explicit --shadow-evolution must override low-spec auto-shedding"
+        );
+
+        let env_opt_in = parse_args(&[], &env_with(&[("BK_SHADOW_EVOLUTION", "true")]));
+        assert!(env_opt_in.shadow_evolution);
+        assert!(env_opt_in.shadow_evolution_explicit);
+        assert!(!should_shed_shadow_engine(
+            false,
+            env_opt_in.shadow_evolution_explicit,
+            env_opt_in.shadow_evolution,
+        ));
+
+        let legacy_env_opt_in = parse_args(&[], &env_with(&[("SHADOW_ENABLED", "true")]));
+        assert!(legacy_env_opt_in.shadow_evolution);
+        assert!(legacy_env_opt_in.shadow_evolution_explicit);
+        assert!(!should_shed_shadow_engine(
+            false,
+            legacy_env_opt_in.shadow_evolution_explicit,
+            legacy_env_opt_in.shadow_evolution,
+        ));
+
+        let env_opt_out = parse_args(&[], &env_with(&[("BK_SHADOW_EVOLUTION", "false")]));
+        assert!(!env_opt_out.shadow_evolution);
+        assert!(!env_opt_out.shadow_evolution_explicit);
+        assert!(
+            !should_shed_shadow_engine(
+                false,
+                env_opt_out.shadow_evolution_explicit,
+                env_opt_out.shadow_evolution,
+            ),
+            "already-disabled shadow evolution must not report a duplicate low-spec shed"
+        );
     }
 }
 

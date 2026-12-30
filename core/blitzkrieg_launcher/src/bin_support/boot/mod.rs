@@ -147,6 +147,12 @@ pub(crate) struct Args {
     pub(crate) market_plugin: Option<String>,
     pub(crate) discovery: bool,
     pub(crate) shadow_evolution: bool,
+    /// True only when the operator explicitly opted into shadow evolution via
+    /// `--shadow-evolution` or `BK_SHADOW_EVOLUTION=true` / `SHADOW_ENABLED=true`.
+    /// Kept separate from `shadow_evolution` (which defaults to `true`) so
+    /// Elastic Low-Spec Mode can auto-shed the default shadow engine while
+    /// still honoring an explicit operator opt-in.
+    pub(crate) shadow_evolution_explicit: bool,
     /// Resolved asset list (CLI `--assets` > `BK_ASSETS` > `[engine].assets` >
     /// the built-in list).
     pub(crate) assets: Vec<String>,

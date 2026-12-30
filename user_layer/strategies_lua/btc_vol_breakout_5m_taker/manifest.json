@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "ALL"
+      "default": "BTC,SOL,XRP,DOGE"
     },
     "min_tl": {
       "type": "int",
@@ -32,25 +32,25 @@
     },
     "min_v3": {
       "type": "decimal",
-      "default": "11.0",
+      "default": "10.0",
       "min": "0.0",
       "max": "120.0"
     },
     "max_v3": {
       "type": "decimal",
-      "default": "160.0",
+      "default": "150.0",
       "min": "40.0",
       "max": "500.0"
     },
     "min_sop": {
       "type": "decimal",
-      "default": "11.0",
+      "default": "10.5",
       "min": "2.0",
       "max": "60.0"
     },
     "min_imp": {
       "type": "decimal",
-      "default": "3.0",
+      "default": "3.5",
       "min": "0.0",
       "max": "40.0"
     },
@@ -116,7 +116,7 @@
     },
     "retry_cooldown_ms": {
       "type": "int",
-      "default": "4000",
+      "default": "3500",
       "min": "1000",
       "max": "30000"
     },

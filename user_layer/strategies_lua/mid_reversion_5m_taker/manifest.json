@@ -70,7 +70,7 @@
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "4.0",
+      "default": "2.5",
       "min": "-10.0",
       "max": "20.0"
     },
@@ -82,13 +82,13 @@
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.03",
+      "default": "0.045",
       "min": "0.005",
       "max": "0.10"
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "30.0",
+      "default": "20.0",
       "min": "0.0",
       "max": "2000.0"
     },
@@ -124,19 +124,19 @@
     },
     "retry_cooldown_ms": {
       "type": "int",
-      "default": "5000",
+      "default": "3000",
       "min": "1000",
       "max": "30000"
     },
     "max_round_attempts": {
       "type": "int",
-      "default": "2",
+      "default": "4",
       "min": "1",
       "max": "5"
     },
     "assets": {
       "type": "string",
-      "default": "BTC,ETH,XRP"
+      "default": "BTC,SOL,XRP,DOGE"
     }
   }
 }

@@ -16,11 +16,11 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,ETH,SOL,XRP,BNB"
+      "default": "BTC,ETH,SOL,XRP,DOGE"
     },
     "min_tl": {
       "type": "int",
-      "default": "35",
+      "default": "30",
       "min": "20",
       "max": "200"
     },
@@ -32,7 +32,7 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "7.0",
+      "default": "7.5",
       "min": "2.0",
       "max": "50.0"
     },
@@ -50,7 +50,7 @@
     },
     "max_v3": {
       "type": "decimal",
-      "default": "80.0",
+      "default": "95.0",
       "min": "20.0",
       "max": "300.0"
     },
@@ -62,13 +62,13 @@
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "4.0",
+      "default": "4.5",
       "min": "-20.0",
       "max": "30.0"
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.56",
+      "default": "0.58",
       "min": "0.45",
       "max": "0.72"
     },
@@ -86,7 +86,7 @@
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "30.0",
+      "default": "25.0",
       "min": "0.0",
       "max": "2000.0"
     },
@@ -110,7 +110,7 @@
     },
     "retry_cooldown_ms": {
       "type": "int",
-      "default": "4000",
+      "default": "3500",
       "min": "1000",
       "max": "30000"
     },

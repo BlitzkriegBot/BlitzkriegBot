@@ -1,0 +1,136 @@
+{
+  "name": "volatile_shock_fade_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "2e4629a2716ab405db00d62bba3167107beafe8f7332624d33c17d72b5ae1722",
+  "author": "BlitzkriegBot",
+  "description": "Volatile-Regime Shock-Fade 5m Maker: 0%-fee inside-spread passive Maker buying dislocated pullback rebounds in non-trending high-MAD Volatile books (tl 35-230s, px 0.35-0.78, mad >= 0.014, |eff| < 0.55) with -6 bps strike-anchored thesis-death exit.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 25
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP,DOGE"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "35",
+      "min": "15",
+      "max": "180"
+    },
+    "max_tl": {
+      "type": "int",
+      "default": "230",
+      "min": "60",
+      "max": "285"
+    },
+    "min_v3": {
+      "type": "decimal",
+      "default": "18.0",
+      "min": "5.0",
+      "max": "120.0"
+    },
+    "max_v3": {
+      "type": "decimal",
+      "default": "320.0",
+      "min": "60.0",
+      "max": "600.0"
+    },
+    "min_tok_mad": {
+      "type": "decimal",
+      "default": "0.014",
+      "min": "0.008",
+      "max": "0.06"
+    },
+    "max_abs_eff": {
+      "type": "decimal",
+      "default": "0.55",
+      "min": "0.20",
+      "max": "0.85"
+    },
+    "min_book_samples": {
+      "type": "int",
+      "default": "4",
+      "min": "2",
+      "max": "20"
+    },
+    "min_pullback": {
+      "type": "decimal",
+      "default": "0.04",
+      "min": "0.01",
+      "max": "0.20"
+    },
+    "min_r5_rebound": {
+      "type": "decimal",
+      "default": "1.0",
+      "min": "-5.0",
+      "max": "15.0"
+    },
+    "min_sop_floor": {
+      "type": "decimal",
+      "default": "-8.0",
+      "min": "-40.0",
+      "max": "20.0"
+    },
+    "px_min": {
+      "type": "decimal",
+      "default": "0.35",
+      "min": "0.15",
+      "max": "0.70"
+    },
+    "px_max": {
+      "type": "decimal",
+      "default": "0.78",
+      "min": "0.50",
+      "max": "0.88"
+    },
+    "min_spread": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "0.01",
+      "max": "0.06"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.08",
+      "min": "0.02",
+      "max": "0.15"
+    },
+    "min_ask_depth": {
+      "type": "decimal",
+      "default": "15.0",
+      "min": "5.0",
+      "max": "500.0"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "10",
+      "max": "120"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-6.0",
+      "min": "-40.0",
+      "max": "-1.0"
+    },
+    "retry_cooldown_ms": {
+      "type": "int",
+      "default": "4000",
+      "min": "1000",
+      "max": "30000"
+    },
+    "max_round_attempts": {
+      "type": "int",
+      "default": "4",
+      "min": "1",
+      "max": "6"
+    }
+  }
+}

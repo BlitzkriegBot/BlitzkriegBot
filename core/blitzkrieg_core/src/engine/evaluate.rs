@@ -668,14 +668,23 @@ impl Engine {
                     None => self.books.entry(token_id.clone()).or_default(),
                 };
                 b.apply_snapshot(&bids, &asks, now_ms);
-                let snap = b.snapshot(&token_id);
-                for s in &mut self.strategies {
-                    if s.enabled || !s.strategy.is_scripted() {
-                        s.strategy.on_book(&token_id, &snap, now_ms);
+                let need_snap = !self.near_miss.is_empty()
+                    || self.strategies.iter().any(|s| {
+                        (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book()
+                    });
+                if need_snap {
+                    let snap = b.snapshot(&token_id);
+                    for s in &mut self.strategies {
+                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                            s.strategy.on_book(&token_id, &snap, now_ms);
+                        }
                     }
+                    self.near_miss.on_book(&token_id, &snap, now_ms);
+                    self.feed_klines(&token_id, &snap, now_ms);
+                } else {
+                    let mid = b.mid_price();
+                    self.feed_kline_price(&token_id, mid, now_ms);
                 }
-                self.near_miss.on_book(&token_id, &snap, now_ms);
-                self.feed_klines(&token_id, &snap, now_ms);
             }
             DataEvent::Books { .. } => {
                 // 盘口批次原子化：批事件不在本 match 里展开 —— 撕裂的根就是
@@ -699,14 +708,23 @@ impl Engine {
             } => {
                 let b = self.books.entry(token_id.clone()).or_default();
                 b.update_top(best_bid, best_ask, now_ms);
-                let snap = b.snapshot(&token_id);
-                for s in &mut self.strategies {
-                    if s.enabled || !s.strategy.is_scripted() {
-                        s.strategy.on_book(&token_id, &snap, now_ms);
+                let need_snap = !self.near_miss.is_empty()
+                    || self.strategies.iter().any(|s| {
+                        (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book()
+                    });
+                if need_snap {
+                    let snap = b.snapshot(&token_id);
+                    for s in &mut self.strategies {
+                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                            s.strategy.on_book(&token_id, &snap, now_ms);
+                        }
                     }
+                    self.near_miss.on_book(&token_id, &snap, now_ms);
+                    self.feed_klines(&token_id, &snap, now_ms);
+                } else {
+                    let mid = b.mid_price();
+                    self.feed_kline_price(&token_id, mid, now_ms);
                 }
-                self.near_miss.on_book(&token_id, &snap, now_ms);
-                self.feed_klines(&token_id, &snap, now_ms);
             }
             DataEvent::Spot {
                 asset,
@@ -1268,20 +1286,30 @@ impl Engine {
     /// 撤单（与 [`Engine::on_data`] 的返回语义相同）。
     pub fn on_data_books(&mut self, books: &[BatchBook], now_ms: i64) -> Vec<(String, Decimal)> {
         self.bump_inputs();
+        let need_snap = !self.near_miss.is_empty()
+            || self
+                .strategies
+                .iter()
+                .any(|s| (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book());
         for (token_id, bids, asks) in books {
             let b = match self.books.get_mut(token_id) {
                 Some(b) => b,
                 None => self.books.entry(token_id.clone()).or_default(),
             };
             b.apply_snapshot(bids, asks, now_ms);
-            let snap = b.snapshot(token_id);
-            for s in &mut self.strategies {
-                if s.enabled || !s.strategy.is_scripted() {
-                    s.strategy.on_book(token_id, &snap, now_ms);
+            if need_snap {
+                let snap = b.snapshot(token_id);
+                for s in &mut self.strategies {
+                    if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                        s.strategy.on_book(token_id, &snap, now_ms);
+                    }
                 }
+                self.near_miss.on_book(token_id, &snap, now_ms);
+                self.feed_klines(token_id, &snap, now_ms);
+            } else {
+                let mid = b.mid_price();
+                self.feed_kline_price(token_id, mid, now_ms);
             }
-            self.near_miss.on_book(token_id, &snap, now_ms);
-            self.feed_klines(token_id, &snap, now_ms);
         }
         self.drain_breaks()
     }
@@ -1649,36 +1677,59 @@ impl Engine {
                     .collect::<Vec<_>>()
                     .into()
             };
-            let markets_rev = self.scanner.markets_rev();
-            let default_markets_info = match &self.cached_markets_info {
-                Some((rev, arc)) if *rev == markets_rev => std::sync::Arc::clone(arc),
-                _ => {
-                    let arc = to_markets_info(self.scanner.markets());
-                    self.cached_markets_info = Some((markets_rev, std::sync::Arc::clone(&arc)));
-                    arc
-                }
-            };
-            let default_shared = crate::strategies::SharedTickView {
-                books: build_books_view(
-                    self.scanner.markets(),
-                    &mut self.projected_books,
-                    &self.books,
-                ),
-                markets_info: default_markets_info,
-            };
-            let family_shared: HashMap<i64, crate::strategies::SharedTickView> = family_views
+            let has_scripted = self
+                .strategies
                 .iter()
-                .map(|(f, (_, mkts))| {
-                    (
-                        *f,
-                        crate::strategies::SharedTickView {
-                            books: build_books_view(mkts, &mut self.projected_books, &self.books),
-                            markets_info: to_markets_info(mkts),
-                        },
-                    )
+                .any(|s| s.enabled && s.strategy.needs_shared_tick_view());
+            let markets_rev = self.scanner.markets_rev();
+            let default_shared = if has_scripted {
+                let default_markets_info = match &self.cached_markets_info {
+                    Some((rev, arc)) if *rev == markets_rev => std::sync::Arc::clone(arc),
+                    _ => {
+                        let arc = to_markets_info(self.scanner.markets());
+                        self.cached_markets_info = Some((markets_rev, std::sync::Arc::clone(&arc)));
+                        arc
+                    }
+                };
+                Some(crate::strategies::SharedTickView {
+                    books: build_books_view(
+                        self.scanner.markets(),
+                        &mut self.projected_books,
+                        &self.books,
+                    ),
+                    markets_info: default_markets_info,
                 })
-                .collect();
+            } else {
+                None
+            };
+            let family_shared: HashMap<i64, crate::strategies::SharedTickView> = if has_scripted {
+                family_views
+                    .iter()
+                    .map(|(f, (_, mkts))| {
+                        (
+                            *f,
+                            crate::strategies::SharedTickView {
+                                books: build_books_view(
+                                    mkts,
+                                    &mut self.projected_books,
+                                    &self.books,
+                                ),
+                                markets_info: to_markets_info(mkts),
+                            },
+                        )
+                    })
+                    .collect()
+            } else {
+                HashMap::new()
+            };
             let fresh = |token: &str| fresh_book(&self.books, token, now_ms, max_stale_ms);
+            let book_summary = |token: &str| {
+                let b = self.books.get(token)?;
+                if b.is_empty() || (max_stale_ms > 0 && now_ms - b.timestamp() > max_stale_ms) {
+                    return None;
+                }
+                Some(b.book_summary(true))
+            };
             // Reusable scratch buffers across strategies so per-scope filtering
             // avoids repeated heap allocations on every evaluation cycle.
             let mut held_buf: Vec<HeldPosition> = Vec::new();
@@ -1731,13 +1782,13 @@ impl Engine {
                                 clock.slot,
                                 clock.time_left_sec,
                                 &markets[..],
-                                family_shared.get(&f).unwrap_or(&default_shared),
+                                family_shared.get(&f).or(default_shared.as_ref()),
                             ),
                             None => (
                                 round.slot,
                                 round.time_left_sec,
                                 self.scanner.markets(),
-                                &default_shared,
+                                default_shared.as_ref(),
                             ),
                         }
                     } else {
@@ -1752,21 +1803,24 @@ impl Engine {
                                 clock.slot,
                                 clock.time_left_sec,
                                 &markets[..],
-                                family_shared.get(&f).unwrap_or(&default_shared),
+                                family_shared.get(&f).or(default_shared.as_ref()),
                             ),
                             None => (
                                 round.slot,
                                 round.time_left_sec,
                                 self.scanner.markets(),
-                                &default_shared,
+                                default_shared.as_ref(),
                             ),
                         }
                     };
-                    let ctx = StrategyCtx::new(markets_ref, slot, tleft, now_ms, &fresh)
+                    let mut ctx = StrategyCtx::new(markets_ref, slot, tleft, now_ms, &fresh)
+                        .with_book_summary(&book_summary)
                         .with_positions(&held_buf)
                         .with_unified_events(&unified_snapshot)
-                        .with_pair_views(&pair_buf)
-                        .with_shared_view(shared_ref);
+                        .with_pair_views(&pair_buf);
+                    if let Some(sv) = shared_ref {
+                        ctx = ctx.with_shared_view(sv);
+                    }
                     let strat_cands = s.strategy.find_candidates(&ctx);
                     let strat_exits = s.strategy.take_exit_intents();
                     if s.route_admitted && !s.wait_next_round {

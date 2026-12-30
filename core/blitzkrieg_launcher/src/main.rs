@@ -1027,6 +1027,7 @@ async fn async_main(
         // (same posture as `fee_schedule_replay`), so every MAKER fill the
         // replay settles earns the modeled pool share.
         cfg.model_maker_rebate = args.maker_rebate;
+        cfg.prefer_native_strategies = args.native_strategies;
         // #351: an explicit mode takes the mode runner (mine / verify /
         // sweep); an empty mode keeps the historic single-run shape so every
         // existing gate and script is byte-identical.

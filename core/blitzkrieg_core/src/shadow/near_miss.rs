@@ -35,6 +35,11 @@ impl NearMissRecorder {
         }
     }
 
+    /// True when no blocked candidates are currently being tracked.
+    pub fn is_empty(&self) -> bool {
+        self.tracked.is_empty()
+    }
+
     /// Begin tracking a blocked candidate. Dedup: one record per token at a time
     /// (a token that stays blocked across ticks should not spawn N records).
     #[allow(clippy::too_many_arguments)]

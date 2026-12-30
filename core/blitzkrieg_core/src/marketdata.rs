@@ -126,6 +126,53 @@ impl LocalBook {
         self.revision
     }
 
+    /// Compute the two-sided mid price in O(1) without allocating a snapshot.
+    /// Matches `OrderbookSnapshot::from_sorted_levels` bit-for-bit.
+    pub fn mid_price(&self) -> Decimal {
+        let Some(&best_bid) = self.bids.keys().next_back() else {
+            return Decimal::ZERO;
+        };
+        let Some(&best_ask) = self.asks.keys().next() else {
+            return Decimal::ZERO;
+        };
+        if best_bid > Decimal::ZERO && best_ask > Decimal::ZERO {
+            (best_bid + best_ask) / Decimal::TWO
+        } else {
+            Decimal::ZERO
+        }
+    }
+
+    /// Compute a zero-allocation numeric summary for native Rust strategies.
+    pub fn book_summary(&self, fresh: bool) -> crate::strategies::BookSummary {
+        use rust_decimal::prelude::ToPrimitive;
+        let bid_opt = self.bids.keys().next_back().copied();
+        let ask_opt = self.asks.keys().next().copied();
+        let has_bid = bid_opt.is_some();
+        let has_ask = ask_opt.is_some();
+        let best_bid = bid_opt.unwrap_or(Decimal::ZERO);
+        let best_ask = ask_opt.unwrap_or(Decimal::ONE);
+        let mid = if has_bid && has_ask && best_bid > Decimal::ZERO && best_ask > Decimal::ZERO {
+            (best_bid + best_ask) / Decimal::TWO
+        } else {
+            Decimal::ZERO
+        };
+        let ask_depth: Decimal = self.asks.values().copied().sum();
+        let bid_depth: Decimal = self.bids.values().copied().sum();
+        crate::strategies::BookSummary {
+            best_bid: best_bid.to_f64().unwrap_or(0.0),
+            best_ask: best_ask.to_f64().unwrap_or(1.0),
+            best_bid_dec: bid_opt,
+            best_ask_dec: ask_opt,
+            mid: mid.to_f64().unwrap_or(0.0),
+            ask_depth: ask_depth.to_f64().unwrap_or(0.0),
+            bid_depth: bid_depth.to_f64().unwrap_or(0.0),
+            ask_depth_dec: ask_depth,
+            has_bid,
+            has_ask,
+            fresh,
+        }
+    }
+
     /// Project directly from the sorted BTreeMaps to the decimal-STRING
     /// [`blitzkrieg_strategy_api::BookUpdate`] wire shape without cloning an
     /// intermediate [`OrderbookSnapshot`]. Formulas match

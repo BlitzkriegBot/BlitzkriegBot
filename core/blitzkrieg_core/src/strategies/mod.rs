@@ -24,6 +24,7 @@
 
 #[cfg(feature = "strategy-loading")]
 pub mod foreign;
+pub mod native_5m;
 pub mod shadow_twin;
 // Test-only hosted adapters (enabled for tests or when dev-support is needed).
 #[cfg(any(test, feature = "test-support"))]
@@ -231,6 +232,23 @@ pub struct HeldPosition {
     pub round_slot: i64,
 }
 
+/// Zero-allocation numeric summary of a token's local L2 book for native Rust
+/// strategies (avoids `Decimal::to_string()` and `BookUpdate` heap allocations).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BookSummary {
+    pub best_bid: f64,
+    pub best_ask: f64,
+    pub best_bid_dec: Option<Decimal>,
+    pub best_ask_dec: Option<Decimal>,
+    pub mid: f64,
+    pub ask_depth: f64,
+    pub bid_depth: f64,
+    pub ask_depth_dec: Decimal,
+    pub has_bid: bool,
+    pub has_ask: bool,
+    pub fresh: bool,
+}
+
 /// Immutable per-tick projection constructed once by the engine and shared
 /// read-only across every strategy evaluated in that cycle.
 #[derive(Debug, Clone)]
@@ -246,6 +264,7 @@ pub struct StrategyCtx<'a> {
     time_left_sec: i64,
     now_ms: i64,
     fresh_book: &'a dyn Fn(&str) -> Option<OrderbookSnapshot>,
+    book_summary: Option<&'a dyn Fn(&str) -> Option<BookSummary>>,
     /// THIS strategy's open positions, as of the start of this cycle. Empty
     /// unless the host pushes one (`Engine::set_positions_view`) — every
     /// existing call site keeps the old shape, and strategies that never read
@@ -277,11 +296,23 @@ impl<'a> StrategyCtx<'a> {
             time_left_sec,
             now_ms,
             fresh_book,
+            book_summary: None,
             held_positions: &[],
             unified_events: &[],
             pair_views: &[],
             shared_view: None,
         }
+    }
+
+    /// Attach a zero-allocation numeric book summary provider for native strategies.
+    pub fn with_book_summary(mut self, f: &'a dyn Fn(&str) -> Option<BookSummary>) -> Self {
+        self.book_summary = Some(f);
+        self
+    }
+
+    /// Zero-allocation numeric book summary for `token_id`, if provided by the host.
+    pub fn book_summary(&self, token_id: &str) -> Option<BookSummary> {
+        self.book_summary.and_then(|f| f(token_id))
     }
 
     /// Attach a pre-built read-only [`SharedTickView`] reused across strategies.
@@ -372,6 +403,22 @@ pub trait EngineStrategy: Send + Sync {
     /// `on_spot`, and `on_kline` fan-out and are re-hydrated on enable.
     fn is_scripted(&self) -> bool {
         false
+    }
+
+    /// Whether this strategy consumes `StrategyCtx::shared_view()` (`BookUpdate`
+    /// projections built once per tick for Lua VM marshaling). Native dual-track
+    /// strategies read zero-allocation `BookSummary` directly and return `false`
+    /// while still returning `true` for `is_scripted()` so their enable/reseed
+    /// lifecycle stays byte-identical to their Lua counterparts.
+    fn needs_shared_tick_view(&self) -> bool {
+        self.is_scripted()
+    }
+
+    /// Whether this strategy requires `on_book` snapshot fan-out. Strategies
+    /// with empty `on_book` return `false` so the engine can skip building
+    /// `OrderbookSnapshot` allocations when no active consumer needs them.
+    fn needs_on_book(&self) -> bool {
+        true
     }
 
     /// Observe a book / top-of-book update (own trend/price state).

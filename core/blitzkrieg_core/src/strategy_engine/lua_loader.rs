@@ -829,6 +829,10 @@ impl EngineStrategy for LuaEngineAdapter {
         true
     }
 
+    fn needs_on_book(&self) -> bool {
+        self.inner.has_on_book()
+    }
+
     fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, _now_ms: i64) {
         if !self.inner.has_on_book() {
             return;

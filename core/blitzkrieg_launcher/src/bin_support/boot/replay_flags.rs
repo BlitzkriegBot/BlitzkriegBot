@@ -25,9 +25,11 @@ pub(super) fn parse_replay_and_noop_flags(
     backtest_warmup_sec: &mut i64,
     backtest_sweeps: &mut Vec<(String, String, Vec<String>)>,
     convert_bkbin: &mut Option<String>,
+    native_strategies: &mut bool,
 ) -> bool {
     match a {
         "--backtest-profile" => *backtest_profile = true,
+        "--native-strategies" => *native_strategies = true,
         "--convert-bkbin" => {
             if let Some(p) = it.next() {
                 *convert_bkbin = Some(p);

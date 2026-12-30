@@ -156,6 +156,48 @@ impl Core {
             return "Failed: strategy engine not attached (load libraries after engine init)"
                 .into();
         };
+        if self.config.prefer_native_strategies
+            && let Some(native_res) = crate::strategies::native_5m::try_load_native_5m_package(
+                dir,
+                blitzkrieg_market_api::DEFAULT_ACCOUNT_ID,
+            )
+        {
+            return match native_res {
+                Ok(loaded) => {
+                    let name = loaded.name.clone();
+                    let version = loaded.version.clone();
+                    let refusal =
+                        Self::modes_refusal(&self.plugin_modes, &name, &loaded.declared_modes);
+                    if enforce && let Some(refusal) = refusal {
+                        return format!("Failed: {refusal}");
+                    }
+                    let incompatible = match refusal {
+                        Some(r) => format!("; INCOMPATIBLE: {r}"),
+                        None => String::new(),
+                    };
+                    match engine.register_user_strategy(
+                        loaded.strategy,
+                        format!("native5m:{}", dir.display()),
+                    ) {
+                        Ok(_) => {
+                            if !loaded.declared_modes.is_empty() {
+                                self.strategy_declarations
+                                    .insert(name.clone(), loaded.declared_modes.clone());
+                            }
+                            if crate::lifecycle_gate::is_mined_strategy(&name) {
+                                self.lifecycle_registry.admit(&name);
+                            }
+                            self.rewire_hot_params(now_ms());
+                            format!(
+                                "{name}@{version} (native-rust) registered into the engine dispatch (disabled{incompatible})"
+                            )
+                        }
+                        Err(reason) => format!("rejected: {reason}"),
+                    }
+                }
+                Err(reason) => format!("Failed: {reason}"),
+            };
+        }
         if let Some(native_res) = try_load_native_blueprint_package(dir) {
             return match native_res {
                 Ok(loaded) => {

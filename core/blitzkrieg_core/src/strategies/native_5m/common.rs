@@ -129,6 +129,7 @@ pub struct ParamBag {
     effective: HashMap<String, String>,
     f64_cache: HashMap<String, f64>,
     string_names: Vec<String>,
+    knob_specs: Vec<strategy_logic::params::KnobSpec>,
 }
 
 impl ParamBag {
@@ -148,7 +149,17 @@ impl ParamBag {
             effective,
             f64_cache,
             string_names,
+            knob_specs: Vec::new(),
         }
+    }
+
+    pub fn with_knob_specs(mut self, specs: Vec<strategy_logic::params::KnobSpec>) -> Self {
+        self.knob_specs = specs;
+        self
+    }
+
+    pub fn evolvable_knobs(&self) -> Vec<strategy_logic::params::KnobSpec> {
+        self.knob_specs.clone()
     }
 
     pub fn set_hot_params(&mut self, cell: Option<Arc<ArcSwap<StrategyParams>>>) {
@@ -934,6 +945,21 @@ pub fn holding_is_active_for_thesis_death(
         return true;
     }
     false
+}
+
+/// Resolve fresh `BookSummary` for `(market_idx, is_up)` in O(1) using host-precomputed
+/// summaries, falling back to `fresh_book_summary` when summaries were not attached.
+#[inline]
+pub fn fresh_market_book_summary(
+    ctx: &StrategyCtx<'_>,
+    market_idx: usize,
+    is_up: bool,
+    token_id: &str,
+) -> Option<BookSummary> {
+    if let Some(opt) = ctx.market_book_summary(market_idx, is_up) {
+        return opt;
+    }
+    fresh_book_summary(ctx, token_id)
 }
 
 /// Resolve fresh `BookSummary` via the host's zero-allocation closure, falling

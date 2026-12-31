@@ -59,6 +59,252 @@ impl TakerKind {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum TakerParams {
+    EarlyImpulse {
+        min_tl: f64,
+        max_tl: f64,
+        min_sop: f64,
+        min_imp: f64,
+        min_r30: f64,
+        alt_sop_scale: f64,
+        btc_align_bps: f64,
+        max_v3: f64,
+        min_snr: f64,
+        max_tok_mad: f64,
+        px_min: f64,
+        px_max: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        slip: i64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    MidBandImpulse {
+        min_tl: f64,
+        max_tl: f64,
+        min_sop: f64,
+        min_r5: f64,
+        min_r15: f64,
+        max_v3: f64,
+        alt_sop_scale: f64,
+        btc_align_bps: f64,
+        px_min: f64,
+        px_max: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        slip: i64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    BtcVolBreakout {
+        min_tl: f64,
+        max_tl: f64,
+        min_v3: f64,
+        max_v3: f64,
+        min_sop: f64,
+        min_imp: f64,
+        alt_sop_scale: f64,
+        btc_align_bps: f64,
+        min_snr: f64,
+        px_min: f64,
+        px_max: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        slip: i64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    SolXrpLateConfirm {
+        min_tl: f64,
+        max_tl: f64,
+        min_sop: f64,
+        min_d30: f64,
+        btc_align_bps: f64,
+        min_snr: f64,
+        min_v3: f64,
+        max_v3: f64,
+        px_min: f64,
+        px_max: f64,
+        max_spread: f64,
+        deep_ask_depth: f64,
+        bs_min_edge: f64,
+        slip: i64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    MidReversion {
+        min_px: f64,
+        max_px: f64,
+        min_tl: i64,
+        max_tl: i64,
+        min_reclaim: f64,
+        max_reclaim: f64,
+        min_sr15: f64,
+        min_sr5: f64,
+        min_bs_edge: f64,
+        btc_align_bps: f64,
+        max_vol60: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        max_pair_sum: f64,
+        max_entries: i64,
+        slip: i64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+}
+
+impl TakerParams {
+    fn from_bag(kind: TakerKind, p: &ParamBag) -> Self {
+        match kind {
+            TakerKind::EarlyImpulse => Self::EarlyImpulse {
+                min_tl: p.int_round("min_tl", 155) as f64,
+                max_tl: p.int_round("max_tl", 235) as f64,
+                min_sop: p.num("min_sop", 15.0),
+                min_imp: p.num("min_imp", 5.0),
+                min_r30: p.num("min_r30", 4.0),
+                alt_sop_scale: p.num("alt_sop_scale", 2.5),
+                btc_align_bps: p.num("btc_align_bps", 12.0),
+                max_v3: p.num("max_v3", 70.0),
+                min_snr: p.num("min_snr", 0.30),
+                max_tok_mad: p.num("max_tok_mad", 0.025),
+                px_min: p.num("px_min", 0.60),
+                px_max: p.num("px_max", 0.84),
+                max_spread: p.num("max_spread", 0.015),
+                min_ask_depth: p.num("min_ask_depth", 300.0),
+                slip: p.int_round("taker_slip_ticks", 2),
+                retry_cd: p.int_round("retry_cooldown_ms", 4000),
+                max_att: p.int_round("max_round_attempts", 3),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -2.0),
+            },
+            TakerKind::MidBandImpulse => Self::MidBandImpulse {
+                min_tl: p.int_round("min_tl", 35) as f64,
+                max_tl: p.int_round("max_tl", 240) as f64,
+                min_sop: p.num("min_sop", 8.0),
+                min_r5: p.num("min_r5", 6.0),
+                min_r15: p.num("min_r15", 2.0),
+                max_v3: p.num("max_v3", 80.0),
+                alt_sop_scale: p.num("alt_sop_scale", 1.50),
+                btc_align_bps: p.num("btc_align_bps", 3.5),
+                px_min: p.num("px_min", 0.55),
+                px_max: p.num("px_max", 0.76),
+                max_spread: p.num("max_spread", 0.04),
+                min_ask_depth: p.num("min_ask_depth", 30.0),
+                slip: p.int_round("taker_slip_ticks", 2),
+                retry_cd: p.int_round("retry_cooldown_ms", 4000),
+                max_att: p.int_round("max_round_attempts", 3),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -18.0),
+            },
+            TakerKind::BtcVolBreakout => Self::BtcVolBreakout {
+                min_tl: p.int_round("min_tl", 25) as f64,
+                max_tl: p.int_round("max_tl", 210) as f64,
+                min_v3: p.num("min_v3", 14.0),
+                max_v3: p.num("max_v3", 160.0),
+                min_sop: p.num("min_sop", 10.0),
+                min_imp: p.num("min_imp", 4.0),
+                alt_sop_scale: p.num("alt_sop_scale", 1.75),
+                btc_align_bps: p.num("btc_align_bps", 7.0),
+                min_snr: p.num("min_snr", 0.0),
+                px_min: p.num("px_min", 0.80),
+                px_max: p.num("px_max", 0.91),
+                max_spread: p.num("max_spread", 0.015),
+                min_ask_depth: p.num("min_ask_depth", 300.0),
+                slip: p.int_round("taker_slip_ticks", 2),
+                retry_cd: p.int_round("retry_cooldown_ms", 4000),
+                max_att: p.int_round("max_round_attempts", 3),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -8.0),
+            },
+            TakerKind::SolXrpLateConfirm => Self::SolXrpLateConfirm {
+                min_tl: p.int_round("min_tl", 15) as f64,
+                max_tl: p.int_round("max_tl", 120) as f64,
+                min_sop: p.num("min_sop", 2.0),
+                min_d30: p.num("min_d30", -999.0),
+                btc_align_bps: p.num("btc_align_bps", -999.0),
+                min_snr: p.num("min_snr", 0.0),
+                min_v3: p.num("min_v3", 0.0),
+                max_v3: p.num("max_v3", 260.0),
+                px_min: p.num("px_min", 0.65),
+                px_max: p.num("px_max", 0.92),
+                max_spread: p.num("max_spread", 0.04),
+                deep_ask_depth: p.num("deep_ask_depth", 25.0),
+                bs_min_edge: p.num("bs_min_edge", 0.04),
+                slip: p.int_round("taker_slip_ticks", 2),
+                retry_cd: p.int_round("retry_cooldown_ms", 4000),
+                max_att: p.int_round("max_round_attempts", 3),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -10.0),
+            },
+            TakerKind::MidReversion => Self::MidReversion {
+                min_px: p.num("min_px", 0.42),
+                max_px: p.num("max_px", 0.58),
+                min_tl: p.int_floor("min_time_left", 70),
+                max_tl: p.int_floor("max_time_left", 230),
+                min_reclaim: p.num("min_reclaim_open_bps", 3.0),
+                max_reclaim: p.num("max_reclaim_open_bps", 32.0),
+                min_sr15: p.num("min_spot_ret15_bps", 7.0),
+                min_sr5: p.num("min_spot_ret5_bps", 2.5),
+                min_bs_edge: p.num("min_bs_edge", 0.08),
+                btc_align_bps: p.num("btc_align_bps", 3.0),
+                max_vol60: p.num("max_vol60_bps", 45.0),
+                max_spread: p.num("max_spread", 0.03),
+                min_ask_depth: p.num("min_ask_depth", 30.0),
+                max_pair_sum: p.num("max_pair_sum", 1.04),
+                max_entries: p.int_floor("max_entries_per_round", 1),
+                slip: p.int_round("taker_slip_ticks", 1),
+                retry_cd: p.int_round("retry_cooldown_ms", 5000),
+                max_att: p.int_round("max_round_attempts", 2),
+                td_min_tl: p.int_round("td_min_tl", 30),
+                td_rev_bps: p.num("td_rev_bps", -5.0),
+            },
+        }
+    }
+
+    #[inline]
+    fn td(self) -> (i64, f64) {
+        match self {
+            Self::EarlyImpulse {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::MidBandImpulse {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::BtcVolBreakout {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::SolXrpLateConfirm {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::MidReversion {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            } => (td_min_tl, td_rev_bps),
+        }
+    }
+}
+
 pub struct NativeTaker5m {
     name: String,
     kind: TakerKind,
@@ -69,6 +315,7 @@ pub struct NativeTaker5m {
     trailing_exit: Option<bool>,
     gate_exemptions: GateExemptions,
     params: ParamBag,
+    cached_params: TakerParams,
     spot_feed: SpotFeed,
     spot_hist: SpotHistory,
     tok_mid: TokMidHistory,
@@ -94,8 +341,10 @@ impl NativeTaker5m {
         gate_exemptions: GateExemptions,
         defaults: std::collections::HashMap<String, String>,
         string_names: Vec<String>,
+        knob_specs: Vec<strategy_logic::params::KnobSpec>,
     ) -> Self {
-        let params = ParamBag::new(defaults, string_names);
+        let params = ParamBag::new(defaults, string_names).with_knob_specs(knob_specs);
+        let cached_params = TakerParams::from_bag(kind, &params);
         let default_csv = params.str_or("assets", "ALL").to_string();
         let star = matches!(kind, TakerKind::EarlyImpulse);
         let cached_filter = AssetFilter::from_csv(&default_csv, star);
@@ -109,6 +358,7 @@ impl NativeTaker5m {
             trailing_exit,
             gate_exemptions,
             params,
+            cached_params,
             spot_feed: SpotFeed::default(),
             spot_hist: SpotHistory::default(),
             tok_mid: TokMidHistory::default(),
@@ -142,15 +392,21 @@ impl NativeTaker5m {
         }
     }
 
-    fn record_market_spots(&mut self, markets: &[CryptoMarket], now_ms: i64) {
+    fn record_market_spots(
+        &mut self,
+        shared_feed: Option<&SpotFeed>,
+        markets: &[CryptoMarket],
+        now_ms: i64,
+    ) {
+        let feed = shared_feed.unwrap_or(&self.spot_feed);
         let ret = self.kind.retention();
-        if let Some(sp) = self.spot_feed.read_raw_or_base("BTC", now_ms) {
+        if let Some(sp) = feed.read_raw_or_base("BTC", now_ms) {
             self.spot_hist.record("BTC", sp, now_ms, ret);
         }
         for m in markets {
             let asset = m.asset.as_str();
             let upper = asset_upper_cow(asset);
-            if let Some(sp) = self.spot_feed.read_raw_or_base(&upper, now_ms) {
+            if let Some(sp) = feed.read_raw_or_base(&upper, now_ms) {
                 self.spot_hist.record(&upper, sp, now_ms, ret);
             }
         }
@@ -161,19 +417,8 @@ impl NativeTaker5m {
         if holdings.is_empty() {
             return;
         }
-        let default_min_tl = match self.kind {
-            TakerKind::MidReversion => 30,
-            _ => 25,
-        };
-        let default_rev = match self.kind {
-            TakerKind::EarlyImpulse => -2.0,
-            TakerKind::MidBandImpulse => -18.0,
-            TakerKind::BtcVolBreakout => -8.0,
-            TakerKind::SolXrpLateConfirm => -10.0,
-            TakerKind::MidReversion => -5.0,
-        };
-        let td_min_tl = self.params.int_round("td_min_tl", default_min_tl);
-        let td_rev_bps = self.params.num("td_rev_bps", default_rev);
+        let feed = ctx.spot_feed().unwrap_or(&self.spot_feed);
+        let (td_min_tl, td_rev_bps) = self.cached_params.td();
         if ctx.time_left_sec() < td_min_tl {
             return;
         }
@@ -190,7 +435,7 @@ impl NativeTaker5m {
             let asset = asset_upper_cow(raw_asset);
             let dead = match self.kind {
                 TakerKind::MidReversion => {
-                    let Some(sp) = self.spot_feed.read_raw_or_base(&asset, now_ms) else {
+                    let Some(sp) = feed.read_raw_or_base(&asset, now_ms) else {
                         continue;
                     };
                     let Some(sop) = self.spot_hist.open_ret_bps(&asset, sp) else {
@@ -236,6 +481,10 @@ impl EngineStrategy for NativeTaker5m {
     }
 
     fn needs_on_book(&self) -> bool {
+        false
+    }
+
+    fn needs_on_spot(&self) -> bool {
         false
     }
 
@@ -306,6 +555,10 @@ impl EngineStrategy for NativeTaker5m {
         self.params.string_tunable_names()
     }
 
+    fn evolvable_knobs(&self) -> Vec<strategy_logic::params::KnobSpec> {
+        self.params.evolvable_knobs()
+    }
+
     fn instance_account(&self) -> String {
         self.account_id.clone()
     }
@@ -314,8 +567,10 @@ impl EngineStrategy for NativeTaker5m {
         let now_ms = ctx.now_ms();
         let slot = ctx.round_slot();
         self.reset_slot(slot);
-        self.params.sync();
-        self.refresh_filter();
+        if self.params.sync() {
+            self.cached_params = TakerParams::from_bag(self.kind, &self.params);
+            self.refresh_filter();
+        }
         if now_ms <= 0 {
             return Vec::new();
         }
@@ -327,14 +582,36 @@ impl EngineStrategy for NativeTaker5m {
                 self.total_round_filled += 1;
             }
         }
-        self.record_market_spots(markets, now_ms);
+        self.record_market_spots(ctx.spot_feed(), markets, now_ms);
 
         let mut out = Vec::new();
-        match self.kind {
-            TakerKind::EarlyImpulse => {
-                for m in markets {
-                    for tok in [&m.up_token_id, &m.down_token_id] {
-                        if let Some(b) = fresh_book_summary(ctx, tok)
+        match self.cached_params {
+            TakerParams::EarlyImpulse {
+                min_tl,
+                max_tl,
+                min_sop,
+                min_imp,
+                min_r30,
+                alt_sop_scale,
+                btc_align_bps,
+                max_v3,
+                min_snr,
+                max_tok_mad,
+                px_min,
+                px_max,
+                max_spread,
+                min_ask_depth,
+                slip,
+                retry_cd,
+                max_att,
+                ..
+            } => {
+                for (mi, m) in markets.iter().enumerate() {
+                    for (is_up, tok) in [
+                        (true, m.up_token_id.as_str()),
+                        (false, m.down_token_id.as_str()),
+                    ] {
+                        if let Some(b) = fresh_market_book_summary(ctx, mi, is_up, tok)
                             && b.fresh
                             && b.has_bid
                             && b.has_ask
@@ -344,26 +621,9 @@ impl EngineStrategy for NativeTaker5m {
                         }
                     }
                 }
-                let min_tl = self.params.int_round("min_tl", 155) as f64;
-                let max_tl = self.params.int_round("max_tl", 235) as f64;
-                let min_sop = self.params.num("min_sop", 15.0);
-                let min_imp = self.params.num("min_imp", 5.0);
-                let min_r30 = self.params.num("min_r30", 4.0);
-                let alt_sop_scale = self.params.num("alt_sop_scale", 2.5);
-                let btc_align_bps = self.params.num("btc_align_bps", 12.0);
-                let max_v3 = self.params.num("max_v3", 70.0);
-                let min_snr = self.params.num("min_snr", 0.30);
-                let max_tok_mad = self.params.num("max_tok_mad", 0.025);
-                let px_min = self.params.num("px_min", 0.60);
-                let px_max = self.params.num("px_max", 0.84);
-                let max_spread = self.params.num("max_spread", 0.015);
-                let min_ask_depth = self.params.num("min_ask_depth", 300.0);
-                let slip = self.params.int_round("taker_slip_ticks", 2);
-                let retry_cd = self.params.int_round("retry_cooldown_ms", 4000);
-                let max_att = self.params.int_round("max_round_attempts", 3);
                 let btc_sop = self.spot_hist.from_open_bps("BTC");
 
-                for m in markets {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -411,7 +671,9 @@ impl EngineStrategy for NativeTaker5m {
                             } else {
                                 m.down_token_id.as_str()
                             };
-                            let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                            let Some(b) =
+                                fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                            else {
                                 bump(&mut self.rejects, "book_stale");
                                 continue;
                             };
@@ -447,25 +709,27 @@ impl EngineStrategy for NativeTaker5m {
                     }
                 }
             }
-            TakerKind::MidBandImpulse => {
-                let min_tl = self.params.int_round("min_tl", 35) as f64;
-                let max_tl = self.params.int_round("max_tl", 240) as f64;
-                let min_sop = self.params.num("min_sop", 8.0);
-                let min_r5 = self.params.num("min_r5", 6.0);
-                let min_r15 = self.params.num("min_r15", 2.0);
-                let max_v3 = self.params.num("max_v3", 80.0);
-                let alt_sop_scale = self.params.num("alt_sop_scale", 1.50);
-                let btc_align_bps = self.params.num("btc_align_bps", 3.5);
-                let px_min = self.params.num("px_min", 0.55);
-                let px_max = self.params.num("px_max", 0.76);
-                let max_spread = self.params.num("max_spread", 0.04);
-                let min_ask_depth = self.params.num("min_ask_depth", 30.0);
-                let slip = self.params.int_round("taker_slip_ticks", 2);
-                let retry_cd = self.params.int_round("retry_cooldown_ms", 4000);
-                let max_att = self.params.int_round("max_round_attempts", 3);
+            TakerParams::MidBandImpulse {
+                min_tl,
+                max_tl,
+                min_sop,
+                min_r5,
+                min_r15,
+                max_v3,
+                alt_sop_scale,
+                btc_align_bps,
+                px_min,
+                px_max,
+                max_spread,
+                min_ask_depth,
+                slip,
+                retry_cd,
+                max_att,
+                ..
+            } => {
                 let btc_sop = self.spot_hist.from_open_bps("BTC");
 
-                for m in markets {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -520,7 +784,9 @@ impl EngineStrategy for NativeTaker5m {
                             } else {
                                 m.down_token_id.as_str()
                             };
-                            let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                            let Some(b) =
+                                fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                            else {
                                 bump(&mut self.rejects, "book_stale");
                                 continue;
                             };
@@ -552,26 +818,28 @@ impl EngineStrategy for NativeTaker5m {
                     }
                 }
             }
-            TakerKind::BtcVolBreakout => {
-                let min_tl = self.params.int_round("min_tl", 25) as f64;
-                let max_tl = self.params.int_round("max_tl", 210) as f64;
-                let min_v3 = self.params.num("min_v3", 14.0);
-                let max_v3 = self.params.num("max_v3", 160.0);
-                let min_sop = self.params.num("min_sop", 10.0);
-                let min_imp = self.params.num("min_imp", 4.0);
-                let alt_sop_scale = self.params.num("alt_sop_scale", 1.75);
-                let btc_align_bps = self.params.num("btc_align_bps", 7.0);
-                let min_snr = self.params.num("min_snr", 0.0);
-                let px_min = self.params.num("px_min", 0.80);
-                let px_max = self.params.num("px_max", 0.91);
-                let max_spread = self.params.num("max_spread", 0.015);
-                let min_ask_depth = self.params.num("min_ask_depth", 300.0);
-                let slip = self.params.int_round("taker_slip_ticks", 2);
-                let retry_cd = self.params.int_round("retry_cooldown_ms", 4000);
-                let max_att = self.params.int_round("max_round_attempts", 3);
+            TakerParams::BtcVolBreakout {
+                min_tl,
+                max_tl,
+                min_v3,
+                max_v3,
+                min_sop,
+                min_imp,
+                alt_sop_scale,
+                btc_align_bps,
+                min_snr,
+                px_min,
+                px_max,
+                max_spread,
+                min_ask_depth,
+                slip,
+                retry_cd,
+                max_att,
+                ..
+            } => {
                 let btc_sop = self.spot_hist.from_open_bps("BTC");
 
-                for m in markets {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -621,7 +889,9 @@ impl EngineStrategy for NativeTaker5m {
                             } else {
                                 m.down_token_id.as_str()
                             };
-                            let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                            let Some(b) =
+                                fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                            else {
                                 bump(&mut self.rejects, "book_stale");
                                 continue;
                             };
@@ -653,26 +923,28 @@ impl EngineStrategy for NativeTaker5m {
                     }
                 }
             }
-            TakerKind::SolXrpLateConfirm => {
-                let min_tl = self.params.int_round("min_tl", 15) as f64;
-                let max_tl = self.params.int_round("max_tl", 120) as f64;
-                let min_sop = self.params.num("min_sop", 2.0);
-                let min_d30 = self.params.num("min_d30", -999.0);
-                let btc_align_bps = self.params.num("btc_align_bps", -999.0);
-                let min_snr = self.params.num("min_snr", 0.0);
-                let min_v3 = self.params.num("min_v3", 0.0);
-                let max_v3 = self.params.num("max_v3", 260.0);
-                let px_min = self.params.num("px_min", 0.65);
-                let px_max = self.params.num("px_max", 0.92);
-                let max_spread = self.params.num("max_spread", 0.04);
-                let deep_ask_depth = self.params.num("deep_ask_depth", 25.0);
-                let bs_min_edge = self.params.num("bs_min_edge", 0.04);
-                let slip = self.params.int_round("taker_slip_ticks", 2);
-                let retry_cd = self.params.int_round("retry_cooldown_ms", 4000);
-                let max_att = self.params.int_round("max_round_attempts", 3);
+            TakerParams::SolXrpLateConfirm {
+                min_tl,
+                max_tl,
+                min_sop,
+                min_d30,
+                btc_align_bps,
+                min_snr,
+                min_v3,
+                max_v3,
+                px_min,
+                px_max,
+                max_spread,
+                deep_ask_depth,
+                bs_min_edge,
+                slip,
+                retry_cd,
+                max_att,
+                ..
+            } => {
                 let btc_sop = self.spot_hist.from_open_bps("BTC");
 
-                for m in markets {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -724,7 +996,9 @@ impl EngineStrategy for NativeTaker5m {
                             } else {
                                 m.down_token_id.as_str()
                             };
-                            let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                            let Some(b) =
+                                fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                            else {
                                 bump(&mut self.rejects, "book_stale");
                                 continue;
                             };
@@ -757,43 +1031,45 @@ impl EngineStrategy for NativeTaker5m {
                     }
                 }
             }
-            TakerKind::MidReversion => {
-                let min_px = self.params.num("min_px", 0.42);
-                let max_px = self.params.num("max_px", 0.58);
-                let min_tl = self.params.int_floor("min_time_left", 70);
-                let max_tl = self.params.int_floor("max_time_left", 230);
-                let min_reclaim = self.params.num("min_reclaim_open_bps", 3.0);
-                let max_reclaim = self.params.num("max_reclaim_open_bps", 32.0);
-                let min_sr15 = self.params.num("min_spot_ret15_bps", 7.0);
-                let min_sr5 = self.params.num("min_spot_ret5_bps", 2.5);
-                let min_bs_edge = self.params.num("min_bs_edge", 0.08);
-                let btc_align_bps = self.params.num("btc_align_bps", 3.0);
-                let max_vol60 = self.params.num("max_vol60_bps", 45.0);
-                let max_spread = self.params.num("max_spread", 0.03);
-                let min_ask_depth = self.params.num("min_ask_depth", 30.0);
-                let max_pair_sum = self.params.num("max_pair_sum", 1.04);
-                let max_entries = self.params.int_floor("max_entries_per_round", 1);
-                let slip = self.params.int_round("taker_slip_ticks", 1);
-                let retry_cd = self.params.int_round("retry_cooldown_ms", 5000);
-                let max_att = self.params.int_round("max_round_attempts", 2);
-
+            TakerParams::MidReversion {
+                min_px,
+                max_px,
+                min_tl,
+                max_tl,
+                min_reclaim,
+                max_reclaim,
+                min_sr15,
+                min_sr5,
+                min_bs_edge,
+                btc_align_bps,
+                max_vol60,
+                max_spread,
+                min_ask_depth,
+                max_pair_sum,
+                max_entries,
+                slip,
+                retry_cd,
+                max_att,
+                ..
+            } => {
                 if ctx.time_left_sec() < min_tl || ctx.time_left_sec() > max_tl {
                     bump(&mut self.rejects, "tl_window");
                 } else if self.total_round_filled < max_entries
                     && (self.last_global_attempt_ms <= 0
                         || now_ms - self.last_global_attempt_ms >= retry_cd)
                 {
-                    let btc_sp = self.spot_feed.read_raw_or_base("BTC", now_ms);
+                    let feed = ctx.spot_feed().unwrap_or(&self.spot_feed);
+                    let btc_sp = feed.read_raw_or_base("BTC", now_ms);
                     let btc_sop = btc_sp.and_then(|s| self.spot_hist.open_ret_bps("BTC", s));
                     let held_toks: HashSet<&str> = ctx
                         .held_positions()
                         .iter()
                         .map(|h| h.token_id.as_str())
                         .collect();
-                    'outer: for m in markets {
+                    'outer: for (mi, m) in markets.iter().enumerate() {
                         let asset = asset_upper_cow(&m.asset);
                         let cid = m.condition_id.as_str();
-                        let Some(sp) = self.spot_feed.read_raw_or_base(&asset, now_ms) else {
+                        let Some(sp) = feed.read_raw_or_base(&asset, now_ms) else {
                             continue;
                         };
                         if !self.cached_filter.allows(&asset)
@@ -844,12 +1120,13 @@ impl EngineStrategy for NativeTaker5m {
                                 && sr5 >= min_sr5
                                 && btc_ok
                             {
-                                let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh)
+                                let Some(b) = fresh_market_book_summary(ctx, mi, is_up, tok)
+                                    .filter(|x| x.fresh)
                                 else {
                                     bump(&mut self.rejects, "book_stale");
                                     continue;
                                 };
-                                let oask = fresh_book_summary(ctx, opp_tok)
+                                let oask = fresh_market_book_summary(ctx, mi, !is_up, opp_tok)
                                     .filter(|x| x.fresh && x.has_ask)
                                     .map(|x| x.best_ask);
                                 if !b.has_bid

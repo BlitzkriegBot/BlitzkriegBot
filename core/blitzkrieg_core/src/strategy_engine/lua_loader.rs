@@ -208,7 +208,7 @@ impl BTreeMapDefs {
 /// and a package with no qualifying tunable stays **not evolvable**:
 /// fail-closed, and the explicit declaration (D6) the evolution machinery
 /// demands. The kernel never invents a domain.
-fn specs_from_tunables(tunables: &BTreeMapDefs) -> Vec<KnobSpec> {
+pub(crate) fn specs_from_tunables(tunables: &BTreeMapDefs) -> Vec<KnobSpec> {
     let mut out = Vec::new();
     for (name, def) in &tunables.0 {
         if !matches!(def.r#type.as_str(), "decimal" | "int") {

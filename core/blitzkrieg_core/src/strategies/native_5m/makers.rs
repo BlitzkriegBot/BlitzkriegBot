@@ -78,6 +78,338 @@ impl MakerKind {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+enum MakerParams {
+    ThinBookSpread {
+        min_tl: f64,
+        max_tl: f64,
+        min_spread: f64,
+        max_spread: f64,
+        px_min: f64,
+        px_max: f64,
+        min_sop: f64,
+        vol_mult: f64,
+        vol_floor: f64,
+        min_r30: f64,
+        btc_align: f64,
+        min_ask_depth: f64,
+        max_v3: f64,
+        max_tok_mad: f64,
+        trend_net: f64,
+        trend_eff: f64,
+        min_samples: i64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    CalmDriftAnchor {
+        min_tl: f64,
+        max_tl: f64,
+        max_v3: f64,
+        deadcalm_v3: f64,
+        min_sop_dc: f64,
+        min_sop_act: f64,
+        alt_scale: f64,
+        btc_align: f64,
+        min_r30: f64,
+        min_r15: f64,
+        max_tok_mad: f64,
+        px_min: f64,
+        px_max: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    TrendPullback {
+        min_tl: f64,
+        max_tl: f64,
+        min_sop: f64,
+        alt_scale: f64,
+        btc_align: f64,
+        min_r30: f64,
+        min_r15: f64,
+        min_drop25: f64,
+        max_tok_mad: f64,
+        px_min: f64,
+        px_max: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    HypeBnbLateAnchor {
+        min_tl: f64,
+        max_tl: f64,
+        min_sop: f64,
+        min_r30: f64,
+        max_v3: f64,
+        btc_align: f64,
+        max_tok_mad: f64,
+        min_samples: i64,
+        px_min: f64,
+        px_max: f64,
+        min_spread: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    ElevatedMidSurge {
+        min_tl: f64,
+        max_tl: f64,
+        min_v3: f64,
+        max_v3: f64,
+        min_sop: f64,
+        alt_scale: f64,
+        btc_align: f64,
+        min_r15: f64,
+        px_min: f64,
+        px_max: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    ChopReclaim {
+        min_tl: f64,
+        max_tl: f64,
+        min_sop: f64,
+        max_sop: f64,
+        alt_scale: f64,
+        btc_align: f64,
+        min_r15: f64,
+        min_r5: f64,
+        min_bs_edge: f64,
+        px_min: f64,
+        px_max: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+    VolatileShockFade {
+        min_tl: f64,
+        max_tl: f64,
+        min_v3: f64,
+        max_v3: f64,
+        min_tok_mad: f64,
+        max_abs_eff: f64,
+        min_samples: i64,
+        min_pullback: f64,
+        min_r5_reb: f64,
+        min_sop_floor: f64,
+        px_min: f64,
+        px_max: f64,
+        min_spread: f64,
+        max_spread: f64,
+        min_ask_depth: f64,
+        retry_cd: i64,
+        max_att: i64,
+        td_min_tl: i64,
+        td_rev_bps: f64,
+    },
+}
+
+impl MakerParams {
+    fn from_bag(kind: MakerKind, p: &ParamBag) -> Self {
+        match kind {
+            MakerKind::ThinBookSpread => Self::ThinBookSpread {
+                min_tl: p.int_round("min_tl", 25) as f64,
+                max_tl: p.int_round("max_tl", 140) as f64,
+                min_spread: p.num("min_spread", 0.02),
+                max_spread: p.num("max_spread", 0.07),
+                px_min: p.num("px_min", 0.80),
+                px_max: p.num("px_max", 0.85),
+                min_sop: p.num("min_sop", 4.0),
+                vol_mult: p.num("vol_mult", 1.5),
+                vol_floor: p.num("vol_floor_bps", 2.0),
+                min_r30: p.num("min_r30", 0.0),
+                btc_align: p.num("btc_align_bps", 2.0),
+                min_ask_depth: p.num("min_ask_depth", 20.0),
+                max_v3: p.num("max_v3", 90.0),
+                max_tok_mad: p.num("max_tok_mad", 0.015),
+                trend_net: p.num("trend_net_min", 0.03),
+                trend_eff: p.num("trend_eff_min", 0.50),
+                min_samples: p.int_round("min_book_samples", 3),
+                retry_cd: p.int_round("retry_cooldown_ms", 6000),
+                max_att: p.int_round("max_round_attempts", 3),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -4.0),
+            },
+            MakerKind::CalmDriftAnchor => Self::CalmDriftAnchor {
+                min_tl: p.int_floor("min_tl", 25) as f64,
+                max_tl: p.int_floor("max_tl", 150) as f64,
+                max_v3: p.num("max_v3", 32.0),
+                deadcalm_v3: p.num("deadcalm_v3", 10.0),
+                min_sop_dc: p.num("min_sop_deadcalm", 6.5),
+                min_sop_act: p.num("min_sop_active", 9.0),
+                alt_scale: p.num("alt_sop_scale", 1.30),
+                btc_align: p.num("btc_align_bps", 4.5),
+                min_r30: p.num("min_r30", 1.8),
+                min_r15: p.num("min_r15", 0.0),
+                max_tok_mad: p.num("max_tok_mad", 0.020),
+                px_min: p.num("px_min", 0.74),
+                px_max: p.num("px_max", 0.88),
+                max_spread: p.num("max_spread", 0.03),
+                min_ask_depth: p.num("min_ask_depth", 25.0),
+                retry_cd: p.int_floor("retry_cooldown_ms", 5000),
+                max_att: p.int_floor("max_round_attempts", 3),
+                td_min_tl: p.int_round("td_min_tl", 20),
+                td_rev_bps: p.num("td_rev_bps", -2.5),
+            },
+            MakerKind::TrendPullback => Self::TrendPullback {
+                min_tl: p.int_floor("min_tl", 30) as f64,
+                max_tl: p.int_floor("max_tl", 235) as f64,
+                min_sop: p.num("min_sop", 10.0),
+                alt_scale: p.num("alt_sop_scale", 1.45),
+                btc_align: p.num("btc_align_bps", 3.5),
+                min_r30: p.num("min_r30", 2.0),
+                min_r15: p.num("min_r15", 0.0),
+                min_drop25: p.num("min_drop25", 0.02),
+                max_tok_mad: p.num("max_tok_mad", 0.025),
+                px_min: p.num("px_min", 0.72),
+                px_max: p.num("px_max", 0.86),
+                max_spread: p.num("max_spread", 0.05),
+                min_ask_depth: p.num("min_ask_depth", 15.0),
+                retry_cd: p.int_floor("retry_cooldown_ms", 4500),
+                max_att: p.int_floor("max_round_attempts", 3),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -2.5),
+            },
+            MakerKind::HypeBnbLateAnchor => Self::HypeBnbLateAnchor {
+                min_tl: p.int_round("min_tl", 20) as f64,
+                max_tl: p.int_round("max_tl", 120) as f64,
+                min_sop: p.num("min_sop", 10.0),
+                min_r30: p.num("min_r30", 0.0),
+                max_v3: p.num("max_v3", 140.0),
+                btc_align: p.num("btc_align_bps", 5.0),
+                max_tok_mad: p.num("max_tok_mad", 0.040),
+                min_samples: p.int_round("min_book_samples", 3),
+                px_min: p.num("px_min", 0.72),
+                px_max: p.num("px_max", 0.92),
+                min_spread: p.num("min_spread", 0.01),
+                max_spread: p.num("max_spread", 0.12),
+                min_ask_depth: p.num("min_ask_depth", 5.0),
+                retry_cd: p.int_round("retry_cooldown_ms", 4500),
+                max_att: p.int_round("max_round_attempts", 3),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -5.0),
+            },
+            MakerKind::ElevatedMidSurge => Self::ElevatedMidSurge {
+                min_tl: p.int_floor("min_tl", 45) as f64,
+                max_tl: p.int_floor("max_tl", 245) as f64,
+                min_v3: p.num("min_v3", 11.0),
+                max_v3: p.num("max_v3", 300.0),
+                min_sop: p.num("min_sop", 11.0),
+                alt_scale: p.num("alt_sop_scale", 1.30),
+                btc_align: p.num("btc_align_bps", 3.0),
+                min_r15: p.num("min_r15", 3.5),
+                px_min: p.num("px_min", 0.70),
+                px_max: p.num("px_max", 0.82),
+                max_spread: p.num("max_spread", 0.055),
+                min_ask_depth: p.num("min_ask_depth", 15.0),
+                retry_cd: p.int_floor("retry_cooldown_ms", 4500),
+                max_att: p.int_floor("max_round_attempts", 3),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -4.0),
+            },
+            MakerKind::ChopReclaim => Self::ChopReclaim {
+                min_tl: p.int_floor("min_tl", 50) as f64,
+                max_tl: p.int_floor("max_tl", 250) as f64,
+                min_sop: p.num("min_sop", 4.0),
+                max_sop: p.num("max_sop", 32.0),
+                alt_scale: p.num("alt_sop_scale", 1.5),
+                btc_align: p.num("btc_align_bps", 2.5),
+                min_r15: p.num("min_r15", 5.5),
+                min_r5: p.num("min_r5", 3.5),
+                min_bs_edge: p.num("min_bs_edge", 0.12),
+                px_min: p.num("px_min", 0.42),
+                px_max: p.num("px_max", 0.68),
+                max_spread: p.num("max_spread", 0.05),
+                min_ask_depth: p.num("min_ask_depth", 15.0),
+                retry_cd: p.int_floor("retry_cooldown_ms", 3500),
+                max_att: p.int_floor("max_round_attempts", 4),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -5.0),
+            },
+            MakerKind::VolatileShockFade => Self::VolatileShockFade {
+                min_tl: p.int_round("min_tl", 35) as f64,
+                max_tl: p.int_round("max_tl", 230) as f64,
+                min_v3: p.num("min_v3", 18.0),
+                max_v3: p.num("max_v3", 320.0),
+                min_tok_mad: p.num("min_tok_mad", 0.014),
+                max_abs_eff: p.num("max_abs_eff", 0.55),
+                min_samples: p.int_round("min_book_samples", 4),
+                min_pullback: p.num("min_pullback", 0.04),
+                min_r5_reb: p.num("min_r5_rebound", 1.0),
+                min_sop_floor: p.num("min_sop_floor", -8.0),
+                px_min: p.num("px_min", 0.35),
+                px_max: p.num("px_max", 0.78),
+                min_spread: p.num("min_spread", 0.02),
+                max_spread: p.num("max_spread", 0.08),
+                min_ask_depth: p.num("min_ask_depth", 15.0),
+                retry_cd: p.int_round("retry_cooldown_ms", 4000),
+                max_att: p.int_round("max_round_attempts", 4),
+                td_min_tl: p.int_round("td_min_tl", 25),
+                td_rev_bps: p.num("td_rev_bps", -6.0),
+            },
+        }
+    }
+
+    #[inline]
+    fn td(self) -> (i64, f64) {
+        match self {
+            Self::ThinBookSpread {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::CalmDriftAnchor {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::TrendPullback {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::HypeBnbLateAnchor {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::ElevatedMidSurge {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::ChopReclaim {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            }
+            | Self::VolatileShockFade {
+                td_min_tl,
+                td_rev_bps,
+                ..
+            } => (td_min_tl, td_rev_bps),
+        }
+    }
+}
+
 pub struct NativeMaker5m {
     name: String,
     kind: MakerKind,
@@ -88,6 +420,7 @@ pub struct NativeMaker5m {
     trailing_exit: Option<bool>,
     gate_exemptions: GateExemptions,
     params: ParamBag,
+    cached_params: MakerParams,
     spot_feed: SpotFeed,
     spot_hist: SpotHistory,
     tok_mid: TokMidHistory,
@@ -111,8 +444,10 @@ impl NativeMaker5m {
         gate_exemptions: GateExemptions,
         defaults: std::collections::HashMap<String, String>,
         string_names: Vec<String>,
+        knob_specs: Vec<strategy_logic::params::KnobSpec>,
     ) -> Self {
-        let params = ParamBag::new(defaults, string_names);
+        let params = ParamBag::new(defaults, string_names).with_knob_specs(knob_specs);
+        let cached_params = MakerParams::from_bag(kind, &params);
         let default_csv = params.str_or("assets", kind.default_assets()).to_string();
         let cached_filter = AssetFilter::from_csv(&default_csv, kind.star_is_all());
         Self {
@@ -125,6 +460,7 @@ impl NativeMaker5m {
             trailing_exit,
             gate_exemptions,
             params,
+            cached_params,
             spot_feed: SpotFeed::default(),
             spot_hist: SpotHistory::default(),
             tok_mid: TokMidHistory::default(),
@@ -163,9 +499,10 @@ impl NativeMaker5m {
         markets: &[CryptoMarket],
         now_ms: i64,
     ) {
+        let feed = ctx.spot_feed().unwrap_or(&self.spot_feed);
         let ret = self.kind.retention();
         if !matches!(self.kind, MakerKind::VolatileShockFade)
-            && let Some(sp) = self.spot_feed.read_raw_or_base("BTC", now_ms)
+            && let Some(sp) = feed.read_raw_or_base("BTC", now_ms)
         {
             self.spot_hist.record("BTC", sp, now_ms, ret);
         }
@@ -177,14 +514,17 @@ impl NativeMaker5m {
             MakerKind::TrendPullback => Some(35_000),
             MakerKind::ElevatedMidSurge | MakerKind::ChopReclaim => None,
         };
-        for m in markets {
+        for (mi, m) in markets.iter().enumerate() {
             let asset = asset_upper_cow(&m.asset);
-            if let Some(sp) = self.spot_feed.read_raw_or_base(&asset, now_ms) {
+            if let Some(sp) = feed.read_raw_or_base(&asset, now_ms) {
                 self.spot_hist.record(&asset, sp, now_ms, ret);
             }
             if let Some(cutoff) = mid_cutoff {
-                for tok in [&m.up_token_id, &m.down_token_id] {
-                    if let Some(b) = fresh_book_summary(ctx, tok)
+                for (is_up, tok) in [
+                    (true, m.up_token_id.as_str()),
+                    (false, m.down_token_id.as_str()),
+                ] {
+                    if let Some(b) = fresh_market_book_summary(ctx, mi, is_up, tok)
                         && b.fresh
                         && b.has_bid
                         && b.has_ask
@@ -202,17 +542,16 @@ impl NativeMaker5m {
         if holdings.is_empty() {
             return;
         }
-        let (def_tl, def_rev, alt_scale) = match self.kind {
-            MakerKind::ThinBookSpread => (25, -4.0, 1.0),
-            MakerKind::CalmDriftAnchor => (20, -2.5, 1.4),
-            MakerKind::TrendPullback => (25, -2.5, 1.5),
-            MakerKind::HypeBnbLateAnchor => (25, -5.0, 1.0),
-            MakerKind::ElevatedMidSurge => (25, -4.0, 1.3),
-            MakerKind::ChopReclaim => (25, -5.0, 1.4),
-            MakerKind::VolatileShockFade => (25, -6.0, 1.0),
+        let alt_scale = match self.kind {
+            MakerKind::ThinBookSpread => 1.0,
+            MakerKind::CalmDriftAnchor => 1.4,
+            MakerKind::TrendPullback => 1.5,
+            MakerKind::HypeBnbLateAnchor => 1.0,
+            MakerKind::ElevatedMidSurge => 1.3,
+            MakerKind::ChopReclaim => 1.4,
+            MakerKind::VolatileShockFade => 1.0,
         };
-        let td_min_tl = self.params.int_round("td_min_tl", def_tl);
-        let td_rev_bps = self.params.num("td_rev_bps", def_rev);
+        let (td_min_tl, td_rev_bps) = self.cached_params.td();
         if ctx.time_left_sec() < td_min_tl {
             return;
         }
@@ -254,6 +593,10 @@ impl EngineStrategy for NativeMaker5m {
     }
 
     fn needs_on_book(&self) -> bool {
+        false
+    }
+
+    fn needs_on_spot(&self) -> bool {
         false
     }
 
@@ -324,6 +667,10 @@ impl EngineStrategy for NativeMaker5m {
         self.params.string_tunable_names()
     }
 
+    fn evolvable_knobs(&self) -> Vec<strategy_logic::params::KnobSpec> {
+        self.params.evolvable_knobs()
+    }
+
     fn instance_account(&self) -> String {
         self.account_id.clone()
     }
@@ -332,8 +679,10 @@ impl EngineStrategy for NativeMaker5m {
         let now_ms = ctx.now_ms();
         let slot = ctx.round_slot();
         self.reset_slot(slot);
-        self.params.sync();
-        self.refresh_filter();
+        if self.params.sync() {
+            self.cached_params = MakerParams::from_bag(self.kind, &self.params);
+            self.refresh_filter();
+        }
         if now_ms <= 0 {
             return Vec::new();
         }
@@ -347,29 +696,30 @@ impl EngineStrategy for NativeMaker5m {
         let btc_sop = self.spot_hist.from_open_bps("BTC");
 
         let mut out = Vec::new();
-        match self.kind {
-            MakerKind::ThinBookSpread => {
-                let min_tl = self.params.int_round("min_tl", 25) as f64;
-                let max_tl = self.params.int_round("max_tl", 140) as f64;
-                let min_spread = self.params.num("min_spread", 0.02);
-                let max_spread = self.params.num("max_spread", 0.07);
-                let px_min = self.params.num("px_min", 0.80);
-                let px_max = self.params.num("px_max", 0.85);
-                let min_sop = self.params.num("min_sop", 4.0);
-                let vol_mult = self.params.num("vol_mult", 1.5);
-                let vol_floor = self.params.num("vol_floor_bps", 2.0);
-                let min_r30 = self.params.num("min_r30", 0.0);
-                let btc_align = self.params.num("btc_align_bps", 2.0);
-                let min_ask_depth = self.params.num("min_ask_depth", 20.0);
-                let max_v3 = self.params.num("max_v3", 90.0);
-                let max_tok_mad = self.params.num("max_tok_mad", 0.015);
-                let trend_net = self.params.num("trend_net_min", 0.03);
-                let trend_eff = self.params.num("trend_eff_min", 0.50);
-                let min_samples = self.params.int_round("min_book_samples", 3);
-                let retry_cd = self.params.int_round("retry_cooldown_ms", 6000);
-                let max_att = self.params.int_round("max_round_attempts", 3);
-
-                for m in markets {
+        match self.cached_params {
+            MakerParams::ThinBookSpread {
+                min_tl,
+                max_tl,
+                min_spread,
+                max_spread,
+                px_min,
+                px_max,
+                min_sop,
+                vol_mult,
+                vol_floor,
+                min_r30,
+                btc_align,
+                min_ask_depth,
+                max_v3,
+                max_tok_mad,
+                trend_net,
+                trend_eff,
+                min_samples,
+                retry_cd,
+                max_att,
+                ..
+            } => {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -428,7 +778,9 @@ impl EngineStrategy for NativeMaker5m {
                             bump(&mut self.rejects, "mad");
                             continue;
                         }
-                        let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                        let Some(b) =
+                            fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                        else {
                             bump(&mut self.rejects, "book_stale");
                             continue;
                         };
@@ -466,26 +818,27 @@ impl EngineStrategy for NativeMaker5m {
                     }
                 }
             }
-            MakerKind::CalmDriftAnchor => {
-                let min_tl = self.params.int_floor("min_tl", 25) as f64;
-                let max_tl = self.params.int_floor("max_tl", 150) as f64;
-                let max_v3 = self.params.num("max_v3", 32.0);
-                let deadcalm_v3 = self.params.num("deadcalm_v3", 10.0);
-                let min_sop_dc = self.params.num("min_sop_deadcalm", 6.5);
-                let min_sop_act = self.params.num("min_sop_active", 9.0);
-                let alt_scale = self.params.num("alt_sop_scale", 1.30);
-                let btc_align = self.params.num("btc_align_bps", 4.5);
-                let min_r30 = self.params.num("min_r30", 1.8);
-                let min_r15 = self.params.num("min_r15", 0.0);
-                let max_tok_mad = self.params.num("max_tok_mad", 0.020);
-                let px_min = self.params.num("px_min", 0.74);
-                let px_max = self.params.num("px_max", 0.88);
-                let max_spread = self.params.num("max_spread", 0.03);
-                let min_ask_depth = self.params.num("min_ask_depth", 25.0);
-                let retry_cd = self.params.int_floor("retry_cooldown_ms", 5000);
-                let max_att = self.params.int_floor("max_round_attempts", 3);
-
-                for m in markets {
+            MakerParams::CalmDriftAnchor {
+                min_tl,
+                max_tl,
+                max_v3,
+                deadcalm_v3,
+                min_sop_dc,
+                min_sop_act,
+                alt_scale,
+                btc_align,
+                min_r30,
+                min_r15,
+                max_tok_mad,
+                px_min,
+                px_max,
+                max_spread,
+                min_ask_depth,
+                retry_cd,
+                max_att,
+                ..
+            } => {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -535,7 +888,9 @@ impl EngineStrategy for NativeMaker5m {
                             } else {
                                 m.down_token_id.as_str()
                             };
-                            let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                            let Some(b) =
+                                fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                            else {
                                 bump(&mut self.rejects, "book_stale");
                                 continue;
                             };
@@ -581,24 +936,25 @@ impl EngineStrategy for NativeMaker5m {
                     }
                 }
             }
-            MakerKind::TrendPullback => {
-                let min_tl = self.params.int_floor("min_tl", 30) as f64;
-                let max_tl = self.params.int_floor("max_tl", 235) as f64;
-                let min_sop = self.params.num("min_sop", 10.0);
-                let alt_scale = self.params.num("alt_sop_scale", 1.45);
-                let btc_align = self.params.num("btc_align_bps", 3.5);
-                let min_r30 = self.params.num("min_r30", 2.0);
-                let min_r15 = self.params.num("min_r15", 0.0);
-                let min_drop25 = self.params.num("min_drop25", 0.02);
-                let max_tok_mad = self.params.num("max_tok_mad", 0.025);
-                let px_min = self.params.num("px_min", 0.72);
-                let px_max = self.params.num("px_max", 0.86);
-                let max_spread = self.params.num("max_spread", 0.05);
-                let min_ask_depth = self.params.num("min_ask_depth", 15.0);
-                let retry_cd = self.params.int_floor("retry_cooldown_ms", 4500);
-                let max_att = self.params.int_floor("max_round_attempts", 3);
-
-                for m in markets {
+            MakerParams::TrendPullback {
+                min_tl,
+                max_tl,
+                min_sop,
+                alt_scale,
+                btc_align,
+                min_r30,
+                min_r15,
+                min_drop25,
+                max_tok_mad,
+                px_min,
+                px_max,
+                max_spread,
+                min_ask_depth,
+                retry_cd,
+                max_att,
+                ..
+            } => {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -641,7 +997,9 @@ impl EngineStrategy for NativeMaker5m {
                         } else {
                             m.down_token_id.as_str()
                         };
-                        let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                        let Some(b) =
+                            fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                        else {
                             bump(&mut self.rejects, "book_stale");
                             continue;
                         };
@@ -687,24 +1045,25 @@ impl EngineStrategy for NativeMaker5m {
                     }
                 }
             }
-            MakerKind::HypeBnbLateAnchor => {
-                let min_tl = self.params.int_round("min_tl", 20) as f64;
-                let max_tl = self.params.int_round("max_tl", 120) as f64;
-                let min_sop = self.params.num("min_sop", 10.0);
-                let min_r30 = self.params.num("min_r30", 0.0);
-                let max_v3 = self.params.num("max_v3", 140.0);
-                let btc_align = self.params.num("btc_align_bps", 5.0);
-                let max_tok_mad = self.params.num("max_tok_mad", 0.040);
-                let min_samples = self.params.int_round("min_book_samples", 3);
-                let px_min = self.params.num("px_min", 0.72);
-                let px_max = self.params.num("px_max", 0.92);
-                let min_spread = self.params.num("min_spread", 0.01);
-                let max_spread = self.params.num("max_spread", 0.12);
-                let min_ask_depth = self.params.num("min_ask_depth", 5.0);
-                let retry_cd = self.params.int_round("retry_cooldown_ms", 4500);
-                let max_att = self.params.int_round("max_round_attempts", 3);
-
-                for m in markets {
+            MakerParams::HypeBnbLateAnchor {
+                min_tl,
+                max_tl,
+                min_sop,
+                min_r30,
+                max_v3,
+                btc_align,
+                max_tok_mad,
+                min_samples,
+                px_min,
+                px_max,
+                min_spread,
+                max_spread,
+                min_ask_depth,
+                retry_cd,
+                max_att,
+                ..
+            } => {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -753,7 +1112,9 @@ impl EngineStrategy for NativeMaker5m {
                             bump(&mut self.rejects, "mad");
                             continue;
                         }
-                        let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                        let Some(b) =
+                            fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                        else {
                             bump(&mut self.rejects, "book_stale");
                             continue;
                         };
@@ -796,23 +1157,24 @@ impl EngineStrategy for NativeMaker5m {
                     }
                 }
             }
-            MakerKind::ElevatedMidSurge => {
-                let min_tl = self.params.int_floor("min_tl", 45) as f64;
-                let max_tl = self.params.int_floor("max_tl", 245) as f64;
-                let min_v3 = self.params.num("min_v3", 11.0);
-                let max_v3 = self.params.num("max_v3", 300.0);
-                let min_sop = self.params.num("min_sop", 11.0);
-                let alt_scale = self.params.num("alt_sop_scale", 1.30);
-                let btc_align = self.params.num("btc_align_bps", 3.0);
-                let min_r15 = self.params.num("min_r15", 3.5);
-                let px_min = self.params.num("px_min", 0.70);
-                let px_max = self.params.num("px_max", 0.82);
-                let max_spread = self.params.num("max_spread", 0.055);
-                let min_ask_depth = self.params.num("min_ask_depth", 15.0);
-                let retry_cd = self.params.int_floor("retry_cooldown_ms", 4500);
-                let max_att = self.params.int_floor("max_round_attempts", 3);
-
-                for m in markets {
+            MakerParams::ElevatedMidSurge {
+                min_tl,
+                max_tl,
+                min_v3,
+                max_v3,
+                min_sop,
+                alt_scale,
+                btc_align,
+                min_r15,
+                px_min,
+                px_max,
+                max_spread,
+                min_ask_depth,
+                retry_cd,
+                max_att,
+                ..
+            } => {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -856,7 +1218,9 @@ impl EngineStrategy for NativeMaker5m {
                             } else {
                                 m.down_token_id.as_str()
                             };
-                            let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                            let Some(b) =
+                                fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                            else {
                                 bump(&mut self.rejects, "book_stale");
                                 continue;
                             };
@@ -898,24 +1262,25 @@ impl EngineStrategy for NativeMaker5m {
                     }
                 }
             }
-            MakerKind::ChopReclaim => {
-                let min_tl = self.params.int_floor("min_tl", 50) as f64;
-                let max_tl = self.params.int_floor("max_tl", 250) as f64;
-                let min_sop = self.params.num("min_sop", 4.0);
-                let max_sop = self.params.num("max_sop", 32.0);
-                let alt_scale = self.params.num("alt_sop_scale", 1.5);
-                let btc_align = self.params.num("btc_align_bps", 2.5);
-                let min_r15 = self.params.num("min_r15", 5.5);
-                let min_r5 = self.params.num("min_r5", 3.5);
-                let min_bs_edge = self.params.num("min_bs_edge", 0.12);
-                let px_min = self.params.num("px_min", 0.42);
-                let px_max = self.params.num("px_max", 0.68);
-                let max_spread = self.params.num("max_spread", 0.05);
-                let min_ask_depth = self.params.num("min_ask_depth", 15.0);
-                let retry_cd = self.params.int_floor("retry_cooldown_ms", 3500);
-                let max_att = self.params.int_floor("max_round_attempts", 4);
-
-                for m in markets {
+            MakerParams::ChopReclaim {
+                min_tl,
+                max_tl,
+                min_sop,
+                max_sop,
+                alt_scale,
+                btc_align,
+                min_r15,
+                min_r5,
+                min_bs_edge,
+                px_min,
+                px_max,
+                max_spread,
+                min_ask_depth,
+                retry_cd,
+                max_att,
+                ..
+            } => {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -956,7 +1321,9 @@ impl EngineStrategy for NativeMaker5m {
                             && r15 >= min_r15 * scale
                             && r5 >= min_r5
                         {
-                            let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                            let Some(b) =
+                                fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                            else {
                                 bump(&mut self.rejects, "book_stale");
                                 continue;
                             };
@@ -1003,26 +1370,27 @@ impl EngineStrategy for NativeMaker5m {
                     }
                 }
             }
-            MakerKind::VolatileShockFade => {
-                let min_tl = self.params.int_round("min_tl", 35) as f64;
-                let max_tl = self.params.int_round("max_tl", 230) as f64;
-                let min_v3 = self.params.num("min_v3", 18.0);
-                let max_v3 = self.params.num("max_v3", 320.0);
-                let min_tok_mad = self.params.num("min_tok_mad", 0.014);
-                let max_abs_eff = self.params.num("max_abs_eff", 0.55);
-                let min_samples = self.params.int_round("min_book_samples", 4);
-                let min_pullback = self.params.num("min_pullback", 0.04);
-                let min_r5_reb = self.params.num("min_r5_rebound", 1.0);
-                let min_sop_floor = self.params.num("min_sop_floor", -8.0);
-                let px_min = self.params.num("px_min", 0.35);
-                let px_max = self.params.num("px_max", 0.78);
-                let min_spread = self.params.num("min_spread", 0.02);
-                let max_spread = self.params.num("max_spread", 0.08);
-                let min_ask_depth = self.params.num("min_ask_depth", 15.0);
-                let retry_cd = self.params.int_round("retry_cooldown_ms", 4000);
-                let max_att = self.params.int_round("max_round_attempts", 4);
-
-                for m in markets {
+            MakerParams::VolatileShockFade {
+                min_tl,
+                max_tl,
+                min_v3,
+                max_v3,
+                min_tok_mad,
+                max_abs_eff,
+                min_samples,
+                min_pullback,
+                min_r5_reb,
+                min_sop_floor,
+                px_min,
+                px_max,
+                min_spread,
+                max_spread,
+                min_ask_depth,
+                retry_cd,
+                max_att,
+                ..
+            } => {
+                for (mi, m) in markets.iter().enumerate() {
                     let asset = asset_upper_cow(&m.asset);
                     let cid = m.condition_id.as_str();
                     if !self.cached_filter.allows(&asset)
@@ -1070,7 +1438,9 @@ impl EngineStrategy for NativeMaker5m {
                         } else if sop * ds < min_sop_floor || r5 * ds < min_r5_reb {
                             bump(&mut self.rejects, "no_rebound");
                         } else {
-                            let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                            let Some(b) =
+                                fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                            else {
                                 bump(&mut self.rejects, "book_stale");
                                 continue;
                             };

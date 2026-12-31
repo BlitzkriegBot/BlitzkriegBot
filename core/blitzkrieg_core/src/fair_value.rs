@@ -76,6 +76,16 @@ const MAX_DYNAMIC_TAIL_SCALE: f64 = 1.65;
 /// High-probability tail cutoff for asymmetric-payoff calibration tracking.
 const CALIBRATION_TAIL_PROB_CUTOFF: f64 = 0.80;
 
+#[inline]
+fn asset_upper_cow(asset: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = asset.trim();
+    if trimmed.bytes().all(|b| !b.is_ascii_lowercase()) {
+        std::borrow::Cow::Borrowed(trimmed)
+    } else {
+        std::borrow::Cow::Owned(trimmed.to_ascii_uppercase())
+    }
+}
+
 /// Parse an incoming spot asset symbol into `(base_asset, is_raw_cex)`.
 pub fn split_raw_spot_asset(asset: &str) -> (&str, bool) {
     if let Some(base) = asset.strip_suffix(RAW_SPOT_SUFFIX)
@@ -637,11 +647,16 @@ impl AsianFairValueEngine {
         if !px.is_finite() || px <= 0.0 || now_ms <= 0 {
             return (0.0, 0.0);
         }
-        let key = asset.trim().to_ascii_uppercase();
+        let key_cow = asset_upper_cow(asset);
+        let key = key_cow.as_ref();
         if key.is_empty() {
             return (0.0, 0.0);
         }
-        let st = self.assets.entry(key).or_default();
+        let st = if let Some(st) = self.assets.get_mut(key) {
+            st
+        } else {
+            self.assets.entry(key_cow.into_owned()).or_default()
+        };
         st.last_raw_price = Some(px);
         st.last_raw_ts_ms = now_ms;
         st.update_ewma_vol(px, now_ms);
@@ -704,11 +719,16 @@ impl AsianFairValueEngine {
         if !px.is_finite() || px <= 0.0 || now_ms <= 0 {
             return;
         }
-        let key = asset.trim().to_ascii_uppercase();
+        let key_cow = asset_upper_cow(asset);
+        let key = key_cow.as_ref();
         if key.is_empty() {
             return;
         }
-        let st = self.assets.entry(key).or_default();
+        let st = if let Some(st) = self.assets.get_mut(key) {
+            st
+        } else {
+            self.assets.entry(key_cow.into_owned()).or_default()
+        };
         st.last_twap_price = Some(px);
         st.last_twap_ts_ms = now_ms;
         st.update_basis(now_ms);
@@ -721,8 +741,8 @@ impl AsianFairValueEngine {
 
     /// True if a zero-lag raw CEX tick arrived for `asset` within `5s`.
     pub fn has_fresh_raw_spot(&self, asset: &str, now_ms: i64) -> bool {
-        let key = asset.trim().to_ascii_uppercase();
-        self.assets.get(&key).is_some_and(|st| {
+        let key = asset_upper_cow(asset);
+        self.assets.get(key.as_ref()).is_some_and(|st| {
             st.last_raw_ts_ms > 0 && now_ms.saturating_sub(st.last_raw_ts_ms) <= RAW_SPOT_FRESH_MS
         })
     }
@@ -731,9 +751,9 @@ impl AsianFairValueEngine {
     /// `asset`, distinguishing a live deployment whose raw spot feed went
     /// stale/dropped from synthetic unit fixtures that run without raw spot.
     pub fn has_raw_spot_for(&self, asset: &str) -> bool {
-        let key = asset.trim().to_ascii_uppercase();
+        let key = asset_upper_cow(asset);
         self.assets
-            .get(&key)
+            .get(key.as_ref())
             .is_some_and(|st| st.last_raw_ts_ms > 0)
     }
 
@@ -756,8 +776,8 @@ impl AsianFairValueEngine {
         if threshold_bps <= 0.0 {
             return None;
         }
-        let key = asset.trim().to_ascii_uppercase();
-        let st = self.assets.get(&key)?;
+        let key = asset_upper_cow(asset);
+        let st = self.assets.get(key.as_ref())?;
         let cur = st.last_raw_price?;
         if now_ms.saturating_sub(st.last_raw_ts_ms) > QUOTE_FADE_WINDOW_MS {
             return None;

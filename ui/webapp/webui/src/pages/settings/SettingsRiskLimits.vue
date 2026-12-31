@@ -51,6 +51,7 @@ defineExpose({
   buildExitPatch,
   buildResetSystemicPatch,
   currentSizePct,
+  currentEffectiveProfile,
   loadRisk,
   riskSaving,
 })
@@ -132,6 +133,26 @@ const ROW_DEFS: RiskRowDef[] = [
 const ADVANCED_LIMIT_FIELDS = ['maxSingleLossUsd', 'maxPositionSize', 'minShares', 'maxShares'] as const
 
 const editBufs = ref<Record<string, string>>({})
+const editBulkheadEnabled = ref(false)
+
+function currentEffectiveProfile() {
+  return riskDoc.value?.effectiveProfile ?? null
+}
+
+const effectiveProfile = computed(() => riskDoc.value?.effectiveProfile ?? null)
+
+function sourceLabel(src: string | undefined): string {
+  if (src === 'sqlite') return '账户配置'
+  if (src === 'flag') return '启动覆写'
+  if (src === 'env') return '环境变量'
+  return '出厂默认'
+}
+
+function capDisplay(val: string | undefined): string {
+  const n = finiteNumber(val)
+  if (n === null || n <= 0) return '不限'
+  return `$${n}`
+}
 
 function syncBuffers(d: RiskLimitsDoc): void {
   const next: Record<string, string> = {}
@@ -139,6 +160,7 @@ function syncBuffers(d: RiskLimitsDoc): void {
   for (const r of ROW_DEFS) next[r.field] = r.bound()?.value ?? ''
   syncExitBuffers(d.exit, next)
   editBufs.value = next
+  editBulkheadEnabled.value = d.effectiveProfile?.bulkhead.enabled === true
 }
 
 function setEditBuf(key: string, value: string): void {
@@ -160,7 +182,11 @@ const liveBudgetPreview = computed<string>(() => {
   if (bal === null || bal <= 0) return `占可用余额 ${pct}%`
   let est = (bal * pct) / 100
   const minUsd = finiteNumber(props.minBudgetUsd)
-  const maxUsd = finiteNumber(editBufs.value['maxOrderNotionalUsd'])
+  const localMaxRaw = (editBufs.value['maxOrderNotionalUsd'] ?? '').trim()
+  const docMaxRaw = (riskDoc.value?.account.limits.maxOrderNotionalUsd.value ?? '').trim()
+  const maxUsd = localMaxRaw !== docMaxRaw
+    ? finiteNumber(localMaxRaw)
+    : finiteNumber(effectiveProfile.value?.perOrderCapUsd.value ?? localMaxRaw)
   if (minUsd !== null && minUsd > 0 && est < minUsd) est = minUsd
   if (maxUsd !== null && maxUsd > 0 && est > maxUsd) est = maxUsd
   if (riskDoc.value?.exit.hedgeExitEnabled === true) {
@@ -174,8 +200,8 @@ const liveBudgetPreview = computed<string>(() => {
 })
 
 /** 只发改动过的字段；空串 = 保持不变。maxShares 允许 0（不限）。 */
-function buildPatch(): Record<string, string | number> | string {
-  const patch: Record<string, string | number> = {}
+function buildPatch(): Record<string, string | number | boolean> | string {
+  const patch: Record<string, string | number | boolean> = {}
   for (const r of ROW_DEFS) {
     const raw = (editBufs.value[r.field] ?? '').trim()
     if (raw === '') continue
@@ -186,6 +212,10 @@ function buildPatch(): Record<string, string | number> | string {
     if (r.max !== undefined && n > r.max) return `${r.label}：不能超过 ${r.max}`
     if (r.int && !Number.isInteger(n)) return `${r.label}：必须是整数`
     patch[r.field] = r.field === 'maxPositions' ? n : raw
+  }
+  const origBh = riskDoc.value?.effectiveProfile?.bulkhead.enabled
+  if (origBh !== undefined && editBulkheadEnabled.value !== origBh) {
+    patch.bulkheadEnabled = editBulkheadEnabled.value
   }
   return patch
 }
@@ -314,6 +344,56 @@ onMounted(() => void loadRisk())
     </AlertBanner>
 
     <template v-else>
+      <!-- 单真源生效风控摘要：与内核下单管线读取同一份 EffectiveRiskProfile -->
+      <AlertBanner
+        v-if="effectiveProfile && effectiveProfile.cliOverrides.length > 0"
+        class="mt-3"
+        tone="warn"
+      >
+        检测到启动参数 / 环境变量覆写（优先于面板设置）：
+        <span class="num font-medium">{{ effectiveProfile.cliOverrides.join(' · ') }}</span>
+      </AlertBanner>
+
+      <div
+        v-if="effectiveProfile"
+        class="mt-3 rounded-lg border border-line bg-panel-2/40 px-3 py-2 text-[11px]"
+        data-effective-profile
+      >
+        <div class="mb-1.5 flex items-center justify-between">
+          <span class="label-micro">当前生效风控真相（账户 {{ effectiveProfile.accountId }}）</span>
+          <span class="text-[10px] text-faint-fg">值 · 来源</span>
+        </div>
+        <div class="grid gap-x-4 gap-y-1 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-faint-fg">单笔实际封顶</span>
+            <span class="num text-fg">{{ capDisplay(effectiveProfile.perOrderCapUsd.value) }} <span class="text-[10px] text-faint-fg">· {{ sourceLabel(effectiveProfile.perOrderCapUsd.source) }}</span></span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-faint-fg">总并发 / 单币种 / 同向</span>
+            <span class="num text-fg">{{ effectiveProfile.maxPositions.value === '0' ? '不限' : effectiveProfile.maxPositions.value }} / {{ effectiveProfile.maxPositionsPerAsset.value }} / {{ effectiveProfile.maxSameDirectionPerRound.value === '0' ? '不限' : effectiveProfile.maxSameDirectionPerRound.value }}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-faint-fg">日亏上限</span>
+            <span class="num text-fg">{{ capDisplay(effectiveProfile.maxDailyLossUsd.value) }} <span class="text-[10px] text-faint-fg">· {{ sourceLabel(effectiveProfile.maxDailyLossUsd.source) }}</span></span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-faint-fg">资金隔舱（Bulkhead）</span>
+            <span class="num text-fg">{{ effectiveProfile.bulkhead.enabled ? '已开启' : '未开启' }}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-faint-fg">策略级连亏默认</span>
+            <span class="num text-fg">{{ effectiveProfile.strategyMaxConsecutiveLosses.value }} 次</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-faint-fg">账户级连亏熔断</span>
+            <span class="num text-fg">{{ effectiveProfile.accountMaxConsecutiveLosses.value === '0' ? '关闭' : `${effectiveProfile.accountMaxConsecutiveLosses.value} 次` }}</span>
+          </div>
+        </div>
+        <p v-if="effectiveProfile.perOrderCapUsd.note" class="mt-1.5 text-[10.5px] text-warn">
+          {{ effectiveProfile.perOrderCapUsd.note }}
+        </p>
+      </div>
+
       <!-- 顶部快捷开关：用对冲来止损（智能合成对冲离场） -->
       <div
         class="mt-3 flex flex-col items-stretch gap-2.5 rounded-lg border px-3 py-2.5 transition-colors sm:flex-row sm:items-center sm:justify-between"
@@ -456,7 +536,7 @@ onMounted(() => void loadRisk())
           <div class="flex flex-wrap items-center justify-between gap-2 border-t border-line py-1.5 text-[12px]">
             <div>
               <span class="text-fg">连亏保护</span>
-              <span class="ml-1.5 text-[10.5px] text-faint-fg">0 = 关闭（重启后生效）</span>
+              <span class="ml-1.5 text-[10.5px] text-faint-fg">0 = 关闭（立即生效）</span>
             </div>
             <span class="flex items-center gap-1.5">
               <span class="text-[11px] text-faint-fg">连亏</span>
@@ -658,6 +738,18 @@ onMounted(() => void loadRisk())
                     @update:model-value="setTrailing"
                   />
                   <span class="w-8 text-[10.5px] text-faint-fg">{{ trailingSupported ? (trailingOn() ? '开' : '关') : '不支持' }}</span>
+                </span>
+              </div>
+              <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
+                <span class="text-faint-fg">多模态资金隔舱（Bulkhead）<span class="ml-1 text-[10.5px]">开启后按方向/做市/套利/对冲储备分仓隔离</span></span>
+                <span class="flex items-center gap-2">
+                  <Switch
+                    :model-value="editBulkheadEnabled"
+                    :disabled="!effectiveProfile"
+                    aria-label="多模态资金隔舱"
+                    @update:model-value="editBulkheadEnabled = $event"
+                  />
+                  <span class="w-8 text-[10.5px] text-faint-fg">{{ effectiveProfile ? (editBulkheadEnabled ? '开' : '关') : '—' }}</span>
                 </span>
               </div>
               <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">

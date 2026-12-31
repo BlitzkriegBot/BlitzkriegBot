@@ -114,6 +114,10 @@ pub struct PositionConfig {
     /// The default `1` is the historical behaviour byte for byte: the same
     /// entries, the same "Already in {asset}" refusal text.
     pub max_positions_per_asset: u32,
+    /// Per-account concurrent per-asset cap overrides. Absent accounts fall
+    /// back to `max_positions_per_asset`.
+    #[serde(default)]
+    pub account_max_positions_per_asset: std::collections::HashMap<String, u32>,
     /// Maximum concurrent same-direction (UP or DOWN) positions + live opening
     /// BUY orders allowed per account within the same 5m/15m round (`0` =
     /// disabled; default `2`). Prevents correlated BTC/ETH/SOL/XRP beta
@@ -124,6 +128,10 @@ pub struct PositionConfig {
     /// below is then the whole budget. Kept because an operator may want a hard
     /// dollar number regardless of account size.
     pub max_daily_loss_usd: Decimal,
+    /// Per-account absolute daily-loss cap overrides (USD). Absent accounts
+    /// fall back to `max_daily_loss_usd`.
+    #[serde(default)]
+    pub account_max_daily_loss_usd: std::collections::HashMap<String, Decimal>,
     /// Daily-loss cap as a percentage of the day's OPENING cash equity — the
     /// book [`roll_daily`](PositionManager::roll_daily) was told it came from,
     /// re-anchored when that basis changes mid-day (P1 #235). `0` = off. This is
@@ -188,6 +196,22 @@ fn default_max_same_direction_per_round() -> usize {
 }
 
 impl PositionConfig {
+    /// Resolve the active absolute daily-loss cap (USD) for one account.
+    pub fn max_daily_loss_usd_for(&self, account: &str) -> Decimal {
+        self.account_max_daily_loss_usd
+            .get(account)
+            .copied()
+            .unwrap_or(self.max_daily_loss_usd)
+    }
+
+    /// Resolve the active per-asset concurrent position cap for one account.
+    pub fn max_positions_per_asset_for(&self, account: &str) -> u32 {
+        self.account_max_positions_per_asset
+            .get(account)
+            .copied()
+            .unwrap_or(self.max_positions_per_asset)
+    }
+
     /// Apply the CLI `--exit-*` override layer onto an account/global config.
     /// `Some` fields win; `None` leaves the incoming value untouched, so an
     /// account's own row survives a run that passed only one exit flag.
@@ -224,9 +248,11 @@ impl Default for PositionConfig {
             account_max_positions: std::collections::HashMap::new(),
             // #363: the historical one-per-asset gate, now a number.
             max_positions_per_asset: 1,
+            account_max_positions_per_asset: std::collections::HashMap::new(),
             max_same_direction_per_round: default_max_same_direction_per_round(),
             // Off by default; the relative budget below carries the protection.
             max_daily_loss_usd: Decimal::ZERO,
+            account_max_daily_loss_usd: std::collections::HashMap::new(),
             // 20% of the day's opening cash equity. Meaningful on any account
             // size, unlike a fixed dollar default.
             max_daily_loss_equity_pct: Decimal::from(20),

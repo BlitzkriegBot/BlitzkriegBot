@@ -45,31 +45,19 @@ const risk = read('src', 'pages', 'settings', 'SettingsRisk.vue')
 const limits = read('src', 'pages', 'settings', 'SettingsRiskLimits.vue')
 const editor = read('src', 'pages', 'settings', 'PolicyRulesEditor.vue')
 
-check('保存路径唯一：saveAll 是唯一 @save-all 处理者，回滚单独存在', () => {
-  // executionPolicySet 有且只有两个合法调用点：saveAll（整段保存）与 rollback
-  // （整段写回 before）。两者都是【整段】提交，不存在只发半段的路径。
-  const calls = [...risk.matchAll(/api\.executionPolicySet\s*\(/g)]
-  assert.equal(calls.length, 2, `executionPolicySet 调用点应为 2（saveAll + rollback），实际 ${calls.length}`)
-  // 每个调用点的实参都必须是整段 params（由 buildSetParams 或 before 快照构造），
-  // 不得出现内联半段字面量。
+check('保存路径唯一：saveAll 与 rollback 统一走原子 riskSetProfile', () => {
+  const calls = [...risk.matchAll(/api\.riskSetProfile\s*\(/g)]
+  assert.equal(calls.length, 2, `riskSetProfile 调用点应为 2（saveAll + rollback），实际 ${calls.length}`)
+  assert.equal([...risk.matchAll(/api\.executionPolicySet\s*\(/g)].length, 0, '不得再直接调用拆分接口 executionPolicySet')
   assert.match(risk, /const policyParams = buildSetParams\(\)/, 'saveAll 必须用 buildSetParams 整段构造')
-  assert.doesNotMatch(
-    risk,
-    /api\.executionPolicySet\(\s*\{\s*accountId:/,
-    '不得内联半段字面量调用 executionPolicySet',
-  )
 })
 
-check('buildSetParams 无条件带 rules（含空数组）', () => {
+check('buildSetParams 无条件带 rules（含空数组）且不含幽灵 maxBudgetUsd / budgetRatio', () => {
   const fn = risk.match(/function buildSetParams\(\).*?\n\}/s)
   assert.ok(fn, '缺 buildSetParams')
-  assert.match(fn[0], /params\.rules\s*=\s*editRules\.value/, 'rules 必须无条件随段提交')
-  // 不得出现「rules 只在有值时发」的条件包装 —— 那正是清扫另一端的形态。
-  assert.doesNotMatch(
-    fn[0],
-    /if\s*\([^)]*\)\s*\{?\s*params\.rules/,
-    'rules 不得被条件包裹：段替换语义下漏发等于清空',
-  )
+  assert.match(fn[0], /rules:\s*editRules\.value/, 'rules 必须无条件随段提交')
+  assert.doesNotMatch(fn[0], /maxBudgetUsd/, '不得静默回传幽灵 maxBudgetUsd')
+  assert.doesNotMatch(fn[0], /budgetRatio/, '不得再回传重复 budgetRatio')
 })
 
 check('不存在第二个保存入口（saveRules / buildRuleSetParams 已删）', () => {

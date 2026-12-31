@@ -20,7 +20,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
     let mut readonly = false;
     let mut tick_ms = 10u64;
     let mut seed_balance: Option<Decimal> = None;
-    let mut max_order_notional = Decimal::from(100);
+    let mut max_order_notional_cli: Option<Decimal> = None;
     let mut max_open_notional = Decimal::ZERO;
     let mut min_shares: Option<Decimal> = None;
     let mut max_shares: Option<Decimal> = None;
@@ -230,8 +230,11 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
                 ))
             }
             "--max-order-notional" => {
-                max_order_notional =
-                    dec_value!(it, "--max-order-notional", "want a USD amount (e.g. 100)")
+                max_order_notional_cli = Some(dec_value!(
+                    it,
+                    "--max-order-notional",
+                    "want a USD amount (e.g. 100, 0 = no CLI ceiling)"
+                ))
             }
             "--max-open-notional-usd" => {
                 max_open_notional = dec_value!(
@@ -1070,6 +1073,22 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
             }
         }
     }
+    let max_order_notional_env = env.num::<Decimal>("BK_MAX_ORDER_NOTIONAL");
+    let max_order_notional_pick = pick(
+        None,
+        max_order_notional_cli,
+        max_order_notional_env,
+        Decimal::from(100),
+    );
+    let max_order_notional = max_order_notional_pick.value;
+    let max_order_notional_explicit = max_order_notional_pick.is_explicit();
+    if max_order_notional_explicit {
+        report.push(format!(
+            "risk.max_order_notional={} ({})",
+            max_order_notional_pick.value,
+            max_order_notional_pick.source.as_str()
+        ));
+    }
     let size_pct = pick(
         None,
         size_pct,
@@ -1115,8 +1134,24 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
             notional_pct.value,
         ),
         format!(
-            "per-order bounds in force: absolute cap ${}, plus {} (relative cap ON: an over-cap order is REJECTED, never truncated, and closing intents are exempt)",
-            max_order_notional,
+            "per-order bounds in force: {}, plus {} (relative cap ON: an over-cap order is REJECTED, never truncated, and closing intents are exempt)",
+            if max_order_notional_explicit {
+                format!(
+                    "explicit {} ceiling ${} ({})",
+                    max_order_notional_pick.source.as_str(),
+                    max_order_notional,
+                    if max_order_notional <= Decimal::ZERO {
+                        "CLI ceiling cleared — account cap governs"
+                    } else {
+                        "hard ceiling on top of account cap"
+                    }
+                )
+            } else {
+                format!(
+                    "factory fallback ${} (applies only when an account has not configured its own cap)",
+                    max_order_notional
+                )
+            },
             if notional_pct.value > Decimal::ZERO {
                 format!("{}% of the account's cash equity", notional_pct.value)
             } else {
@@ -1338,6 +1373,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         tick_ms,
         seed_balance,
         max_order_notional,
+        max_order_notional_explicit,
         max_open_notional,
         min_shares,
         max_shares,

@@ -1583,6 +1583,8 @@ impl Core {
         if let Some(c) = equity_cap {
             worst = worst.min(c);
         }
+        let active_id = self.accounts.active_id().as_str();
+        let active_cap = self.risk.per_order_cap(active_id).unwrap_or(Decimal::ZERO);
         serde_json::json!({
             "equityUsd": dec_json(equity),
             "minShares": dec_json(globals.min_shares),
@@ -1591,7 +1593,7 @@ impl Core {
             "shareBandUsd": dec_json(share_band),
             "sizePct": dec_json(globals.size_pct),
             "sizeBudgetUsd": size_budget.map(dec_json),
-            "maxOrderNotionalUsd": dec_json(risk.systemic.account.max_order_notional_usd.value()),
+            "maxOrderNotionalUsd": dec_json(active_cap),
             "maxOrderNotionalPct": dec_json(risk.max_order_notional_pct),
             "equityCapUsd": equity_cap.map(dec_json),
             "worstCaseOrderUsd": dec_json(worst),

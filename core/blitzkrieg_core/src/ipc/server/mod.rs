@@ -681,6 +681,7 @@ async fn handle_line(
         method::RISK_SET_LIMITS => handlers::risk::handle_risk(method, core, peer, params).await,
         method::RISK_SET_SYSTEMIC => handlers::risk::handle_risk(method, core, peer, params).await,
         method::RISK_SET_EXIT => handlers::risk::handle_risk(method, core, peer, params).await,
+        method::RISK_SET_PROFILE => handlers::risk::handle_risk(method, core, peer, params).await,
         method::RISK_TRADING_WINDOWS_GET => {
             handlers::risk::handle_risk(method, core, peer, params).await
         }

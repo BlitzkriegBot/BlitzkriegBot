@@ -35,7 +35,10 @@ impl Core {
                 realized
             };
             // Effective cap：実際に拘束する規則のみを報告（絶対額と equity 比を混在させない）。
-            let abs = self.config.positions.max_daily_loss_usd;
+            let abs = self
+                .config
+                .positions
+                .max_daily_loss_usd_for(account.as_str());
             let pct = self.config.positions.max_daily_loss_equity_pct;
             let opening = t.opening_equity_usd;
             let rel = if pct > Decimal::ZERO && opening > Decimal::ZERO {

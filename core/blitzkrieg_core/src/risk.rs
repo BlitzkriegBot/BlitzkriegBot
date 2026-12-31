@@ -82,6 +82,12 @@ fn closes_exposure(req: &OrderRequest) -> bool {
 #[derive(Debug, Clone)]
 pub struct RiskConfig {
     pub max_order_notional: Decimal,
+    /// True when `max_order_notional` was explicitly supplied via CLI flag or
+    /// `BK_MAX_ORDER_NOTIONAL`. When false, `max_order_notional` is only a
+    /// factory fallback for accounts that have never configured their own
+    /// `max_order_notional_usd`, so an explicit account setting (including `0`
+    /// for unlimited) is never silently shadowed by the default `$100`.
+    pub max_order_notional_explicit: bool,
     /// P0 #202 — the same per-order bound, expressed as a PERCENTAGE of the
     /// account's cash equity at submission time. 0 = disabled (the shipped
     /// default: an unconfigured kernel behaves exactly as before).
@@ -118,8 +124,11 @@ pub struct RiskConfig {
 impl Default for RiskConfig {
     fn default() -> Self {
         Self {
-            // Mirrors the Node HFT defaults ($2.5/order, prices within the band).
+            // Factory fallback for unconfigured accounts only; explicit account
+            // settings (including `0` = unlimited) override this when
+            // `max_order_notional_explicit` is false.
             max_order_notional: Decimal::from(100),
+            max_order_notional_explicit: false,
             // Off by default: a shipped-behaviour change would need data.
             max_order_notional_pct: Decimal::ZERO,
             max_open_notional_usd: Decimal::ZERO,
@@ -535,24 +544,51 @@ impl RiskGate {
         self.config.systemic.set_account(account_id, limits);
     }
 
-    /// The effective per-order notional cap for ONE account: the account's
-    /// own bound OR'd with the CLI fallback, tighter one wins, `None` = the
-    /// cap is off (unlimited). This is the clamp-side twin of the gate inside
-    /// [`check_with_equity`]: the sizing path reads it to shrink an over-cap
-    /// ticket BEFORE submission, so the gate itself never fires on the
-    /// clamped order (#1199 — silent clamp instead of reject).
-    pub fn per_order_cap(&self, account_id: &str) -> Option<Decimal> {
+    /// The effective per-order notional cap and its true provenance for ONE
+    /// account. Precedence:
+    /// - When `max_order_notional_explicit` is true (explicit CLI / env
+    ///   override): `cli_cap <= 0` clears the CLI ceiling so the account bound
+    ///   alone governs; `cli_cap > 0` acts as a hard ceiling on top of the
+    ///   account bound (tighter one wins).
+    /// - When `max_order_notional_explicit` is false (factory default): any
+    ///   account bound with a non-default source (including explicit `0` =
+    ///   unlimited) governs directly without being shadowed by the default
+    ///   fallback. Only an untouched account falls back to `cli_cap`.
+    pub fn effective_per_order_cap(
+        &self,
+        account_id: &str,
+    ) -> (Option<Decimal>, crate::risk::limits::LimitSource) {
         let account_cap = &self.account_limits(account_id).max_order_notional_usd;
         let cli_cap = self.config.max_order_notional;
-        match (
-            account_cap.is_enabled().then_some(account_cap.value()),
-            (cli_cap > Decimal::ZERO).then_some(cli_cap),
-        ) {
-            (Some(a), Some(c)) => Some(a.min(c)),
-            (Some(a), None) => Some(a),
-            (None, Some(c)) => Some(c),
-            (None, None) => None,
+        if self.config.max_order_notional_explicit {
+            if cli_cap <= Decimal::ZERO {
+                if account_cap.is_enabled() {
+                    (Some(account_cap.value()), account_cap.source())
+                } else {
+                    (None, account_cap.source())
+                }
+            } else if account_cap.is_enabled() && account_cap.value() < cli_cap {
+                (Some(account_cap.value()), account_cap.source())
+            } else {
+                (Some(cli_cap), crate::risk::limits::LimitSource::Flag)
+            }
+        } else if account_cap.source() != crate::risk::limits::LimitSource::Default {
+            if account_cap.is_enabled() {
+                (Some(account_cap.value()), account_cap.source())
+            } else {
+                (None, account_cap.source())
+            }
+        } else if cli_cap > Decimal::ZERO {
+            (Some(cli_cap), crate::risk::limits::LimitSource::Default)
+        } else {
+            (None, crate::risk::limits::LimitSource::Default)
         }
+    }
+
+    /// The effective per-order notional cap for ONE account (`None` = unlimited).
+    /// This is the single source shared by sizing clamps and [`check_with_equity`].
+    pub fn per_order_cap(&self, account_id: &str) -> Option<Decimal> {
+        self.effective_per_order_cap(account_id).0
     }
 
     pub fn check(&self, req: &OrderRequest) -> CoreResult<()> {
@@ -646,28 +682,16 @@ impl RiskGate {
         // Notional cap applies to new BUY commitment; SELL and exposure-reducing
         // hedge rescue BUYs are exempt so a naked pair leg is never trapped or
         // partially clipped.
-        if req.side == Side::Buy && !exposure_reducing {
-            let account_cap = &self
-                .account_limits(req.account_id.as_str())
-                .max_order_notional_usd;
-            let cli_cap = self.config.max_order_notional;
-            let cap = match (
-                account_cap.is_enabled().then_some(account_cap.value()),
-                (cli_cap > Decimal::ZERO).then_some(cli_cap),
-            ) {
-                (Some(a), Some(c)) => Some(a.min(c)),
-                (Some(a), None) => Some(a),
-                (None, Some(c)) => Some(c),
-                (None, None) => None,
-            };
-            if let Some(cap_value) = cap {
-                let notional = req.price * req.size;
-                if notional > cap_value {
-                    return Err(CoreError::new(
-                        CoreErrorCode::RiskRejected,
-                        format!("notional {notional} exceeds per-order cap {}", cap_value),
-                    ));
-                }
+        if req.side == Side::Buy
+            && !exposure_reducing
+            && let Some(cap_value) = self.per_order_cap(req.account_id.as_str())
+        {
+            let notional = req.price * req.size;
+            if notional > cap_value {
+                return Err(CoreError::new(
+                    CoreErrorCode::RiskRejected,
+                    format!("notional {notional} exceeds per-order cap {}", cap_value),
+                ));
             }
         }
         // P0 #202 — the equity-relative cap. Bounds new exposure only;
@@ -1099,6 +1123,82 @@ mod tests {
         // Unknown equity (0) stays inert.
         g.check_with_equity(&req(Side::Buy, dec!(0.05), dec!(500)), Decimal::ZERO)
             .unwrap();
+    }
+
+    #[test]
+    fn effective_per_order_cap_respects_account_ssot_and_explicit_cli_ceiling() {
+        use crate::risk::limits::{AccountRiskLimits, Bound, LimitSource, SystemicRiskLimits};
+
+        let make = |cli: Decimal, explicit: bool, acct_bound: Bound| {
+            let mut accounts = std::collections::BTreeMap::new();
+            accounts.insert(
+                "default".to_string(),
+                AccountRiskLimits {
+                    max_order_notional_usd: acct_bound,
+                    ..Default::default()
+                },
+            );
+            RiskGate::new(RiskConfig {
+                max_order_notional: cli,
+                max_order_notional_explicit: explicit,
+                systemic: SystemicRiskLimits {
+                    account: AccountRiskLimits::default(),
+                    accounts,
+                },
+                ..Default::default()
+            })
+        };
+
+        // Untouched account falls back to factory default 100.
+        let g = make(dec!(100), false, Bound::off());
+        assert_eq!(
+            g.effective_per_order_cap("default"),
+            (Some(dec!(100)), LimitSource::Default)
+        );
+
+        // Account explicitly raises to 250; default 100 must NOT shadow it.
+        let g = make(dec!(100), false, Bound::new(dec!(250), LimitSource::Sqlite));
+        assert_eq!(
+            g.effective_per_order_cap("default"),
+            (Some(dec!(250)), LimitSource::Sqlite)
+        );
+        g.check_with_equity(&req(Side::Buy, dec!(0.50), dec!(400)), dec!(1000))
+            .expect("$200 order must pass under $250 account cap");
+
+        // Account explicitly sets 0 (unlimited); default 100 must NOT shadow it.
+        let g = make(
+            dec!(100),
+            false,
+            Bound::new(Decimal::ZERO, LimitSource::Sqlite),
+        );
+        assert_eq!(
+            g.effective_per_order_cap("default"),
+            (None, LimitSource::Sqlite)
+        );
+        g.check_with_equity(&req(Side::Buy, dec!(0.50), dec!(500)), dec!(1000))
+            .expect("$250 order must pass when account cap is explicitly 0");
+
+        // Explicit CLI ceiling 80 overrides account cap 250.
+        let g = make(dec!(80), true, Bound::new(dec!(250), LimitSource::Sqlite));
+        assert_eq!(
+            g.effective_per_order_cap("default"),
+            (Some(dec!(80)), LimitSource::Flag)
+        );
+        assert!(
+            g.check_with_equity(&req(Side::Buy, dec!(0.50), dec!(200)), dec!(1000))
+                .is_err()
+        );
+
+        // Explicit CLI 0 clears CLI ceiling so account cap 250 governs.
+        let g = make(
+            Decimal::ZERO,
+            true,
+            Bound::new(dec!(250), LimitSource::Sqlite),
+        );
+        assert_eq!(
+            g.effective_per_order_cap("default"),
+            (Some(dec!(250)), LimitSource::Sqlite)
+        );
     }
 }
 

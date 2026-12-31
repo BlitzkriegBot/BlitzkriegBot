@@ -56,6 +56,7 @@ pub use policies::{
 };
 mod pricing;
 mod risk_admission;
+mod risk_profile;
 mod round_duration;
 mod settlement_orders;
 pub(crate) mod signal_audit;

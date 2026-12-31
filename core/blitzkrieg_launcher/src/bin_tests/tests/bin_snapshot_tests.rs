@@ -281,7 +281,7 @@ max_shares=None\n\
 size_pct=0\n\
 max_order_notional_pct=0\n\
 sizing_echo[0]=order sizing: per-entry budget absolute size_usd (default; --size-pct/BK_SIZE_PCT off) (0 = off: the absolute size_usd path, order sizes unchanged), per-order notional cap 0% of the account's cash equity (0 = off)\n\
-sizing_echo[1]=per-order bounds in force: absolute cap $100, plus NO equity-relative cap (relative cap ON: an over-cap order is REJECTED, never truncated, and closing intents are exempt)\n\
+sizing_echo[1]=per-order bounds in force: factory fallback $100 (applies only when an account has not configured its own cap), plus NO equity-relative cap (relative cap ON: an over-cap order is REJECTED, never truncated, and closing intents are exempt)\n\
 sizing_echo[2]=per-order bounds in force: this account has NO bound as a share of itself — one order may commit the whole of `max_shares × max_price` (10 shares × 1.00 = 10.00 USD by default, 208% of a 4.8 USDC book). Pass --max-order-notional-pct <pct> or run `node scripts/risk-sizing-check.mjs` to see the number\n\
 auto_exits=true\n\
 max_positions=4\n\
@@ -604,7 +604,7 @@ fn snapshot_echo_wording_tracks_the_value_across_layers() {
     let got = snapshot(&a);
     assert!(
         got.contains(
-            "per-order bounds in force: absolute cap $100, plus 20% of the account's cash equity"
+            "per-order bounds in force: factory fallback $100 (applies only when an account has not configured its own cap), plus 20% of the account's cash equity"
         ),
         "{got}"
     );

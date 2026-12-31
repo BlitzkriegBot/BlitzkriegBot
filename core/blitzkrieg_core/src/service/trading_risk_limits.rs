@@ -38,9 +38,12 @@ impl Core {
 
         // Plan first, write later: a bad field must not leave a half-applied
         // patch behind.
+        let default_acct = crate::model::default_account_id().to_string();
         let risk = self.risk.config();
         let (notional, notional_pct, open_notional) = (
-            risk.max_order_notional,
+            self.risk
+                .per_order_cap(&default_acct)
+                .unwrap_or(Decimal::ZERO),
             risk.max_order_notional_pct,
             risk.max_open_notional_usd,
         );
@@ -96,12 +99,21 @@ impl Core {
         for c in &changes {
             match c.field {
                 "maxOrderNotional" => {
-                    let bound = Bound::new(c.to, LimitSource::Flag);
-                    let default_acct = crate::model::default_account_id().to_string();
+                    let source = if self.store.is_some() {
+                        LimitSource::Sqlite
+                    } else {
+                        LimitSource::Flag
+                    };
+                    let bound = Bound::new(c.to, source);
                     let cfg = self.risk.config_mut();
                     cfg.systemic.account.max_order_notional_usd = bound.clone();
-                    if let Some(row) = cfg.systemic.accounts.get_mut(&default_acct) {
-                        row.max_order_notional_usd = bound;
+                    cfg.systemic
+                        .accounts
+                        .entry(default_acct.clone())
+                        .or_default()
+                        .max_order_notional_usd = bound;
+                    if cfg.max_order_notional_explicit {
+                        cfg.max_order_notional = c.to;
                     }
                 }
                 "maxOrderNotionalPct" => self.risk.config_mut().max_order_notional_pct = c.to,
@@ -130,10 +142,46 @@ impl Core {
             }
         }
 
-        // #861: the hot values land in the risk-state file too — the caps
-        // recover across a kill -9 (the reply's `persisted` field says which
-        // posture this kernel has: file-backed or memory-only).
-        let persisted = self.risk_state_record_limits(&changes);
+        // Persist through SQLite store seam when open (sole durable truth);
+        // fall back to legacy risk-state side file only in non-SQLite modes.
+        let persisted = if let Some(store) = self.store.as_deref() {
+            let mut ok = false;
+            let risk_fields: crate::store::FieldChanges = changes
+                .iter()
+                .filter(|c| c.field == "maxOrderNotional")
+                .map(|c| ("maxOrderNotionalUsd".to_string(), c.to.to_string()))
+                .collect();
+            if !risk_fields.is_empty() {
+                ok |= store
+                    .save_risk_bounds(Some(&default_acct), &risk_fields)
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!("maxOrderNotional NOT persisted to account_risk store ({e})"),
+                        )
+                    })?;
+            }
+            let scope_id = crate::account::AccountId::from(default_acct.as_str());
+            let scope = crate::store::AccountScope::new(&scope_id);
+            for c in &changes {
+                let key = match c.field {
+                    "minShares" => Some(crate::risk::account_store::MIN_SHARES_SETTING),
+                    "maxShares" => Some(crate::risk::account_store::MAX_SHARES_SETTING),
+                    _ => None,
+                };
+                if let Some(k) = key
+                    && matches!(
+                        store.put_setting(scope, k, Some(&c.to.to_string())),
+                        Ok(crate::store::WriteOutcome::Persisted)
+                    )
+                {
+                    ok = true;
+                }
+            }
+            ok
+        } else {
+            self.risk_state_record_limits(&changes)
+        };
         self.warn_budget_conflict_if_needed(&changes);
         for c in &changes {
             tracing::info!(
@@ -252,13 +300,13 @@ impl Core {
             "maxConsecutiveLosses",
             &matrix.max_consecutive_losses,
             patch.max_consecutive_losses,
-            "next_session",
+            "live",
         )?;
         plan(
             "cooldownMinutes",
             &matrix.cooldown_minutes,
             patch.cooldown_minutes,
-            "next_session",
+            "live",
         )?;
         plan(
             "maxOrderNotionalUsd",
@@ -350,6 +398,31 @@ impl Core {
             ));
         }
 
+        if let Some(to) = patch.max_positions_per_asset {
+            if to < 1 {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!("maxPositionsPerAsset must be >= 1, got {to}; nothing was applied"),
+                ));
+            }
+            let cur = self.config.positions.max_positions_per_asset_for(&target);
+            changes.push(SystemicLimitChange {
+                field: "maxPositionsPerAsset",
+                from: cur.to_string(),
+                to: to.to_string(),
+                effect: "live",
+            });
+        }
+        if let Some(to) = patch.bulkhead_enabled {
+            let cur = self.risk.config().bulkhead.enabled;
+            changes.push(SystemicLimitChange {
+                field: "bulkheadEnabled",
+                from: cur.to_string(),
+                to: to.to_string(),
+                effect: "live",
+            });
+        }
+
         if changes.is_empty() {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
@@ -365,7 +438,12 @@ impl Core {
             .filter(|c| {
                 !matches!(
                     c.field,
-                    "sizePct" | "maxPositions" | "minShares" | "maxShares"
+                    "sizePct"
+                        | "maxPositions"
+                        | "minShares"
+                        | "maxShares"
+                        | "maxPositionsPerAsset"
+                        | "bulkheadEnabled"
                 )
             })
             .cloned()
@@ -459,6 +537,46 @@ impl Core {
                     persisted = true;
                 }
             }
+            if let Some(to) = patch.max_positions_per_asset {
+                let outcome = store
+                    .put_setting(
+                        scope,
+                        crate::risk::account_store::MAX_POSITIONS_PER_ASSET_SETTING,
+                        Some(&to.to_string()),
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "maxPositionsPerAsset NOT applied: the account_settings store write failed ({e})"
+                            ),
+                        )
+                    })?;
+                if matches!(outcome, crate::store::WriteOutcome::Persisted) {
+                    persisted = true;
+                }
+            }
+            if let Some(to) = patch.bulkhead_enabled {
+                let default_scope_id = crate::model::default_account_id();
+                let bh_scope = crate::store::AccountScope::new(&default_scope_id);
+                let outcome = store
+                    .put_setting(
+                        bh_scope,
+                        crate::risk::account_store::BULKHEAD_ENABLED_SETTING,
+                        Some(if to { "true" } else { "false" }),
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "bulkheadEnabled NOT applied: the account_settings store write failed ({e})"
+                            ),
+                        )
+                    })?;
+                if matches!(outcome, crate::store::WriteOutcome::Persisted) {
+                    persisted = true;
+                }
+            }
         }
 
         let default_id = crate::model::default_account_id().to_string();
@@ -468,15 +586,33 @@ impl Core {
         // (or when this core intentionally runs without a backing store).
         if !risk_changes.is_empty() {
             let row = self.install_account_risk_row(&target, &matrix, patch);
-            if is_default_target
-                && risk_changes
-                    .iter()
-                    .any(|c| c.field == "maxDailyDrawdownUsd")
+            if risk_changes
+                .iter()
+                .any(|c| c.field == "maxDailyDrawdownUsd")
             {
-                self.config.positions.max_daily_loss_usd = row.max_daily_drawdown_usd.value();
-                let positions = self.config.positions.clone();
-                self.positions.set_config(positions);
+                let dd = row.max_daily_drawdown_usd.value();
+                self.config
+                    .positions
+                    .account_max_daily_loss_usd
+                    .insert(target.clone(), dd);
+                if is_default_target {
+                    self.config.positions.max_daily_loss_usd = dd;
+                }
+                self.positions.set_config(self.config.positions.clone());
             }
+        }
+        if let Some(to) = patch.max_positions_per_asset {
+            self.config
+                .positions
+                .account_max_positions_per_asset
+                .insert(target.clone(), to);
+            if is_default_target {
+                self.config.positions.max_positions_per_asset = to;
+            }
+            self.positions.set_config(self.config.positions.clone());
+        }
+        if let Some(to) = patch.bulkhead_enabled {
+            self.risk.config_mut().bulkhead.enabled = to;
         }
         // Update per-account maps AND live execution mirrors (Engine +
         // PositionManager) for every target account; only mirror into

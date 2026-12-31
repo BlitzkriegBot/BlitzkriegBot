@@ -224,8 +224,8 @@ pub const FLAGS: &[FlagSpec] = &[
     risky(
         "--max-order-notional",
         "<usd>",
-        "Absolute cap on ONE order's notional in USD (default 100).",
-        "the cap is the compiled default (100 USD), not the number you meant to set",
+        "Absolute cap on ONE order's notional in USD (default 0 = unlimited).",
+        "the CLI per-order cap is UNCAPPED (default 0), so only account settings and balance govern",
     ),
     risky(
         "--max-open-notional-usd",
@@ -1276,7 +1276,7 @@ mod tests {
     #[test]
     fn a_misspelled_limit_names_the_limit_and_the_consequence() {
         for (typo, meant, consequence) in [
-            ("--max-notinal", "--max-order-notional", "100 USD"),
+            ("--max-notinal", "--max-order-notional", "UNCAPPED"),
             ("--max-order-notional-p", "--max-order-notional-pct", "OFF"),
             ("--max-open-notional", "--max-open-notional-usd", "UNCAPPED"),
             ("--max-daily-losses", "--max-daily-loss", "no budget"),

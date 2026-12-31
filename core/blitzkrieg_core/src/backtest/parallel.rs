@@ -61,15 +61,19 @@ pub struct ParallelEntryReport {
 }
 
 /// Aggregated report for parallel strategies, assets, or parameter sweeps.
+///
+/// `sum_worker_wall_ms` is the sum of per-worker wall-clock durations (including
+/// I/O, lock waits, or sleep), and `parallel_efficiency_pct` measures worker
+/// wall-time concurrency overlap rather than OS CPU utilization.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ParallelMatrixReport {
     pub axis: String,
     pub workers: usize,
     pub wall_ms: f64,
-    pub sum_worker_cpu_ms: f64,
+    pub sum_worker_wall_ms: f64,
     pub effective_speedup: f64,
-    pub cpu_efficiency_pct: f64,
+    pub parallel_efficiency_pct: f64,
     pub entries: Vec<ParallelEntryReport>,
 }
 
@@ -78,14 +82,14 @@ impl ParallelMatrixReport {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "parallel backtest [{}] — {} run(s), {} worker(s), wall {:.2} ms, sum-cpu {:.2} ms, speedup {:.2}x ({:.1}% eff)",
+            "parallel backtest [{}] — {} run(s), {} worker(s), wall {:.2} ms, sum-wall {:.2} ms, speedup {:.2}x ({:.1}% eff)",
             self.axis,
             self.entries.len(),
             self.workers,
             self.wall_ms,
-            self.sum_worker_cpu_ms,
+            self.sum_worker_wall_ms,
             self.effective_speedup,
-            self.cpu_efficiency_pct
+            self.parallel_efficiency_pct
         );
         let _ = writeln!(
             s,
@@ -118,7 +122,8 @@ impl ParallelMatrixReport {
 
 /// Run `tasks` across up to `jobs` scoped OS threads using atomic work-stealing.
 /// Results are returned in the exact input order of `tasks`, along with
-/// `(outer_wall_ns, sum_worker_cpu_ns)`.
+/// `(outer_wall_ns, sum_worker_wall_ns)` where `sum_worker_wall_ns` sums each
+/// task's elapsed wall-clock duration.
 pub fn run_jobs_parallel<T, R, F>(jobs: usize, tasks: Vec<T>, worker_fn: F) -> (Vec<R>, u64, u64)
 where
     T: Send + Sync,
@@ -590,7 +595,7 @@ pub fn run_parallel_time_segments(
     // Fast path: decode `.bkbin` or medium `.jsonl` once into shared `Arc<Vec<TimedEvent>>`
     // so all workers read zero-copy slices in RAM (also unlocks time-segment parallelism
     // for binary `.bkbin` archives without JSONL line scanning).
-    let (windows, worker_results, wall_ns, sum_cpu_ns) = if let Some(shared) =
+    let (windows, worker_results, wall_ns, sum_worker_wall_ns) = if let Some(shared) =
         SharedEventBuffer::try_load(archive)?
     {
         let shared_plans = shared.plan_time_segments(jobs, warmup_ms);
@@ -619,7 +624,7 @@ pub fn run_parallel_time_segments(
             })
             .collect();
         let shared_ref = &shared;
-        let (res, wall_ns, sum_cpu_ns) = run_jobs_parallel(
+        let (res, wall_ns, sum_worker_wall_ns) = run_jobs_parallel(
             jobs,
             shared_plans,
             |_, plan| -> Result<(BacktestReport, Option<BacktestProfiler>), String> {
@@ -662,7 +667,7 @@ pub fn run_parallel_time_segments(
                 Ok((report, prof))
             },
         );
-        (windows, res, wall_ns, sum_cpu_ns)
+        (windows, res, wall_ns, sum_worker_wall_ns)
     } else {
         // Streaming fallback for multi-GB JSONL archives exceeding SHARED_PRELOAD_MAX_BYTES.
         let index = ArchiveIndex::scan(archive)?;
@@ -693,7 +698,7 @@ pub fn run_parallel_time_segments(
             })
             .collect();
         let paths_shared = &index.segment_paths;
-        let (res, wall_ns, sum_cpu_ns) = run_jobs_parallel(
+        let (res, wall_ns, sum_worker_wall_ns) = run_jobs_parallel(
             jobs,
             plans,
             |_, plan| -> Result<(BacktestReport, Option<BacktestProfiler>), String> {
@@ -742,7 +747,7 @@ pub fn run_parallel_time_segments(
                 Ok((report, prof))
             },
         );
-        (windows, res, wall_ns, sum_cpu_ns)
+        (windows, res, wall_ns, sum_worker_wall_ns)
     };
 
     let mut owned_trades: Vec<TradeLine> = Vec::new();
@@ -894,7 +899,7 @@ pub fn run_parallel_time_segments(
         p.finalize_with_wall(
             merged_source_stats.events,
             wall_ns,
-            sum_cpu_ns,
+            sum_worker_wall_ns,
             workers,
             "time_segments",
         )
@@ -993,7 +998,7 @@ fn run_matrix(
     };
     let shared_ref = shared.as_ref();
 
-    let (results, wall_ns, sum_cpu_ns) = run_jobs_parallel(
+    let (results, wall_ns, sum_worker_wall_ns) = run_jobs_parallel(
         jobs,
         cells,
         |_, (label, cfg, knobs, asset_filter)| -> Result<ParallelEntryReport, String> {
@@ -1038,13 +1043,13 @@ fn run_matrix(
         entries.push(r?);
     }
     let wall_ms = wall_ns as f64 / 1_000_000.0;
-    let sum_worker_cpu_ms = sum_cpu_ns as f64 / 1_000_000.0;
+    let sum_worker_wall_ms = sum_worker_wall_ns as f64 / 1_000_000.0;
     let effective_speedup = if wall_ns == 0 {
         1.0
     } else {
-        sum_cpu_ns as f64 / wall_ns as f64
+        sum_worker_wall_ns as f64 / wall_ns as f64
     };
-    let cpu_efficiency_pct = if workers == 0 {
+    let parallel_efficiency_pct = if workers == 0 {
         0.0
     } else {
         (effective_speedup * 100.0) / workers as f64
@@ -1054,9 +1059,9 @@ fn run_matrix(
         axis: axis.to_string(),
         workers,
         wall_ms,
-        sum_worker_cpu_ms,
+        sum_worker_wall_ms,
         effective_speedup,
-        cpu_efficiency_pct,
+        parallel_efficiency_pct,
         entries,
     })
 }

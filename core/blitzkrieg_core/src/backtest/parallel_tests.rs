@@ -600,3 +600,43 @@ fn cashflow_owned_once_across_parallel_time_segments() {
         );
     }
 }
+
+#[test]
+fn sleeping_worker_timing_reports_sum_wall_not_cpu() {
+    let (_out, wall_ns, sum_worker_wall_ns) =
+        super::parallel::run_jobs_parallel(2, vec![0usize, 1usize], |_, _| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        });
+
+    assert!(
+        sum_worker_wall_ns >= 50_000_000,
+        "sum_worker_wall_ns should sum both sleeping workers' wall durations: {sum_worker_wall_ns}"
+    );
+    assert!(
+        sum_worker_wall_ns >= wall_ns,
+        "sum_worker_wall_ns ({sum_worker_wall_ns}) should be >= outer wall_ns ({wall_ns}) for parallel sleepers"
+    );
+
+    let report = super::profile::BacktestProfiler::new().finalize_with_wall(
+        10,
+        wall_ns,
+        sum_worker_wall_ns,
+        2,
+        "time_segments",
+    );
+    let table = report.render_table();
+    assert!(
+        table.contains("sum-wall "),
+        "rendered profile table must label worker wall sum as sum-wall: {table}"
+    );
+    assert!(
+        !table.contains("sum-cpu"),
+        "rendered profile table must not claim sum-cpu: {table}"
+    );
+
+    let json = serde_json::to_value(&report).expect("serialize profile report");
+    assert!(json.get("sumWorkerWallMs").is_some());
+    assert!(json.get("parallelEfficiencyPct").is_some());
+    assert!(json.get("sumWorkerCpuMs").is_none());
+    assert!(json.get("cpuEfficiencyPct").is_none());
+}

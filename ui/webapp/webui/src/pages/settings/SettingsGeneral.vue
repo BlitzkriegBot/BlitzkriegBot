@@ -397,17 +397,16 @@ async function doResetTrading(): Promise<void> {
       </CardHeader>
       <div class="space-y-3 text-[12px] text-muted-fg">
         <p>
-          创建账户（<b class="text-fg">模拟盘 DRY 与实盘 LIVE 一视同仁</b>）必须填写
-          <code class="font-mono text-fg">POLYMARKET_PRIVATE_KEY</code> 与
-          <code class="font-mono text-fg">POLYMARKET_FUNDER_ADDRESS</code>。
-          内核会自动通过钱包私钥派生 PolyBolt Chainlink 60s TWAP 所需的 CLOB L2 凭证（无需手动申请 API Key，切勿填写网页端 Builder Key），保存后 <b class="text-fg">2 秒内热加载生效</b>。
-          配置入口在 <button class="text-primary underline" @click="navToPlugins">顶栏账户切换器 → 添加账户</button>（存量账户缺项时会自动弹出配置窗口）。
+          <b class="text-fg">每个交易所账户仅需填写该交易所自身的独立 API 凭据</b>（按账户 ID 独立加密隔离，删除账户同步销毁，保存后<b class="text-fg">立即热加载生效</b>）。
+          仅 Polymarket 账户需要填写 <code class="font-mono text-fg">POLYMARKET_PRIVATE_KEY</code> 与 <code class="font-mono text-fg">POLYMARKET_FUNDER_ADDRESS</code>（内核会自动派生 PolyBolt Chainlink 60s TWAP 所需的 CLOB L2 凭证，无需手动申请 API Key，切勿填写网页端 Builder Key）；
+          Predict.fun / Kalshi / PolySimulator 账户各自只需填写下表对应的变量，<b class="text-fg">无需 Polymarket API</b>。
+          配置入口在 <button class="text-primary underline" @click="navToPlugins">顶栏账户切换器 → 添加账户</button>（已有账户点列表中的钥匙图标随时更换）。
         </p>
 
         <div class="rounded-md border border-line bg-panel-2 px-3.5 py-3">
           <div class="flex items-center gap-1.5 text-[12px] font-semibold text-fg">
             <BookOpen class="size-3.5 text-primary" />
-            <span>分步教程：去哪里获取钱包私钥与代理地址？</span>
+            <span>Polymarket 账户分步教程：去哪里获取钱包私钥与代理地址？</span>
           </div>
           <ol class="mt-2 list-decimal space-y-1.5 pl-4 text-[11.5px] leading-relaxed text-muted-fg">
             <li>
@@ -497,7 +496,7 @@ async function doResetTrading(): Promise<void> {
           </table>
         </div>
         <p class="text-[11.5px] text-faint-fg">
-          安全：值只下行不回显，本地加密持久化保存（仅属主可读）；PolyBolt 钱包私钥保存后热加载立即生效，交易执行器级凭据变更后建议重启一次内核以确保账户切换器「凭证已载」徽章同步翻绿。
+          安全：值只下行不回显，按账户 ID 使用 AES-256-GCM 独立加密持久化保存；保存或更换任意账户的凭据后，内核会立即热重载该账户执行器并拉取新余额，无需重启进程。
         </p>
       </div>
     </Card>

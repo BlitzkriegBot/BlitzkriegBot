@@ -93,6 +93,8 @@ pub fn try_load_native_5m_package(
         };
         let defaults = manifest.tunables.defaults();
         let string_names = manifest.tunables.string_names();
+        let knob_specs =
+            crate::strategy_engine::lua_loader::specs_from_tunables(&manifest.tunables);
         let name = manifest.name.clone();
         let acct = account_id.to_string();
 
@@ -108,6 +110,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "mid_band_impulse_5m_taker" => Box::new(NativeTaker5m::new(
                 name.clone(),
@@ -120,6 +123,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "btc_vol_breakout_5m_taker" => Box::new(NativeTaker5m::new(
                 name.clone(),
@@ -132,6 +136,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "sol_xrp_late_confirm_taker" => Box::new(NativeTaker5m::new(
                 name.clone(),
@@ -144,6 +149,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "mid_reversion_5m_taker" => Box::new(NativeTaker5m::new(
                 name.clone(),
@@ -156,6 +162,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "thin_book_spread_5m_maker" => Box::new(NativeMaker5m::new(
                 name.clone(),
@@ -168,6 +175,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "calm_drift_anchor_5m_maker" => Box::new(NativeMaker5m::new(
                 name.clone(),
@@ -180,6 +188,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "trend_pullback_5m_maker" => Box::new(NativeMaker5m::new(
                 name.clone(),
@@ -192,6 +201,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "hype_bnb_late_anchor_5m_maker" => Box::new(NativeMaker5m::new(
                 name.clone(),
@@ -204,6 +214,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "elevated_mid_surge_5m_maker" => Box::new(NativeMaker5m::new(
                 name.clone(),
@@ -216,6 +227,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "chop_reclaim_5m_maker" => Box::new(NativeMaker5m::new(
                 name.clone(),
@@ -228,6 +240,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "volatile_shock_fade_5m_maker" => Box::new(NativeMaker5m::new(
                 name.clone(),
@@ -240,6 +253,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "elevated_vol_breakout_maker" => Box::new(NativeElevatedVolBreakoutMaker::new(
                 name.clone(),
@@ -251,6 +265,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             "mined_panic_flight_winner_g1_1" => Box::new(NativeMinedPanicFlightWinner::new(
                 name.clone(),
@@ -262,6 +277,7 @@ pub fn try_load_native_5m_package(
                 exemptions,
                 defaults,
                 string_names,
+                knob_specs,
             )),
             _ => unreachable!("guarded by has_native_5m"),
         };

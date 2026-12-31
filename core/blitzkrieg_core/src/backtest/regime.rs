@@ -4,7 +4,7 @@
 
 use crate::engine::DataEvent;
 use rust_decimal::Decimal;
-use strategy_logic::market_regime::{MarketRegime, MarketRegimeConfig};
+use strategy_logic::market_regime::MarketRegimeConfig;
 
 use super::driver::EventBacktester;
 
@@ -31,7 +31,8 @@ impl EventBacktester {
                 if let Some(machine) = self.regimes.get_mut(token) {
                     machine.on_price(at_ms, mid);
                 } else {
-                    let mut machine = MarketRegime::new(MarketRegimeConfig::default());
+                    let mut machine =
+                        crate::smart_sizing::FastTokenRegime::new(MarketRegimeConfig::default());
                     machine.on_price(at_ms, mid);
                     self.regimes.insert(token.to_string(), machine);
                 }

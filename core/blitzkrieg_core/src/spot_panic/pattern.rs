@@ -302,16 +302,14 @@ impl SpotPanicGuard {
     fn compute_pattern_metrics(&self, now_ms: i64) -> MarketPatternMetrics {
         let efficiency_ratio = self.anchor_efficiency_ratio_60s(now_ms);
         let whipsaw_flips = self.max_round_whipsaw_flips(now_ms);
-        let vol_45s_bps = self.cross_asset_range_bps(WINDOW_SQUEEZE_FAST_MS, now_ms);
-        let vol_180s_bps = self.cross_asset_range_bps(WINDOW_3M_MS, now_ms);
+        let (vol_45s_bps, vol_180s_bps) = self.cross_asset_range_45s_180s_bps(now_ms);
         let vol_compression = if vol_180s_bps >= 8.0 {
             (vol_45s_bps / vol_180s_bps).clamp(0.0, 1.0)
         } else {
             1.0
         };
         let cross_asset_dispersion_bps = self.cross_asset_dispersion_60s_bps(now_ms);
-        let (up_aligned, tracked) = self.cross_asset_consensus(true, 0, 300, now_ms);
-        let (dn_aligned, _) = self.cross_asset_consensus(false, 0, 300, now_ms);
+        let (up_aligned, dn_aligned, tracked) = self.cross_asset_consensus_both(0, 300, now_ms);
         let consensus_aligned = up_aligned.max(dn_aligned);
         let drained_tokens = self.recent_drained_token_count(now_ms);
 
@@ -411,10 +409,9 @@ impl SpotPanicGuard {
     }
 
     fn anchor_efficiency_ratio_60s(&self, now_ms: i64) -> f64 {
-        let anchor_key = self.cfg.anchor_asset.trim().to_ascii_uppercase();
         let ring = self
             .asset_micro_samples
-            .get(&anchor_key)
+            .get(&self.anchor_asset_upper)
             .filter(|r| r.len() >= MIN_ER_SAMPLES)
             .or_else(|| {
                 self.asset_micro_samples
@@ -426,21 +423,27 @@ impl SpotPanicGuard {
             return 0.0;
         };
         let cutoff = now_ms.saturating_sub(WINDOW_1M_MS);
-        // Resample into 5-second buckets so live 10-200Hz WS bid-ask bounce
-        // noise does not artificially crush Kaufman ER below 0.25 on smooth
-        // trends, while preserving exact behavior on >= 4-sample feeds.
-        let mut buckets: Vec<(i64, f64)> = Vec::with_capacity(14);
+        let start = ring.partition_point(|&(ts, _)| ts < cutoff);
+        if ring.len().saturating_sub(start) < MIN_ER_SAMPLES {
+            return 0.0;
+        }
+        // Resample into 5-second buckets on the stack so live 10-200Hz WS
+        // bid-ask bounce noise does not artificially crush Kaufman ER below
+        // 0.25 on smooth trends, while preserving exact behavior on >= 4-sample feeds.
+        let mut buckets = [(0i64, 0.0f64); 16];
+        let mut bucket_len = 0usize;
         let mut raw_count = 0usize;
-        for &(ts, px) in ring {
+        for &(ts, px) in ring.iter().skip(start) {
             if ts >= cutoff && px > 0.0 {
                 raw_count += 1;
                 let b = ts / 5_000;
-                if let Some(last) = buckets.last_mut()
-                    && last.0 == b
-                {
-                    last.1 = px;
+                if bucket_len > 0 && buckets[bucket_len - 1].0 == b {
+                    buckets[bucket_len - 1].1 = px;
+                } else if bucket_len < buckets.len() {
+                    buckets[bucket_len] = (b, px);
+                    bucket_len += 1;
                 } else {
-                    buckets.push((b, px));
+                    buckets[bucket_len - 1] = (b, px);
                 }
             }
         }
@@ -453,8 +456,8 @@ impl SpotPanicGuard {
         let mut prev_px: Option<f64> = None;
         let mut last_px: Option<f64> = None;
         let mut path = 0.0f64;
-        if buckets.len() >= 3 {
-            for &(_, px) in &buckets {
+        if bucket_len >= 3 {
+            for &(_, px) in &buckets[..bucket_len] {
                 if first_px.is_none() {
                     first_px = Some(px);
                 }
@@ -465,7 +468,7 @@ impl SpotPanicGuard {
                 last_px = Some(px);
             }
         } else {
-            for &(ts, px) in ring {
+            for &(ts, px) in ring.iter().skip(start) {
                 if ts >= cutoff && px > 0.0 {
                     if first_px.is_none() {
                         first_px = Some(px);
@@ -489,40 +492,58 @@ impl SpotPanicGuard {
 
     fn max_round_whipsaw_flips(&self, now_ms: i64) -> u32 {
         let slot_idx = now_ms / 300_000;
-        let anchor_key = self.cfg.anchor_asset.trim().to_ascii_uppercase();
-        if let Some(a) = self.round_spot_anchors.get(&(anchor_key, 300, slot_idx)) {
+        if let Some(a) = self.round_anchor(&self.anchor_asset_upper, 300, slot_idx) {
             return a.flips;
         }
         self.round_spot_anchors
-            .iter()
-            .filter(|((_, dur, slot), _)| *dur == 300 && *slot == slot_idx)
-            .map(|(_, a)| a.flips)
+            .values()
+            .filter_map(|m| m.get(&(300, slot_idx)))
+            .map(|a| a.flips)
             .max()
             .unwrap_or(0)
     }
 
-    fn cross_asset_range_bps(&self, window_ms: i64, now_ms: i64) -> f64 {
-        let cutoff = now_ms.saturating_sub(window_ms);
-        let mut max_range = 0.0f64;
+    fn cross_asset_range_45s_180s_bps(&self, now_ms: i64) -> (f64, f64) {
+        let cutoff_45 = now_ms.saturating_sub(WINDOW_SQUEEZE_FAST_MS);
+        let cutoff_180 = now_ms.saturating_sub(WINDOW_3M_MS);
+        let mut max_45 = 0.0f64;
+        let mut max_180 = 0.0f64;
         for ring in self.asset_micro_samples.values() {
-            let mut lo = f64::INFINITY;
-            let mut hi = f64::NEG_INFINITY;
-            let mut count = 0usize;
-            for &(ts, px) in ring {
-                if ts >= cutoff && px > 0.0 {
-                    lo = lo.min(px);
-                    hi = hi.max(px);
-                    count += 1;
+            let mut lo_45 = f64::INFINITY;
+            let mut hi_45 = f64::NEG_INFINITY;
+            let mut cnt_45 = 0usize;
+            let mut lo_180 = f64::INFINITY;
+            let mut hi_180 = f64::NEG_INFINITY;
+            let mut cnt_180 = 0usize;
+            for &(ts, px) in ring.iter().rev() {
+                if ts < cutoff_180 {
+                    break;
+                }
+                if px > 0.0 {
+                    lo_180 = lo_180.min(px);
+                    hi_180 = hi_180.max(px);
+                    cnt_180 += 1;
+                    if ts >= cutoff_45 {
+                        lo_45 = lo_45.min(px);
+                        hi_45 = hi_45.max(px);
+                        cnt_45 += 1;
+                    }
                 }
             }
-            if count >= 2 && lo > 0.0 && hi >= lo {
-                let r = ((hi - lo) / lo) * 10_000.0;
-                if r > max_range {
-                    max_range = r;
+            if cnt_45 >= 2 && lo_45 > 0.0 && hi_45 >= lo_45 {
+                let r = ((hi_45 - lo_45) / lo_45) * 10_000.0;
+                if r > max_45 {
+                    max_45 = r;
+                }
+            }
+            if cnt_180 >= 2 && lo_180 > 0.0 && hi_180 >= lo_180 {
+                let r = ((hi_180 - lo_180) / lo_180) * 10_000.0;
+                if r > max_180 {
+                    max_180 = r;
                 }
             }
         }
-        max_range
+        (max_45, max_180)
     }
 
     fn cross_asset_dispersion_60s_bps(&self, now_ms: i64) -> f64 {
@@ -530,7 +551,7 @@ impl SpotPanicGuard {
         let mut max_ret = f64::NEG_INFINITY;
         let mut count = 0usize;
         for asset in self.asset_micro_samples.keys() {
-            if let Some(r) = self.spot_return_bps(asset, WINDOW_1M_MS, now_ms) {
+            if let Some(r) = self.spot_return_bps_key(asset, WINDOW_1M_MS, now_ms) {
                 min_ret = min_ret.min(r);
                 max_ret = max_ret.max(r);
                 count += 1;
@@ -547,6 +568,9 @@ impl SpotPanicGuard {
     }
 
     fn recent_drained_token_count(&self, now_ms: i64) -> usize {
+        if !self.has_any_drained {
+            return 0;
+        }
         self.bid_depths
             .iter()
             .filter(|(tok, st)| {

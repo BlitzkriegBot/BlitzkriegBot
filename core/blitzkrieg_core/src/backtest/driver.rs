@@ -11,7 +11,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fmt::Write as FmtWrite;
-use strategy_logic::market_regime::MarketRegime;
 use tokio::sync::mpsc;
 
 use super::profile::BacktestProfiler;
@@ -40,7 +39,7 @@ pub struct EventBacktester {
     /// own mid path as the replay delivers it — the strategy_logic reference
     /// definition (300 s window, hysteresis), so a trade's regime label is the
     /// canonical classifier's verdict, never a re-implementation.
-    pub(crate) regimes: HashMap<String, MarketRegime>,
+    pub(crate) regimes: HashMap<String, crate::smart_sizing::FastTokenRegime>,
     risk_alerts: Vec<String>,
     errors: Vec<String>,
     /// Re-check the invariants the equivalence gate relies on.

@@ -239,6 +239,10 @@ impl EngineStrategy for NativeTaker5m {
         false
     }
 
+    fn may_emit_breaks(&self) -> bool {
+        false
+    }
+
     fn on_book(&mut self, _token_id: &str, _snap: &OrderbookSnapshot, _now_ms: i64) {}
 
     fn on_round(&mut self, slot: i64, _time_left_sec: i64, _now_ms: i64) {

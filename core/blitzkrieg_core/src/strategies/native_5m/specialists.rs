@@ -103,6 +103,10 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
         false
     }
 
+    fn may_emit_breaks(&self) -> bool {
+        false
+    }
+
     fn on_book(&mut self, token_id: &str, snap: &OrderbookSnapshot, now_ms: i64) {
         let mid = snap.mid_price.to_f64().unwrap_or(0.0);
         let t = if snap.timestamp > 0 {
@@ -435,6 +439,10 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
     }
 
     fn needs_on_book(&self) -> bool {
+        false
+    }
+
+    fn may_emit_breaks(&self) -> bool {
         false
     }
 

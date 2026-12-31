@@ -1548,8 +1548,16 @@ impl Engine {
         self.package_sources
             .entry(name.clone())
             .or_insert_with(|| source.clone());
+        let is_scripted = strategy.is_scripted();
+        let needs_on_book = strategy.needs_on_book();
+        let needs_full_on_book_snapshot = strategy.needs_full_on_book_snapshot();
+        let may_emit_breaks = strategy.may_emit_breaks();
         let mut hosted = HostedStrategy {
             strategy,
+            is_scripted,
+            needs_on_book,
+            needs_full_on_book_snapshot,
+            may_emit_breaks,
             enabled: false,
             source,
             account_id: account_id.to_string(),

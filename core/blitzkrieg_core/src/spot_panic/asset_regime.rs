@@ -187,6 +187,7 @@ impl SpotPanicGuard {
         if token_id.is_empty() || asset.trim().is_empty() {
             return;
         }
+        self.tick_dirty = true;
         let key = asset.trim().to_ascii_uppercase();
         if !self.token_assets.contains_key(token_id)
             && self.token_assets.len() >= super::MAX_TRACKED_TOKENS * 2
@@ -283,7 +284,7 @@ impl SpotPanicGuard {
     }
 
     fn refresh_single_asset_regime(&mut self, asset_key: &str, now_ms: i64) {
-        let vol_180s_bps = self.micro_vol_180s_bps(asset_key, now_ms);
+        let vol_180s_bps = self.micro_vol_180s_bps_key(asset_key, now_ms);
         let beta = asset_vol_beta(asset_key);
         let norm_vol_180s_bps = vol_180s_bps / beta;
         let span_ms = self
@@ -314,7 +315,13 @@ impl SpotPanicGuard {
         let drained = self.asset_drained_token_count(asset_key, now_ms);
         let btc_opposes = self.asset_opposed_by_btc(asset_key, now_ms);
 
-        let st = self.asset_regimes.entry(asset_key.to_string()).or_default();
+        let st = if self.asset_regimes.contains_key(asset_key) {
+            self.asset_regimes
+                .get_mut(asset_key)
+                .expect("asset regime key verified")
+        } else {
+            self.asset_regimes.entry(asset_key.to_string()).or_default()
+        };
         st.last_eval_ms = now_ms;
         st.vol_180s_bps = vol_180s_bps;
         st.norm_vol_180s_bps = norm_vol_180s_bps;
@@ -401,18 +408,24 @@ impl SpotPanicGuard {
             return None;
         }
         let cutoff = now_ms.saturating_sub(WINDOW_1M_MS);
-        let mut buckets: Vec<(i64, f64)> = Vec::with_capacity(14);
+        let start = ring.partition_point(|&(ts, _)| ts < cutoff);
+        if ring.len().saturating_sub(start) < ASSET_MIN_ER_SAMPLES {
+            return None;
+        }
+        let mut buckets = [(0i64, 0.0f64); 16];
+        let mut bucket_len = 0usize;
         let mut raw_count = 0usize;
-        for &(ts, px) in ring {
+        for &(ts, px) in ring.iter().skip(start) {
             if ts >= cutoff && px > 0.0 {
                 raw_count += 1;
                 let b = ts / 5_000;
-                if let Some(last) = buckets.last_mut()
-                    && last.0 == b
-                {
-                    last.1 = px;
+                if bucket_len > 0 && buckets[bucket_len - 1].0 == b {
+                    buckets[bucket_len - 1].1 = px;
+                } else if bucket_len < buckets.len() {
+                    buckets[bucket_len] = (b, px);
+                    bucket_len += 1;
                 } else {
-                    buckets.push((b, px));
+                    buckets[bucket_len - 1] = (b, px);
                 }
             }
         }
@@ -423,8 +436,8 @@ impl SpotPanicGuard {
         let mut prev_px: Option<f64> = None;
         let mut last_px: Option<f64> = None;
         let mut path = 0.0f64;
-        if buckets.len() >= 3 {
-            for &(_, px) in &buckets {
+        if bucket_len >= 3 {
+            for &(_, px) in &buckets[..bucket_len] {
                 if first_px.is_none() {
                     first_px = Some(px);
                 }
@@ -435,7 +448,7 @@ impl SpotPanicGuard {
                 last_px = Some(px);
             }
         } else {
-            for &(ts, px) in ring {
+            for &(ts, px) in ring.iter().skip(start) {
                 if ts >= cutoff && px > 0.0 {
                     if first_px.is_none() {
                         first_px = Some(px);
@@ -457,13 +470,15 @@ impl SpotPanicGuard {
 
     fn asset_round_whipsaw_flips(&self, asset_key: &str, now_ms: i64) -> u32 {
         let slot_idx = now_ms / 300_000;
-        self.round_spot_anchors
-            .get(&(asset_key.to_string(), 300, slot_idx))
+        self.round_anchor(asset_key, 300, slot_idx)
             .map(|a| a.flips)
             .unwrap_or(0)
     }
 
     fn asset_drained_token_count(&self, asset_key: &str, now_ms: i64) -> usize {
+        if !self.has_any_drained {
+            return 0;
+        }
         self.bid_depths
             .iter()
             .filter(|(tok, st)| {
@@ -497,16 +512,10 @@ impl SpotPanicGuard {
         if now_ms.saturating_sub(a_ts) > 30_000 || now_ms.saturating_sub(b_ts) > 30_000 {
             return false;
         }
-        let Some(a_anc) = self
-            .round_spot_anchors
-            .get(&(asset_key.to_string(), 300, slot_idx))
-        else {
+        let Some(a_anc) = self.round_anchor(asset_key, 300, slot_idx) else {
             return false;
         };
-        let Some(b_anc) = self
-            .round_spot_anchors
-            .get(&("BTC".to_string(), 300, slot_idx))
-        else {
+        let Some(b_anc) = self.round_anchor("BTC", 300, slot_idx) else {
             return false;
         };
         if a_anc.open_price <= 0.0 || b_anc.open_price <= 0.0 {

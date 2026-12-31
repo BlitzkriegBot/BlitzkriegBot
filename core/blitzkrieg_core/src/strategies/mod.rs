@@ -465,6 +465,13 @@ pub trait EngineStrategy: Send + Sync {
 
     /// Tokens whose setup broke since the last call; the host cancels their
     /// resting entry bids. Drains: each break is returned exactly once.
+    /// Whether this strategy can ever emit book-break records from `take_breaks()`.
+    /// Native strategies that never emit breaks override this to `false` to skip
+    /// dynamic dispatch on every engine cycle.
+    fn may_emit_breaks(&self) -> bool {
+        true
+    }
+
     fn take_breaks(&mut self) -> Vec<(String, Decimal)> {
         Vec::new()
     }

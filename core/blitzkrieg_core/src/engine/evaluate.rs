@@ -670,14 +670,14 @@ impl Engine {
                 };
                 b.apply_snapshot(&bids, &asks, now_ms);
                 let need_snap = !self.near_miss.is_empty()
-                    || self.strategies.iter().any(|s| {
-                        (s.enabled || !s.strategy.is_scripted())
-                            && s.strategy.needs_full_on_book_snapshot()
-                    });
+                    || self
+                        .strategies
+                        .iter()
+                        .any(|s| (s.enabled || !s.is_scripted) && s.needs_full_on_book_snapshot);
                 if need_snap {
                     let snap = b.snapshot(&token_id);
                     for s in &mut self.strategies {
-                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                        if (s.enabled || !s.is_scripted) && s.needs_on_book {
                             s.strategy.on_book(&token_id, &snap, now_ms);
                         }
                     }
@@ -686,7 +686,7 @@ impl Engine {
                 } else {
                     let mid = b.mid_price();
                     for s in &mut self.strategies {
-                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                        if (s.enabled || !s.is_scripted) && s.needs_on_book {
                             s.strategy.on_book_mid(&token_id, mid, now_ms);
                         }
                     }
@@ -716,14 +716,14 @@ impl Engine {
                 let b = self.books.entry(token_id.clone()).or_default();
                 b.update_top(best_bid, best_ask, now_ms);
                 let need_snap = !self.near_miss.is_empty()
-                    || self.strategies.iter().any(|s| {
-                        (s.enabled || !s.strategy.is_scripted())
-                            && s.strategy.needs_full_on_book_snapshot()
-                    });
+                    || self
+                        .strategies
+                        .iter()
+                        .any(|s| (s.enabled || !s.is_scripted) && s.needs_full_on_book_snapshot);
                 if need_snap {
                     let snap = b.snapshot(&token_id);
                     for s in &mut self.strategies {
-                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                        if (s.enabled || !s.is_scripted) && s.needs_on_book {
                             s.strategy.on_book(&token_id, &snap, now_ms);
                         }
                     }
@@ -732,7 +732,7 @@ impl Engine {
                 } else {
                     let mid = b.mid_price();
                     for s in &mut self.strategies {
-                        if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                        if (s.enabled || !s.is_scripted) && s.needs_on_book {
                             s.strategy.on_book_mid(&token_id, mid, now_ms);
                         }
                     }
@@ -1300,9 +1300,10 @@ impl Engine {
     pub fn on_data_books(&mut self, books: &[BatchBook], now_ms: i64) -> Vec<(String, Decimal)> {
         self.bump_inputs();
         let need_snap = !self.near_miss.is_empty()
-            || self.strategies.iter().any(|s| {
-                (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_full_on_book_snapshot()
-            });
+            || self
+                .strategies
+                .iter()
+                .any(|s| (s.enabled || !s.is_scripted) && s.needs_full_on_book_snapshot);
         for (token_id, bids, asks) in books {
             let b = match self.books.get_mut(token_id) {
                 Some(b) => b,
@@ -1312,7 +1313,7 @@ impl Engine {
             if need_snap {
                 let snap = b.snapshot(token_id);
                 for s in &mut self.strategies {
-                    if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                    if (s.enabled || !s.is_scripted) && s.needs_on_book {
                         s.strategy.on_book(token_id, &snap, now_ms);
                     }
                 }
@@ -1321,7 +1322,7 @@ impl Engine {
             } else {
                 let mid = b.mid_price();
                 for s in &mut self.strategies {
-                    if (s.enabled || !s.strategy.is_scripted()) && s.strategy.needs_on_book() {
+                    if (s.enabled || !s.is_scripted) && s.needs_on_book {
                         s.strategy.on_book_mid(token_id, mid, now_ms);
                     }
                 }
@@ -1454,6 +1455,9 @@ impl Engine {
     fn drain_breaks(&mut self) -> Vec<(String, Decimal)> {
         let mut out = Vec::new();
         for s in &mut self.strategies {
+            if !s.may_emit_breaks {
+                continue;
+            }
             let breaks = s.strategy.take_breaks();
             if s.enabled {
                 out.extend(breaks);

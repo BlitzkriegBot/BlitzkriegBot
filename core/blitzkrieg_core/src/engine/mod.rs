@@ -332,6 +332,10 @@ mod submit;
 /// A strategy registered with the engine, plus its enablement and provenance.
 pub struct HostedStrategy {
     pub strategy: Box<dyn EngineStrategy>,
+    pub is_scripted: bool,
+    pub needs_on_book: bool,
+    pub needs_full_on_book_snapshot: bool,
+    pub may_emit_breaks: bool,
     pub enabled: bool,
     /// "builtin" or "dylib:<path>" / "test".
     pub source: String,

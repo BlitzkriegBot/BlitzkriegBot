@@ -520,3 +520,83 @@ fn shared_buffer_bkbin_parallel_time_and_strategies_match_serial() {
     assert_eq!(par_time.trades.net_pnl_usd, serial.trades.net_pnl_usd);
     assert!(par_time.profile.is_some());
 }
+
+#[test]
+fn cashflow_owned_once_across_parallel_time_segments() {
+    let tmp = TempDirGuard::new("cashflow-owned-once");
+    let archive = tmp.path().join("events.jsonl");
+
+    let mut evs = multi_round_events();
+    let dur_sec = 300i64;
+    let base_slot = 6_000_000i64;
+    // Place rebates and rewards in every round, including warmup overlap and
+    // boundary timestamps, so overlapping segments would double-count without
+    // per-segment cashflow ownership filtering.
+    for r in 0..4i64 {
+        let t0 = (base_slot + r) * dur_sec * 1000;
+        evs.push(DataEvent::Cashflow {
+            which: crate::engine::CashflowKind::Rebate,
+            amount_usd: dec!(1.25),
+            now_ms: t0 + 15_000,
+        });
+        evs.push(DataEvent::Cashflow {
+            which: crate::engine::CashflowKind::Reward,
+            amount_usd: dec!(2.50),
+            now_ms: t0 + 150_000,
+        });
+    }
+    evs.sort_by_key(crate::data_source::event_at_ms);
+    write_jsonl(&archive, &evs);
+
+    let serial = run_parallel_time_segments(
+        &archive,
+        core_cfg_for_fixtures(),
+        50,
+        5_000,
+        300,
+        &[],
+        "",
+        false,
+        1,
+        false,
+    )
+    .expect("serial replay");
+
+    assert_eq!(serial.cashflows.rebates, 4);
+    assert_eq!(serial.cashflows.rebates_usd, dec!(5.00));
+    assert_eq!(serial.cashflows.rewards, 4);
+    assert_eq!(serial.cashflows.rewards_usd, dec!(10.00));
+
+    for warmup_sec in [0i64, 300i64] {
+        let parallel = run_parallel_time_segments(
+            &archive,
+            core_cfg_for_fixtures(),
+            50,
+            5_000,
+            warmup_sec,
+            &[],
+            "",
+            false,
+            2,
+            false,
+        )
+        .expect("parallel replay");
+
+        assert_eq!(
+            parallel.cashflows.rebates, serial.cashflows.rebates,
+            "rebate count mismatch for warmup={warmup_sec}"
+        );
+        assert_eq!(
+            parallel.cashflows.rebates_usd, serial.cashflows.rebates_usd,
+            "rebate usd mismatch for warmup={warmup_sec}"
+        );
+        assert_eq!(
+            parallel.cashflows.rewards, serial.cashflows.rewards,
+            "reward count mismatch for warmup={warmup_sec}"
+        );
+        assert_eq!(
+            parallel.cashflows.rewards_usd, serial.cashflows.rewards_usd,
+            "reward usd mismatch for warmup={warmup_sec}"
+        );
+    }
+}

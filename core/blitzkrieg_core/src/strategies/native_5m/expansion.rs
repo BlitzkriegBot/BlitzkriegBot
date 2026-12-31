@@ -137,7 +137,7 @@ impl ExpansionKind {
                 min_r30: -100.0,
                 min_r5: -100.0,
                 px_min: 0.48,
-                px_max: 0.65,
+                px_max: 0.58,
                 max_spread: 0.04,
                 max_tok_mad: 0.025,
                 min_bs_edge: 0.05,

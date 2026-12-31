@@ -422,8 +422,8 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         ],
         allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
         is_contrarian: false,
-        max_entry_px: dec!(0.65),
-        early_tail_cap: dec!(0.65),
+        max_entry_px: dec!(0.58),
+        early_tail_cap: dec!(0.58),
         max_spread: dec!(0.040),
     },
 ];
@@ -755,11 +755,10 @@ pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
         | "calm_drift_anchor_5m_maker"
         | "trend_pullback_5m_maker"
         | "hype_bnb_late_anchor_5m_maker"
-        | "eth_major_lag_5m_maker"
-        | "mid_bs_discount_5m_maker" => dec!(0.75),
+        | "eth_major_lag_5m_maker" => dec!(0.75),
         "btc_lead_alt_catchup_5m_taker" => dec!(0.80),
         "late_lockin_5m_taker" => dec!(0.85),
-        "sol_xrp_conviction_drift" => dec!(0.50),
+        "mid_bs_discount_5m_maker" | "sol_xrp_conviction_drift" => dec!(0.50),
         _ => Decimal::ONE,
     }
 }

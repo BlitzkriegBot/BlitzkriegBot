@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "37153c634820058ee2b9466f027b84e4e0fc142fc2ee21b3022431a97c2435b1",
+  "sha256": "5c04e2ba785a8dcc59ae30e55c94fa7d7179840143938670e79147e377024670",
   "author": "BlitzkriegBot",
-  "description": "Mid-Band BS-Discount 5m Maker: passive maker quoting 0.48-0.65 early in 5m rounds across BTC, ETH, SOL, XRP, DOGE, and BNB when Black-Scholes fair probability exceeds quote by >= 0.05 (sop >= 6 bps, spread <= 0.04, mad <= 0.025), holding to settlement.",
+  "description": "Mid-Band BS-Discount 5m Maker: passive maker quoting 0.48-0.58 early in 5m rounds across BTC, ETH, SOL, XRP, DOGE, and BNB when Black-Scholes fair probability exceeds quote by >= 0.05 (sop >= 6 bps, spread <= 0.04, mad <= 0.025), holding to settlement.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -80,7 +80,7 @@
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.65",
+      "default": "0.58",
       "min": "0.50",
       "max": "0.95"
     },

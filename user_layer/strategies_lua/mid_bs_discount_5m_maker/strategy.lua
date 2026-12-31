@@ -1,9 +1,9 @@
 -- mid_bs_discount_5m_maker — Mid-Band BS-Discount 5m Maker.
 -- Regime: Normal/Elevated macro x (CalmRange | TrendClean | VolExpansion | ChopWhipsaw) x (DeadCalm | Active | HighVol) x (Range | TrendUp | Volatile)
--- Mid-Band BS-Discount 5m Maker: passive maker quoting 0.48-0.65 early in 5m rounds across BTC, ETH, SOL, XRP, DOGE, and BNB (sop >= 6 bps, bs_edge >= 0.05, spread <= 0.04, mad <= 0.025).
+-- Mid-Band BS-Discount 5m Maker: passive maker quoting 0.48-0.58 early in 5m rounds across BTC, ETH, SOL, XRP, DOGE, and BNB (sop >= 6 bps, bs_edge >= 0.05, spread <= 0.04, mad <= 0.025).
 --
 -- THESIS DEATH DECLARATION:
---   entry_thesis: Enter undervalued 0.48-0.65 side as 0%-fee Maker early in 5m round (tl 120-280s) when Black-Scholes fair prob exceeds passive quote by >= 0.05, holding to settlement.
+--   entry_thesis: Enter undervalued 0.48-0.58 side as 0%-fee Maker early in 5m round (tl 120-280s) when Black-Scholes fair prob exceeds passive quote by >= 0.05, holding to settlement.
 --   death_rule:   Underlying spot reverses <= -4.0 bps or 15s return <= -8.0 bps with >= 240s remaining.
 
 -- BEGIN common/decimal.lua
@@ -404,7 +404,7 @@ function bk_evaluate()
     local min_r30 = num_param(params, "min_r30", -100.0)
     local min_r5 = num_param(params, "min_r5", -100.0)
     local px_min = num_param(params, "px_min", 0.48)
-    local px_max = num_param(params, "px_max", 0.65)
+    local px_max = num_param(params, "px_max", 0.58)
     local max_spread = num_param(params, "max_spread", 0.04)
     local min_ask_depth = num_param(params, "min_ask_depth", 15.0)
     local max_tok_mad = num_param(params, "max_tok_mad", 0.025)

@@ -227,8 +227,8 @@ fn a_misspelled_limit_is_refused_with_its_consequence() {
         run.stderr
     );
     assert!(
-        run.stderr.contains("100 USD"),
-        "the cap that WOULD have been in force is named. stderr:\n{}",
+        run.stderr.contains("UNCAPPED"),
+        "the default (uncapped) consequence is named. stderr:\n{}",
         run.stderr
     );
 }

@@ -333,6 +333,41 @@ local function tok_volatile_stats(tok, now_ms, win_ms, min_samples)
     return { mad = mad, eff = eff, net = net, pullback = pullback, samples = cnt }
 end
 
+local function spot_range_bps(asset, now_ms, win_ms)
+    local h = spot_hist[asset]
+    if h == nil or #h < 2 then return 0.0 end
+    local cutoff = now_ms - win_ms
+    local lo, hi = nil, nil
+    for i = 1, #h do
+        local pt = h[i]
+        if pt.t >= cutoff and pt.p > 0 then
+            if lo == nil or pt.p < lo then lo = pt.p end
+            if hi == nil or pt.p > hi then hi = pt.p end
+        end
+    end
+    if lo == nil or hi == nil or lo <= 0 then return 0.0 end
+    return ((hi - lo) / lo) * 10000.0
+end
+
+local function norm_cdf(x)
+    local sign = 1.0
+    if x < 0 then sign = -1.0; x = -x end
+    local t = 1.0 / (1.0 + 0.2316419 * x)
+    local poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
+    local pdf = 0.3989422804014327 * math.exp(-0.5 * x * x)
+    local cdf = 1.0 - pdf * poly
+    return (sign > 0) and cdf or (1.0 - cdf)
+end
+
+local function bs_fair_prob(signed_sop_bps, v60_range_bps, tl_sec)
+    if tl_sec <= 0 then
+        return (signed_sop_bps > 0) and 1.0 or 0.0
+    end
+    local sigma_1m = math.max(v60_range_bps / 1.67, 3.0)
+    local sigma_rem = sigma_1m * math.sqrt(tl_sec / 60.0)
+    return norm_cdf(signed_sop_bps / math.max(sigma_rem, 1e-6))
+end
+
 local function reset_slot(slot)
     if slot ~= slot_seen then
         slot_seen = slot
@@ -383,6 +418,7 @@ function bk_evaluate()
     local min_pullback = num_param(params, "min_pullback", 0.04)
     local min_r5_rebound = num_param(params, "min_r5_rebound", 1.0)
     local min_sop_floor = num_param(params, "min_sop_floor", -8.0)
+    local min_bs_edge = num_param(params, "min_bs_edge", -1.0)
     local px_min = num_param(params, "px_min", 0.35)
     local px_max = num_param(params, "px_max", 0.78)
     local min_spread = num_param(params, "min_spread", 0.02)
@@ -422,6 +458,7 @@ function bk_evaluate()
             else
                 local sop = spot_from_open_bps(asset)
                 local v3 = spot_vol3_bps(asset, now_ms)
+                local v60 = spot_range_bps(asset, now_ms, 60000)
                 local r5 = spot_ret_bps(asset, now_ms, 5000)
                 if sop == nil or v3 == nil or r5 == nil then
                     bump(rej, "no_spot")
@@ -462,6 +499,8 @@ function bk_evaluate()
                                             qpx = math.floor(qpx * 100.0 + 0.5) / 100.0
                                             if not (qpx < (ba - 1e-9) and qpx >= (px_min - 1e-9) and qpx <= (px_max + 1e-9)) then
                                                 bump(rej, "px_band")
+                                            elseif (bs_fair_prob(sop * dir_sign, v60, m_tl) - qpx) < min_bs_edge then
+                                                bump(rej, "bs_edge")
                                             else
                                                 attempt_cond[cid] = {
                                                     count = (att and att.count or 0) + 1,

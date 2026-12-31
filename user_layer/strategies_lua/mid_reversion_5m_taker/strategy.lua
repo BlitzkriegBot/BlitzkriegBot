@@ -181,6 +181,7 @@ local filled_cond = {}
 local attempt_cond = {}
 local open_spot = {}
 local spot_hist = {}
+local tok_mid_hist = {}
 local total_round_filled = 0
 local last_global_attempt_ms = 0
 
@@ -314,9 +315,50 @@ local function held_index()
     return map
 end
 
+local function record_tok_mid(tok, now_ms, bb, ba)
+    if tok == nil or bb == nil or ba == nil or bb <= 0 or ba < bb then return end
+    local mid = 0.5 * (bb + ba)
+    local h = tok_mid_hist[tok]
+    if h == nil then h = {}; tok_mid_hist[tok] = h end
+    local n = #h
+    if n == 0 or (now_ms - h[n].t) >= 1000 then
+        h[n + 1] = { t = now_ms, p = mid }
+        local cutoff = now_ms - 30000
+        while #h > 2 and h[1].t < cutoff do
+            table.remove(h, 1)
+        end
+    else
+        h[n].p = mid
+    end
+end
+
+local function tok_mid_mad(tok, now_ms, win_ms)
+    local h = tok_mid_hist[tok]
+    if h == nil or #h < 3 then return 0.0 end
+    local cutoff = now_ms - win_ms
+    local prev, sum_d, cnt = nil, 0.0, 0
+    for i = 1, #h do
+        local pt = h[i]
+        if pt.t >= cutoff then
+            if prev ~= nil then
+                sum_d = sum_d + math.abs(pt.p - prev)
+                cnt = cnt + 1
+            end
+            prev = pt.p
+        end
+    end
+    if cnt < 2 then return 0.0 end
+    return sum_d / cnt
+end
+
+local function pm_taker_fee(p)
+    return 0.07 * p * (1.0 - p)
+end
+
 local function reset_slot(slot)
     if slot ~= nil and slot ~= slot_seen then
         open_spot = {}
+        tok_mid_hist = {}
         filled_cond = {}
         attempt_cond = {}
         total_round_filled = 0
@@ -354,6 +396,7 @@ function bk_evaluate()
     local min_spot_ret15_bps = num_param(params, "min_spot_ret15_bps", 7.0)
     local min_spot_ret5_bps = num_param(params, "min_spot_ret5_bps", 2.5)
     local min_bs_edge = num_param(params, "min_bs_edge", 0.08)
+    local max_tok_mad = num_param(params, "max_tok_mad", 9.0)
     local btc_align_bps = num_param(params, "btc_align_bps", 3.0)
     local max_vol60_bps = num_param(params, "max_vol60_bps", 45.0)
     local max_spread = num_param(params, "max_spread", 0.03)
@@ -374,6 +417,14 @@ function bk_evaluate()
         local sym = m.asset and string.upper(tostring(m.asset)) or nil
         if sym ~= nil and spot_now[sym] == nil then
             spot_now[sym] = record_spot(sym, now_ms)
+        end
+        for _, tok in ipairs({ m.up_token, m.down_token }) do
+            if tok ~= nil then
+                local bk_m = bk.book(tok)
+                if bk_m ~= nil and bk_m.fresh == true then
+                    record_tok_mid(tok, now_ms, tonumber(bk_m.best_bid), tonumber(bk_m.best_ask))
+                end
+            end
         end
     end
     btc_sp = spot_now["BTC"]
@@ -467,9 +518,11 @@ function bk_evaluate()
                                     bump(rej, "pair_sum")
                                 elseif ad < min_ask_depth then
                                     bump(rej, "depth")
+                                elseif tok_mid_mad(tok, now_ms, 20000) > max_tok_mad then
+                                    bump(rej, "mad")
                                 else
                                     local fp = bs_fair_prob(s_signed, vol60, m_tl)
-                                    if (fp - ask) >= min_bs_edge then
+                                    if (fp - ask - pm_taker_fee(ask)) >= min_bs_edge then
                                         attempt_cond[cond] = {
                                             count = (att and att.count or 0) + 1,
                                             last_ms = now_ms,

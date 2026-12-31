@@ -3,9 +3,9 @@
   "version": "0.3.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "55950dcab9e2b932bedf93cf208fcdfbb298c12758783bc03541ddd103f70615",
+  "sha256": "a294fe87cd616364e5c082bb64ed8ec72cf8bb4e9ceaed8c0ecb77ddc4b97fd7",
   "author": "BlitzkriegBot",
-  "description": "ChopWhipsaw & CalmRange Spot-Reclaim 5m Taker: enters 0.50-0.62 convexity contracts ONLY after underlying :RAW spot reclaims positive strike territory (sop >= +5.5 bps, r15 >= +8 bps, r5 >= +3 bps, vol60 <= 30 bps, BTC aligned, Parkinson BS fair-value edge >= 0.10) with -5 bps strike-anchored thesis-death exit.",
+  "description": "ChopWhipsaw & CalmRange Spot-Reclaim 5m Taker: enters reclaimed conviction band (px 0.76-0.90, mad <= 0.016, net BS edge >= 0.03) after underlying :RAW spot reclaims positive strike territory with -5 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -16,15 +16,15 @@
   "tunables": {
     "min_px": {
       "type": "decimal",
-      "default": "0.50",
+      "default": "0.76",
       "min": "0.25",
-      "max": "0.55"
+      "max": "0.90"
     },
     "max_px": {
       "type": "decimal",
-      "default": "0.62",
+      "default": "0.90",
       "min": "0.40",
-      "max": "0.70"
+      "max": "0.95"
     },
     "min_time_left": {
       "type": "int",
@@ -64,7 +64,7 @@
     },
     "min_bs_edge": {
       "type": "decimal",
-      "default": "0.10",
+      "default": "0.03",
       "min": "0.02",
       "max": "0.30"
     },
@@ -76,7 +76,7 @@
     },
     "max_vol60_bps": {
       "type": "decimal",
-      "default": "30.0",
+      "default": "45.0",
       "min": "10.0",
       "max": "200.0"
     },
@@ -137,6 +137,12 @@
     "assets": {
       "type": "string",
       "default": "BTC,SOL,XRP,DOGE"
+    },
+    "max_tok_mad": {
+      "type": "decimal",
+      "default": "0.016",
+      "min": "0.005",
+      "max": "10.0"
     }
   }
 }

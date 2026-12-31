@@ -177,6 +177,7 @@ local filled_cond = {}
 local attempt_cond = {}
 local spot_open = {}
 local spot_hist = {}
+local tok_mid_hist = {}
 
 local function num_param(params, key, fallback)
     local raw = params[key]
@@ -291,11 +292,87 @@ local function spot_vol3_bps(asset, now_ms)
     return ((hi - lo) / lo) * 10000.0
 end
 
+local function record_tok_mid(tok, now_ms, bb, ba)
+    if tok == nil or bb == nil or ba == nil or bb <= 0 or ba < bb then return end
+    local mid = 0.5 * (bb + ba)
+    local h = tok_mid_hist[tok]
+    if h == nil then h = {}; tok_mid_hist[tok] = h end
+    local n = #h
+    if n == 0 or (now_ms - h[n].t) >= 1000 then
+        h[n + 1] = { t = now_ms, p = mid }
+        local cutoff = now_ms - 30000
+        while #h > 2 and h[1].t < cutoff do
+            table.remove(h, 1)
+        end
+    else
+        h[n].p = mid
+    end
+end
+
+local function tok_mid_mad(tok, now_ms, win_ms)
+    local h = tok_mid_hist[tok]
+    if h == nil or #h < 3 then return 0.0 end
+    local cutoff = now_ms - win_ms
+    local prev, sum_d, cnt = nil, 0.0, 0
+    for i = 1, #h do
+        local pt = h[i]
+        if pt.t >= cutoff then
+            if prev ~= nil then
+                sum_d = sum_d + math.abs(pt.p - prev)
+                cnt = cnt + 1
+            end
+            prev = pt.p
+        end
+    end
+    if cnt < 2 then return 0.0 end
+    return sum_d / cnt
+end
+
+local function spot_range_bps(asset, now_ms, win_ms)
+    local h = spot_hist[asset]
+    if h == nil or #h < 2 then return 0.0 end
+    local cutoff = now_ms - win_ms
+    local lo, hi = nil, nil
+    for i = 1, #h do
+        local pt = h[i]
+        if pt.t >= cutoff and pt.p > 0 then
+            if lo == nil or pt.p < lo then lo = pt.p end
+            if hi == nil or pt.p > hi then hi = pt.p end
+        end
+    end
+    if lo == nil or hi == nil or lo <= 0 then return 0.0 end
+    return ((hi - lo) / lo) * 10000.0
+end
+
+local function norm_cdf(x)
+    local sign = 1.0
+    if x < 0 then sign = -1.0; x = -x end
+    local t = 1.0 / (1.0 + 0.2316419 * x)
+    local poly = t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
+    local pdf = 0.3989422804014327 * math.exp(-0.5 * x * x)
+    local cdf = 1.0 - pdf * poly
+    return (sign > 0) and cdf or (1.0 - cdf)
+end
+
+local function bs_fair_prob(signed_sop_bps, v60_range_bps, tl_sec)
+    if tl_sec <= 0 then
+        return (signed_sop_bps > 0) and 1.0 or 0.0
+    end
+    local sigma_1m = math.max(v60_range_bps / 1.67, 3.0)
+    local sigma_rem = sigma_1m * math.sqrt(tl_sec / 60.0)
+    return norm_cdf(signed_sop_bps / math.max(sigma_rem, 1e-6))
+end
+
+local function pm_taker_fee(p)
+    return 0.07 * p * (1.0 - p)
+end
+
 local function reset_slot(slot)
     if slot_seen ~= slot then
         filled_cond = {}
         attempt_cond = {}
         spot_open = {}
+        tok_mid_hist = {}
         slot_seen = slot
     end
 end
@@ -338,6 +415,9 @@ function bk_evaluate()
     local max_v3 = num_param(params, "max_v3", 80.0)
     local alt_sop_scale = num_param(params, "alt_sop_scale", 1.50)
     local btc_align_bps = num_param(params, "btc_align_bps", 3.5)
+    local min_snr = num_param(params, "min_snr", 0.0)
+    local max_tok_mad = num_param(params, "max_tok_mad", 9.0)
+    local min_bs_edge = num_param(params, "min_bs_edge", -1.0)
     local px_min = num_param(params, "px_min", 0.55)
     local px_max = num_param(params, "px_max", 0.76)
     local max_spread = num_param(params, "max_spread", 0.04)
@@ -351,6 +431,14 @@ function bk_evaluate()
     record_spot("BTC", now_ms)
     for _, m in ipairs(markets) do
         if m.asset ~= nil then record_spot(string.upper(tostring(m.asset)), now_ms) end
+        for _, tok in ipairs({ m.up_token, m.down_token }) do
+            if tok ~= nil then
+                local bk_m = bk.book(tok)
+                if bk_m ~= nil and bk_m.fresh == true then
+                    record_tok_mid(tok, now_ms, tonumber(bk_m.best_bid), tonumber(bk_m.best_ask))
+                end
+            end
+        end
     end
     local btc_sop = spot_from_open_bps("BTC")
 
@@ -369,6 +457,7 @@ function bk_evaluate()
             if m_tl >= min_tl and m_tl <= max_tl then
                 local sop = spot_from_open_bps(asset)
                 local v3 = spot_vol3_bps(asset, now_ms)
+                local v60 = spot_range_bps(asset, now_ms, 60000)
                 local scale = (asset == "BTC") and 1.0 or alt_sop_scale
                 local req_sop = min_sop * scale
                 if sop == nil then
@@ -377,6 +466,8 @@ function bk_evaluate()
                     bump(rej, "v3_cap")
                 elseif math.abs(sop) < req_sop then
                     bump(rej, "sop_band")
+                elseif min_snr > 0.0 and (math.abs(sop) / math.max(v3, 10.0)) < min_snr then
+                    bump(rej, "snr")
                 else
                     local is_up = sop > 0
                     local dir_sign = is_up and 1.0 or -1.0
@@ -407,8 +498,12 @@ function bk_evaluate()
                                     bump(rej, "spread")
                                 elseif ad < min_ask_depth then
                                     bump(rej, "depth")
+                                elseif tok_mid_mad(tok, now_ms, 20000) > max_tok_mad then
+                                    bump(rej, "mad")
                                 elseif ba < px_min or ba > px_max then
                                     bump(rej, "px_band")
+                                elseif min_bs_edge > -0.99 and (bs_fair_prob(math.abs(sop), v60, m_tl) - ba - pm_taker_fee(ba)) < min_bs_edge then
+                                    bump(rej, "bs_edge")
                                 else
                                     attempt_cond[cid] = {
                                         count = (att and att.count or 0) + 1,

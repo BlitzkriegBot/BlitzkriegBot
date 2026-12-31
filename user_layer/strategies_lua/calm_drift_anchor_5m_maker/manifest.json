@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "1a30c582ace2487027ad09e5dd9b8fb2a18ca061da693852a1888eb0fafac02d",
   "author": "BlitzkriegBot",
-  "description": "CalmRange & DeadCalm Steady-Drift 5m Maker: 0%-fee passive Maker filling DeadCalm and tight-spread CalmRange tapes (tl 25-150s, px 0.74-0.88, v3 <= 32 bps, adaptive sop >= 6.5/9 bps, r30 >= 1.8 bps, BTC aligned >= 4.5 bps, mad < 0.010) with -2.5 bps strike-anchored thesis-death exit.",
+  "description": "CalmRange & DeadCalm Steady-Drift 5m Maker: 0%-fee passive Maker on BTC/SOL/XRP/DOGE (tl 25-150s, px 0.76-0.88, v3 <= 32 bps, adaptive sop >= 6.5/9 bps, r30 >= 1.8 bps, BTC aligned >= 8 bps, mad <= 0.010) with -2.5 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,ETH,SOL,XRP,DOGE"
+      "default": "BTC,SOL,XRP,DOGE"
     },
     "min_tl": {
       "type": "int",
@@ -62,7 +62,7 @@
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "4.5",
+      "default": "8.0",
       "min": "0.0",
       "max": "20.0"
     },
@@ -86,7 +86,7 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.74",
+      "default": "0.76",
       "min": "0.60",
       "max": "0.90"
     },

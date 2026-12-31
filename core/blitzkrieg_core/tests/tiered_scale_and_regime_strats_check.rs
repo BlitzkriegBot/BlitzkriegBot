@@ -186,7 +186,7 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
     let exp = BASE_MS + 300_000;
     let markets = vec![make_market("BTC", exp), make_market("ETH", exp)];
 
-    // 1. elevated_mid_surge_5m_maker: fires on high-vol mid-high band surge & honors -4 bps thesis death.
+    // 1. elevated_mid_surge_5m_maker: fires on high-vol mid-high band surge & honors -8 bps thesis death.
     {
         let (mut a, entry_maker, holds) = load_adapter("elevated_mid_surge_5m_maker");
         assert!(entry_maker);
@@ -196,11 +196,11 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
         let mut books = HashMap::new();
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.72), dec!(0.74), ts0),
+            make_book("tok-btc-up", dec!(0.79), dec!(0.81), ts0),
         );
         books.insert(
             "tok-btc-down".into(),
-            make_book("tok-btc-down", dec!(0.26), dec!(0.28), ts0),
+            make_book("tok-btc-down", dec!(0.19), dec!(0.21), ts0),
         );
         a.on_spot("BTC:RAW", dec!(100_000), ts0);
         feed_books(&mut a, &books, ts0);
@@ -208,24 +208,24 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
             books.get(t).cloned()
         }));
 
-        // Create 25 bps range + +20 bps open surge + +10 bps 15s return at tl=150s.
+        // Create 25 bps range + +23 bps open surge + +10 bps 15s return at tl=150s.
         let ts1 = BASE_MS + 120_000;
         a.on_spot("BTC:RAW", dec!(99_950), ts1);
         let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 180, ts1, &|t| {
             books.get(t).cloned()
         }));
         let ts2 = BASE_MS + 150_000; // tl=150s in [45, 245]
-        a.on_spot("BTC:RAW", dec!(100_230), ts2); // sop=+23 bps >= 22, v3=28 bps >= 11, r15>=+10 bps
+        a.on_spot("BTC:RAW", dec!(100_230), ts2); // sop=+23 bps >= 16, v3=28 bps >= 11, snr=0.82 >= 0.20, r15>=+10 bps
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.72), dec!(0.74), ts2),
+            make_book("tok-btc-up", dec!(0.79), dec!(0.81), ts2),
         );
         feed_books(&mut a, &books, ts2);
         let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 150, ts2, &|t| {
             books.get(t).cloned()
         }));
         assert_eq!(cands.len(), 1, "elevated_mid_surge must fire: {cands:?}");
-        assert_eq!(cands[0].price, dec!(0.73));
+        assert_eq!(cands[0].price, dec!(0.80));
 
         let held = vec![HeldPosition {
             strategy: "elevated_mid_surge_5m_maker".into(),
@@ -234,11 +234,11 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
             token_id: "tok-btc-up".into(),
             direction: "up".into(),
             shares: "20".into(),
-            entry_price: "0.73".into(),
+            entry_price: "0.80".into(),
             round_slot: SLOT,
         }];
         let ts3 = ts2 + 10_000;
-        a.on_spot("BTC:RAW", dec!(99_940), ts3); // -6 bps <= -4 bps
+        a.on_spot("BTC:RAW", dec!(99_900), ts3); // -10 bps <= -8 bps
         let _ = a.find_candidates(
             &StrategyCtx::new(&markets, SLOT, 140, ts3, &|t| books.get(t).cloned())
                 .with_positions(&held),
@@ -252,46 +252,46 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
         let (mut a, entry_maker, holds) = load_adapter("chop_reclaim_5m_maker");
         assert!(entry_maker);
         assert!(holds);
-        let ts0 = BASE_MS + 60_000;
-        a.on_round(SLOT, 240, ts0);
+        let ts0 = BASE_MS + 165_000; // tl=135s
+        a.on_round(SLOT, 135, ts0);
         let mut books = HashMap::new();
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.52), dec!(0.54), ts0),
+            make_book("tok-btc-up", dec!(0.76), dec!(0.78), ts0),
         );
         books.insert(
             "tok-btc-down".into(),
-            make_book("tok-btc-down", dec!(0.46), dec!(0.48), ts0),
+            make_book("tok-btc-down", dec!(0.22), dec!(0.24), ts0),
         );
         a.on_spot("BTC:RAW", dec!(100_000), ts0);
         feed_books(&mut a, &books, ts0);
-        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 240, ts0, &|t| {
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 135, ts0, &|t| {
             books.get(t).cloned()
         }));
 
-        // Dip to -4 bps, then reclaim to +28 bps (+32 bps 15s, +8 bps 5s) while UP lags at 0.53 (bs_edge >= 0.24)!
-        let ts1 = BASE_MS + 90_000;
+        // Dip to -4 bps, then reclaim to +28 bps (+32 bps 15s, +8 bps 5s) at tl=90s while UP lags at 0.77 (bs_edge >= 0.08)!
+        let ts1 = BASE_MS + 195_000;
         a.on_spot("BTC:RAW", dec!(99_960), ts1);
-        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 210, ts1, &|t| {
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 105, ts1, &|t| {
             books.get(t).cloned()
         }));
-        let ts2 = BASE_MS + 102_000;
+        let ts2 = BASE_MS + 205_000;
         a.on_spot("BTC:RAW", dec!(100_200), ts2);
-        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 198, ts2, &|t| {
+        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 95, ts2, &|t| {
             books.get(t).cloned()
         }));
-        let ts3 = BASE_MS + 107_000; // tl=193s
+        let ts3 = BASE_MS + 210_000; // tl=90s
         a.on_spot("BTC:RAW", dec!(100_280), ts3); // sop=+28 bps, r15=+32 bps, r5=+8 bps
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.52), dec!(0.54), ts3),
+            make_book("tok-btc-up", dec!(0.76), dec!(0.78), ts3),
         );
         feed_books(&mut a, &books, ts3);
-        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 193, ts3, &|t| {
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 90, ts3, &|t| {
             books.get(t).cloned()
         }));
         assert_eq!(cands.len(), 1, "chop_reclaim_5m_maker must fire: {cands:?}");
-        assert_eq!(cands[0].price, dec!(0.53));
+        assert_eq!(cands[0].price, dec!(0.77));
     }
 
     // 3. calm_drift_anchor_5m_maker: fires in DeadCalm/CalmRange on steady drift.
@@ -351,43 +351,43 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
                 BASE_MS + 100_000,
                 200,
                 dec!(100_000),
-                dec!(0.75),
-                dec!(0.77),
+                dec!(0.79),
+                dec!(0.81),
             ),
             (
                 BASE_MS + 118_000,
                 182,
                 dec!(100_040),
-                dec!(0.76),
-                dec!(0.78),
+                dec!(0.80),
+                dec!(0.82),
             ),
             (
                 BASE_MS + 124_000,
                 176,
                 dec!(100_080),
-                dec!(0.76),
-                dec!(0.78),
+                dec!(0.80),
+                dec!(0.82),
             ),
             (
                 BASE_MS + 130_000,
                 170,
                 dec!(100_110),
-                dec!(0.76),
-                dec!(0.78),
+                dec!(0.80),
+                dec!(0.82),
             ),
             (
                 BASE_MS + 135_000,
                 165,
                 dec!(100_140),
-                dec!(0.75),
-                dec!(0.77),
+                dec!(0.79),
+                dec!(0.81),
             ),
             (
                 BASE_MS + 138_000,
                 162,
                 dec!(100_145),
-                dec!(0.75),
-                dec!(0.77),
+                dec!(0.79),
+                dec!(0.81),
             ),
         ];
         for (ts, tl, spot, bid, ask) in warm {
@@ -403,19 +403,19 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
             }));
         }
 
-        // Book finishes 3c pullback from 0.77 mid to 0.74 mid while spot remains +15 bps & r30=+15 bps.
+        // Book finishes 3c pullback from 0.81 mid to 0.78 mid while spot remains +15 bps & r30=+15 bps.
         let ts2 = BASE_MS + 142_000; // tl=158s
         a.on_spot("BTC:RAW", dec!(100_150), ts2);
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.73), dec!(0.75), ts2),
+            make_book("tok-btc-up", dec!(0.77), dec!(0.79), ts2),
         );
         feed_books(&mut a, &books, ts2);
         let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 158, ts2, &|t| {
             books.get(t).cloned()
         }));
         assert_eq!(cands.len(), 1, "trend_pullback must fire on dip: {cands:?}");
-        assert_eq!(cands[0].price, dec!(0.74));
+        assert_eq!(cands[0].price, dec!(0.78));
     }
 }
 
@@ -501,23 +501,23 @@ fn all_non_excluded_repo_lua_strategies_are_wired_into_smart_routing_v3() {
 fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
     let exp = BASE_MS + 300_000;
 
-    // 1. volatile_shock_fade_5m_maker: fires on dislocated Volatile pullback rebound & honors -6 bps thesis death.
+    // 1. volatile_shock_fade_5m_maker: fires on dislocated Volatile pullback rebound & honors -10 bps thesis death.
     {
         let markets = vec![make_market("BTC", exp)];
         let (mut a, entry_maker, holds) = load_adapter("volatile_shock_fade_5m_maker");
         assert!(entry_maker);
         assert!(holds);
 
-        let ts0 = BASE_MS + 80_000; // tl=220s
-        a.on_round(SLOT, 220, ts0);
+        let ts0 = BASE_MS + 200_000; // tl=100s
+        a.on_round(SLOT, 100, ts0);
         let mut books = HashMap::new();
-        // Oscillate UP mid 0.76 -> 0.66 -> 0.77 -> 0.67 -> 0.68 (MAD >= 0.04, |eff| < 0.25, pullback = 0.09 >= 0.08)
-        // while BTC 3m spot range reaches 25 bps (>= 18) and 5s return rebounds +5 bps (>= 1.0).
+        // Oscillate UP mid 0.89 -> 0.79 -> 0.90 -> 0.80 -> 0.81 (MAD >= 0.08, |eff| < 0.25, pullback = 0.09 >= 0.08)
+        // while BTC spot finishes at +25 bps (>= 20 bps), r5 >= +1.5 bps, BS prob > 0.82 at tl=65s.
         let samples = [
-            (ts0, 220, dec!(100_000), dec!(0.74), dec!(0.78)),
-            (ts0 + 10_000, 210, dec!(99_780), dec!(0.64), dec!(0.68)),
-            (ts0 + 20_000, 200, dec!(100_030), dec!(0.75), dec!(0.79)),
-            (ts0 + 30_000, 190, dec!(99_950), dec!(0.65), dec!(0.69)),
+            (ts0, 100, dec!(100_000), dec!(0.87), dec!(0.91)),
+            (ts0 + 10_000, 90, dec!(99_900), dec!(0.77), dec!(0.81)),
+            (ts0 + 20_000, 80, dec!(100_080), dec!(0.88), dec!(0.92)),
+            (ts0 + 30_000, 70, dec!(99_950), dec!(0.78), dec!(0.82)),
         ];
         for (ts, tl, spot, bid, ask) in samples {
             a.on_spot("BTC:RAW", spot, ts);
@@ -532,18 +532,18 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
             }));
         }
 
-        let ts_fire = ts0 + 35_000; // tl=185s, r5 = +5 bps >= 1.0, sop = 0 bps >= -8.0, spread = 0.04
-        a.on_spot("BTC:RAW", dec!(100_000), ts_fire);
+        let ts_fire = ts0 + 35_000; // tl=65s, sop=+25 bps >= 20, r5=+30 bps >= 1.5, spread=0.04, qpx=0.80
+        a.on_spot("BTC:RAW", dec!(100_250), ts_fire);
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.66), dec!(0.70), ts_fire),
+            make_book("tok-btc-up", dec!(0.79), dec!(0.83), ts_fire),
         );
         books.insert(
             "tok-btc-down".into(),
-            make_book("tok-btc-down", dec!(0.30), dec!(0.34), ts_fire),
+            make_book("tok-btc-down", dec!(0.17), dec!(0.21), ts_fire),
         );
         feed_books(&mut a, &books, ts_fire);
-        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 185, ts_fire, &|t| {
+        let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 65, ts_fire, &|t| {
             books.get(t).cloned()
         }));
         assert_eq!(
@@ -552,7 +552,7 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
             "volatile_shock_fade_5m_maker must fire on volatile pullback rebound: {cands:?}"
         );
         assert_eq!(cands[0].token_id, "tok-btc-up");
-        assert_eq!(cands[0].price, dec!(0.67));
+        assert_eq!(cands[0].price, dec!(0.80));
 
         let held = vec![HeldPosition {
             strategy: "volatile_shock_fade_5m_maker".into(),
@@ -561,19 +561,19 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
             token_id: "tok-btc-up".into(),
             direction: "up".into(),
             shares: "20".into(),
-            entry_price: "0.67".into(),
+            entry_price: "0.80".into(),
             round_slot: SLOT,
         }];
         let ts_td = ts_fire + 10_000;
-        a.on_spot("BTC:RAW", dec!(99_920), ts_td); // -8 bps <= -6 bps
+        a.on_spot("BTC:RAW", dec!(99_880), ts_td); // -12 bps <= -10 bps
         let _ = a.find_candidates(
-            &StrategyCtx::new(&markets, SLOT, 175, ts_td, &|t| books.get(t).cloned())
+            &StrategyCtx::new(&markets, SLOT, 55, ts_td, &|t| books.get(t).cloned())
                 .with_positions(&held),
         );
         let exits = a.take_exit_intents();
         assert!(
             exits.iter().any(|e| e.reason == "thesis_death_exit"),
-            "volatile_shock_fade_5m_maker must honor -6 bps thesis death: {exits:?}"
+            "volatile_shock_fade_5m_maker must honor -10 bps thesis death: {exits:?}"
         );
     }
 
@@ -588,22 +588,22 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
         a.on_round(SLOT, 120, ts0);
         let mut books = HashMap::new();
         for (idx, (ts, tl, btc_px, hype_px, bid, ask)) in [
-            (ts0, 120, dec!(100_000), dec!(20.00), dec!(0.76), dec!(0.84)),
+            (ts0, 120, dec!(100_000), dec!(20.00), dec!(0.80), dec!(0.88)),
             (
                 ts0 + 20_000,
                 100,
                 dec!(100_040),
                 dec!(20.015),
-                dec!(0.77),
-                dec!(0.85),
+                dec!(0.81),
+                dec!(0.89),
             ),
             (
                 ts0 + 40_000,
                 80,
                 dec!(100_060),
                 dec!(20.025),
-                dec!(0.78),
-                dec!(0.86),
+                dec!(0.82),
+                dec!(0.90),
             ),
         ]
         .into_iter()
@@ -621,15 +621,15 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
                 books.get(t).cloned()
             }));
             if idx == 2 {
-                // At idx==2: HYPE sop=+12.5 bps (>=10), r30=+12.5 bps (>=0), BTC sop=+6 bps (>=5),
-                // spread=0.08 (<=0.12), mad=0.01 (<=0.04) -> passive quote at 0.79!
+                // At idx==2: HYPE sop=+12.5 bps (>=12), r30=+12.5 bps (>=0), BTC sop=+6 bps (>=5),
+                // spread=0.08 (<=0.12), mad=0.01 (<=0.015) -> passive quote at 0.83!
                 assert_eq!(
                     cands.len(),
                     1,
                     "hype_bnb_late_anchor_5m_maker must fire on HYPE wide-spread late anchor: {cands:?}"
                 );
                 assert_eq!(cands[0].token_id, "tok-hype-up");
-                assert_eq!(cands[0].price, dec!(0.79));
+                assert_eq!(cands[0].price, dec!(0.83));
             }
         }
 
@@ -640,7 +640,7 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
             token_id: "tok-hype-up".into(),
             direction: "up".into(),
             shares: "20".into(),
-            entry_price: "0.79".into(),
+            entry_price: "0.83".into(),
             round_slot: SLOT,
         }];
         let ts_td = ts0 + 50_000; // tl=70s >= td_min_tl=25s

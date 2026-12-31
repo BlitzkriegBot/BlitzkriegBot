@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "06375e0dcff9d1da61e0d5b8ebb5a09933525b00469d5ed3b8f5a155cbe5baaf",
+  "sha256": "8edfcd015c74a1396e2db2f26c0a606a1279ce27a299bc0e1c34a3b8f8d25d04",
   "author": "BlitzkriegBot",
-  "description": "High-Volatility / Elevated Mid-Band Surge 5m Maker: 0%-fee inside-spread Maker for VolExpansion/HighVol and Macro Elevated (tl 45-245s, px 0.70-0.82, v3 >= 11 bps, sop >= 22*scale bps, r15 >= 3.5 bps, BTC aligned >= 3 bps) with -4 bps strike-anchored thesis-death exit.",
+  "description": "High-Volatility / Elevated Mid-Band Surge 5m Maker: 0%-fee inside-spread Maker for VolExpansion/HighVol and Macro Elevated (tl 45-245s, px 0.78-0.92, v3 >= 11 bps, sop >= 16*scale bps, snr >= 0.20, mad <= 0.012, BTC aligned >= 3 bps) with -8 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -44,7 +44,7 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "22.0",
+      "default": "16.0",
       "min": "6.0",
       "max": "60.0"
     },
@@ -68,15 +68,15 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.70",
+      "default": "0.78",
       "min": "0.35",
-      "max": "0.80"
+      "max": "0.90"
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.82",
+      "default": "0.92",
       "min": "0.55",
-      "max": "0.84"
+      "max": "0.95"
     },
     "max_spread": {
       "type": "decimal",
@@ -98,7 +98,7 @@
     },
     "td_rev_bps": {
       "type": "decimal",
-      "default": "-4.0",
+      "default": "-8.0",
       "min": "-30.0",
       "max": "-1.0"
     },
@@ -113,6 +113,24 @@
       "default": "3",
       "min": "1",
       "max": "5"
+    },
+    "min_snr": {
+      "type": "decimal",
+      "default": "0.20",
+      "min": "0.0",
+      "max": "1.5"
+    },
+    "max_tok_mad": {
+      "type": "decimal",
+      "default": "0.012",
+      "min": "0.005",
+      "max": "10.0"
+    },
+    "min_bs_edge": {
+      "type": "decimal",
+      "default": "-0.02",
+      "min": "-1.0",
+      "max": "0.50"
     }
   }
 }

@@ -1,0 +1,154 @@
+{
+  "name": "mid_bs_discount_5m_maker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "5c04e2ba785a8dcc59ae30e55c94fa7d7179840143938670e79147e377024670",
+  "author": "BlitzkriegBot",
+  "description": "Mid-Band BS-Discount 5m Maker: passive maker quoting 0.48-0.58 early in 5m rounds across BTC, ETH, SOL, XRP, DOGE, and BNB when Black-Scholes fair probability exceeds quote by >= 0.05 (sop >= 6 bps, spread <= 0.04, mad <= 0.025), holding to settlement.",
+  "holds_to_settlement": true,
+  "entry_maker": true,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 25
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "BTC,ETH,SOL,XRP,DOGE,BNB"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "120",
+      "min": "15",
+      "max": "240"
+    },
+    "max_tl": {
+      "type": "int",
+      "default": "280",
+      "min": "60",
+      "max": "295"
+    },
+    "min_sop": {
+      "type": "decimal",
+      "default": "6.0",
+      "min": "1.0",
+      "max": "60.0"
+    },
+    "btc_align_bps": {
+      "type": "decimal",
+      "default": "2.0",
+      "min": "-20.0",
+      "max": "30.0"
+    },
+    "min_btc_sop": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "0.0",
+      "max": "50.0"
+    },
+    "min_btc_r15": {
+      "type": "decimal",
+      "default": "-100.0",
+      "min": "-100.0",
+      "max": "30.0"
+    },
+    "min_r15": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "-100.0",
+      "max": "30.0"
+    },
+    "min_r30": {
+      "type": "decimal",
+      "default": "-100.0",
+      "min": "-100.0",
+      "max": "30.0"
+    },
+    "min_r5": {
+      "type": "decimal",
+      "default": "-100.0",
+      "min": "-100.0",
+      "max": "30.0"
+    },
+    "px_min": {
+      "type": "decimal",
+      "default": "0.48",
+      "min": "0.30",
+      "max": "0.90"
+    },
+    "px_max": {
+      "type": "decimal",
+      "default": "0.58",
+      "min": "0.50",
+      "max": "0.95"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.040",
+      "min": "0.01",
+      "max": "0.15"
+    },
+    "min_ask_depth": {
+      "type": "decimal",
+      "default": "15.0",
+      "min": "0.0",
+      "max": "1000.0"
+    },
+    "max_tok_mad": {
+      "type": "decimal",
+      "default": "0.025",
+      "min": "0.005",
+      "max": "10.0"
+    },
+    "min_bs_edge": {
+      "type": "decimal",
+      "default": "0.05",
+      "min": "-0.5",
+      "max": "0.5"
+    },
+    "taker_slip_ticks": {
+      "type": "int",
+      "default": "0",
+      "min": "0",
+      "max": "5"
+    },
+    "retry_cooldown_ms": {
+      "type": "int",
+      "default": "3500",
+      "min": "1000",
+      "max": "30000"
+    },
+    "max_round_attempts": {
+      "type": "int",
+      "default": "4",
+      "min": "1",
+      "max": "20"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "240",
+      "min": "10",
+      "max": "280"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-4.0",
+      "min": "-100.0",
+      "max": "-1.0"
+    },
+    "td_r15_bps": {
+      "type": "decimal",
+      "default": "-8.0",
+      "min": "-100.0",
+      "max": "-1.0"
+    },
+    "td_btc_rev_bps": {
+      "type": "decimal",
+      "default": "-4.0",
+      "min": "-100.0",
+      "max": "-1.0"
+    }
+  }
+}

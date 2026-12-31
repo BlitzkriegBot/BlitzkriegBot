@@ -864,21 +864,34 @@ fn execution_price_for(
     price: Decimal,
     slippage: Decimal,
 ) -> Decimal {
-    if !fill_policy.immediate() || slippage <= Decimal::ZERO {
-        return price;
-    }
     use rust_decimal::RoundingStrategy;
+    let min_px = Decimal::new(1, 2);
+    let max_px = Decimal::new(99, 2);
+    if !fill_policy.immediate() {
+        // Align passive/maker orders to the 0.01 tick grid conservatively
+        // (BUY down, SELL up) so sub-cent quotes (e.g. 0.9310) never trigger
+        // INVALID_ORDER_MIN_TICK_SIZE and never accidentally cross the spread.
+        return match side {
+            Side::Buy => price
+                .round_dp_with_strategy(2, RoundingStrategy::ToZero)
+                .clamp(min_px, max_px),
+            Side::Sell => price
+                .round_dp_with_strategy(2, RoundingStrategy::AwayFromZero)
+                .clamp(min_px, max_px),
+        };
+    }
+    let effective_slip = slippage.max(Decimal::ZERO);
     // Align taker crossing limits to the 0.01 tick grid (valid under both 0.01
     // and 0.001 regimes): e.g. a 0.971/0.979 TakeProfit sell with 0.03 slippage
     // lands on 0.94 instead of 0.941/0.949, preventing INVALID_ORDER_MIN_TICK_SIZE
     // rejections inside the 0.04..=0.96 cent-tick band.
     match side {
-        Side::Buy => (price + slippage)
+        Side::Buy => (price + effective_slip)
             .round_dp_with_strategy(2, RoundingStrategy::AwayFromZero)
-            .min(Decimal::new(99, 2)),
-        Side::Sell => (price - slippage)
+            .clamp(min_px, max_px),
+        Side::Sell => (price - effective_slip)
             .round_dp_with_strategy(2, RoundingStrategy::ToZero)
-            .max(Decimal::new(1, 2)),
+            .clamp(min_px, max_px),
     }
 }
 
@@ -1755,6 +1768,34 @@ mod tests {
         assert_eq!(
             execution_price_for(Side::Buy, FillPolicy::Taker, Decimal::new(31, 3), slip3),
             Decimal::new(7, 2)
+        );
+        // Maker orders and zero-slippage taker orders also snap to the 0.01
+        // tick grid so 4-decimal quotes like 0.9310 are never rejected.
+        assert_eq!(
+            execution_price_for(Side::Buy, FillPolicy::Maker, Decimal::new(9310, 4), slip3),
+            Decimal::new(93, 2)
+        );
+        assert_eq!(
+            execution_price_for(Side::Sell, FillPolicy::Maker, Decimal::new(9310, 4), slip3),
+            Decimal::new(94, 2)
+        );
+        assert_eq!(
+            execution_price_for(
+                Side::Buy,
+                FillPolicy::Taker,
+                Decimal::new(9310, 4),
+                Decimal::ZERO,
+            ),
+            Decimal::new(94, 2)
+        );
+        assert_eq!(
+            execution_price_for(
+                Side::Sell,
+                FillPolicy::Taker,
+                Decimal::new(9310, 4),
+                Decimal::ZERO,
+            ),
+            Decimal::new(93, 2)
         );
     }
 

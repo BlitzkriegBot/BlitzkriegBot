@@ -1217,12 +1217,12 @@ async fn maker_orders_are_not_shifted_by_taker_slippage() {
     };
     for needle in [
         r#""side":"BUY""#,
-        r#""makerAmount":"4350000""#,
+        r#""makerAmount":"4300000""#,
         r#""takerAmount":"10000000""#,
     ] {
         assert!(
             place_body.contains(needle),
-            "maker order must stay at exact strategy price without taker slippage; missing {needle}; body was: {place_body}"
+            "maker BUY 0.435 must align passively to 0.43 on the 0.01 tick grid without taker slippage; missing {needle}; body was: {place_body}"
         );
     }
 }

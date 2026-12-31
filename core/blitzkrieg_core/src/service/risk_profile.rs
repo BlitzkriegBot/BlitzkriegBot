@@ -96,11 +96,6 @@ impl Core {
                 "CLI/Env ceiling ${} overrides account setting 0 (unlimited)",
                 risk.max_order_notional
             ))
-        } else if !risk.max_order_notional_explicit
-            && matrix.max_order_notional_usd.source() == LimitSource::Default
-            && eff_cap.is_some()
-        {
-            Some("factory fallback (set account cap to override, 0 = unlimited)".to_string())
         } else {
             None
         };

@@ -769,6 +769,12 @@ pub const FLAGS: &[FlagSpec] = &[
          compact binary .bkbin corpus and exit.",
     ),
     flag(
+        "--dump-bkbin",
+        "<out.jsonl>",
+        "Replay-only: export a --backtest .bkbin archive (or multi-segment \
+         directory) back to JSONL and exit.",
+    ),
+    flag(
         "--native-strategies",
         "",
         "Opt-in: execute canonical 5m strategies via their native Rust \

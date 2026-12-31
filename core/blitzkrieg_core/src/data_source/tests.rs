@@ -260,8 +260,12 @@ fn archive_restart_isolates_unterminated_tails_and_writes_complete_large_lines()
     ] {
         std::fs::write(&path, tail).unwrap();
         let mut archive = EventArchive::open(&path, 0).unwrap();
+        let cap = match &archive.writer {
+            Some(ArchiveWriter::Jsonl(w)) => w.capacity(),
+            _ => panic!("expected jsonl writer"),
+        };
         let ev = DataEvent::Book {
-            token_id: "x".repeat(archive.file.capacity() + 1),
+            token_id: "x".repeat(cap + 1),
             bids: vec![],
             asks: vec![],
             now_ms: 2,
@@ -941,4 +945,114 @@ fn rotate_rename_failure_stops_recording_without_writing_temp_sink() {
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&ok_dir);
+}
+
+#[test]
+fn bkbin_live_archive_round_trips_all_variants_and_rotates() {
+    let dir = std::env::temp_dir().join(format!("bk-archive-bkbin-rt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("events.bkbin");
+
+    let events = all_events(1_757_851_200_000);
+    let mut a = EventArchive::open_with_rotation(&path, 0, 80).unwrap();
+    for ev in &events {
+        a.record_at(event_at_ms(ev), ev);
+    }
+    a.flush();
+    let st = a.status();
+    assert!(st.recording);
+    assert_eq!(st.events, events.len() as u64);
+    assert_eq!(st.dropped, 0);
+    assert!(st.segments >= 1, "expected bkbin rotation: {st:?}");
+    drop(a);
+
+    let mut seg = open_replay_all(&path.to_string_lossy()).unwrap();
+    let mut got = Vec::new();
+    while let Some(te) = seg.next_event() {
+        got.push(te.event);
+    }
+    assert_eq!(got.len(), events.len());
+    for (x, y) in events.iter().zip(got.iter()) {
+        eq(x, y);
+    }
+    assert_eq!(seg.stats().malformed_lines, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bkbin_restart_rotates_existing_segment_and_lock_contention_does_not() {
+    let dir = std::env::temp_dir().join(format!("bk-archive-bkbin-restart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("events.bkbin");
+
+    // Session 1 writes two events and drops the lock.
+    {
+        let mut a1 = EventArchive::open(&path, 0).unwrap();
+        for i in 0..2i64 {
+            let ev = DataEvent::Spot {
+                asset: "BTC".into(),
+                price: dec!(60000) + rust_decimal::Decimal::from(i),
+                now_ms: 1_757_851_200_000 + i * 1_000,
+                trade_time: None,
+            };
+            a1.record(&ev);
+        }
+        a1.flush();
+        assert_eq!(a1.status().events, 2);
+    }
+
+    // Session 2 rotates the non-empty bkbin aside and starts cleanly.
+    let mut a2 = EventArchive::open(&path, 0).unwrap();
+    assert!(a2.status().recording);
+    let ev3 = DataEvent::Spot {
+        asset: "BTC".into(),
+        price: dec!(60002),
+        now_ms: 1_757_851_202_000,
+        trade_time: None,
+    };
+    a2.record(&ev3);
+    a2.flush();
+
+    // Contended session 3 while a2 holds the lock: stops locked WITHOUT rotating a2's file.
+    let mut a3 = EventArchive::open(&path, 0).unwrap();
+    assert!(!a3.status().recording);
+    assert_eq!(a3.status().stopped_reason.as_deref(), Some("locked"));
+    a3.record(&ev3);
+    assert_eq!(a3.status().dropped, 1);
+    drop(a3);
+    drop(a2);
+
+    let mut seg = open_replay_all(&path.to_string_lossy()).unwrap();
+    assert_eq!(seg.segments(), 2);
+    let mut prices = Vec::new();
+    while let Some(te) = seg.next_event() {
+        if let DataEvent::Spot { price, .. } = te.event {
+            prices.push(price);
+        }
+    }
+    assert_eq!(prices, vec![dec!(60000), dec!(60001), dec!(60002)]);
+    assert_eq!(seg.stats().malformed_lines, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rotated_siblings_collects_both_jsonl_and_bkbin_segments() {
+    let dir = std::env::temp_dir().join(format!("bk-archive-mixed-sibs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let old_jsonl = dir.join("events.20261230T000000Z.jsonl");
+    let old_bkbin = dir.join("events.20261231T000000Z.bkbin");
+    let live = dir.join("events.bkbin");
+    std::fs::write(&old_jsonl, b"").unwrap();
+    std::fs::write(&old_bkbin, b"").unwrap();
+    std::fs::write(&live, b"").unwrap();
+
+    let sibs = EventArchive::rotated_siblings(&live);
+    assert_eq!(sibs, vec![old_jsonl, old_bkbin]);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

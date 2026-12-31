@@ -136,6 +136,32 @@ pub(crate) fn run_convert_bkbin(src_path: &str, dst_path: &str) {
     }
 }
 
+/// Export a `.bkbin` archive (or mixed/multi-segment directory) back to JSONL.
+pub(crate) fn run_dump_bkbin(src_path: &str, dst_path: &str) {
+    let t0 = std::time::Instant::now();
+    match blitzkrieg_core::data_source::convert_bkbin_to_jsonl(
+        std::path::Path::new(src_path),
+        std::path::Path::new(dst_path),
+    ) {
+        Ok(st) => {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "dump-bkbin: {src_path} -> {dst_path} | events={} spot={} malformed={} | bkbin={}B jsonl={}B | {:.1}ms",
+                st.events,
+                st.spot_events,
+                st.malformed_lines,
+                st.bkbin_bytes,
+                st.jsonl_bytes,
+                elapsed_ms
+            );
+        }
+        Err(e) => {
+            eprintln!("blitzkrieg-core: --dump-bkbin failed: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn backtest_once(
     archive: &str,

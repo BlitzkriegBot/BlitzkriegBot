@@ -382,7 +382,47 @@ check('collapsePairPositions collapses open UP+DOWN hedge-exit legs into one loc
   assert.equal(out[0].currentPrice, 1)
   assert.equal(out[0].shares, 20)
   assert.deepEqual(out[0].pairLegIds, ['p-1', 'p-2'])
+  assert.equal(out[0].pairCloseSummary, undefined)
   assert.equal(out[1].id, 'p-3')
+})
+
+check('dedupeTrades keeps same-ms trades distinct across accounts, strategies, venues, and conditions', () => {
+  const a = { id: 'hft-1', accountId: 'a', strategy: 's1', venue: 'polymarket', conditionId: 'c1', asset: 'BTC', entryTime: 1000, exitTime: 2000, netPnlUsd: 1 }
+  const b = { id: 'hft-2', accountId: 'b', strategy: 's1', venue: 'polymarket', conditionId: 'c1', asset: 'BTC', entryTime: 1000, exitTime: 2000, netPnlUsd: 2 }
+  const c = { id: 'hft-3', accountId: 'a', strategy: 's2', venue: 'polymarket', conditionId: 'c1', asset: 'BTC', entryTime: 1000, exitTime: 2000, netPnlUsd: 3 }
+  const d = { id: 'hft-4', accountId: 'a', strategy: 's1', venue: 'kalshi', conditionId: 'c1', asset: 'BTC', entryTime: 1000, exitTime: 2000, netPnlUsd: 4 }
+  const e = { id: 'hft-5', accountId: 'a', strategy: 's1', venue: 'polymarket', conditionId: 'c2', asset: 'BTC', entryTime: 1000, exitTime: 2000, netPnlUsd: 5 }
+  const dupA = { ...a, id: 'hft-99', netPnlUsd: 1.5 }
+  const out = dedupeTrades([a, b, c, d, e, dupA])
+  assert.equal(out.length, 5, 'distinct account/strategy/venue/condition rows must not collide')
+  assert.equal(out[0].netPnlUsd, 1.5, 'true duplicate across restart id still collapses and keeps latest')
+})
+
+check('collapsePairPositions splits unequal UP+DOWN legs into locked PAIR plus residual single-leg exposure', () => {
+  const pos = [
+    {
+      id: 'p-1', asset: 'BTC', direction: 'up', strategy: 's1',
+      accountId: 'default', conditionId: 'c1', entryPrice: 0.45, currentPrice: 0.60,
+      shares: 10, unrealizedPct: 33.3,
+    },
+    {
+      id: 'p-2', asset: 'BTC', direction: 'down', strategy: 's1',
+      accountId: 'default', conditionId: 'c1', entryPrice: 0.47, currentPrice: 0.40,
+      shares: 4, unrealizedPct: -14.9,
+    },
+  ]
+  const out = collapsePairPositions(pos)
+  assert.equal(out.length, 2, 'unequal pair must emit paired row plus residual net-exposure row')
+  assert.equal(out[0].direction, 'pair')
+  assert.equal(out[0].shares, 4)
+  assert.deepEqual(out[0].pairLegIds, ['p-1', 'p-2'])
+  assert.ok(out[0].pairCloseSummary && out[0].pairCloseSummary.includes('10.000') && out[0].pairCloseSummary.includes('4.000'))
+  assert.equal(out[1].direction, 'up')
+  assert.equal(out[1].shares, 6)
+  assert.deepEqual(out[1].pairLegIds, ['p-1'])
+  assert.ok(out[1].pairCloseSummary && out[1].pairCloseSummary.includes('10.000'))
+  assert.notEqual(out[0].id, out[1].id, 'split rows must have distinct Vue keys')
+  assert.match(page, /forceCloseTarget\.pairCloseSummary/, 'HftPage confirm modal must render pairCloseSummary')
 })
 
 console.log(`\nRESULT: ${failures === 0 ? 'PASS' : `FAIL (${failures})`}`)

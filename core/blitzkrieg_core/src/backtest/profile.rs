@@ -163,6 +163,10 @@ pub struct StageProfileReport {
 }
 
 /// Complete 8-stage backtest profile breakdown (wall time + per-stage quantiles).
+///
+/// `sum_worker_wall_ms` sums each worker's wall-clock elapsed duration
+/// (including I/O or lock waits), and `parallel_efficiency_pct` reports worker
+/// wall-time concurrency overlap rather than OS CPU utilization.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BacktestProfileReport {
@@ -171,9 +175,9 @@ pub struct BacktestProfileReport {
     pub events_per_sec: f64,
     pub workers: usize,
     pub parallel_mode: String,
-    pub sum_worker_cpu_ms: f64,
+    pub sum_worker_wall_ms: f64,
     pub effective_speedup: f64,
-    pub cpu_efficiency_pct: f64,
+    pub parallel_efficiency_pct: f64,
     pub io_parse: StageProfileReport,
     pub book_rebuild: StageProfileReport,
     pub tick_ctx_marshal: StageProfileReport,
@@ -191,14 +195,14 @@ impl BacktestProfileReport {
         let mut s = String::new();
         let _ = writeln!(
             s,
-            "  profile          : wall {:.2} ms | {:.0} ev/s | workers {} ({}) | sum-cpu {:.2} ms | speedup {:.2}x ({:.1}% eff)",
+            "  profile          : wall {:.2} ms | {:.0} ev/s | workers {} ({}) | sum-wall {:.2} ms | speedup {:.2}x ({:.1}% eff)",
             self.wall_ms,
             self.events_per_sec,
             self.workers,
             self.parallel_mode,
-            self.sum_worker_cpu_ms,
+            self.sum_worker_wall_ms,
             self.effective_speedup,
-            self.cpu_efficiency_pct,
+            self.parallel_efficiency_pct,
         );
         let _ = writeln!(
             s,
@@ -313,7 +317,7 @@ impl BacktestProfiler {
         &self,
         events: u64,
         wall_ns: u64,
-        sum_worker_cpu_ns: u64,
+        sum_worker_wall_ns: u64,
         workers: usize,
         parallel_mode: &str,
     ) -> BacktestProfileReport {
@@ -326,9 +330,9 @@ impl BacktestProfiler {
             .saturating_add(self.output_convert.total_ns)
             .saturating_add(self.sim_match_risk_exits.total_ns)
             .saturating_add(self.ledger_events_drain.total_ns);
-        let denom_ns = accounted_ns.max(sum_worker_cpu_ns).max(1);
+        let denom_ns = accounted_ns.max(sum_worker_wall_ns).max(1);
         let wall_ms = wall_ns as f64 / 1_000_000.0;
-        let sum_worker_cpu_ms = sum_worker_cpu_ns as f64 / 1_000_000.0;
+        let sum_worker_wall_ms = sum_worker_wall_ns as f64 / 1_000_000.0;
         let events_per_sec = if wall_ns == 0 {
             0.0
         } else {
@@ -337,9 +341,9 @@ impl BacktestProfiler {
         let effective_speedup = if wall_ns == 0 {
             1.0
         } else {
-            sum_worker_cpu_ns as f64 / wall_ns as f64
+            sum_worker_wall_ns as f64 / wall_ns as f64
         };
-        let cpu_efficiency_pct = if workers == 0 {
+        let parallel_efficiency_pct = if workers == 0 {
             0.0
         } else {
             (effective_speedup * 100.0) / workers as f64
@@ -350,9 +354,9 @@ impl BacktestProfiler {
             events_per_sec,
             workers: workers.max(1),
             parallel_mode: parallel_mode.to_string(),
-            sum_worker_cpu_ms,
+            sum_worker_wall_ms,
             effective_speedup,
-            cpu_efficiency_pct,
+            parallel_efficiency_pct,
             io_parse: self.io_parse.snapshot(denom_ns),
             book_rebuild: self.book_rebuild.snapshot(denom_ns),
             tick_ctx_marshal: self.tick_ctx_marshal.snapshot(denom_ns),
@@ -360,7 +364,7 @@ impl BacktestProfiler {
             output_convert: self.output_convert.snapshot(denom_ns),
             sim_match_risk_exits: self.sim_match_risk_exits.snapshot(denom_ns),
             ledger_events_drain: self.ledger_events_drain.snapshot(denom_ns),
-            unattributed_ms: sum_worker_cpu_ns.saturating_sub(accounted_ns) as f64 / 1_000_000.0,
+            unattributed_ms: sum_worker_wall_ns.saturating_sub(accounted_ns) as f64 / 1_000_000.0,
             lua_on_book_calls: self.lua_on_book_calls,
             lua_on_book_ms: self.lua_on_book_ns as f64 / 1_000_000.0,
         }

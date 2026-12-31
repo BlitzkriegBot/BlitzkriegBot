@@ -1,8 +1,9 @@
-//! Native Rust dual-track implementations for the 3 verified orthogonal 5m
+//! Native Rust dual-track implementations for the 4 verified orthogonal 5m
 //! expansion strategies:
 //! - `late_lockin_5m_taker`
 //! - `btc_lead_alt_catchup_5m_taker`
 //! - `eth_major_lag_5m_maker`
+//! - `mid_bs_discount_5m_maker`
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -19,6 +20,7 @@ pub enum ExpansionKind {
     LateLockinTaker,
     BtcLeadAltCatchupTaker,
     EthMajorLagMaker,
+    MidBsDiscountMaker,
 }
 
 impl ExpansionKind {
@@ -27,11 +29,12 @@ impl ExpansionKind {
             Self::LateLockinTaker => "late-lockin-5m-taker",
             Self::BtcLeadAltCatchupTaker => "btc-lead-alt-catchup-5m-taker",
             Self::EthMajorLagMaker => "eth-major-lag-5m-maker",
+            Self::MidBsDiscountMaker => "mid-bs-discount-5m-maker",
         }
     }
 
     fn is_maker(self) -> bool {
-        matches!(self, Self::EthMajorLagMaker)
+        matches!(self, Self::EthMajorLagMaker | Self::MidBsDiscountMaker)
     }
 
     fn exclude_btc(self) -> bool {
@@ -51,6 +54,7 @@ impl ExpansionKind {
             Self::LateLockinTaker => "ALL",
             Self::BtcLeadAltCatchupTaker => "ETH,SOL,XRP,DOGE,BNB,HYPE",
             Self::EthMajorLagMaker => "ETH,BTC,BNB",
+            Self::MidBsDiscountMaker => "BTC,ETH,SOL,XRP,DOGE,BNB",
         }
     }
 
@@ -121,6 +125,28 @@ impl ExpansionKind {
                 td_rev_bps: -6.0,
                 td_r15_bps: -10.0,
                 td_btc_rev_bps: -6.0,
+            },
+            Self::MidBsDiscountMaker => ExpansionDefaults {
+                min_tl: 120,
+                max_tl: 280,
+                min_sop: 6.0,
+                btc_align_bps: 2.0,
+                min_btc_sop: 0.0,
+                min_btc_r15: -100.0,
+                min_r15: 0.0,
+                min_r30: -100.0,
+                min_r5: -100.0,
+                px_min: 0.48,
+                px_max: 0.65,
+                max_spread: 0.04,
+                max_tok_mad: 0.025,
+                min_bs_edge: 0.05,
+                taker_slip_ticks: 0,
+                retry_cd: 3500,
+                td_min_tl: 240,
+                td_rev_bps: -4.0,
+                td_r15_bps: -8.0,
+                td_btc_rev_bps: -4.0,
             },
         }
     }

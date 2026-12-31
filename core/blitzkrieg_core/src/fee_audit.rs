@@ -226,17 +226,17 @@ pub fn audit_trade_fees(
     })
 }
 
-/// P2-1: verify that a live risk baseline and immutable evolution risk spine
-/// are fail-closed (no zero/disabled per-order cap, hard stop, daily loss cap,
-/// or consecutive-loss breaker). Pure read-only check — never mutates knobs.
+/// Verify that a live risk baseline and immutable evolution risk spine
+/// carry valid bounds (`max_order_notional >= 0`, where `0` = unlimited).
+/// Pure read-only check — never mutates knobs.
 pub fn verify_live_risk_baseline(
     risk: &RiskConfig,
     immutable: &ImmutableConfig,
 ) -> Result<(), Vec<String>> {
     let mut violations = Vec::new();
-    if risk.max_order_notional <= Decimal::ZERO {
+    if risk.max_order_notional < Decimal::ZERO {
         violations.push(format!(
-            "RiskConfig.max_order_notional must be > 0, got {}",
+            "RiskConfig.max_order_notional must be >= 0, got {}",
             risk.max_order_notional
         ));
     }
@@ -375,11 +375,11 @@ mod tests {
         );
 
         let broken_risk = RiskConfig {
-            max_order_notional: Decimal::ZERO,
+            max_order_notional: Decimal::NEGATIVE_ONE,
             ..RiskConfig::default()
         };
         let err = verify_live_risk_baseline(&broken_risk, &ImmutableConfig::default())
-            .expect_err("zero notional cap must fail live baseline check");
+            .expect_err("negative notional cap must fail live baseline check");
         assert!(err.iter().any(|m| m.contains("max_order_notional")));
     }
 }

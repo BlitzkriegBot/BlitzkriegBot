@@ -885,13 +885,22 @@ impl PositionManager {
                             min_tranche,
                         ) {
                             self.tiered_tp_done.insert(pos.id.clone(), step.tier);
-                            if let Some(offset_pct) = step.stop_floor_offset_pct {
+                            // Queue the ratcheted stop floor as pending until a profitable
+                            // partial exit fill actually executes in `apply_exit_fill`.
+                            // Also skip arming a Taker breakeven floor for high-probability
+                            // (`>= 0.80`) hold-to-settlement positions so brief pullbacks
+                            // back to entry never force a Taker dump on a winning round.
+                            let high_prob_holder =
+                                holder && pos.entry_price >= rust_decimal_macros::dec!(0.80);
+                            if !high_prob_holder
+                                && let Some(offset_pct) = step.stop_floor_offset_pct
+                            {
                                 let new_floor = crate::exit_policy::stop_floor_price(
                                     pos.entry_price,
                                     offset_pct,
                                 );
                                 let floor_entry = self
-                                    .tiered_stop_floor
+                                    .tiered_stop_floor_pending
                                     .entry(pos.id.clone())
                                     .or_insert(Decimal::ZERO);
                                 if new_floor > *floor_entry {
@@ -907,7 +916,7 @@ impl PositionManager {
                                 bid = %exit_price,
                                 close_shares = %tranche,
                                 remaining_shares = %(pos.shares - tranche),
-                                stop_floor = ?self.tiered_stop_floor.get(&pos.id),
+                                pending_stop_floor = ?self.tiered_stop_floor_pending.get(&pos.id),
                                 "position-size-scaled partial take-profit triggered"
                             );
                             out.push(ExitRequest {
@@ -926,14 +935,15 @@ impl PositionManager {
                 //    2 tiers, Heavy = 3 tiers, SuperHeavy = 4 tiers, with
                 //    collective-drawdown acceleration). Small positions keep
                 //    existing mid-band partial-stop behavior only when enabled.
-                let use_scaled_sl =
-                    scale_enabled && eff_scale_tier != crate::exit_policy::PositionScaleTier::Small;
-                let use_legacy_partial_sl = !use_scaled_sl
-                    && pos_cfg.partial_stop_enabled
-                    && crate::exit_policy::partial_stop_allowed_for_entry(
-                        pos.entry_price,
-                        &pos.strategy,
-                    );
+                let partial_stop_allowed = crate::exit_policy::partial_stop_allowed_for_entry(
+                    pos.entry_price,
+                    &pos.strategy,
+                );
+                let use_scaled_sl = scale_enabled
+                    && partial_stop_allowed
+                    && eff_scale_tier != crate::exit_policy::PositionScaleTier::Small;
+                let use_legacy_partial_sl =
+                    !use_scaled_sl && pos_cfg.partial_stop_enabled && partial_stop_allowed;
                 if !tiered_emitted
                     && pos_cfg.partial_stop_enabled
                     && (use_scaled_sl || use_legacy_partial_sl)
@@ -1651,6 +1661,186 @@ mod heavy_position_stop_tests {
             med,
             dec!(24.00),
             "partial Merge micro-legs and smaller open opposite-leg hedges must not poison median notional"
+        );
+    }
+
+    #[test]
+    fn tiered_scaled_sl_skips_high_price_entries_across_medium_and_heavy_tiers() {
+        let mut pm = PositionManager::new(PositionConfig {
+            exit: ExitConfig {
+                holder_stop_pct: dec!(60),
+                floor_stop_price: Decimal::ZERO,
+                exit_grace_sec: 5,
+                partial_stop_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        pm.set_holder_stop_overrides([("holder".into(), dec!(60))].into_iter().collect());
+
+        // Medium/Heavy-sized high-price entries ($35.20 @ 0.80, $36.12 @ 0.86)
+        // must never trigger tiered partial stop-loss on normal drawdowns.
+        let pos_80 = open_holder(&mut pm, "BTC", dec!(0.80), dec!(44), 0);
+        let pos_86 = open_holder(&mut pm, "ETH", dec!(0.86), dec!(42), 0);
+
+        // -21.25% on 0.80 (bid 0.63) and -9.3% on 0.86 (bid 0.78): must hold.
+        let r1 = pm.check_exits(
+            &|tok| {
+                if tok == pos_80.token_id {
+                    Some(book_for(tok, dec!(0.63), dec!(0.65), 20_000))
+                } else {
+                    Some(book_for(tok, dec!(0.78), dec!(0.80), 20_000))
+                }
+            },
+            20_000,
+        );
+        assert!(
+            r1.is_empty(),
+            "high-price entries must skip scaled partial SL: {r1:?}"
+        );
+        assert!(!pm.has_partial_stop_fired(&pos_80.id));
+        assert!(!pm.has_partial_stop_fired(&pos_86.id));
+
+        // -23.3% on 0.86 (bid 0.66): still must hold without partial trim.
+        let r2 = pm.check_exits(
+            &|tok| {
+                if tok == pos_80.token_id {
+                    Some(book_for(tok, dec!(0.63), dec!(0.65), 30_000))
+                } else {
+                    Some(book_for(tok, dec!(0.66), dec!(0.68), 30_000))
+                }
+            },
+            30_000,
+        );
+        assert!(
+            r2.is_empty(),
+            "0.86 entry must not partial-stop at -23.3%: {r2:?}"
+        );
+        assert!(!pm.has_partial_stop_fired(&pos_86.id));
+
+        // Full 60% stop on 0.80 (bid 0.31) still closes atomically.
+        let r3 = pm.check_exits(
+            &|tok| {
+                if tok == pos_80.token_id {
+                    Some(book_for(tok, dec!(0.31), dec!(0.33), 40_000))
+                } else {
+                    Some(book_for(tok, dec!(0.66), dec!(0.68), 40_000))
+                }
+            },
+            40_000,
+        );
+        assert_eq!(r3.len(), 1);
+        assert_eq!(r3[0].position_id, pos_80.id);
+        assert_eq!(r3[0].reason, ExitReason::StopLoss);
+        assert_eq!(r3[0].close_shares, None);
+    }
+
+    #[test]
+    fn tiered_stop_floor_waits_for_profitable_partial_tp_fill_before_arming() {
+        let mut pm = PositionManager::new(PositionConfig {
+            exit: ExitConfig {
+                holder_stop_pct: dec!(60),
+                floor_stop_price: Decimal::ZERO,
+                exit_grace_sec: 5,
+                trailing_enabled: false,
+                partial_stop_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        pm.set_holder_stop_overrides([("holder".into(), dec!(60))].into_iter().collect());
+
+        // Mid-band Medium position: 50 shares @ 0.60 ($30.00).
+        // Medium TP1 requires >= 55% upside (0.60 + 0.22 = 0.82) and queues a 0% breakeven floor.
+        let pos = open_holder(&mut pm, "SOL", dec!(0.60), dec!(50), 0);
+
+        let tp_reqs = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.83), dec!(0.85), 20_000)),
+            20_000,
+        );
+        assert_eq!(tp_reqs.len(), 1);
+        assert_eq!(tp_reqs[0].reason, ExitReason::TakeProfit);
+        assert!(tp_reqs[0].use_maker);
+        let tranche = tp_reqs[0].close_shares.expect("partial TP tranche");
+        assert_eq!(tranche, dec!(20));
+
+        // If the Maker TP order is rejected/unfilled and price pulls back to entry (0.60),
+        // BreakevenLock must NOT fire because no profitable partial fill executed.
+        let unfilled_pullback = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.60), dec!(0.62), 25_000)),
+            25_000,
+        );
+        assert!(
+            unfilled_pullback.is_empty(),
+            "unfilled Maker TP must not arm phantom BreakevenLock: {unfilled_pullback:?}"
+        );
+
+        // Once the profitable partial TP fill executes, the pending floor promotes
+        // and a pullback to 0.60 fires BreakevenLock for the remaining shares.
+        pm.apply_exit_fill(
+            &pos.id,
+            tranche,
+            dec!(0.83),
+            Decimal::ZERO,
+            OrderRole::Maker,
+            Decimal::ZERO,
+        )
+        .unwrap();
+        let armed_pullback = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.60), dec!(0.62), 30_000)),
+            30_000,
+        );
+        assert_eq!(armed_pullback.len(), 1);
+        assert_eq!(armed_pullback[0].reason, ExitReason::BreakevenLock);
+        assert!(!armed_pullback[0].use_maker);
+        assert_eq!(armed_pullback[0].close_shares, None);
+    }
+
+    #[test]
+    fn high_price_holder_never_arms_tiered_breakeven_lock_even_after_partial_tp_fill() {
+        let mut pm = PositionManager::new(PositionConfig {
+            exit: ExitConfig {
+                holder_stop_pct: dec!(60),
+                floor_stop_price: Decimal::ZERO,
+                exit_grace_sec: 5,
+                trailing_enabled: false,
+                partial_stop_enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        pm.set_holder_stop_overrides([("holder".into(), dec!(60))].into_iter().collect());
+
+        // High-price Medium holder: 43 shares @ 0.84 ($36.12).
+        // Medium TP1 triggers at 0.93 (+56.25% upside, +$0.09 gain).
+        let pos = open_holder(&mut pm, "BTC", dec!(0.84), dec!(43), 0);
+
+        let tp_reqs = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.93), dec!(0.95), 20_000)),
+            20_000,
+        );
+        assert_eq!(tp_reqs.len(), 1);
+        assert_eq!(tp_reqs[0].reason, ExitReason::TakeProfit);
+        let tranche = tp_reqs[0].close_shares.expect("partial TP tranche");
+
+        // Even after the Maker partial TP fills profitably, a pullback to 0.84
+        // must NOT trigger a Taker BreakevenLock dump on a >= 0.80 holder.
+        pm.apply_exit_fill(
+            &pos.id,
+            tranche,
+            dec!(0.93),
+            Decimal::ZERO,
+            OrderRole::Maker,
+            Decimal::ZERO,
+        )
+        .unwrap();
+        let pullback = pm.check_exits(
+            &|tok| Some(book_for(tok, dec!(0.84), dec!(0.86), 30_000)),
+            30_000,
+        );
+        assert!(
+            pullback.is_empty(),
+            "high-price holder must not arm Taker BreakevenLock after partial TP: {pullback:?}"
         );
     }
 }

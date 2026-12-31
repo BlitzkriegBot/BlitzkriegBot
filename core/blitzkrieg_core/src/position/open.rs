@@ -188,7 +188,21 @@ impl PositionManager {
         if pos.shares == Decimal::ZERO {
             pos.cost_usd = Decimal::ZERO;
         }
-        Some(pos.shares)
+        let entry_price = pos.entry_price;
+        let remaining = pos.shares;
+        if shares > Decimal::ZERO
+            && price > entry_price
+            && let Some(pending_floor) = self.tiered_stop_floor_pending.remove(position_id)
+        {
+            let floor_entry = self
+                .tiered_stop_floor
+                .entry(position_id.to_string())
+                .or_insert(Decimal::ZERO);
+            if pending_floor > *floor_entry {
+                *floor_entry = pending_floor;
+            }
+        }
+        Some(remaining)
     }
 
     /// Drop an open position that never really existed (a fully rolled-back

@@ -15,6 +15,30 @@ use crate::strategies::{EngineStrategy, GateExemptions, StrategyCtx, StrategyExi
 
 // ── elevated_vol_breakout_maker ──────────────────────────────────────────────
 
+struct ElevatedVolParams {
+    min_px: f64,
+    max_px: f64,
+    min_tl: i64,
+    max_tl: i64,
+    max_spread: f64,
+    min_ask_depth: f64,
+    max_entries: i64,
+}
+
+impl ElevatedVolParams {
+    fn from_bag(p: &ParamBag) -> Self {
+        Self {
+            min_px: p.num("min_px", 0.80),
+            max_px: p.num("max_px", 0.88),
+            min_tl: p.int_floor("min_time_left", 60),
+            max_tl: p.int_floor("max_time_left", 230),
+            max_spread: p.num("max_spread", 0.045),
+            min_ask_depth: p.num("min_ask_depth", 200.0),
+            max_entries: p.int_floor("max_entries_per_round", 1),
+        }
+    }
+}
+
 pub struct NativeElevatedVolBreakoutMaker {
     name: String,
     account_id: String,
@@ -24,6 +48,7 @@ pub struct NativeElevatedVolBreakoutMaker {
     trailing_exit: Option<bool>,
     gate_exemptions: GateExemptions,
     params: ParamBag,
+    cached_params: ElevatedVolParams,
     spot_feed: SpotFeed,
     spot_hist: SpotHistory,
     mid_hist: TokMidHistory,
@@ -47,8 +72,10 @@ impl NativeElevatedVolBreakoutMaker {
         gate_exemptions: GateExemptions,
         defaults: HashMap<String, String>,
         string_names: Vec<String>,
+        knob_specs: Vec<strategy_logic::params::KnobSpec>,
     ) -> Self {
-        let params = ParamBag::new(defaults, string_names);
+        let params = ParamBag::new(defaults, string_names).with_knob_specs(knob_specs);
+        let cached_params = ElevatedVolParams::from_bag(&params);
         let default_csv = params.str_or("assets", "ALL").to_string();
         let cached_filter = AssetFilter::from_csv(&default_csv, false);
         Self {
@@ -60,6 +87,7 @@ impl NativeElevatedVolBreakoutMaker {
             trailing_exit,
             gate_exemptions,
             params,
+            cached_params,
             spot_feed: SpotFeed::default(),
             spot_hist: SpotHistory::default(),
             mid_hist: TokMidHistory::default(),
@@ -97,6 +125,10 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
 
     fn needs_on_book(&self) -> bool {
         true
+    }
+
+    fn needs_on_spot(&self) -> bool {
+        false
     }
 
     fn needs_full_on_book_snapshot(&self) -> bool {
@@ -187,6 +219,10 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
         self.params.string_tunable_names()
     }
 
+    fn evolvable_knobs(&self) -> Vec<strategy_logic::params::KnobSpec> {
+        self.params.evolvable_knobs()
+    }
+
     fn instance_account(&self) -> String {
         self.account_id.clone()
     }
@@ -194,38 +230,44 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
     fn find_candidates(&mut self, ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
         let now_ms = ctx.now_ms();
         self.reset_slot(ctx.round_slot());
-        self.params.sync();
-        let csv = self.params.str_or("assets", "ALL");
-        if csv != self.cached_assets_csv {
-            self.cached_assets_csv = csv.to_string();
-            self.cached_filter = AssetFilter::from_csv(&self.cached_assets_csv, false);
+        if self.params.sync() {
+            self.cached_params = ElevatedVolParams::from_bag(&self.params);
+            let csv = self.params.str_or("assets", "ALL");
+            if csv != self.cached_assets_csv {
+                self.cached_assets_csv = csv.to_string();
+                self.cached_filter = AssetFilter::from_csv(&self.cached_assets_csv, false);
+            }
         }
         if now_ms <= 0 {
             return Vec::new();
         }
-        let min_px = self.params.num("min_px", 0.80);
-        let max_px = self.params.num("max_px", 0.88);
-        let min_tl = self.params.int_floor("min_time_left", 60);
-        let max_tl = self.params.int_floor("max_time_left", 230);
-        let max_spread = self.params.num("max_spread", 0.045);
-        let min_ask_depth = self.params.num("min_ask_depth", 200.0);
-        let max_entries = self.params.int_floor("max_entries_per_round", 1);
+        let min_px = self.cached_params.min_px;
+        let max_px = self.cached_params.max_px;
+        let min_tl = self.cached_params.min_tl;
+        let max_tl = self.cached_params.max_tl;
+        let max_spread = self.cached_params.max_spread;
+        let min_ask_depth = self.cached_params.min_ask_depth;
+        let max_entries = self.cached_params.max_entries;
 
+        let feed = ctx.spot_feed().unwrap_or(&self.spot_feed);
         let markets = ctx.markets();
         let ret = SpotRetention::AgeNoUpdateTail {
             min_dt_ms: 1000,
             cutoff_ms: 65_000,
         };
         let mut btc_sp: Option<f64> = None;
-        for m in markets {
-            if let Some(sp) = self.spot_feed.read_raw_or_base(&m.asset, now_ms) {
+        for (mi, m) in markets.iter().enumerate() {
+            if let Some(sp) = feed.read_raw_or_base(&m.asset, now_ms) {
                 self.spot_hist.record(&m.asset, sp, now_ms, ret);
                 if m.asset == "BTC" {
                     btc_sp = Some(sp);
                 }
             }
-            for tok in [&m.up_token_id, &m.down_token_id] {
-                if let Some(b) = fresh_book_summary(ctx, tok)
+            for (is_up, tok) in [
+                (true, m.up_token_id.as_str()),
+                (false, m.down_token_id.as_str()),
+            ] {
+                if let Some(b) = fresh_market_book_summary(ctx, mi, is_up, tok)
                     && b.fresh
                     && b.mid > 0.0
                 {
@@ -244,7 +286,7 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
             } else {
                 holdings.iter().map(|h| h.token_id.as_str()).collect()
             };
-            for m in markets {
+            for (mi, m) in markets.iter().enumerate() {
                 let cid = m.condition_id.as_str();
                 let used = self.round_entries.get(cid).copied().unwrap_or(0);
                 if !self.cached_filter.allows(&m.asset)
@@ -255,12 +297,14 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
                 {
                     continue;
                 }
-                let sp = self.spot_feed.read_raw_or_base(&m.asset, now_ms);
+                let sp = feed.read_raw_or_base(&m.asset, now_ms);
                 for (tok, is_up, ds) in [
                     (m.up_token_id.as_str(), true, 1.0),
                     (m.down_token_id.as_str(), false, -1.0),
                 ] {
-                    let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                    let Some(b) =
+                        fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                    else {
                         bump(&mut self.rejects, "book_stale");
                         continue;
                     };
@@ -330,7 +374,7 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
                 let Some((asset, ds)) = holding_asset_dir(h, markets) else {
                     continue;
                 };
-                let Some(sp) = self.spot_feed.read_raw_or_base(asset, now_ms) else {
+                let Some(sp) = feed.read_raw_or_base(asset, now_ms) else {
                     continue;
                 };
                 let Some(&op) = self.spot_hist.open.get(asset) else {
@@ -349,6 +393,38 @@ impl EngineStrategy for NativeElevatedVolBreakoutMaker {
 
 // ── mined_panic_flight_winner_g1_1 ───────────────────────────────────────────
 
+struct MinedPanicParams {
+    min_px: Decimal,
+    max_px: Decimal,
+    min_tl: i64,
+    max_tl: i64,
+    max_spread: Decimal,
+    min_ask_depth: Decimal,
+    min_sop: Decimal,
+    alt_sop_scale: Decimal,
+    btc_align_bps: Decimal,
+    retry_cd: i64,
+    max_att: i64,
+}
+
+impl MinedPanicParams {
+    fn from_bag(p: &ParamBag) -> Self {
+        Self {
+            min_px: p.dec("min_px", Decimal::new(78, 2)),
+            max_px: p.dec("max_px", Decimal::new(85, 2)),
+            min_tl: p.int_floor("min_time_left", 30),
+            max_tl: p.int_floor("max_time_left", 240),
+            max_spread: p.dec("max_spread", Decimal::new(45, 3)),
+            min_ask_depth: p.dec("min_ask_depth", Decimal::from(200)),
+            min_sop: p.dec("min_spot_open_bps", Decimal::from(22)),
+            alt_sop_scale: p.dec("alt_sop_scale", Decimal::new(15, 1)),
+            btc_align_bps: p.dec("btc_align_bps", Decimal::from(6)),
+            retry_cd: p.int_floor("retry_cooldown_ms", 4000),
+            max_att: p.int_floor("max_round_attempts", 3),
+        }
+    }
+}
+
 pub struct NativeMinedPanicFlightWinner {
     name: String,
     account_id: String,
@@ -358,6 +434,7 @@ pub struct NativeMinedPanicFlightWinner {
     trailing_exit: Option<bool>,
     gate_exemptions: GateExemptions,
     params: ParamBag,
+    cached_params: MinedPanicParams,
     spot_feed: SpotFeed,
     open_spot: HashMap<String, Decimal>,
     round: RoundState,
@@ -379,8 +456,10 @@ impl NativeMinedPanicFlightWinner {
         gate_exemptions: GateExemptions,
         defaults: HashMap<String, String>,
         string_names: Vec<String>,
+        knob_specs: Vec<strategy_logic::params::KnobSpec>,
     ) -> Self {
-        let params = ParamBag::new(defaults, string_names);
+        let params = ParamBag::new(defaults, string_names).with_knob_specs(knob_specs);
+        let cached_params = MinedPanicParams::from_bag(&params);
         let default_csv = params.str_or("assets", "ALL").to_string();
         let cached_filter = AssetFilter::from_csv(&default_csv, false);
         Self {
@@ -392,6 +471,7 @@ impl NativeMinedPanicFlightWinner {
             trailing_exit,
             gate_exemptions,
             params,
+            cached_params,
             spot_feed: SpotFeed::default(),
             open_spot: HashMap::new(),
             round: RoundState::default(),
@@ -439,6 +519,10 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
     }
 
     fn needs_on_book(&self) -> bool {
+        false
+    }
+
+    fn needs_on_spot(&self) -> bool {
         false
     }
 
@@ -509,6 +593,10 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
         self.params.string_tunable_names()
     }
 
+    fn evolvable_knobs(&self) -> Vec<strategy_logic::params::KnobSpec> {
+        self.params.evolvable_knobs()
+    }
+
     fn instance_account(&self) -> String {
         self.account_id.clone()
     }
@@ -517,11 +605,13 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
         let now_ms = ctx.now_ms();
         let slot = ctx.round_slot();
         self.reset_slot(slot);
-        self.params.sync();
-        let csv = self.params.str_or("assets", "ALL");
-        if csv != self.cached_assets_csv {
-            self.cached_assets_csv = csv.to_string();
-            self.cached_filter = AssetFilter::from_csv(&self.cached_assets_csv, false);
+        if self.params.sync() {
+            self.cached_params = MinedPanicParams::from_bag(&self.params);
+            let csv = self.params.str_or("assets", "ALL");
+            if csv != self.cached_assets_csv {
+                self.cached_assets_csv = csv.to_string();
+                self.cached_filter = AssetFilter::from_csv(&self.cached_assets_csv, false);
+            }
         }
         if now_ms <= 0 {
             return Vec::new();
@@ -533,19 +623,20 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
             self.round.filled_cond.insert(h.condition_id.clone());
         }
 
-        let min_px = self.params.dec("min_px", Decimal::new(78, 2));
-        let max_px = self.params.dec("max_px", Decimal::new(85, 2));
-        let min_tl = self.params.int_floor("min_time_left", 30);
-        let max_tl = self.params.int_floor("max_time_left", 240);
-        let max_spread = self.params.dec("max_spread", Decimal::new(45, 3));
-        let min_ask_depth = self.params.dec("min_ask_depth", Decimal::from(200));
-        let min_sop = self.params.dec("min_spot_open_bps", Decimal::from(22));
-        let alt_sop_scale = self.params.dec("alt_sop_scale", Decimal::new(15, 1));
-        let btc_align_bps = self.params.dec("btc_align_bps", Decimal::from(6));
-        let retry_cd = self.params.int_floor("retry_cooldown_ms", 4000);
-        let max_att = self.params.int_floor("max_round_attempts", 3);
+        let min_px = self.cached_params.min_px;
+        let max_px = self.cached_params.max_px;
+        let min_tl = self.cached_params.min_tl;
+        let max_tl = self.cached_params.max_tl;
+        let max_spread = self.cached_params.max_spread;
+        let min_ask_depth = self.cached_params.min_ask_depth;
+        let min_sop = self.cached_params.min_sop;
+        let alt_sop_scale = self.cached_params.alt_sop_scale;
+        let btc_align_bps = self.cached_params.btc_align_bps;
+        let retry_cd = self.cached_params.retry_cd;
+        let max_att = self.cached_params.max_att;
 
-        let btc_now = self.spot_feed.read_raw_or_base_dec("BTC", now_ms);
+        let feed = ctx.spot_feed().unwrap_or(&self.spot_feed);
+        let btc_now = feed.read_raw_or_base_dec("BTC", now_ms);
         if let Some(btc_sp) = btc_now
             && !self.open_spot.contains_key("BTC")
         {
@@ -553,7 +644,7 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
         }
         for m in markets {
             let sym = asset_upper_cow(&m.asset);
-            if let Some(sp) = self.spot_feed.read_raw_or_base_dec(sym.as_ref(), now_ms)
+            if let Some(sp) = feed.read_raw_or_base_dec(sym.as_ref(), now_ms)
                 && !self.open_spot.contains_key(sym.as_ref())
             {
                 self.open_spot.insert(sym.into_owned(), sp);
@@ -567,7 +658,7 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
         let max_clamp = Decimal::new(99, 2);
 
         let mut out = Vec::new();
-        for m in markets {
+        for (mi, m) in markets.iter().enumerate() {
             let asset = asset_upper_cow(&m.asset);
             let cid = m.condition_id.as_str();
             if !self.cached_filter.allows(asset.as_ref())
@@ -578,7 +669,7 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
                 continue;
             }
             let (Some(sp), Some(&osp)) = (
-                self.spot_feed.read_raw_or_base_dec(asset.as_ref(), now_ms),
+                feed.read_raw_or_base_dec(asset.as_ref(), now_ms),
                 self.open_spot.get(asset.as_ref()),
             ) else {
                 bump(&mut self.rejects, "no_spot");
@@ -606,7 +697,8 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
                 (m.up_token_id.as_str(), true),
                 (m.down_token_id.as_str(), false),
             ] {
-                let Some(b) = fresh_book_summary(ctx, tok).filter(|x| x.fresh) else {
+                let Some(b) = fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
+                else {
                     bump(&mut self.rejects, "book_stale");
                     continue;
                 };
@@ -681,7 +773,7 @@ impl EngineStrategy for NativeMinedPanicFlightWinner {
                 };
                 let asset = asset_upper_cow(raw_asset);
                 let is_up = ds > 0.0;
-                let Some(sp) = self.spot_feed.read_raw_or_base_dec(asset.as_ref(), now_ms) else {
+                let Some(sp) = feed.read_raw_or_base_dec(asset.as_ref(), now_ms) else {
                     continue;
                 };
                 let Some(&osp) = self.open_spot.get(asset.as_ref()) else {

@@ -335,6 +335,8 @@ pub struct HostedStrategy {
     pub is_scripted: bool,
     pub needs_on_book: bool,
     pub needs_full_on_book_snapshot: bool,
+    pub needs_on_spot: bool,
+    pub uses_arb_leg_config: bool,
     pub may_emit_breaks: bool,
     pub enabled: bool,
     /// "builtin" or "dylib:<path>" / "test".
@@ -689,6 +691,9 @@ pub struct Engine {
     >,
     /// Cached `Arc<[MarketInfo]>` keyed by `Scanner::markets_rev`.
     cached_markets_info: Option<(u64, std::sync::Arc<[blitzkrieg_strategy_api::MarketInfo]>)>,
+    /// Shared latest spot-price mirror updated once per spot tick and borrowed by
+    /// native dual-track strategies via `StrategyCtx::spot_feed()`.
+    spot_feed: crate::strategies::native_5m::common::SpotFeed,
 }
 
 /// RFC 568 阶段一：一条过了 scope 门的配对声明（engine → Core 的提交伴生

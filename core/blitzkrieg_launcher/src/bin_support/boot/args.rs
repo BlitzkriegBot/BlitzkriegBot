@@ -1078,7 +1078,7 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
         None,
         max_order_notional_cli,
         max_order_notional_env,
-        Decimal::from(100),
+        Decimal::ZERO,
     );
     let max_order_notional = max_order_notional_pick.value;
     let max_order_notional_explicit = max_order_notional_pick.is_explicit();
@@ -1147,10 +1147,8 @@ pub(crate) fn parse_args(argv: &[String], env: &EnvVars) -> Args {
                     }
                 )
             } else {
-                format!(
-                    "factory fallback ${} (applies only when an account has not configured its own cap)",
-                    max_order_notional
-                )
+                "no CLI per-order cap (default 0 = unlimited; account cap governs if configured)"
+                    .to_string()
             },
             if notional_pct.value > Decimal::ZERO {
                 format!("{}% of the account's cash equity", notional_pct.value)

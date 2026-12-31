@@ -177,8 +177,8 @@ fn risk_set_profile_is_atomic_and_survives_restart_without_default_100_shadow() 
         core.effective_risk_profile(&default_id)
             .per_order_cap_usd
             .value,
-        "100",
-        "rejected atomic profile write must leave factory default intact"
+        "0",
+        "rejected atomic profile write must leave unlimited default intact"
     );
 
     // Valid atomic update persists systemic + exit + policy and clears ghost max_budget_usd.
@@ -218,7 +218,7 @@ fn risk_set_profile_is_atomic_and_survives_restart_without_default_100_shadow() 
 
     drop(core);
 
-    // Reboot a fresh Core with default RiskConfig (max_order_notional = 100, explicit = false).
+    // Reboot a fresh Core with default RiskConfig (max_order_notional = 0, explicit = false).
     let mut restarted = two_account_core(db);
     let prof = restarted.effective_risk_profile(&default_id);
     assert_eq!(prof.per_order_cap_usd.value, "250");
@@ -250,4 +250,41 @@ fn risk_set_profile_is_atomic_and_survives_restart_without_default_100_shadow() 
     let (_oid, _status) = restarted
         .place(req, 0, now)
         .expect("$200 order must be admitted after SQLite restart with $250 cap");
+}
+
+#[test]
+fn unconfigured_core_has_no_default_100_per_order_cap() {
+    let tmp = TempDir::new("no-default-100");
+    let db = tmp.path().join("store.sqlite");
+    let default_id = default_account_id().to_string();
+    let mut core = two_account_core(db);
+
+    let prof = core.effective_risk_profile(&default_id);
+    assert_eq!(prof.per_order_cap_usd.value, "0");
+    assert_eq!(prof.per_order_cap_usd.source, "default");
+    assert!(prof.per_order_cap_usd.note.is_none());
+
+    let now = 1_000_000_000_000i64;
+    core.book_snapshot(
+        "tok-uncapped",
+        vec![(dec!(0.49), dec!(1000))],
+        vec![(dec!(0.50), dec!(1000))],
+        now,
+    );
+    let req = OrderRequest {
+        token_id: "tok-uncapped".into(),
+        condition_id: "cond-uncapped".into(),
+        side: Side::Buy,
+        mode: FillPolicy::Taker,
+        price: dec!(0.50),
+        size: dec!(400),
+        internal_key: "uncapped-200-buy".into(),
+        strategy: "ssot_test".into(),
+        asset: "BTC".into(),
+        direction: "up".into(),
+        round_slot: now / 1000 / 900,
+        account_id: default_account_id(),
+    };
+    core.place(req, 0, now)
+        .expect("$200 order must pass out of the box with no $100 factory cap");
 }

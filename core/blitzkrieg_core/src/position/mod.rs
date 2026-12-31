@@ -1152,6 +1152,10 @@ pub struct PositionManager {
     /// Protective stop-floor price ratcheted upward by completed partial
     /// take-profit tiers on medium/heavy/super-heavy positions.
     tiered_stop_floor: std::collections::HashMap<String, Decimal>,
+    /// Pending stop-floor price queued when a tiered partial TP order is
+    /// emitted; promoted to `tiered_stop_floor` only once a profitable partial
+    /// exit fill actually lands in `apply_exit_fill`.
+    tiered_stop_floor_pending: std::collections::HashMap<String, Decimal>,
     /// Per-strategy trailing-stop overrides (the strategies' own declaration,
     /// `EngineStrategy::wants_trailing_exit`): `Some(true)` banks profit even
     /// when the kernel-wide trailing is off, `Some(false)` refuses it even
@@ -1263,6 +1267,7 @@ impl PositionManager {
             partial_stop_tier_done: Default::default(),
             tiered_tp_done: Default::default(),
             tiered_stop_floor: Default::default(),
+            tiered_stop_floor_pending: Default::default(),
             trailing_overrides: Default::default(),
             holder_stop_overrides: Default::default(),
             account_equities: Default::default(),
@@ -1390,6 +1395,7 @@ impl PositionManager {
         self.partial_stop_tier_done.clear();
         self.tiered_tp_done.clear();
         self.tiered_stop_floor.clear();
+        self.tiered_stop_floor_pending.clear();
     }
 
     /// Returns `true` when multi-tier partial stop-loss or partial take-profit

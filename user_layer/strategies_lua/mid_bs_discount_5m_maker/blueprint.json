@@ -1,0 +1,90 @@
+{
+  "version": 2,
+  "name": "mid_bs_discount_5m_maker",
+  "id": "mid_bs_discount_5m_maker",
+  "description": "Mid-Band BS-Discount 5m Maker: passive maker quoting 0.48-0.58 early in 5m rounds across BTC, ETH, SOL, XRP, DOGE, and BNB when Black-Scholes fair probability exceeds quote by >= 0.05 (sop >= 6 bps, spread <= 0.04, mad <= 0.025), holding to settlement.",
+  "meta": {
+    "description": "Mid-Band BS-Discount 5m Maker: passive maker quoting 0.48-0.58 early in 5m rounds across BTC, ETH, SOL, XRP, DOGE, and BNB when Black-Scholes fair probability exceeds quote by >= 0.05 (sop >= 6 bps, spread <= 0.04, mad <= 0.025), holding to settlement.",
+    "holds_to_settlement": true,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": true
+  },
+  "nodes": [
+    {
+      "id": "c_tl_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": ">=",
+        "value": 120
+      }
+    },
+    {
+      "id": "c_tl_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.time_left_sec",
+        "op": "<=",
+        "value": 280
+      }
+    },
+    {
+      "id": "c_px_min",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": ">=",
+        "value": 0.48
+      }
+    },
+    {
+      "id": "c_px_max",
+      "type": "condition",
+      "params": {
+        "field": "tick.price",
+        "op": "<=",
+        "value": 0.58
+      }
+    },
+    {
+      "id": "gate_and",
+      "type": "logic_and",
+      "params": {}
+    },
+    {
+      "id": "act_buy",
+      "type": "action_buy",
+      "params": {
+        "budget_ratio": 0.05
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "c_tl_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_tl_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_min",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "c_px_max",
+      "to": "gate_and",
+      "when": true
+    },
+    {
+      "from": "gate_and",
+      "to": "act_buy",
+      "when": true
+    }
+  ]
+}

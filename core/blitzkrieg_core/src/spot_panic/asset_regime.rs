@@ -115,7 +115,8 @@ impl AssetSpotRegime {
         match self {
             Self::TrendClean | Self::CalmRange => 4,
             Self::VolExpansion => 3,
-            Self::ChopWhipsaw | Self::LiquidityStress => 1,
+            Self::ChopWhipsaw => 2,
+            Self::LiquidityStress => 1,
         }
     }
 }

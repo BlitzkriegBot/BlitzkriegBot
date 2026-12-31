@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "df7c26c324ff26d3c97a5e601182babea655a7943abc047b331a072734ed73bb",
   "author": "BlitzkriegBot",
-  "description": "Mid-Band Impulse 5m Taker: delay-resilient spot impulse continuation taker (px 0.80-0.90, tl 35-240s, max_tok_mad <= 0.015, net BS edge >= 0.02) with strike-anchored thesis-death exit.",
+  "description": "Mid-Band Impulse 5m Taker: delay-resilient spot impulse continuation taker (ALL assets, px 0.80-0.90, tl 30-240s, max_tok_mad <= 0.015, net BS edge >= 0.02) with strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -16,7 +16,7 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,ETH,SOL,XRP,DOGE"
+      "default": "ALL"
     },
     "min_tl": {
       "type": "int",

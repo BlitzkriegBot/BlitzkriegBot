@@ -1182,16 +1182,24 @@ mod tests {
             );
         }
 
-        // 2. Kelly sizing: on a +EV setup (price 0.42 vs fair_prob 0.50), `toxic_maker`
-        // gets strictly smaller Kelly size than `clean_maker` due to its 3c markout cost.
-        // Use 100 base shares so neither leg clips on the 5-share Live Polymarket venue floor.
+        // 2. Kelly sizing: seed ETH +10 bps above strike so fair_prob sits inside
+        // the 0.60..0.85 payoff band (well above the 0.30 Smart-Route floor and
+        // below the >0.93 tail) and price 2c below fair value so `clean_maker`
+        // has positive Kelly edge while `toxic_maker` (+3c adverse markout) has
+        // zero net edge. Base size 100 keeps both legs safely below the 80-share
+        // bid-depth cap on the 100-share test book.
         core.fair_value_engine
-            .on_raw_spot("ETH", dec!(3_000), eval_now);
+            .on_raw_spot("ETH", dec!(3_003), eval_now);
+        let est_kelly = core
+            .fair_value_engine
+            .estimate_fair_prob_for_duration("ETH", true, slot, 300, 150, eval_now)
+            .expect("fair prob estimate available for kelly check");
+        let kelly_px = (est_kelly.fair_prob - dec!(0.02)).round_dp(2);
         let mut toxic_sz = toxic_req.clone();
-        toxic_sz.price = dec!(0.42);
+        toxic_sz.price = kelly_px;
         toxic_sz.size = dec!(100);
         let mut clean_sz = clean_req.clone();
-        clean_sz.price = dec!(0.42);
+        clean_sz.price = kelly_px;
         clean_sz.size = dec!(100);
         assert!(core.apply_tiered_quant_sizing(&mut toxic_sz, "toxic_maker", 150, true, eval_now));
         assert!(core.apply_tiered_quant_sizing(&mut clean_sz, "clean_maker", 150, true, eval_now));

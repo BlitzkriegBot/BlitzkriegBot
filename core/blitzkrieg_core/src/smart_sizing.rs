@@ -158,7 +158,7 @@ pub const PERF_PRIOR_WEIGHT: usize = 6;
 
 /// Soft floor for Smart-Routed directional strategies so toxic gamma/volatile
 /// setups can compress cleanly while A+ setups deploy full conviction budget.
-pub const SMART_ROUTE_SCALE_FLOOR: Decimal = dec!(0.08);
+pub const SMART_ROUTE_SCALE_FLOOR: Decimal = dec!(0.30);
 
 /// Default floor for manual (non-Auto-Route) sizing.
 pub const MANUAL_SCALE_FLOOR: Decimal = dec!(0.15);
@@ -331,11 +331,11 @@ pub fn classify_strategy(strategy: &str) -> StrategyArchetype {
 pub fn strategy_prior_scale(archetype: StrategyArchetype) -> Decimal {
     match archetype {
         StrategyArchetype::PrimaryBreakoutTaker => Decimal::ONE,
-        StrategyArchetype::ThinBookMaker => dec!(0.45),
-        StrategyArchetype::StandardDirectional => dec!(0.80),
-        StrategyArchetype::Contrarian => dec!(0.70),
-        StrategyArchetype::DefensiveMaker => dec!(0.50),
-        StrategyArchetype::LateConfirmTaker => dec!(0.35),
+        StrategyArchetype::ThinBookMaker => dec!(0.75),
+        StrategyArchetype::StandardDirectional => dec!(0.90),
+        StrategyArchetype::Contrarian => dec!(0.85),
+        StrategyArchetype::DefensiveMaker => dec!(0.80),
+        StrategyArchetype::LateConfirmTaker => dec!(0.70),
         StrategyArchetype::Exempt => Decimal::ONE,
     }
 }
@@ -383,9 +383,9 @@ pub fn gamma_time_window_scale(
     } else if frac_bps > 6_000 {
         dec!(0.95)
     } else if frac_bps > 1_500 {
-        dec!(0.25)
+        dec!(0.70)
     } else {
-        dec!(0.45)
+        dec!(0.80)
     }
 }
 
@@ -412,8 +412,10 @@ pub fn unified_payoff_scale(archetype: StrategyArchetype, price: Decimal) -> Dec
         dec!(0.95)
     } else if price <= dec!(0.90) {
         Decimal::ONE
+    } else if price <= dec!(0.93) {
+        dec!(0.75)
     } else {
-        dec!(0.40)
+        dec!(0.50)
     }
 }
 
@@ -432,9 +434,9 @@ pub fn token_regime_scale(
             if remaining_round_bps(time_left_sec, round_duration_sec)
                 .is_some_and(|bps| (4_000..=6_000).contains(&bps))
             {
-                dec!(0.55)
+                dec!(0.80)
             } else {
-                dec!(0.25)
+                dec!(0.65)
             }
         }
         _ => Decimal::ONE,
@@ -443,10 +445,10 @@ pub fn token_regime_scale(
 
 /// Pillar 4b: Spot whipsaw & short-horizon realized volatility scale.
 pub fn turbulence_scale(whipsaw_flips: u32, asset_vol_180s_bps: f64) -> Decimal {
-    if whipsaw_flips >= 2 || asset_vol_180s_bps >= 30.0 {
-        dec!(0.45)
-    } else if whipsaw_flips == 1 || asset_vol_180s_bps >= 22.0 {
-        dec!(0.75)
+    if whipsaw_flips >= 2 || asset_vol_180s_bps >= 35.0 {
+        dec!(0.65)
+    } else if whipsaw_flips == 1 || asset_vol_180s_bps >= 25.0 {
+        dec!(0.85)
     } else {
         Decimal::ONE
     }
@@ -521,12 +523,12 @@ pub fn smooth_kelly_scale(
     }
     if raw <= Decimal::ZERO {
         if clean_calm_window {
-            dec!(0.95)
+            dec!(0.85)
         } else {
-            dec!(0.60)
+            dec!(0.80)
         }
     } else if raw < Decimal::ONE {
-        (dec!(0.85) + dec!(0.15) * raw).round_dp(4)
+        (dec!(0.90) + dec!(0.10) * raw).round_dp(4)
     } else {
         raw.min(dec!(1.15)).round_dp(4)
     }
@@ -944,7 +946,7 @@ mod tests {
             "expected high conviction size near ceiling, got {golden_sh}"
         );
 
-        // Same setup inside the 45-120s gamma cliff compresses to <= 25% of ceiling.
+        // Same setup inside the 46-119s window compresses to 70% of ceiling.
         let gamma_cliff = clean_smart_input("early_impulse_5m_taker", dec!(0.86), dec!(116), 90);
         let SmartSizingDecision::Admit {
             adjusted_shares: cliff_sh,
@@ -953,12 +955,12 @@ mod tests {
         else {
             panic!("gamma cliff setup should downsize rather than skip without severe throttle");
         };
-        assert_eq!(cb.time_window_scale, dec!(0.25));
+        assert_eq!(cb.time_window_scale, dec!(0.70));
         assert!(
-            cliff_sh <= dec!(29),
-            "gamma-cliff setup must compress <= 29 shares, got {cliff_sh}"
+            cliff_sh <= dec!(82),
+            "late-mid setup must compress <= 82 shares, got {cliff_sh}"
         );
-        assert!(golden_sh >= cliff_sh * Decimal::from(3));
+        assert!(golden_sh > cliff_sh);
     }
 
     #[test]
@@ -982,10 +984,10 @@ mod tests {
         else {
             panic!("volatile setup should downsize");
         };
-        assert_eq!(vb.token_regime_scale, dec!(0.25));
+        assert_eq!(vb.token_regime_scale, dec!(0.65));
         assert!(
-            vol_sh <= calm_sh / Decimal::from(3),
-            "volatile early breakout ({vol_sh}) must be <= 1/3 of calm range breakout ({calm_sh})"
+            vol_sh < calm_sh,
+            "volatile early breakout ({vol_sh}) must compress below calm range breakout ({calm_sh})"
         );
     }
 
@@ -1021,8 +1023,8 @@ mod tests {
             "mid-round contrarian should keep meaningful allocation, got {mid_sh}"
         );
         assert!(
-            early_sh <= dec!(25) && late_sh <= dec!(25),
-            "early ({early_sh}) and late ({late_sh}) contrarian must compress sharply"
+            early_sh <= dec!(60) && late_sh <= dec!(60),
+            "early ({early_sh}) and late ({late_sh}) contrarian must compress to Smart-Route floor"
         );
     }
 
@@ -1061,11 +1063,11 @@ mod tests {
             panic!("late_confirm should downsize");
         };
         assert!(
-            lcb.combined_scale <= dec!(0.10),
-            "late_confirm scale must stay <= 0.10, got {}",
+            lcb.combined_scale <= dec!(0.50),
+            "late_confirm scale must stay <= 0.50, got {}",
             lcb.combined_scale
         );
-        assert!(lc_sh <= dec!(12), "late_confirm must compress, got {lc_sh}");
+        assert!(lc_sh <= dec!(58), "late_confirm must compress, got {lc_sh}");
 
         let tail = clean_smart_input("btc_vol_breakout_5m_taker", dec!(0.94), dec!(105), 150);
         let SmartSizingDecision::Admit {
@@ -1073,12 +1075,12 @@ mod tests {
             breakdown: tb,
         } = compute_smart_sizing(&tail)
         else {
-            panic!("tail >0.90 should downsize");
+            panic!("tail >0.93 should downsize");
         };
-        assert_eq!(tb.payoff_scale, dec!(0.40));
+        assert_eq!(tb.payoff_scale, dec!(0.50));
         assert!(
-            tail_sh <= dec!(45),
-            "tail >0.90 must compress, got {tail_sh}"
+            tail_sh <= dec!(55),
+            "tail >0.93 must compress, got {tail_sh}"
         );
     }
 
@@ -1089,10 +1091,10 @@ mod tests {
             gamma_time_window_scale(StrategyArchetype::PrimaryBreakoutTaker, 450, 900),
             Decimal::ONE
         );
-        // 15m round (900s): 270s left = 30% remaining -> gamma cliff.
+        // 15m round (900s): 270s left = 30% remaining -> late-mid scaled window.
         assert_eq!(
             gamma_time_window_scale(StrategyArchetype::PrimaryBreakoutTaker, 270, 900),
-            dec!(0.25)
+            dec!(0.70)
         );
     }
 

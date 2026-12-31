@@ -172,7 +172,7 @@ const SMART_ROUTE_MIN_5S_RETURN_BPS: f64 = -2.0;
 const SMART_ROUTE_MIN_60S_RETURN_BPS: f64 = -15.0;
 /// Minimum bps displacement vs round open to count an asset's directional vote
 /// or a whipsaw sign flip.
-const SMART_ROUTE_SIGN_DEADBAND_BPS: f64 = 2.0;
+const SMART_ROUTE_SIGN_DEADBAND_BPS: f64 = 4.5;
 /// Maximum same-round sign flips (`>= 2 bps` across round open) permitted
 /// before non-contrarian directional opening BUYs are vetoed as whipsaw chop.
 pub const SMART_ROUTE_MAX_WHIPSAW_FLIPS: u32 = 3;
@@ -1397,15 +1397,20 @@ impl SpotPanicGuard {
     /// Effective correlated same-direction per-round position cap for `asset`
     /// under Smart Routing v3: honors `base_cap` (factory default `4`) in
     /// `Normal + TrendClean/CalmRange`, tightens to at most `3` in
-    /// `VolExpansion`/`HighVol`/`Elevated`, and clamps strictly to `1` in
-    /// `Shock`, `ChopWhipsaw`, or `LiquidityStress`.
+    /// `VolExpansion`/`HighVol`/`Elevated`, tightens to at most `2` in
+    /// `ChopWhipsaw`, and clamps strictly to `1` in `Shock` or `LiquidityStress`.
     pub fn effective_same_direction_cap(&self, asset: &str, base_cap: usize) -> usize {
         if base_cap <= 1 || !self.cfg.enabled || !self.auto_route {
             return base_cap;
         }
         let (spot_regime, vol_tier) = self.asset_regime(asset);
-        if spot_regime.is_defensive() || matches!(vol_tier, AssetVolTier::Shock) {
+        if matches!(spot_regime, AssetSpotRegime::LiquidityStress)
+            || matches!(vol_tier, AssetVolTier::Shock)
+        {
             return 1;
+        }
+        if matches!(spot_regime, AssetSpotRegime::ChopWhipsaw) {
+            return base_cap.min(spot_regime.same_direction_round_cap()).min(2);
         }
         if self.is_elevated()
             || matches!(vol_tier, AssetVolTier::HighVol)
@@ -1671,15 +1676,18 @@ impl SpotPanicGuard {
             let rise = low_1m.map_or(Decimal::ZERO, |l| pct_rise(l, cur));
             let move_1m = drop.max(rise);
             let pen = (move_1m * dec!(15)).to_f64().unwrap_or(0.0) as i32;
-            score -= pen.clamp(0, 40);
+            score -= pen.clamp(0, 30);
         }
         if self.has_any_drained {
             let drained = self
                 .bid_depths
-                .values()
-                .filter(|st| {
-                    st.drained_at_ms
-                        .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
+                .iter()
+                .filter(|(tok, st)| {
+                    !self.is_token_expiring_soon(tok, now_ms)
+                        && now_ms.saturating_sub(st.first_seen_at_ms) >= BID_DRAIN_OPEN_WARMUP_MS
+                        && st
+                            .drained_at_ms
+                            .is_some_and(|t| now_ms.saturating_sub(t) <= BID_DRAIN_WINDOW_MS)
                 })
                 .count() as i32;
             score -= (drained * 15).clamp(0, 30);
@@ -2202,8 +2210,13 @@ impl SpotPanicGuard {
         // book genuinely thin puts full-network opening routing to sleep for 10s.
         // Skip extreme dust/resolved tail tokens (<0.05 or >0.95) where MMs
         // routinely clear quotes near settlement.
-        let active_price_band =
-            best_bid <= Decimal::ZERO || (best_bid >= dec!(0.05) && best_bid <= dec!(0.95));
+        let effective_bid = if best_bid > Decimal::ZERO {
+            best_bid
+        } else {
+            entry.last_best_bid
+        };
+        let active_price_band = effective_bid <= Decimal::ZERO
+            || (effective_bid >= dec!(0.05) && effective_bid <= dec!(0.95));
         if active_price_band
             && let Some(cliff_reason) = self.liquidity_cliff.on_depth(
                 &self.cfg.high_conviction,
@@ -2217,13 +2230,20 @@ impl SpotPanicGuard {
             self.drain_pending = true;
         }
 
-        let just_drained =
-            entry.peak_depth >= min_baseline && depth <= entry.peak_depth * drain_ratio_floor;
+        let just_drained = if active_price_band {
+            entry.peak_depth >= min_baseline && depth <= entry.peak_depth * drain_ratio_floor
+        } else {
+            entry.drained_at_ms = None;
+            false
+        };
         if just_drained {
             entry.drained_at_ms = Some(now_ms);
             self.has_any_drained = true;
             self.tick_dirty = true;
-        } else if entry.peak_depth > Decimal::ZERO && depth >= entry.peak_depth * dec!(0.60) {
+        } else if active_price_band
+            && entry.peak_depth > Decimal::ZERO
+            && depth >= entry.peak_depth * dec!(0.60)
+        {
             entry.drained_at_ms = None;
         }
         if just_drained && let Some(asset_key) = self.token_assets.get(token_id).cloned() {

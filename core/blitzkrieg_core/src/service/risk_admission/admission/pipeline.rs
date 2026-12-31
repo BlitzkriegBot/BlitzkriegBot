@@ -1012,7 +1012,7 @@ impl Core {
             };
         let defensive_round_cap = (self.spot_panic_guard.is_enabled()
             && self.spot_panic_guard.auto_route_enabled()
-            && (self.spot_panic_guard.market_pattern().is_defensive() || recent_loss_streak >= 2))
+            && recent_loss_streak >= 2)
             || daily_dd_breached
             || small_account;
         let same_dir_cap = if regime_cap > 1 && defensive_round_cap {

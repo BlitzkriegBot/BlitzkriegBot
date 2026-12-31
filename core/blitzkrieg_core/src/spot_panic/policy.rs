@@ -98,8 +98,8 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
         allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.89),
-        early_tail_cap: dec!(0.85),
+        max_entry_px: dec!(0.92),
+        early_tail_cap: dec!(0.92),
         max_spread: dec!(0.08),
     },
     StrategyRouteProfile {

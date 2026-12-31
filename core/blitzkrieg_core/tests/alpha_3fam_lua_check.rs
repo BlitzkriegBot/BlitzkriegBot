@@ -338,10 +338,10 @@ fn hf_5m_orthogonal_specialists_fire_on_signal_and_honor_thesis_death() {
             "tok-btc-up",
             "up",
             220i64,
-            dec!(0.71),
-            dec!(0.72),
-            dec!(100_180.00), // +18 bps -> sop >= 10, imp >= 5
-            dec!(99_880.00),  // -12 bps -> <= -8 bps thesis death
+            dec!(0.78),
+            dec!(0.79),
+            dec!(100_180.00), // +18 bps -> sop >= 16, imp >= 4
+            dec!(99_880.00),  // -12 bps -> <= -2 bps thesis death
         ),
     ];
 
@@ -612,10 +612,10 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
         "ask 0.87 > px_max=0.84 must be blocked, got {cands_hi:?}"
     );
 
-    // 4) Valid calm persistent entry at 0.74 fires, and prompt -2.5 bps reversal triggers thesis_death_exit.
+    // 4) Valid calm persistent entry at 0.79 (inside [0.78, 0.80]) fires, and prompt -2.5 bps reversal triggers thesis_death_exit.
     let s2_t4 = exp + 97_000; // tl = 203s
     a.on_spot("BTC:RAW", dec!(100_220.00), s2_t4);
-    set_pair(&mut books, "btc", dec!(0.73), dec!(0.74), s2_t4);
+    set_pair(&mut books, "btc", dec!(0.78), dec!(0.79), s2_t4);
     feed_books(&mut a, &books, s2_t4);
     let cands_ok = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 203, s2_t4, &|t| {
         books.get(t).cloned()
@@ -633,7 +633,7 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
         token_id: "tok-btc-up".into(),
         direction: "up".into(),
         shares: "10".into(),
-        entry_price: "0.74".into(),
+        entry_price: "0.79".into(),
         round_slot: slot2,
     }];
     let s2_t5 = exp + 110_000; // tl = 190s
@@ -805,7 +805,7 @@ fn thin_book_spread_5m_maker_blocks_whipsaw_falling_and_high_price_books() {
         "expected prompt thesis_death_exit at -5 bps (<= -4.0), got {exits:?}"
     );
 
-    // 3) Fresh calm round at 0.89/0.91 (qpx = 0.90 > px_max = 0.89) must be blocked.
+    // 3) Fresh calm round at 0.92/0.94 (qpx = 0.93 > px_max = 0.92) must be blocked.
     let slot3 = SLOT + 2;
     let exp3 = exp2 + 300_000;
     let markets3 = vec![make_market("BTC", exp3), make_market("BNB", exp3)];
@@ -816,7 +816,7 @@ fn thin_book_spread_5m_maker_blocks_whipsaw_falling_and_high_price_books() {
         a.on_spot("BTC:RAW", dec!(100_000.00), ts);
         a.on_spot("BNB:RAW", dec!(600.00), ts);
         set_pair(&mut books, "btc", dec!(0.50), dec!(0.51), ts);
-        set_pair(&mut books, "bnb", dec!(0.89), dec!(0.91), ts);
+        set_pair(&mut books, "bnb", dec!(0.92), dec!(0.94), ts);
         feed_books(&mut a, &books, ts);
         let _ = a.find_candidates(&StrategyCtx::new(&markets3, slot3, tl, ts, &|t| {
             books.get(t).cloned()
@@ -827,7 +827,7 @@ fn thin_book_spread_5m_maker_blocks_whipsaw_falling_and_high_price_books() {
         let tl = (exp3 - ts) / 1_000;
         a.on_spot("BTC:RAW", dec!(100_020.00), ts);
         a.on_spot("BNB:RAW", dec!(600.18), ts);
-        set_pair(&mut books, "bnb", dec!(0.89), dec!(0.91), ts);
+        set_pair(&mut books, "bnb", dec!(0.92), dec!(0.94), ts);
         feed_books(&mut a, &books, ts);
         let _ = a.find_candidates(&StrategyCtx::new(&markets3, slot3, tl, ts, &|t| {
             books.get(t).cloned()
@@ -836,13 +836,13 @@ fn thin_book_spread_5m_maker_blocks_whipsaw_falling_and_high_price_books() {
     let ts_hi = exp2 + 185_000;
     a.on_spot("BTC:RAW", dec!(100_090.00), ts_hi);
     a.on_spot("BNB:RAW", dec!(600.90), ts_hi);
-    set_pair(&mut books, "bnb", dec!(0.89), dec!(0.91), ts_hi);
+    set_pair(&mut books, "bnb", dec!(0.92), dec!(0.94), ts_hi);
     feed_books(&mut a, &books, ts_hi);
     let cands_hi = a.find_candidates(&StrategyCtx::new(&markets3, slot3, 115, ts_hi, &|t| {
         books.get(t).cloned()
     }));
     assert!(
         cands_hi.is_empty(),
-        "qpx 0.90 > px_max=0.89 must be blocked even on calm book, got {cands_hi:?}"
+        "qpx 0.93 > px_max=0.92 must be blocked even on calm book, got {cands_hi:?}"
     );
 }

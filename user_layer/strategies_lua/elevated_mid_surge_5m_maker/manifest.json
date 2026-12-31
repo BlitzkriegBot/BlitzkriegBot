@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "06375e0dcff9d1da61e0d5b8ebb5a09933525b00469d5ed3b8f5a155cbe5baaf",
   "author": "BlitzkriegBot",
-  "description": "High-Volatility / Elevated Mid-Band Surge 5m Maker: 0%-fee inside-spread Maker for VolExpansion/HighVol and Macro Elevated (tl 45-245s, px 0.70-0.82, v3 >= 11 bps, sop >= 11*scale bps, r15 >= 3.5 bps, BTC aligned >= 3 bps) with -4 bps strike-anchored thesis-death exit.",
+  "description": "High-Volatility / Elevated Mid-Band Surge 5m Maker: 0%-fee inside-spread Maker for VolExpansion/HighVol and Macro Elevated (tl 45-245s, px 0.70-0.82, v3 >= 11 bps, sop >= 22*scale bps, r15 >= 3.5 bps, BTC aligned >= 3 bps) with -4 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -44,7 +44,7 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "11.0",
+      "default": "22.0",
       "min": "6.0",
       "max": "60.0"
     },

@@ -281,6 +281,10 @@ pub struct StrategyCtx<'a> {
     pair_views: &'a [crate::pair::PairView],
     /// Optional shared read-only tick projection built once per tick.
     shared_view: Option<&'a SharedTickView>,
+    /// Optional shared host `SpotFeed` updated once per spot tick for native strategies.
+    shared_spot_feed: Option<&'a native_5m::common::SpotFeed>,
+    /// Optional precomputed `(up_summary, down_summary)` aligned 1:1 with `markets`.
+    book_summaries: Option<&'a [(Option<BookSummary>, Option<BookSummary>)]>,
 }
 
 impl<'a> StrategyCtx<'a> {
@@ -302,7 +306,43 @@ impl<'a> StrategyCtx<'a> {
             unified_events: &[],
             pair_views: &[],
             shared_view: None,
+            shared_spot_feed: None,
+            book_summaries: None,
         }
+    }
+
+    /// Attach a shared host `SpotFeed` so native strategies avoid per-strategy spot maps.
+    pub fn with_spot_feed(mut self, feed: &'a native_5m::common::SpotFeed) -> Self {
+        self.shared_spot_feed = Some(feed);
+        self
+    }
+
+    /// Read the shared host `SpotFeed`, if provided.
+    #[inline]
+    pub fn spot_feed(&self) -> Option<&'a native_5m::common::SpotFeed> {
+        self.shared_spot_feed
+    }
+
+    /// Attach precomputed `(up, down)` book summaries aligned 1:1 with `markets`.
+    pub fn with_market_book_summaries(
+        mut self,
+        summaries: &'a [(Option<BookSummary>, Option<BookSummary>)],
+    ) -> Self {
+        self.book_summaries = Some(summaries);
+        self
+    }
+
+    /// Read the precomputed book summary for `(market_idx, is_up)` in O(1), if present.
+    /// Returns `Some(summary_or_none)` when the host attached precomputed summaries
+    /// (avoiding redundant fallback lookups on stale/empty books), or `None` when absent.
+    #[inline]
+    pub fn market_book_summary(
+        &self,
+        market_idx: usize,
+        is_up: bool,
+    ) -> Option<Option<BookSummary>> {
+        let pair = self.book_summaries?.get(market_idx)?;
+        Some(if is_up { pair.0 } else { pair.1 })
     }
 
     /// Attach a zero-allocation numeric book summary provider for native strategies.
@@ -433,6 +473,13 @@ pub trait EngineStrategy: Send + Sync {
     /// Whether this strategy consumes closed K-line bars via `on_kline`.
     fn needs_on_kline(&self) -> bool {
         false
+    }
+
+    /// Whether this strategy needs per-tick `on_spot` fan-out. Native dual-track
+    /// strategies read the engine's shared `SpotFeed` via `StrategyCtx::spot_feed()`
+    /// and override this to `false` to eliminate N-way redundant spot map updates.
+    fn needs_on_spot(&self) -> bool {
+        true
     }
 
     /// Observe a book / top-of-book update (own trend/price state).

@@ -678,7 +678,7 @@ fn the_equity_knobs_are_settable_by_flag_and_by_env() {
 #[test]
 fn max_order_notional_tracks_explicit_cli_and_env_precedence() {
     let d = parse_args(&[], &EnvVars::default());
-    assert_eq!(d.max_order_notional, dec!(100));
+    assert_eq!(d.max_order_notional, Decimal::ZERO);
     assert!(!d.max_order_notional_explicit);
 
     let env = env_of(&[("BK_MAX_ORDER_NOTIONAL", "250")]);

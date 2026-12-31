@@ -124,10 +124,9 @@ pub struct RiskConfig {
 impl Default for RiskConfig {
     fn default() -> Self {
         Self {
-            // Factory fallback for unconfigured accounts only; explicit account
-            // settings (including `0` = unlimited) override this when
-            // `max_order_notional_explicit` is false.
-            max_order_notional: Decimal::from(100),
+            // No factory per-order cap (0 = unlimited). Orders are bounded by
+            // size_pct, account balance, and any explicit account or CLI cap.
+            max_order_notional: Decimal::ZERO,
             max_order_notional_explicit: false,
             // Off by default: a shipped-behaviour change would need data.
             max_order_notional_pct: Decimal::ZERO,
@@ -1149,15 +1148,21 @@ mod tests {
             })
         };
 
-        // Untouched account falls back to factory default 100.
-        let g = make(dec!(100), false, Bound::off());
+        // Untouched account with default 0 is unlimited (no factory $100 cap).
+        let g = make(Decimal::ZERO, false, Bound::off());
         assert_eq!(
             g.effective_per_order_cap("default"),
-            (Some(dec!(100)), LimitSource::Default)
+            (None, LimitSource::Default)
         );
+        g.check_with_equity(&req(Side::Buy, dec!(0.50), dec!(400)), dec!(1000))
+            .expect("$200 order must pass with default unlimited cap");
 
-        // Account explicitly raises to 250; default 100 must NOT shadow it.
-        let g = make(dec!(100), false, Bound::new(dec!(250), LimitSource::Sqlite));
+        // Account explicitly sets 250; default 0 lets account cap govern.
+        let g = make(
+            Decimal::ZERO,
+            false,
+            Bound::new(dec!(250), LimitSource::Sqlite),
+        );
         assert_eq!(
             g.effective_per_order_cap("default"),
             (Some(dec!(250)), LimitSource::Sqlite)
@@ -1165,9 +1170,9 @@ mod tests {
         g.check_with_equity(&req(Side::Buy, dec!(0.50), dec!(400)), dec!(1000))
             .expect("$200 order must pass under $250 account cap");
 
-        // Account explicitly sets 0 (unlimited); default 100 must NOT shadow it.
+        // Account explicitly sets 0 (unlimited).
         let g = make(
-            dec!(100),
+            Decimal::ZERO,
             false,
             Bound::new(Decimal::ZERO, LimitSource::Sqlite),
         );

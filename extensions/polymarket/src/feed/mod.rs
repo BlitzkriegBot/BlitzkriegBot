@@ -611,10 +611,19 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
         ws_tx,
         placeholder_tx: ph_tx,
         urgency_tx: Arc::new(urgency_tx),
-        last_live: std::sync::Arc::new(std::sync::Mutex::new(None)),
-        last_placeholder: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        last_live: std::sync::Arc::new(std::sync::Mutex::new(LastDelivered::default())),
+        last_placeholder: std::sync::Arc::new(std::sync::Mutex::new(LastDelivered::default())),
         _ev: ev_tx,
     }
+}
+
+/// Per-channel cache of the last token set successfully delivered to REST and
+/// WS control queues. Tracked independently so a transient WS queue-full drop
+/// is retried on the next republish without suppressing WS or re-sending REST.
+#[derive(Debug, Default)]
+struct LastDelivered {
+    rest: Option<Vec<String>>,
+    ws: Option<Vec<String>>,
 }
 
 /// Handle for subscribing additional tokens at runtime (new rounds).
@@ -624,28 +633,52 @@ pub struct FeedHandle {
     ws_tx: Option<mpsc::Sender<Vec<String>>>,
     placeholder_tx: mpsc::Sender<Vec<String>>,
     urgency_tx: Arc<tokio::sync::watch::Sender<PollUrgency>>,
-    last_live: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
-    last_placeholder: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
+    last_live: std::sync::Arc<std::sync::Mutex<LastDelivered>>,
+    last_placeholder: std::sync::Arc<std::sync::Mutex<LastDelivered>>,
     _ev: mpsc::Sender<FeedEvent>,
 }
 
 impl FeedHandle {
     /// Replace the Polymarket orderbook subscription set (new round tokens).
     pub async fn subscribe(&self, tokens: Vec<String>) {
+        let (rest_changed, ws_changed) = {
+            let guard = self.last_live.lock().unwrap_or_else(|e| e.into_inner());
+            let rest_changed = !guard
+                .rest
+                .as_ref()
+                .is_some_and(|prev| same_token_set(prev, &tokens));
+            let ws_changed = self.ws_tx.is_some()
+                && !guard
+                    .ws
+                    .as_ref()
+                    .is_some_and(|prev| same_token_set(prev, &tokens));
+            (rest_changed, ws_changed)
+        };
+        if !rest_changed && !ws_changed {
+            return;
+        }
+        if rest_changed {
+            crate::venue::prewarm_hint(&tokens);
+        }
+        let ws_ok = if let Some(ws_tx) = &self.ws_tx
+            && ws_changed
         {
-            let mut guard = self.last_live.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(prev) = guard.as_ref()
-                && same_token_set(prev, &tokens)
-            {
-                return;
-            }
-            *guard = Some(tokens.clone());
+            ws_tx.send(tokens.clone()).await.is_ok()
+        } else {
+            false
+        };
+        let rest_ok = if rest_changed {
+            self.tx.send(tokens.clone()).await.is_ok()
+        } else {
+            false
+        };
+        let mut guard = self.last_live.lock().unwrap_or_else(|e| e.into_inner());
+        if rest_ok {
+            guard.rest = Some(tokens.clone());
         }
-        crate::venue::prewarm_hint(&tokens);
-        if let Some(ws_tx) = &self.ws_tx {
-            let _ = ws_tx.send(tokens.clone()).await;
+        if ws_ok {
+            guard.ws = Some(tokens);
         }
-        let _ = self.tx.send(tokens).await;
     }
 }
 
@@ -736,37 +769,61 @@ pub(crate) fn same_token_set(a: &[String], b: &[String]) -> bool {
 fn try_send_if_changed(
     tx: &mpsc::Sender<Vec<String>>,
     ws_tx: Option<&mpsc::Sender<Vec<String>>>,
-    last: &std::sync::Mutex<Option<Vec<String>>>,
+    last: &std::sync::Mutex<LastDelivered>,
     tokens: Vec<String>,
     prewarm: bool,
 ) {
     let mut guard = last.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(prev) = guard.as_ref()
-        && same_token_set(prev, &tokens)
-    {
+    let rest_changed = !guard
+        .rest
+        .as_ref()
+        .is_some_and(|prev| same_token_set(prev, &tokens));
+    let ws_changed = ws_tx.is_some()
+        && !guard
+            .ws
+            .as_ref()
+            .is_some_and(|prev| same_token_set(prev, &tokens));
+    if !rest_changed && !ws_changed {
         return;
     }
-    match tx.try_send(tokens.clone()) {
-        Ok(()) => {
-            if let Some(ws_tx) = ws_tx {
-                let _ = ws_tx.try_send(tokens.clone());
+    if rest_changed {
+        match tx.try_send(tokens.clone()) {
+            Ok(()) => {
+                if prewarm {
+                    crate::venue::prewarm_hint(&tokens);
+                }
+                guard.rest = Some(tokens.clone());
             }
-            if prewarm {
-                crate::venue::prewarm_hint(&tokens);
+            Err(e) => {
+                // Leave the REST cache untouched so the next republish retries, and
+                // make the drop visible: a silently unsent subscription means the
+                // feed polls a stale token set while the kernel believes it
+                // published this one (R7.1 L4 — a failed dependency must not look
+                // like success).
+                tracing::warn!(
+                    tokens = tokens.len(),
+                    error = %e,
+                    "subscription control send dropped (channel full or closed) — \
+                     REST token-set cache NOT advanced, the next publish will retry"
+                );
             }
-            *guard = Some(tokens)
         }
-        Err(e) => {
-            // Leave the cache untouched so the next republish retries, and make
-            // the drop visible: a silently unsent subscription means the feed
-            // polls a stale token set while the kernel believes it published
-            // this one (R7.1 L4 — a failed dependency must not look like success).
-            tracing::warn!(
-                tokens = tokens.len(),
-                error = %e,
-                "subscription control send dropped (channel full or closed) — \
-                 token-set cache NOT advanced, the next publish will retry"
-            );
+    }
+    if let Some(ws_tx) = ws_tx
+        && ws_changed
+    {
+        match ws_tx.try_send(tokens.clone()) {
+            Ok(()) => {
+                guard.ws = Some(tokens);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    tokens = tokens.len(),
+                    error = %e,
+                    "WS subscription control send dropped (channel full or closed) — \
+                     WS token-set cache NOT advanced, the next publish will retry"
+                );
+            }
         }
     }
 }
@@ -1784,5 +1841,67 @@ mod tests {
             before_server_time,
             "quiet book timestamps must never flip CLOCK_GUARD"
         );
+    }
+
+    #[test]
+    fn ws_retry_latest_set() {
+        let (rest_tx, mut rest_rx) = mpsc::channel::<Vec<String>>(4);
+        let (ws_tx, mut ws_rx) = mpsc::channel::<Vec<String>>(1);
+        let last = std::sync::Mutex::new(LastDelivered::default());
+
+        // Pre-fill WS control channel so the first WS try_send hits Full.
+        ws_tx.try_send(vec![token(9)]).unwrap();
+
+        let set_a = vec![token(1), token(2)];
+        try_send_if_changed(&rest_tx, Some(&ws_tx), &last, set_a.clone(), false);
+
+        // REST succeeded and received set_a; WS still only holds the blocking item.
+        assert_eq!(rest_rx.try_recv().unwrap(), set_a);
+        assert!(rest_rx.try_recv().is_err());
+        assert_eq!(ws_rx.try_recv().unwrap(), vec![token(9)]);
+        assert!(ws_rx.try_recv().is_err());
+
+        // Republishing the exact same token set (even reordered) must retry WS
+        // delivery without re-sending a duplicate message to REST.
+        let set_a_reordered = vec![token(2), token(1)];
+        try_send_if_changed(
+            &rest_tx,
+            Some(&ws_tx),
+            &last,
+            set_a_reordered.clone(),
+            false,
+        );
+
+        assert!(rest_rx.try_recv().is_err(), "REST must not be re-sent");
+        assert_eq!(ws_rx.try_recv().unwrap(), set_a_reordered);
+
+        // Once both caches match, another identical republish is a no-op.
+        try_send_if_changed(&rest_tx, Some(&ws_tx), &last, set_a, false);
+        assert!(rest_rx.try_recv().is_err());
+        assert!(ws_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn rest_failure_preserves_cache_for_retry() {
+        let (rest_tx, mut rest_rx) = mpsc::channel::<Vec<String>>(1);
+        let (ws_tx, mut ws_rx) = mpsc::channel::<Vec<String>>(4);
+        let last = std::sync::Mutex::new(LastDelivered::default());
+
+        // Pre-fill REST control channel so REST try_send fails with Full.
+        rest_tx.try_send(vec![token(9)]).unwrap();
+
+        let set_a = vec![token(1), token(2)];
+        try_send_if_changed(&rest_tx, Some(&ws_tx), &last, set_a.clone(), false);
+
+        // WS succeeded; REST still holds only the blocking item.
+        assert_eq!(ws_rx.try_recv().unwrap(), set_a);
+        assert!(ws_rx.try_recv().is_err());
+        assert_eq!(rest_rx.try_recv().unwrap(), vec![token(9)]);
+        assert!(rest_rx.try_recv().is_err());
+
+        // Republishing the same set must retry REST without re-sending WS.
+        try_send_if_changed(&rest_tx, Some(&ws_tx), &last, set_a.clone(), false);
+        assert_eq!(rest_rx.try_recv().unwrap(), set_a);
+        assert!(ws_rx.try_recv().is_err(), "WS must not be re-sent");
     }
 }

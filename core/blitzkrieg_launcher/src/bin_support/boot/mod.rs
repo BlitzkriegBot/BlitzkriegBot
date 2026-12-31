@@ -349,6 +349,8 @@ pub(crate) struct Args {
     pub(crate) backtest_sweeps: Vec<(String, String, Vec<String>)>,
     /// Optional output path to convert `--backtest` JSONL into a `.bkbin` corpus.
     pub(crate) convert_bkbin: Option<String>,
+    /// Optional output path to dump `--backtest` `.bkbin` archive(s) back to JSONL.
+    pub(crate) dump_bkbin: Option<String>,
     /// Opt-in native Rust dual-track for canonical 5m strategies.
     pub(crate) native_strategies: bool,
     /// MarketRegime evaluation over an archive (E16 / #98): label windows and
@@ -717,7 +719,7 @@ pub(crate) const DEFAULT_ASSETS: [&str; 4] = ["BTC", "ETH", "SOL", "XRP"];
 
 /// Default archive path, relative to the core's working directory (the repo root
 /// for the production shell).
-pub(crate) const DEFAULT_EVENT_ARCHIVE: &str = "data/archive/events.jsonl";
+pub(crate) const DEFAULT_EVENT_ARCHIVE: &str = "data/archive/events.bkbin";
 
 /// Resolve the market-data capture settings.
 ///

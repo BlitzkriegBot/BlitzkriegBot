@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crate::data_source::{
-    DataSource, SourceStats, TimedEvent, is_bkbin_file, open_replay_auto, resolve_segment_paths,
+    DataSource, SourceStats, TimedEvent, open_replay_auto, resolve_segment_paths,
 };
 use crate::engine::DataEvent;
 
@@ -257,11 +257,6 @@ impl DataSource for SliceDataSource {
 }
 
 fn archive_disk_bytes(archive: &Path) -> Result<u64, String> {
-    if is_bkbin_file(archive) {
-        let meta = std::fs::metadata(archive)
-            .map_err(|e| format!("cannot stat {}: {e}", archive.display()))?;
-        return Ok(meta.len());
-    }
     let paths = resolve_segment_paths(archive)?;
     let mut total = 0u64;
     for p in paths {

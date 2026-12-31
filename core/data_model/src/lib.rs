@@ -27,7 +27,7 @@ pub mod replay;
 /// the offline puller — name it from the same leaf they get `DataEvent` from.
 pub use bkbin::{
     BKBIN_MAGIC, BkBinConvertStats, BkBinSource, BkBinWriter, PrefetchSource,
-    convert_jsonl_to_bkbin, is_bkbin_file,
+    convert_bkbin_to_jsonl, convert_jsonl_to_bkbin, is_bkbin_file,
 };
 pub use blitzkrieg_market_api::Side;
 pub use events::{

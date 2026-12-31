@@ -70,6 +70,9 @@ pub struct BkBinWriter<W: Write> {
     next_id: u32,
     events: u64,
     bytes: u64,
+    /// Per-event staging buffer so each record (including any inline
+    /// `TAG_INTERN` entries) hits the underlying writer in a single `write_all`.
+    scratch: Vec<u8>,
 }
 
 impl BkBinWriter<BufWriter<File>> {
@@ -88,6 +91,7 @@ impl<W: Write> BkBinWriter<W> {
             next_id: 0,
             events: 0,
             bytes: BKBIN_MAGIC.len() as u64,
+            scratch: Vec::with_capacity(512),
         })
     }
 
@@ -99,32 +103,34 @@ impl<W: Write> BkBinWriter<W> {
         self.bytes
     }
 
-    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
-        self.out.write_all(data)?;
-        self.bytes += data.len() as u64;
-        Ok(())
+    pub fn into_inner(self) -> W {
+        self.out
     }
 
-    fn write_u8(&mut self, v: u8) -> io::Result<()> {
-        self.write_all(&[v])
+    fn buf_all(&mut self, data: &[u8]) {
+        self.scratch.extend_from_slice(data);
     }
 
-    fn write_u16(&mut self, v: u16) -> io::Result<()> {
-        self.write_all(&v.to_le_bytes())
+    fn buf_u8(&mut self, v: u8) {
+        self.scratch.push(v);
     }
 
-    fn write_u32(&mut self, v: u32) -> io::Result<()> {
-        self.write_all(&v.to_le_bytes())
+    fn buf_u16(&mut self, v: u16) {
+        self.buf_all(&v.to_le_bytes());
     }
 
-    fn write_i64(&mut self, v: i64) -> io::Result<()> {
-        self.write_all(&v.to_le_bytes())
+    fn buf_u32(&mut self, v: u32) {
+        self.buf_all(&v.to_le_bytes());
     }
 
-    fn write_dec(&mut self, d: Decimal) -> io::Result<()> {
+    fn buf_i64(&mut self, v: i64) {
+        self.buf_all(&v.to_le_bytes());
+    }
+
+    fn buf_dec(&mut self, d: Decimal) {
         // Lossless compact encoding: 1-byte scale (0..=28) + zigzag LEB128 mantissa.
         // Typical book prices like 0.99 take 2 bytes instead of 16.
-        self.write_u8(d.scale() as u8)?;
+        self.buf_u8(d.scale() as u8);
         let m = d.mantissa();
         let mut zz = ((m << 1) ^ (m >> 127)) as u128;
         let mut buf = [0u8; 19];
@@ -141,20 +147,20 @@ impl<W: Write> BkBinWriter<W> {
                 break;
             }
         }
-        self.write_all(&buf[..n])
+        self.buf_all(&buf[..n]);
     }
 
-    fn write_opt_dec(&mut self, d: Option<Decimal>) -> io::Result<()> {
+    fn buf_opt_dec(&mut self, d: Option<Decimal>) {
         match d {
-            None => self.write_u8(0),
+            None => self.buf_u8(0),
             Some(v) => {
-                self.write_u8(1)?;
-                self.write_dec(v)
+                self.buf_u8(1);
+                self.buf_dec(v);
             }
         }
     }
 
-    fn intern_id(&mut self, s: &str) -> io::Result<u32> {
+    fn intern_id(&mut self, s: &str, added: &mut Vec<String>) -> io::Result<u32> {
         if let Some(&id) = self.intern.get(s) {
             return Ok(id);
         }
@@ -166,35 +172,50 @@ impl<W: Write> BkBinWriter<W> {
             .next_id
             .checked_add(1)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "intern table overflow"))?;
-        self.write_u8(TAG_INTERN)?;
-        self.write_u32(id)?;
-        self.write_u16(len)?;
-        self.write_all(s.as_bytes())?;
-        self.intern.insert(s.to_string(), id);
+        self.buf_u8(TAG_INTERN);
+        self.buf_u32(id);
+        self.buf_u16(len);
+        self.buf_all(s.as_bytes());
+        let owned = s.to_string();
+        self.intern.insert(owned.clone(), id);
+        added.push(owned);
         Ok(id)
     }
 
-    fn write_levels(&mut self, levels: &[(Decimal, Decimal)]) -> io::Result<()> {
+    fn buf_levels(&mut self, levels: &[(Decimal, Decimal)]) -> io::Result<()> {
         let len = u32::try_from(levels.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "level count overflow"))?;
-        self.write_u32(len)?;
+        self.buf_u32(len);
         for (p, s) in levels {
-            self.write_dec(*p)?;
-            self.write_dec(*s)?;
+            self.buf_dec(*p);
+            self.buf_dec(*s);
         }
         Ok(())
     }
 
-    fn write_json_blob<T: serde::Serialize>(&mut self, val: &T) -> io::Result<()> {
+    fn buf_json_blob<T: serde::Serialize>(&mut self, val: &T) -> io::Result<()> {
         let json = serde_json::to_vec(val)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         let len = u32::try_from(json.len())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "json blob overflow"))?;
-        self.write_u32(len)?;
-        self.write_all(&json)
+        self.buf_u32(len);
+        self.buf_all(&json);
+        Ok(())
     }
 
-    pub fn write_event(&mut self, ev: &DataEvent) -> io::Result<()> {
+    fn rollback_intern(&mut self, start_next_id: u32, added: Vec<String>) {
+        for key in added {
+            self.intern.remove(&key);
+        }
+        self.next_id = start_next_id;
+        self.scratch.clear();
+    }
+
+    fn encode_event_into_scratch(
+        &mut self,
+        ev: &DataEvent,
+        added: &mut Vec<String>,
+    ) -> io::Result<()> {
         match ev {
             DataEvent::Book {
                 token_id,
@@ -202,27 +223,27 @@ impl<W: Write> BkBinWriter<W> {
                 asks,
                 now_ms,
             } => {
-                let tid = self.intern_id(token_id)?;
-                self.write_u8(TAG_BOOK)?;
-                self.write_i64(*now_ms)?;
-                self.write_u32(tid)?;
-                self.write_levels(bids)?;
-                self.write_levels(asks)?;
+                let tid = self.intern_id(token_id, added)?;
+                self.buf_u8(TAG_BOOK);
+                self.buf_i64(*now_ms);
+                self.buf_u32(tid);
+                self.buf_levels(bids)?;
+                self.buf_levels(asks)?;
             }
             DataEvent::Books { books, now_ms } => {
                 let mut ids = Vec::with_capacity(books.len());
                 for (tok, _, _) in books {
-                    ids.push(self.intern_id(tok)?);
+                    ids.push(self.intern_id(tok, added)?);
                 }
                 let count = u32::try_from(books.len())
                     .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "books overflow"))?;
-                self.write_u8(TAG_BOOKS)?;
-                self.write_i64(*now_ms)?;
-                self.write_u32(count)?;
+                self.buf_u8(TAG_BOOKS);
+                self.buf_i64(*now_ms);
+                self.buf_u32(count);
                 for ((_, bids, asks), tid) in books.iter().zip(ids) {
-                    self.write_u32(tid)?;
-                    self.write_levels(bids)?;
-                    self.write_levels(asks)?;
+                    self.buf_u32(tid);
+                    self.buf_levels(bids)?;
+                    self.buf_levels(asks)?;
                 }
             }
             DataEvent::TopOfBook {
@@ -231,12 +252,12 @@ impl<W: Write> BkBinWriter<W> {
                 best_ask,
                 now_ms,
             } => {
-                let tid = self.intern_id(token_id)?;
-                self.write_u8(TAG_TOP)?;
-                self.write_i64(*now_ms)?;
-                self.write_u32(tid)?;
-                self.write_opt_dec(*best_bid)?;
-                self.write_opt_dec(*best_ask)?;
+                let tid = self.intern_id(token_id, added)?;
+                self.buf_u8(TAG_TOP);
+                self.buf_i64(*now_ms);
+                self.buf_u32(tid);
+                self.buf_opt_dec(*best_bid);
+                self.buf_opt_dec(*best_ask);
             }
             DataEvent::Spot {
                 asset,
@@ -244,23 +265,23 @@ impl<W: Write> BkBinWriter<W> {
                 now_ms,
                 trade_time,
             } => {
-                let aid = self.intern_id(asset)?;
-                self.write_u8(TAG_SPOT)?;
-                self.write_i64(*now_ms)?;
-                self.write_u32(aid)?;
-                self.write_dec(*price)?;
+                let aid = self.intern_id(asset, added)?;
+                self.buf_u8(TAG_SPOT);
+                self.buf_i64(*now_ms);
+                self.buf_u32(aid);
+                self.buf_dec(*price);
                 match trade_time {
-                    None => self.write_u8(0)?,
+                    None => self.buf_u8(0),
                     Some(t) => {
-                        self.write_u8(1)?;
-                        self.write_i64(*t)?;
+                        self.buf_u8(1);
+                        self.buf_i64(*t);
                     }
                 }
             }
             DataEvent::RoundMarkets { markets, now_ms } => {
-                self.write_u8(TAG_ROUND)?;
-                self.write_i64(*now_ms)?;
-                self.write_json_blob(markets)?;
+                self.buf_u8(TAG_ROUND);
+                self.buf_i64(*now_ms);
+                self.buf_json_blob(markets)?;
             }
             DataEvent::Trade {
                 token_id,
@@ -269,20 +290,20 @@ impl<W: Write> BkBinWriter<W> {
                 size,
                 now_ms,
             } => {
-                let tid = self.intern_id(token_id)?;
-                self.write_u8(TAG_TRADE)?;
-                self.write_i64(*now_ms)?;
-                self.write_u32(tid)?;
-                self.write_u8(match side {
+                let tid = self.intern_id(token_id, added)?;
+                self.buf_u8(TAG_TRADE);
+                self.buf_i64(*now_ms);
+                self.buf_u32(tid);
+                self.buf_u8(match side {
                     Side::Buy => 0,
                     Side::Sell => 1,
-                })?;
-                self.write_dec(*price)?;
-                self.write_dec(*size)?;
+                });
+                self.buf_dec(*price);
+                self.buf_dec(*size);
             }
             DataEvent::RoundEnd { now_ms } => {
-                self.write_u8(TAG_ROUND_END)?;
-                self.write_i64(*now_ms)?;
+                self.buf_u8(TAG_ROUND_END);
+                self.buf_i64(*now_ms);
             }
             DataEvent::Resolution {
                 condition_id,
@@ -290,21 +311,21 @@ impl<W: Write> BkBinWriter<W> {
                 neg_risk,
                 now_ms,
             } => {
-                let cid = self.intern_id(condition_id)?;
+                let cid = self.intern_id(condition_id, added)?;
                 let mut pids = Vec::with_capacity(payouts.len());
                 for (tok, _) in payouts {
-                    pids.push(self.intern_id(tok)?);
+                    pids.push(self.intern_id(tok, added)?);
                 }
                 let count = u32::try_from(payouts.len())
                     .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "payouts overflow"))?;
-                self.write_u8(TAG_RESOLUTION)?;
-                self.write_i64(*now_ms)?;
-                self.write_u32(cid)?;
-                self.write_u8(u8::from(*neg_risk))?;
-                self.write_u32(count)?;
+                self.buf_u8(TAG_RESOLUTION);
+                self.buf_i64(*now_ms);
+                self.buf_u32(cid);
+                self.buf_u8(u8::from(*neg_risk));
+                self.buf_u32(count);
                 for ((_, pay), tid) in payouts.iter().zip(pids) {
-                    self.write_u32(tid)?;
-                    self.write_dec(*pay)?;
+                    self.buf_u32(tid);
+                    self.buf_dec(*pay);
                 }
             }
             DataEvent::Cashflow {
@@ -312,22 +333,46 @@ impl<W: Write> BkBinWriter<W> {
                 amount_usd,
                 now_ms,
             } => {
-                self.write_u8(TAG_CASHFLOW)?;
-                self.write_i64(*now_ms)?;
-                self.write_u8(match which {
+                self.buf_u8(TAG_CASHFLOW);
+                self.buf_i64(*now_ms);
+                self.buf_u8(match which {
                     CashflowKind::Rebate => 0,
                     CashflowKind::Reward => 1,
-                })?;
-                self.write_dec(*amount_usd)?;
+                });
+                self.buf_dec(*amount_usd);
             }
             DataEvent::UnifiedMapping { event, now_ms } => {
-                self.write_u8(TAG_UNIFIED)?;
-                self.write_i64(*now_ms)?;
-                self.write_json_blob(event)?;
+                self.buf_u8(TAG_UNIFIED);
+                self.buf_i64(*now_ms);
+                self.buf_json_blob(event)?;
             }
         }
-        self.events += 1;
         Ok(())
+    }
+
+    /// Encode `ev` (plus any newly emitted `TAG_INTERN` entries) into the
+    /// staging buffer and flush it in a single `write_all`. Returns the exact
+    /// byte count written for this event.
+    pub fn write_event_bytes(&mut self, ev: &DataEvent) -> io::Result<u64> {
+        self.scratch.clear();
+        let start_next_id = self.next_id;
+        let mut added = Vec::new();
+        if let Err(e) = self.encode_event_into_scratch(ev, &mut added) {
+            self.rollback_intern(start_next_id, added);
+            return Err(e);
+        }
+        if let Err(e) = self.out.write_all(&self.scratch) {
+            self.rollback_intern(start_next_id, added);
+            return Err(e);
+        }
+        let n = self.scratch.len() as u64;
+        self.bytes += n;
+        self.events += 1;
+        Ok(n)
+    }
+
+    pub fn write_event(&mut self, ev: &DataEvent) -> io::Result<()> {
+        self.write_event_bytes(ev).map(|_| ())
     }
 
     pub fn flush(&mut self) -> io::Result<()> {
@@ -354,6 +399,44 @@ pub fn convert_jsonl_to_bkbin(src_path: &Path, dst_path: &Path) -> io::Result<Bk
     })
 }
 
+/// Export a `.bkbin` archive (or multi-segment `.bkbin`/`.jsonl` directory)
+/// back to JSONL for inspection and tooling compatibility.
+pub fn convert_bkbin_to_jsonl(src_path: &Path, dst_path: &Path) -> io::Result<BkBinConvertStats> {
+    let paths = crate::replay::resolve_segment_paths(src_path)
+        .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))?;
+    let mut bkbin_bytes = 0u64;
+    for p in &paths {
+        bkbin_bytes =
+            bkbin_bytes.saturating_add(std::fs::metadata(p).map(|m| m.len()).unwrap_or(0));
+    }
+    let mut src = crate::replay::open_replay_all(&src_path.to_string_lossy())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    if let Some(dir) = dst_path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    let out_file = File::create(dst_path)?;
+    let mut out = BufWriter::with_capacity(IO_BUF_BYTES, out_file);
+    let mut jsonl_bytes = 0u64;
+    while let Some(te) = src.next_event() {
+        let mut line = serde_json::to_vec(&crate::events::event_to_json(&te.event))
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        line.push(b'\n');
+        out.write_all(&line)?;
+        jsonl_bytes += line.len() as u64;
+    }
+    out.flush()?;
+    let st = src.stats();
+    Ok(BkBinConvertStats {
+        events: st.events,
+        malformed_lines: st.malformed_lines,
+        spot_events: st.spot_events,
+        jsonl_bytes,
+        bkbin_bytes,
+    })
+}
+
 /// Streaming reader for `.bkbin` binary replay corpora.
 pub struct BkBinSource {
     path: PathBuf,
@@ -361,6 +444,7 @@ pub struct BkBinSource {
     intern: Vec<String>,
     scratch: Vec<u8>,
     events: u64,
+    malformed_lines: u64,
     out_of_order: u64,
     spots: u64,
     last_at_ms: Option<i64>,
@@ -385,11 +469,16 @@ impl BkBinSource {
             intern: Vec::with_capacity(1024),
             scratch: Vec::with_capacity(4096),
             events: 0,
+            malformed_lines: 0,
             out_of_order: 0,
             spots: 0,
             last_at_ms: None,
             eof: false,
         })
+    }
+
+    pub fn skipped_lines(&self) -> u64 {
+        self.malformed_lines
     }
 
     fn read_tag(&mut self) -> io::Result<Option<u8>> {
@@ -680,7 +769,17 @@ impl DataSource for BkBinSource {
                 None
             }
             Err(e) => {
-                tracing::warn!(error = %e, path = %self.path.display(), "bkbin source: read failed");
+                self.malformed_lines += 1;
+                if e.kind() == io::ErrorKind::UnexpectedEof {
+                    tracing::warn!(
+                        error = %e,
+                        path = %self.path.display(),
+                        events = self.events,
+                        "bkbin source: truncated tail record ignored; keeping prior complete events"
+                    );
+                } else {
+                    tracing::warn!(error = %e, path = %self.path.display(), "bkbin source: read failed");
+                }
                 self.eof = true;
                 None
             }
@@ -694,7 +793,7 @@ impl DataSource for BkBinSource {
     fn stats(&self) -> SourceStats {
         SourceStats {
             events: self.events,
-            malformed_lines: 0,
+            malformed_lines: self.malformed_lines,
             out_of_order_events: self.out_of_order,
             spot_events: self.spots,
         }
@@ -1002,6 +1101,80 @@ mod tests {
         assert_eq!(st_pf.events, events.len() as u64);
         assert_eq!(st_pf.spot_events, 2);
         assert_eq!(st_pf.out_of_order_events, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bkbin_truncated_tail_counts_malformed_and_preserves_prior_events() {
+        let dir = std::env::temp_dir().join(format!("bk-bkbin-trunc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bkbin = dir.join("trunc.bkbin");
+
+        let events = sample_events(1_700_000_000_000);
+        let mut w = BkBinWriter::create(&bkbin).expect("create");
+        for ev in &events {
+            w.write_event(ev).expect("write");
+        }
+        w.flush().expect("flush");
+        drop(w);
+
+        // Append a half-written record (tag + truncated timestamp).
+        let mut raw = std::fs::read(&bkbin).unwrap();
+        raw.extend_from_slice(&[TAG_SPOT, 1, 2, 3]);
+        std::fs::write(&bkbin, &raw).unwrap();
+
+        let mut src = BkBinSource::open(&bkbin).expect("open");
+        let mut got = Vec::new();
+        while let Some(te) = src.next_event() {
+            got.push(te.event);
+        }
+        assert_eq!(got.len(), events.len());
+        for (a, b) in events.iter().zip(got.iter()) {
+            assert_event_eq(a, b);
+        }
+        assert_eq!(src.stats().malformed_lines, 1);
+        assert_eq!(src.skipped_lines(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bkbin_atomic_writer_and_reverse_jsonl_export_round_trip() {
+        let dir = std::env::temp_dir().join(format!("bk-bkbin-dump-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bkbin = dir.join("events.bkbin");
+        let dumped = dir.join("dumped.jsonl");
+
+        let events = sample_events(1_700_000_000_000);
+        let mut w = BkBinWriter::create(&bkbin).expect("create");
+        let mut total_bytes = BKBIN_MAGIC.len() as u64;
+        for ev in &events {
+            let n = w.write_event_bytes(ev).expect("write_event_bytes");
+            assert!(n > 0);
+            total_bytes += n;
+        }
+        w.flush().expect("flush");
+        assert_eq!(w.bytes_written(), total_bytes);
+        drop(w);
+
+        let st = convert_bkbin_to_jsonl(&bkbin, &dumped).expect("dump");
+        assert_eq!(st.events, events.len() as u64);
+        assert_eq!(st.malformed_lines, 0);
+        assert_eq!(st.spot_events, 2);
+        assert!(st.jsonl_bytes > 0);
+        assert_eq!(st.bkbin_bytes, total_bytes);
+
+        let mut r = ReplaySource::open(&dumped).expect("open dumped jsonl");
+        let mut got = Vec::new();
+        while let Some(te) = r.next_event() {
+            got.push(te.event);
+        }
+        assert_eq!(got.len(), events.len());
+        for (a, b) in events.iter().zip(got.iter()) {
+            assert_event_eq(a, b);
+        }
+        assert_eq!(r.stats().malformed_lines, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -44,8 +44,19 @@ export function tradeIdentity(r: {
   asset?: string
   entryTime?: number
   exitTime?: number
+  accountId?: string
+  strategy?: string
+  venue?: string
+  conditionId?: string
 }): string {
   if (r.entryTime !== undefined && r.exitTime !== undefined) {
+    const acct = r.accountId ?? ''
+    const strat = r.strategy ?? ''
+    const venue = r.venue ?? ''
+    const cond = r.conditionId ?? ''
+    if (acct || strat || venue || cond) {
+      return `t:${r.asset ?? ''}:${r.entryTime}:${r.exitTime}:${acct}:${strat}:${venue}:${cond}`
+    }
     return `t:${r.asset ?? ''}:${r.entryTime}:${r.exitTime}`
   }
   // A core older than the timestamp fields cannot be identified by time, so the
@@ -371,6 +382,7 @@ interface PairCollapsiblePosition {
   pairLegCount?: number
   pairBreakdown?: string
   pairLegIds?: string[]
+  pairCloseSummary?: string
 }
 
 function positionPairKey(p: PairCollapsiblePosition): string | null {
@@ -388,8 +400,12 @@ function positionPairKey(p: PairCollapsiblePosition): string | null {
 /**
  * Collapse live open `UP` + `DOWN` legs belonging to the same hedged condition
  * (`(accountId, strategy, conditionId)` or `(accountId, strategy, asset, roundSlot)`)
- * into a single locked `PAIR` position row so hedge-exit pairs appear as one
- * hedged position with combined cost (`UP + DOWN`) and `$1.000` locked value.
+ * into a locked `PAIR` position row for the matched `min(up, down)` shares.
+ *
+ * When the two sides have unequal shares, emit a second residual single-leg row
+ * for the unpaired net exposure `|up - down|` so directional risk is never hidden,
+ * and attach `pairCloseSummary` so force-close confirmation discloses the full
+ * underlying legs that will be closed.
  */
 export function collapsePairPositions<T extends PairCollapsiblePosition>(rows: readonly T[]): T[] {
   const groups = new Map<string, { indices: number[]; legs: T[] }>()
@@ -406,14 +422,14 @@ export function collapsePairPositions<T extends PairCollapsiblePosition>(rows: r
     }
   }
 
-  const collapsedByFirstIndex = new Map<number, T>()
+  const collapsedByFirstIndex = new Map<number, T[]>()
   const skipIndices = new Set<number>()
 
   for (const { indices, legs } of groups.values()) {
     if (legs.length < 2) continue
-    const hasUp = legs.some((l) => (l.direction ?? '').toLowerCase() === 'up')
-    const hasDown = legs.some((l) => (l.direction ?? '').toLowerCase() === 'down')
-    if (!hasUp || !hasDown) continue
+    const upLegs = legs.filter((l) => (l.direction ?? '').toLowerCase() === 'up')
+    const downLegs = legs.filter((l) => (l.direction ?? '').toLowerCase() === 'down')
+    if (upLegs.length === 0 || downLegs.length === 0) continue
 
     const firstIdx = indices[0]
     for (let k = 1; k < indices.length; k++) {
@@ -422,31 +438,63 @@ export function collapsePairPositions<T extends PairCollapsiblePosition>(rows: r
 
     let upShares = 0
     let upCost = 0
+    let upCurVal = 0
     let downShares = 0
     let downCost = 0
-    for (const leg of legs) {
+    let downCurVal = 0
+    for (const leg of upLegs) {
       const sh = Number(leg.shares) || 0
-      const px = Number(leg.entryPrice) || 0
-      const dir = (leg.direction ?? '').toLowerCase()
-      if (dir === 'up') {
-        upShares += sh
-        upCost += px * sh
-      } else if (dir === 'down') {
-        downShares += sh
-        downCost += px * sh
-      }
+      upShares += sh
+      upCost += (Number(leg.entryPrice) || 0) * sh
+      upCurVal += (Number(leg.currentPrice) || 0) * sh
+    }
+    for (const leg of downLegs) {
+      const sh = Number(leg.shares) || 0
+      downShares += sh
+      downCost += (Number(leg.entryPrice) || 0) * sh
+      downCurVal += (Number(leg.currentPrice) || 0) * sh
     }
 
     const upVwap = upShares > 0 ? upCost / upShares : 0
     const downVwap = downShares > 0 ? downCost / downShares : 0
     const combinedEntry = upVwap + downVwap
     const pairedShares = Math.min(upShares, downShares)
+    const unpairedShares = Math.abs(upShares - downShares)
+    const isUnequal = unpairedShares > 1e-6
     const lockedPct = combinedEntry > 0 ? ((1 - combinedEntry) / combinedEntry) * 100 : 0
-    const breakdown = `UP ${upVwap.toFixed(3)} × ${upShares.toFixed(1)} + DOWN ${downVwap.toFixed(3)} × ${downShares.toFixed(1)} = ${combinedEntry.toFixed(3)}（对冲锁定）`
     const base = legs[0]
 
-    collapsedByFirstIndex.set(firstIdx, {
+    if (!isUnequal) {
+      const breakdown = `UP ${upVwap.toFixed(3)} × ${upShares.toFixed(1)} + DOWN ${downVwap.toFixed(3)} × ${downShares.toFixed(1)} = ${combinedEntry.toFixed(3)}（对冲锁定）`
+      collapsedByFirstIndex.set(firstIdx, [{
+        ...base,
+        direction: 'pair',
+        entryPrice: Number(combinedEntry.toFixed(6)),
+        currentPrice: 1,
+        markObserved: true,
+        shares: Number(pairedShares.toFixed(4)),
+        unrealizedPct: Number(lockedPct.toFixed(4)),
+        pairLegCount: legs.length,
+        pairBreakdown: breakdown,
+        pairLegIds: legs.map((l) => l.id),
+      }])
+      continue
+    }
+
+    const largerSide = upShares > downShares ? 'up' : 'down'
+    const smallerSide = largerSide === 'up' ? 'down' : 'up'
+    const largerLegs = largerSide === 'up' ? upLegs : downLegs
+    const largerTotal = largerSide === 'up' ? upShares : downShares
+    const smallerTotal = largerSide === 'up' ? downShares : upShares
+    const largerEntry = largerSide === 'up' ? upVwap : downVwap
+    const largerCur = largerTotal > 0 ? (largerSide === 'up' ? upCurVal : downCurVal) / largerTotal : 0
+    const largerMarkObserved = largerLegs.every((l) => l.markObserved !== false)
+    const largerUnrealizedPct = largerEntry > 0 ? ((largerCur - largerEntry) / largerEntry) * 100 : 0
+    const largerBase = largerLegs[0]
+
+    const pairRow: T = {
       ...base,
+      id: `${base.id}__pair`,
       direction: 'pair',
       entryPrice: Number(combinedEntry.toFixed(6)),
       currentPrice: 1,
@@ -454,15 +502,35 @@ export function collapsePairPositions<T extends PairCollapsiblePosition>(rows: r
       shares: Number(pairedShares.toFixed(4)),
       unrealizedPct: Number(lockedPct.toFixed(4)),
       pairLegCount: legs.length,
-      pairBreakdown: breakdown,
+      pairBreakdown: `UP ${upVwap.toFixed(3)} × ${upShares.toFixed(1)} + DOWN ${downVwap.toFixed(3)} × ${downShares.toFixed(1)} = ${combinedEntry.toFixed(3)}（已配对 ${pairedShares.toFixed(1)} / 未配对余量 ${largerSide.toUpperCase()} ${unpairedShares.toFixed(1)}）`,
       pairLegIds: legs.map((l) => l.id),
-    })
+      pairCloseSummary: `不等量对冲将按整腿执行：关闭 UP ${upShares.toFixed(3)} 份 + DOWN ${downShares.toFixed(3)} 份（含未配对余量 ${largerSide.toUpperCase()} ${unpairedShares.toFixed(3)} 份）`,
+    }
+
+    const residualRow: T = {
+      ...largerBase,
+      id: `${largerBase.id}__unpaired`,
+      direction: largerSide,
+      entryPrice: Number(largerEntry.toFixed(6)),
+      currentPrice: Number(largerCur.toFixed(6)),
+      markObserved: largerMarkObserved,
+      shares: Number(unpairedShares.toFixed(4)),
+      unrealizedPct: Number(largerUnrealizedPct.toFixed(4)),
+      pairLegCount: largerLegs.length,
+      pairBreakdown: `未配对净敞口：${largerSide.toUpperCase()} ${largerTotal.toFixed(1)} − 已对冲 ${pairedShares.toFixed(1)} = ${unpairedShares.toFixed(1)} 份`,
+      pairLegIds: largerLegs.map((l) => l.id),
+      pairCloseSummary: `强平将按整腿关闭 ${largerSide.toUpperCase()} 全部 ${largerTotal.toFixed(3)} 份（含已配对 ${pairedShares.toFixed(3)} 份；对侧 ${smallerSide.toUpperCase()} ${smallerTotal.toFixed(3)} 份保留）`,
+    }
+
+    collapsedByFirstIndex.set(firstIdx, [pairRow, residualRow])
   }
 
   const out: T[] = []
   for (let i = 0; i < rows.length; i++) {
     if (skipIndices.has(i)) continue
-    out.push(collapsedByFirstIndex.get(i) ?? rows[i])
+    const collapsed = collapsedByFirstIndex.get(i)
+    if (collapsed) out.push(...collapsed)
+    else out.push(rows[i])
   }
   return out
 }

@@ -178,9 +178,10 @@ fn default_true() -> bool {
 /// Production default cap on same-direction live positions/orders per round
 /// (`BK_RISK_MAX_SAME_DIR_PER_ROUND`, `0` disables). Kept at `0` in
 /// `PositionConfig::default()` so synthetic in-process unit tests that place
-/// 3+ orders in one dummy round slot remain neutral, and armed to `2` by
-/// `blitzkrieg-core` launcher boot.
-pub const DEFAULT_MAX_SAME_DIRECTION_PER_ROUND: usize = 2;
+/// 3+ orders in one dummy round slot remain neutral, and armed to `4` by
+/// `blitzkrieg-core` launcher boot (regime-tiered down to `3` in
+/// `VolExpansion`/`HighVol`/`Elevated` and `1` in defensive regimes).
+pub const DEFAULT_MAX_SAME_DIRECTION_PER_ROUND: usize = 4;
 
 fn default_max_same_direction_per_round() -> usize {
     0

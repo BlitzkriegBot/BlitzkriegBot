@@ -16,7 +16,7 @@ use rust_decimal_macros::dec;
 use strategy_logic::market_regime::Regime;
 
 /// Maximum weight multiplier applied when high-volatility routing gate is active.
-pub const HIGH_VOL_WEIGHT_CAP: Decimal = dec!(0.60);
+pub const HIGH_VOL_WEIGHT_CAP: Decimal = dec!(0.80);
 
 /// Strategies permanently suppressed across every regime due to persistent
 /// negative EV across live clean attribution and walk-forward L2 replay.
@@ -644,7 +644,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "volatile_shock_fade_5m_maker",
         ],
         blocked_strategies: &[],
-        size_weight_scale: dec!(0.60),
+        size_weight_scale: dec!(0.75),
         allow_unlisted_mined: false,
         dormant_when_unmatched: true,
     },
@@ -659,7 +659,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "btc_lead_alt_catchup_5m_taker",
         ],
         blocked_strategies: &[],
-        size_weight_scale: dec!(0.65),
+        size_weight_scale: dec!(0.80),
         allow_unlisted_mined: false,
         dormant_when_unmatched: true,
     },

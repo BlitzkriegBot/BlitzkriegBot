@@ -931,28 +931,10 @@ impl Core {
                 );
                 continue;
             }
-            // Pre-sizing per-order notional ceiling: bound `req.size` to the
-            // account's deployable per-order budget BEFORE Smart Sizing scales
-            // within `[scale_floor, 1.00]` so conviction differentiation across
-            // `[0.40, 1.00]` is never flattened against a post-sizing cap.
-            if !is_hedge_taker_rescue
-                && !req_is_hedge
-                && req.side == crate::model::Side::Buy
-                && !crate::risk::is_close_intent(&req.internal_key)
-                && req.price > rust_decimal::Decimal::ZERO
-                && let Some(cap) = self.risk.per_order_cap(req.account_id.as_str())
-                && req.price * req.size > cap
-            {
-                let capped =
-                    blitzkrieg_market_api::unified_execution::floor_binary_shares(cap / req.price);
-                if capped > rust_decimal::Decimal::ZERO && capped < req.size {
-                    req.size = capped;
-                }
-            }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
-            // lifecycle probation, and Fractional Kelly edge sizing runs BEFORE
-            // Smart-Route execution upgrade so L2 sweep-walk inspects the actual
-            // sized order rather than an un-shrunk raw budget.
+            // lifecycle probation, and Fractional Kelly edge sizing runs against
+            // the operator's true configured budget BEFORE Smart-Route execution
+            // upgrade and authoritative post-sizing `per_order_cap` clamping.
             if req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
                 && !req_is_hedge
@@ -1691,21 +1673,6 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
-            // Pre-sizing per-order notional ceiling (event-driven parity).
-            if !is_hedge_taker_rescue
-                && !req_is_hedge
-                && req.side == crate::model::Side::Buy
-                && !crate::risk::is_close_intent(&req.internal_key)
-                && req.price > rust_decimal::Decimal::ZERO
-                && let Some(cap) = self.risk.per_order_cap(req.account_id.as_str())
-                && req.price * req.size > cap
-            {
-                let capped =
-                    blitzkrieg_market_api::unified_execution::floor_binary_shares(cap / req.price);
-                if capped > rust_decimal::Decimal::ZERO && capped < req.size {
-                    req.size = capped;
-                }
-            }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
             // lifecycle probation, and Fractional Kelly edge sizing (event-driven parity).
             if req.side == crate::model::Side::Buy
@@ -2421,9 +2388,9 @@ impl Core {
                 && let Some(b) = book_ref
             {
                 if req.mode == crate::model::FillPolicy::Taker && !b.asks.is_empty() {
-                    // Cap single Taker BUY participation at 35% of visible top-5 ask depth
+                    // Cap single Taker BUY participation at 55% of visible top-5 ask depth
                     // so one order cannot sweep through a thin book and amplify slippage.
-                    const MAX_TAKER_DEPTH_PARTICIPATION: Decimal = rust_decimal_macros::dec!(0.35);
+                    const MAX_TAKER_DEPTH_PARTICIPATION: Decimal = rust_decimal_macros::dec!(0.55);
                     let visible_ask_shares: Decimal = b.asks.iter().take(5).map(|(_, s)| *s).sum();
                     let max_safe_shares = visible_ask_shares * MAX_TAKER_DEPTH_PARTICIPATION;
                     if max_safe_shares > Decimal::ZERO {
@@ -2436,10 +2403,10 @@ impl Core {
                     && !b.bids.is_empty()
                 {
                     // Exit-liquidity awareness: cap Smart-Routed managed directional opening
-                    // size at 65% of visible top-5 bid depth so an emergency stop-loss never
+                    // size at 80% of visible top-5 bid depth so an emergency stop-loss never
                     // wipes out a thin altcoin bid book and suffers multi-tick exit slippage.
                     const MAX_BID_EXIT_LIQUIDITY_PARTICIPATION: Decimal =
-                        rust_decimal_macros::dec!(0.65);
+                        rust_decimal_macros::dec!(0.80);
                     let visible_bid_shares: Decimal = b.bids.iter().take(5).map(|(_, s)| *s).sum();
                     let max_exit_shares = visible_bid_shares * MAX_BID_EXIT_LIQUIDITY_PARTICIPATION;
                     if max_exit_shares > Decimal::ZERO {
@@ -3504,8 +3471,8 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             eth_up.size,
-            dec!(60),
-            "expected floored whole-integer share count from 0.80x * 0.7559x combined smart sizing + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
+            dec!(68),
+            "expected floored whole-integer share count from 0.90x * 0.7559x combined smart sizing + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
             eth_up.size
         );
 
@@ -3534,8 +3501,8 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             eth_dn.size,
-            dec!(80),
-            "opposite-direction ETH DOWN must not be discounted by BTC UP (only 0.80x smart sizing applies)"
+            dec!(90),
+            "opposite-direction ETH DOWN must not be discounted by BTC UP (only 0.90x smart sizing applies)"
         );
     }
 
@@ -3618,13 +3585,13 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             taker_btc_up.size,
-            dec!(56),
-            "expected floored whole-integer 0.80x * ~0.7071x same-asset multi-strategy discount, got {}",
+            dec!(63),
+            "expected floored whole-integer 0.90x * ~0.7071x same-asset multi-strategy discount, got {}",
             taker_btc_up.size
         );
 
         // 2. Non-maker directional strategy entering ETH UP alongside BTC UP:
-        // 0.80x smart baseline * 1/sqrt(1.75) (~0.7559) -> 60 shares.
+        // 0.90x smart baseline * 1/sqrt(1.75) (~0.7559) -> 68 shares.
         let mut taker_eth_up = OrderRequest {
             strategy: "eth_impulse_taker".into(),
             asset: "ETH".into(),
@@ -3648,13 +3615,13 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             taker_eth_up.size,
-            dec!(60),
-            "expected floored whole-integer 0.80x * ~0.7559x cross-asset discount for non-maker directional strategy, got {}",
+            dec!(68),
+            "expected floored whole-integer 0.90x * ~0.7559x cross-asset discount for non-maker directional strategy, got {}",
             taker_eth_up.size
         );
 
-        // 3. Unpromoted mined_* directional strategy stacks 0.80x smart baseline,
-        // 0.7071x same-asset discount, and 0.25x Probation scale -> ~0.1414x -> 14 shares.
+        // 3. Unpromoted mined_* directional strategy stacks 0.90x smart baseline,
+        // 0.7071x same-asset discount, and 0.25x Probation scale -> clamped to 0.30x Smart-Route floor -> 30 shares.
         let mut mined_btc_up = OrderRequest {
             strategy: "mined_btc_impulse_taker".into(),
             asset: "BTC".into(),
@@ -3678,13 +3645,13 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             mined_btc_up.size,
-            dec!(14),
-            "expected combined smart + correlation + probation discount (14 shares) for mined_* strategy, got {}",
+            dec!(30),
+            "expected combined smart + correlation + probation discount clamped to 0.30 floor (30 shares) for mined_* strategy, got {}",
             mined_btc_up.size
         );
 
         // 4. Expired prior-round position on a correlated peer must NOT discount next round:
-        // early window (>180s -> 0.95x) * 0.80 prior * 1.00 payoff = 0.76x -> 76 shares
+        // early window (>180s -> 0.95x) * 0.90 prior * 1.00 payoff = 0.855x -> 85 shares
         // (zero correlation discount from expired BTC UP position).
         core.strategy_corr_pairs.insert(
             crate::attribution::canonical_strategy_pair("late_drift_5m_maker", "sol_impulse_taker"),
@@ -3715,7 +3682,7 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             next_round_sol.size,
-            dec!(76),
+            dec!(85),
             "expired prior-round correlated peer must not discount the next round"
         );
     }
@@ -3892,11 +3859,12 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        // Coin-flip 0.48 in the late-mid window (100s left, 0.70x time scale)
-        // compresses cleanly to 25 shares; the 20% complete-set cap preserves 25.
-        assert_eq!(coinflip.size, dec!(25));
+        // Coin-flip 0.48 in the late-mid window (100s left, 0.70x time scale,
+        // 0.80 DefensiveMaker prior, 0.35 payoff, 0.30 Smart-Route floor)
+        // compresses cleanly to 63 shares; the 20% complete-set cap preserves 63.
+        assert_eq!(coinflip.size, dec!(63));
         core.clamp_hedge_pair_share_cap(&mut coinflip, "elevated_vol_breakout_maker");
-        assert_eq!(coinflip.size, dec!(25));
+        assert_eq!(coinflip.size, dec!(63));
 
         let mut high_conf = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),
@@ -3947,7 +3915,7 @@ mod startup_warmup_tests {
         let now_ms = 1_700_000_200_000_i64;
         let slot = (now_ms / 300_000) * 300;
 
-        // 1. Thin ask book (20 visible ask shares): 35% cap -> 7.00 shares.
+        // 1. Thin ask book (20 visible ask shares): 55% cap -> 11.00 shares.
         core.book_snapshot(
             "tok-thin",
             vec![(dec!(0.50), dec!(100))],
@@ -3975,9 +3943,9 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        assert_eq!(thin.size, dec!(7));
+        assert_eq!(thin.size, dec!(11));
 
-        // 2. Thick ask book (200 visible ask shares): 35% cap = 70 >= 20 -> untouched.
+        // 2. Thick ask book (200 visible ask shares): 55% cap = 110 >= 20 -> untouched.
         core.book_snapshot(
             "tok-thick",
             vec![(dec!(0.50), dec!(100))],
@@ -4396,8 +4364,8 @@ mod startup_warmup_tests {
             t_now
         ));
         assert!(
-            gamma_cliff.size <= dec!(45),
-            "late-mid window (90s left) must remain compressed <= 45 shares, got {}",
+            gamma_cliff.size <= dec!(65),
+            "late-mid window (90s left) must remain compressed <= 65 shares, got {}",
             gamma_cliff.size
         );
 

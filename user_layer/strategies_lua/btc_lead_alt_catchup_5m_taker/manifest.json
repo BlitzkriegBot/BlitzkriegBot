@@ -1,0 +1,154 @@
+{
+  "name": "btc_lead_alt_catchup_5m_taker",
+  "version": "0.1.0",
+  "api": "1.0",
+  "entry": "strategy.lua",
+  "sha256": "6c9ad25c6fe796a5a5fcced52daba889bf7454dacb84c40c6c922e692c0c5a51",
+  "author": "BlitzkriegBot",
+  "description": "BTC-Lead Alt Catch-Up 5m Taker: cross-asset taker entering calm lagging alts (ETH,SOL,XRP,DOGE,BNB,HYPE; px 0.82-0.90, mad <= 0.012) when BTC leads strongly (>= 15 bps).",
+  "holds_to_settlement": true,
+  "entry_maker": false,
+  "gate_exemptions": {
+    "timing": true,
+    "momentum": true,
+    "timing_min_time_left_sec": 20
+  },
+  "tunables": {
+    "assets": {
+      "type": "string",
+      "default": "ETH,SOL,XRP,DOGE,BNB,HYPE"
+    },
+    "min_tl": {
+      "type": "int",
+      "default": "40",
+      "min": "10",
+      "max": "220"
+    },
+    "max_tl": {
+      "type": "int",
+      "default": "185",
+      "min": "40",
+      "max": "285"
+    },
+    "min_sop": {
+      "type": "decimal",
+      "default": "8.0",
+      "min": "2.0",
+      "max": "50.0"
+    },
+    "btc_align_bps": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "-20.0",
+      "max": "30.0"
+    },
+    "min_btc_sop": {
+      "type": "decimal",
+      "default": "15.0",
+      "min": "0.0",
+      "max": "50.0"
+    },
+    "min_btc_r15": {
+      "type": "decimal",
+      "default": "2.0",
+      "min": "-100.0",
+      "max": "30.0"
+    },
+    "min_r15": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "-100.0",
+      "max": "30.0"
+    },
+    "min_r30": {
+      "type": "decimal",
+      "default": "-100.0",
+      "min": "-100.0",
+      "max": "30.0"
+    },
+    "min_r5": {
+      "type": "decimal",
+      "default": "-100.0",
+      "min": "-100.0",
+      "max": "30.0"
+    },
+    "px_min": {
+      "type": "decimal",
+      "default": "0.82",
+      "min": "0.45",
+      "max": "0.92"
+    },
+    "px_max": {
+      "type": "decimal",
+      "default": "0.90",
+      "min": "0.60",
+      "max": "0.95"
+    },
+    "max_spread": {
+      "type": "decimal",
+      "default": "0.040",
+      "min": "0.005",
+      "max": "0.12"
+    },
+    "min_ask_depth": {
+      "type": "decimal",
+      "default": "15.0",
+      "min": "0.0",
+      "max": "2000.0"
+    },
+    "max_tok_mad": {
+      "type": "decimal",
+      "default": "0.012",
+      "min": "0.005",
+      "max": "10.0"
+    },
+    "min_bs_edge": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "-1.0",
+      "max": "0.50"
+    },
+    "taker_slip_ticks": {
+      "type": "int",
+      "default": "1",
+      "min": "0",
+      "max": "5"
+    },
+    "retry_cooldown_ms": {
+      "type": "int",
+      "default": "4000",
+      "min": "1000",
+      "max": "30000"
+    },
+    "max_round_attempts": {
+      "type": "int",
+      "default": "3",
+      "min": "1",
+      "max": "5"
+    },
+    "td_min_tl": {
+      "type": "int",
+      "default": "25",
+      "min": "10",
+      "max": "120"
+    },
+    "td_rev_bps": {
+      "type": "decimal",
+      "default": "-6.0",
+      "min": "-60.0",
+      "max": "-2.0"
+    },
+    "td_r15_bps": {
+      "type": "decimal",
+      "default": "-100.0",
+      "min": "-100.0",
+      "max": "-2.0"
+    },
+    "td_btc_rev_bps": {
+      "type": "decimal",
+      "default": "-6.0",
+      "min": "-60.0",
+      "max": "-2.0"
+    }
+  }
+}

@@ -338,8 +338,8 @@ fn hf_5m_orthogonal_specialists_fire_on_signal_and_honor_thesis_death() {
             "tok-btc-up",
             "up",
             220i64,
-            dec!(0.78),
-            dec!(0.79),
+            dec!(0.80),
+            dec!(0.81),
             dec!(100_180.00), // +18 bps -> sop >= 16, imp >= 4
             dec!(99_880.00),  // -12 bps -> <= -2 bps thesis death
         ),
@@ -599,23 +599,23 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
         "fading impulse (r30 = -5 bps < min_r30) must be blocked, got {cands_fade:?}"
     );
 
-    // 3) Price > px_max (0.87 > 0.84) must be blocked even when momentum resumes.
+    // 3) Price > px_max (0.91 > 0.90) must be blocked even when momentum resumes.
     let s2_t3 = exp + 95_000; // tl = 205s
     a.on_spot("BTC:RAW", dec!(100_220.00), s2_t3); // r30 = +7 bps
-    set_pair(&mut books, "btc", dec!(0.86), dec!(0.87), s2_t3);
+    set_pair(&mut books, "btc", dec!(0.90), dec!(0.91), s2_t3);
     feed_books(&mut a, &books, s2_t3);
     let cands_hi = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 205, s2_t3, &|t| {
         books.get(t).cloned()
     }));
     assert!(
         cands_hi.is_empty(),
-        "ask 0.87 > px_max=0.84 must be blocked, got {cands_hi:?}"
+        "ask 0.91 > px_max=0.90 must be blocked, got {cands_hi:?}"
     );
 
-    // 4) Valid calm persistent entry at 0.79 (inside [0.78, 0.80]) fires, and prompt -2.5 bps reversal triggers thesis_death_exit.
+    // 4) Valid calm persistent entry at 0.81 (inside [0.80, 0.90]) fires, and prompt -2.5 bps reversal triggers thesis_death_exit.
     let s2_t4 = exp + 97_000; // tl = 203s
     a.on_spot("BTC:RAW", dec!(100_220.00), s2_t4);
-    set_pair(&mut books, "btc", dec!(0.78), dec!(0.79), s2_t4);
+    set_pair(&mut books, "btc", dec!(0.80), dec!(0.81), s2_t4);
     feed_books(&mut a, &books, s2_t4);
     let cands_ok = a.find_candidates(&StrategyCtx::new(&markets2, slot2, 203, s2_t4, &|t| {
         books.get(t).cloned()
@@ -633,7 +633,7 @@ fn early_impulse_5m_enforces_persistence_whipsaw_mad_and_prompt_thesis_death() {
         token_id: "tok-btc-up".into(),
         direction: "up".into(),
         shares: "10".into(),
-        entry_price: "0.79".into(),
+        entry_price: "0.81".into(),
         round_slot: slot2,
     }];
     let s2_t5 = exp + 110_000; // tl = 190s

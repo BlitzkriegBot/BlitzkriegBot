@@ -923,7 +923,7 @@ impl SpotPanicGuard {
         }
     }
 
-    /// Static universe of the 14 active repository strategies managed by Smart Routing v3.
+    /// Static universe of the 17 active repository strategies managed by Smart Routing v3.
     pub const CANONICAL_MANAGED_STRATEGIES: &'static [&'static str] = &[
         "early_impulse_5m_taker",
         "mid_band_impulse_5m_taker",
@@ -939,6 +939,9 @@ impl SpotPanicGuard {
         "volatile_shock_fade_5m_maker",
         "mid_reversion_5m_taker",
         "chop_reclaim_5m_maker",
+        "eth_major_lag_5m_maker",
+        "late_lockin_5m_taker",
+        "btc_lead_alt_catchup_5m_taker",
     ];
 
     /// Full universe of canonical strategies managed by automatic regime routing.

@@ -171,6 +171,9 @@ enum MakerParams {
         alt_scale: f64,
         btc_align: f64,
         min_r15: f64,
+        min_snr: f64,
+        max_tok_mad: f64,
+        min_bs_edge: f64,
         px_min: f64,
         px_max: f64,
         max_spread: f64,
@@ -190,6 +193,7 @@ enum MakerParams {
         min_r15: f64,
         min_r5: f64,
         min_bs_edge: f64,
+        max_tok_mad: f64,
         px_min: f64,
         px_max: f64,
         max_spread: f64,
@@ -210,6 +214,7 @@ enum MakerParams {
         min_pullback: f64,
         min_r5_reb: f64,
         min_sop_floor: f64,
+        min_bs_edge: f64,
         px_min: f64,
         px_max: f64,
         min_spread: f64,
@@ -316,6 +321,9 @@ impl MakerParams {
                 alt_scale: p.num("alt_sop_scale", 1.30),
                 btc_align: p.num("btc_align_bps", 3.0),
                 min_r15: p.num("min_r15", 3.5),
+                min_snr: p.num("min_snr", 0.0),
+                max_tok_mad: p.num("max_tok_mad", 9.0),
+                min_bs_edge: p.num("min_bs_edge", -1.0),
                 px_min: p.num("px_min", 0.70),
                 px_max: p.num("px_max", 0.82),
                 max_spread: p.num("max_spread", 0.055),
@@ -335,6 +343,7 @@ impl MakerParams {
                 min_r15: p.num("min_r15", 5.5),
                 min_r5: p.num("min_r5", 3.5),
                 min_bs_edge: p.num("min_bs_edge", 0.12),
+                max_tok_mad: p.num("max_tok_mad", 9.0),
                 px_min: p.num("px_min", 0.42),
                 px_max: p.num("px_max", 0.68),
                 max_spread: p.num("max_spread", 0.05),
@@ -355,6 +364,7 @@ impl MakerParams {
                 min_pullback: p.num("min_pullback", 0.04),
                 min_r5_reb: p.num("min_r5_rebound", 1.0),
                 min_sop_floor: p.num("min_sop_floor", -8.0),
+                min_bs_edge: p.num("min_bs_edge", -1.0),
                 px_min: p.num("px_min", 0.35),
                 px_max: p.num("px_max", 0.78),
                 min_spread: p.num("min_spread", 0.02),
@@ -475,12 +485,7 @@ impl NativeMaker5m {
     fn reset_slot(&mut self, slot: i64) {
         if self.round.maybe_reset(slot) {
             self.spot_hist.reset_round();
-            if !matches!(
-                self.kind,
-                MakerKind::ElevatedMidSurge | MakerKind::ChopReclaim
-            ) {
-                self.tok_mid.clear();
-            }
+            self.tok_mid.clear();
         }
     }
 
@@ -510,9 +515,10 @@ impl NativeMaker5m {
             MakerKind::ThinBookSpread
             | MakerKind::HypeBnbLateAnchor
             | MakerKind::VolatileShockFade => Some(180_000),
-            MakerKind::CalmDriftAnchor => Some(30_000),
+            MakerKind::CalmDriftAnchor | MakerKind::ElevatedMidSurge | MakerKind::ChopReclaim => {
+                Some(30_000)
+            }
             MakerKind::TrendPullback => Some(35_000),
-            MakerKind::ElevatedMidSurge | MakerKind::ChopReclaim => None,
         };
         for (mi, m) in markets.iter().enumerate() {
             let asset = asset_upper_cow(&m.asset);
@@ -1166,6 +1172,9 @@ impl EngineStrategy for NativeMaker5m {
                 alt_scale,
                 btc_align,
                 min_r15,
+                min_snr,
+                max_tok_mad,
+                min_bs_edge,
                 px_min,
                 px_max,
                 max_spread,
@@ -1198,11 +1207,14 @@ impl EngineStrategy for NativeMaker5m {
                         continue;
                     };
                     let v3 = self.spot_hist.vol_range_bps(&asset, now_ms, 180_000);
+                    let v60 = self.spot_hist.vol_range_bps(&asset, now_ms, 60_000);
                     let scale = if asset == "BTC" { 1.0 } else { alt_scale };
                     if v3 < min_v3 || v3 > max_v3 {
                         bump(&mut self.rejects, "v3_band");
                     } else if sop.abs() < min_sop * scale {
                         bump(&mut self.rejects, "sop_band");
+                    } else if min_snr > 0.0 && (sop.abs() / v3.max(10.0)) < min_snr {
+                        bump(&mut self.rejects, "snr");
                     } else {
                         let is_up = sop > 0.0;
                         let ds = if is_up { 1.0 } else { -1.0 };
@@ -1234,6 +1246,10 @@ impl EngineStrategy for NativeMaker5m {
                                 bump(&mut self.rejects, "spread");
                             } else if b.ask_depth < min_ask_depth {
                                 bump(&mut self.rejects, "depth");
+                            } else if self.tok_mid.mad_default0(tok, now_ms, 20_000, 3)
+                                > max_tok_mad
+                            {
+                                bump(&mut self.rejects, "mad");
                             } else {
                                 let raw_q = if (b.best_ask - b.best_bid) >= 0.02 - 1e-9 {
                                     (b.best_bid + 0.01).min(b.best_ask - 0.01)
@@ -1245,15 +1261,19 @@ impl EngineStrategy for NativeMaker5m {
                                     && qpx >= (px_min - 1e-9)
                                     && qpx <= (px_max + 1e-9)
                                 {
-                                    self.round.record_attempt(cid, now_ms);
-                                    out.push(make_signal(
-                                        &self.name,
-                                        &self.account_id,
-                                        m,
-                                        is_up,
-                                        clamped_cent_decimal(qpx),
-                                        self.kind.reason(),
-                                    ));
+                                    if (bs_fair_prob(sop.abs(), v60, m_tl) - qpx) >= min_bs_edge {
+                                        self.round.record_attempt(cid, now_ms);
+                                        out.push(make_signal(
+                                            &self.name,
+                                            &self.account_id,
+                                            m,
+                                            is_up,
+                                            clamped_cent_decimal(qpx),
+                                            self.kind.reason(),
+                                        ));
+                                    } else {
+                                        bump(&mut self.rejects, "bs_edge");
+                                    }
                                 } else {
                                     bump(&mut self.rejects, "px_band");
                                 }
@@ -1272,6 +1292,7 @@ impl EngineStrategy for NativeMaker5m {
                 min_r15,
                 min_r5,
                 min_bs_edge,
+                max_tok_mad,
                 px_min,
                 px_max,
                 max_spread,
@@ -1337,6 +1358,10 @@ impl EngineStrategy for NativeMaker5m {
                                 bump(&mut self.rejects, "spread");
                             } else if b.ask_depth < min_ask_depth {
                                 bump(&mut self.rejects, "depth");
+                            } else if self.tok_mid.mad_default0(tok, now_ms, 20_000, 3)
+                                > max_tok_mad
+                            {
+                                bump(&mut self.rejects, "mad");
                             } else {
                                 let raw_q = if (b.best_ask - b.best_bid) >= 0.02 - 1e-9 {
                                     (b.best_bid + 0.01).min(b.best_ask - 0.01)
@@ -1381,6 +1406,7 @@ impl EngineStrategy for NativeMaker5m {
                 min_pullback,
                 min_r5_reb,
                 min_sop_floor,
+                min_bs_edge,
                 px_min,
                 px_max,
                 min_spread,
@@ -1411,6 +1437,7 @@ impl EngineStrategy for NativeMaker5m {
                     }
                     let sop = self.spot_hist.from_open_bps(&asset);
                     let v3 = self.spot_hist.vol_range_bps(&asset, now_ms, 180_000);
+                    let v60 = self.spot_hist.vol_range_bps(&asset, now_ms, 60_000);
                     let r5 = self.spot_hist.ret_bps_stale(&asset, now_ms, 5_000);
                     let (Some(sop), Some(r5)) = (sop, r5) else {
                         bump(&mut self.rejects, "no_spot");
@@ -1462,16 +1489,21 @@ impl EngineStrategy for NativeMaker5m {
                                         && qpx >= (px_min - 1e-9)
                                         && qpx <= (px_max + 1e-9)
                                     {
-                                        self.round.record_attempt(cid, now_ms);
-                                        out.push(make_signal(
-                                            &self.name,
-                                            &self.account_id,
-                                            m,
-                                            is_up,
-                                            clamped_cent_decimal(qpx),
-                                            self.kind.reason(),
-                                        ));
-                                        break;
+                                        if (bs_fair_prob(sop * ds, v60, m_tl) - qpx) >= min_bs_edge
+                                        {
+                                            self.round.record_attempt(cid, now_ms);
+                                            out.push(make_signal(
+                                                &self.name,
+                                                &self.account_id,
+                                                m,
+                                                is_up,
+                                                clamped_cent_decimal(qpx),
+                                                self.kind.reason(),
+                                            ));
+                                            break;
+                                        } else {
+                                            bump(&mut self.rejects, "bs_edge");
+                                        }
                                     } else {
                                         bump(&mut self.rejects, "px_band");
                                     }

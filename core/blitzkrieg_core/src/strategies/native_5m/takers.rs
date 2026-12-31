@@ -72,6 +72,7 @@ enum TakerParams {
         max_v3: f64,
         min_snr: f64,
         max_tok_mad: f64,
+        min_bs_edge: f64,
         px_min: f64,
         px_max: f64,
         max_spread: f64,
@@ -91,6 +92,9 @@ enum TakerParams {
         max_v3: f64,
         alt_sop_scale: f64,
         btc_align_bps: f64,
+        min_snr: f64,
+        max_tok_mad: f64,
+        min_bs_edge: f64,
         px_min: f64,
         px_max: f64,
         max_spread: f64,
@@ -135,6 +139,8 @@ enum TakerParams {
         max_spread: f64,
         deep_ask_depth: f64,
         bs_min_edge: f64,
+        max_tok_mad: f64,
+        min_book_samples: i64,
         slip: i64,
         retry_cd: i64,
         max_att: i64,
@@ -151,6 +157,7 @@ enum TakerParams {
         min_sr15: f64,
         min_sr5: f64,
         min_bs_edge: f64,
+        max_tok_mad: f64,
         btc_align_bps: f64,
         max_vol60: f64,
         max_spread: f64,
@@ -179,6 +186,7 @@ impl TakerParams {
                 max_v3: p.num("max_v3", 70.0),
                 min_snr: p.num("min_snr", 0.30),
                 max_tok_mad: p.num("max_tok_mad", 0.025),
+                min_bs_edge: p.num("min_bs_edge", -1.0),
                 px_min: p.num("px_min", 0.60),
                 px_max: p.num("px_max", 0.84),
                 max_spread: p.num("max_spread", 0.015),
@@ -198,6 +206,9 @@ impl TakerParams {
                 max_v3: p.num("max_v3", 80.0),
                 alt_sop_scale: p.num("alt_sop_scale", 1.50),
                 btc_align_bps: p.num("btc_align_bps", 3.5),
+                min_snr: p.num("min_snr", 0.0),
+                max_tok_mad: p.num("max_tok_mad", 9.0),
+                min_bs_edge: p.num("min_bs_edge", -1.0),
                 px_min: p.num("px_min", 0.55),
                 px_max: p.num("px_max", 0.76),
                 max_spread: p.num("max_spread", 0.04),
@@ -242,6 +253,8 @@ impl TakerParams {
                 max_spread: p.num("max_spread", 0.04),
                 deep_ask_depth: p.num("deep_ask_depth", 25.0),
                 bs_min_edge: p.num("bs_min_edge", 0.04),
+                max_tok_mad: p.num("max_tok_mad", 9.0),
+                min_book_samples: p.int_round("min_book_samples", 3),
                 slip: p.int_round("taker_slip_ticks", 2),
                 retry_cd: p.int_round("retry_cooldown_ms", 4000),
                 max_att: p.int_round("max_round_attempts", 3),
@@ -258,6 +271,7 @@ impl TakerParams {
                 min_sr15: p.num("min_spot_ret15_bps", 7.0),
                 min_sr5: p.num("min_spot_ret5_bps", 2.5),
                 min_bs_edge: p.num("min_bs_edge", 0.08),
+                max_tok_mad: p.num("max_tok_mad", 9.0),
                 btc_align_bps: p.num("btc_align_bps", 3.0),
                 max_vol60: p.num("max_vol60_bps", 45.0),
                 max_spread: p.num("max_spread", 0.03),
@@ -375,7 +389,13 @@ impl NativeTaker5m {
     fn reset_slot(&mut self, slot: i64) {
         if self.round.maybe_reset(slot) {
             self.spot_hist.reset_round();
-            if matches!(self.kind, TakerKind::EarlyImpulse) {
+            if matches!(
+                self.kind,
+                TakerKind::EarlyImpulse
+                    | TakerKind::MidBandImpulse
+                    | TakerKind::SolXrpLateConfirm
+                    | TakerKind::MidReversion
+            ) {
                 self.tok_mid.clear();
             }
             self.total_round_filled = 0;
@@ -583,6 +603,28 @@ impl EngineStrategy for NativeTaker5m {
             }
         }
         self.record_market_spots(ctx.spot_feed(), markets, now_ms);
+        let taker_mid_cutoff = match self.kind {
+            TakerKind::MidBandImpulse | TakerKind::MidReversion => Some(30_000),
+            TakerKind::SolXrpLateConfirm => Some(180_000),
+            TakerKind::EarlyImpulse | TakerKind::BtcVolBreakout => None,
+        };
+        if let Some(cutoff) = taker_mid_cutoff {
+            for (mi, m) in markets.iter().enumerate() {
+                for (is_up, tok) in [
+                    (true, m.up_token_id.as_str()),
+                    (false, m.down_token_id.as_str()),
+                ] {
+                    if let Some(b) = fresh_market_book_summary(ctx, mi, is_up, tok)
+                        && b.fresh
+                        && b.has_bid
+                        && b.has_ask
+                    {
+                        self.tok_mid
+                            .record_cutoff(tok, now_ms, b.best_bid, b.best_ask, cutoff);
+                    }
+                }
+            }
+        }
 
         let mut out = Vec::new();
         match self.cached_params {
@@ -597,6 +639,7 @@ impl EngineStrategy for NativeTaker5m {
                 max_v3,
                 min_snr,
                 max_tok_mad,
+                min_bs_edge,
                 px_min,
                 px_max,
                 max_spread,
@@ -693,6 +736,16 @@ impl EngineStrategy for NativeTaker5m {
                                 bump(&mut self.rejects, "mad");
                             } else if b.best_ask < px_min || b.best_ask > px_max {
                                 bump(&mut self.rejects, "px_band");
+                            } else if min_bs_edge > -0.99
+                                && (bs_fair_prob(
+                                    sop.abs(),
+                                    self.spot_hist.vol_range_bps(&asset, now_ms, 60_000),
+                                    m_tl,
+                                ) - b.best_ask
+                                    - pm_taker_fee(b.best_ask))
+                                    < min_bs_edge
+                            {
+                                bump(&mut self.rejects, "bs_edge");
                             } else {
                                 self.round.record_attempt(cid, now_ms);
                                 let px = marketable_taker_px_dec(b.best_ask, px_max, slip);
@@ -718,6 +771,9 @@ impl EngineStrategy for NativeTaker5m {
                 max_v3,
                 alt_sop_scale,
                 btc_align_bps,
+                min_snr,
+                max_tok_mad,
+                min_bs_edge,
                 px_min,
                 px_max,
                 max_spread,
@@ -753,11 +809,14 @@ impl EngineStrategy for NativeTaker5m {
                         continue;
                     };
                     let v3 = self.spot_hist.vol_range_bps(&asset, now_ms, 180_000);
+                    let v60 = self.spot_hist.vol_range_bps(&asset, now_ms, 60_000);
                     let scale = if asset == "BTC" { 1.0 } else { alt_sop_scale };
                     if v3 > max_v3 {
                         bump(&mut self.rejects, "v3_cap");
                     } else if sop.abs() < min_sop * scale {
                         bump(&mut self.rejects, "sop_band");
+                    } else if min_snr > 0.0 && (sop.abs() / v3.max(10.0)) < min_snr {
+                        bump(&mut self.rejects, "snr");
                     } else {
                         let is_up = sop > 0.0;
                         let ds = if is_up { 1.0 } else { -1.0 };
@@ -800,8 +859,19 @@ impl EngineStrategy for NativeTaker5m {
                                 bump(&mut self.rejects, "spread");
                             } else if b.ask_depth < min_ask_depth {
                                 bump(&mut self.rejects, "depth");
+                            } else if self.tok_mid.mad_default0(tok, now_ms, 20_000, 3)
+                                > max_tok_mad
+                            {
+                                bump(&mut self.rejects, "mad");
                             } else if b.best_ask < px_min || b.best_ask > px_max {
                                 bump(&mut self.rejects, "px_band");
+                            } else if min_bs_edge > -0.99
+                                && (bs_fair_prob(sop.abs(), v60, m_tl)
+                                    - b.best_ask
+                                    - pm_taker_fee(b.best_ask))
+                                    < min_bs_edge
+                            {
+                                bump(&mut self.rejects, "bs_edge");
                             } else {
                                 self.round.record_attempt(cid, now_ms);
                                 let px = marketable_taker_px_dec(b.best_ask, px_max, slip);
@@ -937,6 +1007,8 @@ impl EngineStrategy for NativeTaker5m {
                 max_spread,
                 deep_ask_depth,
                 bs_min_edge,
+                max_tok_mad,
+                min_book_samples,
                 slip,
                 retry_cd,
                 max_att,
@@ -980,11 +1052,17 @@ impl EngineStrategy for NativeTaker5m {
                         let btc_ok = asset == "BTC"
                             || btc_align_bps <= -900.0
                             || btc_sop.is_some_and(|b| b * ds >= btc_align_bps);
-                        let d30 = self.spot_hist.ret_bps_default0(&asset, now_ms, 30_000) * ds;
-                        let r5 = self.spot_hist.ret_bps_default0(&asset, now_ms, 5_000) * ds;
+                        let d30 = self
+                            .spot_hist
+                            .ret_bps_stale(&asset, now_ms, 30_000)
+                            .map(|v| v * ds);
+                        let r5 = self
+                            .spot_hist
+                            .ret_bps_stale(&asset, now_ms, 5_000)
+                            .map(|v| v * ds);
                         if !btc_ok {
                             bump(&mut self.rejects, "btc_align");
-                        } else if d30 < min_d30 || r5 < 0.0 {
+                        } else if d30.is_none_or(|v| v < min_d30) || r5.is_none_or(|v| v < 0.0) {
                             bump(&mut self.rejects, "r30");
                         } else {
                             let Some(fv) = self.spot_hist.bs_fair_value(&asset, ds, m_tl) else {
@@ -1013,6 +1091,13 @@ impl EngineStrategy for NativeTaker5m {
                                 bump(&mut self.rejects, "spread");
                             } else if b.best_ask < px_min || b.best_ask > px_max {
                                 bump(&mut self.rejects, "px_band");
+                            } else if max_tok_mad < 8.0
+                                && self
+                                    .tok_mid
+                                    .mad_opt(tok, now_ms, 120_000, min_book_samples)
+                                    .is_none_or(|v| v > max_tok_mad)
+                            {
+                                bump(&mut self.rejects, "mad");
                             } else if (fv - b.best_ask - pm_taker_fee(b.best_ask)) < bs_min_edge {
                                 bump(&mut self.rejects, "bs_edge");
                             } else {
@@ -1041,6 +1126,7 @@ impl EngineStrategy for NativeTaker5m {
                 min_sr15,
                 min_sr5,
                 min_bs_edge,
+                max_tok_mad,
                 btc_align_bps,
                 max_vol60,
                 max_spread,
@@ -1143,7 +1229,13 @@ impl EngineStrategy for NativeTaker5m {
                                     bump(&mut self.rejects, "pair_sum");
                                 } else if b.ask_depth < min_ask_depth {
                                     bump(&mut self.rejects, "depth");
-                                } else if (bs_fair_prob(s_signed, vol60, m_tl) - b.best_ask)
+                                } else if self.tok_mid.mad_default0(tok, now_ms, 20_000, 3)
+                                    > max_tok_mad
+                                {
+                                    bump(&mut self.rejects, "mad");
+                                } else if (bs_fair_prob(s_signed, vol60, m_tl)
+                                    - b.best_ask
+                                    - pm_taker_fee(b.best_ask))
                                     < min_bs_edge
                                 {
                                     bump(&mut self.rejects, "bs_edge");

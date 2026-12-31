@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "6c323602b6f1d2387649b98b931f7d025aa450c91380ed077b5b77e2b229d3ac",
+  "sha256": "df7c26c324ff26d3c97a5e601182babea655a7943abc047b331a072734ed73bb",
   "author": "BlitzkriegBot",
-  "description": "Latency-Resilient Mid-Band Fast-Impulse 5m Taker: captures 5s :RAW spot impulse continuations in the balanced 0.55-0.76 ask band (tl 35-240s, sop >= 6*scale bps, r5 >= 6 bps, BTC-aligned, strict +2c limit capped at 0.76) with -18 bps spot-reversal thesis-death exit.",
+  "description": "Mid-Band Impulse 5m Taker: delay-resilient spot impulse continuation taker (px 0.80-0.90, tl 35-240s, max_tok_mad <= 0.015, net BS edge >= 0.02) with strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -68,15 +68,15 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.58",
+      "default": "0.80",
       "min": "0.45",
-      "max": "0.72"
+      "max": "0.90"
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.76",
+      "default": "0.90",
       "min": "0.60",
-      "max": "0.84"
+      "max": "0.95"
     },
     "max_spread": {
       "type": "decimal",
@@ -119,6 +119,24 @@
       "default": "3",
       "min": "1",
       "max": "5"
+    },
+    "min_snr": {
+      "type": "decimal",
+      "default": "0.0",
+      "min": "0.0",
+      "max": "1.5"
+    },
+    "max_tok_mad": {
+      "type": "decimal",
+      "default": "0.015",
+      "min": "0.005",
+      "max": "10.0"
+    },
+    "min_bs_edge": {
+      "type": "decimal",
+      "default": "0.02",
+      "min": "-1.0",
+      "max": "0.50"
     }
   }
 }

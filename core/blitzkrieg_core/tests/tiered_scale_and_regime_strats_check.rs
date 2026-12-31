@@ -215,7 +215,7 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
             books.get(t).cloned()
         }));
         let ts2 = BASE_MS + 150_000; // tl=150s in [45, 245]
-        a.on_spot("BTC:RAW", dec!(100_210), ts2); // sop=+21 bps, v3=26 bps >= 11, r15>=+10 bps
+        a.on_spot("BTC:RAW", dec!(100_230), ts2); // sop=+23 bps >= 22, v3=28 bps >= 11, r15>=+10 bps
         books.insert(
             "tok-btc-up".into(),
             make_book("tok-btc-up", dec!(0.72), dec!(0.74), ts2),
@@ -269,19 +269,19 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
             books.get(t).cloned()
         }));
 
-        // Dip to -8 bps, then reclaim to +8 bps (+16 bps 15s, +6 bps 5s) while UP lags at 0.53!
+        // Dip to -4 bps, then reclaim to +28 bps (+32 bps 15s, +8 bps 5s) while UP lags at 0.53 (bs_edge >= 0.24)!
         let ts1 = BASE_MS + 90_000;
-        a.on_spot("BTC:RAW", dec!(99_920), ts1);
+        a.on_spot("BTC:RAW", dec!(99_960), ts1);
         let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 210, ts1, &|t| {
             books.get(t).cloned()
         }));
         let ts2 = BASE_MS + 102_000;
-        a.on_spot("BTC:RAW", dec!(100_020), ts2);
+        a.on_spot("BTC:RAW", dec!(100_200), ts2);
         let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 198, ts2, &|t| {
             books.get(t).cloned()
         }));
         let ts3 = BASE_MS + 107_000; // tl=193s
-        a.on_spot("BTC:RAW", dec!(100_080), ts3); // sop=+8 bps, r15=+16 bps, r5=+6 bps
+        a.on_spot("BTC:RAW", dec!(100_280), ts3); // sop=+28 bps, r15=+32 bps, r5=+8 bps
         books.insert(
             "tok-btc-up".into(),
             make_book("tok-btc-up", dec!(0.52), dec!(0.54), ts3),
@@ -318,6 +318,7 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
 
         let ts1 = BASE_MS + 190_000;
         a.on_spot("BTC:RAW", dec!(100_090), ts1);
+        feed_books(&mut a, &books, ts1); // keep calm sample so mid MAD = 0.005 < 0.010
         let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 110, ts1, &|t| {
             books.get(t).cloned()
         }));
@@ -342,33 +343,67 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
         assert!(holds);
         let ts0 = BASE_MS + 100_000;
         a.on_round(SLOT, 200, ts0);
+        // Build calm 1c-step trend (max drop < 0.02 before ts2) then finish 3c pullback at ts2
+        // so 25s mid MAD = 0.0075 < 0.010 and drop25 = 0.03 >= 0.02 without firing early.
         let mut books = HashMap::new();
-        books.insert(
-            "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.74), dec!(0.76), ts0),
-        );
-        books.insert(
-            "tok-btc-down".into(),
-            make_book("tok-btc-down", dec!(0.24), dec!(0.26), ts0),
-        );
-        a.on_spot("BTC:RAW", dec!(100_000), ts0);
-        feed_books(&mut a, &books, ts0);
-        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 200, ts0, &|t| {
-            books.get(t).cloned()
-        }));
+        let warm = [
+            (
+                BASE_MS + 100_000,
+                200,
+                dec!(100_000),
+                dec!(0.75),
+                dec!(0.77),
+            ),
+            (
+                BASE_MS + 118_000,
+                182,
+                dec!(100_040),
+                dec!(0.76),
+                dec!(0.78),
+            ),
+            (
+                BASE_MS + 124_000,
+                176,
+                dec!(100_080),
+                dec!(0.76),
+                dec!(0.78),
+            ),
+            (
+                BASE_MS + 130_000,
+                170,
+                dec!(100_110),
+                dec!(0.76),
+                dec!(0.78),
+            ),
+            (
+                BASE_MS + 135_000,
+                165,
+                dec!(100_140),
+                dec!(0.75),
+                dec!(0.77),
+            ),
+            (
+                BASE_MS + 138_000,
+                162,
+                dec!(100_145),
+                dec!(0.75),
+                dec!(0.77),
+            ),
+        ];
+        for (ts, tl, spot, bid, ask) in warm {
+            a.on_spot("BTC:RAW", spot, ts);
+            books.insert("tok-btc-up".into(), make_book("tok-btc-up", bid, ask, ts));
+            books.insert(
+                "tok-btc-down".into(),
+                make_book("tok-btc-down", Decimal::ONE - ask, Decimal::ONE - bid, ts),
+            );
+            feed_books(&mut a, &books, ts);
+            let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, tl, ts, &|t| {
+                books.get(t).cloned()
+            }));
+        }
 
-        let ts1 = BASE_MS + 135_000;
-        a.on_spot("BTC:RAW", dec!(100_140), ts1);
-        books.insert(
-            "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.76), dec!(0.78), ts1),
-        );
-        feed_books(&mut a, &books, ts1);
-        let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 165, ts1, &|t| {
-            books.get(t).cloned()
-        }));
-
-        // Book dips 3c from 0.77 mid to 0.74 mid while spot remains +15 bps & r30=+15 bps.
+        // Book finishes 3c pullback from 0.77 mid to 0.74 mid while spot remains +15 bps & r30=+15 bps.
         let ts2 = BASE_MS + 142_000; // tl=158s
         a.on_spot("BTC:RAW", dec!(100_150), ts2);
         books.insert(
@@ -476,13 +511,13 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
         let ts0 = BASE_MS + 80_000; // tl=220s
         a.on_round(SLOT, 220, ts0);
         let mut books = HashMap::new();
-        // Oscillate UP mid 0.62 -> 0.56 -> 0.63 -> 0.57 -> 0.58 (MAD >= 0.04, |eff| < 0.25, pullback = 0.05 >= 0.04)
-        // while BTC 3m spot range reaches 25 bps (>= 18) and 5s return rebounds +4 bps (>= 1.0).
+        // Oscillate UP mid 0.76 -> 0.66 -> 0.77 -> 0.67 -> 0.68 (MAD >= 0.04, |eff| < 0.25, pullback = 0.09 >= 0.08)
+        // while BTC 3m spot range reaches 25 bps (>= 18) and 5s return rebounds +5 bps (>= 1.0).
         let samples = [
-            (ts0, 220, dec!(100_000), dec!(0.60), dec!(0.64)),
-            (ts0 + 10_000, 210, dec!(99_780), dec!(0.54), dec!(0.58)),
-            (ts0 + 20_000, 200, dec!(100_030), dec!(0.61), dec!(0.65)),
-            (ts0 + 30_000, 190, dec!(99_950), dec!(0.55), dec!(0.59)),
+            (ts0, 220, dec!(100_000), dec!(0.74), dec!(0.78)),
+            (ts0 + 10_000, 210, dec!(99_780), dec!(0.64), dec!(0.68)),
+            (ts0 + 20_000, 200, dec!(100_030), dec!(0.75), dec!(0.79)),
+            (ts0 + 30_000, 190, dec!(99_950), dec!(0.65), dec!(0.69)),
         ];
         for (ts, tl, spot, bid, ask) in samples {
             a.on_spot("BTC:RAW", spot, ts);
@@ -501,11 +536,11 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
         a.on_spot("BTC:RAW", dec!(100_000), ts_fire);
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.56), dec!(0.60), ts_fire),
+            make_book("tok-btc-up", dec!(0.66), dec!(0.70), ts_fire),
         );
         books.insert(
             "tok-btc-down".into(),
-            make_book("tok-btc-down", dec!(0.40), dec!(0.44), ts_fire),
+            make_book("tok-btc-down", dec!(0.30), dec!(0.34), ts_fire),
         );
         feed_books(&mut a, &books, ts_fire);
         let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 185, ts_fire, &|t| {
@@ -517,7 +552,7 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
             "volatile_shock_fade_5m_maker must fire on volatile pullback rebound: {cands:?}"
         );
         assert_eq!(cands[0].token_id, "tok-btc-up");
-        assert_eq!(cands[0].price, dec!(0.57));
+        assert_eq!(cands[0].price, dec!(0.67));
 
         let held = vec![HeldPosition {
             strategy: "volatile_shock_fade_5m_maker".into(),
@@ -526,7 +561,7 @@ fn volatile_shock_fade_and_hype_bnb_late_anchor_fire_and_honor_thesis_death() {
             token_id: "tok-btc-up".into(),
             direction: "up".into(),
             shares: "20".into(),
-            entry_price: "0.57".into(),
+            entry_price: "0.67".into(),
             round_slot: SLOT,
         }];
         let ts_td = ts_fire + 10_000;

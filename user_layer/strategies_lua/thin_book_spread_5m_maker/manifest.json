@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "99047d0e7a022733ff8a38b101e06354e082f39db1d7c856a33d3f6b2a91b17b",
   "author": "BlitzkriegBot",
-  "description": "Thin-Book Wide-Spread 5m Maker: microstructure-triggered (spread 0.02-0.07) inside-spread post-only Maker gated unconditionally by calm book stability (120s MAD < 0.015, non-falling net >= -0.01, spot v3 <= 35 bps), vol-normalized spot drift (sop >= max(10, 3*vol30), fail-closed BTC align >= 6 bps, px 0.80-0.89, tl 25-140s) and -4 bps spot-reversal thesis-death exit.",
+  "description": "Thin-Book Wide-Spread 5m Maker: microstructure-triggered (spread 0.02-0.08) inside-spread post-only Maker gated unconditionally by calm book stability (120s MAD < 0.010, non-falling net >= -0.01, spot v3 <= 38 bps), vol-normalized spot drift (sop >= max(9, 2.2*vol30), fail-closed BTC align >= 5.5 bps, px 0.78-0.92, tl 20-180s) and -4 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -50,7 +50,7 @@
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.89",
+      "default": "0.92",
       "min": "0.80",
       "max": "0.95"
     },
@@ -98,7 +98,7 @@
     },
     "max_tok_mad": {
       "type": "decimal",
-      "default": "0.015",
+      "default": "0.010",
       "min": "0.005",
       "max": "0.10"
     },

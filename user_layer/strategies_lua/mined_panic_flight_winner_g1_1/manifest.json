@@ -1,7 +1,7 @@
 {
   "api": "1.0",
   "author": "BlitzkriegBot-StrategyMiner",
-  "description": "Favorite-Anchor 5m Maker (px [0.78, 0.85] early / <=0.90 late, tl [30, 240]s, spread <= 0.045, s_open >= 22 bps, BTC-aligned) with -10 bps spot-reversal thesis-death exit",
+  "description": "Favorite-Anchor 5m Maker (px [0.82, 0.85] early / <=0.90 late, tl [30, 240]s, spread <= 0.045, s_open >= 22 bps, BTC-aligned) with -10 bps spot-reversal thesis-death exit",
   "entry": "strategy.lua",
   "entry_maker": true,
   "gate_exemptions": {
@@ -38,7 +38,7 @@
       "type": "int"
     },
     "min_px": {
-      "default": "0.78",
+      "default": "0.82",
       "max": "0.95",
       "min": "0.50",
       "type": "decimal"

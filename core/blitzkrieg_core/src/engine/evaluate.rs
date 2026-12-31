@@ -7,6 +7,8 @@ impl Engine {
         // ZERO strategies: the kernel has no builtins (PR-B). Anything that
         // trades is registered by the host through the C ABI v2 loader.
         let strategies = Vec::new();
+        let mut spot_feed = crate::strategies::native_5m::common::SpotFeed::default();
+        spot_feed.set_freshness_max_ms(cfg.spot_freshness_max_ms);
         Self {
             scanner: Scanner::new(cfg.scanner.clone()),
             books: HashMap::new(),
@@ -61,6 +63,7 @@ impl Engine {
             raw_spot_eval_gate: HashMap::new(),
             projected_books: HashMap::new(),
             cached_markets_info: None,
+            spot_feed,
         }
     }
 
@@ -577,6 +580,8 @@ impl Engine {
             s.strategy
                 .set_spot_freshness_max_ms(cfg.spot_freshness_max_ms);
         }
+        self.spot_feed
+            .set_freshness_max_ms(cfg.spot_freshness_max_ms);
         self.cfg = cfg;
     }
 
@@ -749,11 +754,18 @@ impl Engine {
                 // honest freshness signal. `now_ms` (local receive time) masks a
                 // stalled socket: every late tick gets stamped "now".
                 let at = trade_time.unwrap_or(now_ms);
-                self.spot
-                    .entry(asset.clone())
-                    .or_insert_with(|| PriceBuffer::new(180))
-                    .push(price, at);
-                self.spot_last_trade_time.insert(asset.clone(), at);
+                if let Some(buf) = self.spot.get_mut(&asset) {
+                    buf.push(price, at);
+                } else {
+                    let mut buf = PriceBuffer::new(180);
+                    buf.push(price, at);
+                    self.spot.insert(asset.clone(), buf);
+                }
+                if let Some(slot) = self.spot_last_trade_time.get_mut(&asset) {
+                    *slot = at;
+                } else {
+                    self.spot_last_trade_time.insert(asset.clone(), at);
+                }
                 let should_wake = if is_raw_spot {
                     const RAW_EVAL_MIN_INTERVAL_MS: i64 = 500;
                     let material = match self.raw_spot_eval_gate.get(&asset).copied() {
@@ -768,8 +780,12 @@ impl Engine {
                         }
                     };
                     if material {
-                        self.raw_spot_eval_gate
-                            .insert(asset.clone(), (now_ms, price));
+                        if let Some(slot) = self.raw_spot_eval_gate.get_mut(&asset) {
+                            *slot = (now_ms, price);
+                        } else {
+                            self.raw_spot_eval_gate
+                                .insert(asset.clone(), (now_ms, price));
+                        }
                         self.bump_inputs();
                     }
                     material
@@ -777,8 +793,9 @@ impl Engine {
                     true
                 };
                 if should_wake {
+                    self.spot_feed.on_spot(&asset, price, at);
                     for s in &mut self.strategies {
-                        if s.enabled || !s.strategy.is_scripted() {
+                        if s.needs_on_spot && (s.enabled || !s.is_scripted) {
                             s.strategy.on_spot(&asset, price, at);
                         }
                     }
@@ -1759,12 +1776,46 @@ impl Engine {
                 }
                 Some(b.book_summary(true))
             };
+            let has_native_consumers = self
+                .strategies
+                .iter()
+                .any(|s| s.enabled && !s.strategy.needs_shared_tick_view());
+            type MarketBookSummaryPair = (
+                Option<crate::strategies::BookSummary>,
+                Option<crate::strategies::BookSummary>,
+            );
+            let build_summaries =
+                |markets_slice: &[crate::model::CryptoMarket]| -> Vec<MarketBookSummaryPair> {
+                    let mut out = Vec::with_capacity(markets_slice.len());
+                    for m in markets_slice {
+                        out.push((book_summary(&m.up_token_id), book_summary(&m.down_token_id)));
+                    }
+                    out
+                };
+            let default_summaries = if has_native_consumers {
+                Some(build_summaries(self.scanner.markets()))
+            } else {
+                None
+            };
+            let family_summaries: HashMap<i64, Vec<MarketBookSummaryPair>> =
+                if has_native_consumers && !family_views.is_empty() {
+                    family_views
+                        .iter()
+                        .map(|(f, (_, mkts))| (*f, build_summaries(mkts)))
+                        .collect()
+                } else {
+                    HashMap::new()
+                };
             // Reusable scratch buffers across strategies so per-scope filtering
             // avoids repeated heap allocations on every evaluation cycle.
             let mut held_buf: Vec<HeldPosition> = Vec::new();
             let mut pair_buf: Vec<crate::pair::PairView> = Vec::new();
             for s in self.strategies.iter_mut() {
-                let leg_accounts = s.strategy.arb_leg_accounts();
+                let leg_accounts = if s.uses_arb_leg_config {
+                    s.strategy.arb_leg_accounts()
+                } else {
+                    None
+                };
                 if s.enabled {
                     held_buf.clear();
                     if !self.positions_view.is_empty() {
@@ -1799,56 +1850,71 @@ impl Engine {
                                 .cloned(),
                         );
                     }
-                    let (slot, tleft, markets_ref, shared_ref) = if leg_accounts.is_some() {
-                        match self
-                            .arb_leg_config
-                            .as_ref()
-                            .and_then(|c| c.round_duration_sec)
-                            .filter(|d| *d > 0)
+                    let (slot, tleft, markets_ref, shared_ref, summaries_ref) =
+                        if leg_accounts.is_some() {
+                            match self
+                                .arb_leg_config
+                                .as_ref()
+                                .and_then(|c| c.round_duration_sec)
+                                .filter(|d| *d > 0)
+                                .and_then(|f| family_views.get(&f).map(|v| (f, v)))
+                            {
+                                Some((f, (clock, markets))) => (
+                                    clock.slot,
+                                    clock.time_left_sec,
+                                    &markets[..],
+                                    family_shared.get(&f).or(default_shared.as_ref()),
+                                    family_summaries
+                                        .get(&f)
+                                        .map(|v| v.as_slice())
+                                        .or(default_summaries.as_deref()),
+                                ),
+                                None => (
+                                    round.slot,
+                                    round.time_left_sec,
+                                    self.scanner.markets(),
+                                    default_shared.as_ref(),
+                                    default_summaries.as_deref(),
+                                ),
+                            }
+                        } else {
+                            match Engine::instance_round_family_sec(
+                                &self.account_round_durations,
+                                self.arb_leg_config.as_ref(),
+                                s,
+                            )
                             .and_then(|f| family_views.get(&f).map(|v| (f, v)))
-                        {
-                            Some((f, (clock, markets))) => (
-                                clock.slot,
-                                clock.time_left_sec,
-                                &markets[..],
-                                family_shared.get(&f).or(default_shared.as_ref()),
-                            ),
-                            None => (
-                                round.slot,
-                                round.time_left_sec,
-                                self.scanner.markets(),
-                                default_shared.as_ref(),
-                            ),
-                        }
-                    } else {
-                        match Engine::instance_round_family_sec(
-                            &self.account_round_durations,
-                            self.arb_leg_config.as_ref(),
-                            s,
-                        )
-                        .and_then(|f| family_views.get(&f).map(|v| (f, v)))
-                        {
-                            Some((f, (clock, markets))) => (
-                                clock.slot,
-                                clock.time_left_sec,
-                                &markets[..],
-                                family_shared.get(&f).or(default_shared.as_ref()),
-                            ),
-                            None => (
-                                round.slot,
-                                round.time_left_sec,
-                                self.scanner.markets(),
-                                default_shared.as_ref(),
-                            ),
-                        }
-                    };
+                            {
+                                Some((f, (clock, markets))) => (
+                                    clock.slot,
+                                    clock.time_left_sec,
+                                    &markets[..],
+                                    family_shared.get(&f).or(default_shared.as_ref()),
+                                    family_summaries
+                                        .get(&f)
+                                        .map(|v| v.as_slice())
+                                        .or(default_summaries.as_deref()),
+                                ),
+                                None => (
+                                    round.slot,
+                                    round.time_left_sec,
+                                    self.scanner.markets(),
+                                    default_shared.as_ref(),
+                                    default_summaries.as_deref(),
+                                ),
+                            }
+                        };
                     let mut ctx = StrategyCtx::new(markets_ref, slot, tleft, now_ms, &fresh)
                         .with_book_summary(&book_summary)
+                        .with_spot_feed(&self.spot_feed)
                         .with_positions(&held_buf)
                         .with_unified_events(&unified_snapshot)
                         .with_pair_views(&pair_buf);
                     if let Some(sv) = shared_ref {
                         ctx = ctx.with_shared_view(sv);
+                    }
+                    if let Some(sums) = summaries_ref {
+                        ctx = ctx.with_market_book_summaries(sums);
                     }
                     let strat_cands = s.strategy.find_candidates(&ctx);
                     let strat_exits = s.strategy.take_exit_intents();

@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "1449700b5c7e32168c4aa11800ac03c104973ad9963d403c1385d9bc3f72f94c",
   "author": "BlitzkriegBot",
-  "description": "Dedicated HYPE & BNB 5m late-window settlement anchor Maker: 0%-fee passive inside-spread/best-bid BUY gated by spot displacement (sop >= 10 bps, r30 >= 0 bps), BTC macro alignment (>= 5 bps), 120s book stability (MAD <= 0.040), and -5 bps spot-reversal thesis-death exit.",
+  "description": "Dedicated HYPE & BNB 5m late-window settlement anchor Maker: 0%-fee passive inside-spread/best-bid BUY gated by spot displacement (sop >= 10 bps, r30 >= 0 bps), BTC macro alignment (>= 5 bps), 120s book stability (MAD <= 0.015, px 0.78-0.92), and -5 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -56,7 +56,7 @@
     },
     "max_tok_mad": {
       "type": "decimal",
-      "default": "0.040",
+      "default": "0.015",
       "min": "0.005",
       "max": "0.080"
     },
@@ -68,7 +68,7 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.72",
+      "default": "0.78",
       "min": "0.65",
       "max": "0.90"
     },

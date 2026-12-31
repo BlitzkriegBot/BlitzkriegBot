@@ -285,7 +285,7 @@ async function submit(): Promise<void> {
               <li>
                 每个账户的私钥 / API Key 均按账户 ID 单独使用 AES-256-GCM 加密存储，互不串号；删除账户时会自动销毁该账户的专属凭证并停止其执行器。
               </li>
-              <li>
+              <li v-if="venue === 'polymarket'">
                 Polymarket 账户需填写 <code class="font-mono text-fg">POLYMARKET_PRIVATE_KEY</code> 与 <code class="font-mono text-fg">POLYMARKET_FUNDER_ADDRESS</code>（可在
                 <a
                   href="https://polymarket.com"
@@ -297,6 +297,38 @@ async function submit(): Promise<void> {
                   <ExternalLink class="size-2.5" />
                 </a>
                 右上角头像 → Profile / Deposit 查看）。
+              </li>
+              <li v-else-if="venue === 'predictfun'">
+                Predict.fun 账户仅需填写 <code class="font-mono text-fg">PREDICT_API_KEY</code> 与 <code class="font-mono text-fg">PREDICT_PRIVATE_KEY</code>（在
+                <a
+                  href="https://predict.fun"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-0.5 text-primary underline underline-offset-2"
+                >
+                  Predict.fun
+                  <ExternalLink class="size-2.5" />
+                </a>
+                账户设置生成 API Key 并填写签名钱包私钥，无需 Polymarket API）。
+              </li>
+              <li v-else-if="venue === 'kalshi'">
+                Kalshi 账户仅需填写 <code class="font-mono text-fg">KALSHI_API_KEY_ID</code> 与 <code class="font-mono text-fg">KALSHI_RSA_PRIVATE_KEY</code>（在
+                <a
+                  href="https://kalshi.com/account/profile"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="inline-flex items-center gap-0.5 text-primary underline underline-offset-2"
+                >
+                  Kalshi 账户 API 页
+                  <ExternalLink class="size-2.5" />
+                </a>
+                创建 Key ID 并粘贴下载的 RSA PEM 私钥全文，无需 Polymarket API）。
+              </li>
+              <li v-else-if="venue === 'polysimulator'">
+                PolySimulator 账户仅需填写 <code class="font-mono text-fg">POLYSIM_API_KEY</code>（由 PolySimulator 模拟盘签发，无需 Polymarket API）。
+              </li>
+              <li v-else>
+                仅需填写上方当前所选交易所自身的独立 API 凭据，无需其他交易所密钥。
               </li>
             </ol>
           </div>

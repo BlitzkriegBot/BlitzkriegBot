@@ -100,6 +100,19 @@ check('the venue picker is mandatory before anything can be submitted', () => {
   assert.match(dialog, /canSubmit[^=]*=[^>]*=>[^>]*venue\.value\.trim\(\) !== ''/, 'empty venue must disable the submit button')
 })
 
+check('AddAccountDialog scopes tutorial copy strictly by selected venue', () => {
+  assert.match(dialog, /v-if="venue === 'polymarket'"/, 'Polymarket tutorial must be gated on venue === polymarket')
+  assert.match(dialog, /v-else-if="venue === 'predictfun'"/, 'Predict.fun must have its own credential guidance')
+  assert.match(dialog, /v-else-if="venue === 'kalshi'"/, 'Kalshi must have its own credential guidance')
+})
+
+check('PolymarketCredsGuardModal targets only explicit polymarket accounts', () => {
+  const guard = read('src/components/PolymarketCredsGuardModal.vue')
+  assert.match(guard, /a\.venue === 'polymarket'/, 'guard modal must match explicit polymarket venue binding')
+  assert.doesNotMatch(guard, /!a\.venue/, 'guard modal must not fall back to unbound accounts')
+  assert.doesNotMatch(guard, /id === 'default' && !a\.venue/, 'guard modal must not hijack default unbound account')
+})
+
 // ── 1c. account removal (#517 / #535): 只删不改，所有账户都可删 ─────────────
 check('account removal is delete-only behind a confirm-word gate', () => {
   assert.match(switcher, /accountRemove\(\{[^}]*id:\s*a\.id/, 'the remove path must name the row account')

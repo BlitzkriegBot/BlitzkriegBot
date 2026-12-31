@@ -161,12 +161,40 @@ pub fn open_replay(path: &str) -> Result<ReplaySource, String> {
     ReplaySource::open(Path::new(path)).map_err(|e| format!("cannot open archive {path}: {e}"))
 }
 
+enum SegmentReader {
+    Jsonl(ReplaySource),
+    BkBin(crate::bkbin::BkBinSource),
+}
+
+impl SegmentReader {
+    fn next_event(&mut self) -> Option<TimedEvent> {
+        match self {
+            Self::Jsonl(s) => s.next_event(),
+            Self::BkBin(s) => s.next_event(),
+        }
+    }
+
+    fn skipped_lines(&self) -> u64 {
+        match self {
+            Self::Jsonl(s) => s.skipped_lines(),
+            Self::BkBin(s) => s.skipped_lines(),
+        }
+    }
+
+    fn spot_events(&self) -> u64 {
+        match self {
+            Self::Jsonl(s) => s.stats().spot_events,
+            Self::BkBin(s) => s.stats().spot_events,
+        }
+    }
+}
+
 /// A 24/7 capture rotates, so a replay must be able to read a whole directory of
 /// segments in time order rather than one file. Segments are the archive plus its
-/// rotated siblings (`events.jsonl` + `events.<UTC>.jsonl`); ordering is by the
-/// UTC stamp in the name, which is also the order they were written in.
+/// rotated siblings (`events.bkbin` / `events.jsonl` + `events.<UTC>.{bkbin,jsonl}`);
+/// ordering is by the UTC stamp in the name, which is also the order they were written in.
 pub struct SegmentSource {
-    sources: Vec<ReplaySource>,
+    sources: Vec<SegmentReader>,
     current: usize,
     events: u64,
     skipped: u64,
@@ -177,10 +205,10 @@ pub struct SegmentSource {
     label: String,
 }
 
-/// Resolve every `.jsonl` segment path belonging to `path` (rotated siblings
-/// first in chronological write order, the live path last) — the exact ordering
-/// [`SegmentSource::open_dir`] uses, exposed so seek-based parallel slicing
-/// stays 100% consistent with serial replay.
+/// Resolve every `.jsonl` / `.bkbin` segment path belonging to `path` (rotated
+/// siblings first in chronological write order, the live path last) — the exact
+/// ordering [`SegmentSource::open_dir`] uses, exposed so seek-based parallel
+/// slicing stays 100% consistent with serial replay.
 pub fn resolve_segment_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
     let dir = path
         .parent()
@@ -199,10 +227,9 @@ pub fn resolve_segment_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
         let Some(name) = e.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        if !name.ends_with(".jsonl") {
-            continue;
-        }
-        let is_mine = Some(&name) == live.as_ref() || is_rotated_segment(&stem, &name);
+        let is_live = Some(&name) == live.as_ref();
+        let is_archive_ext = name.ends_with(".jsonl") || name.ends_with(".bkbin");
+        let is_mine = is_live || (is_archive_ext && is_rotated_segment(&stem, &name));
         if is_mine {
             names.push(name);
         }
@@ -225,17 +252,26 @@ pub fn resolve_segment_paths(path: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 impl SegmentSource {
-    /// Open every `.jsonl` segment that belongs to `path` (the archive itself plus
-    /// its UTC-stamped siblings), in write order. Returns an error when nothing
-    /// matched, so a typo in the path is still reported.
+    /// Open every `.jsonl` / `.bkbin` segment that belongs to `path` (the
+    /// archive itself plus its UTC-stamped siblings), in write order. Each
+    /// segment is decoded according to its own extension/magic header, so mixed
+    /// legacy `.jsonl` + native `.bkbin` directories replay seamlessly.
     pub fn open_dir(path: &Path) -> Result<Self, String> {
         let paths = resolve_segment_paths(path)?;
         let mut sources = Vec::with_capacity(paths.len());
         for p in &paths {
-            sources.push(
-                ReplaySource::open(p)
-                    .map_err(|e| format!("cannot open segment {}: {e}", p.display()))?,
-            );
+            let reader = if crate::bkbin::is_bkbin_file(p) {
+                SegmentReader::BkBin(
+                    crate::bkbin::BkBinSource::open(p)
+                        .map_err(|e| format!("cannot open bkbin segment {}: {e}", p.display()))?,
+                )
+            } else {
+                SegmentReader::Jsonl(
+                    ReplaySource::open(p)
+                        .map_err(|e| format!("cannot open segment {}: {e}", p.display()))?,
+                )
+            };
+            sources.push(reader);
         }
         let label = format!("{} ({} segment(s))", path.display(), sources.len());
         Ok(Self {
@@ -275,7 +311,7 @@ impl DataSource for SegmentSource {
             }
             // Exhausted: fold in this segment's parse counters and move on.
             self.skipped += src.skipped_lines();
-            self.spots += src.stats().spot_events;
+            self.spots += src.spot_events();
             self.current += 1;
         }
     }
@@ -301,29 +337,24 @@ pub fn open_replay_all(path: &str) -> Result<SegmentSource, String> {
     SegmentSource::open_dir(Path::new(path))
 }
 
-/// Auto-detect `.bkbin` (by extension or magic header) vs JSONL segment replay,
-/// wrapping the reader in a bounded background prefetch thread.
+/// Auto-detect single or multi-segment `.bkbin` / `.jsonl` (and mixed) replay
+/// archives, wrapping the reader in a bounded background prefetch thread.
 pub fn open_replay_auto(path: &str) -> Result<Box<dyn DataSource + Send>, String> {
-    let p = Path::new(path);
-    if crate::bkbin::is_bkbin_file(p) {
-        let src = crate::bkbin::BkBinSource::open(p)
-            .map_err(|e| format!("cannot open bkbin archive {path}: {e}"))?;
-        Ok(Box::new(crate::bkbin::PrefetchSource::spawn(Box::new(src))))
-    } else {
-        let src = SegmentSource::open_dir(p)?;
-        Ok(Box::new(crate::bkbin::PrefetchSource::spawn(Box::new(src))))
-    }
+    let src = SegmentSource::open_dir(Path::new(path))?;
+    Ok(Box::new(crate::bkbin::PrefetchSource::spawn(Box::new(src))))
 }
 
 /// Does `name` match the exact shape `next_segment_path` produces —
-/// `{stem}.{UTC-stamp|ms}[-NNNN].jsonl`? The old prefix-only rule
-/// (`{stem}.` + any tail) swallowed sibling datasets like
-/// `<stem>.trades.jsonl` (#352: the onchain raw-fills side file) as
-/// phantom replay segments, so every raw line was counted malformed.
+/// `{stem}.{UTC-stamp|ms}[-NNNN].{jsonl,bkbin}`? The old prefix-only rule
+/// swallowed sibling datasets like `<stem>.trades.jsonl` as phantom replay
+/// segments, so every raw line was counted malformed.
 fn is_rotated_segment(stem: &str, name: &str) -> bool {
-    let Some(body) = name
-        .strip_prefix(&format!("{stem}."))
-        .and_then(|b| b.strip_suffix(".jsonl"))
+    let Some(rest) = name.strip_prefix(&format!("{stem}.")) else {
+        return false;
+    };
+    let Some(body) = rest
+        .strip_suffix(".jsonl")
+        .or_else(|| rest.strip_suffix(".bkbin"))
     else {
         return false;
     };
@@ -355,10 +386,10 @@ fn segment_sort_key(stem: &str, name: &str, live: Option<&str>) -> (u8, String, 
     if live == Some(name) {
         return (1, String::new(), 0);
     }
-    let body = name
-        .strip_prefix(&format!("{stem}."))
-        .unwrap_or(name)
+    let rest = name.strip_prefix(&format!("{stem}.")).unwrap_or(name);
+    let body = rest
         .strip_suffix(".jsonl")
+        .or_else(|| rest.strip_suffix(".bkbin"))
         .unwrap_or(name);
     match body.rsplit_once('-') {
         // `20250914T120000Z-0002` → ("20250914T120000Z", 2)
@@ -849,6 +880,70 @@ mod tests {
             "segments are read in write (time) order"
         );
         assert_eq!(src.stats().malformed_lines, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn segment_source_and_auto_replay_mixed_jsonl_and_bkbin_segments() {
+        let dir = std::env::temp_dir().join(format!("bk-dm-mixed-segs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.join("events.bkbin");
+
+        // Segment 1: legacy rotated JSONL.
+        std::fs::write(
+            dir.join("events.20261230T000000Z.jsonl"),
+            "{\"at\":10,\"k\":\"spot\",\"s\":\"BTC\",\"p\":\"100\"}\n",
+        )
+        .unwrap();
+
+        // Segment 2: rotated .bkbin.
+        {
+            let mut w =
+                crate::bkbin::BkBinWriter::create(&dir.join("events.20261231T000000Z.bkbin"))
+                    .unwrap();
+            w.write_event(&DataEvent::Spot {
+                asset: "BTC".into(),
+                price: dec!(101),
+                now_ms: 20,
+                trade_time: None,
+            })
+            .unwrap();
+            w.flush().unwrap();
+        }
+
+        // Segment 3: live .bkbin.
+        {
+            let mut w = crate::bkbin::BkBinWriter::create(&live).unwrap();
+            w.write_event(&DataEvent::Spot {
+                asset: "ETH".into(),
+                price: dec!(102),
+                now_ms: 30,
+                trade_time: None,
+            })
+            .unwrap();
+            w.flush().unwrap();
+        }
+
+        let mut src = SegmentSource::open_dir(&live).unwrap();
+        assert_eq!(src.segments(), 3);
+        let mut times = Vec::new();
+        while let Some(te) = src.next_event() {
+            times.push(te.at_ms);
+        }
+        assert_eq!(times, vec![10, 20, 30]);
+        assert_eq!(src.stats().spot_events, 3);
+        assert_eq!(src.stats().malformed_lines, 0);
+
+        let mut auto_src = open_replay_auto(&live.to_string_lossy()).unwrap();
+        let mut auto_times = Vec::new();
+        while let Some(te) = auto_src.next_event() {
+            auto_times.push(te.at_ms);
+        }
+        assert_eq!(auto_times, vec![10, 20, 30]);
+        assert_eq!(auto_src.stats().spot_events, 3);
+        assert_eq!(auto_src.stats().malformed_lines, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

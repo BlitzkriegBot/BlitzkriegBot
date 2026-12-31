@@ -47,7 +47,7 @@ const sources = [];
 {
   const archiveDir = join(ROOT, 'data', 'archive');
   if (existsSync(archiveDir)) {
-    for (const f of readdirSync(archiveDir).filter((x) => x.endsWith('.jsonl')).sort()) {
+    for (const f of readdirSync(archiveDir).filter((x) => x.endsWith('.jsonl') || x.endsWith('.bkbin')).sort()) {
       sources.push({ path: join(archiveDir, f), kind: 'event-archive' });
     }
   }
@@ -105,9 +105,11 @@ function lineTimes(line, keys) {
   return lo === null ? null : [lo, hi];
 }
 
-// One streaming pass per file: first/last timestamp, event count, content sha256.
-async function scan(file, keys) {
+// One streaming pass per file: first/last timestamp, event count, content sha256,
+// and optional per-UTC-day histogram for event-archive sources.
+async function scanJsonl(file, keys, collectDays) {
   let n = 0, first = null, last = null, timestamped = 0;
+  const days = collectDays ? {} : null;
   const hash = createHash('sha256');
   const rl = readline.createInterface({ input: createReadStream(file), crlfDelay: Infinity });
   for await (const line of rl) {
@@ -120,8 +122,185 @@ async function scan(file, keys) {
     timestamped++;
     if (first == null || span[0] < first) first = span[0];
     if (last == null || span[1] > last) last = span[1];
+    if (days) {
+      const day = new Date(span[0]).toISOString().slice(0, 10);
+      days[day] = (days[day] ?? 0) + 1;
+    }
   }
-  return { events: n, firstAtMs: first, lastAtMs: last, timestampedEvents: timestamped, contentSha256: hash.digest('hex') };
+  return { events: n, firstAtMs: first, lastAtMs: last, timestampedEvents: timestamped, contentSha256: hash.digest('hex'), perDay: days };
+}
+
+// Streaming parser for lossless binary BKBIN001 archives (mirrors core/data_model/src/bkbin.rs).
+async function scanBkBin(file, collectDays) {
+  const hash = createHash('sha256');
+  const days = collectDays ? {} : null;
+  let n = 0, first = null, last = null, timestamped = 0;
+  let buf = Buffer.alloc(0);
+  let pos = 0;
+  let headerOk = false;
+  let truncated = false;
+
+  const ensure = (need) => pos + need <= buf.length;
+  const readU8 = () => (ensure(1) ? buf[pos++] : null);
+  const readU16 = () => {
+    if (!ensure(2)) return null;
+    const v = buf.readUInt16LE(pos);
+    pos += 2;
+    return v;
+  };
+  const readU32 = () => {
+    if (!ensure(4)) return null;
+    const v = buf.readUInt32LE(pos);
+    pos += 4;
+    return v;
+  };
+  const readI64 = () => {
+    if (!ensure(8)) return null;
+    const v = Number(buf.readBigInt64LE(pos));
+    pos += 8;
+    return v;
+  };
+  const skipBytes = (len) => {
+    if (!ensure(len)) return false;
+    pos += len;
+    return true;
+  };
+  const skipDec = () => {
+    const scale = readU8();
+    if (scale === null) return false;
+    while (true) {
+      const b = readU8();
+      if (b === null) return false;
+      if ((b & 0x80) === 0) return true;
+    }
+  };
+  const skipOptDec = () => {
+    const flag = readU8();
+    if (flag === null) return false;
+    if (flag === 0) return true;
+    if (flag === 1) return skipDec();
+    throw new Error(`bad opt_dec flag ${flag}`);
+  };
+  const skipLevels = () => {
+    const cnt = readU32();
+    if (cnt === null) return false;
+    for (let i = 0; i < cnt; i++) {
+      if (!skipDec() || !skipDec()) return false;
+    }
+    return true;
+  };
+  const skipBlob = () => {
+    const len = readU32();
+    if (len === null) return false;
+    return skipBytes(len);
+  };
+
+  const drain = (eof) => {
+    if (!headerOk) {
+      if (!ensure(8)) return;
+      if (buf.subarray(pos, pos + 8).toString('ascii') !== 'BKBIN001') {
+        throw new Error(`bad bkbin magic header in ${file}`);
+      }
+      pos += 8;
+      headerOk = true;
+    }
+    while (pos < buf.length) {
+      const start = pos;
+      const tag = readU8();
+      if (tag === null) break;
+      if (tag === 0) {
+        if (readU32() === null) { pos = start; break; }
+        const len = readU16();
+        if (len === null || !skipBytes(len)) { pos = start; break; }
+        continue;
+      }
+      const atMs = readI64();
+      if (atMs === null) { pos = start; break; }
+      let ok = true;
+      switch (tag) {
+        case 1: // TAG_BOOK
+          ok = readU32() !== null && skipLevels() && skipLevels();
+          break;
+        case 2: { // TAG_BOOKS
+          const cnt = readU32();
+          if (cnt === null) { ok = false; break; }
+          for (let i = 0; i < cnt; i++) {
+            if (readU32() === null || !skipLevels() || !skipLevels()) { ok = false; break; }
+          }
+          break;
+        }
+        case 3: // TAG_TOP
+          ok = readU32() !== null && skipOptDec() && skipOptDec();
+          break;
+        case 4: { // TAG_SPOT
+          if (readU32() === null || !skipDec()) { ok = false; break; }
+          const tt = readU8();
+          if (tt === null) ok = false;
+          else if (tt === 1) ok = readI64() !== null;
+          else if (tt !== 0) throw new Error(`bad trade_time flag ${tt}`);
+          break;
+        }
+        case 5: // TAG_ROUND
+        case 10: // TAG_UNIFIED
+          ok = skipBlob();
+          break;
+        case 6: // TAG_TRADE
+          ok = readU32() !== null && readU8() !== null && skipDec() && skipDec();
+          break;
+        case 7: // TAG_ROUND_END
+          break;
+        case 8: { // TAG_RESOLUTION
+          if (readU32() === null || readU8() === null) { ok = false; break; }
+          const cnt = readU32();
+          if (cnt === null) { ok = false; break; }
+          for (let i = 0; i < cnt; i++) {
+            if (readU32() === null || !skipDec()) { ok = false; break; }
+          }
+          break;
+        }
+        case 9: // TAG_CASHFLOW
+          ok = readU8() !== null && skipDec();
+          break;
+        default:
+          throw new Error(`unknown bkbin tag ${tag}`);
+      }
+      if (!ok) {
+        pos = start;
+        if (eof) truncated = true;
+        break;
+      }
+      n++;
+      if (Number.isFinite(atMs)) {
+        timestamped++;
+        if (first == null || atMs < first) first = atMs;
+        if (last == null || atMs > last) last = atMs;
+        if (days) {
+          const day = new Date(atMs).toISOString().slice(0, 10);
+          days[day] = (days[day] ?? 0) + 1;
+        }
+      }
+    }
+    if (pos > 0) {
+      buf = buf.subarray(pos);
+      pos = 0;
+    }
+  };
+
+  for await (const chunk of createReadStream(file)) {
+    hash.update(chunk);
+    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+    drain(false);
+  }
+  drain(true);
+  if (truncated || (headerOk && buf.length > 0)) {
+    console.warn(`  warn: truncated trailing bkbin record in ${file} (${buf.length} bytes ignored)`);
+  }
+  return { events: n, firstAtMs: first, lastAtMs: last, timestampedEvents: timestamped, contentSha256: hash.digest('hex'), perDay: days };
+}
+
+async function scan(file, keys, collectDays) {
+  if (file.endsWith('.bkbin')) return scanBkBin(file, collectDays);
+  return scanJsonl(file, keys, collectDays);
 }
 
 /** First/last across a set of scanned files, as `{ firstAtMs, lastAtMs, days }`. */
@@ -135,8 +314,16 @@ function spanOf(files) {
 
 console.log(`scanning ${sources.length} source(s)…`);
 const scanned = [];
+const perDay = {};
 for (const s of sources) {
-  const info = await scan(s.path, TIME_KEYS[s.kind] ?? ['at']);
+  const isArchive = s.kind === 'event-archive';
+  const info = await scan(s.path, TIME_KEYS[s.kind] ?? ['at'], isArchive);
+  if (info.perDay) {
+    for (const [day, cnt] of Object.entries(info.perDay)) {
+      perDay[day] = (perDay[day] ?? 0) + cnt;
+    }
+  }
+  delete info.perDay;
   const size = statSync(s.path).size;
   scanned.push({
     kind: s.kind,
@@ -176,24 +363,7 @@ const spanDays = archiveSpan.days;
 const premiseDays = 30;
 const premiseMet = archiveSpan.days >= premiseDays && shadowSpan.days >= premiseDays;
 
-// Per-UTC-day event histogram over the archives — the honest shape of the
-// corpus (gaps and all) in one line of numbers.
-const perDay = {};
-for (const s of scanned) {
-  // Cheap second pass only if the file is small enough to hold: archives are
-  // hundreds of MB, so histogram during the first scan instead? The first
-  // scan already ran — do a light rescan for archives only.
-  if (s.kind !== 'event-archive') continue;
-  const keys = TIME_KEYS[s.kind] ?? ['at'];
-  const rl = readline.createInterface({ input: createReadStream(s.path), crlfDelay: Infinity });
-  for await (const line of rl) {
-    if (!line) continue;
-    const span = lineTimes(line, keys);
-    if (span === null) continue;
-    const day = new Date(span[0]).toISOString().slice(0, 10);
-    perDay[day] = (perDay[day] ?? 0) + 1;
-  }
-}
+// Per-UTC-day event histogram was collected during the single scan pass above.
 
 const manifest = {
   generatedAtMs: Date.now(),

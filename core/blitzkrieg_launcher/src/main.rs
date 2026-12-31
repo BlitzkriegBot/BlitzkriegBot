@@ -171,8 +171,8 @@ use bin_support::boot::{
     risk_state_path_for, round_duration_source_from, run_net_check,
 };
 use bin_support::subcommands::{
-    run_backtest, run_blueprint_compile, run_convert_bkbin, run_mode_backtest, run_regime_eval,
-    run_replay, run_replay_near_miss,
+    run_backtest, run_blueprint_compile, run_convert_bkbin, run_dump_bkbin, run_mode_backtest,
+    run_regime_eval, run_replay, run_replay_near_miss,
 };
 
 fn main() -> anyhow::Result<()> {
@@ -1035,6 +1035,10 @@ async fn async_main(
             run_convert_bkbin(path, out_path);
             return Ok(());
         }
+        if let Some(out_path) = &args.dump_bkbin {
+            run_dump_bkbin(path, out_path);
+            return Ok(());
+        }
         if args.backtest_mode.is_empty() {
             run_backtest(
                 path,
@@ -1105,6 +1109,12 @@ async fn async_main(
     if args.convert_bkbin.is_some() {
         eprintln!(
             "blitzkrieg-core: --convert-bkbin only applies to a replay; pass --backtest <archive.jsonl>"
+        );
+        std::process::exit(2);
+    }
+    if args.dump_bkbin.is_some() {
+        eprintln!(
+            "blitzkrieg-core: --dump-bkbin only applies to a replay; pass --backtest <archive.bkbin>"
         );
         std::process::exit(2);
     }

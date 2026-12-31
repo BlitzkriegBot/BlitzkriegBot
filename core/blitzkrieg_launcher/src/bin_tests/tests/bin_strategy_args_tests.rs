@@ -273,3 +273,15 @@ fn no_event_archive_disables_capture_even_with_a_path() {
     );
     assert_eq!((path, max, rotate, min_free), (None, 0, 0, 0));
 }
+
+#[test]
+fn default_event_archive_uses_native_bkbin_and_dump_flag_parses() {
+    assert_eq!(DEFAULT_EVENT_ARCHIVE, "data/archive/events.bkbin");
+    let a = super::args_from(&[
+        "--backtest",
+        "data/archive/events.bkbin",
+        "--dump-bkbin",
+        "/tmp/out.jsonl",
+    ]);
+    assert_eq!(a.dump_bkbin.as_deref(), Some("/tmp/out.jsonl"));
+}

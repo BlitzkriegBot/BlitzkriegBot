@@ -74,8 +74,9 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 // kernel compiling unchanged; there is no second definition anywhere.
 pub use blitzkrieg_data_model::{
     BKBIN_MAGIC, BkBinConvertStats, BkBinSource, BkBinWriter, DataSource, PrefetchSource,
-    ReplaySource, SegmentSource, SourceStats, TimedEvent, convert_jsonl_to_bkbin, is_bkbin_file,
-    open_replay, open_replay_all, open_replay_auto, resolve_segment_paths,
+    ReplaySource, SegmentSource, SourceStats, TimedEvent, convert_bkbin_to_jsonl,
+    convert_jsonl_to_bkbin, is_bkbin_file, open_replay, open_replay_all, open_replay_auto,
+    resolve_segment_paths,
 };
 pub use blitzkrieg_data_model::{event_at_ms, event_from_json, event_from_json_str, event_to_json};
 
@@ -104,9 +105,53 @@ pub trait DataSink {
 ///   been rotated away, the oldest ones are deleted while the volume holds fewer
 ///   free bytes than the floor; recording stops only when the floor cannot be
 ///   restored by deletion. The segment currently being written is never deleted.
+const ARCHIVE_BUF_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveFormat {
+    Jsonl,
+    BkBin,
+}
+
+impl ArchiveFormat {
+    fn from_path(path: &Path) -> Self {
+        if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("bkbin"))
+        {
+            Self::BkBin
+        } else {
+            Self::Jsonl
+        }
+    }
+}
+
+enum ArchiveWriter {
+    Jsonl(BufWriter<File>),
+    BkBin(BkBinWriter<BufWriter<File>>),
+}
+
+impl ArchiveWriter {
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Jsonl(w) => w.flush(),
+            Self::BkBin(w) => w.flush(),
+        }
+    }
+}
+
+fn now_wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 pub struct EventArchive {
     path: PathBuf,
-    file: BufWriter<File>,
+    format: ArchiveFormat,
+    writer: Option<ArchiveWriter>,
     max_bytes: u64,
     rotate_bytes: u64,
     /// Stop before the filesystem drops below this many free bytes (0 = no guard).
@@ -203,20 +248,75 @@ impl EventArchive {
         {
             std::fs::create_dir_all(dir)?;
         }
-        let mut file = crate::store::file_io::open_append_read_create(path)?;
-        let owned = claim(&file);
-        let mut bytes = file.metadata()?.len();
-        // An interrupted write must not join the next session's first event.
-        // Keep the tail intact so replay can count a truncated record.
-        if owned && bytes > 0 {
-            file.seek(SeekFrom::End(-1))?;
-            let mut last = [0];
-            file.read_exact(&mut last)?;
-            if last[0] != b'\n' {
-                file.write_all(b"\n")?;
-                bytes += 1;
+        let format = ArchiveFormat::from_path(path);
+        let mut rotated_segments = Self::rotated_siblings(path);
+        let (writer, bytes, locked_stop, boot_io_err) = match format {
+            ArchiveFormat::Jsonl => {
+                let mut file = crate::store::file_io::open_append_read_create(path)?;
+                let owned = claim(&file);
+                let mut len = file.metadata()?.len();
+                // An interrupted write must not join the next session's first event.
+                // Keep the tail intact so replay can count a truncated record.
+                if owned && len > 0 {
+                    file.seek(SeekFrom::End(-1))?;
+                    let mut last = [0];
+                    file.read_exact(&mut last)?;
+                    if last[0] != b'\n' {
+                        file.write_all(b"\n")?;
+                        len += 1;
+                    }
+                }
+                if !owned {
+                    (None, len, true, None)
+                } else {
+                    (
+                        Some(ArchiveWriter::Jsonl(BufWriter::new(file))),
+                        len,
+                        false,
+                        None,
+                    )
+                }
             }
-        }
+            ArchiveFormat::BkBin => {
+                let file = crate::store::file_io::open_append_read_create(path)?;
+                let owned = claim(&file);
+                let len = file.metadata()?.len();
+                if !owned {
+                    (None, len, true, None)
+                } else if len > 0 {
+                    // Never append a second BKBIN001 header onto an existing segment:
+                    // rotate the prior session aside before opening a fresh file.
+                    drop(file);
+                    let rotated = next_segment_path(path, now_wall_ms());
+                    if let Err(e) = std::fs::rename(path, &rotated) {
+                        (
+                            None,
+                            len,
+                            false,
+                            Some(format!("cannot rotate existing bkbin archive on boot: {e}")),
+                        )
+                    } else {
+                        rotated_segments.push(rotated);
+                        rotated_segments.sort();
+                        let fresh = crate::store::file_io::create_file(path)?;
+                        if !claim(&fresh) {
+                            (None, 0, true, None)
+                        } else {
+                            let w = BkBinWriter::new(BufWriter::with_capacity(
+                                ARCHIVE_BUF_BYTES,
+                                fresh,
+                            ))?;
+                            let hdr = w.bytes_written();
+                            (Some(ArchiveWriter::BkBin(w)), hdr, false, None)
+                        }
+                    }
+                } else {
+                    let w = BkBinWriter::new(BufWriter::with_capacity(ARCHIVE_BUF_BYTES, file))?;
+                    let hdr = w.bytes_written();
+                    (Some(ArchiveWriter::BkBin(w)), hdr, false, None)
+                }
+            }
+        };
         let free_bytes = free_bytes_at(path).unwrap_or(0);
         if min_free_bytes > 0 && free_bytes > 0 && free_bytes <= min_free_bytes {
             tracing::warn!(
@@ -228,7 +328,8 @@ impl EventArchive {
         }
         let mut archive = Self {
             path: path.to_path_buf(),
-            file: BufWriter::new(file),
+            format,
+            writer,
             max_bytes,
             rotate_bytes,
             min_free_bytes,
@@ -241,17 +342,19 @@ impl EventArchive {
             stopped: false,
             stopped_reason: None,
             last_flush_ms: i64::MIN / 2,
-            rotated_segments: Self::rotated_siblings(path),
+            rotated_segments,
             segments_deleted: 0,
             cached_free_bytes: AtomicU64::new(0),
             last_free_bytes_ms: AtomicI64::new(i64::MIN / 2),
         };
         archive.measure_free_bytes();
-        if !owned {
+        if locked_stop {
             archive.stop(
                 "locked",
                 "another process is already recording this archive",
             );
+        } else if let Some(msg) = boot_io_err {
+            archive.stop("io", &msg);
         }
         // A restart inherits every old segment left on disk. If the volume is
         // already below the floor, delete the oldest ones before recording a
@@ -315,17 +418,28 @@ impl EventArchive {
     /// Close the current segment under a UTC-stamped name and start a fresh one
     /// at the configured path. Rename-only: the rotated file is never altered.
     fn rotate(&mut self) {
-        let rotated = next_segment_path(&self.path, self.last_at_ms);
+        let stamp_ms = if self.last_at_ms > 0 {
+            self.last_at_ms
+        } else {
+            now_wall_ms()
+        };
+        let rotated = next_segment_path(&self.path, stamp_ms);
         let wrote = self.segment_bytes;
-        // 1. Close the current segment (fd must be released before the rename).
-        let old = std::mem::replace(&mut self.file, BufWriter::new(sink_file()));
-        let _ = old.into_inner().map(|mut f| f.flush());
-        // 2. Move it aside.
+        // 1. Flush and close the current segment (fd must be released before rename).
+        if let Some(mut old) = self.writer.take()
+            && let Err(e) = old.flush()
+        {
+            tracing::warn!(
+                path = %self.path.display(),
+                error = %e,
+                "event archive: flush before rotate failed"
+            );
+        }
+        // 2. Move it aside. Never park writes on a temporary sink file.
         if let Err(e) = std::fs::rename(&self.path, &rotated) {
-            // Leaving `self.file` pointed at the temp sink while `stopped == false`
-            // would silently swallow subsequent events and report `recording = true,
-            // dropped = 0`. Stop loudly instead so callers see `stopped_reason = "rotate"`
-            // and subsequent events increment `dropped` without touching the sink file.
+            // Leaving no live writer while `stopped == false` would silently
+            // drop events and report `recording = true, dropped = 0`. Stop loudly
+            // so callers see `stopped_reason = "rotate"` and increment `dropped`.
             self.stop(
                 "rotate",
                 &format!("rotate rename to {} failed: {e}", rotated.display()),
@@ -335,16 +449,41 @@ impl EventArchive {
         // Remember the closed segment so the disk floor can delete it later.
         self.rotated_segments.push(rotated.clone());
         // 3. Reopen the configured path for the next segment.
-        match crate::store::file_io::open_append_create(&self.path) {
+        let open_res = match self.format {
+            ArchiveFormat::Jsonl => crate::store::file_io::open_append_create(&self.path),
+            ArchiveFormat::BkBin => crate::store::file_io::create_file(&self.path),
+        };
+        match open_res {
             Ok(f) => {
                 if !claim(&f) {
                     // Someone else grabbed the path between the rename and here.
-                    // Appending anyway would interleave two writers' lines.
+                    // Appending anyway would interleave two writers' records.
                     self.stop("locked", "another process took the archive during rotate");
                     return;
                 }
-                self.file = BufWriter::new(f);
-                self.segment_bytes = 0;
+                match self.format {
+                    ArchiveFormat::Jsonl => {
+                        self.writer = Some(ArchiveWriter::Jsonl(BufWriter::new(f)));
+                        self.segment_bytes = 0;
+                    }
+                    ArchiveFormat::BkBin => {
+                        match BkBinWriter::new(BufWriter::with_capacity(ARCHIVE_BUF_BYTES, f)) {
+                            Ok(w) => {
+                                let hdr = w.bytes_written();
+                                self.writer = Some(ArchiveWriter::BkBin(w));
+                                self.segment_bytes = hdr;
+                                self.bytes += hdr;
+                            }
+                            Err(e) => {
+                                self.stop(
+                                    "io",
+                                    &format!("cannot write bkbin header after rotate: {e}"),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                }
                 self.segments += 1;
                 tracing::info!(
                     path = %self.path.display(),
@@ -428,12 +567,7 @@ impl EventArchive {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             return Vec::new();
         };
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-        let ext_suffix = if ext.is_empty() {
-            String::new()
-        } else {
-            format!(".{ext}")
-        };
+        let prefix = format!("{stem}.");
         let live = path.file_name().unwrap().to_string_lossy();
         let mut out: Vec<PathBuf> = std::fs::read_dir(parent)
             .into_iter()
@@ -444,8 +578,8 @@ impl EventArchive {
                 p.is_file()
                     && p.file_name().and_then(|s| s.to_str()).is_some_and(|name| {
                         name != live
-                            && name.starts_with(&format!("{stem}."))
-                            && name.ends_with(&ext_suffix)
+                            && name.starts_with(&prefix)
+                            && (name.ends_with(".jsonl") || name.ends_with(".bkbin"))
                     })
             })
             .collect();
@@ -476,7 +610,9 @@ impl EventArchive {
             return false;
         }
         self.last_flush_ms = now_ms;
-        if let Err(e) = self.file.flush() {
+        if let Some(w) = &mut self.writer
+            && let Err(e) = w.flush()
+        {
             tracing::warn!(error = %e, path = %self.path.display(), "event archive: flush failed");
         }
         true
@@ -499,19 +635,6 @@ fn stamped_event(at: i64, ev: &DataEvent) -> DataEvent {
         | DataEvent::RoundEnd { now_ms } => *now_ms = at,
     }
     out
-}
-
-/// A writable sink used to park the file handle while a segment is renamed. It
-/// is never written to (only swapped out again on the next open), so a temp path
-/// is fine and keeps the rename off any shared state.
-fn sink_file() -> File {
-    crate::store::file_io::open_append_create(
-        &std::env::temp_dir().join(format!("bk-archive-sink-{}", std::process::id())),
-    )
-    .unwrap_or_else(|_| {
-        crate::store::file_io::create_file(&std::env::temp_dir().join("bk-archive-sink"))
-            .expect("temp sink")
-    })
 }
 
 /// Take an exclusive advisory lock on the archive file. Two cores pointed at one
@@ -639,23 +762,41 @@ impl DataSink for EventArchive {
             self.dropped += 1;
             return;
         }
-        let mut line = match serde_json::to_string(&event_to_json(ev)) {
-            Ok(l) => l,
-            Err(e) => {
-                tracing::warn!(error = %e, "event archive: encode failed; event dropped");
-                self.dropped += 1;
-                return;
-            }
-        };
-        // Large books bypass BufWriter. Never buffer the newline separately.
-        line.push('\n');
-        let n = line.len() as u64;
-        if let Err(e) = self.file.write_all(line.as_bytes()) {
-            let msg = format!("write failed: {e}");
+        let Some(writer) = self.writer.as_mut() else {
             self.dropped += 1;
-            self.stop("io", &msg);
+            self.stop("io", "event archive writer is not open");
             return;
-        }
+        };
+        let n = match writer {
+            ArchiveWriter::Jsonl(w) => {
+                let mut line = match serde_json::to_string(&event_to_json(ev)) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "event archive: encode failed; event dropped");
+                        self.dropped += 1;
+                        return;
+                    }
+                };
+                // Large books bypass BufWriter. Never buffer the newline separately.
+                line.push('\n');
+                if let Err(e) = w.write_all(line.as_bytes()) {
+                    let msg = format!("write failed: {e}");
+                    self.dropped += 1;
+                    self.stop("io", &msg);
+                    return;
+                }
+                line.len() as u64
+            }
+            ArchiveWriter::BkBin(w) => match w.write_event_bytes(ev) {
+                Ok(written) => written,
+                Err(e) => {
+                    let msg = format!("bkbin write failed: {e}");
+                    self.dropped += 1;
+                    self.stop("io", &msg);
+                    return;
+                }
+            },
+        };
         self.events += 1;
         self.bytes += n;
         self.segment_bytes += n;
@@ -703,7 +844,9 @@ impl DataSink for EventArchive {
                 }
             }
             if self.bytes >= self.max_bytes {
-                let _ = self.file.flush();
+                if let Some(w) = &mut self.writer {
+                    let _ = w.flush();
+                }
                 let bytes = self.bytes;
                 self.stop("cap", &format!("session cap {bytes} bytes reached"));
             }
@@ -711,7 +854,9 @@ impl DataSink for EventArchive {
     }
 
     fn flush(&mut self) {
-        if let Err(e) = self.file.flush() {
+        if let Some(w) = &mut self.writer
+            && let Err(e) = w.flush()
+        {
             tracing::warn!(error = %e, path = %self.path.display(), "event archive: flush failed");
         }
         self.last_flush_ms = i64::MIN / 2;

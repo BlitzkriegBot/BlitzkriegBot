@@ -214,6 +214,15 @@ impl ArchiveIndex {
     /// Scan all segments resolved from `archive_path` in write order.
     pub fn scan(archive_path: &Path) -> Result<Self, String> {
         let segment_paths = resolve_segment_paths(archive_path)?;
+        if segment_paths
+            .iter()
+            .any(|p| crate::data_source::is_bkbin_file(p))
+        {
+            return Err(
+                "ArchiveIndex::scan only indexes JSONL files; use SharedEventBuffer or serial replay for >512 MiB .bkbin archives"
+                    .to_string(),
+            );
+        }
         let mut markers = Vec::new();
         let mut first_at_ms = 0i64;
         let mut last_at_ms = 0i64;

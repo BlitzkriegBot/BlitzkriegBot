@@ -598,6 +598,7 @@ async fn async_main(
         default_maker_timeout_ms: 5000,
         risk: RiskConfig {
             max_order_notional: args.max_order_notional,
+            max_order_notional_explicit: args.max_order_notional_explicit,
             // #202: the same bound as a share of the account (0 = off).
             max_order_notional_pct: args.max_order_notional_pct,
             max_open_notional_usd: args.max_open_notional,

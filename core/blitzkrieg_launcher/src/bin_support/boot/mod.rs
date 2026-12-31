@@ -33,6 +33,7 @@ pub(crate) struct Args {
     pub(crate) tick_ms: u64,
     pub(crate) seed_balance: Decimal,
     pub(crate) max_order_notional: Decimal,
+    pub(crate) max_order_notional_explicit: bool,
     pub(crate) max_open_notional: Decimal,
     pub(crate) min_shares: Option<Decimal>,
     pub(crate) max_shares: Option<Decimal>,

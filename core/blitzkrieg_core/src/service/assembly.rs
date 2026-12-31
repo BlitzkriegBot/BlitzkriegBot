@@ -293,12 +293,34 @@ impl Core {
         };
         match reload {
             Ok(policy) => {
-                let mut positions = self.config.positions.clone();
-                positions.max_positions_per_asset = policy.defaults.max_positions_per_asset;
-                if let Some(v) = self.config.max_positions_per_asset {
-                    positions.max_positions_per_asset = v;
+                let default_id = crate::model::default_account_id();
+                let default_has_setting = sql_settings
+                    .as_ref()
+                    .and_then(|s| s.get(default_id.as_str()))
+                    .is_some_and(|m| {
+                        m.contains_key(crate::risk::account_store::MAX_POSITIONS_PER_ASSET_SETTING)
+                    });
+                if self.config.max_positions_per_asset.is_none() && !default_has_setting {
+                    self.config.positions.max_positions_per_asset =
+                        policy.defaults.max_positions_per_asset;
                 }
-                self.positions.set_config(positions);
+                for (acct_id, sec) in &policy.accounts {
+                    let acct_has_setting = sql_settings
+                        .as_ref()
+                        .and_then(|s| s.get(acct_id.as_str()))
+                        .is_some_and(|m| {
+                            m.contains_key(
+                                crate::risk::account_store::MAX_POSITIONS_PER_ASSET_SETTING,
+                            )
+                        });
+                    if !acct_has_setting {
+                        self.config
+                            .positions
+                            .account_max_positions_per_asset
+                            .insert(acct_id.clone(), sec.max_positions_per_asset);
+                    }
+                }
+                self.positions.set_config(self.config.positions.clone());
                 self.execution_policy = Some(policy);
                 Ok(())
             }

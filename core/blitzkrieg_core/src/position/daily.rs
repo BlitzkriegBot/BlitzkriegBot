@@ -111,7 +111,7 @@ impl PositionManager {
 
     /// The cap for ONE account's day (its own opening equity base).
     pub(super) fn effective_daily_loss_limit_for(&self, account: &str) -> Decimal {
-        let abs = self.config.max_daily_loss_usd;
+        let abs = self.config.max_daily_loss_usd_for(account);
         let pct = self.config.max_daily_loss_equity_pct;
         let opening = self.daily_bucket(account).opening_equity_usd;
         let rel = if pct > Decimal::ZERO && opening > Decimal::ZERO {

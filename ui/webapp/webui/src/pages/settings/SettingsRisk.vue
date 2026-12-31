@@ -23,7 +23,8 @@ import { RefreshCw, LockOpen, Minus, ShieldAlert, Play } from 'lucide-vue-next'
 import {
   api,
   type ExecutionPolicySectionDoc,
-  type ExecutionPolicySetParams, type PolicyRuleView,
+  type PolicyRuleView,
+  type RiskSetProfilePolicyBody,
 } from '@/api/client'
 import { usePanelStore } from '@/stores/panel'
 import { useExecutionPolicyStore } from '@/stores/execution-policy'
@@ -61,10 +62,8 @@ const policyChips = computed(() => [
   })),
 ])
 
-/** 本地编辑缓冲：进入页面/切换账户时从生效视图拷贝，保存时整体写回。 */
-const editBudgetRatio = ref('')
+/** 本地编辑缓冲：进入页面/切换账户时从生效视图拷贝，保存时通过单一原子 RPC 写回。 */
 const editMinBudgetUsd = ref('')
-const editMaxBudgetUsd = ref('')
 const editMinEquityUsd = ref('')
 /** Input 组件以 string 过线（decimals 本就是字符串约定），保存时再解析。 */
 const editMaxPositionsPerAsset = ref('1')
@@ -72,11 +71,10 @@ const editRules = ref<PolicyRuleView[]>([])
 const editDirty = ref(false)
 
 function loadEditorFromSection(doc: ExecutionPolicySectionDoc | null): void {
-  editBudgetRatio.value = doc?.budgetRatio ?? ''
   editMinBudgetUsd.value = doc?.minBudgetUsd ?? ''
-  editMaxBudgetUsd.value = doc?.maxBudgetUsd ?? ''
   editMinEquityUsd.value = doc?.minEquityUsd ?? ''
-  editMaxPositionsPerAsset.value = String(doc?.maxPositionsPerAsset ?? 1)
+  const profPerAsset = limitsRef.value?.currentEffectiveProfile()?.maxPositionsPerAsset.value
+  editMaxPositionsPerAsset.value = String(profPerAsset ?? doc?.maxPositionsPerAsset ?? 1)
   editRules.value = clonePlain(doc?.rules ?? [])
   editDirty.value = false
 }
@@ -224,26 +222,17 @@ function resetToDefaultsLocal(): void {
 }
 
 // ── 保存 / 回滚 ──
-/** `execution_policy.set` 发的是【整个账户段】：六个键缺任何一个都会被内核
- *  当成「该字段应被清扫」。所以这里一律把缓冲里的六项全量发出（含空串 →
- *  undefined 只在真的没有值时），绝不发半段。 */
-function buildSetParams(): ExecutionPolicySetParams {
-  const params: ExecutionPolicySetParams = { accountId: policyAccountId.value }
-  if (editBudgetRatio.value) params.budgetRatio = editBudgetRatio.value
+/** 构造原子 `risk.setProfile` 的 policy 子段（无条件携带 rules，不再含幽灵 maxBudgetUsd 或重复 budgetRatio）。 */
+function buildSetParams(): RiskSetProfilePolicyBody {
+  const params: RiskSetProfilePolicyBody = {
+    rules: editRules.value,
+  }
   if (editMinBudgetUsd.value) params.minBudgetUsd = editMinBudgetUsd.value
-  if (editMaxBudgetUsd.value) params.maxBudgetUsd = editMaxBudgetUsd.value
   if (editMinEquityUsd.value) params.minEquityUsd = editMinEquityUsd.value
-  const maxPos = Number(editMaxPositionsPerAsset.value)
-  if (Number.isInteger(maxPos) && maxPos > 0) params.maxPositionsPerAsset = maxPos
-  // 规则永远随段提交：段替换语义下漏发 rules 等于清空规则。
-  params.rules = editRules.value
   return params
 }
 
-/** 保存 = 把本卡全部内容一次性写入内核：系统限额、退出纪律、账户生效参数、
- *  执行策略规则。参数与规则同属一个账户段，必须同一次 set 提交 —— 分成两次
- *  会互相清扫（段替换语义）。成功不弹回执（页面本身就是内核确认过的状态）；
- *  只有「没改动」和非法输入这类需要操作者知道的结论走 warn 横幅。 */
+/** 保存 = 通过单一原子 RPC (`risk.setProfile`) 一次性提交系统限额、退出纪律、策略参数与规则。 */
 async function saveAll(): Promise<void> {
   policySaving.value = true
   policyErr.value = null
@@ -251,66 +240,39 @@ async function saveAll(): Promise<void> {
     limitsRef.value.riskSaving = true
   }
   try {
-    // 1. 收集系统限额 patch（来自 SettingsRiskLimits 子组件）
     const limitsPatch = limitsRef.value?.buildPatch()
     if (typeof limitsPatch === 'string') {
       policyErr.value = limitsPatch
       return
     }
-    // 2. 收集退出纪律 patch（来自 SettingsRiskLimits 子组件）
     const exitPatch = limitsRef.value?.buildExitPatch()
     if (typeof exitPatch === 'string') {
       policyErr.value = exitPatch
       return
     }
-    // 3. 收集 execution_policy 整段（六项参数 + 规则），并与单一「下注比例」同步，避免双源漂移
-    const pct = limitsRef.value?.currentSizePct()
-    if (pct !== null && pct !== undefined && pct > 0 && pct <= 100) {
-      const syncedRatio = String(Number((pct / 100).toFixed(6)))
-      if (syncedRatio !== editBudgetRatio.value) {
-        editBudgetRatio.value = syncedRatio
-        editDirty.value = true
-      }
+    const systemic: Record<string, string | number | boolean> = { ...(limitsPatch ?? {}) }
+    const maxPerAssetNum = Number(editMaxPositionsPerAsset.value)
+    const curPerAsset = Number(limitsRef.value?.currentEffectiveProfile()?.maxPositionsPerAsset.value ?? policySection.value?.maxPositionsPerAsset ?? 1)
+    if (Number.isInteger(maxPerAssetNum) && maxPerAssetNum >= 1 && maxPerAssetNum !== curPerAsset) {
+      systemic.maxPositionsPerAsset = maxPerAssetNum
     }
     const policyParams = buildSetParams()
-    const keys = Object.keys(limitsPatch ?? {})
+    const sysKeys = Object.keys(systemic)
     const exitKeys = Object.keys(exitPatch ?? {})
-    if (
-      keys.length === 0 &&
-      exitKeys.length === 0 &&
-      !policyParams.budgetRatio &&
-      !policyParams.minBudgetUsd &&
-      !policyParams.maxBudgetUsd &&
-      !policyParams.minEquityUsd &&
-      !policyParams.maxPositionsPerAsset &&
-      !editDirty.value
-    ) {
+    const hasPolicyChange = Boolean(policySection.value) && editDirty.value
+    if (sysKeys.length === 0 && exitKeys.length === 0 && !hasPolicyChange) {
       policyErr.value = '没有改动 —— 当前风控参数与执行规则都与内核生效值一致。'
       return
     }
-    // 4. 一次性写入：系统限额、退出纪律、执行策略整段（参数 + 规则）
-    // 显式携带当前账户 accountId，避免切换账户 B 时静默写入账户 A。
     const targetAccountId = riskTargetAccountId.value
-    if (keys.length > 0) {
-      const res = await api.riskSetSystemic({
-        ...limitsPatch,
-        accountId: targetAccountId,
-        reason: 'webui 面板编辑（生效风控卡）',
-      })
-      if (res.error) throw new Error(res.error)
-    }
-    if (exitKeys.length > 0) {
-      const res = await api.riskSetExit({
-        ...exitPatch,
-        accountId: targetAccountId,
-        reason: 'webui 面板编辑（退出纪律）',
-      })
-      if (res.error) throw new Error(res.error)
-    }
-    if (policySection.value) {
-      const res = await api.executionPolicySet(policyParams)
-      if (res.error) throw new Error(res.error)
-    }
+    const res = await api.riskSetProfile({
+      accountId: targetAccountId,
+      systemic: sysKeys.length > 0 ? systemic : undefined,
+      exit: exitKeys.length > 0 ? exitPatch : undefined,
+      policy: hasPolicyChange ? policyParams : undefined,
+      reason: 'webui 面板编辑（原子保存）',
+    })
+    if (res.error) throw new Error(res.error)
     editDirty.value = false
     await Promise.all([loadPolicy(), limitsRef.value?.loadRisk()])
   } catch (e) {
@@ -370,20 +332,24 @@ async function rollbackPolicy(): Promise<void> {
     return
   }
   const b = lastSet.before
-  const params: ExecutionPolicySetParams = { accountId: policyAccountId.value }
-  if (b.budgetRatio) params.budgetRatio = b.budgetRatio
-  if (b.minBudgetUsd) params.minBudgetUsd = b.minBudgetUsd
-  if (b.maxBudgetUsd) params.maxBudgetUsd = b.maxBudgetUsd
-  if (b.minEquityUsd) params.minEquityUsd = b.minEquityUsd
-  if (b.maxPositionsPerAsset) params.maxPositionsPerAsset = b.maxPositionsPerAsset
-  params.rules = b.rules ?? []
+  const policyParams: RiskSetProfilePolicyBody = {
+    rules: b.rules ?? [],
+  }
+  if (b.minBudgetUsd) policyParams.minBudgetUsd = b.minBudgetUsd
+  if (b.minEquityUsd) policyParams.minEquityUsd = b.minEquityUsd
+  const targetAcct = policyAccountId.value === 'defaults' ? undefined : policyAccountId.value
   policySaving.value = true
   policyErr.value = null
   try {
-    const res = await api.executionPolicySet(params)
+    const res = await api.riskSetProfile({
+      accountId: targetAcct,
+      systemic: b.maxPositionsPerAsset ? { maxPositionsPerAsset: b.maxPositionsPerAsset } : undefined,
+      policy: policyParams,
+      reason: 'webui 回滚执行策略规则',
+    })
     if (res.error) throw new Error(res.error)
     editDirty.value = false
-    await loadPolicy()
+    await Promise.all([loadPolicy(), limitsRef.value?.loadRisk()])
   } catch (e) {
     policyErr.value = e instanceof Error ? e.message : String(e)
   } finally {

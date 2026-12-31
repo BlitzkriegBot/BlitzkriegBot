@@ -676,6 +676,22 @@ fn the_equity_knobs_are_settable_by_flag_and_by_env() {
 }
 
 #[test]
+fn max_order_notional_tracks_explicit_cli_and_env_precedence() {
+    let d = parse_args(&[], &EnvVars::default());
+    assert_eq!(d.max_order_notional, dec!(100));
+    assert!(!d.max_order_notional_explicit);
+
+    let env = env_of(&[("BK_MAX_ORDER_NOTIONAL", "250")]);
+    let from_env = parse_args(&[], &env);
+    assert_eq!(from_env.max_order_notional, dec!(250));
+    assert!(from_env.max_order_notional_explicit);
+
+    let from_cli = parse_args(&["--max-order-notional".to_string(), "0".to_string()], &env);
+    assert_eq!(from_cli.max_order_notional, Decimal::ZERO);
+    assert!(from_cli.max_order_notional_explicit);
+}
+
+#[test]
 fn eight_segment_form_parses_the_legs_own_equity_pct() {
     // #202: the 8th segment is the leg's own share of the account.
     let l = parse_one("spread_arb:2:20:1.5:4:8:0.5:10").expect("8-segment form must parse");

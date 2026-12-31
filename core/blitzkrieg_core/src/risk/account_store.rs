@@ -30,6 +30,14 @@ pub const SIZE_PCT_SETTING: &str = "BK_SIZE_PCT";
 /// (`0` = off / unlimited).
 pub const MAX_POSITIONS_SETTING: &str = "positions.max_positions";
 
+/// The `account_settings` key carrying the per-asset concurrent position cap
+/// (`>= 1`).
+pub const MAX_POSITIONS_PER_ASSET_SETTING: &str = "positions.max_positions_per_asset";
+
+/// The `account_settings` key toggling the multi-modal capital bulkhead
+/// (`"true"` | `"false"`).
+pub const BULKHEAD_ENABLED_SETTING: &str = "risk.bulkhead_enabled";
+
 /// The `account_settings` keys carrying the per-entry share band.
 pub const MIN_SHARES_SETTING: &str = "engine.min_shares";
 pub const MAX_SHARES_SETTING: &str = "engine.max_shares";
@@ -727,9 +735,14 @@ impl crate::service::Core {
         patch: &crate::schema::SetSystemicLimitsParams,
     ) -> AccountRiskLimits {
         let mut row = base.clone();
+        let source = if self.store.is_some() {
+            LimitSource::Sqlite
+        } else {
+            LimitSource::Flag
+        };
         let set = |bound: &mut Bound, to: Option<Decimal>| {
             if let Some(v) = to {
-                *bound = Bound::new(v, LimitSource::Flag);
+                *bound = Bound::new(v, source);
             }
         };
         set(&mut row.max_single_loss_usd, patch.max_single_loss_usd);

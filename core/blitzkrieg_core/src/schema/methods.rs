@@ -30,6 +30,8 @@ pub mod method {
     /// （`StoreApi::save_exit`），重启后从库里重新解析出同样的值 ——
     /// 操作者裁决 2026-11-14：`.env` 对内核只读，不再写回。
     pub const RISK_SET_EXIT: &str = "risk.setExit";
+    /// Atomic single-RPC risk profile update (systemic + exit + policy).
+    pub const RISK_SET_PROFILE: &str = "risk.setProfile";
     pub const RISK_TRADING_WINDOWS_GET: &str = "risk.tradingWindows.get";
     pub const RISK_TRADING_WINDOWS_SET: &str = "risk.tradingWindows.set";
     /// Unified Soul Baseline version, cold-start status, and deterministic risk-parameter fingerprint.

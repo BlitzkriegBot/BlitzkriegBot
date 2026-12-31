@@ -6,8 +6,49 @@ import { request } from './core.ts'
 
 // ── E26 systemic risk readout (mirror ipc/schema.rs's RiskLimitsResult) ──────
 
-/** WHERE a limit's effective value came from (§4.4) — flag/env/default (toml retired). */
-export type LimitSource = 'default' | 'env' | 'flag'
+/** WHERE a limit's effective value came from (§4.4) — flag/env/sqlite/default. */
+export type LimitSource = 'default' | 'env' | 'sqlite' | 'flag'
+
+/** One enforced limit with provenance and an optional override note. */
+export interface EffectiveBoundView {
+  value: string
+  source: LimitSource | string
+  note?: string
+}
+
+/** Enforced multi-modal capital bulkhead posture (visible even when disabled). */
+export interface EffectiveBulkheadView {
+  enabled: boolean
+  directionalPct: string
+  marketMakingPct: string
+  arbitragePct: string
+  hedgeReservePct: string
+}
+
+/** Complete, authoritative runtime risk profile for one account. */
+export interface EffectiveRiskProfile {
+  accountId: string
+  perOrderCapUsd: EffectiveBoundView
+  sizePct: EffectiveBoundView
+  minBudgetUsd: EffectiveBoundView
+  minEquityUsd: EffectiveBoundView
+  minShares: EffectiveBoundView
+  maxShares: EffectiveBoundView
+  maxPositions: EffectiveBoundView
+  maxPositionsPerAsset: EffectiveBoundView
+  maxSameDirectionPerRound: EffectiveBoundView
+  maxDailyLossUsd: EffectiveBoundView
+  maxDailyLossEquityPct: EffectiveBoundView
+  maxOrderNotionalPct: EffectiveBoundView
+  maxOpenNotionalUsd: EffectiveBoundView
+  maxSingleLossUsd: EffectiveBoundView
+  maxPositionSize: EffectiveBoundView
+  accountMaxConsecutiveLosses: EffectiveBoundView
+  accountCooldownMinutes: EffectiveBoundView
+  strategyMaxConsecutiveLosses: EffectiveBoundView
+  bulkhead: EffectiveBulkheadView
+  cliOverrides: string[]
+}
 
 /**
  * One limit: value AND provenance, together (§4.4) — "35" without "toml" is
@@ -93,6 +134,8 @@ export interface RiskLimitsDoc {
   maxShares?: string | number
   /** SDARE 1.0 两世界风控视图（安全底座退出敞口 + 自适应智能风险）。 */
   sdare?: SdareStatusView
+  /** 单真源运行时生效风控视图（值 + 来源 + 启动覆写提示）。 */
+  effectiveProfile?: EffectiveRiskProfile
   error?: string
 }
 
@@ -202,6 +245,8 @@ export interface RiskSetSystemicBody {
   maxPositions?: number
   minShares?: string | number
   maxShares?: string | number
+  maxPositionsPerAsset?: number
+  bulkheadEnabled?: boolean
   reason?: string
 }
 
@@ -303,6 +348,29 @@ export interface ExitSetChange {
  * 时是 SQLite 的 account_exit_policy 行；重启后按同一载体重新解析出同样的值）或 none；每项 applied 带
  * effect=live（新入场下一笔按新值绑定，已开仓位的退出扫描同步跟随）。回执必须
  * 写明 effect 与 persistence，禁止只显示「已保存」。 */
+export interface RiskSetProfilePolicyBody {
+  minBudgetUsd?: string | number
+  minEquityUsd?: string | number
+  rules?: unknown[]
+}
+
+export interface RiskSetProfileBody {
+  accountId?: string
+  systemic?: RiskSetSystemicBody
+  exit?: RiskSetExitBody
+  policy?: RiskSetProfilePolicyBody
+  reason?: string
+}
+
+export interface RiskProfileUpdateDoc {
+  accountId: string
+  appliedSections: string[]
+  persisted: boolean
+  persistence: 'store' | 'none' | string
+  profile: EffectiveRiskProfile
+  error?: string
+}
+
 export interface ExitSetUpdateDoc {
   applied: ExitSetChange[]
   atMs: number
@@ -347,6 +415,12 @@ export const riskApi = {
    */
   riskSetExit: (body: RiskSetExitBody) =>
     request<ExitSetUpdateDoc>('/risk/set-exit', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** Atomic single-RPC risk profile update (`risk.setProfile`). */
+  riskSetProfile: (body: RiskSetProfileBody) =>
+    request<RiskProfileUpdateDoc>('/risk/set-profile', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

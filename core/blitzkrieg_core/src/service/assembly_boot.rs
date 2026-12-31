@@ -377,9 +377,8 @@ impl Core {
         ]
         .iter()
         .any(|k| env_lookup(k).is_some());
-        // #784: arm 4-compartment capital bulkhead by default on durable/daemon
-        // boots (and whenever any BK_RISK_BULKHEAD_* env key is set); operators
-        // can still explicitly opt out via BK_RISK_BULKHEAD_ENABLED=false.
+        // Load bulkhead configuration from env when present; stays disabled
+        // unless BK_RISK_BULKHEAD_ENABLED=true or SQLite risk.bulkhead_enabled=true.
         if !config.risk.bulkhead.enabled && (config.db_path.is_some() || bulkhead_env_present) {
             config.risk.bulkhead =
                 crate::risk::bulkhead::BulkheadConfig::from_env_lookup(&env_lookup);
@@ -525,13 +524,19 @@ impl Core {
         // cannot disagree silently. A config-path of `None` (or a missing
         // file, which loads the code defaults) leaves the compiled 1 — the
         // historical one-per-asset gate, byte for byte.
-        let mut positions = config.positions.clone();
         if let Some(policy) = &execution_policy {
-            positions.max_positions_per_asset = policy.defaults.max_positions_per_asset;
+            config.positions.max_positions_per_asset = policy.defaults.max_positions_per_asset;
+            for (acct_id, sec) in &policy.accounts {
+                config
+                    .positions
+                    .account_max_positions_per_asset
+                    .insert(acct_id.clone(), sec.max_positions_per_asset);
+            }
         }
         if let Some(v) = config.max_positions_per_asset {
-            positions.max_positions_per_asset = v;
+            config.positions.max_positions_per_asset = v;
         }
+        let positions = config.positions.clone();
         // Venue-round-id unification: rewrite persisted scanner indices to
         // the exchange start-ts before any ledger is opened. Idempotent;
         // money fields are fingerprint-checked; originals stay in
@@ -883,8 +888,18 @@ impl Core {
                     }
                 }
                 RiskStateLoad::Ok(file) => {
-                    apply_restored_limits(&mut config, &file, &path);
-                    risk_state_restorable = true;
+                    if config.db_path.is_some() {
+                        if !file.limits.is_empty() {
+                            tracing::info!(
+                                path = %path.display(),
+                                keys = file.limits.len(),
+                                "ignoring legacy risk-state limits overlay because SQLite store is authoritative"
+                            );
+                        }
+                    } else {
+                        apply_restored_limits(&mut config, &file, &path);
+                        risk_state_restorable = true;
+                    }
                     RiskStateCell { path, file }
                 }
             }

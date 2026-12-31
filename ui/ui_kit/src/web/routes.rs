@@ -299,6 +299,10 @@ impl WebServer {
                 // writes later, and the audited reply names each old→new.
                 self.proxy_backtest_body("risk.setExit", &req.body)
             }
+            ("POST", "/api/risk/set-profile") => {
+                // Atomic single-RPC risk profile update (systemic + exit + policy).
+                self.proxy_backtest_body("risk.setProfile", &req.body)
+            }
             ("GET", "/api/risk-trading-windows") => {
                 let mut params = serde_json::Map::new();
                 if let Some((_, query)) = req.target.split_once('?') {

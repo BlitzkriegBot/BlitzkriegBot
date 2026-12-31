@@ -553,7 +553,8 @@ impl PositionManager {
                         && !is_locked_hedge_exit_pair(p)
                 })
                 .count();
-            if in_asset >= self.config.max_positions_per_asset as usize {
+            let max_per_asset = self.config.max_positions_per_asset_for(account) as usize;
+            if in_asset >= max_per_asset {
                 return Err(format!("Already in {asset}"));
             }
         }

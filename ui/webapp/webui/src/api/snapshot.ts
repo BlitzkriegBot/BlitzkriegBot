@@ -458,6 +458,8 @@ export interface Position {
   pairBreakdown?: string
   /** Underlying position IDs when UP+DOWN open legs are collapsed into one PAIR row. */
   pairLegIds?: string[]
+  /** Explicit disclosure shown in the force-close confirm modal when closing closes full underlying legs beyond the displayed slice. */
+  pairCloseSummary?: string
 }
 
 /**

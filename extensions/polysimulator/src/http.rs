@@ -53,6 +53,12 @@ pub(crate) fn apply_bk_proxy(
 /// probe budget. `force_no_proxy` is the mock-server tests' escape hatch
 /// (reqwest would otherwise route loopback traffic through an ambient system
 /// proxy).
+/// Idle connection keep-alive window in the reqwest pool.
+/// Must exceed the executor's idle reconciliation sweep interval (20s) so
+/// periodic sweeps naturally keep the TCP+TLS connection warm and prevent
+/// cold-handshake latency spikes on the first order after an idle stretch.
+pub(crate) const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(55);
+
 pub(crate) fn build_client(
     timeout: Duration,
     force_no_proxy: bool,
@@ -61,7 +67,7 @@ pub(crate) fn build_client(
         .http1_only()
         .connect_timeout(timeout.min(Duration::from_secs(5)))
         .timeout(timeout)
-        .pool_idle_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(POOL_IDLE_TIMEOUT)
         .tcp_keepalive(Duration::from_secs(15))
         .tcp_nodelay(true)
         .user_agent(BROWSER_UA);

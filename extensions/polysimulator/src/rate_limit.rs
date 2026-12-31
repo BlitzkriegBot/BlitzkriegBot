@@ -32,15 +32,16 @@ pub struct RateLimitConfig {
 
 impl Default for RateLimitConfig {
     fn default() -> Self {
-        // Free tier: 2 req/s burst, 120 req/min sustained. The write bucket
-        // models the same envelope (order writes are per-user serialized and
-        // answered 409 + Retry-After: 1 when contended, which the retry loop
-        // handles). A tier upgrade is a config change, not a code change.
+        // Free tier: 2 req/s burst, 120 req/min sustained. Give writes the
+        // same 2 req/s / burst-4 envelope so an unfilled taker POST + DELETE
+        // pair (2 tokens) never exhausts the bucket and forces an immediate
+        // follow-up protective exit order to sleep 1s locally. Venue-side 429
+        // responses are still respected by the REST client retry loop.
         Self {
             read_per_sec: 2.0,
             read_burst: 4,
-            write_per_sec: 1.0,
-            write_burst: 2,
+            write_per_sec: 2.0,
+            write_burst: 4,
             max_wait_ms: 5_000,
         }
     }
@@ -192,6 +193,22 @@ mod tests {
         assert!(
             waited >= 5,
             "a 100/s refill needs ~10ms for one token; took {waited}ms"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_burst_covers_unfilled_taker_cancel_plus_immediate_exit() {
+        let rl = RateLimit::new(RateLimitConfig::default());
+        let start = Instant::now();
+        // POST (1) + immediate DELETE (2) + follow-up protective exit POST (3)
+        // must all pass without local token-bucket sleep.
+        for _ in 0..3 {
+            rl.acquire(Class::Write).await.expect("write burst passes");
+        }
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed.as_millis() < 100,
+            "3-write burst should not sleep locally; took {elapsed:?}"
         );
     }
 }

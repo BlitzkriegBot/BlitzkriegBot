@@ -383,9 +383,9 @@ pub fn gamma_time_window_scale(
     } else if frac_bps > 6_000 {
         dec!(0.95)
     } else if frac_bps > 1_500 {
-        dec!(0.25)
+        dec!(0.70)
     } else {
-        dec!(0.45)
+        dec!(0.80)
     }
 }
 
@@ -432,9 +432,9 @@ pub fn token_regime_scale(
             if remaining_round_bps(time_left_sec, round_duration_sec)
                 .is_some_and(|bps| (4_000..=6_000).contains(&bps))
             {
-                dec!(0.55)
+                dec!(0.80)
             } else {
-                dec!(0.25)
+                dec!(0.65)
             }
         }
         _ => Decimal::ONE,
@@ -944,7 +944,7 @@ mod tests {
             "expected high conviction size near ceiling, got {golden_sh}"
         );
 
-        // Same setup inside the 45-120s gamma cliff compresses to <= 25% of ceiling.
+        // Same setup inside the 46-119s window compresses to 70% of ceiling.
         let gamma_cliff = clean_smart_input("early_impulse_5m_taker", dec!(0.86), dec!(116), 90);
         let SmartSizingDecision::Admit {
             adjusted_shares: cliff_sh,
@@ -953,12 +953,12 @@ mod tests {
         else {
             panic!("gamma cliff setup should downsize rather than skip without severe throttle");
         };
-        assert_eq!(cb.time_window_scale, dec!(0.25));
+        assert_eq!(cb.time_window_scale, dec!(0.70));
         assert!(
-            cliff_sh <= dec!(29),
-            "gamma-cliff setup must compress <= 29 shares, got {cliff_sh}"
+            cliff_sh <= dec!(82),
+            "late-mid setup must compress <= 82 shares, got {cliff_sh}"
         );
-        assert!(golden_sh >= cliff_sh * Decimal::from(3));
+        assert!(golden_sh > cliff_sh);
     }
 
     #[test]
@@ -982,10 +982,10 @@ mod tests {
         else {
             panic!("volatile setup should downsize");
         };
-        assert_eq!(vb.token_regime_scale, dec!(0.25));
+        assert_eq!(vb.token_regime_scale, dec!(0.65));
         assert!(
-            vol_sh <= calm_sh / Decimal::from(3),
-            "volatile early breakout ({vol_sh}) must be <= 1/3 of calm range breakout ({calm_sh})"
+            vol_sh < calm_sh,
+            "volatile early breakout ({vol_sh}) must compress below calm range breakout ({calm_sh})"
         );
     }
 
@@ -1061,11 +1061,11 @@ mod tests {
             panic!("late_confirm should downsize");
         };
         assert!(
-            lcb.combined_scale <= dec!(0.10),
-            "late_confirm scale must stay <= 0.10, got {}",
+            lcb.combined_scale <= dec!(0.25),
+            "late_confirm scale must stay <= 0.25, got {}",
             lcb.combined_scale
         );
-        assert!(lc_sh <= dec!(12), "late_confirm must compress, got {lc_sh}");
+        assert!(lc_sh <= dec!(29), "late_confirm must compress, got {lc_sh}");
 
         let tail = clean_smart_input("btc_vol_breakout_5m_taker", dec!(0.94), dec!(105), 150);
         let SmartSizingDecision::Admit {
@@ -1089,10 +1089,10 @@ mod tests {
             gamma_time_window_scale(StrategyArchetype::PrimaryBreakoutTaker, 450, 900),
             Decimal::ONE
         );
-        // 15m round (900s): 270s left = 30% remaining -> gamma cliff.
+        // 15m round (900s): 270s left = 30% remaining -> late-mid scaled window.
         assert_eq!(
             gamma_time_window_scale(StrategyArchetype::PrimaryBreakoutTaker, 270, 900),
-            dec!(0.25)
+            dec!(0.70)
         );
     }
 

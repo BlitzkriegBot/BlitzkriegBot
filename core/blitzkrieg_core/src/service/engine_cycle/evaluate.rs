@@ -3892,12 +3892,11 @@ mod startup_warmup_tests {
             true,
             now_ms
         ));
-        // Coin-flip 0.48 in the gamma-cliff window (100s left) compresses cleanly
-        // to the Smart-Route 0.08x floor (floor(212 * 0.08) = 16 shares); the 20%
-        // complete-set cap preserves 16.
-        assert_eq!(coinflip.size, dec!(16));
+        // Coin-flip 0.48 in the late-mid window (100s left, 0.70x time scale)
+        // compresses cleanly to 25 shares; the 20% complete-set cap preserves 25.
+        assert_eq!(coinflip.size, dec!(25));
         core.clamp_hedge_pair_share_cap(&mut coinflip, "elevated_vol_breakout_maker");
-        assert_eq!(coinflip.size, dec!(16));
+        assert_eq!(coinflip.size, dec!(25));
 
         let mut high_conf = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),
@@ -4397,8 +4396,8 @@ mod startup_warmup_tests {
             t_now
         ));
         assert!(
-            gamma_cliff.size <= dec!(25),
-            "gamma-cliff window (90s left) must be compressed <= 25 shares, got {}",
+            gamma_cliff.size <= dec!(45),
+            "late-mid window (90s left) must remain compressed <= 45 shares, got {}",
             gamma_cliff.size
         );
 

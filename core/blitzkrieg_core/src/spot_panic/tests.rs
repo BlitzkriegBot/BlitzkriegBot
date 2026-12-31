@@ -1776,7 +1776,8 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
             "btc_lead_alt_catchup_5m_taker",
         ]
     );
-    assert_eq!(g.effective_same_direction_cap("BTC", 2), 1);
+    assert_eq!(g.effective_same_direction_cap("BTC", 4), 3);
+    assert_eq!(g.effective_same_direction_cap("BTC", 2), 2);
 
     // 3. Once the 180s window ages past the 60000/60060 prints and vol cools,
     //    the gate releases cleanly and restores calm strategies.
@@ -1820,7 +1821,7 @@ fn per_asset_isolation_prevents_altcoin_high_vol_or_chop_from_halting_calm_btc()
     assert_eq!(g.asset_regime("DOGE").0, AssetSpotRegime::ChopWhipsaw);
     assert_eq!(g.asset_regime("DOGE").1, AssetVolTier::HighVol);
 
-    // Calm BTC still admits btc_vol_breakout on Range/TrendUp books with cap=2!
+    // Calm BTC still admits btc_vol_breakout on Range/TrendUp books with cap up to base!
     assert!(
         g.blocks_smart_route_v3_admission(
             "BTC",
@@ -1829,9 +1830,11 @@ fn per_asset_isolation_prevents_altcoin_high_vol_or_chop_from_halting_calm_btc()
         )
         .is_none()
     );
+    assert_eq!(g.effective_same_direction_cap("BTC", 4), 4);
     assert_eq!(g.effective_same_direction_cap("BTC", 2), 2);
+    assert_eq!(g.effective_same_direction_cap("BTC", 10), 10);
 
-    // Volatile/choppy DOGE hard-blocks btc_vol_breakout and caps same_dir to 1!
+    // Volatile/choppy DOGE hard-blocks btc_vol_breakout and caps same_dir strictly to 1!
     assert!(
         g.blocks_smart_route_v3_admission(
             "DOGE",
@@ -1840,7 +1843,9 @@ fn per_asset_isolation_prevents_altcoin_high_vol_or_chop_from_halting_calm_btc()
         )
         .is_some()
     );
+    assert_eq!(g.effective_same_direction_cap("DOGE", 4), 1);
     assert_eq!(g.effective_same_direction_cap("DOGE", 2), 1);
+    assert_eq!(g.effective_same_direction_cap("DOGE", 10), 1);
 
     // Even on calm BTC, a Volatile token book hard-blocks btc_vol_breakout!
     assert!(

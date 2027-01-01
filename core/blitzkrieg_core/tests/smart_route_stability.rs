@@ -49,7 +49,7 @@ fn calibrated_v3_thresholds_remain_pinned_and_monotonic() {
     }
     assert_eq!(L2_OBI_TOP_LEVELS, 3);
     assert_eq!(SMART_ROUTE_DIRECTIONAL_MAX_SPREAD, dec!(0.04));
-    assert_eq!(SMART_ROUTE_MIN_L2_BID_DEPTH_USD, dec!(15));
+    assert_eq!(SMART_ROUTE_MIN_L2_BID_DEPTH_USD, dec!(25));
     assert_eq!(SMART_ROUTE_DIRECTIONAL_MAX_IMPACT, dec!(0.02));
     assert_eq!(SMART_ROUTE_HARD_ADVERSE_OBI_FLOOR, dec!(-0.80));
     assert_eq!(SMART_ROUTE_EARLY_HIGH_PRICE_CAP, dec!(0.85));

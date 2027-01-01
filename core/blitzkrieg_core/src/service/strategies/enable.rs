@@ -1215,8 +1215,8 @@ mod auto_route_tests {
         assert!(en_elev.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(en_elev.contains(&"mined_panic_flight_winner_g1_1".to_string()));
         assert!(en_elev.contains(&"btc_vol_breakout_5m_taker".to_string()));
-        assert!(en_elev.contains(&"early_impulse_5m_taker".to_string()));
-        assert!(en_elev.contains(&"thin_book_spread_5m_maker".to_string()));
+        assert!(!en_elev.contains(&"early_impulse_5m_taker".to_string()));
+        assert!(!en_elev.contains(&"thin_book_spread_5m_maker".to_string()));
         assert!(!en_elev.contains(&"mined_custom_test_maker".to_string()));
 
         // Once the 1h window cools (>3600s) and spot settles into calm active motion,
@@ -1309,8 +1309,8 @@ mod auto_route_tests {
         assert!(preview_elev.contains(&"elevated_vol_breakout_maker".to_string()));
         assert!(preview_elev.contains(&"mined_panic_flight_winner_g1_1".to_string()));
         assert!(preview_elev.contains(&"btc_vol_breakout_5m_taker".to_string()));
-        assert!(preview_elev.contains(&"early_impulse_5m_taker".to_string()));
-        assert!(preview_elev.contains(&"thin_book_spread_5m_maker".to_string()));
+        assert!(!preview_elev.contains(&"early_impulse_5m_taker".to_string()));
+        assert!(!preview_elev.contains(&"thin_book_spread_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"mined_custom_test_maker".to_string()));
         assert!(!preview_elev.contains(&"passive_market_maker".to_string()));
     }

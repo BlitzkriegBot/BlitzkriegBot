@@ -158,7 +158,7 @@ pub const PERF_PRIOR_WEIGHT: usize = 6;
 
 /// Soft floor for Smart-Routed directional strategies so toxic gamma/volatile
 /// setups can compress cleanly while A+ setups deploy full conviction budget.
-pub const SMART_ROUTE_SCALE_FLOOR: Decimal = dec!(0.30);
+pub const SMART_ROUTE_SCALE_FLOOR: Decimal = dec!(0.18);
 
 /// Default floor for manual (non-Auto-Route) sizing.
 pub const MANUAL_SCALE_FLOOR: Decimal = dec!(0.15);
@@ -204,6 +204,7 @@ pub enum SizingSkipReason {
 #[derive(Debug, Clone, Copy)]
 pub struct SmartSizingInput<'a> {
     pub strategy: &'a str,
+    pub asset: &'a str,
     pub price: Decimal,
     pub raw_shares: Decimal,
     pub time_left_sec: i64,
@@ -258,6 +259,7 @@ pub struct SmartSizingBreakdown {
     pub archetype: StrategyArchetype,
     pub smart_routed: bool,
     pub strategy_prior: Decimal,
+    pub asset_scale: Decimal,
     pub time_window_scale: Decimal,
     pub payoff_scale: Decimal,
     pub token_regime_scale: Decimal,
@@ -340,6 +342,21 @@ pub fn strategy_prior_scale(archetype: StrategyArchetype) -> Decimal {
     }
 }
 
+/// Three-tier liquidity & beta risk allocation by underlying asset:
+/// - Tier 1 (`BTC`): deepest 5m Polymarket L2 book (`beta = 1.00`) -> `1.00x`
+/// - Tier 2 (`ETH`): intermediate depth, higher beta (`beta = 1.15`) -> `0.55x`
+/// - Tier 3 (altcoins): thinner 5m L2 books (`beta >= 1.15`) -> `0.30x`
+pub fn asset_liquidity_scale(asset: &str) -> Decimal {
+    let trimmed = asset.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("BTC") {
+        Decimal::ONE
+    } else if trimmed.eq_ignore_ascii_case("ETH") {
+        dec!(0.55)
+    } else {
+        dec!(0.30)
+    }
+}
+
 /// Remaining round fraction in basis points (`0..=10_000`), or `None` when the
 /// round clock is unavailable.
 fn remaining_round_bps(time_left_sec: i64, round_duration_sec: i64) -> Option<i64> {
@@ -353,11 +370,11 @@ fn remaining_round_bps(time_left_sec: i64, round_duration_sec: i64) -> Option<i6
 ///
 /// On a 5-minute (`300s`) round:
 /// - `4000..=6000 bps` corresponds to `120..=180s` remaining (mid-round golden
-///   window: low gamma, established direction, ample mean-reversion runway).
-/// - `> 6000 bps` corresponds to `> 180s` remaining (opening impulse window:
-///   strong for breakout/impulse in calm regimes, knife-catching for contrarians).
-/// - `1500..4000 bps` corresponds to `46..119s` remaining (peak binary gamma
-///   cliff where minor spot ticks trigger large reversal stop-outs).
+///   window: established direction, bounded reversal horizon).
+/// - `> 6000 bps` corresponds to `> 180s` remaining (early-round window with
+///   3+ minutes of diffusion/reversal risk: compressed to `0.60x`).
+/// - `1500..4000 bps` corresponds to `46..119s` remaining (late convergence
+///   window: high win rate, `0.85x`).
 /// - `<= 1500 bps` corresponds to `<= 45s` remaining (terminal convergence).
 pub fn gamma_time_window_scale(
     archetype: StrategyArchetype,
@@ -410,12 +427,12 @@ pub fn unified_payoff_scale(archetype: StrategyArchetype, price: Decimal) -> Dec
         dec!(0.35)
     } else if price < dec!(0.76) {
         dec!(0.95)
-    } else if price <= dec!(0.90) {
+    } else if price <= dec!(0.88) {
         Decimal::ONE
-    } else if price <= dec!(0.93) {
-        dec!(0.75)
+    } else if price <= dec!(0.90) {
+        dec!(0.65)
     } else {
-        dec!(0.50)
+        dec!(0.45)
     }
 }
 
@@ -568,6 +585,7 @@ pub fn compute_smart_sizing(input: &SmartSizingInput<'_>) -> SmartSizingDecision
                 archetype,
                 smart_routed,
                 strategy_prior: Decimal::ONE,
+                asset_scale: Decimal::ONE,
                 time_window_scale: Decimal::ONE,
                 payoff_scale: Decimal::ONE,
                 token_regime_scale: Decimal::ONE,
@@ -612,6 +630,11 @@ pub fn compute_smart_sizing(input: &SmartSizingInput<'_>) -> SmartSizingDecision
 
     let strategy_prior = if smart_routed {
         strategy_prior_scale(archetype)
+    } else {
+        Decimal::ONE
+    };
+    let asset_scale = if smart_routed {
+        asset_liquidity_scale(input.asset)
     } else {
         Decimal::ONE
     };
@@ -747,7 +770,7 @@ pub fn compute_smart_sizing(input: &SmartSizingInput<'_>) -> SmartSizingDecision
     };
 
     let core_conviction =
-        strategy_prior * time_window_scale * payoff_scale * vol_bucket * obi_scale;
+        strategy_prior * asset_scale * time_window_scale * payoff_scale * vol_bucket * obi_scale;
     // Note: L2 depth participation is applied as an exact share cap below
     // rather than multiplied onto `combined_scale`, preventing double-shrinkage
     // of thin altcoin orderbooks.
@@ -820,6 +843,7 @@ pub fn compute_smart_sizing(input: &SmartSizingInput<'_>) -> SmartSizingDecision
                 archetype,
                 smart_routed,
                 strategy_prior,
+                asset_scale,
                 time_window_scale,
                 payoff_scale,
                 token_regime_scale: tok_reg_scale,
@@ -862,6 +886,7 @@ pub fn compute_smart_sizing(input: &SmartSizingInput<'_>) -> SmartSizingDecision
             archetype,
             smart_routed,
             strategy_prior,
+            asset_scale,
             time_window_scale,
             payoff_scale,
             token_regime_scale: tok_reg_scale,
@@ -899,6 +924,7 @@ mod tests {
     ) -> SmartSizingInput<'a> {
         SmartSizingInput {
             strategy,
+            asset: "BTC",
             price,
             raw_shares,
             time_left_sec,
@@ -1077,11 +1103,27 @@ mod tests {
         else {
             panic!("tail >0.93 should downsize");
         };
-        assert_eq!(tb.payoff_scale, dec!(0.50));
+        assert_eq!(tb.payoff_scale, dec!(0.45));
         assert!(
             tail_sh <= dec!(55),
             "tail >0.93 must compress, got {tail_sh}"
         );
+    }
+
+    #[test]
+    fn asset_liquidity_scale_uses_three_tier_btc_eth_alt_weights() {
+        assert_eq!(asset_liquidity_scale(""), Decimal::ONE);
+        assert_eq!(asset_liquidity_scale("BTC"), Decimal::ONE);
+        assert_eq!(asset_liquidity_scale("btc"), Decimal::ONE);
+        assert_eq!(asset_liquidity_scale("ETH"), dec!(0.55));
+        assert_eq!(asset_liquidity_scale("eth"), dec!(0.55));
+        for alt in ["SOL", "DOGE", "HYPE", "BNB", "XRP"] {
+            assert_eq!(
+                asset_liquidity_scale(alt),
+                dec!(0.30),
+                "altcoin {alt} must use tier-3 0.30x liquidity scale"
+            );
+        }
     }
 
     #[test]

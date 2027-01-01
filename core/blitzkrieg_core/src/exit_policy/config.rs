@@ -222,7 +222,7 @@ pub const HOLDS_STOP_PCT: Decimal = dec!(60);
 /// - Cheap convexity (`< 0.55`): keep full `holder_stop_pct` (`60%`) room.
 pub fn high_price_entry_stop_cap(entry_price: Decimal) -> Option<Decimal> {
     if entry_price >= dec!(0.80) {
-        None
+        Some(dec!(50))
     } else if entry_price >= dec!(0.70) {
         Some(dec!(45))
     } else if entry_price >= dec!(0.50) {
@@ -996,8 +996,8 @@ mod risk_symmetry_and_equity_anchor_tests {
         assert_eq!(high_price_entry_stop_cap(dec!(0.69)), Some(dec!(50)));
         assert_eq!(high_price_entry_stop_cap(dec!(0.70)), Some(dec!(45)));
         assert_eq!(high_price_entry_stop_cap(dec!(0.79)), Some(dec!(45)));
-        assert_eq!(high_price_entry_stop_cap(dec!(0.80)), None);
-        assert_eq!(high_price_entry_stop_cap(dec!(0.88)), None);
+        assert_eq!(high_price_entry_stop_cap(dec!(0.80)), Some(dec!(50)));
+        assert_eq!(high_price_entry_stop_cap(dec!(0.88)), Some(dec!(50)));
 
         assert!(!partial_stop_allowed_for_entry(
             dec!(0.88),

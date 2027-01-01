@@ -1012,21 +1012,15 @@ impl PositionManager {
                             (0u8, Decimal::ZERO)
                         };
                         if target_tier > done_tier {
-                            let min_tranche = if use_scaled_sl {
-                                rust_decimal_macros::dec!(5).max(share_grid())
-                            } else {
-                                share_grid()
-                            };
-                            let tranche_opt = if use_scaled_sl {
-                                crate::exit_policy::compute_integer_tranche(
-                                    pos.shares,
-                                    close_ratio,
-                                    min_tranche,
-                                )
-                            } else {
-                                let t = floor_to_grid(pos.shares * close_ratio);
-                                (t >= share_grid() && (pos.shares - t) >= share_grid()).then_some(t)
-                            };
+                            // Enforce Polymarket's 5-share floor on every partial stop-loss
+                            // tranche AND its remaining shares so partial SL never emits
+                            // an unfillable <5-share order or strands <5 shares.
+                            let min_tranche = rust_decimal_macros::dec!(5).max(share_grid());
+                            let tranche_opt = crate::exit_policy::compute_integer_tranche(
+                                pos.shares,
+                                close_ratio,
+                                min_tranche,
+                            );
                             if let Some(tranche) = tranche_opt {
                                 self.partial_stop_tier_done
                                     .insert(pos.id.clone(), target_tier);
@@ -1420,9 +1414,10 @@ mod heavy_position_stop_tests {
         });
         pm.set_holder_stop_overrides([("holder".into(), dec!(60))].into_iter().collect());
 
-        // 10 whole shares @ 0.50 (mid-band 50% cap -> Tier 1 -25% = 0.375,
-        // Tier 2 -37.5% = 0.3125, Tier 3 -50% = 0.25):
-        let pos = open_holder(&mut pm, "BTC", dec!(0.50), dec!(10), 0);
+        // 20 whole shares @ 0.50 (mid-band 50% cap -> Tier 1 -25% = 0.375,
+        // Tier 2 -37.5% = 0.3125, Tier 3 -50% = 0.25), respecting Polymarket's
+        // >= 5 share floor on both trimmed and remaining tranches:
+        let pos = open_holder(&mut pm, "BTC", dec!(0.50), dec!(20), 0);
 
         // -20% (0.40): below Tier 1 threshold (-25%) -> no exit.
         let r0 = pm.check_exits(
@@ -1432,27 +1427,27 @@ mod heavy_position_stop_tests {
         assert!(r0.is_empty());
         assert!(!pm.has_partial_stop_fired(&pos.id));
 
-        // -30% (0.35 <= 0.375): Tier 1 fires for 3 whole shares.
+        // -30% (0.35 <= 0.375): Tier 1 fires for floor(20 * 0.30) = 6 whole shares (>= 5).
         let r1 = pm.check_exits(
             &|tok| Some(book_for(tok, dec!(0.35), dec!(0.37), 15_000)),
             15_000,
         );
         assert_eq!(r1.len(), 1);
         assert_eq!(r1[0].reason, ExitReason::StopLoss);
-        assert_eq!(r1[0].close_shares, Some(dec!(3)));
+        assert_eq!(r1[0].close_shares, Some(dec!(6)));
         assert!(pm.has_partial_stop_fired(&pos.id));
 
-        // Simulate Tier 1 fill (3 shares sold, 7 remaining).
+        // Simulate Tier 1 fill (6 shares sold, 14 remaining).
         pm.apply_exit_fill(
             &pos.id,
-            dec!(3),
+            dec!(6),
             dec!(0.35),
             Decimal::ZERO,
             OrderRole::Taker,
             Decimal::ZERO,
         )
         .unwrap();
-        assert_eq!(pm.open_positions()[0].shares, dec!(7));
+        assert_eq!(pm.open_positions()[0].shares, dec!(14));
 
         // Same -32% level (0.34 > 0.3125) on next tick must NOT repeat Tier 1.
         let r1_dup = pm.check_exits(
@@ -1461,27 +1456,27 @@ mod heavy_position_stop_tests {
         );
         assert!(r1_dup.is_empty());
 
-        // -46% (0.27 <= 0.3125): Tier 2 fires for floor(7 * 0.50) = 3 whole shares.
+        // -46% (0.27 <= 0.3125): Tier 2 fires for floor(14 * 0.50) = 7 whole shares (>= 5).
         let r2 = pm.check_exits(
             &|tok| Some(book_for(tok, dec!(0.27), dec!(0.29), 20_000)),
             20_000,
         );
         assert_eq!(r2.len(), 1);
         assert_eq!(r2[0].reason, ExitReason::StopLoss);
-        assert_eq!(r2[0].close_shares, Some(dec!(3)));
+        assert_eq!(r2[0].close_shares, Some(dec!(7)));
 
         pm.apply_exit_fill(
             &pos.id,
-            dec!(3),
+            dec!(7),
             dec!(0.27),
             Decimal::ZERO,
             OrderRole::Taker,
             Decimal::ZERO,
         )
         .unwrap();
-        assert_eq!(pm.open_positions()[0].shares, dec!(4));
+        assert_eq!(pm.open_positions()[0].shares, dec!(7));
 
-        // -60% (0.20): Tier 3 full stop closes remaining 4 shares (`close_shares: None`).
+        // -60% (0.20): Tier 3 full stop closes remaining 7 shares (`close_shares: None`).
         let r3 = pm.check_exits(
             &|tok| Some(book_for(tok, dec!(0.20), dec!(0.22), 25_000)),
             25_000,
@@ -1505,15 +1500,15 @@ mod heavy_position_stop_tests {
         });
         pm.set_holder_stop_overrides([("holder".into(), dec!(60))].into_iter().collect());
 
-        // 1 share cannot split into >=1 trim + >=1 remaining -> skips Tier 1 & 2, waits for Tier 3.
-        let pos = open_holder(&mut pm, "ETH", dec!(0.50), dec!(1), 0);
+        // 8 shares cannot split into >=5 trim + >=5 remaining -> skips Tier 1 & 2, waits for Tier 3.
+        let pos = open_holder(&mut pm, "ETH", dec!(0.50), dec!(8), 0);
         let r1 = pm.check_exits(
             &|tok| Some(book_for(tok, dec!(0.27), dec!(0.29), 15_000)),
             15_000,
         );
         assert!(
             r1.is_empty(),
-            "1-share position must skip partial stop-loss"
+            "8-share position must skip partial stop-loss to avoid <5-share venue rejections"
         );
         assert!(!pm.has_partial_stop_fired(&pos.id));
 

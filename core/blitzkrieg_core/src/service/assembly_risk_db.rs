@@ -148,13 +148,13 @@ impl Core {
         db: &crate::risk::account_store::AccountRiskDb,
     ) -> Result<(), String> {
         use crate::risk::account_store::{
-            BULKHEAD_ENABLED_SETTING, MAX_POSITIONS_PER_ASSET_SETTING, MAX_POSITIONS_SETTING,
-            MAX_SHARES_SETTING, MIN_SHARES_SETTING, ROUND_DURATION_SETTING,
-            RUNTIME_CLOSE_ONLY_SETTING, RUNTIME_ENTRY_MAKER_TIMEOUT_MS_SETTING,
-            RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING, RUNTIME_MAX_SLIPPAGE_SETTING,
-            RUNTIME_RECONCILE_DRIFT_PCT_SETTING, RUNTIME_RECONCILE_DRIFT_USD_SETTING,
-            RUNTIME_RECONCILE_INTERVAL_SECS_SETTING, SIZE_PCT_SETTING, STRATEGIES_SETTING,
-            TRADING_ASSETS_SETTING, TRADING_WINDOWS_SETTING,
+            BULKHEAD_ENABLED_SETTING, MAKER_ENTRY_STALE_TTL_MS_SETTING,
+            MAX_POSITIONS_PER_ASSET_SETTING, MAX_POSITIONS_SETTING, MAX_SHARES_SETTING,
+            MIN_SHARES_SETTING, ROUND_DURATION_SETTING, RUNTIME_CLOSE_ONLY_SETTING,
+            RUNTIME_ENTRY_MAKER_TIMEOUT_MS_SETTING, RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING,
+            RUNTIME_MAX_SLIPPAGE_SETTING, RUNTIME_RECONCILE_DRIFT_PCT_SETTING,
+            RUNTIME_RECONCILE_DRIFT_USD_SETTING, RUNTIME_RECONCILE_INTERVAL_SECS_SETTING,
+            SIZE_PCT_SETTING, STRATEGIES_SETTING, TRADING_ASSETS_SETTING, TRADING_WINDOWS_SETTING,
         };
         let settings = db
             .load_settings()
@@ -379,12 +379,21 @@ impl Core {
                 if let Some(raw) = keys.get(MIN_SHARES_SETTING) {
                     match raw.trim().parse::<Decimal>() {
                         Ok(v) if v >= Decimal::ZERO => {
+                            let clamped = v.max(Decimal::from(5));
+                            if clamped != v {
+                                tracing::warn!(
+                                    account = %account_id,
+                                    stored = %v,
+                                    clamped = %clamped,
+                                    "account_settings engine.min_shares < 5 — clamped to Polymarket 5-share floor"
+                                );
+                            }
                             self.config
                                 .account_min_shares
-                                .insert(account_id_owned.clone(), v);
+                                .insert(account_id_owned.clone(), clamped);
                             acct_band_changed = true;
                             if account_id.as_str() == default_id.as_str() {
-                                self.config.min_shares = v;
+                                self.config.min_shares = clamped;
                                 band_changed = true;
                             }
                         }
@@ -464,6 +473,20 @@ impl Core {
                 let v = raw.trim().to_ascii_lowercase();
                 if matches!(v.as_str(), "true" | "false" | "1" | "0") {
                     self.risk.config_mut().bulkhead.enabled = matches!(v.as_str(), "true" | "1");
+                }
+            }
+            if account_id.as_str() == default_id.as_str()
+                && let Some(raw) = keys.get(MAKER_ENTRY_STALE_TTL_MS_SETTING)
+            {
+                match raw.trim().parse::<i64>() {
+                    Ok(v) if (0..=600_000).contains(&v) => {
+                        self.config.maker_entry_stale_ttl_ms = v;
+                    }
+                    _ => tracing::warn!(
+                        account = %account_id,
+                        value = %raw,
+                        "account_settings engine.maker_entry_stale_ttl_ms is invalid — boot value stands"
+                    ),
                 }
             }
             // Note: BK_SIZE_PCT in SQLite account_settings is authoritative for

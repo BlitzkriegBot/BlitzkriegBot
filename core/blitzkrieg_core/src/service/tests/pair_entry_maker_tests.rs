@@ -831,3 +831,63 @@ fn stale_maker_guard_respects_zero_disable_switches() {
         "0 TTL and 0 max_drift must leave resting maker untouched"
     );
 }
+
+#[test]
+fn partially_filled_single_leg_maker_entry_remainder_cancels_on_stale_ttl() {
+    let mut c = Core::new(CoreConfig {
+        dry_seed_balance: dec!(1_000),
+        auto_exits_enabled: false,
+        maker_entry_stale_ttl_ms: 15_000,
+        maker_entry_max_drift: Decimal::ZERO,
+        order_log_path: None,
+        trade_log_path: None,
+        position_log_path: None,
+        execution_policy_path: None,
+        ..Default::default()
+    });
+    c.book_snapshot(
+        "tok-part",
+        vec![(dec!(0.45), dec!(100))],
+        vec![(dec!(0.46), dec!(100))],
+        1_000,
+    );
+    let (id, _) = c
+        .place(
+            OrderRequest {
+                token_id: "tok-part".into(),
+                condition_id: "cond-part".into(),
+                side: Side::Buy,
+                mode: FillPolicy::Maker,
+                price: dec!(0.45),
+                size: dec!(20),
+                internal_key: "panic_mom_5m_maker:BTC:up:201".into(),
+                strategy: "panic_mom_5m_maker".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                round_slot: 0,
+                account_id: crate::model::default_account_id(),
+            },
+            -1,
+            1_000,
+        )
+        .expect("maker rests");
+    // Simulate a partial fill of 8 shares via crossing ask depth, leaving 12 shares PartiallyFilled.
+    c.book_snapshot(
+        "tok-part",
+        vec![(dec!(0.44), dec!(100))],
+        vec![(dec!(0.45), dec!(8))],
+        2_000,
+    );
+    assert_eq!(
+        c.ome().get(&id).unwrap().status,
+        OrderStatus::PartiallyFilled
+    );
+
+    // Past 15s TTL -> sweep must cancel the stale resting remainder.
+    c.tick(17_000).expect("stale sweep tick");
+    assert_eq!(
+        c.ome().get(&id).unwrap().status,
+        OrderStatus::Cancelled,
+        "stale PartiallyFilled single-leg Maker BUY remainder must be cancelled"
+    );
+}

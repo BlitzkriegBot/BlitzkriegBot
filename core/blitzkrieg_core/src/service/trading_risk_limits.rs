@@ -74,6 +74,14 @@ impl Core {
             open_notional,
             patch.max_open_notional_usd,
         )?;
+        if let Some(to) = patch.min_shares
+            && to < Decimal::from(5)
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!("minShares must be >= 5, got {to}; nothing was applied"),
+            ));
+        }
         plan("minShares", min_shares, patch.min_shares)?;
         plan("maxShares", max_shares, patch.max_shares)?;
 
@@ -353,10 +361,10 @@ impl Core {
 
         let (cur_min_shares, cur_max_shares) = self.config.share_band_for(&target);
         if let Some(to) = patch.min_shares {
-            if to < Decimal::ZERO {
+            if to < Decimal::from(5) {
                 return Err(CoreError::new(
                     CoreErrorCode::InvalidParams,
-                    format!("minShares must be >= 0, got {to}; nothing was applied"),
+                    format!("minShares must be >= 5, got {to}; nothing was applied"),
                 ));
             }
             changes.push(SystemicLimitChange {
@@ -422,6 +430,23 @@ impl Core {
                 effect: "live",
             });
         }
+        if let Some(to) = patch.maker_entry_stale_ttl_sec {
+            if !(0..=600).contains(&to) {
+                return Err(CoreError::new(
+                    CoreErrorCode::InvalidParams,
+                    format!(
+                        "makerEntryStaleTtlSec must be in [0, 600], got {to}; nothing was applied"
+                    ),
+                ));
+            }
+            let cur_sec = self.config.maker_entry_stale_ttl_ms.max(0) / 1_000;
+            changes.push(SystemicLimitChange {
+                field: "makerEntryStaleTtlSec",
+                from: cur_sec.to_string(),
+                to: to.to_string(),
+                effect: "live",
+            });
+        }
 
         if changes.is_empty() {
             return Err(CoreError::new(
@@ -444,6 +469,7 @@ impl Core {
                         | "maxShares"
                         | "maxPositionsPerAsset"
                         | "bulkheadEnabled"
+                        | "makerEntryStaleTtlSec"
                 )
             })
             .cloned()
@@ -577,6 +603,28 @@ impl Core {
                     persisted = true;
                 }
             }
+            if let Some(to) = patch.maker_entry_stale_ttl_sec {
+                let default_scope_id = crate::model::default_account_id();
+                let ttl_scope = crate::store::AccountScope::new(&default_scope_id);
+                let ms_str = (to * 1_000).to_string();
+                let outcome = store
+                    .put_setting(
+                        ttl_scope,
+                        crate::risk::account_store::MAKER_ENTRY_STALE_TTL_MS_SETTING,
+                        Some(ms_str.as_str()),
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            CoreErrorCode::Internal,
+                            format!(
+                                "makerEntryStaleTtlSec NOT applied: the account_settings store write failed ({e})"
+                            ),
+                        )
+                    })?;
+                if matches!(outcome, crate::store::WriteOutcome::Persisted) {
+                    persisted = true;
+                }
+            }
         }
 
         let default_id = crate::model::default_account_id().to_string();
@@ -613,6 +661,9 @@ impl Core {
         }
         if let Some(to) = patch.bulkhead_enabled {
             self.risk.config_mut().bulkhead.enabled = to;
+        }
+        if let Some(to) = patch.maker_entry_stale_ttl_sec {
+            self.config.maker_entry_stale_ttl_ms = to * 1_000;
         }
         // Update per-account maps AND live execution mirrors (Engine +
         // PositionManager) for every target account; only mirror into

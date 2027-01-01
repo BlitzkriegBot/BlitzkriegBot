@@ -172,6 +172,8 @@ pub(crate) async fn handle_risk(
                     .copied()
                     .unwrap_or(c.config().max_shares),
             );
+            doc.maker_entry_stale_ttl_sec =
+                Some(c.config().maker_entry_stale_ttl_ms.max(0) / 1_000);
             doc.persistence_fault = Some(c.persistence_fault_view(&target_account));
             doc.sdare = Some(c.sdare_status_view(20));
             doc.effective_profile = Some(c.effective_risk_profile(&target_account));
@@ -269,7 +271,13 @@ pub(crate) async fn handle_risk(
                                 .filter(|c| {
                                     !matches!(
                                         c.field,
-                                        "sizePct" | "maxPositions" | "minShares" | "maxShares"
+                                        "sizePct"
+                                            | "maxPositions"
+                                            | "minShares"
+                                            | "maxShares"
+                                            | "maxPositionsPerAsset"
+                                            | "bulkheadEnabled"
+                                            | "makerEntryStaleTtlSec"
                                     )
                                 })
                                 .map(|c| (c.field, c.to.clone()))

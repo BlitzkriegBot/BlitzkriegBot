@@ -38,6 +38,10 @@ pub struct RiskLimitsResult {
     pub min_shares: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_shares: Option<Decimal>,
+    /// Stale Maker entry sweep TTL in seconds (`0` = disabled). Additive
+    /// optional field — omitted when `None` to keep the wire golden intact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker_entry_stale_ttl_sec: Option<i64>,
     /// #277: durability fault state for the target account (ledger journal,
     /// order log, applied-fill idempotency log). When `active == true`, new
     /// entries are refused fail-closed with `RiskRejected` while exits keep
@@ -229,6 +233,7 @@ impl RiskLimitsResult {
             max_positions: None,
             min_shares: None,
             max_shares: None,
+            maker_entry_stale_ttl_sec: None,
             persistence_fault: None,
             sdare: None,
             effective_profile: None,
@@ -492,6 +497,10 @@ pub struct SetSystemicLimitsParams {
     /// `account_settings` 键 `risk.bulkhead_enabled`。
     #[serde(default)]
     pub bulkhead_enabled: Option<bool>,
+    /// Maker 挂单超时撤单（秒，0 = 关闭，最大 600）。热写入立即生效，持久化至
+    /// SQLite `account_settings` 键 `engine.maker_entry_stale_ttl_ms`。
+    #[serde(default)]
+    pub maker_entry_stale_ttl_sec: Option<i64>,
     /// Free-text note from the caller, echoed into the audit line.
     #[serde(default)]
     pub reason: Option<String>,
@@ -513,6 +522,7 @@ impl SetSystemicLimitsParams {
             && self.max_shares.is_none()
             && self.max_positions_per_asset.is_none()
             && self.bulkhead_enabled.is_none()
+            && self.maker_entry_stale_ttl_sec.is_none()
     }
 }
 

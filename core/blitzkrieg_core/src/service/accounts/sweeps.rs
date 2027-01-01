@@ -141,7 +141,7 @@ impl Core {
                 // (with no counterpart order or open position) are swept.
                 o.status == OrderStatus::PartiallyFilled
             } else {
-                o.status == OrderStatus::Live
+                o.status.is_live()
             };
             if !status_eligible
                 || o.cancel_requested

@@ -94,7 +94,7 @@ fn hot_limits_and_systemic_bounds_recover_across_a_rebuild() {
     let patch = SetRiskLimitsParams {
         max_order_notional: Some(dec!(250)),
         max_open_notional_usd: Some(dec!(4000)),
-        min_shares: Some(dec!(2)),
+        min_shares: Some(dec!(6)),
         ..Default::default()
     };
     let reply = c
@@ -125,7 +125,7 @@ fn hot_limits_and_systemic_bounds_recover_across_a_rebuild() {
     let c2 = core_with(&path, &["default"]);
     assert_eq!(c2.risk.config().max_order_notional, dec!(250));
     assert_eq!(c2.risk.config().max_open_notional_usd, dec!(4000));
-    assert_eq!(c2.config.min_shares, dec!(2));
+    assert_eq!(c2.config.min_shares, dec!(6));
     // The systemic bounds do NOT come back through this file — a
     // carrier-less core re-resolves them through the boot chain (env). The
     // .env round-trip is the ipc test's to prove.
@@ -524,4 +524,61 @@ fn a_clean_restart_freezes_nobody() {
     assert!(c3.account_freeze_reason("default", now_ms()).is_none());
     assert!(c3.account_freeze_reason("paper", now_ms()).is_none());
     assert_eq!(c3.risk.config().max_order_notional, dec!(250));
+}
+
+#[test]
+fn min_shares_below_five_is_rejected_and_maker_ttl_hot_updates() {
+    let root = TempRoot::new("min_shares_and_maker_ttl");
+    let path = root.file();
+    let mut c = core_with(&path, &["default"]);
+
+    // Default stale Maker TTL is 15s (15_000ms).
+    assert_eq!(c.config.maker_entry_stale_ttl_ms, 15_000);
+
+    // minShares < 5 is rejected on both risk.setLimits and risk.setSystemic.
+    let bad_risk = SetRiskLimitsParams {
+        min_shares: Some(dec!(4)),
+        ..Default::default()
+    };
+    assert!(
+        c.apply_risk_limits(&bad_risk, "op", 1_000).is_err(),
+        "minShares < 5 must be rejected by apply_risk_limits"
+    );
+    let bad_sys = SetSystemicLimitsParams {
+        account_id: Some("default".into()),
+        min_shares: Some(dec!(3)),
+        ..Default::default()
+    };
+    assert!(
+        c.apply_systemic_limits(&bad_sys, "op", 1_100).is_err(),
+        "minShares < 5 must be rejected by apply_systemic_limits"
+    );
+
+    // makerEntryStaleTtlSec out of [0, 600] is rejected.
+    let bad_ttl = SetSystemicLimitsParams {
+        account_id: Some("default".into()),
+        maker_entry_stale_ttl_sec: Some(601),
+        ..Default::default()
+    };
+    assert!(
+        c.apply_systemic_limits(&bad_ttl, "op", 1_200).is_err(),
+        "makerEntryStaleTtlSec > 600 must be rejected"
+    );
+
+    // Valid makerEntryStaleTtlSec = 25 hot-updates config immediately (25_000ms).
+    let good_ttl = SetSystemicLimitsParams {
+        account_id: Some("default".into()),
+        maker_entry_stale_ttl_sec: Some(25),
+        ..Default::default()
+    };
+    let reply = c
+        .apply_systemic_limits(&good_ttl, "op", 1_300)
+        .expect("makerEntryStaleTtlSec=25 applies");
+    assert_eq!(c.config.maker_entry_stale_ttl_ms, 25_000);
+    assert!(
+        reply
+            .applied
+            .iter()
+            .any(|ch| ch.field == "makerEntryStaleTtlSec" && ch.to == "25")
+    );
 }

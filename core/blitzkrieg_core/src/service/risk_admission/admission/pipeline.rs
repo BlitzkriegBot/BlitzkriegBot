@@ -1000,7 +1000,6 @@ impl Core {
             .ok()
             .map(|l| l.balance())
             .unwrap_or(Decimal::ZERO);
-        let small_account = acct_equity > Decimal::ZERO && acct_equity < Decimal::from(200);
         let daily_dd_breached = acct_equity > Decimal::ZERO
             && account_day_realized < -(acct_equity * Decimal::new(2, 2));
         let regime_cap =
@@ -1013,8 +1012,7 @@ impl Core {
         let defensive_round_cap = (self.spot_panic_guard.is_enabled()
             && self.spot_panic_guard.auto_route_enabled()
             && recent_loss_streak >= 2)
-            || daily_dd_breached
-            || small_account;
+            || daily_dd_breached;
         let same_dir_cap = if regime_cap > 1 && defensive_round_cap {
             1
         } else {
@@ -1228,76 +1226,81 @@ impl Core {
                 return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
             }
             if !is_pair_or_arb {
-                let book = self.books.get(&req.token_id);
-                let live_bid = book.and_then(|b| b.best_bid());
-                let live_ask = book.and_then(|b| b.best_ask());
-                let is_up = matches!(direction, crate::model::SignalDirection::Up);
-                let round_dur_sec =
-                    self.round_family_of_token(req.account_id.as_str(), &req.token_id);
-                let tl_sec = self.round_time_left_sec(req, round_dur_sec, now_ms);
-                if !self.spot_panic_guard.high_conviction_config().enabled
-                    && let Some(reason) = self.spot_panic_guard.blocks_smart_route_ev_quality(
-                        &req.asset,
-                        &req.strategy,
-                        is_up,
-                        req.price,
-                        live_bid,
-                        live_ask,
-                        tl_sec,
-                        now_ms,
-                    )
-                {
-                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                }
-                if !self.spot_panic_guard.high_conviction_config().enabled
-                    && let Some(b) = book
-                {
-                    let l2_bid_depth_usd = if b.bids.is_empty() {
-                        Some(Decimal::ZERO)
-                    } else {
-                        let bid_floor = live_bid
-                            .map(|bb| (bb - Decimal::new(15, 2)).max(Decimal::ZERO))
-                            .unwrap_or(Decimal::ZERO);
-                        let actionable: Decimal = b
-                            .bids
-                            .iter()
-                            .filter(|(p, _)| *p >= bid_floor)
-                            .map(|(p, s)| *p * *s)
-                            .sum();
-                        Some(actionable)
-                    };
-                    let top3_obi = b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS);
-                    let taker_vwap_impact = if req.mode == FillPolicy::Taker {
-                        live_ask.filter(|a| *a > Decimal::ZERO).map(|ask| {
-                            b.buy_sweep_vwap(req.size)
-                                .map_or(Decimal::ONE, |(vwap, _)| (vwap - ask).max(Decimal::ZERO))
-                        })
-                    } else {
-                        None
-                    };
-                    if let Some(reason) = self.spot_panic_guard.blocks_smart_route_l2_quality(
-                        &req.strategy,
-                        req.mode == FillPolicy::Taker,
-                        live_bid,
-                        live_ask,
-                        l2_bid_depth_usd,
-                        taker_vwap_impact,
-                        top3_obi,
-                    ) {
+                if self.spot_panic_guard.soft_entry_filters_enabled() {
+                    let book = self.books.get(&req.token_id);
+                    let live_bid = book.and_then(|b| b.best_bid());
+                    let live_ask = book.and_then(|b| b.best_ask());
+                    let is_up = matches!(direction, crate::model::SignalDirection::Up);
+                    let round_dur_sec =
+                        self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+                    let tl_sec = self.round_time_left_sec(req, round_dur_sec, now_ms);
+                    if !self.spot_panic_guard.high_conviction_config().enabled
+                        && let Some(reason) = self.spot_panic_guard.blocks_smart_route_ev_quality(
+                            &req.asset,
+                            &req.strategy,
+                            is_up,
+                            req.price,
+                            live_bid,
+                            live_ask,
+                            tl_sec,
+                            now_ms,
+                        )
+                    {
                         return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                     }
-                }
-                if !self.spot_panic_guard.high_conviction_config().enabled
-                    && let Some(reason) = self.spot_panic_guard.blocks_smart_route_regime_signal(
-                        &req.asset,
-                        &req.strategy,
-                        is_up,
-                        req.round_slot,
-                        round_dur_sec,
-                        now_ms,
-                    )
-                {
-                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                    if !self.spot_panic_guard.high_conviction_config().enabled
+                        && let Some(b) = book
+                    {
+                        let l2_bid_depth_usd = if b.bids.is_empty() {
+                            Some(Decimal::ZERO)
+                        } else {
+                            let bid_floor = live_bid
+                                .map(|bb| (bb - Decimal::new(15, 2)).max(Decimal::ZERO))
+                                .unwrap_or(Decimal::ZERO);
+                            let actionable: Decimal = b
+                                .bids
+                                .iter()
+                                .filter(|(p, _)| *p >= bid_floor)
+                                .map(|(p, s)| *p * *s)
+                                .sum();
+                            Some(actionable)
+                        };
+                        let top3_obi = b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS);
+                        let taker_vwap_impact = if req.mode == FillPolicy::Taker {
+                            live_ask.filter(|a| *a > Decimal::ZERO).map(|ask| {
+                                b.buy_sweep_vwap(req.size)
+                                    .map_or(Decimal::ONE, |(vwap, _)| {
+                                        (vwap - ask).max(Decimal::ZERO)
+                                    })
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(reason) = self.spot_panic_guard.blocks_smart_route_l2_quality(
+                            &req.strategy,
+                            req.mode == FillPolicy::Taker,
+                            live_bid,
+                            live_ask,
+                            l2_bid_depth_usd,
+                            taker_vwap_impact,
+                            top3_obi,
+                        ) {
+                            return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                        }
+                    }
+                    if !self.spot_panic_guard.high_conviction_config().enabled
+                        && let Some(reason) =
+                            self.spot_panic_guard.blocks_smart_route_regime_signal(
+                                &req.asset,
+                                &req.strategy,
+                                is_up,
+                                req.round_slot,
+                                round_dur_sec,
+                                now_ms,
+                            )
+                    {
+                        return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                    }
                 }
                 // Same-condition directional deduplication under Smart Routing:
                 // prevents correlated directional strategies (maker, taker, or mined)

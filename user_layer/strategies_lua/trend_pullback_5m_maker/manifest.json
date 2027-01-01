@@ -16,83 +16,83 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,SOL,XRP,DOGE"
+      "default": "ALL"
     },
     "min_tl": {
       "type": "int",
-      "default": "30",
+      "default": "25",
       "min": "20",
       "max": "150"
     },
     "max_tl": {
       "type": "int",
-      "default": "235",
+      "default": "240",
       "min": "80",
       "max": "260"
     },
     "min_sop": {
       "type": "decimal",
-      "default": "10.0",
+      "default": "7.5",
       "min": "4.0",
       "max": "40.0"
     },
     "alt_sop_scale": {
       "type": "decimal",
-      "default": "1.45",
+      "default": "1.2",
       "min": "1.0",
       "max": "2.5"
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "3.5",
+      "default": "0.0",
       "min": "0.0",
       "max": "25.0"
     },
     "min_r30": {
       "type": "decimal",
-      "default": "2.0",
+      "default": "0.5",
       "min": "0.0",
       "max": "25.0"
     },
     "min_r15": {
       "type": "decimal",
-      "default": "0.0",
+      "default": "-2.0",
       "min": "-5.0",
       "max": "20.0"
     },
     "min_drop25": {
       "type": "decimal",
-      "default": "0.02",
+      "default": "0.015",
       "min": "0.01",
       "max": "0.10"
     },
     "max_tok_mad": {
       "type": "decimal",
-      "default": "0.010",
+      "default": "0.04",
       "min": "0.005",
       "max": "0.06"
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.76",
+      "default": "0.78",
       "min": "0.40",
       "max": "0.80"
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.86",
+      "default": "0.88",
       "min": "0.65",
       "max": "0.92"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.05",
+      "default": "0.04",
       "min": "0.01",
       "max": "0.10"
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "15.0",
+      "default": "10.0",
       "min": "5.0",
       "max": "1000.0"
     },

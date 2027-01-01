@@ -32,61 +32,61 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "11.0",
+      "default": "9.0",
       "min": "3.0",
       "max": "60.0"
     },
     "min_imp": {
       "type": "decimal",
-      "default": "4.0",
+      "default": "2.5",
       "min": "1.0",
       "max": "40.0"
     },
     "min_r30": {
       "type": "decimal",
-      "default": "3.5",
+      "default": "1.0",
       "min": "-20.0",
       "max": "30.0"
     },
     "alt_sop_scale": {
       "type": "decimal",
-      "default": "1.6",
+      "default": "1.2",
       "min": "1.0",
       "max": "4.0"
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "5.5",
+      "default": "-20.0",
       "min": "-20.0",
       "max": "30.0"
     },
     "max_v3": {
       "type": "decimal",
-      "default": "85.0",
+      "default": "120.0",
       "min": "30.0",
       "max": "500.0"
     },
     "min_snr": {
       "type": "decimal",
-      "default": "0.25",
+      "default": "0.0",
       "min": "0.0",
       "max": "1.5"
     },
     "max_tok_mad": {
       "type": "decimal",
-      "default": "0.010",
+      "default": "0.05",
       "min": "0.005",
       "max": "0.20"
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.80",
+      "default": "0.76",
       "min": "0.45",
       "max": "0.90"
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.90",
+      "default": "0.88",
       "min": "0.60",
       "max": "0.95"
     },
@@ -98,7 +98,7 @@
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "20.0",
+      "default": "15.0",
       "min": "0.0",
       "max": "2000.0"
     },
@@ -134,7 +134,7 @@
     },
     "min_bs_edge": {
       "type": "decimal",
-      "default": "-0.02",
+      "default": "-0.03",
       "min": "-1.0",
       "max": "0.50"
     }

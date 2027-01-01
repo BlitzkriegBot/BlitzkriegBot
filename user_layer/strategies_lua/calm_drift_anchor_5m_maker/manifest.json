@@ -16,23 +16,23 @@
   "tunables": {
     "assets": {
       "type": "string",
-      "default": "BTC,SOL,XRP,DOGE"
+      "default": "ALL"
     },
     "min_tl": {
       "type": "int",
-      "default": "25",
+      "default": "20",
       "min": "15",
       "max": "120"
     },
     "max_tl": {
       "type": "int",
-      "default": "150",
+      "default": "180",
       "min": "40",
       "max": "180"
     },
     "max_v3": {
       "type": "decimal",
-      "default": "32.0",
+      "default": "55.0",
       "min": "10.0",
       "max": "60.0"
     },
@@ -50,43 +50,43 @@
     },
     "min_sop_active": {
       "type": "decimal",
-      "default": "9.0",
+      "default": "8.5",
       "min": "5.0",
       "max": "35.0"
     },
     "alt_sop_scale": {
       "type": "decimal",
-      "default": "1.30",
+      "default": "1.15",
       "min": "1.0",
       "max": "2.5"
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "8.0",
+      "default": "0.0",
       "min": "0.0",
       "max": "20.0"
     },
     "min_r30": {
       "type": "decimal",
-      "default": "1.8",
+      "default": "0.5",
       "min": "-5.0",
       "max": "20.0"
     },
     "min_r15": {
       "type": "decimal",
-      "default": "0.0",
+      "default": "-2.0",
       "min": "-5.0",
       "max": "15.0"
     },
     "max_tok_mad": {
       "type": "decimal",
-      "default": "0.010",
+      "default": "0.04",
       "min": "0.005",
       "max": "0.05"
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.76",
+      "default": "0.80",
       "min": "0.60",
       "max": "0.90"
     },
@@ -98,13 +98,13 @@
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.03",
+      "default": "0.04",
       "min": "0.01",
       "max": "0.08"
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "25.0",
+      "default": "10.0",
       "min": "5.0",
       "max": "1000.0"
     },

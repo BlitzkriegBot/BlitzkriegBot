@@ -104,6 +104,9 @@ pub mod lifecycle_gate;
 pub mod logging;
 pub mod maintenance;
 pub mod market;
+/// Deterministic O(1) per-asset synthetic K-line structure & L2 binary
+/// microstructure feature engine (`bk.features(asset)`).
+pub mod market_features;
 pub mod marketdata;
 /// issue #181: the ONE carrier of the win-rate formula (`Tally`). Every
 /// win-rate exit (`trade_db`, `trade_summary`, `backtest`) folds through it so

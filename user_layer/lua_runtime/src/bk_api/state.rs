@@ -37,6 +37,48 @@ pub struct FeeScheduleView {
     pub exponent: u32,
 }
 
+/// Read-only per-asset contract-style K-line structure & binary L2
+/// microstructure feature snapshot (`bk.features(asset)`).
+///
+/// Plain numeric data (`Copy`, zero heap allocation on hot path) produced
+/// deterministically by the host `MarketFeatureEngine` from canonical spot
+/// ticks and live L2 orderbooks across Live, Dry, and Backtest identically.
+/// All floating-point fields are guaranteed finite (no NaN/Inf).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MarketFeatureView {
+    pub bar_count_1m: u32,
+    pub bar_count_5m: u32,
+    pub atr_1m_bps: f64,
+    pub atr_5m_bps: f64,
+    pub vol_squeeze_ratio: f64,
+    pub body_ratio_1m: f64,
+    pub upper_wick_ratio_1m: f64,
+    pub lower_wick_ratio_1m: f64,
+    pub cur_body_ratio_1m: f64,
+    pub trend_efficiency_5m: f64,
+    pub vwap_dist_bps: f64,
+    pub high_15m_dist_bps: f64,
+    pub low_15m_dist_bps: f64,
+    pub ret_1m_bps: f64,
+    pub ret_5m_bps: f64,
+    pub spot_price: f64,
+    pub round_open_spot: f64,
+    pub spot_from_open_bps: f64,
+    pub rv_1m_bps: f64,
+    pub rv_5m_bps: f64,
+    pub iv_5m_bps: f64,
+    pub iv_minus_rv_bps: f64,
+    pub iv_valid: bool,
+    pub fair_up_prob: f64,
+    pub book_mispricing_bps: f64,
+    pub up_obi: f64,
+    pub down_obi: f64,
+    pub obi_skew: f64,
+    pub up_spread_bps: f64,
+    pub down_spread_bps: f64,
+    pub ts_ms: i64,
+}
+
 /// What walking the ladder for a target size yields.
 ///
 /// `vwap` is the size-weighted average price across the levels actually
@@ -176,6 +218,10 @@ pub struct BkState {
     /// Largest `time_left_sec` seen in the CURRENT round — the round-duration
     /// seed the default thesis-death predicate's time-weighted band divides by.
     pub round_duration_max_sec: i64,
+    /// Per-asset K-line & L2 microstructure feature snapshots (`bk.features`).
+    pub features: HashMap<String, MarketFeatureView>,
+    /// Monotonic revision bumped whenever `features` content changes.
+    pub features_ver: u64,
 }
 
 impl Default for BkState {
@@ -200,6 +246,8 @@ impl Default for BkState {
             unified_events: Vec::new(),
             pair_views: Vec::new(),
             round_duration_max_sec: 0,
+            features: HashMap::new(),
+            features_ver: 0,
         }
     }
 }
@@ -366,6 +414,36 @@ impl BkState {
             .insert(asset.to_ascii_uppercase(), (price, ts_ms));
     }
 
+    /// Overwrite the latest market features for one asset.
+    pub fn put_feature(&mut self, asset: &str, view: MarketFeatureView) {
+        let key = asset.to_ascii_uppercase();
+        if self.features.get(&key) == Some(&view) {
+            return;
+        }
+        self.features.insert(key, view);
+        self.features_ver = self.features_ver.wrapping_add(1).max(1);
+    }
+
+    /// Replace the per-asset market features map, bumping `features_ver` only
+    /// when at least one asset's snapshot changed.
+    pub fn set_features_map(&mut self, incoming: &HashMap<String, MarketFeatureView>) {
+        if self.features.is_empty() && incoming.is_empty() {
+            return;
+        }
+        if self.features.len() == incoming.len()
+            && incoming
+                .iter()
+                .all(|(k, v)| self.features.get(k) == Some(v))
+        {
+            return;
+        }
+        self.features.clear();
+        for (k, v) in incoming {
+            self.features.insert(k.to_ascii_uppercase(), *v);
+        }
+        self.features_ver = self.features_ver.wrapping_add(1).max(1);
+    }
+
     /// Whether a spot sample stamped at `ts_ms` is fresh under the configured
     /// `spot_freshness_max_ms` budget.
     pub fn spot_fresh(&self, ts_ms: i64) -> bool {
@@ -465,6 +543,43 @@ pub fn kline_to_lua(lua: &Lua, k: &Kline) -> mlua::Result<Table> {
     t.raw_set("volume", k.volume.to_string())?;
     t.raw_set("trade_count", k.trade_count)?;
     t.raw_set("is_closed", k.is_closed)?;
+    Ok(t)
+}
+
+/// Project one [`MarketFeatureView`] into a flat read-only Lua table.
+pub fn feature_to_lua(lua: &Lua, f: &MarketFeatureView) -> mlua::Result<Table> {
+    let t = lua.create_table_with_capacity(0, 31)?;
+    t.raw_set("bar_count_1m", f.bar_count_1m)?;
+    t.raw_set("bar_count_5m", f.bar_count_5m)?;
+    t.raw_set("atr_1m_bps", f.atr_1m_bps)?;
+    t.raw_set("atr_5m_bps", f.atr_5m_bps)?;
+    t.raw_set("vol_squeeze_ratio", f.vol_squeeze_ratio)?;
+    t.raw_set("body_ratio_1m", f.body_ratio_1m)?;
+    t.raw_set("upper_wick_ratio_1m", f.upper_wick_ratio_1m)?;
+    t.raw_set("lower_wick_ratio_1m", f.lower_wick_ratio_1m)?;
+    t.raw_set("cur_body_ratio_1m", f.cur_body_ratio_1m)?;
+    t.raw_set("trend_efficiency_5m", f.trend_efficiency_5m)?;
+    t.raw_set("vwap_dist_bps", f.vwap_dist_bps)?;
+    t.raw_set("high_15m_dist_bps", f.high_15m_dist_bps)?;
+    t.raw_set("low_15m_dist_bps", f.low_15m_dist_bps)?;
+    t.raw_set("ret_1m_bps", f.ret_1m_bps)?;
+    t.raw_set("ret_5m_bps", f.ret_5m_bps)?;
+    t.raw_set("spot_price", f.spot_price)?;
+    t.raw_set("round_open_spot", f.round_open_spot)?;
+    t.raw_set("spot_from_open_bps", f.spot_from_open_bps)?;
+    t.raw_set("rv_1m_bps", f.rv_1m_bps)?;
+    t.raw_set("rv_5m_bps", f.rv_5m_bps)?;
+    t.raw_set("iv_5m_bps", f.iv_5m_bps)?;
+    t.raw_set("iv_minus_rv_bps", f.iv_minus_rv_bps)?;
+    t.raw_set("iv_valid", f.iv_valid)?;
+    t.raw_set("fair_up_prob", f.fair_up_prob)?;
+    t.raw_set("book_mispricing_bps", f.book_mispricing_bps)?;
+    t.raw_set("up_obi", f.up_obi)?;
+    t.raw_set("down_obi", f.down_obi)?;
+    t.raw_set("obi_skew", f.obi_skew)?;
+    t.raw_set("up_spread_bps", f.up_spread_bps)?;
+    t.raw_set("down_spread_bps", f.down_spread_bps)?;
+    t.raw_set("ts_ms", f.ts_ms)?;
     Ok(t)
 }
 

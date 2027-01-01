@@ -5,6 +5,7 @@
 
 pub mod common;
 pub mod expansion;
+pub mod kline_structure;
 pub mod makers;
 pub mod specialists;
 pub mod takers;
@@ -17,6 +18,7 @@ use crate::strategies::{EngineStrategy, GateExemptions};
 use crate::strategy_engine::lua_loader::LuaManifest;
 
 use expansion::{ExpansionKind, NativeExpansion5m};
+use kline_structure::NativeKlineStructureEdgeMaker;
 use makers::{MakerKind, NativeMaker5m};
 use specialists::{NativeElevatedVolBreakoutMaker, NativeMinedPanicFlightWinner};
 use takers::{NativeTaker5m, TakerKind};
@@ -49,6 +51,7 @@ pub fn has_native_5m(name: &str) -> bool {
             | "eth_major_lag_5m_maker"
             | "late_lockin_5m_taker"
             | "btc_lead_alt_catchup_5m_taker"
+            | "kline_structure_edge_5m_maker"
     )
 }
 
@@ -313,6 +316,18 @@ pub fn try_load_native_5m_package(
             "btc_lead_alt_catchup_5m_taker" => Box::new(NativeExpansion5m::new(
                 name.clone(),
                 ExpansionKind::BtcLeadAltCatchupTaker,
+                acct,
+                manifest.holds_to_settlement,
+                manifest.entry_maker,
+                manifest.atomic_batch,
+                manifest.trailing_exit,
+                exemptions,
+                defaults,
+                string_names,
+                knob_specs,
+            )),
+            "kline_structure_edge_5m_maker" => Box::new(NativeKlineStructureEdgeMaker::new(
+                name.clone(),
                 acct,
                 manifest.holds_to_settlement,
                 manifest.entry_maker,

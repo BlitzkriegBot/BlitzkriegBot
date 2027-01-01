@@ -1038,6 +1038,7 @@ impl EngineStrategy for LuaEngineAdapter {
                 Arc::clone(&shared.markets_info),
                 &shared.books,
                 &self.held_buf,
+                ctx.market_features(),
                 unified,
                 pairs,
                 params_update,
@@ -1109,6 +1110,9 @@ impl EngineStrategy for LuaEngineAdapter {
                 });
             }
             self.inner.on_holdings(&self.held_buf);
+            if let Some(f) = ctx.market_features() {
+                self.inner.on_features(f);
+            }
             let unified: Vec<UnifiedEventView> = ctx
                 .unified_events()
                 .iter()

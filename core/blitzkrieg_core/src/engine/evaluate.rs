@@ -64,6 +64,7 @@ impl Engine {
             projected_books: HashMap::new(),
             cached_markets_info: None,
             spot_feed,
+            market_features: crate::market_features::MarketFeatureEngine::new(),
         }
     }
 
@@ -792,6 +793,7 @@ impl Engine {
                 } else {
                     true
                 };
+                self.market_features.on_spot(&asset, price, at);
                 if should_wake {
                     self.spot_feed.on_spot(&asset, price, at);
                     for s in &mut self.strategies {
@@ -1136,6 +1138,7 @@ impl Engine {
                     .scanner
                     .round_timing_for(&venue, feed_duration, now_ms)
                     .time_left_sec;
+                self.market_features.on_round(slot);
                 for s in &mut self.strategies {
                     // #1170 (方案 A): a family-bound instance only hears ITS
                     // family's rollover — a sibling family's transition is not
@@ -1768,6 +1771,14 @@ impl Engine {
             } else {
                 HashMap::new()
             };
+            let features_snapshot = self.market_features.refresh_tick(
+                self.scanner.markets(),
+                &self.books,
+                round.slot,
+                round.time_left_sec,
+                now_ms,
+                max_stale_ms,
+            );
             let fresh = |token: &str| fresh_book(&self.books, token, now_ms, max_stale_ms);
             let book_summary = |token: &str| {
                 let b = self.books.get(token)?;
@@ -1907,6 +1918,7 @@ impl Engine {
                     let mut ctx = StrategyCtx::new(markets_ref, slot, tleft, now_ms, &fresh)
                         .with_book_summary(&book_summary)
                         .with_spot_feed(&self.spot_feed)
+                        .with_market_features(features_snapshot)
                         .with_positions(&held_buf)
                         .with_unified_events(&unified_snapshot)
                         .with_pair_views(&pair_buf);

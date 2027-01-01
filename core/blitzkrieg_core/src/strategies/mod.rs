@@ -283,6 +283,9 @@ pub struct StrategyCtx<'a> {
     shared_view: Option<&'a SharedTickView>,
     /// Optional shared host `SpotFeed` updated once per spot tick for native strategies.
     shared_spot_feed: Option<&'a native_5m::common::SpotFeed>,
+    /// Optional shared per-asset K-line & L2 microstructure features (`bk.features`).
+    market_features:
+        Option<&'a std::collections::HashMap<String, blitzkrieg_lua_runtime::MarketFeatureView>>,
     /// Optional precomputed `(up_summary, down_summary)` aligned 1:1 with `markets`.
     book_summaries: Option<&'a [(Option<BookSummary>, Option<BookSummary>)]>,
 }
@@ -307,6 +310,7 @@ impl<'a> StrategyCtx<'a> {
             pair_views: &[],
             shared_view: None,
             shared_spot_feed: None,
+            market_features: None,
             book_summaries: None,
         }
     }
@@ -321,6 +325,35 @@ impl<'a> StrategyCtx<'a> {
     #[inline]
     pub fn spot_feed(&self) -> Option<&'a native_5m::common::SpotFeed> {
         self.shared_spot_feed
+    }
+
+    /// Attach the per-tick read-only market features map (`bk.features`).
+    pub fn with_market_features(
+        mut self,
+        features: &'a std::collections::HashMap<String, blitzkrieg_lua_runtime::MarketFeatureView>,
+    ) -> Self {
+        self.market_features = Some(features);
+        self
+    }
+
+    /// Read the per-tick market features map, if provided.
+    #[inline]
+    pub fn market_features(
+        &self,
+    ) -> Option<&'a std::collections::HashMap<String, blitzkrieg_lua_runtime::MarketFeatureView>>
+    {
+        self.market_features
+    }
+
+    /// Read one asset's market feature snapshot (case-insensitive), if present.
+    #[inline]
+    pub fn market_feature(
+        &self,
+        asset: &str,
+    ) -> Option<&'a blitzkrieg_lua_runtime::MarketFeatureView> {
+        let map = self.market_features?;
+        map.get(asset)
+            .or_else(|| map.get(&asset.to_ascii_uppercase()))
     }
 
     /// Attach precomputed `(up, down)` book summaries aligned 1:1 with `markets`.

@@ -694,6 +694,8 @@ pub struct Engine {
     /// Shared latest spot-price mirror updated once per spot tick and borrowed by
     /// native dual-track strategies via `StrategyCtx::spot_feed()`.
     spot_feed: crate::strategies::native_5m::common::SpotFeed,
+    /// Deterministic O(1) per-asset K-line & L2 microstructure feature engine.
+    market_features: crate::market_features::MarketFeatureEngine,
 }
 
 /// RFC 568 阶段一：一条过了 scope 门的配对声明（engine → Core 的提交伴生

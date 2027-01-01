@@ -1,0 +1,28 @@
+{
+  "version": 2,
+  "name": "kline_structure_edge_5m_maker",
+  "id": "kline_structure_edge_5m_maker",
+  "description": "K-Line Structure + Binary Mispricing 5m Maker consuming bk.features(asset): 0%-fee passive Maker gated by 1m/5m synthetic K-line Kaufman efficiency, adverse-wick guard, 30m VWAP alignment, and BTC cross-asset alignment (tl 25-130s, px 0.70-0.88).",
+  "meta": {
+    "description": "K-Line Structure + Binary Mispricing 5m Maker consuming bk.features(asset): 0%-fee passive Maker gated by 1m/5m synthetic K-line Kaufman efficiency, adverse-wick guard, 30m VWAP alignment, and BTC cross-asset alignment (tl 25-130s, px 0.70-0.88).",
+    "holds_to_settlement": true,
+    "entry_maker": true,
+    "once_per_round": true,
+    "thesis_death": true
+  },
+  "nodes": [
+    { "id": "c_tl_min", "type": "condition", "params": { "field": "tick.time_left_sec", "op": ">=", "value": 25 } },
+    { "id": "c_tl_max", "type": "condition", "params": { "field": "tick.time_left_sec", "op": "<=", "value": 130 } },
+    { "id": "c_px_min", "type": "condition", "params": { "field": "tick.price", "op": ">=", "value": 0.70 } },
+    { "id": "c_px_max", "type": "condition", "params": { "field": "tick.price", "op": "<=", "value": 0.88 } },
+    { "id": "gate_and", "type": "logic_and", "params": {} },
+    { "id": "act_buy", "type": "action_buy", "params": { "budget_ratio": 0.05 } }
+  ],
+  "edges": [
+    { "from": "c_tl_min", "to": "gate_and", "when": true },
+    { "from": "c_tl_max", "to": "gate_and", "when": true },
+    { "from": "c_px_min", "to": "gate_and", "when": true },
+    { "from": "c_px_max", "to": "gate_and", "when": true },
+    { "from": "gate_and", "to": "act_buy", "when": true }
+  ]
+}

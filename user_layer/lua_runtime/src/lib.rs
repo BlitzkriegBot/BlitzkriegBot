@@ -32,8 +32,8 @@ pub mod sandbox;
 // short name (`blitzkrieg_lua_runtime::{LuaStrategy, PoisonHandle}`), and the
 // one-import rule keeps the core/lua_runtime seam auditable in a glance.
 pub use bk_api::{
-    AccountView, BkState, FeeScheduleView, PairLegRow, PairViewRow, UnifiedEventView,
-    UnifiedListingView,
+    AccountView, BkState, FeeScheduleView, MarketFeatureView, PairLegRow, PairViewRow,
+    UnifiedEventView, UnifiedListingView,
 };
 pub use lua_strategy::{LuaHealth, LuaStrategy, SharedBatchTick};
 pub use sandbox::{InvokeError, PoisonHandle, bytecode_cache_len};

@@ -503,6 +503,49 @@ pub fn install_bk(lua: &Lua, state: Arc<Mutex<BkState>>) -> mlua::Result<()> {
         )?;
     }
 
+    // -- bk.features(asset) -------------------------------------------------
+    {
+        let st = Arc::clone(&state);
+        let deny = deny.clone();
+        type FeatCache = (u64, HashMap<String, mlua::RegistryKey>);
+        let cache: std::cell::RefCell<FeatCache> = std::cell::RefCell::new((0, HashMap::new()));
+        bk.raw_set(
+            "features",
+            lua.create_function(move |lua, asset: String| {
+                let st = st.lock().expect("bk state mutex");
+                let key = asset.to_ascii_uppercase();
+                let Some(view) = st.features.get(&key) else {
+                    return Ok(Value::Nil);
+                };
+                let ver = st.features_ver;
+                if ver > 0 {
+                    let c = cache.borrow();
+                    if c.0 == ver
+                        && let Some(reg) = c.1.get(&key)
+                    {
+                        let t: Table = lua.registry_value(reg)?;
+                        return Ok(Value::Table(t));
+                    }
+                }
+                let t = feature_to_lua(lua, view)?;
+                let t = guard_readonly(lua, &t, &deny)?;
+                if ver > 0 {
+                    let reg = lua.create_registry_value(t)?;
+                    let out: Table = lua.registry_value(&reg)?;
+                    let mut c = cache.borrow_mut();
+                    if c.0 != ver {
+                        c.1.clear();
+                        c.0 = ver;
+                    }
+                    c.1.insert(key, reg);
+                    Ok(Value::Table(out))
+                } else {
+                    Ok(Value::Table(t))
+                }
+            })?,
+        )?;
+    }
+
     // -- bk.holdings() ------------------------------------------------------
     {
         let st = Arc::clone(&state);

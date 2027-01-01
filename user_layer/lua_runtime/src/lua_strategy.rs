@@ -25,8 +25,8 @@ use blitzkrieg_strategy_api::{
 use mlua::Value;
 
 use crate::bk_api::{
-    BkState, PairViewRow, UnifiedEventView, book_to_lua, holding_to_lua, install_bk, interval_name,
-    kline_to_lua, round_to_lua,
+    BkState, MarketFeatureView, PairViewRow, UnifiedEventView, book_to_lua, holding_to_lua,
+    install_bk, interval_name, kline_to_lua, round_to_lua,
 };
 use crate::sandbox::LuaSandbox;
 
@@ -441,10 +441,17 @@ impl LuaStrategy {
         intents
     }
 
+    /// Update per-asset market features snapshot (`bk.features(asset)`).
+    pub fn on_features(&mut self, features: &HashMap<String, MarketFeatureView>) {
+        if let Ok(mut st) = self.state.lock() {
+            st.set_features_map(features);
+        }
+    }
+
     /// Single-lock evaluation path for shared `Arc<BookUpdate>` / `Arc<[MarketInfo]>`
     /// tick views. Acquires `self.state` once to update round, markets, books,
-    /// holdings, and optional unified/pair/params payloads with zero String clones
-    /// for unchanged books or markets.
+    /// holdings, market features, and optional unified/pair/params payloads with
+    /// zero String clones for unchanged books or markets.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_shared(
         &mut self,
@@ -452,6 +459,7 @@ impl LuaStrategy {
         markets: Arc<[MarketInfo]>,
         books: &[(Arc<BookUpdate>, bool)],
         holdings: &[HoldingView],
+        features: Option<&HashMap<String, MarketFeatureView>>,
         unified: Option<Vec<UnifiedEventView>>,
         pairs: Option<Vec<PairViewRow>>,
         params_update: Option<HashMap<String, String>>,
@@ -467,6 +475,9 @@ impl LuaStrategy {
                 st.put_book_arc(Arc::clone(book), Some(*fresh));
             }
             st.set_holdings_slice(holdings);
+            if let Some(f) = features {
+                st.set_features_map(f);
+            }
             if let Some(u) = unified {
                 st.unified_events = u;
             }
@@ -493,6 +504,7 @@ impl LuaStrategy {
                 Arc::clone(&tick.markets),
                 &tick.books,
                 &tick.holdings,
+                None,
                 tick.unified.clone(),
                 tick.pairs.clone(),
                 tick.params_update.clone(),
@@ -1602,6 +1614,7 @@ mod tests {
                 Arc::clone(&tick.markets),
                 &tick.books,
                 &tick.holdings,
+                None,
                 tick.unified.clone(),
                 tick.pairs.clone(),
                 tick.params_update.clone(),
@@ -1615,5 +1628,49 @@ mod tests {
                 assert_eq!(a.reason, b.reason);
             }
         }
+    }
+
+    /// `bk.features(asset)` returns a read-only feature table case-insensitively,
+    /// `nil` for unseen assets, refuses writes loudly, and reflects updates.
+    #[test]
+    fn bk_features_reads_readonly_and_updates_on_version_bump() {
+        let mut s = strategy(
+            "function bk_evaluate()\n\
+               local missing = bk.features('SOL')\n\
+               if missing ~= nil then return {} end\n\
+               local f = bk.features('btc')\n\
+               if f == nil then return {} end\n\
+               local ok = pcall(function() f.atr_1m_bps = 999 end)\n\
+               if ok then return {} end\n\
+               if f.bar_count_1m >= 5 and f.iv_valid and f.book_mispricing_bps > 100 then\n\
+                 return { entries = { { token = '0xup', price = '0.55', reason = 'feat:' .. tostring(f.bar_count_1m) } } }\n\
+               end\n\
+               return {}\n\
+             end",
+        );
+        // Unseen initially.
+        assert!(s.evaluate(&eval_ctx(1_000, 120)).entries.is_empty());
+
+        let mut map = HashMap::new();
+        map.insert(
+            "BTC".to_string(),
+            MarketFeatureView {
+                bar_count_1m: 6,
+                atr_1m_bps: 12.5,
+                iv_valid: true,
+                book_mispricing_bps: 250.0,
+                ts_ms: 2_000,
+                ..Default::default()
+            },
+        );
+        s.on_features(&map);
+        let intents = s.evaluate(&eval_ctx(2_000, 120));
+        assert_eq!(intents.entries.len(), 1);
+        assert_eq!(intents.entries[0].reason, "feat:6");
+
+        // Update version: book_mispricing_bps drops below threshold -> no entry.
+        map.get_mut("BTC").unwrap().book_mispricing_bps = 20.0;
+        s.on_features(&map);
+        assert!(s.evaluate(&eval_ctx(3_000, 119)).entries.is_empty());
     }
 }

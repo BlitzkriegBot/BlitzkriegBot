@@ -346,6 +346,26 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         early_tail_cap: dec!(0.90),
         max_spread: dec!(0.045),
     },
+    StrategyRouteProfile {
+        strategy: "kline_structure_edge_5m_maker",
+        role: "maker",
+        allow_in_elevated: true,
+        allowed_spot_regimes: &[
+            AssetSpotRegime::CalmRange,
+            AssetSpotRegime::TrendClean,
+            AssetSpotRegime::VolExpansion,
+        ],
+        allowed_vol_tiers: &[
+            AssetVolTier::DeadCalm,
+            AssetVolTier::Active,
+            AssetVolTier::HighVol,
+        ],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        is_contrarian: false,
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.88),
+        max_spread: dec!(0.055),
+    },
 ];
 
 /// Lookup the declarative [`StrategyRouteProfile`] for `strategy`, if registered.
@@ -548,6 +568,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "mined_panic_flight_winner_g1_1",
             "eth_major_lag_5m_maker",
             "late_lockin_5m_taker",
+            "kline_structure_edge_5m_maker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.85),
@@ -571,6 +592,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "eth_major_lag_5m_maker",
             "late_lockin_5m_taker",
             "btc_lead_alt_catchup_5m_taker",
+            "kline_structure_edge_5m_maker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(1.00),
@@ -625,6 +647,7 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "eth_major_lag_5m_maker",
             "late_lockin_5m_taker",
             "btc_lead_alt_catchup_5m_taker",
+            "kline_structure_edge_5m_maker",
         ],
         size_weight_scale: dec!(0.50),
         allow_unlisted_mined: false,
@@ -672,7 +695,8 @@ pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
         | "calm_drift_anchor_5m_maker"
         | "trend_pullback_5m_maker"
         | "hype_bnb_late_anchor_5m_maker"
-        | "eth_major_lag_5m_maker" => dec!(0.75),
+        | "eth_major_lag_5m_maker"
+        | "kline_structure_edge_5m_maker" => dec!(0.75),
         "btc_lead_alt_catchup_5m_taker" => dec!(0.80),
         "late_lockin_5m_taker" => dec!(0.85),
         "sol_xrp_conviction_drift" => dec!(0.50),

@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "99047d0e7a022733ff8a38b101e06354e082f39db1d7c856a33d3f6b2a91b17b",
   "author": "BlitzkriegBot",
-  "description": "Thin-Book Wide-Spread 5m Maker: microstructure-triggered (spread 0.02-0.08) inside-spread post-only Maker gated unconditionally by calm book stability (120s MAD < 0.010, non-falling net >= -0.01, spot v3 <= 38 bps), vol-normalized spot drift (sop >= max(9, 2.2*vol30), fail-closed BTC align >= 5.5 bps, px 0.78-0.92, tl 20-180s) and -4 bps spot-reversal thesis-death exit.",
+  "description": "Thin-Book Wide-Spread 5m Maker: microstructure-triggered (spread 0.02-0.08) inside-spread post-only Maker gated unconditionally by calm book stability (120s MAD < 0.010, non-falling net >= -0.01, spot v3 <= 38 bps), vol-normalized spot drift (sop >= max(8, 1.7*vol30), fail-closed BTC align >= 3.0 bps, px 0.75-0.92, tl 20-130s, ask_depth >= 15) and -4 bps spot-reversal thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -26,7 +26,7 @@
     },
     "max_tl": {
       "type": "int",
-      "default": "180",
+      "default": "130",
       "min": "60",
       "max": "240"
     },
@@ -44,7 +44,7 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.78",
+      "default": "0.75",
       "min": "0.65",
       "max": "0.90"
     },
@@ -56,13 +56,13 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "9.0",
+      "default": "8.0",
       "min": "4.0",
       "max": "30.0"
     },
     "vol_mult": {
       "type": "decimal",
-      "default": "2.2",
+      "default": "1.7",
       "min": "1.0",
       "max": "5.0"
     },
@@ -80,13 +80,13 @@
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "5.5",
+      "default": "3.0",
       "min": "-10.0",
       "max": "20.0"
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "25.0",
+      "default": "15.0",
       "min": "0.0",
       "max": "500.0"
     },

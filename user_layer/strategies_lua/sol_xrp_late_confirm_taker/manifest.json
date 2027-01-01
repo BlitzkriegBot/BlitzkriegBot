@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "8af995ea8775ee7decd4cf495758d537f951d8d8c383955fac89e4f963cf89a5",
   "author": "BlitzkriegBot",
-  "description": "SOL/XRP/BTC/DOGE Late-Window Spot-Confirmed 5m Taker: enters high-conviction late moves (px 0.84-0.93, tl 15-120s, sop >= 22 bps, v3 <= 80 bps, BTC aligned >= 5 bps, net BS edge >= 0.01, fail-closed spot timing) with -6 bps strike-anchored thesis-death exit.",
+  "description": "SOL/XRP/BTC/DOGE Late-Window Spot-Confirmed 5m Taker: enters high-conviction late moves (px 0.80-0.93, tl 15-120s, sop >= 14 bps, v3 <= 80 bps, BTC aligned >= 3 bps, net BS edge >= 0.03, fail-closed spot timing) with -6 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -32,7 +32,7 @@
     },
     "min_sop": {
       "type": "decimal",
-      "default": "22.0",
+      "default": "14.0",
       "min": "0.0",
       "max": "80.0"
     },
@@ -44,7 +44,7 @@
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "5.0",
+      "default": "3.0",
       "min": "-999.0",
       "max": "30.0"
     },
@@ -68,7 +68,7 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.84",
+      "default": "0.80",
       "min": "0.05",
       "max": "0.90"
     },
@@ -80,7 +80,7 @@
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.035",
+      "default": "0.045",
       "min": "0.01",
       "max": "0.15"
     },
@@ -92,7 +92,7 @@
     },
     "bs_min_edge": {
       "type": "decimal",
-      "default": "0.01",
+      "default": "0.03",
       "min": "0.01",
       "max": "0.30"
     },

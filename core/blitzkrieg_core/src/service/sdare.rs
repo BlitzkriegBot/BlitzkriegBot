@@ -39,22 +39,59 @@ impl Core {
         self.account_sdare.get(acct.as_str())
     }
 
+    /// Factory-default SDARE state for an account with no persisted
+    /// `risk.sdare.config` row:
+    /// - Production / durable-store sessions (`self.store.is_some()` and not
+    ///   offline replay, identical across `dry` and `live`): `Active`.
+    /// - Offline replay and store-less in-process harnesses: `ShadowAudit`
+    ///   unless explicitly switched via `risk.setSdare`.
+    fn default_sdare_state(&self) -> AccountSdareState {
+        if self.store.is_some() && !self.replay_sched() {
+            AccountSdareState::new_active_default()
+        } else {
+            AccountSdareState::new_shadow_default()
+        }
+    }
+
     /// Mutable reference to an account's SDARE runtime state, lazily creating
-    /// a safe `ShadowAudit` default when absent.
+    /// the default state when absent.
     pub fn sdare_state_mut(&mut self, account_id: &str) -> &mut AccountSdareState {
         let acct = Self::normalize_sdare_account(account_id);
-        self.account_sdare
-            .entry(acct)
-            .or_insert_with(AccountSdareState::new_shadow_default)
+        let default_state = self.default_sdare_state();
+        self.account_sdare.entry(acct).or_insert(default_state)
     }
 
     /// True iff `account_id` is in `Active` SDARE mode and genuinely governing
     /// routine exits for its open positions.
     pub fn sdare_is_governing_routine_exits(&self, account_id: &str) -> bool {
         let acct = Self::normalize_sdare_account(account_id);
-        self.account_sdare
-            .get(acct.as_str())
-            .is_some_and(AccountSdareState::is_governing_routine_exits)
+        self.account_sdare.get(acct.as_str()).map_or_else(
+            || self.default_sdare_state().is_governing_routine_exits(),
+            AccountSdareState::is_governing_routine_exits,
+        )
+    }
+
+    /// True iff `pos` is in SDARE's routine exit evaluation scope.
+    ///
+    /// Hedge legs, `pair_*` strategies, and strategies configured with
+    /// `holds_to_settlement` are excluded from SDARE evaluation and continue
+    /// using their dedicated settlement/holder stop paths.
+    pub fn sdare_position_eligible(&self, pos: &OpenPosition) -> bool {
+        pos.shares > Decimal::ZERO
+            && pos.entry_price > Decimal::ZERO
+            && !crate::position::is_hedge_strategy(&pos.strategy)
+            && !pos.strategy.starts_with("pair_")
+            && !self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_holds_to_settlement(&pos.strategy))
+    }
+
+    /// True iff SDARE is actively governing routine exits for this specific
+    /// position (account is in `Active` mode AND position is SDARE-eligible).
+    pub fn sdare_governs_position(&self, pos: &OpenPosition) -> bool {
+        self.sdare_is_governing_routine_exits(pos.account_id.as_str())
+            && self.sdare_position_eligible(pos)
     }
 
     /// Per-account Two-World SDARE status snapshot for `risk.limits` and
@@ -68,7 +105,8 @@ impl Core {
         if let Some(st) = self.account_sdare.get(acct.as_str()) {
             st.status_view(acct.as_str(), max_recent_audits)
         } else {
-            AccountSdareState::new_shadow_default().status_view(acct.as_str(), max_recent_audits)
+            self.default_sdare_state()
+                .status_view(acct.as_str(), max_recent_audits)
         }
     }
 
@@ -165,9 +203,7 @@ impl Core {
 
         let mut next_cfg = if params.reset_defaults {
             SdarePersistedConfig {
-                control_mode: params
-                    .control_mode
-                    .unwrap_or(AdaptiveControlMode::ShadowAudit),
+                control_mode: params.control_mode.unwrap_or(AdaptiveControlMode::Active),
                 ..SdarePersistedConfig::default()
             }
         } else {
@@ -356,15 +392,7 @@ impl Core {
         let mut touched_accounts: HashSet<String> = HashSet::new();
 
         for pos in &open_snapshot {
-            if pos.shares <= Decimal::ZERO
-                || pos.entry_price <= Decimal::ZERO
-                || crate::position::is_hedge_strategy(&pos.strategy)
-                || pos.strategy.starts_with("pair_")
-                || self
-                    .engine
-                    .as_ref()
-                    .is_some_and(|e| e.strategy_holds_to_settlement(&pos.strategy))
-            {
+            if !self.sdare_position_eligible(pos) {
                 continue;
             }
             if pos.expires_at_ms > 0 && now_ms >= pos.expires_at_ms {

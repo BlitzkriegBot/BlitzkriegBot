@@ -72,7 +72,7 @@ pub enum SdareModeSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct SdarePersistedConfig {
-    #[serde(default = "default_safe_control_mode")]
+    #[serde(default = "default_control_mode")]
     pub control_mode: AdaptiveControlMode,
     #[serde(default)]
     pub adaptive_profit: AdaptiveProfitConfig,
@@ -80,14 +80,14 @@ pub struct SdarePersistedConfig {
     pub thesis_death: ThesisDeathConfig,
 }
 
-fn default_safe_control_mode() -> AdaptiveControlMode {
-    AdaptiveControlMode::ShadowAudit
+fn default_control_mode() -> AdaptiveControlMode {
+    AdaptiveControlMode::Active
 }
 
 impl Default for SdarePersistedConfig {
     fn default() -> Self {
         Self {
-            control_mode: AdaptiveControlMode::ShadowAudit,
+            control_mode: AdaptiveControlMode::Active,
             adaptive_profit: AdaptiveProfitConfig::default(),
             thesis_death: ThesisDeathConfig::default(),
         }
@@ -163,7 +163,7 @@ pub const SDARE_EXIT_REJECT_FREEZE_THRESHOLD: u32 = 3;
 
 /// Per-account SDARE runtime bundle: owns an isolated `HardRiskKernel`,
 /// `AdaptiveRiskEngine`, provenance metadata, and fail-safe circuit-breaker
-/// counters. Defaults to `ShadowAudit` (never auto-`Active`).
+/// counters. Defaults to `Active`.
 #[derive(Debug, Clone)]
 pub struct AccountSdareState {
     pub kernel: HardRiskKernel,
@@ -179,14 +179,22 @@ pub struct AccountSdareState {
 
 impl Default for AccountSdareState {
     fn default() -> Self {
-        Self::new_shadow_default()
+        Self::new_active_default()
     }
 }
 
 impl AccountSdareState {
+    pub fn new_active_default() -> Self {
+        Self::new_factory_default(AdaptiveControlMode::Active)
+    }
+
     pub fn new_shadow_default() -> Self {
+        Self::new_factory_default(AdaptiveControlMode::ShadowAudit)
+    }
+
+    pub fn new_factory_default(mode: AdaptiveControlMode) -> Self {
         Self {
-            kernel: HardRiskKernel::new(AdaptiveControlMode::ShadowAudit),
+            kernel: HardRiskKernel::new(mode),
             engine: AdaptiveRiskEngine::default(),
             mode_source: SdareModeSource::FactoryDefault,
             persisted_mode: None,

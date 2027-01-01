@@ -236,10 +236,21 @@ fn case_01_active_mode_mfe_giveback_emits_real_exit_order_and_cleans_snapshot() 
     );
 }
 
-// ── Case 2: Shadow mode zero orders & safe non-Active default ──
+// ── Case 2: Durable-store Active default boot & ShadowAudit zero orders ──
 
 #[test]
-fn case_02_shadow_audit_default_produces_audit_and_zero_orders() {
+fn case_02_active_default_and_shadow_audit_produces_audit_and_zero_orders() {
+    let dir = std::env::temp_dir().join(format!(
+        "bk-sdare-default-active-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("risk.sqlite");
+
     let mut pcfg = PositionConfig::default();
     pcfg.exit.exit_grace_sec = 0;
     pcfg.exit.take_profit_pct = dec!(900);
@@ -247,13 +258,39 @@ fn case_02_shadow_audit_default_produces_audit_and_zero_orders() {
     pcfg.exit.trailing_enabled = false;
     pcfg.exit.ceiling_tp_price = Decimal::ZERO;
     let mut c = two_account_core(pcfg);
+    c.open_account_risk_db(&db_path).unwrap();
 
-    // Default boot mode MUST be ShadowAudit, never Active.
+    // Production durable-store boot mode MUST default to Active (FactoryDefault).
     let boot_view = c.sdare_status_view_for("default", 20);
-    assert_eq!(boot_view.control_mode, AdaptiveControlMode::ShadowAudit);
+    assert_eq!(boot_view.control_mode, AdaptiveControlMode::Active);
     assert_eq!(boot_view.mode_source, Some(SdareModeSource::FactoryDefault));
-    assert!(!boot_view.governing_routine_exits);
-    assert_ne!(boot_view.control_mode, AdaptiveControlMode::Active);
+    assert!(boot_view.governing_routine_exits);
+    assert!(c.sdare_is_governing_routine_exits("default"));
+
+    // Explicitly switching to ShadowAudit must produce AuditedOnly with zero orders.
+    set_sdare_mode(&mut c, "default", AdaptiveControlMode::ShadowAudit, NOW);
+    let shadow_view = c.sdare_status_view_for("default", 20);
+    assert_eq!(shadow_view.control_mode, AdaptiveControlMode::ShadowAudit);
+    assert!(!shadow_view.governing_routine_exits);
+    assert!(!c.sdare_is_governing_routine_exits("default"));
+
+    // Resetting defaults returns to Active.
+    let reset_res = c
+        .apply_sdare_set(
+            &SetSdareParams {
+                account_id: Some("paper".into()),
+                control_mode: None,
+                adaptive_profit: None,
+                thesis_death: None,
+                reset_defaults: true,
+                reason: Some("reset-default-check".into()),
+            },
+            "test",
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(reset_res.control_mode, AdaptiveControlMode::Active);
+    assert!(reset_res.sdare.governing_routine_exits);
 
     let pos_id = open_position(
         &mut c,
@@ -303,6 +340,7 @@ fn case_02_shadow_audit_default_produces_audit_and_zero_orders() {
             .any(|d| d.position_id == pos_id && d.disposition == DecisionDisposition::AuditedOnly),
         "ShadowAudit must record AuditedOnly decisions"
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ── Case 3: Entry thesis snapshot chain + P2 thesis death + P2 > P3 priority ──
@@ -826,27 +864,40 @@ fn case_07_mode_switch_cleanup_missing_thesis_unknown_and_sqlite_restart() {
 
 #[test]
 fn case_08_non_destructive_save_and_account_isolation() {
+    let dir = std::env::temp_dir().join(format!(
+        "bk-sdare-iso-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("risk.sqlite");
+
     let mut pcfg = PositionConfig::default();
     pcfg.exit.stop_loss_pct = dec!(17);
     pcfg.exit.take_profit_pct = dec!(33);
     let mut c = two_account_core(pcfg);
+    c.open_account_risk_db(&db_path).unwrap();
 
-    // Enable Active ONLY on "paper"; "default" must remain ShadowAudit.
-    set_sdare_mode(&mut c, "paper", AdaptiveControlMode::Active, NOW);
+    // Switch ONLY "paper" to ShadowAudit; "default" must remain factory-default Active.
+    set_sdare_mode(&mut c, "paper", AdaptiveControlMode::ShadowAudit, NOW);
     assert_eq!(
         c.sdare_status_view_for("paper", 10).control_mode,
-        AdaptiveControlMode::Active
-    );
-    assert!(c.sdare_is_governing_routine_exits("paper"));
-    assert_eq!(
-        c.sdare_status_view_for("default", 10).control_mode,
         AdaptiveControlMode::ShadowAudit
     );
-    assert!(!c.sdare_is_governing_routine_exits("default"));
+    assert!(!c.sdare_is_governing_routine_exits("paper"));
+    assert_eq!(
+        c.sdare_status_view_for("default", 10).control_mode,
+        AdaptiveControlMode::Active
+    );
+    assert!(c.sdare_is_governing_routine_exits("default"));
 
     // Existing exit config must be completely untouched by risk.setSdare.
     assert_eq!(c.config().positions.exit.stop_loss_pct, dec!(17));
     assert_eq!(c.config().positions.exit.take_profit_pct, dec!(33));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ── Case 9: Honest counterfactual attribution (< 20 samples -> InsufficientSamples) ──

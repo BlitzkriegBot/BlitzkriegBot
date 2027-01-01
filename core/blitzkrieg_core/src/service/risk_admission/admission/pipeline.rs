@@ -617,7 +617,29 @@ impl Core {
         if !ctx.entry_gates || req.side != Side::Buy || ctx.is_hedge_exit {
             return Ok(None);
         }
+        let direction = parse_direction(&req.direction);
+        let is_pair_or_arb = self.is_pair_or_arb_entry(req, direction);
+        self.check_stage3_core_risk_guards(ctx, req, now_ms, direction, is_pair_or_arb)?;
         let mut fv_prob_for_calib: Option<Decimal> = None;
+        self.stage_smart_route_and_fair_value(
+            req,
+            now_ms,
+            direction,
+            is_pair_or_arb,
+            true,
+            &mut fv_prob_for_calib,
+        )?;
+        Ok(fv_prob_for_calib)
+    }
+
+    pub(super) fn check_stage3_core_risk_guards(
+        &mut self,
+        ctx: &AdmissionContext,
+        req: &OrderRequest,
+        now_ms: i64,
+        direction: crate::model::SignalDirection,
+        is_pair_or_arb: bool,
+    ) -> CoreResult<()> {
         // Market-Making Phase 0 shadow-only fail-closed gate: block opening
         // BUY entries for `StrategyCategory::MarketMaking` strategies (e.g.
         // `passive_market_maker`) on live cores and engine-driven dry cores
@@ -723,7 +745,6 @@ impl Core {
                 ),
             ));
         }
-        let direction = parse_direction(&req.direction);
         let is_hedge_req = crate::position::is_hedge_strategy(&req.strategy);
         if crate::service::is_hedge_cockpit_profile(&req.strategy)
             && !ctx.is_hedge_taker_rescue
@@ -959,23 +980,6 @@ impl Core {
         // and manual `operator` orders are exempt from rejection.
         let is_operator_manual = req.strategy.eq_ignore_ascii_case("operator");
         let is_pair_collector = |strategy: &str| self.is_pair_collector_strategy(strategy);
-        let is_pair_or_arb = is_pair_collector(&req.strategy)
-            || self.engine.as_ref().is_some_and(|e| {
-                e.strategy_holds_to_settlement(&req.strategy)
-                    && (self.positions.open_positions().iter().any(|p| {
-                        p.asset == req.asset
-                            && p.condition_id == req.condition_id
-                            && p.strategy == req.strategy
-                            && p.direction != direction
-                    }) || self.ome.live_orders().into_iter().any(|o| {
-                        o.side == Side::Buy
-                            && o.status.is_live()
-                            && o.asset == req.asset
-                            && o.condition_id == req.condition_id
-                            && o.strategy == req.strategy
-                            && parse_direction(&o.direction) != direction
-                    }))
-            });
         let (recent_loss_streak, distinct_loss_strategies, last_loss_at_ms) =
             if !is_pair_or_arb && !is_operator_manual {
                 self.recent_directional_loss_streak(&req.account_id, now_ms)
@@ -1160,15 +1164,7 @@ impl Core {
         // +EV Smart Routing quality gate (peak reversal, short-window adverse
         // momentum, cross-asset consensus, whipsaw, favorite floor).
         // Runs live/dry and in backtest replay when `auto_route` is on.
-        self.stage_smart_route_and_fair_value(
-            req,
-            now_ms,
-            direction,
-            is_pair_or_arb,
-            live_or_auto_route,
-            &mut fv_prob_for_calib,
-        )?;
-        Ok(fv_prob_for_calib)
+        Ok(())
     }
 
     /// Stage 4: Smart Routing quality/L2/regime/dedup, toxic-fill pause,
@@ -1182,6 +1178,27 @@ impl Core {
         is_pair_or_arb: bool,
         live_or_auto_route: bool,
         fv_prob_for_calib: &mut Option<Decimal>,
+    ) -> CoreResult<()> {
+        self.check_stage4_risk_guards(req, now_ms, direction, is_pair_or_arb, live_or_auto_route)?;
+        *fv_prob_for_calib = self.check_stage4_alpha_guards(
+            req,
+            now_ms,
+            direction,
+            is_pair_or_arb,
+            live_or_auto_route,
+        )?;
+        Ok(())
+    }
+
+    /// Stage 4 Risk Engine checks (spot panic, asset 1m shock, high-vol price cap,
+    /// same-condition directional deduplication, and toxic-fill pause).
+    pub(super) fn check_stage4_risk_guards(
+        &self,
+        req: &OrderRequest,
+        now_ms: i64,
+        direction: crate::model::SignalDirection,
+        is_pair_or_arb: bool,
+        live_or_auto_route: bool,
     ) -> CoreResult<()> {
         let is_pair_collector = |strategy: &str| self.is_pair_collector_strategy(strategy);
         if live_or_auto_route {
@@ -1205,6 +1222,81 @@ impl Core {
             {
                 return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
             }
+        }
+        if live_or_auto_route && !is_pair_or_arb {
+            // Same-condition directional deduplication under Smart Routing:
+            // prevents correlated directional strategies (maker, taker, or mined)
+            // from stacking duplicate bets onto the same round condition.
+            if self.spot_panic_guard.is_enabled()
+                && self.spot_panic_guard.auto_route_enabled()
+                && (req.strategy.ends_with("_maker")
+                    || req.strategy.ends_with("_taker")
+                    || req.strategy.starts_with("mined_"))
+                && crate::risk::bulkhead::StrategyCategory::classify(&req.strategy)
+                    == crate::risk::bulkhead::StrategyCategory::Directional
+                && !is_pair_collector(&req.strategy)
+                && !req.condition_id.is_empty()
+            {
+                let dup_open = self.positions.open_positions().iter().any(|p| {
+                    p.account_id == req.account_id
+                        && p.condition_id == req.condition_id
+                        && p.direction == direction
+                        && p.shares > Decimal::ZERO
+                        && !is_pair_collector(&p.strategy)
+                });
+                let dup_live = self.ome.live_orders().into_iter().any(|o| {
+                    o.account_id == req.account_id
+                        && o.side == Side::Buy
+                        && o.status.is_live()
+                        && !o.cancel_requested
+                        && o.internal_key != req.internal_key
+                        && !crate::risk::is_close_intent(&o.internal_key)
+                        && o.condition_id == req.condition_id
+                        && parse_direction(&o.direction) == direction
+                        && !is_pair_collector(&o.strategy)
+                });
+                if dup_open || dup_live {
+                    return Err(CoreError::new(
+                        CoreErrorCode::RiskRejected,
+                        format!(
+                            "smart_route_condition_dedup: account `{}` already holds directional exposure on condition `{}` (strategy `{}`)",
+                            req.account_id, req.condition_id, req.strategy
+                        ),
+                    ));
+                }
+            }
+        }
+        if live_or_auto_route
+            && !is_pair_or_arb
+            && let Some(&until_ms) = self.toxic_paused_until_ms.get(&req.strategy)
+            && now_ms < until_ms
+        {
+            let rem = (until_ms - now_ms + 999) / 1_000;
+            return Err(CoreError::new(
+                CoreErrorCode::RiskRejected,
+                format!(
+                    "toxic_fill_rate_pause: strategy `{}` paused for adverse-selection ({rem}s remaining)",
+                    req.strategy
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Stage 4 Alpha Engine checks (smart route v3 admission, entry price cap,
+    /// EV/L2/regime signal quality, lifecycle graveyard, Asian TWAP fair value
+    /// extreme dislocation veto, and high-conviction gate).
+    pub(super) fn check_stage4_alpha_guards(
+        &self,
+        req: &OrderRequest,
+        now_ms: i64,
+        direction: crate::model::SignalDirection,
+        is_pair_or_arb: bool,
+        live_or_auto_route: bool,
+    ) -> CoreResult<Option<Decimal>> {
+        let mut fv_prob_for_calib: Option<Decimal> = None;
+        let fv_prob_for_calib = &mut fv_prob_for_calib;
+        if live_or_auto_route {
             if !is_pair_or_arb {
                 let token_regime = self
                     .token_regimes
@@ -1225,142 +1317,81 @@ impl Core {
             {
                 return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
             }
-            if !is_pair_or_arb {
-                if self.spot_panic_guard.soft_entry_filters_enabled() {
-                    let book = self.books.get(&req.token_id);
-                    let live_bid = book.and_then(|b| b.best_bid());
-                    let live_ask = book.and_then(|b| b.best_ask());
-                    let is_up = matches!(direction, crate::model::SignalDirection::Up);
-                    let round_dur_sec =
-                        self.round_family_of_token(req.account_id.as_str(), &req.token_id);
-                    let tl_sec = self.round_time_left_sec(req, round_dur_sec, now_ms);
-                    if !self.spot_panic_guard.high_conviction_config().enabled
-                        && let Some(reason) = self.spot_panic_guard.blocks_smart_route_ev_quality(
-                            &req.asset,
-                            &req.strategy,
-                            is_up,
-                            req.price,
-                            live_bid,
-                            live_ask,
-                            tl_sec,
-                            now_ms,
-                        )
-                    {
-                        return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                    }
-                    if !self.spot_panic_guard.high_conviction_config().enabled
-                        && let Some(b) = book
-                    {
-                        let l2_bid_depth_usd = if b.bids.is_empty() {
-                            Some(Decimal::ZERO)
-                        } else {
-                            let bid_floor = live_bid
-                                .map(|bb| (bb - Decimal::new(15, 2)).max(Decimal::ZERO))
-                                .unwrap_or(Decimal::ZERO);
-                            let actionable: Decimal = b
-                                .bids
-                                .iter()
-                                .filter(|(p, _)| *p >= bid_floor)
-                                .map(|(p, s)| *p * *s)
-                                .sum();
-                            Some(actionable)
-                        };
-                        let top3_obi = b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS);
-                        let taker_vwap_impact = if req.mode == FillPolicy::Taker {
-                            live_ask.filter(|a| *a > Decimal::ZERO).map(|ask| {
-                                b.buy_sweep_vwap(req.size)
-                                    .map_or(Decimal::ONE, |(vwap, _)| {
-                                        (vwap - ask).max(Decimal::ZERO)
-                                    })
-                            })
-                        } else {
-                            None
-                        };
-                        if let Some(reason) = self.spot_panic_guard.blocks_smart_route_l2_quality(
-                            &req.strategy,
-                            req.mode == FillPolicy::Taker,
-                            live_bid,
-                            live_ask,
-                            l2_bid_depth_usd,
-                            taker_vwap_impact,
-                            top3_obi,
-                        ) {
-                            return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
-                        }
-                    }
-                    if !self.spot_panic_guard.high_conviction_config().enabled
-                        && let Some(reason) =
-                            self.spot_panic_guard.blocks_smart_route_regime_signal(
-                                &req.asset,
-                                &req.strategy,
-                                is_up,
-                                req.round_slot,
-                                round_dur_sec,
-                                now_ms,
-                            )
-                    {
+            if !is_pair_or_arb && self.spot_panic_guard.soft_entry_filters_enabled() {
+                let book = self.books.get(&req.token_id);
+                let live_bid = book.and_then(|b| b.best_bid());
+                let live_ask = book.and_then(|b| b.best_ask());
+                let is_up = matches!(direction, crate::model::SignalDirection::Up);
+                let round_dur_sec =
+                    self.round_family_of_token(req.account_id.as_str(), &req.token_id);
+                let tl_sec = self.round_time_left_sec(req, round_dur_sec, now_ms);
+                if !self.spot_panic_guard.high_conviction_config().enabled
+                    && let Some(reason) = self.spot_panic_guard.blocks_smart_route_ev_quality(
+                        &req.asset,
+                        &req.strategy,
+                        is_up,
+                        req.price,
+                        live_bid,
+                        live_ask,
+                        tl_sec,
+                        now_ms,
+                    )
+                {
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
+                }
+                if !self.spot_panic_guard.high_conviction_config().enabled
+                    && let Some(b) = book
+                {
+                    let l2_bid_depth_usd = if b.bids.is_empty() {
+                        Some(Decimal::ZERO)
+                    } else {
+                        let bid_floor = live_bid
+                            .map(|bb| (bb - Decimal::new(15, 2)).max(Decimal::ZERO))
+                            .unwrap_or(Decimal::ZERO);
+                        let actionable: Decimal = b
+                            .bids
+                            .iter()
+                            .filter(|(p, _)| *p >= bid_floor)
+                            .map(|(p, s)| *p * *s)
+                            .sum();
+                        Some(actionable)
+                    };
+                    let top3_obi = b.top_n_imbalance(crate::spot_panic::L2_OBI_TOP_LEVELS);
+                    let taker_vwap_impact = if req.mode == FillPolicy::Taker {
+                        live_ask.filter(|a| *a > Decimal::ZERO).map(|ask| {
+                            b.buy_sweep_vwap(req.size)
+                                .map_or(Decimal::ONE, |(vwap, _)| (vwap - ask).max(Decimal::ZERO))
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = self.spot_panic_guard.blocks_smart_route_l2_quality(
+                        &req.strategy,
+                        req.mode == FillPolicy::Taker,
+                        live_bid,
+                        live_ask,
+                        l2_bid_depth_usd,
+                        taker_vwap_impact,
+                        top3_obi,
+                    ) {
                         return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                     }
                 }
-                // Same-condition directional deduplication under Smart Routing:
-                // prevents correlated directional strategies (maker, taker, or mined)
-                // from stacking duplicate bets onto the same round condition.
-                if self.spot_panic_guard.is_enabled()
-                    && self.spot_panic_guard.auto_route_enabled()
-                    && (req.strategy.ends_with("_maker")
-                        || req.strategy.ends_with("_taker")
-                        || req.strategy.starts_with("mined_"))
-                    && crate::risk::bulkhead::StrategyCategory::classify(&req.strategy)
-                        == crate::risk::bulkhead::StrategyCategory::Directional
-                    && !is_pair_collector(&req.strategy)
-                    && !req.condition_id.is_empty()
+                if !self.spot_panic_guard.high_conviction_config().enabled
+                    && let Some(reason) = self.spot_panic_guard.blocks_smart_route_regime_signal(
+                        &req.asset,
+                        &req.strategy,
+                        is_up,
+                        req.round_slot,
+                        round_dur_sec,
+                        now_ms,
+                    )
                 {
-                    let dup_open = self.positions.open_positions().iter().any(|p| {
-                        p.account_id == req.account_id
-                            && p.condition_id == req.condition_id
-                            && p.direction == direction
-                            && p.shares > Decimal::ZERO
-                            && !is_pair_collector(&p.strategy)
-                    });
-                    let dup_live = self.ome.live_orders().into_iter().any(|o| {
-                        o.account_id == req.account_id
-                            && o.side == Side::Buy
-                            && o.status.is_live()
-                            && !o.cancel_requested
-                            && o.internal_key != req.internal_key
-                            && !crate::risk::is_close_intent(&o.internal_key)
-                            && o.condition_id == req.condition_id
-                            && parse_direction(&o.direction) == direction
-                            && !is_pair_collector(&o.strategy)
-                    });
-                    if dup_open || dup_live {
-                        return Err(CoreError::new(
-                            CoreErrorCode::RiskRejected,
-                            format!(
-                                "smart_route_condition_dedup: account `{}` already holds directional exposure on condition `{}` (strategy `{}`)",
-                                req.account_id, req.condition_id, req.strategy
-                            ),
-                        ));
-                    }
+                    return Err(CoreError::new(CoreErrorCode::RiskRejected, reason));
                 }
             }
         }
-        // Autonomous toxic-fill pause, Bootstrap-CI lifecycle retirement,
-        // analytical Asian TWAP Fair Value negative-EV veto, and High-Conviction
-        // Gate (live/dry and `--auto-route` replay).
         if live_or_auto_route && !is_pair_or_arb {
-            if let Some(&until_ms) = self.toxic_paused_until_ms.get(&req.strategy)
-                && now_ms < until_ms
-            {
-                let rem = (until_ms - now_ms + 999) / 1_000;
-                return Err(CoreError::new(
-                    CoreErrorCode::RiskRejected,
-                    format!(
-                        "toxic_fill_rate_pause: strategy `{}` paused for adverse-selection ({rem}s remaining)",
-                        req.strategy
-                    ),
-                ));
-            }
             if self
                 .lifecycle_registry
                 .is_blocked_by_graveyard(&req.strategy)
@@ -1489,7 +1520,8 @@ impl Core {
                 }
             }
         }
-        Ok(())
+
+        Ok(*fv_prob_for_calib)
     }
 
     /// Stage 5: live bid-liquidity guard for taker SELL exits and naked pair

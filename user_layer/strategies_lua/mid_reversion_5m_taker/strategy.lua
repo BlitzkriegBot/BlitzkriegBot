@@ -492,51 +492,55 @@ function bk_evaluate()
                         local sr5 = sr5_raw * ds
                         local btc_ok = (asset == "BTC")
                             or (btc_sop ~= nil and (btc_sop * ds) >= btc_align_bps)
-                        if tok ~= nil
-                            and s_signed >= min_reclaim_open_bps
-                            and s_signed <= max_reclaim_open_bps
-                            and sr15 >= min_spot_ret15_bps
-                            and sr5 >= min_spot_ret5_bps
-                            and btc_ok
-                        then
-                            local book = bk.book(tok)
-                            local obook = opp_tok and bk.book(opp_tok) or nil
-                            if book == nil or book.fresh ~= true then
-                                bump(rej, "book_stale")
+                        if tok ~= nil then
+                            if not (s_signed >= min_reclaim_open_bps and s_signed <= max_reclaim_open_bps) then
+                                bump(rej, "sop_band")
+                            elseif not (sr15 >= min_spot_ret15_bps) then
+                                bump(rej, "r15")
+                            elseif not (sr5 >= min_spot_ret5_bps) then
+                                bump(rej, "r5")
+                            elseif not btc_ok then
+                                bump(rej, "btc_align")
                             else
-                                local bid = tonumber(book.best_bid)
-                                local ask = tonumber(book.best_ask)
-                                local ad = tonumber(book.ask_depth) or 0.0
-                                local oask = (obook and obook.fresh) and tonumber(obook.best_ask) or nil
-                                if bid == nil or ask == nil or bid <= 0 or ask < bid then
+                                local book = bk.book(tok)
+                                local obook = opp_tok and bk.book(opp_tok) or nil
+                                if book == nil or book.fresh ~= true then
                                     bump(rej, "book_stale")
-                                elseif not (ask >= min_px and ask <= max_px) then
-                                    bump(rej, "px_band")
-                                elseif (ask - bid) > (max_spread + 1e-9) then
-                                    bump(rej, "spread")
-                                elseif oask ~= nil and (ask + oask) > max_pair_sum then
-                                    bump(rej, "pair_sum")
-                                elseif ad < min_ask_depth then
-                                    bump(rej, "depth")
-                                elseif tok_mid_mad(tok, now_ms, 20000) > max_tok_mad then
-                                    bump(rej, "mad")
                                 else
-                                    local fp = bs_fair_prob(s_signed, vol60, m_tl)
-                                    if (fp - ask - pm_taker_fee(ask)) >= min_bs_edge then
-                                        attempt_cond[cond] = {
-                                            count = (att and att.count or 0) + 1,
-                                            last_ms = now_ms,
-                                        }
-                                        last_global_attempt_ms = now_ms
-                                        out.entries[#out.entries + 1] = {
-                                            token = tok,
-                                            price = strict_taker_px(ask, max_px, taker_slip_ticks),
-                                            reason = "mid-reversion-5m-taker",
-                                        }
-                                        out.rejects = rej
-                                        return out
+                                    local bid = tonumber(book.best_bid)
+                                    local ask = tonumber(book.best_ask)
+                                    local ad = tonumber(book.ask_depth) or 0.0
+                                    local oask = (obook and obook.fresh) and tonumber(obook.best_ask) or nil
+                                    if bid == nil or ask == nil or bid <= 0 or ask < bid then
+                                        bump(rej, "book_stale")
+                                    elseif not (ask >= min_px and ask <= max_px) then
+                                        bump(rej, "px_band")
+                                    elseif (ask - bid) > (max_spread + 1e-9) then
+                                        bump(rej, "spread")
+                                    elseif oask ~= nil and (ask + oask) > max_pair_sum then
+                                        bump(rej, "pair_sum")
+                                    elseif ad < min_ask_depth then
+                                        bump(rej, "depth")
+                                    elseif tok_mid_mad(tok, now_ms, 20000) > max_tok_mad then
+                                        bump(rej, "mad")
                                     else
-                                        bump(rej, "bs_edge")
+                                        local fp = bs_fair_prob(s_signed, vol60, m_tl)
+                                        if (fp - ask - pm_taker_fee(ask)) >= min_bs_edge then
+                                            attempt_cond[cond] = {
+                                                count = (att and att.count or 0) + 1,
+                                                last_ms = now_ms,
+                                            }
+                                            last_global_attempt_ms = now_ms
+                                            out.entries[#out.entries + 1] = {
+                                                token = tok,
+                                                price = strict_taker_px(ask, max_px, taker_slip_ticks),
+                                                reason = "mid-reversion-5m-taker",
+                                            }
+                                            out.rejects = rej
+                                            return out
+                                        else
+                                            bump(rej, "bs_edge")
+                                        end
                                     end
                                 end
                             end

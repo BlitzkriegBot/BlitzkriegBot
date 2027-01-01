@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "203e354a996301cb34933e7de2bfa6bdf676156e66518ed47b405d4f1b9e11b5",
   "author": "BlitzkriegBot",
-  "description": "K-Line Structure + Binary Mispricing 5m Maker: 0%-fee passive Maker consuming bk.features(asset) (1m/5m synthetic K-line Kaufman efficiency, adverse-wick guard, 30m VWAP alignment, ATR squeeze, BTC cross-asset alignment) with strike-anchored thesis-death exit.",
+  "description": "K-Line Structure + Binary Mispricing 5m Maker: 0%-fee passive Maker covering mid-band to late prices (0.50-0.90) via bk.features(asset) (1m/5m synthetic K-line Kaufman efficiency, adverse-wick guard, 30m VWAP alignment, ATR squeeze, BTC cross-asset alignment) with strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -98,13 +98,13 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.70",
+      "default": "0.50",
       "min": "0.35",
       "max": "0.85"
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.90",
       "min": "0.60",
       "max": "0.95"
     },

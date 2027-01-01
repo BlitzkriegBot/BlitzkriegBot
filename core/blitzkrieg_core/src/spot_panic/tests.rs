@@ -1767,6 +1767,7 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
 #[test]
 fn per_asset_isolation_prevents_altcoin_high_vol_or_chop_from_halting_calm_btc() {
     let mut g = SpotPanicGuard::default();
+    g.set_soft_entry_filters_enabled(true);
     let t0 = 1_700_000_100_000i64;
     // BTC drifts calmly (+12 bps monotonic TrendClean, Active vol);
     // DOGE whipsaws wildly (+40 bps / -40 bps -> HighVol + ChopWhipsaw).
@@ -1876,7 +1877,8 @@ fn resolved_tail_and_expiring_tokens_do_not_drop_confidence_to_unsure() {
 
 #[test]
 fn v3_admission_prunes_xrp_and_quarantines_non_btc_in_volatile_books() {
-    let g = SpotPanicGuard::default();
+    let mut g = SpotPanicGuard::default();
+    g.set_soft_entry_filters_enabled(true);
     assert!(
         g.blocks_smart_route_v3_admission(
             "XRP",
@@ -1884,7 +1886,7 @@ fn v3_admission_prunes_xrp_and_quarantines_non_btc_in_volatile_books() {
             Some(strategy_logic::market_regime::Regime::Range),
         )
         .is_some(),
-        "XRP must be pruned under Smart Routing v3"
+        "XRP must be pruned when legacy soft entry filters are enabled"
     );
     for asset in ["ETH", "SOL", "DOGE", "HYPE", "BNB"] {
         assert!(
@@ -1906,4 +1908,55 @@ fn v3_admission_prunes_xrp_and_quarantines_non_btc_in_volatile_books() {
         .is_none(),
         "BTC remains admitted in Volatile token books for volatile specialists"
     );
+}
+
+#[test]
+fn thin_pipeline_default_bypasses_soft_filters_while_enforcing_hard_safety() {
+    let g = SpotPanicGuard::default();
+    assert!(
+        !g.soft_entry_filters_enabled(),
+        "two-layer thin pipeline must default soft_entry_filters_enabled to false"
+    );
+    // Normal/Range entries (including XRP and TrendDown books) pass kernel admission
+    // so strategies own entry selectivity without duplicate soft-alpha vetoes.
+    assert!(
+        g.blocks_smart_route_v3_admission(
+            "XRP",
+            "early_impulse_5m_taker",
+            Some(strategy_logic::market_regime::Regime::Range),
+        )
+        .is_none()
+    );
+    assert!(
+        g.blocks_smart_route_v3_admission(
+            "BTC",
+            "early_impulse_5m_taker",
+            Some(strategy_logic::market_regime::Regime::TrendDown),
+        )
+        .is_none()
+    );
+    // Hard safety: Volatile token book whipsaw still halts non-contrarian directional entries,
+    // while contrarian fade strategies remain exempt.
+    assert!(
+        g.blocks_smart_route_v3_admission(
+            "BTC",
+            "early_impulse_5m_taker",
+            Some(strategy_logic::market_regime::Regime::Volatile),
+        )
+        .is_some_and(|r| r.contains("smart_route_volatile_book_halt"))
+    );
+    assert!(
+        g.blocks_smart_route_v3_admission(
+            "BTC",
+            "volatile_shock_fade_5m_maker",
+            Some(strategy_logic::market_regime::Regime::Volatile),
+        )
+        .is_none()
+    );
+    // Env opt-in re-enables legacy soft entry filters cleanly.
+    let g_env = SpotPanicGuard::from_env_lookup(|k| match k {
+        "BK_SMART_ROUTE_SOFT_FILTERS" => Some("1".into()),
+        _ => None,
+    });
+    assert!(g_env.soft_entry_filters_enabled());
 }

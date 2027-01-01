@@ -278,6 +278,12 @@ pub struct SpotPanicConfig {
     /// Scale down opening BUY share size on high-price negative-odds binary
     /// entries (>0.65) so one tail loss cannot wipe out 5+ wins.
     pub payoff_sizing_enabled: bool,
+    /// When `true`, enables legacy kernel-side soft-alpha entry filters
+    /// (`blocks_smart_route_ev_quality`, `blocks_smart_route_l2_quality`,
+    /// `blocks_smart_route_regime_signal`, and non-stress v3 regime/vol-tier
+    /// micro-gating). Defaults to `false` (two-layer thin pipeline: kernel
+    /// enforces hard risk & safety; strategies own entry signal selectivity).
+    pub soft_entry_filters_enabled: bool,
     pub exempt_strategies: HashSet<String>,
     /// High-Conviction Gate & instantaneous 50% liquidity-cliff 10s route sleep.
     pub high_conviction: HighConvictionConfig,
@@ -285,9 +291,6 @@ pub struct SpotPanicConfig {
 
 impl Default for SpotPanicConfig {
     fn default() -> Self {
-        // Fail-closed during macro Panic: all 5 `panic_*` and 3 `pair_*` strategies
-        // were pruned after the full SQLite empirical audit (#799). Operators may
-        // still opt in explicitly via `BK_SPOT_PANIC_EXEMPT_STRATEGIES`.
         let exempt_strategies = HashSet::new();
         Self {
             enabled: true,
@@ -313,6 +316,7 @@ impl Default for SpotPanicConfig {
             early_entry_size_scale: DEFAULT_EARLY_ENTRY_SIZE_SCALE,
             cold_start_warmup_secs: DEFAULT_COLD_START_WARMUP_SECS,
             payoff_sizing_enabled: true,
+            soft_entry_filters_enabled: false,
             exempt_strategies,
             high_conviction: HighConvictionConfig::default(),
         }
@@ -444,6 +448,10 @@ impl SpotPanicConfig {
         if let Some(raw) = lookup("BK_PAYOFF_SIZING_ENABLED") {
             let v = raw.trim().to_ascii_lowercase();
             cfg.payoff_sizing_enabled = !matches!(v.as_str(), "0" | "false" | "off" | "no");
+        }
+        if let Some(raw) = lookup("BK_SMART_ROUTE_SOFT_FILTERS") {
+            let v = raw.trim().to_ascii_lowercase();
+            cfg.soft_entry_filters_enabled = matches!(v.as_str(), "1" | "true" | "on" | "yes");
         }
         if let Some(raw) = lookup("BK_SPOT_PANIC_EXEMPT_STRATEGIES") {
             cfg.exempt_strategies = raw
@@ -722,6 +730,15 @@ impl SpotPanicGuard {
 
     pub fn set_auto_route(&mut self, enabled: bool) {
         self.auto_route = enabled;
+        self.tick_dirty = true;
+    }
+
+    pub fn soft_entry_filters_enabled(&self) -> bool {
+        self.cfg.soft_entry_filters_enabled
+    }
+
+    pub fn set_soft_entry_filters_enabled(&mut self, enabled: bool) {
+        self.cfg.soft_entry_filters_enabled = enabled;
         self.tick_dirty = true;
     }
 
@@ -1383,16 +1400,42 @@ impl SpotPanicGuard {
         if !is_managed {
             return None;
         }
-        // Structural IS-verified asset pruning: XRP exhibits persistent negative
-        // in-sample EV and severe stop-loss slippage on thin binary books.
+        let (spot_regime, vol_tier) = self.asset_regime(asset);
+        if !self.cfg.soft_entry_filters_enabled {
+            // Two-layer thin pipeline: keep hard macro/stress safety active
+            // while delegating entry-signal selectivity to strategies.
+            if policy::is_permanently_excluded_strategy(strategy) {
+                return Some(format!(
+                    "smart_route_excluded_strategy: `{strategy}` permanently excluded from Smart Routing"
+                ));
+            }
+            if !policy::strategy_allowed_in_macro(strategy, self.level()) {
+                return Some(format!(
+                    "smart_route_macro_regime: `{strategy}` not eligible in macro `{}` regime",
+                    self.level().as_str()
+                ));
+            }
+            if vol_tier == AssetVolTier::Shock || spot_regime == AssetSpotRegime::LiquidityStress {
+                return Some(format!(
+                    "smart_route_asset_stress: {asset} in `{}` / `{}` (strategy `{strategy}` halted on {asset})",
+                    spot_regime.as_str(),
+                    vol_tier.as_str()
+                ));
+            }
+            if token_regime == Some(strategy_logic::market_regime::Regime::Volatile)
+                && !is_contrarian_strategy(strategy)
+            {
+                return Some(format!(
+                    "smart_route_volatile_book_halt: {asset} token book in `volatile` whipsaw (strategy `{strategy}` halted)"
+                ));
+            }
+            return None;
+        }
         if asset.eq_ignore_ascii_case("XRP") {
             return Some(format!(
                 "smart_route_pruned_asset: XRP excluded due to negative structural EV (strategy `{strategy}`)"
             ));
         }
-        // Quarantine Volatile binary orderbooks on non-BTC assets where thinner
-        // 5m L2 bid depth and higher spot beta amplify protective stop-loss
-        // slippage; BTC retains compressed Volatile access via Smart Sizing.
         if !asset.eq_ignore_ascii_case("BTC")
             && token_regime == Some(strategy_logic::market_regime::Regime::Volatile)
         {
@@ -1400,7 +1443,6 @@ impl SpotPanicGuard {
                 "smart_route_alt_volatile_quarantine: {asset} blocked in Volatile token book (strategy `{strategy}`)"
             ));
         }
-        let (spot_regime, vol_tier) = self.asset_regime(asset);
         policy::evaluate_v3_route_admission(
             strategy,
             asset,

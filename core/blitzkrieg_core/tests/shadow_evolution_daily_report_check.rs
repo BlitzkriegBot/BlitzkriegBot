@@ -124,6 +124,7 @@ fn make_trade(strategy: &str, idx: i64, net_usd: Decimal) -> TradeRecord {
         source: "live".to_string(),
         original_fallback_price: None,
         price_source: "gamma".to_string(),
+        fallback_dust_shares: None,
     }
 }
 

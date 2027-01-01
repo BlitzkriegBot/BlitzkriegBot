@@ -723,6 +723,7 @@ mod tests {
             source: source.into(),
             original_fallback_price: None,
             price_source: String::new(),
+            fallback_dust_shares: None,
         }
     }
 

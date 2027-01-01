@@ -153,6 +153,16 @@ impl Core {
                     .as_ref()
                     .map(|e| e.gate_tally(&name))
                     .unwrap_or_default();
+                let entry_budget = self
+                    .engine
+                    .as_ref()
+                    .map(|e| e.entry_budget_usd(&name))
+                    .unwrap_or(effective.size_usd);
+                let effective_size_usd = if effective.size_pct > Decimal::ZERO {
+                    entry_budget
+                } else {
+                    effective.size_usd
+                };
                 let mut row = serde_json::json!({
                     "name": name,
                     "enabled": enabled.contains(&name),
@@ -168,7 +178,7 @@ impl Core {
                         .and_then(|l| l.max_open_notional_usd)
                         .map(dec_json),
                     "sizingSource": if effective.strategy_scoped { "strategy" } else { "global" },
-                    "effectiveSizeUsd": dec_json(effective.size_usd),
+                    "effectiveSizeUsd": dec_json(effective_size_usd),
                     "effectiveMinShares": dec_json(effective.min_shares),
                     "effectiveMaxShares": dec_json(effective.max_shares),
                     "sizeWeight": effective.size_weight.map(dec_json),
@@ -177,12 +187,7 @@ impl Core {
                     // this account commit per entry?" is a number on the panel
                     // rather than a reading of the flags.
                     "effectiveSizePct": dec_json(effective.size_pct),
-                    "entryBudgetUsd": dec_json(
-                        self.engine
-                            .as_ref()
-                            .map(|e| e.entry_budget_usd(&name))
-                            .unwrap_or(effective.size_usd),
-                    ),
+                    "entryBudgetUsd": dec_json(entry_budget),
                     // ── E2-b declared gate exemptions + per-strategy gate counts ──
                     "gateExemptions": declared.gates(),
                     // D-31: the declared `time_left_sec` floor, or null when the

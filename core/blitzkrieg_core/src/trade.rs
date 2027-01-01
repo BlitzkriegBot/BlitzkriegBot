@@ -130,6 +130,14 @@ pub struct TradeRecord {
     /// every pre-#1002 exported line loadable without migration.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub price_source: String,
+    /// Additive (L6): remaining shares priced at the fallback price on an
+    /// `unverifiable_expiry` close (`0` means all shares had real exit fills).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::decimal::opt"
+    )]
+    pub fallback_dust_shares: Option<Decimal>,
 }
 
 impl TradeRecord {
@@ -176,6 +184,7 @@ impl TradeRecord {
             source: c.source.clone(),
             original_fallback_price: c.original_fallback_price,
             price_source: c.price_source.clone(),
+            fallback_dust_shares: (c.source == "fallback").then_some(c.dust_shares),
         }
     }
 }
@@ -249,6 +258,26 @@ mod tests {
         assert_eq!(v["direction"], "up");
         assert_eq!(v["exitReason"], "take_profit");
         assert!(v["netPnlUsd"].as_f64().unwrap() > 1.9);
+        assert!(
+            v.get("fallbackDustShares").is_none(),
+            "non-fallback venue close must omit fallbackDustShares"
+        );
+    }
+
+    #[test]
+    fn fallback_close_exposes_fallback_dust_shares_for_audit() {
+        let mut c = closed();
+        c.source = "fallback".into();
+        c.original_fallback_price = Some(Decimal::ONE);
+        c.dust_shares = Decimal::ZERO;
+        let rec_zero = TradeRecord::from_closed(&c);
+        let v0 = serde_json::to_value(&rec_zero).unwrap();
+        assert_eq!(v0["fallbackDustShares"].as_f64(), Some(0.0));
+
+        c.dust_shares = rust_decimal_macros::dec!(26);
+        let rec_dust = TradeRecord::from_closed(&c);
+        let v26 = serde_json::to_value(&rec_dust).unwrap();
+        assert_eq!(v26["fallbackDustShares"].as_f64(), Some(26.0));
     }
 
     /// The export destination keeps the mode split the JSONL carrier needed,

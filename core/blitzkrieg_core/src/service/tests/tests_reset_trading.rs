@@ -761,6 +761,7 @@ fn boot_db_overlay_heals_legacy_builtin_graveyard_retirements() {
             source: "live".to_string(),
             original_fallback_price: None,
             price_source: "gamma".to_string(),
+            fallback_dust_shares: None,
         })
         .collect();
     let mined_trades: Vec<crate::trade::TradeRecord> = bad_trades

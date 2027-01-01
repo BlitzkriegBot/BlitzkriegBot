@@ -823,6 +823,7 @@ async fn strategy_graveyard_ipc_persists_across_restarts_with_historical_losing_
                 source: "live".to_string(),
                 original_fallback_price: None,
                 price_source: "gamma".to_string(),
+                fallback_dust_shares: None,
             };
             log.append(&rec).expect("seed bleeder trade");
         }
@@ -859,6 +860,7 @@ async fn strategy_graveyard_ipc_persists_across_restarts_with_historical_losing_
                 source: "live".to_string(),
                 original_fallback_price: None,
                 price_source: "gamma".to_string(),
+                fallback_dust_shares: None,
             };
             log.append(&rec).expect("seed degraded trade");
         }

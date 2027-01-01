@@ -516,6 +516,28 @@ fn deep_bid_crash_with_mostly_confirmed_mid_bypasses_wick_guard() {
         Some(ExitReason::StopLoss)
     );
     assert!(verdict.suppressed_stop.is_none());
+
+    // Thin-book crash where a stale ask hangs above entry (entry 0.50, bid 0.15
+    // = -70%, ask 0.55 -> mid 0.35 = -30% vs 50% stop): mid has lost 60% of the
+    // stop budget (>= 50%) and bid is 20 pct-pts past the stop line, so it must
+    // fire StopLoss instead of waiting for $0.01.
+    let st_mid = ExitState::new(dec!(0.50), 0);
+    let stale_ask_crash = book(0.15, 0.55);
+    let verdict2 = decide_exit_verdict(ExitTickInput {
+        entry_price: dec!(0.50),
+        book: Some(&stale_ask_crash),
+        fallback_price: None,
+        time_left_sec: 45,
+        hold_sec: 20,
+        state: &st_mid,
+        now_ms: 20_000,
+        cfg: &cfg,
+    });
+    assert_eq!(
+        verdict2.decision.map(|d| d.reason),
+        Some(ExitReason::StopLoss)
+    );
+    assert!(verdict2.suppressed_stop.is_none());
 }
 
 /// A book with no levels on either side ("the book was swept") has no price

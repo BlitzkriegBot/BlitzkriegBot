@@ -180,7 +180,11 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::VolExpansion,
         ],
-        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_vol_tiers: &[
+            AssetVolTier::DeadCalm,
+            AssetVolTier::Active,
+            AssetVolTier::HighVol,
+        ],
         allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
         max_entry_px: dec!(0.90),
@@ -1133,5 +1137,15 @@ mod tests {
         let offsets =
             ["BTC", "ETH", "sol", "XRP", "DOGE", "bnb", "HYPE"].map(asset_window_stagger_offset_ms);
         assert_eq!(offsets, [0, 250, 500, 750, 125, 375, 625]);
+    }
+
+    #[test]
+    fn hype_bnb_late_anchor_admits_high_vol_tier() {
+        let profile = strategy_route_profile("hype_bnb_late_anchor_5m_maker")
+            .expect("hype_bnb_late_anchor_5m_maker route profile must exist");
+        assert!(
+            profile.allowed_vol_tiers.contains(&AssetVolTier::HighVol),
+            "HYPE/BNB late anchor must allow HighVol tier"
+        );
     }
 }

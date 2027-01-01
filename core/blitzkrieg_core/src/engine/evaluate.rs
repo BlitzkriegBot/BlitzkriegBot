@@ -1621,17 +1621,29 @@ impl Engine {
         {
             let max_stale_ms = self.cfg.max_orderbook_stale_ms;
             let global = self.cfg.scanner.round_duration_sec;
-            // Per-bound-family ctx views, precomputed only when family bindings exist.
+            // Per-bound-family ctx views, precomputed for explicit account/strategy
+            // bindings and intrinsic strategy family tokens (e.g. `*_5m_*` -> 300s).
             let mut family_views: HashMap<i64, (RoundTiming, Vec<crate::model::CryptoMarket>)> =
                 HashMap::new();
-            if !self.strategy_families.is_empty() || !self.account_round_durations.is_empty() {
-                let mut needed: HashSet<i64> = self.strategy_families.values().copied().collect();
-                needed.extend(
-                    self.account_round_durations
-                        .values()
-                        .copied()
-                        .filter(|d| *d > 0),
-                );
+            let mut needed: HashSet<i64> = self.strategy_families.values().copied().collect();
+            needed.extend(
+                self.account_round_durations
+                    .values()
+                    .copied()
+                    .filter(|d| *d > 0),
+            );
+            for s in &self.strategies {
+                if s.enabled
+                    && let Some(f) = Engine::instance_round_family_sec(
+                        &self.account_round_durations,
+                        self.arb_leg_config.as_ref(),
+                        s,
+                    )
+                {
+                    needed.insert(f);
+                }
+            }
+            if !needed.is_empty() {
                 for f in needed {
                     let markets: Vec<crate::model::CryptoMarket> = self
                         .scanner

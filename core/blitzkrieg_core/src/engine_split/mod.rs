@@ -64,6 +64,62 @@ impl ExitOrigin {
     }
 }
 
+/// Unified exit orchestrator priority tiers: lower rank executes first.
+/// Invariant: Risk systemic exits (`P0`/`P1`) ALWAYS preempt Alpha strategy exits (`P2`/`P3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum ExitPriorityTier {
+    /// Hard floor, emergency unwind, kill/freeze, breaker, toxic flow, residual cleanup.
+    P0HardRisk = 0,
+    /// Systemic stop-loss, protective hedge, counter-consensus, drawdown protection.
+    P1SystemicRisk = 1,
+    /// Alpha defensive strategy exit: thesis death, near-expiry unwind.
+    P2AlphaDefensive = 2,
+    /// Alpha profit exit: target take-profit, trailing stop, EV take-profit.
+    P3AlphaProfit = 3,
+}
+
+impl ExitPriorityTier {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::P0HardRisk => "P0_hard_risk",
+            Self::P1SystemicRisk => "P1_systemic_risk",
+            Self::P2AlphaDefensive => "P2_alpha_defensive",
+            Self::P3AlphaProfit => "P3_alpha_profit",
+        }
+    }
+}
+
+/// Maps an exit's `(ExitOrigin, reason_code)` to its orchestrator priority tier.
+/// Guarantee: `RiskSystemicExit` always maps to `P0`/`P1`; `AlphaStrategyExit` always maps to `P2`/`P3`.
+pub fn classify_exit_priority(origin: ExitOrigin, reason_code: &str) -> ExitPriorityTier {
+    let lower = reason_code.to_ascii_lowercase();
+    match origin {
+        ExitOrigin::RiskSystemicExit => {
+            if lower.contains("hard_floor")
+                || lower.contains("emergency")
+                || lower.contains("kill")
+                || lower.contains("freeze")
+                || lower.contains("breaker")
+                || lower.contains("toxic")
+                || lower.contains("residual")
+            {
+                ExitPriorityTier::P0HardRisk
+            } else {
+                ExitPriorityTier::P1SystemicRisk
+            }
+        }
+        ExitOrigin::AlphaStrategyExit => {
+            if lower.contains("thesis") || lower.contains("expiry") || lower.contains("near_expiry")
+            {
+                ExitPriorityTier::P2AlphaDefensive
+            } else {
+                ExitPriorityTier::P3AlphaProfit
+            }
+        }
+    }
+}
+
 /// Output contract of the Alpha Engine for an entry candidate.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlphaEntryDecision {
@@ -395,5 +451,18 @@ mod tests {
         let xjson = serde_json::to_string(&x).unwrap();
         assert_eq!(xjson, "\"risk_systemic_exit\"");
         assert_eq!(serde_json::from_str::<ExitOrigin>(&xjson).unwrap(), x);
+    }
+
+    #[test]
+    fn exit_priority_tier_orders_risk_strictly_ahead_of_alpha() {
+        let p0 = classify_exit_priority(ExitOrigin::RiskSystemicExit, "risk.exit.hard_floor");
+        let p1 = classify_exit_priority(ExitOrigin::RiskSystemicExit, "risk.exit.stop_loss");
+        let p2 = classify_exit_priority(ExitOrigin::AlphaStrategyExit, "alpha.exit.thesis_death");
+        let p3 = classify_exit_priority(ExitOrigin::AlphaStrategyExit, "alpha.exit.take_profit");
+        assert_eq!(p0, ExitPriorityTier::P0HardRisk);
+        assert_eq!(p1, ExitPriorityTier::P1SystemicRisk);
+        assert_eq!(p2, ExitPriorityTier::P2AlphaDefensive);
+        assert_eq!(p3, ExitPriorityTier::P3AlphaProfit);
+        assert!(p0 < p1 && p1 < p2 && p2 < p3);
     }
 }

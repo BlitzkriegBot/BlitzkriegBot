@@ -359,7 +359,25 @@ impl Core {
         }
     }
 
+    /// Sort exit jobs by unified orchestrator priority (`P0/P1 Risk > P2/P3 Alpha`)
+    /// and deduplicate competing exits for the same `position_id`, keeping the
+    /// highest-priority job so an Alpha exit can never preempt a Risk exit.
+    fn prioritize_exit_jobs(mut jobs: Vec<ExitJob>) -> Vec<ExitJob> {
+        jobs.sort_by_key(|job| {
+            crate::engine_split::classify_exit_priority(job.exit_origin, &job.origin_reason_code)
+        });
+        let mut seen_positions: HashSet<String> = HashSet::with_capacity(jobs.len());
+        let mut out = Vec::with_capacity(jobs.len());
+        for job in jobs {
+            if job.position_id.is_empty() || seen_positions.insert(job.position_id.clone()) {
+                out.push(job);
+            }
+        }
+        out
+    }
+
     pub(crate) fn submit_exit_jobs(&mut self, jobs: Vec<ExitJob>, now_ms: i64) {
+        let jobs = Self::prioritize_exit_jobs(jobs);
         for job in jobs {
             self.abort_pending_entry_batches_for_token(&job.token);
             self.cancel_resting_entry_buys_for_exit(&job.account_id, &job.token, now_ms);
@@ -4537,5 +4555,56 @@ mod hedge_exit_tests {
             live_makers.is_empty(),
             "high-prob >= 0.80 hold-to-settlement entries must not post passive profit-hedge makers"
         );
+    }
+
+    #[test]
+    fn prioritize_exit_jobs_orders_risk_ahead_of_alpha_and_dedups_per_position() {
+        let mk_job = |pos_id: &str, origin: crate::engine_split::ExitOrigin, code: &str| ExitJob {
+            position_id: pos_id.to_string(),
+            token: format!("tok_{pos_id}"),
+            strategy: "test_strat".to_string(),
+            asset: "BTC".to_string(),
+            direction: "up".to_string(),
+            reason: ExitReason::StopLoss,
+            internal_key: format!("exit:{pos_id}:{code}"),
+            price: dec!(0.50),
+            use_maker: false,
+            exit_price: None,
+            close_shares: None,
+            exit_origin: origin,
+            origin_reason_code: code.to_string(),
+            account_id: AccountId::from("default"),
+            condition_id: format!("cond_{pos_id}"),
+        };
+
+        let jobs = vec![
+            mk_job(
+                "pos_alpha_tp",
+                crate::engine_split::ExitOrigin::AlphaStrategyExit,
+                "alpha.exit.take_profit",
+            ),
+            mk_job(
+                "pos_dup",
+                crate::engine_split::ExitOrigin::AlphaStrategyExit,
+                "alpha.exit.thesis_death",
+            ),
+            mk_job(
+                "pos_risk_sl",
+                crate::engine_split::ExitOrigin::RiskSystemicExit,
+                "risk.exit.stop_loss",
+            ),
+            mk_job(
+                "pos_dup",
+                crate::engine_split::ExitOrigin::RiskSystemicExit,
+                "risk.exit.hard_floor",
+            ),
+        ];
+
+        let sorted = Core::prioritize_exit_jobs(jobs);
+        assert_eq!(sorted.len(), 3);
+        assert_eq!(sorted[0].position_id, "pos_dup");
+        assert_eq!(sorted[0].origin_reason_code, "risk.exit.hard_floor");
+        assert_eq!(sorted[1].position_id, "pos_risk_sl");
+        assert_eq!(sorted[2].position_id, "pos_alpha_tp");
     }
 }

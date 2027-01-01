@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "api": "1.0",
   "entry": "strategy.lua",
-  "sha256": "7ddfd21e7f873d668d4c954e39d4d627ab19f737e9f083a752d40248efa7df99",
+  "sha256": "953d9e12155d7cb28d48d724f24e6c7ac255c299d2e2ab80b8ac2695d1e0c9ad",
   "author": "BlitzkriegBot",
   "description": "ChopWhipsaw Spot-Reclaim 5m Maker: 0%-fee contrarian Maker on liquid majors entering after ITM spot reclaim (px 0.76-0.90, mad <= 0.020, BS lag >= 0.08, tl 50-250s) with -5 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,

@@ -757,3 +757,87 @@ fn hedge_pending_token_does_not_suppress_non_hedge_on_same_token() {
             .contains(&(DEFAULT_ACCT.to_string(), "tok_up".to_string()))
     );
 }
+
+#[test]
+fn heterogeneous_table_scopes_unbound_account_to_global_family_markets() {
+    struct MarketSpy {
+        name: String,
+        seen_durations: Arc<Mutex<Vec<Vec<i64>>>>,
+    }
+    impl EngineStrategy for MarketSpy {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn on_book(&mut self, _: &str, _: &OrderbookSnapshot, _: i64) {}
+        fn on_round(&mut self, _: i64, _: i64, _: i64) {}
+        fn find_candidates(&mut self, ctx: &StrategyCtx<'_>) -> Vec<TradeSignal> {
+            let durs: Vec<i64> = ctx.markets().iter().map(|m| m.round_duration_sec).collect();
+            self.seen_durations.lock().unwrap().push(durs);
+            Vec::new()
+        }
+    }
+
+    let mut c = cfg();
+    c.scanner.round_duration_sec = 300;
+    let mut e = Engine::new(c);
+    e.set_account_trading(DEFAULT_ACCT, true);
+    e.set_scanner_grids(vec![
+        (String::new(), 300),
+        ("polymarket".into(), 300),
+        ("polymarket".into(), 900),
+        ("polymarket".into(), 3600),
+    ]);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    e.register_scoped_strategy(
+        Box::new(MarketSpy {
+            name: "spy_5m".into(),
+            seen_durations: seen.clone(),
+        }),
+        "test".into(),
+        DEFAULT_ACCT,
+    )
+    .unwrap();
+    for s in &mut e.strategies {
+        if s.strategy.name() == "spy_5m" {
+            s.enabled = true;
+            s.route_admitted = true;
+            s.wait_next_round = false;
+        }
+    }
+
+    let now_ms = 1_795_751_737_000i64;
+    let mk = |asset: &str, dur: i64, slot: i64, up: &str, dn: &str| CryptoMarket {
+        asset: asset.into(),
+        condition_id: format!("cond_{dur}_{asset}"),
+        question_id: format!("q_{dur}_{asset}"),
+        up_token_id: up.into(),
+        down_token_id: dn.into(),
+        up_price: dec!(0.5),
+        down_price: dec!(0.5),
+        expires_at_ms: now_ms + dur * 500,
+        round_slot: slot,
+        round_duration_sec: dur,
+        archive_verdict: false,
+        venue: "polymarket".into(),
+        neg_risk: true,
+        question: format!("{asset} {dur}s"),
+    };
+    e.on_data(DataEvent::RoundMarkets {
+        markets: vec![
+            mk("BTC", 300, 5_985_839, "btc_5m_up", "btc_5m_dn"),
+            mk("ETH", 900, 1_995_279, "eth_15m_up", "eth_15m_dn"),
+            mk("SOL", 3600, 498_819, "sol_1h_up", "sol_1h_dn"),
+        ],
+        now_ms,
+    });
+
+    let _ = e.evaluate(now_ms);
+    let recorded = seen.lock().unwrap();
+    assert_eq!(recorded.len(), 1, "strategy evaluated once");
+    assert_eq!(
+        recorded[0],
+        vec![300],
+        "unbound account on heterogeneous table must only receive global 300s markets"
+    );
+}

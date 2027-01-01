@@ -141,6 +141,7 @@ pub(crate) async fn handle_trades(
                 risk_config,
                 positions,
                 orders,
+                suppressed_stops,
             ) = {
                 let guard = core.lock().await;
                 let log_opt = guard.trade_log_handle();
@@ -187,6 +188,7 @@ pub(crate) async fn handle_trades(
                     })
                     .collect();
                 let fill_model = guard.config().fill_model;
+                let suppressed_stops = guard.positions().suppressed_stop_count();
                 (
                     log_opt,
                     mode,
@@ -197,10 +199,11 @@ pub(crate) async fn handle_trades(
                     risk_config,
                     positions,
                     orders,
+                    suppressed_stops,
                 )
             };
 
-            let (summary, raw_trades) = if let Some(log) = log_opt {
+            let (mut summary, raw_trades) = if let Some(log) = log_opt {
                 let acct_for_summary = account.clone();
                 let log_for_summary = log.clone();
                 let summary_res = tokio::task::spawn_blocking(move || {
@@ -254,6 +257,7 @@ pub(crate) async fn handle_trades(
                 }
             }
             let folded = fold_round_level_stats(&trades);
+            align_summary_to_round_stats(&mut summary, &folded);
             let mut strategy_stats = strategy_stats;
             for row in &mut strategy_stats {
                 let Some(name) = row.get("name").and_then(Value::as_str).map(str::to_string) else {
@@ -297,11 +301,14 @@ pub(crate) async fn handle_trades(
                     "roundLosses": folded.losses,
                     "roundFlat": folded.flat,
                     "roundWinRate": folded.win_rate,
+                    "suppressedStops": suppressed_stops,
                 },
                 "accounts": accounts,
                 "strategyStats": strategy_stats,
                 "riskConfig": risk_config,
                 "positions": positions,
+                "ordersScope": "active_ome_only",
+                "ordersCount": orders.len(),
                 "orders": orders,
                 "tradesCount": trades.len(),
                 "truncated": truncated,
@@ -321,6 +328,29 @@ struct RoundLevelStats {
     flat: u64,
     win_rate: f64,
     by_strategy: std::collections::HashMap<String, (u64, u64, u64)>,
+}
+
+/// D1/A1: align exported top-level `summary.winRate` to round-level win rate
+/// so partial `merge` micro-legs never inflate the headline metric while
+/// preserving the original leg-level rate as `summary.legWinRate`.
+fn align_summary_to_round_stats(summary: &mut Value, folded: &RoundLevelStats) {
+    let Some(obj) = summary.as_object_mut() else {
+        return;
+    };
+    if let Some(leg_wr) = obj.get("winRate").cloned() {
+        obj.insert("legWinRate".to_string(), leg_wr);
+    }
+    obj.insert("roundTrades".to_string(), serde_json::json!(folded.trades));
+    obj.insert("roundWins".to_string(), serde_json::json!(folded.wins));
+    obj.insert("roundLosses".to_string(), serde_json::json!(folded.losses));
+    obj.insert("roundFlat".to_string(), serde_json::json!(folded.flat));
+    obj.insert(
+        "roundWinRate".to_string(),
+        serde_json::json!(folded.win_rate),
+    );
+    if folded.trades > 0 {
+        obj.insert("winRate".to_string(), serde_json::json!(folded.win_rate));
+    }
 }
 
 /// Collapse exported closed-leg rows by `(accountId, strategy, conditionId)`
@@ -419,6 +449,22 @@ mod tests {
             folded.by_strategy.get("mid_reversion_5m_taker"),
             Some(&(1, 2, 0))
         );
+
+        // D1/A1: top-level summary.winRate aligns to round-level win rate and preserves legWinRate.
+        let mut summary = serde_json::json!({
+            "total": 7,
+            "wins": 5,
+            "losses": 2,
+            "winRate": 5.0 / 7.0,
+        });
+        align_summary_to_round_stats(&mut summary, &folded);
+        assert!((summary["winRate"].as_f64().unwrap() - (1.0 / 3.0)).abs() < 1e-9);
+        assert!((summary["legWinRate"].as_f64().unwrap() - (5.0 / 7.0)).abs() < 1e-9);
+        assert_eq!(summary["roundTrades"], 3);
+        assert_eq!(summary["roundWins"], 1);
+        assert_eq!(summary["roundLosses"], 2);
+        assert_eq!(summary["roundFlat"], 0);
+        assert!((summary["roundWinRate"].as_f64().unwrap() - (1.0 / 3.0)).abs() < 1e-9);
     }
 
     #[test]

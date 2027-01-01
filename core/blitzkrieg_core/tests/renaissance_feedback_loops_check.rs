@@ -52,6 +52,7 @@ fn mk_verified_trade(id: &str, strategy: &str, net_pnl: Decimal, exit_time: i64)
         source: "venue".into(),
         price_source: "settlement".into(),
         original_fallback_price: None,
+        fallback_dust_shares: None,
     }
 }
 

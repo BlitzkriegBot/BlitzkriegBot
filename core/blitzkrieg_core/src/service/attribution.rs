@@ -96,6 +96,7 @@ mod tests {
             source: "venue".into(),
             original_fallback_price: None,
             price_source: String::new(),
+            fallback_dust_shares: None,
         }
     }
 

@@ -1105,6 +1105,7 @@ mod tests {
             } else {
                 "gamma".to_string()
             },
+            fallback_dust_shares: None,
         }
     }
 

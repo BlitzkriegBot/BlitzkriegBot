@@ -2057,6 +2057,7 @@ fn strict_ev_admission_small_bankroll_floor_and_account_isolated_bulkhead() {
             source: "venue".into(),
             original_fallback_price: None,
             price_source: String::new(),
+            fallback_dust_shares: None,
         });
     }
     c.recent_verified_trades
@@ -2386,6 +2387,7 @@ fn taker_fee_budget_circuit_breaker_halts_non_exit_taker_upgrades() {
         source: "venue".into(),
         original_fallback_price: None,
         price_source: String::new(),
+        fallback_dust_shares: None,
     };
 
     let mut burning = Vec::new();

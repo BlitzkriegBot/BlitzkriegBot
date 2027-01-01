@@ -1200,12 +1200,15 @@ impl EngineStrategy for NativeTaker5m {
                             let sr5 = sr5_raw * ds;
                             let btc_ok =
                                 asset == "BTC" || btc_sop.is_some_and(|b| b * ds >= btc_align_bps);
-                            if s_signed >= min_reclaim
-                                && s_signed <= max_reclaim
-                                && sr15 >= min_sr15
-                                && sr5 >= min_sr5
-                                && btc_ok
-                            {
+                            if !(s_signed >= min_reclaim && s_signed <= max_reclaim) {
+                                bump(&mut self.rejects, "sop_band");
+                            } else if sr15 < min_sr15 {
+                                bump(&mut self.rejects, "r15");
+                            } else if sr5 < min_sr5 {
+                                bump(&mut self.rejects, "r5");
+                            } else if !btc_ok {
+                                bump(&mut self.rejects, "btc_align");
+                            } else {
                                 let Some(b) = fresh_market_book_summary(ctx, mi, is_up, tok)
                                     .filter(|x| x.fresh)
                                 else {

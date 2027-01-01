@@ -1336,12 +1336,15 @@ impl EngineStrategy for NativeMaker5m {
                         let r15 = r15_raw * ds;
                         let r5 = r5_raw * ds;
                         let btc_ok = asset == "BTC" || btc_sop.is_some_and(|b| b * ds >= btc_align);
-                        if btc_ok
-                            && s_signed >= min_sop * scale
-                            && s_signed <= max_sop * scale
-                            && r15 >= min_r15 * scale
-                            && r5 >= min_r5
-                        {
+                        if !(s_signed >= min_sop * scale && s_signed <= max_sop * scale) {
+                            bump(&mut self.rejects, "sop_band");
+                        } else if !btc_ok {
+                            bump(&mut self.rejects, "btc_align");
+                        } else if r15 < min_r15 * scale {
+                            bump(&mut self.rejects, "r15");
+                        } else if r5 < min_r5 {
+                            bump(&mut self.rejects, "r5");
+                        } else {
                             let Some(b) =
                                 fresh_market_book_summary(ctx, mi, is_up, tok).filter(|x| x.fresh)
                             else {

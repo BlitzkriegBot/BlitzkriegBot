@@ -383,7 +383,7 @@ async fn non_default_account_sizing_replays_on_boot_without_polluting_default() 
         &core,
         &registry,
         &peer,
-        r#"{"jsonrpc":"2.0","id":1,"method":"risk.setSystemic","params":{"accountId":"acct_b","sizePct":"7.5","maxPositions":12,"minShares":"3","maxShares":"80"}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"risk.setSystemic","params":{"accountId":"acct_b","sizePct":"7.5","maxPositions":12,"minShares":"6","maxShares":"80"}}"#.to_string(),
     )
     .await;
     assert!(res.get("error").is_none(), "acct_b write failed: {res}");
@@ -414,7 +414,7 @@ async fn non_default_account_sizing_replays_on_boot_without_polluting_default() 
     );
     assert_eq!(
         c2.config().account_min_shares.get("acct_b").copied(),
-        Some(dec!(3))
+        Some(dec!(6))
     );
     assert_eq!(
         c2.config().account_max_shares.get("acct_b").copied(),
@@ -602,7 +602,7 @@ async fn non_default_account_risk_set_systemic_takes_effect_immediately_on_order
         &core,
         &registry,
         &peer,
-        r#"{"jsonrpc":"2.0","id":1,"method":"risk.setSystemic","params":{"accountId":"default","sizePct":"2","maxPositions":5,"minShares":"1","maxShares":"500"}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":1,"method":"risk.setSystemic","params":{"accountId":"default","sizePct":"2","maxPositions":5,"minShares":"5","maxShares":"500"}}"#.to_string(),
     )
     .await;
     assert!(res_a.get("error").is_none(), "default set failed: {res_a}");
@@ -611,7 +611,7 @@ async fn non_default_account_risk_set_systemic_takes_effect_immediately_on_order
         &core,
         &registry,
         &peer,
-        r#"{"jsonrpc":"2.0","id":2,"method":"risk.setSystemic","params":{"accountId":"acct_b","sizePct":"5","maxPositions":1,"minShares":"1","maxShares":"500"}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"risk.setSystemic","params":{"accountId":"acct_b","sizePct":"5","maxPositions":1,"minShares":"5","maxShares":"500"}}"#.to_string(),
     )
     .await;
     assert!(res_b.get("error").is_none(), "acct_b set failed: {res_b}");

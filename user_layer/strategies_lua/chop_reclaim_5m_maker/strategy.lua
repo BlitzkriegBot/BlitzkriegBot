@@ -450,49 +450,55 @@ function bk_evaluate()
                         local r15 = r15_raw * ds
                         local r5 = r5_raw * ds
                         local btc_ok = (asset == "BTC") or (btc_sop ~= nil and (btc_sop * ds) >= btc_align_bps)
-                        if tok ~= nil
-                            and btc_ok
-                            and s_signed >= req_sop and s_signed <= (max_sop * scale)
-                            and r15 >= req_r15 and r5 >= min_r5
-                        then
-                            local b = bk.book(tok)
-                            if b == nil or b.fresh ~= true then
-                                bump(rej, "book_stale")
+                        if tok ~= nil then
+                            if not (s_signed >= req_sop and s_signed <= (max_sop * scale)) then
+                                bump(rej, "sop_band")
+                            elseif not btc_ok then
+                                bump(rej, "btc_align")
+                            elseif not (r15 >= req_r15) then
+                                bump(rej, "r15")
+                            elseif not (r5 >= min_r5) then
+                                bump(rej, "r5")
                             else
-                                local bb = tonumber(b.best_bid)
-                                local ba = tonumber(b.best_ask)
-                                local ad = tonumber(b.ask_depth) or 0.0
-                                if bb == nil or ba == nil or bb <= 0 or ba <= bb then
+                                local b = bk.book(tok)
+                                if b == nil or b.fresh ~= true then
                                     bump(rej, "book_stale")
-                                elseif (ba - bb) > (max_spread + 1e-9) then
-                                    bump(rej, "spread")
-                                elseif ad < min_ask_depth then
-                                    bump(rej, "depth")
-                                elseif tok_mid_mad(tok, now_ms, 20000) > max_tok_mad then
-                                    bump(rej, "mad")
                                 else
-                                    local qpx = ((ba - bb) >= 0.02 - 1e-9)
-                                        and math.min(bb + 0.01, ba - 0.01)
-                                        or bb
-                                    qpx = math.floor(qpx * 100.0 + 0.5) / 100.0
-                                    if qpx < (ba - 1e-9) and qpx >= (px_min - 1e-9) and qpx <= (px_max + 1e-9) then
-                                        local fp = bs_fair_prob(s_signed, v60, m_tl)
-                                        if (fp - qpx) >= min_bs_edge then
-                                            attempt_cond[cid] = {
-                                                count = (att and att.count or 0) + 1,
-                                                last_ms = now_ms,
-                                            }
-                                            out.entries[#out.entries + 1] = {
-                                                token = tok,
-                                                price = fmt_px(qpx),
-                                                reason = "chop-reclaim-5m-maker",
-                                            }
-                                            break
-                                        else
-                                            bump(rej, "bs_edge")
-                                        end
+                                    local bb = tonumber(b.best_bid)
+                                    local ba = tonumber(b.best_ask)
+                                    local ad = tonumber(b.ask_depth) or 0.0
+                                    if bb == nil or ba == nil or bb <= 0 or ba <= bb then
+                                        bump(rej, "book_stale")
+                                    elseif (ba - bb) > (max_spread + 1e-9) then
+                                        bump(rej, "spread")
+                                    elseif ad < min_ask_depth then
+                                        bump(rej, "depth")
+                                    elseif tok_mid_mad(tok, now_ms, 20000) > max_tok_mad then
+                                        bump(rej, "mad")
                                     else
-                                        bump(rej, "px_band")
+                                        local qpx = ((ba - bb) >= 0.02 - 1e-9)
+                                            and math.min(bb + 0.01, ba - 0.01)
+                                            or bb
+                                        qpx = math.floor(qpx * 100.0 + 0.5) / 100.0
+                                        if qpx < (ba - 1e-9) and qpx >= (px_min - 1e-9) and qpx <= (px_max + 1e-9) then
+                                            local fp = bs_fair_prob(s_signed, v60, m_tl)
+                                            if (fp - qpx) >= min_bs_edge then
+                                                attempt_cond[cid] = {
+                                                    count = (att and att.count or 0) + 1,
+                                                    last_ms = now_ms,
+                                                }
+                                                out.entries[#out.entries + 1] = {
+                                                    token = tok,
+                                                    price = fmt_px(qpx),
+                                                    reason = "chop-reclaim-5m-maker",
+                                                }
+                                                break
+                                            else
+                                                bump(rej, "bs_edge")
+                                            end
+                                        else
+                                            bump(rej, "px_band")
+                                        end
                                     end
                                 end
                             end

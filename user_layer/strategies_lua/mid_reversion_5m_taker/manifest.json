@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "a294fe87cd616364e5c082bb64ed8ec72cf8bb4e9ceaed8c0ecb77ddc4b97fd7",
   "author": "BlitzkriegBot",
-  "description": "ChopWhipsaw & CalmRange Spot-Reclaim 5m Taker: enters reclaimed conviction band (px 0.76-0.90, mad <= 0.016, net BS edge >= 0.03) after underlying :RAW spot reclaims positive strike territory with -5 bps strike-anchored thesis-death exit.",
+  "description": "ChopWhipsaw & CalmRange Spot-Reclaim 5m Taker: enters reclaimed conviction band (px 0.76-0.90, sop 10-60 bps, r15 >= 5.0 bps, r5 >= 2.0 bps, vol60 <= 80 bps, mad <= 0.030, net BS edge >= 0.06) after underlying :RAW spot reclaims positive strike territory with -5 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -40,31 +40,31 @@
     },
     "min_reclaim_open_bps": {
       "type": "decimal",
-      "default": "5.5",
+      "default": "10.0",
       "min": "-5.0",
       "max": "20.0"
     },
     "max_reclaim_open_bps": {
       "type": "decimal",
-      "default": "32.0",
+      "default": "60.0",
       "min": "10.0",
       "max": "80.0"
     },
     "min_spot_ret15_bps": {
       "type": "decimal",
-      "default": "8.0",
+      "default": "5.0",
       "min": "1.0",
       "max": "30.0"
     },
     "min_spot_ret5_bps": {
       "type": "decimal",
-      "default": "3.0",
+      "default": "2.0",
       "min": "0.0",
       "max": "20.0"
     },
     "min_bs_edge": {
       "type": "decimal",
-      "default": "0.03",
+      "default": "0.06",
       "min": "0.02",
       "max": "0.30"
     },
@@ -76,7 +76,7 @@
     },
     "max_vol60_bps": {
       "type": "decimal",
-      "default": "45.0",
+      "default": "80.0",
       "min": "10.0",
       "max": "200.0"
     },
@@ -140,7 +140,7 @@
     },
     "max_tok_mad": {
       "type": "decimal",
-      "default": "0.016",
+      "default": "0.030",
       "min": "0.005",
       "max": "10.0"
     }

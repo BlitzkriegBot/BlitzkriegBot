@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "7ddfd21e7f873d668d4c954e39d4d627ab19f737e9f083a752d40248efa7df99",
   "author": "BlitzkriegBot",
-  "description": "ChopWhipsaw Spot-Reclaim 5m Maker: 0%-fee contrarian Maker on liquid majors entering after ITM spot reclaim (px 0.76-0.90, mad <= 0.020, BS lag >= 0.08, tl 50-250s) with -5 bps strike-anchored thesis-death exit.",
+  "description": "ChopWhipsaw Spot-Reclaim 5m Maker: 0%-fee contrarian Maker on liquid majors entering after ITM spot reclaim (px 0.68-0.90, sop 4-60 bps, r15 >= 5.0 bps, r5 >= 2.5 bps, mad <= 0.030, BS lag >= 0.08, tl 50-250s) with -5 bps strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": true,
   "gate_exemptions": {
@@ -38,7 +38,7 @@
     },
     "max_sop": {
       "type": "decimal",
-      "default": "32.0",
+      "default": "60.0",
       "min": "8.0",
       "max": "80.0"
     },
@@ -56,13 +56,13 @@
     },
     "min_r15": {
       "type": "decimal",
-      "default": "5.5",
+      "default": "5.0",
       "min": "2.0",
       "max": "30.0"
     },
     "min_r5": {
       "type": "decimal",
-      "default": "3.5",
+      "default": "2.5",
       "min": "0.0",
       "max": "20.0"
     },
@@ -74,7 +74,7 @@
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.76",
+      "default": "0.68",
       "min": "0.25",
       "max": "0.90"
     },
@@ -122,7 +122,7 @@
     },
     "max_tok_mad": {
       "type": "decimal",
-      "default": "0.020",
+      "default": "0.030",
       "min": "0.005",
       "max": "10.0"
     }

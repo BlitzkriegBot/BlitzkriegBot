@@ -848,9 +848,36 @@ impl Engine {
         self.account_round_durations = durations;
     }
 
+    /// Infer a strategy's intrinsic round duration family from an explicit
+    /// duration token in its name (e.g. `*_5m_*` -> 300s, `*_15m_*` -> 900s,
+    /// `*_1h_*` -> 3600s, `*_4h_*` -> 14400s). Generic/unbound strategies
+    /// without a duration token return `None` and keep whole-table dispatch.
+    pub(crate) fn inferred_strategy_round_family_sec(name: &str) -> Option<i64> {
+        for tok in name.split(['_', '-']) {
+            if tok.eq_ignore_ascii_case("5m") {
+                return Some(300);
+            }
+            if tok.eq_ignore_ascii_case("15m") {
+                return Some(900);
+            }
+            if tok.eq_ignore_ascii_case("1h") {
+                return Some(3_600);
+            }
+            if tok.eq_ignore_ascii_case("4h") {
+                return Some(14_400);
+            }
+            if tok.eq_ignore_ascii_case("daily") || tok.eq_ignore_ascii_case("1d") {
+                return Some(86_400);
+            }
+        }
+        None
+    }
+
     /// The family an instance should trade: the account's explicit duration
     /// anchor outranks the optional `STRATEGY_<NAME>_ROUND_DURATION_SEC`
-    /// binding. `None` keeps the historic unbound whole-table dispatch.
+    /// binding, which in turn outranks an intrinsic duration token in the
+    /// strategy name (`*_5m_*`, `*_15m_*`, etc.). `None` keeps the historic
+    /// unbound whole-table dispatch.
     /// Takes the map by field (not `&self`) so evaluate can look it up
     /// while mutably iterating `strategies` — a method on `self` would
     /// collide with that borrow.
@@ -871,6 +898,7 @@ impl Engine {
             .copied()
             .filter(|d| *d > 0)
             .or(s.round_family_sec)
+            .or_else(|| Self::inferred_strategy_round_family_sec(s.strategy.name()))
     }
 
     /// Live cross-venue spread snapshot for `arb.status`: for each configured

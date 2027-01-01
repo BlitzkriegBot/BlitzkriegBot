@@ -558,6 +558,9 @@ impl Core {
             {
                 acc.placed = acc.placed.saturating_sub(1);
             }
+            if o.internal_key.starts_with("exit-sdare:") {
+                self.sdare_note_exit_reject(o.account_id.as_str(), &o.token_id, &e.message, now_ms);
+            }
             self.note_venue_rejection(
                 &o.internal_key,
                 o.strategy.clone(),
@@ -1394,7 +1397,22 @@ impl Core {
                             // SAME family.
                             round_duration_sec: eff_sec,
                         };
-                        self.positions.open(p, now_ms).id
+                        let asset = p.asset.clone();
+                        let entry_px = p.entry_price;
+                        let id = self.positions.open(p, now_ms).id;
+                        let spot_px = self.fair_value_engine.latest_spot_price(&asset);
+                        let regime = self.spot_panic_guard.level().as_str();
+                        let thesis = self.capture_entry_thesis_for_token(
+                            &d.token_id,
+                            entry_px,
+                            spot_px,
+                            None,
+                            regime,
+                            None,
+                            now_ms,
+                        );
+                        self.positions.attach_entry_thesis(&id, thesis);
+                        id
                     }
                 };
                 // Accrue the basis, the fee and the role from the actual fill.
@@ -1465,6 +1483,15 @@ impl Core {
                             d.role,
                             maker_rebate_usd,
                         );
+                        if d.delta > Decimal::ZERO
+                            && self
+                                .ome
+                                .get(&d.order_id)
+                                .is_some_and(|o| o.internal_key.starts_with("exit-sdare:"))
+                        {
+                            let remaining = left.unwrap_or(Decimal::ZERO).max(Decimal::ZERO);
+                            self.sdare_note_exit_fill(d.account_id.as_str(), &id, remaining);
+                        }
                         // A reversal that is already accounted for on a CLOSED
                         // trade has nothing open to accrue onto; the cash is
                         // refunded but the realized record stands. Say so — a

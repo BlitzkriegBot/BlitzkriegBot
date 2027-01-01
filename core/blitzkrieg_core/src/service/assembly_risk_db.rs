@@ -154,7 +154,8 @@ impl Core {
             RUNTIME_ENTRY_MAKER_TIMEOUT_MS_SETTING, RUNTIME_MAX_ORDERBOOK_STALE_MS_SETTING,
             RUNTIME_MAX_SLIPPAGE_SETTING, RUNTIME_RECONCILE_DRIFT_PCT_SETTING,
             RUNTIME_RECONCILE_DRIFT_USD_SETTING, RUNTIME_RECONCILE_INTERVAL_SECS_SETTING,
-            SIZE_PCT_SETTING, STRATEGIES_SETTING, TRADING_ASSETS_SETTING, TRADING_WINDOWS_SETTING,
+            SDARE_CONFIG_SETTING, SIZE_PCT_SETTING, STRATEGIES_SETTING, TRADING_ASSETS_SETTING,
+            TRADING_WINDOWS_SETTING,
         };
         let settings = db
             .load_settings()
@@ -309,6 +310,33 @@ impl Core {
                     }
                 }
                 self.sync_all_shadow_execution_friction();
+            }
+            if let Some(raw) = keys.get(SDARE_CONFIG_SETTING) {
+                match serde_json::from_str::<crate::risk::adaptive_engine::SdarePersistedConfig>(
+                    raw,
+                ) {
+                    Ok(cfg) => match cfg.validate() {
+                        Ok(()) => {
+                            self.account_sdare.insert(
+                                account_id_owned.clone(),
+                                crate::risk::adaptive_engine::AccountSdareState::from_persisted(
+                                    cfg,
+                                ),
+                            );
+                            self.sync_default_sdare_mirrors(&account_id_owned);
+                        }
+                        Err(reason) => tracing::warn!(
+                            account = %account_id_owned,
+                            reason = %reason,
+                            "db overlay: ignoring invalid SDARE config"
+                        ),
+                    },
+                    Err(e) => tracing::warn!(
+                        account = %account_id_owned,
+                        error = %e,
+                        "db overlay: ignoring malformed SDARE config json"
+                    ),
+                }
             }
             if let Some(raw) = keys.get(TRADING_WINDOWS_SETTING) {
                 match serde_json::from_str::<crate::risk::trading_window::AccountTradingWindows>(

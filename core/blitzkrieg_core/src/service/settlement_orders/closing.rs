@@ -137,6 +137,7 @@ impl Core {
         // reported here (not only on the next tick) so the freeze and the loss
         // land in the same audit window.
         self.emit_daily_trip();
+        self.sdare_on_position_closed(closed, now_ms);
         self.record_shadow_live_close(closed, now_ms);
     }
 

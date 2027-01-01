@@ -152,6 +152,86 @@ pub struct RiskProfileUpdate {
     pub profile: EffectiveRiskProfile,
 }
 
+/// Optional patch for `AdaptiveProfitConfig` in `risk.setSdare`.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SdareAdaptiveProfitPatch {
+    #[serde(default, with = "crate::decimal::opt")]
+    pub min_activation_mfe_pct: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub base_giveback_ratio: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub tight_giveback_ratio: Option<Decimal>,
+    #[serde(default)]
+    pub expiry_compression_sec: Option<i64>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub thin_liquidity_ratio: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub partial_reduce_fraction: Option<Decimal>,
+    #[serde(default)]
+    pub decision_ttl_ms: Option<i64>,
+}
+
+/// Optional patch for `ThesisDeathConfig` in `risk.setSdare`.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SdareThesisDeathPatch {
+    #[serde(default, with = "crate::decimal::opt")]
+    pub min_entry_obi: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub obi_collapse_threshold: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub spot_reversal_bps: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub liquidity_collapse_ratio: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub spread_widening_mult: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub max_price_impact_ratio: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub weakening_threshold: Option<Decimal>,
+    #[serde(default, with = "crate::decimal::opt")]
+    pub dead_threshold: Option<Decimal>,
+    #[serde(default)]
+    pub decision_ttl_ms: Option<i64>,
+}
+
+/// Params of `risk.setSdare`: per-account SDARE control mode & threshold update.
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetSdareParams {
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub control_mode: Option<crate::risk::hard_kernel::AdaptiveControlMode>,
+    #[serde(default)]
+    pub adaptive_profit: Option<SdareAdaptiveProfitPatch>,
+    #[serde(default)]
+    pub thesis_death: Option<SdareThesisDeathPatch>,
+    #[serde(default)]
+    pub reset_defaults: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// Audited receipt returned by `risk.setSdare`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSdareResult {
+    pub account_id: String,
+    pub previous_mode: crate::risk::hard_kernel::AdaptiveControlMode,
+    pub control_mode: crate::risk::hard_kernel::AdaptiveControlMode,
+    pub cancelled_exit_orders: usize,
+    pub persisted: bool,
+    pub persistence: &'static str,
+    pub effect: &'static str,
+    pub at_ms: i64,
+    pub actor: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub sdare: crate::risk::adaptive_engine::SdareStatusView,
+}
+
 /// #277: per-account persistence durability status exposed by `risk.limits`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

@@ -32,6 +32,8 @@ pub mod method {
     pub const RISK_SET_EXIT: &str = "risk.setExit";
     /// Atomic single-RPC risk profile update (systemic + exit + policy).
     pub const RISK_SET_PROFILE: &str = "risk.setProfile";
+    /// Per-account SDARE adaptive risk control mode and threshold configuration.
+    pub const RISK_SET_SDARE: &str = "risk.setSdare";
     pub const RISK_TRADING_WINDOWS_GET: &str = "risk.tradingWindows.get";
     pub const RISK_TRADING_WINDOWS_SET: &str = "risk.tradingWindows.set";
     /// Unified Soul Baseline version, cold-start status, and deterministic risk-parameter fingerprint.

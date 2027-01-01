@@ -650,12 +650,18 @@ async fn handle_line(
             handlers::system::handle_system(method, core, peer, update_state, session, params).await
         }
         method::RISK_LIMITS => {
+            let unfiltered = params
+                .get("accountId")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none();
             let now = now_ms();
-            if let Some(cached) = session.read_cache.get(CacheSlot::RiskLimits, now) {
+            if unfiltered && let Some(cached) = session.read_cache.get(CacheSlot::RiskLimits, now) {
                 Ok(cached)
             } else {
                 let r = handlers::risk::handle_risk(method, core, peer, params).await;
-                if let Ok(ref v) = r {
+                if unfiltered && let Ok(ref v) = r {
                     session
                         .read_cache
                         .put(CacheSlot::RiskLimits, now, v.clone());
@@ -682,6 +688,7 @@ async fn handle_line(
         method::RISK_SET_SYSTEMIC => handlers::risk::handle_risk(method, core, peer, params).await,
         method::RISK_SET_EXIT => handlers::risk::handle_risk(method, core, peer, params).await,
         method::RISK_SET_PROFILE => handlers::risk::handle_risk(method, core, peer, params).await,
+        method::RISK_SET_SDARE => handlers::risk::handle_risk(method, core, peer, params).await,
         method::RISK_TRADING_WINDOWS_GET => {
             handlers::risk::handle_risk(method, core, peer, params).await
         }

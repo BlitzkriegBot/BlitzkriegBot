@@ -1332,34 +1332,33 @@ impl Core {
         // run once per mirrored book and the Copy result is passed by value.
         // #462: the timestamp is the book's own RECEIVED time (see the marks
         // closure above) — the ladder must not re-arm a stale quote.
-        let book_fn = |token: &str| {
-            self.books
-                .get(token)
-                .map(|b| crate::exit_policy::BookView::from_book(b, b.received_ms))
-        };
-        if all_hold {
-            self.positions.valuate_dirty_tokens(
-                &book_fn,
-                now_ms,
-                &self.fast_path.fast_dirty_tokens,
-            );
-        } else if !self.config.replay_scheduling || self.config.backtest_fast {
-            // Legacy spelling (live kernels and plain --backtest-fast without
-            // all-hold): the base's every-tick valuate, unchanged.
-            //
-            // Issue #390 (replay scheduling): this pass is MERGED into the
-            // gated ladder below — its state update there runs at the 2×
-            // backfill rate (the base advances the counter ratchet twice per
-            // tick: once here, once in the ladder), and the mark-only refresh
-            // above carries `current_price`/`prev_price`/`last_book_ts`.
-            // Running the full valuate too would double the ratchet again on
-            // run ticks and is pure idempotent re-observation on skip ticks.
-            self.positions.valuate(&book_fn, now_ms);
+        {
+            let valuate_book_fn = |token: &str| {
+                self.books
+                    .get(token)
+                    .map(|b| crate::exit_policy::BookView::from_book(b, b.received_ms))
+            };
+            if all_hold {
+                self.positions.valuate_dirty_tokens(
+                    &valuate_book_fn,
+                    now_ms,
+                    &self.fast_path.fast_dirty_tokens,
+                );
+            } else if !self.config.replay_scheduling || self.config.backtest_fast {
+                self.positions.valuate(&valuate_book_fn, now_ms);
+            }
         }
         let intents = sell_intents;
 
         let mut jobs: Vec<ExitJob> = Vec::new();
         let mut has_job: HashSet<String> = HashSet::new();
+        let sdare_jobs = self.sdare_evaluate_open_positions(&mut has_job, now_ms);
+        jobs.extend(sdare_jobs);
+        let book_fn = |token: &str| {
+            self.books
+                .get(token)
+                .map(|b| crate::exit_policy::BookView::from_book(b, b.received_ms))
+        };
 
         // Unified single-source-of-truth exit path for hold-to-settlement
         // strategies across BOTH dry and live modes (zero mode divergence):
@@ -1448,6 +1447,11 @@ impl Core {
                 else {
                     continue;
                 };
+                if self.sdare_is_governing_routine_exits(pos.account_id.as_str())
+                    && req.reason != ExitReason::ForceExit
+                {
+                    continue;
+                }
                 let mut partial_naked_cap: Option<Decimal> = None;
                 if holds_settlement(&pos) {
                     if pos.strategy.starts_with("pair_") {
@@ -1552,6 +1556,7 @@ impl Core {
                 let open_snapshot = self.positions.open_positions().to_vec();
                 for pos in &open_snapshot {
                     if has_job.contains(&pos.id)
+                        || self.sdare_is_governing_routine_exits(pos.account_id.as_str())
                         || pos.shares <= Decimal::ZERO
                         || pos.entry_price <= Decimal::ZERO
                         || crate::position::is_hedge_strategy(&pos.strategy)
@@ -1639,6 +1644,7 @@ impl Core {
                 };
                 for pos in &open_snapshot {
                     if has_job.contains(&pos.id)
+                        || self.sdare_is_governing_routine_exits(pos.account_id.as_str())
                         || pos.shares <= Decimal::ZERO
                         || pos.entry_price <= Decimal::ZERO
                         || crate::position::is_hedge_strategy(&pos.strategy)
@@ -1824,6 +1830,7 @@ impl Core {
                             && j.close_shares.is_some()
                     });
                 if has_full_job
+                    || self.sdare_is_governing_routine_exits(pos.account_id.as_str())
                     || pos.shares <= Decimal::ZERO
                     || pos.entry_price <= Decimal::ZERO
                     || crate::position::is_hedge_strategy(&pos.strategy)

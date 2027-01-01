@@ -1516,6 +1516,23 @@ impl Core {
                 } else {
                     format!("{:?}", req.reason)
                 };
+                let (exit_origin, origin_reason_code) = match req.reason {
+                    ExitReason::TakeProfit
+                    | ExitReason::TrailingStop
+                    | ExitReason::RatchetFloor
+                    | ExitReason::BreakevenLock
+                    | ExitReason::StaleProfit
+                    | ExitReason::StagnantProfit
+                    | ExitReason::ThesisDeathExit
+                    | ExitReason::TimeExit => (
+                        crate::engine_split::ExitOrigin::AlphaStrategyExit,
+                        format!("alpha.exit.ladder.{reason_tag}"),
+                    ),
+                    _ => (
+                        crate::engine_split::ExitOrigin::RiskSystemicExit,
+                        format!("risk.exit.ladder.{reason_tag}"),
+                    ),
+                };
                 has_job.insert(pos.id.clone());
                 jobs.push(ExitJob {
                     position_id: pos.id.clone(),
@@ -1542,6 +1559,8 @@ impl Core {
                         (None, Some(b)) => Some(b),
                         (None, None) => None,
                     },
+                    exit_origin,
+                    origin_reason_code,
                 });
             }
 
@@ -1621,6 +1640,8 @@ impl Core {
                         direction: pos.direction.as_str().to_string(),
                         account_id: pos.account_id.clone(),
                         close_shares: partial_naked_cap,
+                        exit_origin: crate::engine_split::ExitOrigin::RiskSystemicExit,
+                        origin_reason_code: "risk.exit.counter_consensus_stop".to_string(),
                     });
                 }
             }
@@ -1801,6 +1822,8 @@ impl Core {
                         direction: pos.direction.as_str().to_string(),
                         account_id: pos.account_id.clone(),
                         close_shares: partial_naked_cap,
+                        exit_origin: crate::engine_split::ExitOrigin::RiskSystemicExit,
+                        origin_reason_code: "risk.exit.spot_confirmed_wide_stop".to_string(),
                     });
                 }
             }
@@ -1969,6 +1992,8 @@ impl Core {
                     direction: pos.direction.as_str().to_string(),
                     account_id: pos.account_id.clone(),
                     close_shares: partial_naked_cap,
+                    exit_origin: crate::engine_split::ExitOrigin::AlphaStrategyExit,
+                    origin_reason_code: format!("alpha.exit.{tag}"),
                 });
             }
         }
@@ -2066,6 +2091,8 @@ impl Core {
                     // position's own account.
                     account_id: pos.account_id.clone(),
                     close_shares: None,
+                    exit_origin: crate::engine_split::ExitOrigin::RiskSystemicExit,
+                    origin_reason_code: "risk.exit.residual_backstop".to_string(),
                 });
             }
         }

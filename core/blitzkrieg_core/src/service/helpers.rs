@@ -114,6 +114,10 @@ pub(super) struct CoreStats {
     pub(super) funnel: AdmissionFunnelStats,
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 /// Read-only entry admission and resting-maker lifecycle counters inside [`CoreStats`].
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,6 +126,14 @@ pub(super) struct AdmissionFunnelStats {
     pub(super) rejected_stage1_preflight: u64,
     pub(super) rejected_stage2_account_venue: u64,
     pub(super) rejected_stage3_risk_route: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub(super) rejected_stage3_alpha_route: u64,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub(super) rejected_stage3_risk_engine: u64,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) alpha_reject_by_code: std::collections::BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(super) risk_reject_by_code: std::collections::BTreeMap<String, u64>,
     pub(super) rejected_stage4_liquidity: u64,
     pub(super) rejected_stage5_submit: u64,
     pub(super) entry_replayed: u64,
@@ -134,6 +146,26 @@ pub(super) struct AdmissionFunnelStats {
     pub(super) maker_cancel_quote_fade: u64,
     #[serde(skip)]
     pub(super) funnel_summary_ticks: u64,
+}
+
+impl AdmissionFunnelStats {
+    pub(super) fn record_stage3_rejection(
+        &mut self,
+        origin: crate::engine_split::EngineOrigin,
+        code: String,
+    ) {
+        self.rejected_stage3_risk_route += 1;
+        match origin {
+            crate::engine_split::EngineOrigin::AlphaEngine => {
+                self.rejected_stage3_alpha_route += 1;
+                *self.alpha_reject_by_code.entry(code).or_insert(0) += 1;
+            }
+            crate::engine_split::EngineOrigin::RiskEngine => {
+                self.rejected_stage3_risk_engine += 1;
+                *self.risk_reject_by_code.entry(code).or_insert(0) += 1;
+            }
+        }
+    }
 }
 
 /// Per-account decision & rejection counters inside [`CoreStats`].

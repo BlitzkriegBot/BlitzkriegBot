@@ -416,14 +416,18 @@ impl Core {
             Ok(v) => v,
             Err(e) => {
                 if track_entry {
-                    self.stats.funnel.rejected_stage3_risk_route += 1;
+                    let (origin, code) = crate::engine_split::classify_stage3_rejection(&e.message);
+                    self.stats.funnel.record_stage3_rejection(origin, code);
                 }
                 return Err(e);
             }
         };
         if let Err(e) = self.check_taker_buy_share_amplification(&ctx, &req) {
             if track_entry {
-                self.stats.funnel.rejected_stage3_risk_route += 1;
+                self.stats.funnel.record_stage3_rejection(
+                    crate::engine_split::EngineOrigin::RiskEngine,
+                    "risk.share_amplification".to_string(),
+                );
             }
             return Err(e);
         }

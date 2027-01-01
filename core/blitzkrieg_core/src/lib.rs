@@ -76,6 +76,7 @@ pub use blitzkrieg_market_api::decimal;
 /// 2026-11-14).
 pub mod cockpit;
 pub mod engine;
+pub mod engine_split;
 /// #363: the account-isolated execution policy rule engine. Strategy emits
 /// signals; THIS module decides whether an entry may place and with what
 /// budget, per account, under the operator's `execution_policy.toml`.

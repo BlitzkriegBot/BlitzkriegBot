@@ -43,6 +43,8 @@ pub(crate) struct ExitJob {
     /// position, every path's historical behavior). A ladder step's
     /// tranche rides here from the `ExitRequest`.
     pub(crate) close_shares: Option<Decimal>,
+    pub(crate) exit_origin: crate::engine_split::ExitOrigin,
+    pub(crate) origin_reason_code: String,
 }
 
 /// Minimum remaining time before binary round expiry required before placing or
@@ -311,6 +313,8 @@ impl Core {
                 // position's own account.
                 account_id: pos.account_id.clone(),
                 close_shares: strategy_close_shares,
+                exit_origin: crate::engine_split::ExitOrigin::AlphaStrategyExit,
+                origin_reason_code: format!("alpha.exit.strategy.{tag}"),
             });
         }
 
@@ -803,6 +807,8 @@ impl Core {
                 .map(|b| b.marketable_depth(Side::Sell, price))
                 .unwrap_or(Decimal::ZERO);
             let audit_venue = self.execution_venue_of(job.account_id.as_str(), &job.token);
+            let audit_exit_origin = job.exit_origin;
+            let audit_origin_reason_code = job.origin_reason_code.clone();
             let order = OrderRequest {
                 token_id: job.token.clone(),
                 condition_id: job.condition_id,
@@ -863,6 +869,8 @@ impl Core {
                         audit_correlation_id: None,
                         decision_priority: None,
                         exit_risk_state: None,
+                        exit_origin: Some(audit_exit_origin),
+                        origin_reason_code: Some(audit_origin_reason_code),
                     });
                 }
                 Err(e) => {
@@ -906,6 +914,8 @@ impl Core {
                             audit_correlation_id: None,
                             decision_priority: None,
                             exit_risk_state: None,
+                            exit_origin: Some(audit_exit_origin),
+                            origin_reason_code: Some(audit_origin_reason_code),
                         });
                     self.emit_error(e);
                 }
@@ -2330,6 +2340,8 @@ mod hedge_exit_tests {
             direction: "up".into(),
             account_id: crate::model::default_account_id(),
             close_shares: None,
+            exit_origin: crate::engine_split::ExitOrigin::RiskSystemicExit,
+            origin_reason_code: "risk.exit.stop_loss".into(),
         }
     }
 

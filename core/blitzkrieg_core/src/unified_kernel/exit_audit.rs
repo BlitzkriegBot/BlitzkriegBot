@@ -101,6 +101,12 @@ pub struct ExitAuditRecord {
     /// Optional explicit P0-3 `ExitRiskState` (`exit_pending`, `partially_exiting`, `exit_blocked`, `reconciliation_required`, `exit_completed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_risk_state: Option<String>,
+    /// Distinguishes Alpha strategy exits from Risk Engine systemic exits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_origin: Option<crate::engine_split::ExitOrigin>,
+    /// Structured origin reason code (e.g. `alpha.exit.take_profit`, `risk.exit.hard_floor`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_reason_code: Option<String>,
 }
 
 /// Durable exit audit sink routing writes through `crate::store::audit_journal`
@@ -183,6 +189,8 @@ impl ExitAuditLogger {
             audit_correlation_id = ?rec.audit_correlation_id,
             decision_priority = ?rec.decision_priority,
             exit_risk_state = ?rec.exit_risk_state,
+            exit_origin = ?rec.exit_origin,
+            origin_reason_code = ?rec.origin_reason_code,
             "exit_audit_event"
         );
         if let Some(path) = &self.path {
@@ -273,6 +281,8 @@ mod tests {
                 audit_correlation_id: None,
                 decision_priority: None,
                 exit_risk_state: None,
+                exit_origin: None,
+                origin_reason_code: None,
             });
         }
 
@@ -340,11 +350,15 @@ mod tests {
         assert_eq!(rec.audit_correlation_id, None);
         assert_eq!(rec.decision_priority, None);
         assert_eq!(rec.exit_risk_state, None);
+        assert_eq!(rec.exit_origin, None);
+        assert_eq!(rec.origin_reason_code, None);
 
         rec.decision_id = Some("dec-sdare-001".into());
         rec.audit_correlation_id = Some("corr-sdare-001".into());
         rec.decision_priority = Some("p1_mandatory_exit".into());
         rec.exit_risk_state = Some("partially_exiting".into());
+        rec.exit_origin = Some(crate::engine_split::ExitOrigin::RiskSystemicExit);
+        rec.origin_reason_code = Some("risk.exit.hard_floor".into());
 
         let encoded = serde_json::to_string(&rec).expect("serialize correlated record");
         let decoded: ExitAuditRecord =

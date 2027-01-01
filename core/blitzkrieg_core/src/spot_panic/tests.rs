@@ -976,10 +976,10 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     let normal_high_micro_pool = g.smart_route_target_pool(t0 + 92_000);
     assert!(normal_high_micro_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(normal_high_micro_pool.contains(&"mined_panic_flight_winner_g1_1"));
-    assert!(normal_high_micro_pool.contains(&"mid_band_impulse_5m_taker"));
+    assert!(!normal_high_micro_pool.contains(&"mid_band_impulse_5m_taker"));
     assert!(normal_high_micro_pool.contains(&"btc_vol_breakout_5m_taker"));
-    assert!(normal_high_micro_pool.contains(&"thin_book_spread_5m_maker"));
-    assert!(normal_high_micro_pool.contains(&"mid_reversion_5m_taker"));
+    assert!(!normal_high_micro_pool.contains(&"thin_book_spread_5m_maker"));
+    assert!(!normal_high_micro_pool.contains(&"mid_reversion_5m_taker"));
 
     // 60s hysteresis: refresh at t0+180s (still 32 bps range -> holds until t0+240s);
     // at t0+215s the 3m range drops to ~10 bps (Calm), yet High-Vol holds inside 60s
@@ -992,7 +992,7 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert!(!g.take_micro_vol_tier_changed());
     let hold_pool = g.smart_route_target_pool(t_cool);
     assert!(hold_pool.contains(&"elevated_vol_breakout_maker"));
-    assert!(hold_pool.contains(&"thin_book_spread_5m_maker"));
+    assert!(!hold_pool.contains(&"thin_book_spread_5m_maker"));
     let t_recovered = t0 + 245_000;
     g.on_spot("BTC", dec!(60192), t_recovered);
     g.tick(t_recovered);
@@ -1742,8 +1742,8 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
     assert!(gated_pool.contains(&"elevated_mid_surge_5m_maker"));
     assert!(gated_pool.contains(&"mined_panic_flight_winner_g1_1"));
     assert!(gated_pool.contains(&"volatile_shock_fade_5m_maker"));
-    assert!(gated_pool.contains(&"late_lockin_5m_taker"));
-    assert!(gated_pool.contains(&"btc_lead_alt_catchup_5m_taker"));
+    assert!(!gated_pool.contains(&"late_lockin_5m_taker"));
+    assert!(!gated_pool.contains(&"btc_lead_alt_catchup_5m_taker"));
     assert_eq!(g.effective_same_direction_cap("BTC", 4), 3);
     assert_eq!(g.effective_same_direction_cap("BTC", 2), 2);
 
@@ -1872,4 +1872,38 @@ fn resolved_tail_and_expiring_tokens_do_not_drop_confidence_to_unsure() {
     g2.tick(t1 + 1_500);
     assert_eq!(g2.level(), SpotPanicLevel::Normal);
     assert!(g2.confidence_index(t1 + 1_500) >= 60);
+}
+
+#[test]
+fn v3_admission_prunes_xrp_and_quarantines_non_btc_in_volatile_books() {
+    let g = SpotPanicGuard::default();
+    assert!(
+        g.blocks_smart_route_v3_admission(
+            "XRP",
+            "btc_vol_breakout_5m_taker",
+            Some(strategy_logic::market_regime::Regime::Range),
+        )
+        .is_some(),
+        "XRP must be pruned under Smart Routing v3"
+    );
+    for asset in ["ETH", "SOL", "DOGE", "HYPE", "BNB"] {
+        assert!(
+            g.blocks_smart_route_v3_admission(
+                asset,
+                "btc_vol_breakout_5m_taker",
+                Some(strategy_logic::market_regime::Regime::Volatile),
+            )
+            .is_some(),
+            "non-BTC asset {asset} must be quarantined in Volatile token books"
+        );
+    }
+    assert!(
+        g.blocks_smart_route_v3_admission(
+            "BTC",
+            "btc_vol_breakout_5m_taker",
+            Some(strategy_logic::market_regime::Regime::Volatile),
+        )
+        .is_none(),
+        "BTC remains admitted in Volatile token books for volatile specialists"
+    );
 }

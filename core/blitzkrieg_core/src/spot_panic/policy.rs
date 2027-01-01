@@ -63,17 +63,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.045),
     },
     StrategyRouteProfile {
@@ -84,17 +79,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.045),
     },
     StrategyRouteProfile {
@@ -105,7 +95,6 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
         allowed_vol_tiers: &[
             AssetVolTier::DeadCalm,
@@ -114,8 +103,8 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         ],
         allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.045),
     },
     StrategyRouteProfile {
@@ -126,17 +115,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.08),
     },
     StrategyRouteProfile {
@@ -147,17 +131,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.04),
     },
     StrategyRouteProfile {
@@ -168,17 +147,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.055),
     },
     StrategyRouteProfile {
@@ -190,15 +164,11 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::VolExpansion,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.045),
     },
     StrategyRouteProfile {
@@ -209,17 +179,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.12),
     },
     StrategyRouteProfile {
@@ -230,17 +195,16 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::VolExpansion,
             AssetSpotRegime::TrendClean,
-            AssetSpotRegime::ChopWhipsaw,
         ],
         allowed_vol_tiers: &[
             AssetVolTier::DeadCalm,
             AssetVolTier::Active,
             AssetVolTier::HighVol,
         ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.045),
     },
     StrategyRouteProfile {
@@ -251,17 +215,16 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::VolExpansion,
             AssetSpotRegime::TrendClean,
-            AssetSpotRegime::ChopWhipsaw,
         ],
         allowed_vol_tiers: &[
             AssetVolTier::DeadCalm,
             AssetVolTier::Active,
             AssetVolTier::HighVol,
         ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.055),
     },
     StrategyRouteProfile {
@@ -295,10 +258,10 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetVolTier::Active,
             AssetVolTier::HighVol,
         ],
-        allowed_token_regimes: &[Regime::Volatile, Regime::Range, Regime::TrendUp],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
         is_contrarian: true,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.08),
     },
     StrategyRouteProfile {
@@ -311,15 +274,11 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::VolExpansion,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: true,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.045),
     },
     StrategyRouteProfile {
@@ -332,15 +291,11 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::VolExpansion,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: true,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.055),
     },
     StrategyRouteProfile {
@@ -351,17 +306,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.055),
     },
     StrategyRouteProfile {
@@ -372,17 +322,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.92),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.045),
     },
     StrategyRouteProfile {
@@ -393,17 +338,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::TrendClean,
             AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
         ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
+        allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
+        allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.93),
-        early_tail_cap: dec!(0.93),
+        max_entry_px: dec!(0.90),
+        early_tail_cap: dec!(0.90),
         max_spread: dec!(0.045),
     },
 ];
@@ -978,12 +918,11 @@ mod tests {
             .is_err()
         );
 
-        // 4. thin_book_spread_5m_maker runs across non-toxic spot regimes and NEVER
-        //    opens in LiquidityStress, Shock, or Panic.
+        // 4. thin_book_spread_5m_maker runs across non-toxic directional spot regimes
+        //    and NEVER opens in ChopWhipsaw, LiquidityStress, Shock, or Panic.
         for ok_spot in [
             AssetSpotRegime::CalmRange,
             AssetSpotRegime::TrendClean,
-            AssetSpotRegime::ChopWhipsaw,
             AssetSpotRegime::VolExpansion,
         ] {
             assert!(
@@ -999,6 +938,18 @@ mod tests {
                 "thin_book_spread_5m_maker should open in {ok_spot:?}"
             );
         }
+        assert!(
+            evaluate_v3_route_admission(
+                "thin_book_spread_5m_maker",
+                "BNB",
+                SpotPanicLevel::Normal,
+                AssetSpotRegime::ChopWhipsaw,
+                AssetVolTier::Active,
+                Some(Regime::Range),
+            )
+            .is_err(),
+            "thin_book_spread_5m_maker must not open in ChopWhipsaw"
+        );
         assert!(
             evaluate_v3_route_admission(
                 "thin_book_spread_5m_maker",
@@ -1105,7 +1056,7 @@ mod tests {
                 AssetVolTier::Active,
                 Some(Regime::Range),
             )
-            .is_ok()
+            .is_err()
         );
         assert!(
             evaluate_v3_route_admission(

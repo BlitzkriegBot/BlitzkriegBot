@@ -140,7 +140,7 @@ pub const SMART_ROUTE_MAX_SPREAD: Decimal = dec!(0.02);
 pub const SMART_ROUTE_DIRECTIONAL_MAX_SPREAD: Decimal = dec!(0.04);
 /// Minimum resting L2 bid notional (USD) required on the target token book for
 /// Smart-Routed directional openings so protective exits have real depth.
-pub const SMART_ROUTE_MIN_L2_BID_DEPTH_USD: Decimal = dec!(15);
+pub const SMART_ROUTE_MIN_L2_BID_DEPTH_USD: Decimal = dec!(25);
 /// Maximum L2 depth-walk VWAP impact (`walk_vwap - best_ask`) allowed when
 /// upgrading a Smart-Routed Maker BUY to immediate Taker execution.
 pub const SMART_ROUTE_MAX_IMPACT: Decimal = dec!(0.01);
@@ -1381,6 +1381,23 @@ impl SpotPanicGuard {
             || strategy.starts_with("mined_");
         if !is_managed {
             return None;
+        }
+        // Structural IS-verified asset pruning: XRP exhibits persistent negative
+        // in-sample EV and severe stop-loss slippage on thin binary books.
+        if asset.eq_ignore_ascii_case("XRP") {
+            return Some(format!(
+                "smart_route_pruned_asset: XRP excluded due to negative structural EV (strategy `{strategy}`)"
+            ));
+        }
+        // Quarantine Volatile binary orderbooks on non-BTC assets where thinner
+        // 5m L2 bid depth and higher spot beta amplify protective stop-loss
+        // slippage; BTC retains compressed Volatile access via Smart Sizing.
+        if !asset.eq_ignore_ascii_case("BTC")
+            && token_regime == Some(strategy_logic::market_regime::Regime::Volatile)
+        {
+            return Some(format!(
+                "smart_route_alt_volatile_quarantine: {asset} blocked in Volatile token book (strategy `{strategy}`)"
+            ));
         }
         let (spot_regime, vol_tier) = self.asset_regime(asset);
         policy::evaluate_v3_route_admission(
@@ -2752,6 +2769,8 @@ impl SpotPanicGuard {
                 | "early_impulse_5m_taker"
                 | "mid_reversion_5m_taker"
                 | "mid_band_impulse_5m_taker"
+                | "late_lockin_5m_taker"
+                | "btc_lead_alt_catchup_5m_taker"
         );
         let is_managed_directional =
             (strategy.ends_with("_maker") || strategy.starts_with("mined_") || is_canonical_taker)

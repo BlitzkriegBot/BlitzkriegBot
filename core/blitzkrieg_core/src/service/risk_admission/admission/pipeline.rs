@@ -2037,15 +2037,15 @@ mod tests {
         assert_eq!(latest_ms, base_ms + 240_000);
 
         let req = OrderRequest {
-            token_id: "tok_xrp_up".into(),
-            condition_id: "cond_xrp_next".into(),
+            token_id: "tok_sol_up".into(),
+            condition_id: "cond_sol_next".into(),
             side: Side::Buy,
             mode: FillPolicy::Taker,
             price: Decimal::new(82, 2),
             size: Decimal::from(10),
-            internal_key: "xrp_next".into(),
+            internal_key: "sol_next".into(),
             strategy: "sol_xrp_late_confirm_taker".into(),
-            asset: "XRP".into(),
+            asset: "SOL".into(),
             direction: "up".into(),
             round_slot: (check_ms / 1_000 / 300) * 300,
             account_id: AccountId::from("default"),
@@ -2069,7 +2069,7 @@ mod tests {
         record_closed_directional_trade(
             &mut core,
             "sol_xrp_late_confirm_taker",
-            "XRP",
+            "SOL",
             "cond_win",
             Decimal::new(82, 2),
             Decimal::new(100, 2),

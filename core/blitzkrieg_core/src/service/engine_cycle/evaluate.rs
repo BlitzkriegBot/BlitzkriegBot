@@ -2574,6 +2574,7 @@ impl Core {
 
         let sizing_input = crate::smart_sizing::SmartSizingInput {
             strategy: strategy_name,
+            asset: &req.asset,
             price: req.price,
             raw_shares: req.size,
             time_left_sec,
@@ -3471,13 +3472,13 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             eth_up.size,
-            dec!(68),
-            "expected floored whole-integer share count from 0.90x * 0.7559x combined smart sizing + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
+            dec!(37),
+            "expected floored whole-integer share count from 0.90x * 0.55x * 0.7559x combined smart sizing + ETH liquidity + cross-asset discount (ignoring pair_*, spread_arb & expired), got {}",
             eth_up.size
         );
 
         // 2. Opposite-direction ETH DOWN while BTC UP is open: zero cross-asset discount
-        // (only 0.80 prior * 1.00 payoff = 0.80x applies -> 80 shares).
+        // (0.90 prior * 0.55 ETH liquidity = 0.495x applies -> 49 shares).
         let mut eth_dn = OrderRequest {
             strategy: "late_drift_5m_maker".into(),
             asset: "ETH".into(),
@@ -3501,8 +3502,8 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             eth_dn.size,
-            dec!(90),
-            "opposite-direction ETH DOWN must not be discounted by BTC UP (only 0.90x smart sizing applies)"
+            dec!(49),
+            "opposite-direction ETH DOWN must not be discounted by BTC UP (only 0.90x * 0.55x ETH smart sizing applies)"
         );
     }
 
@@ -3615,13 +3616,13 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             taker_eth_up.size,
-            dec!(68),
-            "expected floored whole-integer 0.90x * ~0.7559x cross-asset discount for non-maker directional strategy, got {}",
+            dec!(37),
+            "expected floored whole-integer 0.90x * 0.55x * ~0.7559x cross-asset discount for non-maker directional strategy, got {}",
             taker_eth_up.size
         );
 
         // 3. Unpromoted mined_* directional strategy stacks 0.90x smart baseline,
-        // 0.7071x same-asset discount, and 0.25x Probation scale -> clamped to 0.30x Smart-Route floor -> 30 shares.
+        // 0.7071x same-asset discount, and 0.25x Probation scale -> clamped to 0.18x Smart-Route floor -> 18 shares.
         let mut mined_btc_up = OrderRequest {
             strategy: "mined_btc_impulse_taker".into(),
             asset: "BTC".into(),
@@ -3645,13 +3646,13 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             mined_btc_up.size,
-            dec!(30),
-            "expected combined smart + correlation + probation discount clamped to 0.30 floor (30 shares) for mined_* strategy, got {}",
+            dec!(18),
+            "expected combined smart + correlation + probation discount clamped to 0.18 floor (18 shares) for mined_* strategy, got {}",
             mined_btc_up.size
         );
 
         // 4. Expired prior-round position on a correlated peer must NOT discount next round:
-        // early window (>180s -> 0.95x) * 0.90 prior * 1.00 payoff = 0.855x -> 85 shares
+        // early window (>180s -> 0.95x) * 0.90 prior * 0.30 SOL liquidity = 0.2565x -> 25 shares
         // (zero correlation discount from expired BTC UP position).
         core.strategy_corr_pairs.insert(
             crate::attribution::canonical_strategy_pair("late_drift_5m_maker", "sol_impulse_taker"),
@@ -3682,7 +3683,7 @@ mod startup_warmup_tests {
         ));
         assert_eq!(
             next_round_sol.size,
-            dec!(85),
+            dec!(25),
             "expired prior-round correlated peer must not discount the next round"
         );
     }
@@ -3860,11 +3861,11 @@ mod startup_warmup_tests {
             now_ms
         ));
         // Coin-flip 0.48 in the late-mid window (100s left, 0.70x time scale,
-        // 0.80 DefensiveMaker prior, 0.35 payoff, 0.30 Smart-Route floor)
-        // compresses cleanly to 63 shares; the 20% complete-set cap preserves 63.
-        assert_eq!(coinflip.size, dec!(63));
+        // 0.80 DefensiveMaker prior, 0.55 ETH liquidity, 0.35 payoff, 0.18 Smart-Route floor)
+        // compresses cleanly to 38 shares; the 20% complete-set cap preserves 38.
+        assert_eq!(coinflip.size, dec!(38));
         core.clamp_hedge_pair_share_cap(&mut coinflip, "elevated_vol_breakout_maker");
-        assert_eq!(coinflip.size, dec!(63));
+        assert_eq!(coinflip.size, dec!(38));
 
         let mut high_conf = OrderRequest {
             strategy: "elevated_vol_breakout_maker".into(),

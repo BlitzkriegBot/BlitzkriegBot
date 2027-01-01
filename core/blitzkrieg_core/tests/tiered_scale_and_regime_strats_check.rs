@@ -461,9 +461,12 @@ fn all_non_excluded_repo_lua_strategies_are_wired_into_smart_routing_v3() {
         if let Some(s) = px_max_str
             && let Ok(manifest_px_max) = s.parse::<Decimal>()
         {
+            // Smart Routing v3 enforces an intentional 0.90 asymmetric-tail ceiling
+            // across managed profiles even when individual manifests default up to 0.92-0.93.
+            let effective_cap = manifest_px_max.min(dec!(0.90));
             assert!(
-                profile.max_entry_px >= manifest_px_max,
-                "Smart Routing profile max_entry_px ({}) clips `{name}` manifest px_max ({manifest_px_max})",
+                profile.max_entry_px >= effective_cap,
+                "Smart Routing profile max_entry_px ({}) clips `{name}` effective px_max ({effective_cap})",
                 profile.max_entry_px
             );
         }
@@ -788,7 +791,16 @@ fn size_scaled_tp_sl_and_collective_drawdown_behave_proportionally() {
     );
     assert_eq!(reqs2.len(), 1);
     assert_eq!(reqs2[0].reason, ExitReason::TakeProfit);
-    assert!(reqs2[0].close_shares.is_some());
+    let t2_shares = reqs2[0].close_shares.expect("T2 partial TP tranche");
+    pm.apply_exit_fill(
+        &heavy_id,
+        t2_shares,
+        dec!(0.78),
+        Decimal::ZERO,
+        OrderRole::Maker,
+        Decimal::ZERO,
+    )
+    .unwrap();
 
     // Pullback to 0.49 breaches the ratcheted breakeven stop floor (0.50) -> closes remaining!
     let reqs3 = pm.check_exits(
@@ -807,32 +819,32 @@ fn size_scaled_tp_sl_and_collective_drawdown_behave_proportionally() {
         "test",
     );
 
-    // 3. Collective correlated drawdown: 2 sibling UP positions in same round both down -15%
+    // 3. Collective correlated drawdown: 2 sibling mid-band UP positions in same round both down -15%
     //    promote Medium -> Heavy and trigger accelerated Tier-1 partial SL immediately!
     let _p1 = open_filled(
         &mut pm,
         "BTC",
         "tok-btc-col",
         "cond-btc-col",
-        dec!(0.80),
-        dec!(50),
+        dec!(0.60),
+        dec!(70),
     );
     let _p2 = open_filled(
         &mut pm,
         "ETH",
         "tok-eth-col",
         "cond-eth-col",
-        dec!(0.80),
-        dec!(50),
+        dec!(0.60),
+        dec!(70),
     );
-    // Both down -15% (0.80 -> 0.68): under collective drawdown stop cap is tightened to 40%,
+    // Both down -15% (0.60 -> 0.51): under collective drawdown stop cap is tightened to 40%,
     // promoted tier is Heavy (T1 trigger = 30% of 40% = -12%), so BOTH emit T1 partial SL!
     let col_books = |t: &str| {
         if t == "tok-btc-col" || t == "tok-eth-col" {
             Some(BookView::from_snapshot(&OrderbookSnapshot::from_levels(
                 t.to_string(),
-                vec![(dec!(0.68), dec!(500))],
-                vec![(dec!(0.69), dec!(500))],
+                vec![(dec!(0.51), dec!(500))],
+                vec![(dec!(0.52), dec!(500))],
                 entered_ms + 20_000,
             )))
         } else {
@@ -849,7 +861,7 @@ fn size_scaled_tp_sl_and_collective_drawdown_behave_proportionally() {
         assert_eq!(r.reason, ExitReason::StopLoss);
         assert!(
             r.close_shares
-                .is_some_and(|s| s >= dec!(5) && s < dec!(50) && s.fract().is_zero()),
+                .is_some_and(|s| s >= dec!(5) && s < dec!(70) && s.fract().is_zero()),
             "partial SL tranche must be an integer >= 5 shares: {r:?}"
         );
     }

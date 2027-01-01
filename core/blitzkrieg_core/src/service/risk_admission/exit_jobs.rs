@@ -145,7 +145,7 @@ impl Core {
             else {
                 continue;
             };
-            if self.sdare_is_governing_routine_exits(pos.account_id.as_str()) {
+            if self.sdare_governs_position(&pos) {
                 continue;
             }
             if exit_reason_from_strategy_tag(&intent.reason) == ExitReason::ThesisDeathExit
@@ -1882,7 +1882,7 @@ impl Core {
         // every profitable directional position whose account has
         // `hedge_exit_enabled == true`.
         for pos in open_snapshot {
-            if self.sdare_is_governing_routine_exits(pos.account_id.as_str()) {
+            if self.sdare_governs_position(&pos) {
                 continue;
             }
             let exit_cfg = self.exit_config_for(&pos.account_id);

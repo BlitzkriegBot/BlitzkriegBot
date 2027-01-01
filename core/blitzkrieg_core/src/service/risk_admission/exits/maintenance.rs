@@ -1447,9 +1447,7 @@ impl Core {
                 else {
                     continue;
                 };
-                if self.sdare_is_governing_routine_exits(pos.account_id.as_str())
-                    && req.reason != ExitReason::ForceExit
-                {
+                if self.sdare_governs_position(&pos) && req.reason != ExitReason::ForceExit {
                     continue;
                 }
                 let mut partial_naked_cap: Option<Decimal> = None;
@@ -1556,7 +1554,7 @@ impl Core {
                 let open_snapshot = self.positions.open_positions().to_vec();
                 for pos in &open_snapshot {
                     if has_job.contains(&pos.id)
-                        || self.sdare_is_governing_routine_exits(pos.account_id.as_str())
+                        || self.sdare_governs_position(pos)
                         || pos.shares <= Decimal::ZERO
                         || pos.entry_price <= Decimal::ZERO
                         || crate::position::is_hedge_strategy(&pos.strategy)
@@ -1644,7 +1642,7 @@ impl Core {
                 };
                 for pos in &open_snapshot {
                     if has_job.contains(&pos.id)
-                        || self.sdare_is_governing_routine_exits(pos.account_id.as_str())
+                        || self.sdare_governs_position(pos)
                         || pos.shares <= Decimal::ZERO
                         || pos.entry_price <= Decimal::ZERO
                         || crate::position::is_hedge_strategy(&pos.strategy)
@@ -1830,7 +1828,7 @@ impl Core {
                             && j.close_shares.is_some()
                     });
                 if has_full_job
-                    || self.sdare_is_governing_routine_exits(pos.account_id.as_str())
+                    || self.sdare_governs_position(pos)
                     || pos.shares <= Decimal::ZERO
                     || pos.entry_price <= Decimal::ZERO
                     || crate::position::is_hedge_strategy(&pos.strategy)

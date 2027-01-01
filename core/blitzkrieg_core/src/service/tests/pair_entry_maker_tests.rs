@@ -878,7 +878,10 @@ fn partially_filled_single_leg_maker_entry_remainder_cancels_on_stale_ttl() {
         vec![(dec!(0.45), dec!(8))],
         2_000,
     );
-    assert_eq!(c.ome().get(&id).unwrap().status, OrderStatus::PartiallyFilled);
+    assert_eq!(
+        c.ome().get(&id).unwrap().status,
+        OrderStatus::PartiallyFilled
+    );
 
     // Past 15s TTL -> sweep must cancel the stale resting remainder.
     c.tick(17_000).expect("stale sweep tick");

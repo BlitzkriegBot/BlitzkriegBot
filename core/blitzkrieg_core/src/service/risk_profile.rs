@@ -354,9 +354,7 @@ impl Core {
         {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
-                format!(
-                    "makerEntryStaleTtlSec must be in [0, 600], got {v}; nothing was applied"
-                ),
+                format!("makerEntryStaleTtlSec must be in [0, 600], got {v}; nothing was applied"),
             ));
         }
         Ok(())

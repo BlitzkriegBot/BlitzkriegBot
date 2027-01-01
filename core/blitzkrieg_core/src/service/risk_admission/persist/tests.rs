@@ -575,5 +575,10 @@ fn min_shares_below_five_is_rejected_and_maker_ttl_hot_updates() {
         .apply_systemic_limits(&good_ttl, "op", 1_300)
         .expect("makerEntryStaleTtlSec=25 applies");
     assert_eq!(c.config.maker_entry_stale_ttl_ms, 25_000);
-    assert!(reply.applied.iter().any(|ch| ch.field == "makerEntryStaleTtlSec" && ch.to == "25"));
+    assert!(
+        reply
+            .applied
+            .iter()
+            .any(|ch| ch.field == "makerEntryStaleTtlSec" && ch.to == "25")
+    );
 }

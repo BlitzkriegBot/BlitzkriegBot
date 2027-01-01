@@ -58,7 +58,7 @@ import {  snapshotApi,
   type EvolutionDoc,
 } from './snapshot.ts'
 import { auditApi, type CommandDoc, type GateTraceView, type DecisionView, type IntentAuditRecordView, type IntentAuditTailDoc } from './audit.ts'
-import { riskApi, type LimitSource, type RiskBound, type EffectiveBoundView, type EffectiveBulkheadView, type EffectiveRiskProfile, type RiskSetProfilePolicyBody, type RiskSetProfileBody, type RiskProfileUpdateDoc, type AccountRiskLimitsView, type RiskExitView, type RiskLimitsDoc, type RiskSetSystemicBody, type SystemicLimitChange, type SystemicLimitUpdateDoc, type RiskSetExitBody, type ExitSetChange, type ExitSetUpdateDoc, type SdareStatusView, type SdareOpenExitExposure, type SdarePositionSnapshot, type SdareDecisionAuditEntry, type SdareCounterfactualReport } from './risk.ts'
+import { riskApi, type LimitSource, type RiskBound, type EffectiveBoundView, type EffectiveBulkheadView, type EffectiveRiskProfile, type RiskSetProfilePolicyBody, type RiskSetProfileBody, type RiskProfileUpdateDoc, type AccountRiskLimitsView, type RiskExitView, type RiskLimitsDoc, type RiskSetSystemicBody, type SystemicLimitChange, type SystemicLimitUpdateDoc, type RiskSetExitBody, type ExitSetChange, type ExitSetUpdateDoc, type SdareStatusView, type SdareOpenExitExposure, type SdarePositionSnapshot, type SdareDecisionAuditEntry, type SdareCounterfactualReport, type SdareAdaptiveProfitConfigView, type SdareThesisDeathConfigView, type SdareAdaptiveProfitPatchBody, type SdareThesisDeathPatchBody, type RiskSetSdareBody, type SdareSetResultDoc } from './risk.ts'
 import { strategyApi, type TunableViewDoc, type StrategyParamsReadoutDoc, type StrategyParamsSetBody, type StrategyParamChangeDoc, type StrategyParamsSetUpdateDoc, type StrategyAttributionRow, type StrategyAttributionDoc, type EvolutionHistoryDoc } from './strategy.ts'
 import { unifiedApi, type UnifiedVenueRow, type UnifiedEventRow, type UnifiedListDoc, type UnifiedCandidateListing, type UnifiedCandidateRow, type UnifiedCandidatesDoc, type UnifiedConfirmDoc, type UnifiedRevokeDoc } from './unified.ts'
 import { ordersApi, type OrderRow, type ForceCloseOrderBody, type ForceClosePositionBody, type ForceClosePositionResultDoc } from './orders.ts'
@@ -95,6 +95,9 @@ export type {
   SystemicLimitUpdateDoc, RiskSetExitBody, ExitSetChange, ExitSetUpdateDoc,
   SdareStatusView, SdareOpenExitExposure, SdarePositionSnapshot,
   SdareDecisionAuditEntry, SdareCounterfactualReport,
+  SdareAdaptiveProfitConfigView, SdareThesisDeathConfigView,
+  SdareAdaptiveProfitPatchBody, SdareThesisDeathPatchBody,
+  RiskSetSdareBody, SdareSetResultDoc,
   TunableViewDoc, StrategyParamsReadoutDoc, StrategyParamsSetBody,
   StrategyParamChangeDoc, StrategyParamsSetUpdateDoc,
   StrategyAttributionRow, StrategyAttributionDoc, EvolutionHistoryDoc,

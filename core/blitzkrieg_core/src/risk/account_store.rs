@@ -72,6 +72,8 @@ pub fn default_trading_assets() -> Vec<String> {
 pub const AUTO_ROUTE_SETTING: &str = "strategy.auto_route";
 /// Account + per-strategy trading-window risk policy JSON.
 pub const TRADING_WINDOWS_SETTING: &str = "risk.trading_windows";
+/// Per-account SDARE adaptive risk control mode and parameter configuration JSON.
+pub const SDARE_CONFIG_SETTING: &str = "risk.sdare.config";
 
 /// Per-account runtime operational guardrails (SQLite-persisted; `.env` is
 /// read-only cold-boot fallback).

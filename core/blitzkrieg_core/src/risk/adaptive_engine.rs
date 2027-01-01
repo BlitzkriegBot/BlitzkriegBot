@@ -57,6 +57,239 @@ pub struct OpenExitExposureView {
     pub exit_risk_state: ExitRiskState,
 }
 
+/// Provenance of the currently effective SDARE control mode for an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SdareModeSource {
+    FactoryDefault,
+    Persisted,
+    Operator,
+    CircuitBreaker,
+}
+
+/// Durable per-account SDARE configuration stored in SQLite `account_settings`
+/// under key `risk.sdare.config`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct SdarePersistedConfig {
+    #[serde(default = "default_safe_control_mode")]
+    pub control_mode: AdaptiveControlMode,
+    #[serde(default)]
+    pub adaptive_profit: AdaptiveProfitConfig,
+    #[serde(default)]
+    pub thesis_death: ThesisDeathConfig,
+}
+
+fn default_safe_control_mode() -> AdaptiveControlMode {
+    AdaptiveControlMode::ShadowAudit
+}
+
+impl Default for SdarePersistedConfig {
+    fn default() -> Self {
+        Self {
+            control_mode: AdaptiveControlMode::ShadowAudit,
+            adaptive_profit: AdaptiveProfitConfig::default(),
+            thesis_death: ThesisDeathConfig::default(),
+        }
+    }
+}
+
+impl SdarePersistedConfig {
+    /// Validate all adaptive profit and thesis death bounds before mutating
+    /// runtime state or persisting to SQLite (plan-first).
+    pub fn validate(&self) -> Result<(), String> {
+        let p = &self.adaptive_profit;
+        let zero = Decimal::ZERO;
+        let one = Decimal::ONE;
+        if p.min_activation_mfe_pct <= zero || p.min_activation_mfe_pct > Decimal::new(2, 0) {
+            return Err("adaptiveProfit.minActivationMfePct must be in (0, 2.0]".into());
+        }
+        if p.base_giveback_ratio <= zero || p.base_giveback_ratio > one {
+            return Err("adaptiveProfit.baseGivebackRatio must be in (0, 1.0]".into());
+        }
+        if p.tight_giveback_ratio <= zero || p.tight_giveback_ratio > p.base_giveback_ratio {
+            return Err(
+                "adaptiveProfit.tightGivebackRatio must be in (0, baseGivebackRatio]".into(),
+            );
+        }
+        if !(0..=600).contains(&p.expiry_compression_sec) {
+            return Err("adaptiveProfit.expiryCompressionSec must be in [0, 600]".into());
+        }
+        if p.thin_liquidity_ratio <= zero || p.thin_liquidity_ratio > one {
+            return Err("adaptiveProfit.thinLiquidityRatio must be in (0, 1.0]".into());
+        }
+        if p.partial_reduce_fraction <= zero || p.partial_reduce_fraction > one {
+            return Err("adaptiveProfit.partialReduceFraction must be in (0, 1.0]".into());
+        }
+        if !(500..=30_000).contains(&p.decision_ttl_ms) {
+            return Err("adaptiveProfit.decisionTtlMs must be in [500, 30000]".into());
+        }
+
+        let t = &self.thesis_death;
+        if t.min_entry_obi < zero || t.min_entry_obi > one {
+            return Err("thesisDeath.minEntryObi must be in [0, 1.0]".into());
+        }
+        if t.obi_collapse_threshold < -one || t.obi_collapse_threshold > one {
+            return Err("thesisDeath.obiCollapseThreshold must be in [-1.0, 1.0]".into());
+        }
+        if t.spot_reversal_bps <= zero || t.spot_reversal_bps > Decimal::new(500, 0) {
+            return Err("thesisDeath.spotReversalBps must be in (0, 500]".into());
+        }
+        if t.liquidity_collapse_ratio <= zero || t.liquidity_collapse_ratio > one {
+            return Err("thesisDeath.liquidityCollapseRatio must be in (0, 1.0]".into());
+        }
+        if t.spread_widening_mult < one || t.spread_widening_mult > Decimal::new(20, 0) {
+            return Err("thesisDeath.spreadWideningMult must be in [1.0, 20.0]".into());
+        }
+        if t.max_price_impact_ratio < one || t.max_price_impact_ratio > Decimal::new(20, 0) {
+            return Err("thesisDeath.maxPriceImpactRatio must be in [1.0, 20.0]".into());
+        }
+        if t.weakening_threshold <= zero || t.weakening_threshold >= one {
+            return Err("thesisDeath.weakeningThreshold must be in (0, 1.0)".into());
+        }
+        if t.dead_threshold <= t.weakening_threshold || t.dead_threshold > one {
+            return Err("thesisDeath.deadThreshold must be in (weakeningThreshold, 1.0]".into());
+        }
+        if !(500..=30_000).contains(&t.decision_ttl_ms) {
+            return Err("thesisDeath.decisionTtlMs must be in [500, 30000]".into());
+        }
+        Ok(())
+    }
+}
+
+/// Consecutive venue exit rejections that trip the per-account SDARE
+/// circuit breaker into `Frozen`.
+pub const SDARE_EXIT_REJECT_FREEZE_THRESHOLD: u32 = 3;
+
+/// Per-account SDARE runtime bundle: owns an isolated `HardRiskKernel`,
+/// `AdaptiveRiskEngine`, provenance metadata, and fail-safe circuit-breaker
+/// counters. Defaults to `ShadowAudit` (never auto-`Active`).
+#[derive(Debug, Clone)]
+pub struct AccountSdareState {
+    pub kernel: HardRiskKernel,
+    pub engine: AdaptiveRiskEngine,
+    pub mode_source: SdareModeSource,
+    pub persisted_mode: Option<AdaptiveControlMode>,
+    pub last_evaluated_at_ms: Option<i64>,
+    pub consecutive_exit_rejects: u32,
+    pub eval_total_count: u64,
+    pub eval_missing_price_count: u64,
+    pub freeze_reason: Option<String>,
+}
+
+impl Default for AccountSdareState {
+    fn default() -> Self {
+        Self::new_shadow_default()
+    }
+}
+
+impl AccountSdareState {
+    pub fn new_shadow_default() -> Self {
+        Self {
+            kernel: HardRiskKernel::new(AdaptiveControlMode::ShadowAudit),
+            engine: AdaptiveRiskEngine::default(),
+            mode_source: SdareModeSource::FactoryDefault,
+            persisted_mode: None,
+            last_evaluated_at_ms: None,
+            consecutive_exit_rejects: 0,
+            eval_total_count: 0,
+            eval_missing_price_count: 0,
+            freeze_reason: None,
+        }
+    }
+
+    pub fn from_persisted(cfg: SdarePersistedConfig) -> Self {
+        let mode = cfg.control_mode;
+        Self {
+            kernel: HardRiskKernel::new(mode),
+            engine: AdaptiveRiskEngine::new(cfg.thesis_death, cfg.adaptive_profit),
+            mode_source: SdareModeSource::Persisted,
+            persisted_mode: Some(mode),
+            last_evaluated_at_ms: None,
+            consecutive_exit_rejects: 0,
+            eval_total_count: 0,
+            eval_missing_price_count: 0,
+            freeze_reason: None,
+        }
+    }
+
+    pub fn persisted_config(&self) -> SdarePersistedConfig {
+        SdarePersistedConfig {
+            control_mode: self.kernel.mode(),
+            adaptive_profit: self.engine.profit_protector().config().clone(),
+            thesis_death: self.engine.thesis_detector().config().clone(),
+        }
+    }
+
+    /// True iff this account is in `Active` mode and SDARE is genuinely
+    /// governing routine exits.
+    pub fn is_governing_routine_exits(&self) -> bool {
+        self.kernel.mode() == AdaptiveControlMode::Active
+    }
+
+    /// Record a successful SDARE exit submission or fill, clearing the
+    /// consecutive rejection streak.
+    pub fn note_exit_success(&mut self) {
+        self.consecutive_exit_rejects = 0;
+    }
+
+    /// Record a venue rejection on an SDARE exit order. Returns `true` if
+    /// this rejection tripped the circuit breaker into `Frozen`.
+    pub fn note_exit_reject(&mut self, reason: &str) -> bool {
+        self.consecutive_exit_rejects = self.consecutive_exit_rejects.saturating_add(1);
+        if self.consecutive_exit_rejects >= SDARE_EXIT_REJECT_FREEZE_THRESHOLD
+            && self.kernel.mode() == AdaptiveControlMode::Active
+        {
+            self.kernel.set_mode(AdaptiveControlMode::Frozen);
+            self.mode_source = SdareModeSource::CircuitBreaker;
+            self.freeze_reason = Some(format!(
+                "consecutive_exit_rejects({}): {reason}",
+                self.consecutive_exit_rejects
+            ));
+            return true;
+        }
+        false
+    }
+
+    /// Record one evaluation observation's price availability. Trips the
+    /// circuit breaker into `Frozen` if missing-price rate exceeds 50% over
+    /// at least 6 evaluations while `Active`.
+    pub fn note_eval_observation(&mut self, now_ms: i64, price_present: bool) -> bool {
+        self.last_evaluated_at_ms = Some(now_ms);
+        self.eval_total_count = self.eval_total_count.saturating_add(1);
+        if !price_present {
+            self.eval_missing_price_count = self.eval_missing_price_count.saturating_add(1);
+        }
+        if self.eval_total_count >= 6
+            && self.eval_missing_price_count * 2 > self.eval_total_count
+            && self.kernel.mode() == AdaptiveControlMode::Active
+        {
+            self.kernel.set_mode(AdaptiveControlMode::Frozen);
+            self.mode_source = SdareModeSource::CircuitBreaker;
+            self.freeze_reason = Some(format!(
+                "missing_price_rate({}/{})",
+                self.eval_missing_price_count, self.eval_total_count
+            ));
+            return true;
+        }
+        false
+    }
+
+    pub fn status_view(&self, account_id: &str, max_recent_audits: usize) -> SdareStatusView {
+        let mut view = self.engine.status_view(&self.kernel, max_recent_audits);
+        view.account_id = Some(account_id.to_string());
+        view.mode_source = Some(self.mode_source);
+        view.persisted_mode = self.persisted_mode;
+        view.governing_routine_exits = self.is_governing_routine_exits();
+        view.evaluated_at_ms = self.last_evaluated_at_ms;
+        view.freeze_reason = self.freeze_reason.clone();
+        view.consecutive_exit_rejects = self.consecutive_exit_rejects;
+        view.adaptive_profit_config = Some(self.engine.profit_protector().config().clone());
+        view.thesis_death_config = Some(self.engine.thesis_detector().config().clone());
+        view
+    }
+}
+
 /// Unified Layer 2 Adaptive Risk Engine.
 #[derive(Debug, Clone, Default)]
 pub struct AdaptiveRiskEngine {
@@ -74,6 +307,17 @@ impl AdaptiveRiskEngine {
             counterfactual: CounterfactualExitEvaluator::default(),
             position_snapshots: HashMap::new(),
         }
+    }
+
+    /// Hot-swap detector & profit-protection thresholds while preserving
+    /// live position telemetry and counterfactual history.
+    pub fn set_configs(
+        &mut self,
+        thesis_config: ThesisDeathConfig,
+        profit_config: AdaptiveProfitConfig,
+    ) {
+        self.thesis_detector = ThesisDeathDetector::new(thesis_config);
+        self.profit_protector = AdaptiveProfitProtection::new(profit_config);
     }
 
     pub fn counterfactual(&self) -> &CounterfactualExitEvaluator {
@@ -238,7 +482,20 @@ impl AdaptiveRiskEngine {
         let recent_decisions: Vec<DecisionAuditEntry> = audits.iter().skip(skip).cloned().collect();
 
         SdareStatusView {
+            account_id: None,
             control_mode: kernel.mode(),
+            mode_source: None,
+            persisted_mode: None,
+            governing_routine_exits: kernel.mode() == AdaptiveControlMode::Active,
+            evaluated_at_ms: self
+                .position_snapshots
+                .values()
+                .map(|s| s.evaluated_at_ms)
+                .max(),
+            freeze_reason: None,
+            consecutive_exit_rejects: 0,
+            adaptive_profit_config: Some(self.profit_protector.config().clone()),
+            thesis_death_config: Some(self.thesis_detector.config().clone()),
             open_exit_exposures,
             active_positions: self.position_snapshots(),
             recent_decisions,
@@ -251,7 +508,25 @@ impl AdaptiveRiskEngine {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct SdareStatusView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     pub control_mode: AdaptiveControlMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_source: Option<SdareModeSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persisted_mode: Option<AdaptiveControlMode>,
+    #[serde(default)]
+    pub governing_routine_exits: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluated_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freeze_reason: Option<String>,
+    #[serde(default)]
+    pub consecutive_exit_rejects: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_profit_config: Option<AdaptiveProfitConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thesis_death_config: Option<ThesisDeathConfig>,
     pub open_exit_exposures: Vec<OpenExitExposureView>,
     pub active_positions: Vec<PositionAdaptiveSnapshot>,
     pub recent_decisions: Vec<DecisionAuditEntry>,

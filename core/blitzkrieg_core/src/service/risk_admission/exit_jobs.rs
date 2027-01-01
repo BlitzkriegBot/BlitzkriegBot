@@ -145,6 +145,9 @@ impl Core {
             else {
                 continue;
             };
+            if self.sdare_is_governing_routine_exits(pos.account_id.as_str()) {
+                continue;
+            }
             if exit_reason_from_strategy_tag(&intent.reason) == ExitReason::ThesisDeathExit
                 && pos.expires_at_ms > 0
                 && now_ms >= pos.expires_at_ms
@@ -825,6 +828,9 @@ impl Core {
             // forever.
             match self.place(order, exit_maker_timeout_ms, now_ms) {
                 Ok((oid, _)) => {
+                    if audit_intent_id.starts_with("exit-sdare:") {
+                        self.sdare_note_exit_submitted(&audit_account_id);
+                    }
                     self.exit_audit
                         .record(crate::unified_kernel::exit_audit::ExitAuditRecord {
                         exit_intent_id: audit_intent_id,
@@ -860,6 +866,14 @@ impl Core {
                     });
                 }
                 Err(e) => {
+                    if audit_intent_id.starts_with("exit-sdare:") {
+                        self.sdare_note_exit_reject(
+                            &audit_account_id,
+                            &audit_token,
+                            &e.message,
+                            now_ms,
+                        );
+                    }
                     self.exit_audit
                         .record(crate::unified_kernel::exit_audit::ExitAuditRecord {
                             exit_intent_id: audit_intent_id,
@@ -935,7 +949,7 @@ impl Core {
     /// full uncovered share, returns `Some(naked_shares.trunc())` so protective
     /// exits close strictly the uncovered remainder without disturbing the
     /// already-paired complete set. Returns `None` when no opposite leg exists.
-    pub(super) fn partial_naked_close_shares(&self, pos: &OpenPosition) -> Option<Decimal> {
+    pub(crate) fn partial_naked_close_shares(&self, pos: &OpenPosition) -> Option<Decimal> {
         if pos.condition_id.is_empty()
             || crate::position::is_hedge_strategy(&pos.strategy)
             || pos.strategy.starts_with("pair_")
@@ -955,7 +969,7 @@ impl Core {
     /// awaiting `auto_merge_hedge_exit_pairs`. Partial opposite fills leave
     /// `naked >= 1` and MUST remain eligible for protective exits on the
     /// uncovered remainder.
-    pub(super) fn is_already_paired_hedge_exit_position(&self, pos: &OpenPosition) -> bool {
+    pub(crate) fn is_already_paired_hedge_exit_position(&self, pos: &OpenPosition) -> bool {
         if pos.condition_id.is_empty()
             || crate::position::is_hedge_strategy(&pos.strategy)
             || pos.strategy.starts_with("pair_")
@@ -1868,6 +1882,9 @@ impl Core {
         // every profitable directional position whose account has
         // `hedge_exit_enabled == true`.
         for pos in open_snapshot {
+            if self.sdare_is_governing_routine_exits(pos.account_id.as_str()) {
+                continue;
+            }
             let exit_cfg = self.exit_config_for(&pos.account_id);
             if !exit_cfg.hedge_exit_enabled {
                 continue;

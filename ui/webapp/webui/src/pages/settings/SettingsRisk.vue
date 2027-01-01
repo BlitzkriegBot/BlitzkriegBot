@@ -501,6 +501,9 @@ async function liftKillSwitch(): Promise<void> {
       </div>
     </Card>
 
+    <!-- 智能风险主控卡（顶置）：按账户控制 SDARE 接管状态与参数，变更后同步刷新生效风控锁定状态。 -->
+    <SdareAdaptiveCard :account-id="riskTargetAccountId" @sdare-changed="limitsRef?.loadRisk()" />
+
     <!-- 生效风控：3 组 8 项主视图 + 高级设置抽屉 + 底部唯一保存按钮。 -->
     <SettingsRiskLimits ref="limitsRef" :min-budget-usd="editMinBudgetUsd" :account-id="riskTargetAccountId" @save-all="saveAll" @reset-defaults="resetRiskDefaults">
       <template #sizing-min>
@@ -623,7 +626,6 @@ async function liftKillSwitch(): Promise<void> {
       :busy="killBusy"
       @confirm="engageKillSwitch"
     />
-    <SdareAdaptiveCard :account-id="riskTargetAccountId" />
     <AccountGuardrailsCard />
     <LiveDiagnosticsCard />
     <TradingWindowCard />

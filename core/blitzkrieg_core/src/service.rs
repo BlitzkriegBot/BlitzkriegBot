@@ -58,6 +58,7 @@ mod pricing;
 mod risk_admission;
 mod risk_profile;
 mod round_duration;
+mod sdare;
 mod settlement_orders;
 pub(crate) mod signal_audit;
 mod slow_mm_control;
@@ -530,6 +531,8 @@ pub struct Core {
     pub(crate) hard_risk_kernel: crate::risk::hard_kernel::HardRiskKernel,
     /// SDARE Layer 2 Adaptive Risk Intelligence engine (ThesisDeath + AdaptiveProfitProtection).
     pub(crate) adaptive_risk_engine: crate::risk::adaptive_engine::AdaptiveRiskEngine,
+    /// Per-account SDARE state (control mode, thresholds, circuit breaker, counterfactuals).
+    pub(crate) account_sdare: HashMap<String, crate::risk::adaptive_engine::AccountSdareState>,
     /// SDARE Layer 3 event-driven liquidity-aware partial Exit Execution Controller.
     pub(crate) exit_controller: crate::unified_kernel::exit_controller::ExitExecutionController,
     /// Settlement + redemption book (issue #175): which positions a market
@@ -1014,13 +1017,15 @@ impl Core {
         &mut self.adaptive_risk_engine
     }
 
-    /// Two-World SDARE status snapshot (Safety Kernel + Adaptive Intelligence).
+    /// Two-World SDARE status snapshot for the default account.
     pub fn sdare_status_view(
         &self,
         max_recent_audits: usize,
     ) -> crate::risk::adaptive_engine::SdareStatusView {
-        self.adaptive_risk_engine
-            .status_view(&self.hard_risk_kernel, max_recent_audits)
+        self.sdare_status_view_for(
+            crate::model::default_account_id().as_str(),
+            max_recent_audits,
+        )
     }
 
     /// Access the SDARE Layer 3 Exit Execution Controller.

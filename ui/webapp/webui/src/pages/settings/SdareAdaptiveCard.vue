@@ -155,9 +155,10 @@ const modeClass = computed(() => {
 
 const modeSourceLabel = computed(() => {
   const s = sdare.value?.mode_source
-  if (s === 'default_safe') return '安全默认'
+  if (s === 'factory_default' || s === 'default_safe') return '出厂默认'
   if (s === 'persisted') return '账户持久化配置'
-  if (s === 'fail_safe_freeze') return '自动故障冻结'
+  if (s === 'operator') return '操作者设定'
+  if (s === 'circuit_breaker' || s === 'fail_safe_freeze') return '自动故障冻结'
   return s ?? '—'
 })
 
@@ -343,8 +344,8 @@ function timeFmt(ms: number | null | undefined): string {
 
     <p class="mt-2 text-[11px] leading-snug text-muted-fg">
       控制账户 <span class="num font-semibold text-fg">{{ sdare?.account_id ?? accountId ?? 'default' }}</span> 的实时退出仲裁。
-      新账户默认处于 <span class="font-medium text-fg">ShadowAudit（零下单观测）</span>；
-      仅当切入 <span class="font-medium text-fg">Active</span> 且内核确认接管后，常规止盈/止损才交由智能风险统一执行，
+      新账户默认处于 <span class="font-medium text-fg">Active（实时接管常规止盈止损）</span>，可按需切至
+      <span class="font-medium text-fg">ShadowAudit（零下单观测）</span> 或冻结回退 L1；
       P0/P1 硬风控（急停、日亏熔断、硬止损地板）始终不可被放宽或覆盖。
     </p>
 

@@ -41,6 +41,9 @@ pub const BULKHEAD_ENABLED_SETTING: &str = "risk.bulkhead_enabled";
 /// The `account_settings` keys carrying the per-entry share band.
 pub const MIN_SHARES_SETTING: &str = "engine.min_shares";
 pub const MAX_SHARES_SETTING: &str = "engine.max_shares";
+/// The `account_settings` key carrying the stale Maker entry sweep TTL in ms
+/// (`0` = disabled).
+pub const MAKER_ENTRY_STALE_TTL_MS_SETTING: &str = "engine.maker_entry_stale_ttl_ms";
 
 /// The `account_settings` key carrying an account's round-duration anchor in
 /// seconds — the `ACCOUNT_<ID>_ROUND_DURATION_SEC` key's DB twin (same

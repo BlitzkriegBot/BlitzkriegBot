@@ -49,7 +49,6 @@ pub fn has_native_5m(name: &str) -> bool {
             | "eth_major_lag_5m_maker"
             | "late_lockin_5m_taker"
             | "btc_lead_alt_catchup_5m_taker"
-            | "mid_bs_discount_5m_maker"
     )
 }
 
@@ -314,19 +313,6 @@ pub fn try_load_native_5m_package(
             "btc_lead_alt_catchup_5m_taker" => Box::new(NativeExpansion5m::new(
                 name.clone(),
                 ExpansionKind::BtcLeadAltCatchupTaker,
-                acct,
-                manifest.holds_to_settlement,
-                manifest.entry_maker,
-                manifest.atomic_batch,
-                manifest.trailing_exit,
-                exemptions,
-                defaults,
-                string_names,
-                knob_specs,
-            )),
-            "mid_bs_discount_5m_maker" => Box::new(NativeExpansion5m::new(
-                name.clone(),
-                ExpansionKind::MidBsDiscountMaker,
                 acct,
                 manifest.holds_to_settlement,
                 manifest.entry_maker,

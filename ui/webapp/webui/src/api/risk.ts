@@ -132,6 +132,8 @@ export interface RiskLimitsDoc {
   /** 单笔最小/最大份额。 */
   minShares?: string | number
   maxShares?: string | number
+  /** Maker 挂单超时撤单（秒，0 = 关闭，默认 15s）。 */
+  makerEntryStaleTtlSec?: number
   /** SDARE 1.0 两世界风控视图（安全底座退出敞口 + 自适应智能风险）。 */
   sdare?: SdareStatusView
   /** 单真源运行时生效风控视图（值 + 来源 + 启动覆写提示）。 */
@@ -247,6 +249,7 @@ export interface RiskSetSystemicBody {
   maxShares?: string | number
   maxPositionsPerAsset?: number
   bulkheadEnabled?: boolean
+  makerEntryStaleTtlSec?: number
   reason?: string
 }
 

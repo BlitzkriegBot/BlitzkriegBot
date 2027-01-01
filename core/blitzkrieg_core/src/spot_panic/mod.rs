@@ -942,7 +942,6 @@ impl SpotPanicGuard {
         "eth_major_lag_5m_maker",
         "late_lockin_5m_taker",
         "btc_lead_alt_catchup_5m_taker",
-        "mid_bs_discount_5m_maker",
     ];
 
     /// Full universe of canonical strategies managed by automatic regime routing.

@@ -77,6 +77,7 @@ interface RiskRowDef {
   label: string
   unit: string
   int: boolean
+  min?: number
   max?: number
   hint?: string
   bound: () => RiskBound | undefined
@@ -112,8 +113,9 @@ const ROW_DEFS: RiskRowDef[] = [
     field: 'minShares',
     label: '单笔最小份额',
     unit: '股',
-    int: false,
-    hint: '0 = 仅按场地门槛',
+    int: true,
+    min: 5,
+    hint: 'Polymarket 最小 5 股',
     bound: () => riskDoc.value?.minShares !== undefined
       ? { value: String(riskDoc.value.minShares), source: Number(riskDoc.value.minShares) > 0 ? 'flag' : 'default' }
       : undefined,
@@ -128,9 +130,20 @@ const ROW_DEFS: RiskRowDef[] = [
       ? { value: String(riskDoc.value.maxShares), source: Number(riskDoc.value.maxShares) > 0 ? 'flag' : 'default' }
       : undefined,
   },
+  {
+    field: 'makerEntryStaleTtlSec',
+    label: 'Maker 挂单超时撤单',
+    unit: '秒',
+    int: true,
+    max: 600,
+    hint: '0 = 关闭（只撤不追 Taker）',
+    bound: () => riskDoc.value?.makerEntryStaleTtlSec !== undefined
+      ? { value: String(riskDoc.value.makerEntryStaleTtlSec), source: riskDoc.value.makerEntryStaleTtlSec > 0 ? 'sqlite' : 'default' }
+      : undefined,
+  },
 ]
 
-const ADVANCED_LIMIT_FIELDS = ['maxSingleLossUsd', 'maxPositionSize', 'minShares', 'maxShares'] as const
+const ADVANCED_LIMIT_FIELDS = ['maxSingleLossUsd', 'maxPositionSize', 'minShares', 'maxShares', 'makerEntryStaleTtlSec'] as const
 
 const editBufs = ref<Record<string, string>>({})
 const editBulkheadEnabled = ref(false)
@@ -208,10 +221,15 @@ function buildPatch(): Record<string, string | number | boolean> | string {
     const cur = r.bound()?.value ?? '0'
     if (raw === cur) continue
     const n = Number(raw)
-    if (!Number.isFinite(n) || n < 0) return `${r.label}：必须是 ≥ 0 的数字（0 = 关闭/不限）`
+    const minVal = r.min ?? 0
+    if (!Number.isFinite(n) || n < minVal) {
+      return minVal > 0
+        ? `${r.label}：必须是 ≥ ${minVal} 的数字`
+        : `${r.label}：必须是 ≥ 0 的数字（0 = 关闭/不限）`
+    }
     if (r.max !== undefined && n > r.max) return `${r.label}：不能超过 ${r.max}`
     if (r.int && !Number.isInteger(n)) return `${r.label}：必须是整数`
-    patch[r.field] = r.field === 'maxPositions' ? n : raw
+    patch[r.field] = (r.field === 'maxPositions' || r.field === 'makerEntryStaleTtlSec') ? n : raw
   }
   const origBh = riskDoc.value?.effectiveProfile?.bulkhead.enabled
   if (origBh !== undefined && editBulkheadEnabled.value !== origBh) {

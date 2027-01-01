@@ -314,11 +314,11 @@ impl Core {
             ));
         }
         if let Some(v) = patch.min_shares
-            && v < Decimal::ZERO
+            && v < Decimal::from(5)
         {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
-                format!("minShares must be >= 0, got {v}; nothing was applied"),
+                format!("minShares must be >= 5, got {v}; nothing was applied"),
             ));
         }
         if let Some(v) = patch.max_shares
@@ -347,6 +347,16 @@ impl Core {
             return Err(CoreError::new(
                 CoreErrorCode::InvalidParams,
                 format!("maxPositionsPerAsset must be >= 1, got {v}; nothing was applied"),
+            ));
+        }
+        if let Some(v) = patch.maker_entry_stale_ttl_sec
+            && !(0..=600).contains(&v)
+        {
+            return Err(CoreError::new(
+                CoreErrorCode::InvalidParams,
+                format!(
+                    "makerEntryStaleTtlSec must be in [0, 600], got {v}; nothing was applied"
+                ),
             ));
         }
         Ok(())

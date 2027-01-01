@@ -104,6 +104,7 @@ fn family_03_risk_limits_result() {
         max_positions: None,
         min_shares: None,
         max_shares: None,
+        maker_entry_stale_ttl_sec: None,
         persistence_fault: None,
         sdare: None,
         effective_profile: None,

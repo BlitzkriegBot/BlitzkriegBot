@@ -317,9 +317,45 @@ impl Core {
     /// Submit resolved [`ExitJob`]s: the submission half of `run_exit_checks`
     /// (live-sell dedup, reject backoff, sizing, maker/taker pricing, place).
     /// Verbatim from the loop it replaces (pure code motion, #963).
+    /// Cancel any resting single-leg opening BUY orders on `(account_id, token)`
+    /// when an exit begins so residual partially-filled or resting Maker entries
+    /// cannot refill into a position we are actively closing.
+    fn cancel_resting_entry_buys_for_exit(
+        &mut self,
+        account_id: &AccountId,
+        token: &str,
+        now_ms: i64,
+    ) {
+        let ids: Vec<String> = self
+            .ome
+            .live_for(token, Side::Buy)
+            .into_iter()
+            .filter(|o| {
+                o.status.is_live()
+                    && !o.cancel_requested
+                    && o.account_id == *account_id
+                    && !o.strategy.starts_with("pair_")
+                    && !crate::risk::is_close_intent(&o.internal_key)
+            })
+            .map(|o| o.order_id.clone())
+            .collect();
+        for id in ids {
+            if let Err(e) = self.cancel(&id, now_ms) {
+                tracing::debug!(
+                    target: "exit",
+                    order = %id,
+                    token = %token,
+                    error = %e.message,
+                    "failed to cancel resting opening BUY on exit"
+                );
+            }
+        }
+    }
+
     pub(crate) fn submit_exit_jobs(&mut self, jobs: Vec<ExitJob>, now_ms: i64) {
         for job in jobs {
             self.abort_pending_entry_batches_for_token(&job.token);
+            self.cancel_resting_entry_buys_for_exit(&job.account_id, &job.token, now_ms);
             let already_live = self
                 .ome
                 .live_for(&job.token, Side::Sell)
@@ -727,7 +763,7 @@ impl Core {
                     .get(job.account_id.as_str())
                     .copied()
                     .unwrap_or(self.config.min_shares)
-                    .max(Decimal::ONE);
+                    .max(Decimal::from(5));
                 let batched = crate::exit_policy::plan_exit_sell_batch(
                     direct_sell_size,
                     price,
@@ -1862,7 +1898,7 @@ impl Core {
                 continue;
             };
             let naked_shares = self.naked_shares_for_position(&pos).trunc();
-            if naked_shares < Decimal::ONE {
+            if naked_shares < Decimal::from(5) {
                 continue;
             }
             let has_active_exit = self
@@ -2044,7 +2080,7 @@ impl Core {
             }
 
             let hedge_size = naked_shares;
-            if hedge_size < Decimal::ONE {
+            if hedge_size < Decimal::from(5) {
                 continue;
             }
             let required_cash = target_px * hedge_size;

@@ -24,6 +24,7 @@ pub const EXCLUDED_NEGATIVE_EV_STRATEGIES: &[&str] = &[
     "obi_velocity_5m_passive_maker",
     "volatile_obi_reversion_5m_maker",
     "sol_xrp_conviction_drift",
+    "mid_bs_discount_5m_maker",
 ];
 
 /// Declarative 3-layer routing and execution-quality profile for one strategy.
@@ -405,27 +406,6 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         early_tail_cap: dec!(0.93),
         max_spread: dec!(0.045),
     },
-    StrategyRouteProfile {
-        strategy: "mid_bs_discount_5m_maker",
-        role: "maker",
-        allow_in_elevated: true,
-        allowed_spot_regimes: &[
-            AssetSpotRegime::CalmRange,
-            AssetSpotRegime::TrendClean,
-            AssetSpotRegime::VolExpansion,
-            AssetSpotRegime::ChopWhipsaw,
-        ],
-        allowed_vol_tiers: &[
-            AssetVolTier::DeadCalm,
-            AssetVolTier::Active,
-            AssetVolTier::HighVol,
-        ],
-        allowed_token_regimes: &[Regime::Range, Regime::TrendUp, Regime::Volatile],
-        is_contrarian: false,
-        max_entry_px: dec!(0.58),
-        early_tail_cap: dec!(0.58),
-        max_spread: dec!(0.040),
-    },
 ];
 
 /// Lookup the declarative [`StrategyRouteProfile`] for `strategy`, if registered.
@@ -628,7 +608,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "mined_panic_flight_winner_g1_1",
             "eth_major_lag_5m_maker",
             "late_lockin_5m_taker",
-            "mid_bs_discount_5m_maker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(0.85),
@@ -652,7 +631,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "eth_major_lag_5m_maker",
             "late_lockin_5m_taker",
             "btc_lead_alt_catchup_5m_taker",
-            "mid_bs_discount_5m_maker",
         ],
         blocked_strategies: &[],
         size_weight_scale: dec!(1.00),
@@ -707,7 +685,6 @@ pub const PATTERN_POLICY: &[PatternPolicySpec] = &[
             "eth_major_lag_5m_maker",
             "late_lockin_5m_taker",
             "btc_lead_alt_catchup_5m_taker",
-            "mid_bs_discount_5m_maker",
         ],
         size_weight_scale: dec!(0.50),
         allow_unlisted_mined: false,
@@ -758,7 +735,7 @@ pub fn orthogonal_strategy_weight(strategy: &str) -> Decimal {
         | "eth_major_lag_5m_maker" => dec!(0.75),
         "btc_lead_alt_catchup_5m_taker" => dec!(0.80),
         "late_lockin_5m_taker" => dec!(0.85),
-        "mid_bs_discount_5m_maker" | "sol_xrp_conviction_drift" => dec!(0.50),
+        "sol_xrp_conviction_drift" => dec!(0.50),
         _ => Decimal::ONE,
     }
 }
@@ -827,6 +804,7 @@ mod tests {
         }
         assert!(is_permanently_excluded_strategy("sol_xrp_conviction_drift"));
         assert!(is_permanently_excluded_strategy("pair_passive_5m_maker"));
+        assert!(is_permanently_excluded_strategy("mid_bs_discount_5m_maker"));
     }
 
     #[test]

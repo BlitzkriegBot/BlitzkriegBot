@@ -286,6 +286,10 @@ impl ActiveExitPlan {
             audit_correlation_id: self.audit_correlation_id.clone(),
             decision_priority: self.decision_priority.map(|p| p.as_str().to_string()),
             exit_risk_state: Some(self.exit_risk_state.as_str().to_string()),
+            exit_origin: Some(crate::engine_split::infer_exit_origin_from_reason(
+                &self.trigger_reason,
+            )),
+            origin_reason_code: None,
         }
     }
 }

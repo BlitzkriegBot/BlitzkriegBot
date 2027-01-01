@@ -484,6 +484,8 @@ impl Core {
                                             audit_correlation_id: None,
                                             decision_priority: None,
                                             exit_risk_state: None,
+                                            exit_origin: Some(crate::engine_split::infer_exit_origin_from_key(&order.internal_key)),
+                                            origin_reason_code: None,
                                         });
                                         self.emit_order(id);
                                     }
@@ -598,6 +600,8 @@ impl Core {
                                             audit_correlation_id: None,
                                             decision_priority: None,
                                             exit_risk_state: None,
+                                            exit_origin: Some(crate::engine_split::infer_exit_origin_from_key(&order.internal_key)),
+                                            origin_reason_code: None,
                                         });
                                     }
                                     rejection = Some(err);
@@ -958,6 +962,8 @@ impl Core {
                         audit_correlation_id: None,
                         decision_priority: None,
                         exit_risk_state: None,
+                        exit_origin: Some(crate::engine_split::infer_exit_origin_from_key(&order.internal_key)),
+                        origin_reason_code: None,
                     });
                 }
                 self.emit_error_at(err, leg.report_at_ms);

@@ -563,18 +563,37 @@ impl Core {
                 continue;
             };
 
-            let (reason, tag, close_shares) = match intent {
+            let (reason, tag, close_shares, exit_origin, origin_reason_code) = match intent {
                 ArbitratedRiskIntent::HardCommand(cmd) => {
                     if !cmd.action.is_exposure_reducing() {
                         continue;
                     }
-                    (ExitReason::StopLoss, "hard_floor", partial_naked_cap)
+                    (
+                        ExitReason::StopLoss,
+                        "hard_floor",
+                        partial_naked_cap,
+                        crate::engine_split::ExitOrigin::RiskSystemicExit,
+                        "risk.exit.hard_floor".to_string(),
+                    )
                 }
                 ArbitratedRiskIntent::AdvisoryDecision(dec) => {
-                    let base_reason = match dec.origin {
-                        RiskDecisionOrigin::ThesisDeathDetector => ExitReason::ThesisDeathExit,
-                        RiskDecisionOrigin::AdaptiveProfitProtection => ExitReason::TrailingStop,
-                        _ => ExitReason::StopLoss,
+                    let (base_reason, origin) = match dec.origin {
+                        RiskDecisionOrigin::ThesisDeathDetector => (
+                            ExitReason::ThesisDeathExit,
+                            crate::engine_split::ExitOrigin::AlphaStrategyExit,
+                        ),
+                        RiskDecisionOrigin::AdaptiveProfitProtection => (
+                            ExitReason::TrailingStop,
+                            crate::engine_split::ExitOrigin::AlphaStrategyExit,
+                        ),
+                        _ => (
+                            ExitReason::StopLoss,
+                            crate::engine_split::ExitOrigin::RiskSystemicExit,
+                        ),
+                    };
+                    let origin_prefix = match origin {
+                        crate::engine_split::ExitOrigin::AlphaStrategyExit => "alpha.exit",
+                        crate::engine_split::ExitOrigin::RiskSystemicExit => "risk.exit",
                     };
                     match dec.recommended_action {
                         RecommendedAction::ExitPosition { .. } => {
@@ -583,7 +602,13 @@ impl Core {
                                 RiskDecisionOrigin::AdaptiveProfitProtection => "profit_exit",
                                 _ => "advisory_exit",
                             };
-                            (base_reason, tag, partial_naked_cap)
+                            (
+                                base_reason,
+                                tag,
+                                partial_naked_cap,
+                                origin,
+                                format!("{origin_prefix}.{tag}"),
+                            )
                         }
                         RecommendedAction::ReducePosition {
                             target_reduce_shares,
@@ -610,9 +635,21 @@ impl Core {
                             };
                             if reduce < min_lot || remainder < min_lot {
                                 // Merge into a full exit to guarantee zero unsellable dust.
-                                (base_reason, full_tag, partial_naked_cap)
+                                (
+                                    base_reason,
+                                    full_tag,
+                                    partial_naked_cap,
+                                    origin,
+                                    format!("{origin_prefix}.{full_tag}"),
+                                )
                             } else {
-                                (base_reason, partial_tag, Some(reduce))
+                                (
+                                    base_reason,
+                                    partial_tag,
+                                    Some(reduce),
+                                    origin,
+                                    format!("{origin_prefix}.{partial_tag}"),
+                                )
                             }
                         }
                         _ => continue,
@@ -635,6 +672,8 @@ impl Core {
                 direction: pos.direction.as_str().to_string(),
                 account_id: pos.account_id.clone(),
                 close_shares,
+                exit_origin,
+                origin_reason_code,
             });
         }
 

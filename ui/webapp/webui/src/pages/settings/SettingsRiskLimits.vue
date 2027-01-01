@@ -288,6 +288,11 @@ function setMakerFirst(on: boolean): void {
 }
 const makerFirstSupported = computed(() => riskDoc.value?.exit.strategyExitMakerFirst !== undefined)
 
+const sdareTakeoverActive = computed(
+  () =>
+    riskDoc.value?.sdare?.control_mode === 'active' &&
+    riskDoc.value?.sdare?.governing_routine_exits === true,
+)
 const hedgeExitSupported = computed(() => riskDoc.value?.exit.hedgeExitEnabled !== undefined)
 const hedgeExitEnabled = computed(() => riskDoc.value?.exit.hedgeExitEnabled === true)
 const hedgeExitBusy = ref(false)
@@ -415,16 +420,18 @@ onMounted(() => void loadRisk())
       <!-- 顶部快捷开关：用对冲来止损（智能合成对冲离场） -->
       <div
         class="mt-3 flex flex-col items-stretch gap-2.5 rounded-lg border px-3 py-2.5 transition-colors sm:flex-row sm:items-center sm:justify-between"
-        :class="hedgeExitEnabled
-          ? 'border-up/40 bg-up/10'
-          : 'border-line bg-panel-2/40'"
+        :class="[
+          hedgeExitEnabled ? 'border-up/40 bg-up/10' : 'border-line bg-panel-2/40',
+          sdareTakeoverActive ? 'opacity-60' : '',
+        ]"
         data-hedge-exit-bar
       >
         <div class="min-w-0 sm:flex-1">
           <div class="flex flex-wrap items-center gap-2">
             <Shield class="size-3.5 shrink-0" :class="hedgeExitEnabled ? 'text-up' : 'text-faint-fg'" />
             <span class="text-[12.5px] font-semibold text-fg">用对冲来止损</span>
-            <Badge :variant="hedgeExitEnabled ? 'up' : 'default'" dot>
+            <Badge v-if="sdareTakeoverActive" variant="gold" dot>已由智能风险接管</Badge>
+            <Badge v-else :variant="hedgeExitEnabled ? 'up' : 'default'" dot>
               {{ hedgeExitSupported ? (hedgeExitEnabled ? '已开启' : '未开启') : '内核不支持' }}
             </Badge>
           </div>
@@ -436,12 +443,12 @@ onMounted(() => void loadRisk())
           :variant="hedgeExitEnabled ? 'up' : 'outline'"
           size="sm"
           class="w-full shrink-0 justify-center sm:w-auto"
-          :disabled="!hedgeExitSupported || hedgeExitBusy || riskSaving || riskBusy"
+          :disabled="sdareTakeoverActive || !hedgeExitSupported || hedgeExitBusy || riskSaving || riskBusy"
           data-hedge-exit-toggle
           @click="toggleHedgeExit"
         >
           <Shield class="size-3.5" />
-          {{ hedgeExitBusy ? '切换中…' : (hedgeExitEnabled ? '用对冲来止损：已开' : '用对冲来止损') }}
+          {{ sdareTakeoverActive ? '已由智能风险接管' : hedgeExitBusy ? '切换中…' : (hedgeExitEnabled ? '用对冲来止损：已开' : '用对冲来止损') }}
         </Button>
       </div>
 
@@ -581,67 +588,11 @@ onMounted(() => void loadRisk())
             </span>
           </div>
 
+          <!-- P0/P1 硬止损地板：始终由安全底座强制执行，不被智能风险锁定 -->
           <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
             <div>
-              <span class="text-fg">止损</span>
-              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPctText(riskDoc.exit.stopLossPct) }}</span>
-            </div>
-            <span class="flex items-center gap-1.5">
-              <Input
-                v-model="editBufs['stopLossPct']"
-                class="num h-7 w-24 text-right text-[12px]"
-                type="text"
-                min="0"
-                step="any"
-                aria-label="止损"
-              />
-              <span class="w-8 text-[11px] text-faint-fg">%</span>
-            </span>
-          </div>
-
-          <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
-            <div>
-              <span class="text-fg">止盈</span>
-              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPctText(riskDoc.exit.takeProfitPct) }}</span>
-            </div>
-            <span class="flex items-center gap-1.5">
-              <Input
-                v-model="editBufs['takeProfitPct']"
-                class="num h-7 w-24 text-right text-[12px]"
-                type="text"
-                min="0"
-                step="any"
-                aria-label="止盈"
-              />
-              <span class="w-8 text-[11px] text-faint-fg">%</span>
-            </span>
-          </div>
-
-          <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
-            <div>
-              <span class="text-fg">天花板止盈价</span>
-              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPriceText(riskDoc.exit.ceilingTpPrice) }}（0 = 关闭）</span>
-            </div>
-            <span class="flex items-center gap-1.5">
-              <Input
-                v-model="editBufs['ceilingTpPrice']"
-                class="num h-7 w-24 text-right text-[12px]"
-                type="text"
-                min="0"
-                max="1"
-                step="any"
-                :disabled="!ceilingTpSupported"
-                placeholder="0.98"
-                aria-label="天花板止盈价"
-              />
-              <span class="w-8 text-[11px] text-faint-fg">USD</span>
-            </span>
-          </div>
-
-          <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
-            <div>
-              <span class="text-fg">地板止损价</span>
-              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPriceText(riskDoc.exit.floorStopPrice) }}（0 = 关闭）</span>
+              <span class="text-fg">硬止损地板价（P0/P1 硬风控）</span>
+              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPriceText(riskDoc.exit.floorStopPrice) }}（0 = 关闭；始终可编辑）</span>
             </div>
             <span class="flex items-center gap-1.5">
               <Input
@@ -659,25 +610,93 @@ onMounted(() => void loadRisk())
             </span>
           </div>
 
-          <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
-            <div>
-              <span class="text-fg">持仓保本触发浮盈</span>
-              <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPctText(riskDoc.exit.holderBreakevenTriggerPct) }}（0 = 关闭）</span>
-            </div>
-            <span class="flex items-center gap-1.5">
-              <Input
-                v-model="editBufs['holderBreakevenTriggerPct']"
-                class="num h-7 w-24 text-right text-[12px]"
-                type="text"
-                min="0"
-                step="any"
-                :disabled="!holderBreakevenSupported"
-                placeholder="18"
-                aria-label="持仓保本触发浮盈"
-              />
-              <span class="w-8 text-[11px] text-faint-fg">%</span>
-            </span>
+          <!-- 常规止盈止损区：SDARE Active 接管期间锁定只读，避免双卖冲突 -->
+          <div
+            v-if="sdareTakeoverActive"
+            class="mt-2 rounded-md border border-primary/40 bg-primary/10 px-2.5 py-1.5 text-[11px] text-fg"
+            data-sdare-takeover-lock-banner
+          >
+            已由智能风险接管：以下常规止盈/止损/天花板/保本参数当前已锁定只读，退出由 SDARE 单一仲裁器执行；上方日亏熔断、连亏保护与硬止损地板仍保持可编辑。
           </div>
+
+          <fieldset :disabled="sdareTakeoverActive" :class="sdareTakeoverActive ? 'opacity-60' : ''">
+            <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
+              <div>
+                <span class="text-fg">止损</span>
+                <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPctText(riskDoc.exit.stopLossPct) }}</span>
+              </div>
+              <span class="flex items-center gap-1.5">
+                <Input
+                  v-model="editBufs['stopLossPct']"
+                  class="num h-7 w-24 text-right text-[12px]"
+                  type="text"
+                  min="0"
+                  step="any"
+                  aria-label="止损"
+                />
+                <span class="w-8 text-[11px] text-faint-fg">%</span>
+              </span>
+            </div>
+
+            <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
+              <div>
+                <span class="text-fg">止盈</span>
+                <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPctText(riskDoc.exit.takeProfitPct) }}</span>
+              </div>
+              <span class="flex items-center gap-1.5">
+                <Input
+                  v-model="editBufs['takeProfitPct']"
+                  class="num h-7 w-24 text-right text-[12px]"
+                  type="text"
+                  min="0"
+                  step="any"
+                  aria-label="止盈"
+                />
+                <span class="w-8 text-[11px] text-faint-fg">%</span>
+              </span>
+            </div>
+
+            <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
+              <div>
+                <span class="text-fg">天花板止盈价</span>
+                <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPriceText(riskDoc.exit.ceilingTpPrice) }}（0 = 关闭）</span>
+              </div>
+              <span class="flex items-center gap-1.5">
+                <Input
+                  v-model="editBufs['ceilingTpPrice']"
+                  class="num h-7 w-24 text-right text-[12px]"
+                  type="text"
+                  min="0"
+                  max="1"
+                  step="any"
+                  :disabled="sdareTakeoverActive || !ceilingTpSupported"
+                  placeholder="0.98"
+                  aria-label="天花板止盈价"
+                />
+                <span class="w-8 text-[11px] text-faint-fg">USD</span>
+              </span>
+            </div>
+
+            <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
+              <div>
+                <span class="text-fg">持仓保本触发浮盈</span>
+                <span class="ml-1.5 text-[10.5px] text-faint-fg">当前 {{ exitPctText(riskDoc.exit.holderBreakevenTriggerPct) }}（0 = 关闭）</span>
+              </div>
+              <span class="flex items-center gap-1.5">
+                <Input
+                  v-model="editBufs['holderBreakevenTriggerPct']"
+                  class="num h-7 w-24 text-right text-[12px]"
+                  type="text"
+                  min="0"
+                  step="any"
+                  :disabled="sdareTakeoverActive || !holderBreakevenSupported"
+                  placeholder="18"
+                  aria-label="持仓保本触发浮盈"
+                />
+                <span class="w-8 text-[11px] text-faint-fg">%</span>
+              </span>
+            </div>
+          </fieldset>
         </div>
       </div>
 
@@ -746,12 +765,12 @@ onMounted(() => void loadRisk())
                   <span class="w-8 text-[10.5px] text-faint-fg">秒</span>
                 </span>
               </div>
-              <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
-                <span class="text-faint-fg">移动止盈<span class="ml-1 text-[10.5px]">浮盈回吐即锁利离场</span></span>
+              <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]" :class="sdareTakeoverActive ? 'opacity-60' : ''">
+                <span class="text-faint-fg">移动止盈<span class="ml-1 text-[10.5px]">{{ sdareTakeoverActive ? '已由智能风险接管' : '浮盈回吐即锁利离场' }}</span></span>
                 <span class="flex items-center gap-2">
                   <Switch
                     :model-value="trailingOn()"
-                    :disabled="!trailingSupported"
+                    :disabled="sdareTakeoverActive || !trailingSupported"
                     aria-label="移动止盈"
                     @update:model-value="setTrailing"
                   />
@@ -770,12 +789,12 @@ onMounted(() => void loadRisk())
                   <span class="w-8 text-[10.5px] text-faint-fg">{{ effectiveProfile ? (editBulkheadEnabled ? '开' : '关') : '—' }}</span>
                 </span>
               </div>
-              <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]">
-                <span class="text-faint-fg">策略出场 maker-first<span class="ml-1 text-[10.5px]">止盈优先挂单，止损不转挂单</span></span>
+              <div class="flex items-center justify-between gap-3 border-t border-line py-1.5 text-[12px]" :class="sdareTakeoverActive ? 'opacity-60' : ''">
+                <span class="text-faint-fg">策略出场 maker-first<span class="ml-1 text-[10.5px]">{{ sdareTakeoverActive ? '已由智能风险接管' : '止盈优先挂单，止损不转挂单' }}</span></span>
                 <span class="flex items-center gap-2">
                   <Switch
                     :model-value="makerFirstOn()"
-                    :disabled="!makerFirstSupported"
+                    :disabled="sdareTakeoverActive || !makerFirstSupported"
                     aria-label="策略出场 maker-first"
                     @update:model-value="setMakerFirst"
                   />
@@ -785,11 +804,13 @@ onMounted(() => void loadRisk())
             </div>
           </div>
 
-          <SettingsExitConfigFields
-            :exit="riskDoc.exit"
-            :bufs="editBufs"
-            @update:field="setEditBuf"
-          />
+          <fieldset :disabled="sdareTakeoverActive" :class="sdareTakeoverActive ? 'opacity-60' : ''">
+            <SettingsExitConfigFields
+              :exit="riskDoc.exit"
+              :bufs="editBufs"
+              @update:field="setEditBuf"
+            />
+          </fieldset>
 
           <!-- 执行策略规则：保留在卡内，共用底部唯一保存按钮。 -->
           <slot name="rules" />

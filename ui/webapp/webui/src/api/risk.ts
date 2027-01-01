@@ -221,12 +221,91 @@ export interface SdareCounterfactualReport {
   attribution: SdareAlphaAttribution
 }
 
+export interface SdareAdaptiveProfitConfigView {
+  min_activation_mfe_pct: string
+  base_giveback_ratio: string
+  tight_giveback_ratio: string
+  expiry_compression_sec: number
+  thin_liquidity_ratio: string
+  partial_reduce_fraction: string
+  decision_ttl_ms: number
+}
+
+export interface SdareThesisDeathConfigView {
+  min_entry_obi: string
+  obi_collapse_threshold: string
+  spot_reversal_bps: string
+  liquidity_collapse_ratio: string
+  spread_widening_mult: string
+  max_price_impact_ratio: string
+  weakening_threshold: string
+  dead_threshold: string
+  decision_ttl_ms: number
+}
+
 export interface SdareStatusView {
+  account_id?: string
   control_mode: 'active' | 'shadow_audit' | 'frozen' | 'rolled_back' | string
+  mode_source?: 'default_safe' | 'persisted' | 'fail_safe_freeze' | string
+  persisted_mode?: 'active' | 'shadow_audit' | 'frozen' | 'rolled_back' | string
+  governing_routine_exits?: boolean
+  evaluated_at_ms?: number | null
+  freeze_reason?: string | null
+  consecutive_exit_rejects?: number
+  adaptive_profit_config?: SdareAdaptiveProfitConfigView
+  thesis_death_config?: SdareThesisDeathConfigView
   open_exit_exposures: SdareOpenExitExposure[]
   active_positions: SdarePositionSnapshot[]
   recent_decisions: SdareDecisionAuditEntry[]
   counterfactual: SdareCounterfactualReport
+}
+
+export interface SdareAdaptiveProfitPatchBody {
+  minActivationMfePct?: string | number
+  baseGivebackRatio?: string | number
+  tightGivebackRatio?: string | number
+  expiryCompressionSec?: number
+  thinLiquidityRatio?: string | number
+  partialReduceFraction?: string | number
+  decisionTtlMs?: number
+}
+
+export interface SdareThesisDeathPatchBody {
+  minEntryObi?: string | number
+  obiCollapseThreshold?: string | number
+  spotReversalBps?: string | number
+  liquidityCollapseRatio?: string | number
+  spreadWideningMult?: string | number
+  maxPriceImpactRatio?: string | number
+  weakeningThreshold?: string | number
+  deadThreshold?: string | number
+  decisionTtlMs?: number
+}
+
+export interface RiskSetSdareBody {
+  accountId?: string
+  controlMode?: 'active' | 'shadow_audit' | 'frozen' | 'rolled_back'
+  adaptiveProfit?: SdareAdaptiveProfitPatchBody
+  thesisDeath?: SdareThesisDeathPatchBody
+  resetDefaults?: boolean
+  reason?: string
+}
+
+export interface SdareSetResultDoc {
+  accountId: string
+  previousMode: string
+  controlMode: string
+  governingRoutineExits: boolean
+  cancelledRestingOrders: number
+  atMs: number
+  actor: string
+  reason?: string
+  persisted: boolean
+  persistence: 'store' | 'none' | string
+  effect: string
+  note: string
+  sdare: SdareStatusView
+  error?: string
 }
 
 /**
@@ -424,6 +503,12 @@ export const riskApi = {
   /** Atomic single-RPC risk profile update (`risk.setProfile`). */
   riskSetProfile: (body: RiskSetProfileBody) =>
     request<RiskProfileUpdateDoc>('/risk/set-profile', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /** Per-account SDARE adaptive risk mode and threshold update (`risk.setSdare`). */
+  riskSetSdare: (body: RiskSetSdareBody) =>
+    request<SdareSetResultDoc>('/risk/set-sdare', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

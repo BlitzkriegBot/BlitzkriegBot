@@ -757,6 +757,18 @@ impl AsianFairValueEngine {
             .is_some_and(|st| st.last_raw_ts_ms > 0)
     }
 
+    /// Latest observed spot price for `asset` (prefers raw CEX spot, falls back
+    /// to 60s settlement TWAP).
+    pub fn latest_spot_price(&self, asset: &str) -> Option<Decimal> {
+        let key = asset_upper_cow(asset);
+        let st = self.assets.get(key.as_ref())?;
+        let px = st.last_raw_price.or(st.last_twap_price)?;
+        if !px.is_finite() || px <= 0.0 {
+            return None;
+        }
+        Decimal::from_f64(px)
+    }
+
     /// Returns whether Quote Fade should immediately cancel a resting passive
     /// Maker quote on `(asset, is_up)` given trailing 2s adverse raw spot move.
     pub fn quote_fade_adverse_bps(&self, asset: &str, is_up: bool, now_ms: i64) -> Option<f64> {

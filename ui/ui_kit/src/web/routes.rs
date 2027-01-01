@@ -303,6 +303,10 @@ impl WebServer {
                 // Atomic single-RPC risk profile update (systemic + exit + policy).
                 self.proxy_backtest_body("risk.setProfile", &req.body)
             }
+            ("POST", "/api/risk/set-sdare") => {
+                // Per-account SDARE adaptive risk control mode & threshold update.
+                self.proxy_backtest_body("risk.setSdare", &req.body)
+            }
             ("GET", "/api/risk-trading-windows") => {
                 let mut params = serde_json::Map::new();
                 if let Some((_, query)) = req.target.split_once('?') {

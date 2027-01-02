@@ -83,6 +83,52 @@ pub struct ProfitProtectionInput {
     pub data_complete: bool,
 }
 
+/// Execution-agnostic classification of why Layer P3 recommended an exit.
+///
+/// Layer 3 execution routing inspects this alongside analytical Fair Value to
+/// choose 0%-fee post-only Maker profit harvesting vs fast lock-in, keeping
+/// venue order types strictly out of `RiskDecision` (P0-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProfitExitKind {
+    #[default]
+    None,
+    /// Proactive on-the-way-up multi-tier profit tranche (Maker-first).
+    ProactiveScaleOut { tier: u8, full_close: bool },
+    /// Profit-protection giveback ratchet after reversal confirmation.
+    GivebackRatchet,
+}
+
+/// Optional binary-contract geometry & Fair-Value context for SDARE 2.0
+/// proactive profit scaling and EV-confirmed profit ratcheting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinaryProfitContext {
+    pub holds_to_settlement: bool,
+    pub opened_shares: Decimal,
+    pub fair_prob: Option<Decimal>,
+    pub strike_official: bool,
+    pub proactive_enabled: bool,
+    pub proactive_min_tl_sec: i64,
+    pub ratchet_enabled: bool,
+    pub ratchet_giveback_cap: Decimal,
+    pub ratchet_max_fair_prob: Decimal,
+}
+
+impl Default for BinaryProfitContext {
+    fn default() -> Self {
+        Self {
+            holds_to_settlement: false,
+            opened_shares: Decimal::ZERO,
+            fair_prob: None,
+            strike_official: false,
+            proactive_enabled: false,
+            proactive_min_tl_sec: 75,
+            ratchet_enabled: false,
+            ratchet_giveback_cap: Decimal::new(55, 2),
+            ratchet_max_fair_prob: Decimal::new(60, 2),
+        }
+    }
+}
+
 /// Output of [`AdaptiveProfitProtection::evaluate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfitProtectionEvaluation {
@@ -90,6 +136,7 @@ pub struct ProfitProtectionEvaluation {
     pub mae_pct: Decimal,
     pub giveback_ratio: Decimal,
     pub effective_giveback_cap: Decimal,
+    pub exit_kind: ProfitExitKind,
     pub decision: RiskDecision,
 }
 
@@ -114,6 +161,18 @@ impl AdaptiveProfitProtection {
         &self,
         ctx: &ThesisPositionContext,
         input: &ProfitProtectionInput,
+    ) -> ProfitProtectionEvaluation {
+        self.evaluate_with_binary(ctx, input, None)
+    }
+
+    /// Evaluates binary-geometry proactive multi-tier profit scaling and
+    /// Fair-Value-confirmed giveback ratcheting alongside baseline MFE giveback
+    /// protection.
+    pub fn evaluate_with_binary(
+        &self,
+        ctx: &ThesisPositionContext,
+        input: &ProfitProtectionInput,
+        binary_ctx: Option<&BinaryProfitContext>,
     ) -> ProfitProtectionEvaluation {
         let now_ms = input.observed_at_ms;
         let valid_until_ms = now_ms.saturating_add(self.config.decision_ttl_ms.max(1));
@@ -150,6 +209,7 @@ impl AdaptiveProfitProtection {
                 mae_pct: Decimal::ZERO,
                 giveback_ratio: Decimal::ZERO,
                 effective_giveback_cap: self.config.base_giveback_ratio,
+                exit_kind: ProfitExitKind::None,
                 decision,
             };
         }
@@ -211,42 +271,191 @@ impl AdaptiveProfitProtection {
             effective_cap = (effective_cap - Decimal::new(5, 2)).max(Decimal::new(10, 2));
         }
 
-        let armed = mfe_pct >= self.config.min_activation_mfe_pct;
-        let triggered = armed && giveback_ratio >= effective_cap;
+        let mut exit_kind = ProfitExitKind::None;
+        let mut recommended_action = RecommendedAction::Hold;
+        let mut triggered = false;
 
-        let recommended_action = if triggered {
-            reasons.push(RiskReasonCode::ProfitProtectionTriggered);
-            let deep_giveback = giveback_ratio >= (effective_cap + Decimal::new(15, 2))
-                || unrealized_pct <= Decimal::ZERO
-                || (expiry_compressed && thin_liquidity);
-            if deep_giveback {
-                RecommendedAction::ExitPosition {
-                    urgency: if thin_liquidity || expiry_compressed {
-                        ExitUrgency::Critical
-                    } else {
-                        ExitUrgency::Elevated
-                    },
-                }
+        // 1. SDARE 2.0 proactive binary-geometry multi-tier profit scale-out.
+        //    Uses `sold_frac = (opened - held) / opened` so tiers advance ONLY
+        //    on confirmed fills and never double-sell or churn on unfilled rests.
+        if let Some(bctx) = binary_ctx
+            && bctx.proactive_enabled
+            && input.current_price > input.entry_price
+            && ctx.held_shares >= Decimal::from(5)
+        {
+            let tl_sec = input.time_to_expiry_sec.unwrap_or(i64::MAX);
+            let opened = bctx.opened_shares.max(ctx.held_shares);
+            let sold_frac = if opened > Decimal::ZERO {
+                ((opened - ctx.held_shares) / opened).max(Decimal::ZERO)
             } else {
-                let target_shares = (ctx.held_shares * self.config.partial_reduce_fraction).floor();
-                if target_shares >= Decimal::ONE && target_shares < ctx.held_shares {
-                    RecommendedAction::ReducePosition {
-                        target_reduce_shares: target_shares,
-                        urgency: if expiry_compressed || thin_liquidity {
-                            ExitUrgency::Elevated
-                        } else {
-                            ExitUrgency::Normal
-                        },
+                Decimal::ZERO
+            };
+            let rem_upside = (Decimal::ONE - input.entry_price).max(Decimal::new(1, 2));
+            let u_now = ((input.current_price - input.entry_price) / rem_upside).round_dp(4);
+            let gain_cents = input.current_price - input.entry_price;
+            let min_lot = Decimal::from(5);
+
+            // Tier 3: ceiling lock >= 0.97 with >= 60s left (never risk $0.97 -> $0.00).
+            if tl_sec >= 60
+                && input.current_price >= Decimal::new(97, 2)
+                && gain_cents >= Decimal::new(3, 2)
+            {
+                triggered = true;
+                exit_kind = ProfitExitKind::ProactiveScaleOut {
+                    tier: 3,
+                    full_close: true,
+                };
+                recommended_action = RecommendedAction::ExitPosition {
+                    urgency: ExitUrgency::Normal,
+                };
+                reasons.push(RiskReasonCode::ProfitProtectionTriggered);
+                reasons.push(RiskReasonCode::Custom("proactive_tp_tier3_ceiling".into()));
+            } else if tl_sec >= bctx.proactive_min_tl_sec {
+                // Tier 2: >= 0.94 (+4c) OR mid-band u >= 0.72 (+9c) -> trim 50% of remainder.
+                let t2_hit = sold_frac < Decimal::new(62, 2)
+                    && ((input.current_price >= Decimal::new(94, 2)
+                        && gain_cents >= Decimal::new(4, 2))
+                        || (input.entry_price < Decimal::new(78, 2)
+                            && u_now >= Decimal::new(72, 2)
+                            && gain_cents >= Decimal::new(9, 2)));
+                // Tier 1: >= 0.90 (+2c) OR mid-band u >= 0.45 (+5c) -> size-scaled first trim.
+                let t1_hit = sold_frac < Decimal::new(20, 2)
+                    && ((input.current_price >= Decimal::new(90, 2)
+                        && gain_cents >= Decimal::new(2, 2))
+                        || (input.entry_price < Decimal::new(78, 2)
+                            && u_now >= Decimal::new(45, 2)
+                            && gain_cents >= Decimal::new(5, 2)));
+
+                if t2_hit && (sold_frac >= Decimal::new(20, 2) || !t1_hit) {
+                    let target = (ctx.held_shares * Decimal::new(50, 2)).floor();
+                    if target >= min_lot && (ctx.held_shares - target) >= min_lot {
+                        triggered = true;
+                        exit_kind = ProfitExitKind::ProactiveScaleOut {
+                            tier: 2,
+                            full_close: false,
+                        };
+                        recommended_action = RecommendedAction::ReducePosition {
+                            target_reduce_shares: target,
+                            urgency: ExitUrgency::Normal,
+                        };
+                        reasons.push(RiskReasonCode::ProfitProtectionTriggered);
+                        reasons.push(RiskReasonCode::Custom("proactive_tp_tier2".into()));
+                    } else if input.current_price >= Decimal::new(95, 2) {
+                        triggered = true;
+                        exit_kind = ProfitExitKind::ProactiveScaleOut {
+                            tier: 2,
+                            full_close: true,
+                        };
+                        recommended_action = RecommendedAction::ExitPosition {
+                            urgency: ExitUrgency::Normal,
+                        };
+                        reasons.push(RiskReasonCode::ProfitProtectionTriggered);
+                        reasons.push(RiskReasonCode::Custom("proactive_tp_tier2_full".into()));
                     }
-                } else {
-                    RecommendedAction::ExitPosition {
-                        urgency: ExitUrgency::Elevated,
+                } else if t1_hit {
+                    // Larger positions scale out in more granular tranches (35% Heavy, 40% Medium, 5sh Small).
+                    let ratio = if opened >= Decimal::from(40) {
+                        Decimal::new(35, 2)
+                    } else {
+                        Decimal::new(40, 2)
+                    };
+                    let target = (ctx.held_shares * ratio).floor().max(min_lot);
+                    if target >= min_lot && (ctx.held_shares - target) >= min_lot {
+                        triggered = true;
+                        exit_kind = ProfitExitKind::ProactiveScaleOut {
+                            tier: 1,
+                            full_close: false,
+                        };
+                        recommended_action = RecommendedAction::ReducePosition {
+                            target_reduce_shares: target,
+                            urgency: ExitUrgency::Normal,
+                        };
+                        reasons.push(RiskReasonCode::ProfitProtectionTriggered);
+                        reasons.push(RiskReasonCode::Custom("proactive_tp_tier1".into()));
                     }
                 }
             }
-        } else {
-            RecommendedAction::Hold
-        };
+        }
+
+        // 2. Giveback profit protection:
+        //    - Binary `holds_to_settlement` positions use FV-confirmed ratcheting
+        //      (never stopped out by a thin bid wick while Fair Value is intact).
+        //    - Non-holder strategies preserve exact legacy MFE giveback rules.
+        if !triggered {
+            let is_binary_holder = binary_ctx.is_some_and(|b| b.holds_to_settlement);
+            if is_binary_holder {
+                if let Some(bctx) = binary_ctx
+                    && bctx.ratchet_enabled
+                {
+                    let tl_sec = input.time_to_expiry_sec.unwrap_or(i64::MAX);
+                    let rem_upside = (Decimal::ONE - input.entry_price).max(Decimal::new(1, 2));
+                    let u_peak = ((peak - input.entry_price) / rem_upside).round_dp(4);
+                    let peak_gain = peak - input.entry_price;
+                    let binary_armed = tl_sec >= 45
+                        && ((peak >= Decimal::new(90, 2) && peak_gain >= Decimal::new(3, 2))
+                            || (u_peak >= Decimal::new(45, 2) && peak_gain >= Decimal::new(5, 2)));
+                    let sharp_giveback = giveback_ratio >= bctx.ratchet_giveback_cap
+                        || input.current_price <= input.entry_price + Decimal::new(1, 2);
+                    let fv_confirmed = if bctx.strike_official {
+                        bctx.fair_prob.is_some_and(|fp| {
+                            fp <= bctx.ratchet_max_fair_prob
+                                || fp <= input.entry_price - Decimal::new(2, 2)
+                        })
+                    } else {
+                        input.current_price <= input.entry_price
+                    };
+                    if binary_armed && sharp_giveback && fv_confirmed {
+                        triggered = true;
+                        exit_kind = ProfitExitKind::GivebackRatchet;
+                        reasons.push(RiskReasonCode::ProfitProtectionTriggered);
+                        reasons.push(RiskReasonCode::Custom("fv_confirmed_profit_ratchet".into()));
+                        recommended_action = RecommendedAction::ExitPosition {
+                            urgency: if unrealized_pct <= Decimal::ZERO {
+                                ExitUrgency::Critical
+                            } else {
+                                ExitUrgency::Elevated
+                            },
+                        };
+                    }
+                }
+            } else {
+                let armed = mfe_pct >= self.config.min_activation_mfe_pct;
+                if armed && giveback_ratio >= effective_cap {
+                    triggered = true;
+                    exit_kind = ProfitExitKind::GivebackRatchet;
+                    reasons.push(RiskReasonCode::ProfitProtectionTriggered);
+                    let deep_giveback = giveback_ratio >= (effective_cap + Decimal::new(15, 2))
+                        || unrealized_pct <= Decimal::ZERO
+                        || (expiry_compressed && thin_liquidity);
+                    recommended_action = if deep_giveback {
+                        RecommendedAction::ExitPosition {
+                            urgency: if thin_liquidity || expiry_compressed {
+                                ExitUrgency::Critical
+                            } else {
+                                ExitUrgency::Elevated
+                            },
+                        }
+                    } else {
+                        let target_shares =
+                            (ctx.held_shares * self.config.partial_reduce_fraction).floor();
+                        if target_shares >= Decimal::ONE && target_shares < ctx.held_shares {
+                            RecommendedAction::ReducePosition {
+                                target_reduce_shares: target_shares,
+                                urgency: if expiry_compressed || thin_liquidity {
+                                    ExitUrgency::Elevated
+                                } else {
+                                    ExitUrgency::Normal
+                                },
+                            }
+                        } else {
+                            RecommendedAction::ExitPosition {
+                                urgency: ExitUrgency::Elevated,
+                            }
+                        }
+                    };
+                }
+            }
+        }
 
         if reasons.is_empty() {
             reasons.push(RiskReasonCode::Custom("profit_protection_standby".into()));
@@ -314,6 +523,7 @@ impl AdaptiveProfitProtection {
             mae_pct,
             giveback_ratio,
             effective_giveback_cap: effective_cap,
+            exit_kind,
             decision,
         }
     }
@@ -435,5 +645,118 @@ mod tests {
         assert_eq!(eval.decision.confidence, None);
         assert_eq!(eval.decision.recommended_action, RecommendedAction::Hold);
         assert_eq!(eval.decision.validate(11_500), Ok(()));
+    }
+
+    #[test]
+    fn proactive_binary_tranches_scale_out_by_sold_fraction_and_lock_ceiling() {
+        let pp = AdaptiveProfitProtection::default();
+        let mut c = ctx();
+        c.held_shares = dec!(50);
+        let mut input = base_input();
+        input.entry_price = dec!(0.84);
+        input.current_price = dec!(0.91);
+        input.peak_price = dec!(0.91);
+        input.time_to_expiry_sec = Some(140);
+
+        let bctx = BinaryProfitContext {
+            holds_to_settlement: true,
+            opened_shares: dec!(50),
+            fair_prob: Some(dec!(0.90)),
+            strike_official: true,
+            proactive_enabled: true,
+            proactive_min_tl_sec: 75,
+            ratchet_enabled: true,
+            ratchet_giveback_cap: dec!(0.55),
+            ratchet_max_fair_prob: dec!(0.60),
+        };
+        // Tier 1 at 0.91 on Heavy 50-share position -> 35% = 17 shares.
+        let t1 = pp.evaluate_with_binary(&c, &input, Some(&bctx));
+        assert_eq!(
+            t1.exit_kind,
+            ProfitExitKind::ProactiveScaleOut {
+                tier: 1,
+                full_close: false
+            }
+        );
+        assert_eq!(
+            t1.decision.recommended_action,
+            RecommendedAction::ReducePosition {
+                target_reduce_shares: dec!(17),
+                urgency: ExitUrgency::Normal,
+            }
+        );
+
+        // After Tier 1 fills (33 shares remaining, sold_frac=34%), at 0.94 -> Tier 2 (50% = 16 shares).
+        c.held_shares = dec!(33);
+        input.current_price = dec!(0.94);
+        input.peak_price = dec!(0.94);
+        let t2 = pp.evaluate_with_binary(&c, &input, Some(&bctx));
+        assert_eq!(
+            t2.exit_kind,
+            ProfitExitKind::ProactiveScaleOut {
+                tier: 2,
+                full_close: false
+            }
+        );
+        assert_eq!(
+            t2.decision.recommended_action,
+            RecommendedAction::ReducePosition {
+                target_reduce_shares: dec!(16),
+                urgency: ExitUrgency::Normal,
+            }
+        );
+
+        // Tier 3 ceiling >= 0.97 with >= 60s left -> ExitPosition (full close).
+        c.held_shares = dec!(17);
+        input.current_price = dec!(0.97);
+        input.peak_price = dec!(0.97);
+        input.time_to_expiry_sec = Some(70);
+        let t3 = pp.evaluate_with_binary(&c, &input, Some(&bctx));
+        assert_eq!(
+            t3.exit_kind,
+            ProfitExitKind::ProactiveScaleOut {
+                tier: 3,
+                full_close: true
+            }
+        );
+        assert!(matches!(
+            t3.decision.recommended_action,
+            RecommendedAction::ExitPosition { .. }
+        ));
+    }
+
+    #[test]
+    fn binary_ratchet_holds_healthy_wick_but_exits_fv_confirmed_reversal() {
+        let pp = AdaptiveProfitProtection::default();
+        let mut c = ctx();
+        c.held_shares = dec!(30);
+        let mut input = base_input();
+        input.entry_price = dec!(0.84);
+        input.peak_price = dec!(0.94);
+        input.current_price = dec!(0.87); // 70% giveback from 0.94
+        input.time_to_expiry_sec = Some(100);
+
+        let mut bctx = BinaryProfitContext {
+            holds_to_settlement: true,
+            opened_shares: dec!(30),
+            fair_prob: Some(dec!(0.89)), // Spot still strong -> do NOT sell wick!
+            strike_official: true,
+            proactive_enabled: false,
+            proactive_min_tl_sec: 75,
+            ratchet_enabled: true,
+            ratchet_giveback_cap: dec!(0.55),
+            ratchet_max_fair_prob: dec!(0.60),
+        };
+        let wick = pp.evaluate_with_binary(&c, &input, Some(&bctx));
+        assert_eq!(wick.decision.recommended_action, RecommendedAction::Hold);
+
+        // Now spot actually reverses so fair_prob drops to 0.54 -> ratchet exits before loss!
+        bctx.fair_prob = Some(dec!(0.54));
+        let rev = pp.evaluate_with_binary(&c, &input, Some(&bctx));
+        assert_eq!(rev.exit_kind, ProfitExitKind::GivebackRatchet);
+        assert!(matches!(
+            rev.decision.recommended_action,
+            RecommendedAction::ExitPosition { .. }
+        ));
     }
 }

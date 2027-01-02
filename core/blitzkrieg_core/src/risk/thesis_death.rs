@@ -115,6 +115,30 @@ impl ThesisDeathDetector {
         entry: &EntryThesisSnapshot,
         current: &MarketMicrostructureState,
     ) -> ThesisEvaluation {
+        self.evaluate_with_context(ctx, entry, current, None, None, false)
+    }
+
+    /// Horizon- and fair-value-aware Layer 2 thesis-death evaluation.
+    ///
+    /// Prevents microstructure-only false kills on healthy winners:
+    /// - When analytical Asian TWAP `fair_prob >= 0.58` under an official strike,
+    ///   the contract remains mathematically favored to settle at `$1.00`, so
+    ///   orderbook OBI/depth flicker must not liquidate an eventual winner.
+    /// - When the position is currently in profit (`current_price >= entry_price`)
+    ///   and neither spot lead nor fair value has inverted, yields to Layer P3
+    ///   (`AdaptiveProfitProtection`) for Maker-first profit scaling.
+    /// - Inside the final 60s TWAP lock-in window (`time_to_expiry_sec <= 60`),
+    ///   suppresses pure OBI/depth/spread noise unless spot or fair value confirms
+    ///   an actual thesis collapse.
+    pub fn evaluate_with_context(
+        &self,
+        ctx: &ThesisPositionContext,
+        entry: &EntryThesisSnapshot,
+        current: &MarketMicrostructureState,
+        time_to_expiry_sec: Option<i64>,
+        fair_prob: Option<Decimal>,
+        strike_official: bool,
+    ) -> ThesisEvaluation {
         let now_ms = current.observed_at_ms;
         let valid_until_ms = now_ms.saturating_add(self.config.decision_ttl_ms.max(1));
 
@@ -235,17 +259,48 @@ impl ThesisDeathDetector {
             .max(Decimal::ZERO)
             .round_dp(6);
 
-        // 7. Composite hypothesis invalidation.
-        let thesis_state = if alpha_decay_score >= self.config.dead_threshold
+        let spot_reversed = reasons.contains(&RiskReasonCode::SpotLeadReversed);
+        let fv_collapsed = strike_official && fair_prob.is_some_and(|fp| fp <= Decimal::new(45, 2));
+        let winner_fv_intact =
+            strike_official && fair_prob.is_some_and(|fp| fp >= Decimal::new(58, 2));
+        let in_profit = current
+            .current_price
+            .is_some_and(|px| px > Decimal::ZERO && px >= entry.entry_price);
+        let final_minute = time_to_expiry_sec.is_some_and(|tl| (0..=60).contains(&tl));
+
+        // 7. Composite hypothesis invalidation, shielded against false-killing
+        //    mathematically intact winners or profitable positions on pure
+        //    orderbook microstructure flicker.
+        let raw_state = if alpha_decay_score >= self.config.dead_threshold
             || triggered_dimensions >= 3
         {
-            reasons.push(RiskReasonCode::ThesisInvalidated);
             ThesisHealthState::ThesisDead
         } else if alpha_decay_score >= self.config.weakening_threshold || triggered_dimensions >= 2
         {
             ThesisHealthState::ThesisWeakening
         } else {
             ThesisHealthState::ThesisAlive
+        };
+
+        let suppressed_false_kill = raw_state != ThesisHealthState::ThesisAlive
+            && (winner_fv_intact
+                || (strike_official && in_profit && !spot_reversed && !fv_collapsed)
+                || (final_minute && !spot_reversed && !fv_collapsed));
+
+        let thesis_state = if suppressed_false_kill {
+            if winner_fv_intact {
+                reasons.push(RiskReasonCode::Custom("winner_fv_shield".into()));
+            } else if in_profit {
+                reasons.push(RiskReasonCode::Custom("profit_yields_to_p3".into()));
+            } else {
+                reasons.push(RiskReasonCode::Custom("final_minute_micro_shield".into()));
+            }
+            ThesisHealthState::ThesisAlive
+        } else {
+            if raw_state == ThesisHealthState::ThesisDead {
+                reasons.push(RiskReasonCode::ThesisInvalidated);
+            }
+            raw_state
         };
 
         let risk_score = (alpha_decay_score * Decimal::new(7, 1)
@@ -463,5 +518,68 @@ mod tests {
             vec![RiskReasonCode::MissingCriticalData]
         );
         assert_eq!(eval.decision.validate(11_500), Ok(()));
+    }
+
+    #[test]
+    fn winner_fv_shield_blocks_microstructure_false_kill() {
+        let det = ThesisDeathDetector::default();
+        let entry = sample_entry();
+        let mut live = sample_live_healthy();
+        live.current_obi = Some(dec!(-0.20));
+        live.current_bid_depth = dec!(30);
+        live.current_regime = "volatile".into();
+        live.current_price = Some(dec!(0.48));
+        // Even with 3 microstructure dimensions triggered, fair_prob = 0.72 intact -> Hold.
+        let eval = det.evaluate_with_context(
+            &sample_ctx(),
+            &entry,
+            &live,
+            Some(90),
+            Some(dec!(0.72)),
+            true,
+        );
+        assert_eq!(eval.thesis_state, ThesisHealthState::ThesisAlive);
+        assert_eq!(eval.decision.recommended_action, RecommendedAction::Hold);
+    }
+
+    #[test]
+    fn final_minute_microstructure_flicker_does_not_kill_winner_but_spot_collapse_does() {
+        let det = ThesisDeathDetector::default();
+        let entry = sample_entry();
+        let mut live = sample_live_healthy();
+        live.current_obi = Some(dec!(-0.15));
+        live.current_bid_depth = dec!(40);
+        live.current_price = Some(dec!(0.49));
+        // Inside final 60s without spot reversal or FV collapse -> shielded.
+        let shielded = det.evaluate_with_context(
+            &sample_ctx(),
+            &entry,
+            &live,
+            Some(40),
+            Some(dec!(0.52)),
+            true,
+        );
+        assert_eq!(shielded.thesis_state, ThesisHealthState::ThesisAlive);
+        assert_eq!(
+            shielded.decision.recommended_action,
+            RecommendedAction::Hold
+        );
+
+        // When spot genuinely reverses and FV collapses -> ThesisDead fires.
+        live.current_spot_lead_bps = Some(dec!(-15));
+        live.current_conditional_expectancy = Some(dec!(-0.20));
+        let collapsed = det.evaluate_with_context(
+            &sample_ctx(),
+            &entry,
+            &live,
+            Some(40),
+            Some(dec!(0.30)),
+            true,
+        );
+        assert_eq!(collapsed.thesis_state, ThesisHealthState::ThesisDead);
+        assert!(matches!(
+            collapsed.decision.recommended_action,
+            RecommendedAction::ExitPosition { .. }
+        ));
     }
 }

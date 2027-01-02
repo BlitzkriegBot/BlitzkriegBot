@@ -11,14 +11,15 @@ use crate::fair_value::{
     EV_EXIT_SALVAGE_MAX_FAIR_PROB, EvExitKind, FairValueEstimate, evaluate_ev_exit_signal,
 };
 use crate::model::{
-    AccountId, CoreError, CoreErrorCode, CoreResult, ExitReason, Side, SignalDirection,
+    AccountId, CoreError, CoreErrorCode, CoreResult, ExitReason, FillPolicy, OrderRequest, Side,
+    SignalDirection,
 };
 use crate::position::{ClosedPosition, OpenPosition};
 use crate::risk::account_store::SDARE_CONFIG_SETTING;
 use crate::risk::adaptive_engine::{
     AccountSdareState, SdareModeSource, SdarePersistedConfig, SdareStatusView,
 };
-use crate::risk::adaptive_profit::ProfitProtectionInput;
+use crate::risk::adaptive_profit::{BinaryProfitContext, ProfitExitKind, ProfitProtectionInput};
 use crate::risk::counterfactual::{CounterfactualGroup, CounterfactualTradeRecord};
 use crate::risk::hard_kernel::{AdaptiveControlMode, HardRiskSnapshot};
 use crate::risk::thesis_death::ThesisPositionContext;
@@ -49,6 +50,149 @@ const SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB: Decimal = Decimal::from_parts(48, 0,
 /// dumping into temporary micro-wicks.
 const SDARE_HIGH_ENTRY_BRAKE_MAX_DISCOUNT: Decimal = Decimal::from_parts(5, 0, 0, false, 2);
 
+/// Execution mode for SDARE 2.0 proactive multi-tier profit-taking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SdareProactiveTpMode {
+    Off,
+    /// Pure 0%-fee post-only Maker SELL for all proactive profit tranches.
+    MakerOnly,
+    /// 0%-fee post-only Maker for routine tranches; fast Maker-then-Taker only
+    /// when bid strictly overpays Fair Value (+3c) or hits ceiling >= 0.97.
+    Hybrid,
+    /// Fast Maker-then-Taker (250ms) for all proactive profit tranches.
+    Fast,
+}
+
+/// Fair-Value reversal loss-cut mode inside SDARE 2.0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SdareFvBrakeMode {
+    Off,
+    /// Legacy full-exit high-entry brake (entry >= 0.70, fp <= 0.48, disc <= 5c).
+    V1,
+    /// Strict EV salvage: exit 100% only when net_recover >= fair_prob (fp <= 0.48)
+    /// or on deep thesis collapse (fp <= 0.30, disc <= 4c).
+    EvStrict,
+    /// Size-scaled progressive EV loss-cut: +EV salvage (100%), Heavy Stage-1
+    /// 50% de-risk (fp <= 0.44, disc <= 3c), Stage-2 full exit (fp <= 0.30, disc <= 4c).
+    Progressive,
+}
+
+/// Runtime policy knobs for SDARE 2.0 (env-overridable for causal L2 ablation;
+/// defaults reflect the empirically validated unified SDARE 2.0 posture).
+#[derive(Debug, Clone, Copy)]
+struct SdareV2Policy {
+    govern_holders: bool,
+    proactive_tp: SdareProactiveTpMode,
+    proactive_min_tl_sec: i64,
+    ratchet_enabled: bool,
+    ratchet_giveback_cap: Decimal,
+    ratchet_max_fair_prob: Decimal,
+    fv_brake: SdareFvBrakeMode,
+}
+
+impl SdareV2Policy {
+    fn mode_override() -> Option<AdaptiveControlMode> {
+        match std::env::var("BK_SDARE_MODE")
+            .ok()?
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "active" | "on" | "1" | "true" => Some(AdaptiveControlMode::Active),
+            "shadow" | "shadow_audit" | "off" | "0" | "false" => {
+                Some(AdaptiveControlMode::ShadowAudit)
+            }
+            "frozen" => Some(AdaptiveControlMode::Frozen),
+            _ => None,
+        }
+    }
+
+    fn active() -> Self {
+        #[cfg(not(test))]
+        {
+            static CACHED: std::sync::OnceLock<SdareV2Policy> = std::sync::OnceLock::new();
+            *CACHED.get_or_init(Self::from_env)
+        }
+        #[cfg(test)]
+        {
+            Self::from_env()
+        }
+    }
+
+    fn from_env() -> Self {
+        let env_bool = |key: &str, default: bool| -> bool {
+            match std::env::var(key) {
+                Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+                    "1" | "true" | "on" | "yes" => true,
+                    "0" | "false" | "off" | "no" => false,
+                    _ => default,
+                },
+                Err(_) => default,
+            }
+        };
+        let env_dec = |key: &str, default: Decimal| -> Decimal {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<Decimal>().ok())
+                .unwrap_or(default)
+        };
+        let env_i64 = |key: &str, default: i64| -> i64 {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .unwrap_or(default)
+        };
+        let proactive_tp = match std::env::var("BK_SDARE_PROACTIVE_TP")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "off" | "none" | "0" => SdareProactiveTpMode::Off,
+            "maker" | "maker_only" | "maker-only" => SdareProactiveTpMode::MakerOnly,
+            "fast" | "hybrid_fast" | "250ms" => SdareProactiveTpMode::Fast,
+            "hybrid" => SdareProactiveTpMode::Hybrid,
+            _ => SdareProactiveTpMode::Hybrid,
+        };
+        let fv_brake = match std::env::var("BK_SDARE_FV_BRAKE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "off" | "none" | "0" => SdareFvBrakeMode::Off,
+            "v1" | "legacy" => SdareFvBrakeMode::V1,
+            "ev_strict" | "ev-strict" | "strict" => SdareFvBrakeMode::EvStrict,
+            "progressive" | "prog" => SdareFvBrakeMode::Progressive,
+            _ => SdareFvBrakeMode::Progressive,
+        };
+        Self {
+            govern_holders: env_bool("BK_SDARE_GOVERN_HOLDERS", true),
+            proactive_tp,
+            proactive_min_tl_sec: env_i64("BK_SDARE_PROACTIVE_MIN_TL", 75),
+            ratchet_enabled: env_bool("BK_SDARE_RATCHET", true),
+            ratchet_giveback_cap: env_dec("BK_SDARE_RATCHET_GIVEBACK", Decimal::new(55, 2)),
+            ratchet_max_fair_prob: env_dec("BK_SDARE_RATCHET_MAX_FP", Decimal::new(60, 2)),
+            fv_brake,
+        }
+    }
+}
+
+/// Resolve the boot-time default SDARE mode, honoring `BK_SDARE_MODE` when set.
+pub(crate) fn resolve_boot_sdare_mode(
+    has_store: bool,
+    replay_scheduling: bool,
+) -> AdaptiveControlMode {
+    if let Some(override_mode) = SdareV2Policy::mode_override() {
+        return override_mode;
+    }
+    if has_store && !replay_scheduling {
+        AdaptiveControlMode::Active
+    } else {
+        AdaptiveControlMode::ShadowAudit
+    }
+}
+
 impl Core {
     /// Immutable view of an account's SDARE runtime state (if initialized).
     pub fn sdare_state(&self, account_id: &str) -> Option<&AccountSdareState> {
@@ -58,16 +202,15 @@ impl Core {
 
     /// Factory-default SDARE state for an account with no persisted
     /// `risk.sdare.config` row:
+    /// - Honors `BK_SDARE_MODE` when explicitly set (enabling identical SDARE
+    ///   execution across Stone backtest, Dry, and Live).
     /// - Production / durable-store sessions (`self.store.is_some()` and not
     ///   offline replay, identical across `dry` and `live`): `Active`.
     /// - Offline replay and store-less in-process harnesses: `ShadowAudit`
-    ///   unless explicitly switched via `risk.setSdare`.
+    ///   unless explicitly switched via `BK_SDARE_MODE` or `risk.setSdare`.
     fn default_sdare_state(&self) -> AccountSdareState {
-        if self.store.is_some() && !self.replay_sched() {
-            AccountSdareState::new_active_default()
-        } else {
-            AccountSdareState::new_shadow_default()
-        }
+        let mode = resolve_boot_sdare_mode(self.store.is_some(), self.replay_sched());
+        AccountSdareState::new_factory_default(mode)
     }
 
     /// Mutable reference to an account's SDARE runtime state, lazily creating
@@ -90,18 +233,32 @@ impl Core {
 
     /// True iff `pos` is in SDARE's routine exit evaluation scope.
     ///
-    /// Hedge legs, `pair_*` strategies, and strategies configured with
-    /// `holds_to_settlement` are excluded from SDARE evaluation and continue
-    /// using their dedicated settlement/holder stop paths.
+    /// Hedge legs, `pair_*` strategies, and atomic multi-leg pair batches stay
+    /// excluded so riskless `$1.00` complete-set merges are never broken.
+    /// All directional strategies — including `holds_to_settlement` binary
+    /// strategies — are governed by SDARE 2.0 when `govern_holders` is enabled,
+    /// except when an operator explicitly opts a `holds_to_settlement` strategy
+    /// into pure settlement (`holder_stop_pct <= 0`).
     pub fn sdare_position_eligible(&self, pos: &OpenPosition) -> bool {
+        let policy = SdareV2Policy::active();
+        let atomic_batch = self
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.strategy_atomic_batch(&pos.strategy));
+        let holds_settlement = self
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.strategy_holds_to_settlement(&pos.strategy));
+        let pure_settlement_holder = holds_settlement
+            && self.exit_config_for(&pos.account_id).holder_stop_pct <= Decimal::ZERO;
+        let holder_excluded =
+            (!policy.govern_holders && holds_settlement) || pure_settlement_holder;
         pos.shares > Decimal::ZERO
             && pos.entry_price > Decimal::ZERO
             && !crate::position::is_hedge_strategy(&pos.strategy)
             && !pos.strategy.starts_with("pair_")
-            && !self
-                .engine
-                .as_ref()
-                .is_some_and(|e| e.strategy_holds_to_settlement(&pos.strategy))
+            && !atomic_batch
+            && !holder_excluded
     }
 
     /// True iff SDARE is actively governing routine exits for this specific
@@ -164,7 +321,8 @@ impl Core {
                 o.status.is_live()
                     && !o.cancel_requested
                     && o.account_id == acct
-                    && o.internal_key.starts_with("exit-sdare:")
+                    && (o.internal_key.starts_with("exit-sdare:")
+                        || o.internal_key.starts_with("exit-harvest-maker:sdare:"))
             })
             .map(|o| o.order_id.clone())
             .collect();
@@ -333,6 +491,7 @@ impl Core {
             st.consecutive_exit_rejects = 0;
             st.eval_total_count = 0;
             st.eval_missing_price_count = 0;
+            st.consecutive_missing_price_count = 0;
             if next_cfg.control_mode != AdaptiveControlMode::Frozen {
                 st.freeze_reason = None;
             }
@@ -404,9 +563,63 @@ impl Core {
             return Vec::new();
         }
 
+        let policy = SdareV2Policy::active();
         let mut jobs: Vec<ExitJob> = Vec::new();
         let mut newly_frozen_accounts: Vec<(String, String)> = Vec::new();
         let mut touched_accounts: HashSet<String> = HashSet::new();
+
+        // Sweep stale passive `exit-harvest-maker:sdare:` profit-taking orders
+        // (near expiry, paired, or drifted >= 3c above live best bid).
+        let stale_sdare_makers: Vec<(String, String)> = self
+            .ome
+            .live_orders()
+            .into_iter()
+            .filter(|o| {
+                o.status.is_live()
+                    && !o.cancel_requested
+                    && o.side == Side::Sell
+                    && o.internal_key.starts_with("exit-harvest-maker:sdare:")
+            })
+            .filter_map(|o| {
+                let Some(pos) = open_snapshot.iter().find(|p| {
+                    p.account_id == o.account_id
+                        && p.token_id == o.token_id
+                        && p.shares > Decimal::ZERO
+                }) else {
+                    return Some((o.order_id.clone(), String::new()));
+                };
+                if self.is_already_paired_hedge_exit_position(pos) {
+                    return Some((o.order_id.clone(), pos.id.clone()));
+                }
+                let tl_ms = if pos.expires_at_ms > 0 {
+                    pos.expires_at_ms.saturating_sub(now_ms)
+                } else {
+                    i64::MAX
+                };
+                if tl_ms < 15_000 {
+                    return Some((o.order_id.clone(), pos.id.clone()));
+                }
+                let Some(book) = self.books.get(&pos.token_id) else {
+                    return Some((o.order_id.clone(), pos.id.clone()));
+                };
+                let bid = book.best_bid().unwrap_or(Decimal::ZERO);
+                if bid <= Decimal::ZERO || (o.price - bid) >= Decimal::new(3, 2) {
+                    return Some((o.order_id.clone(), pos.id.clone()));
+                }
+                if now_ms.saturating_sub(o.submitted_at_ms) >= 4_000
+                    && (o.price - bid) >= Decimal::new(2, 2)
+                    && bid < Decimal::new(95, 2)
+                {
+                    return Some((o.order_id.clone(), pos.id.clone()));
+                }
+                None
+            })
+            .collect();
+        for (oid, pid) in stale_sdare_makers {
+            if self.cancel(&oid, now_ms).is_ok() && !pid.is_empty() {
+                self.maker_harvest_cooldown_ms.insert(pid, now_ms);
+            }
+        }
 
         for pos in &open_snapshot {
             if !self.sdare_position_eligible(pos) {
@@ -549,24 +762,50 @@ impl Core {
                 data_complete: market.data_complete && current_price_opt.is_some(),
             };
 
-            let result = {
+            let holds_to_settlement = self
+                .engine
+                .as_ref()
+                .is_some_and(|e| e.strategy_holds_to_settlement(&pos.strategy));
+            let binary_ctx = BinaryProfitContext {
+                holds_to_settlement,
+                opened_shares: pos.flows.opened_shares.max(pos.shares),
+                fair_prob: fair_value_opt.map(|(est, _)| est.fair_prob),
+                strike_official: fair_value_opt.is_some_and(|(est, _)| est.strike_official),
+                proactive_enabled: policy.proactive_tp != SdareProactiveTpMode::Off,
+                proactive_min_tl_sec: policy.proactive_min_tl_sec,
+                ratchet_enabled: policy.ratchet_enabled,
+                ratchet_giveback_cap: policy.ratchet_giveback_cap,
+                ratchet_max_fair_prob: policy.ratchet_max_fair_prob,
+            };
+
+            let (result, profit_exit_kind) = {
                 let st = self.sdare_state_mut(&acct_str);
-                st.engine.evaluate_position(
+                st.engine.evaluate_position_binary(
                     &mut st.kernel,
                     &hard_snap,
                     &ctx,
                     pos.entry_thesis.as_ref(),
                     &market,
                     Some(&profit_in),
+                    Some(&binary_ctx),
                 )
             };
 
             // Enforce single in-flight exit lock & no double-sell.
+            // Resting passive `exit-harvest-maker:` orders do NOT block urgent
+            // exits — `submit_exit_jobs` cancels them cleanly before sweeping.
+            let has_non_harvest_live_sell = self
+                .ome
+                .live_for(&pos.token_id, Side::Sell)
+                .into_iter()
+                .any(|o| {
+                    o.status.is_live()
+                        && o.account_id == pos.account_id
+                        && !o.internal_key.starts_with("exit-harvest-maker:")
+                });
             if has_job.contains(&pos.id)
                 || self.is_already_paired_hedge_exit_position(pos)
-                || self
-                    .ome
-                    .has_live_for_account(&pos.account_id, &pos.token_id, Side::Sell)
+                || has_non_harvest_live_sell
             {
                 continue;
             }
@@ -576,19 +815,140 @@ impl Core {
                 continue;
             }
 
-            let fv_brake_hit =
-                if self.sdare_is_governing_routine_exits(&acct_str) && past_grace && book_fresh {
-                    self.evaluate_sdare_fair_value_brake(
-                        pos,
-                        fair_value_opt,
-                        partner_hedge_ask,
-                        partial_naked_cap,
-                    )
-                } else {
-                    None
-                };
+            let fv_brake_hit = if self.config.auto_exits_enabled
+                && self.sdare_is_governing_routine_exits(&acct_str)
+                && past_grace
+                && book_fresh
+            {
+                self.evaluate_sdare_fair_value_brake(
+                    pos,
+                    fair_value_opt,
+                    partner_hedge_ask,
+                    partial_naked_cap,
+                    policy.fv_brake,
+                )
+            } else {
+                None
+            };
 
-            let action_plan: Option<(ExitReason, &'static str, Option<Decimal>, Decimal)> =
+            // Helper: determine whether a proactive profit tranche should rest
+            // passively as a 0%-fee post-only Maker SELL vs escalate via
+            // Maker-then-Taker (`use_maker: true`).
+            let proactive_wants_fast = |px: Decimal, full_close: bool| -> bool {
+                match policy.proactive_tp {
+                    SdareProactiveTpMode::Off => false,
+                    SdareProactiveTpMode::MakerOnly => false,
+                    SdareProactiveTpMode::Fast => true,
+                    SdareProactiveTpMode::Hybrid => {
+                        if full_close || px >= Decimal::new(97, 2) {
+                            return true;
+                        }
+                        let fee = crate::exit_policy::fee_schedule().fee_per_share(px);
+                        fair_value_opt.is_some_and(|(est, _)| {
+                            est.strike_official && (px - fee) >= est.fair_prob + Decimal::new(3, 2)
+                        })
+                    }
+                }
+            };
+
+            // Check if a passive 0%-fee post-only Maker profit tranche should
+            // be rested directly instead of crossing the spread.
+            if self.config.auto_exits_enabled
+                && fv_brake_hit.is_none()
+                && let Some(ArbitratedRiskIntent::AdvisoryDecision(ref dec)) =
+                    result.dispatch_intent
+                && dec.origin == RiskDecisionOrigin::AdaptiveProfitProtection
+                && let ProfitExitKind::ProactiveScaleOut { tier, full_close } = profit_exit_kind
+                && let Some(bid) = current_bid.filter(|p| *p > Decimal::ZERO)
+                && !proactive_wants_fast(bid, full_close)
+            {
+                let has_any_live_sell = self
+                    .ome
+                    .live_for(&pos.token_id, Side::Sell)
+                    .into_iter()
+                    .any(|o| o.status.is_live() && o.account_id == pos.account_id);
+                let in_cooldown = self
+                    .maker_harvest_cooldown_ms
+                    .get(&pos.id)
+                    .is_some_and(|&last| now_ms.saturating_sub(last) < 1_500);
+                if !has_any_live_sell && !in_cooldown {
+                    let min_lot = self
+                        .config
+                        .share_band_for(&acct_str)
+                        .0
+                        .max(Decimal::from(SDARE_MIN_EXECUTABLE_SHARES));
+                    let held = partial_naked_cap
+                        .map_or(pos.shares, |c| pos.shares.min(c))
+                        .trunc();
+                    let req_shares = match dec.recommended_action {
+                        RecommendedAction::ReducePosition {
+                            target_reduce_shares,
+                            ..
+                        } => target_reduce_shares.floor(),
+                        RecommendedAction::ExitPosition { .. } => held,
+                        _ => Decimal::ZERO,
+                    };
+                    let tranche_size = if req_shares >= held {
+                        held
+                    } else if req_shares >= min_lot && (held - req_shares) >= min_lot {
+                        req_shares
+                    } else {
+                        Decimal::ZERO
+                    };
+                    let one_cent = Decimal::new(1, 2);
+                    let max_px = Decimal::new(99, 2);
+                    let ask = self
+                        .books
+                        .get(&pos.token_id)
+                        .and_then(|b| b.best_ask())
+                        .filter(|p| *p > Decimal::ZERO);
+                    let post_only_px = match ask {
+                        Some(a) if a > bid + one_cent => (bid + one_cent).min(a - one_cent),
+                        Some(a) if a > bid => a,
+                        _ => bid + one_cent,
+                    }
+                    .min(max_px);
+                    if tranche_size >= min_lot
+                        && post_only_px > pos.entry_price
+                        && post_only_px > bid
+                        && post_only_px <= max_px
+                    {
+                        let seq = self
+                            .maker_harvest_tranches_done
+                            .get(&pos.id)
+                            .copied()
+                            .unwrap_or(0)
+                            .saturating_add(1);
+                        let req = OrderRequest {
+                            token_id: pos.token_id.clone(),
+                            condition_id: pos.condition_id.clone(),
+                            side: Side::Sell,
+                            mode: FillPolicy::Maker,
+                            price: post_only_px,
+                            size: tranche_size,
+                            internal_key: format!(
+                                "exit-harvest-maker:sdare:{}:{}:t{tier}:{seq}",
+                                pos.account_id.as_str(),
+                                pos.id,
+                            ),
+                            strategy: pos.strategy.clone(),
+                            asset: pos.asset.clone(),
+                            direction: pos.direction.as_str().to_string(),
+                            round_slot: pos.round_slot,
+                            account_id: pos.account_id.clone(),
+                        };
+                        self.note_exit_reason(&pos.token_id, ExitReason::TakeProfit);
+                        if self.place(req, -1, now_ms).is_ok() {
+                            self.maker_harvest_tranches_done.insert(pos.id.clone(), seq);
+                        }
+                        self.maker_harvest_cooldown_ms
+                            .insert(pos.id.clone(), now_ms);
+                    }
+                }
+                continue;
+            }
+
+            let action_plan: Option<(ExitReason, &'static str, Option<Decimal>, Decimal, bool)> =
                 match result.dispatch_intent {
                     Some(ArbitratedRiskIntent::HardCommand(cmd))
                         if cmd.action.is_exposure_reducing() =>
@@ -599,21 +959,45 @@ impl Core {
                                 partner_hedge_ask
                                     .map(|a| (Decimal::ONE - a).max(EV_EXIT_MIN_BID_FLOOR))
                             })
-                            .map(|px| (ExitReason::StopLoss, "hard_floor", partial_naked_cap, px))
+                            .map(|px| {
+                                (
+                                    ExitReason::StopLoss,
+                                    "hard_floor",
+                                    partial_naked_cap,
+                                    px,
+                                    false,
+                                )
+                            })
                     }
-                    Some(ArbitratedRiskIntent::AdvisoryDecision(dec)) => {
-                        let base_reason = match dec.origin {
-                            RiskDecisionOrigin::ThesisDeathDetector => ExitReason::ThesisDeathExit,
-                            RiskDecisionOrigin::AdaptiveProfitProtection => {
-                                ExitReason::TrailingStop
+                    Some(ArbitratedRiskIntent::AdvisoryDecision(dec))
+                        if self.config.auto_exits_enabled =>
+                    {
+                        let (base_reason, default_use_maker) = match dec.origin {
+                            RiskDecisionOrigin::ThesisDeathDetector => {
+                                (ExitReason::ThesisDeathExit, false)
                             }
-                            _ => ExitReason::StopLoss,
+                            RiskDecisionOrigin::AdaptiveProfitProtection => {
+                                match profit_exit_kind {
+                                    ProfitExitKind::ProactiveScaleOut { .. } => {
+                                        (ExitReason::TakeProfit, true)
+                                    }
+                                    _ => (ExitReason::TrailingStop, false),
+                                }
+                            }
+                            _ => (ExitReason::StopLoss, false),
                         };
                         match dec.recommended_action {
                             RecommendedAction::ExitPosition { .. } => {
                                 let tag = match dec.origin {
                                     RiskDecisionOrigin::ThesisDeathDetector => "thesis_death",
-                                    RiskDecisionOrigin::AdaptiveProfitProtection => "profit_exit",
+                                    RiskDecisionOrigin::AdaptiveProfitProtection => {
+                                        match profit_exit_kind {
+                                            ProfitExitKind::ProactiveScaleOut { .. } => {
+                                                "proactive_tp_full"
+                                            }
+                                            _ => "profit_exit",
+                                        }
+                                    }
                                     _ => "advisory_exit",
                                 };
                                 current_bid
@@ -622,17 +1006,20 @@ impl Core {
                                         partner_hedge_ask
                                             .map(|a| (Decimal::ONE - a).max(EV_EXIT_MIN_BID_FLOOR))
                                     })
-                                    .map(|px| (base_reason, tag, partial_naked_cap, px))
+                                    .map(|px| {
+                                        (base_reason, tag, partial_naked_cap, px, default_use_maker)
+                                    })
                             }
                             RecommendedAction::ReducePosition {
                                 target_reduce_shares,
                                 ..
                             } => {
-                                // If the analytical Fair-Value Reversal Brake triggers a full
-                                // salvage / high-entry exit, upgrade a partial weakening reduce
-                                // to a full exit so the remaining half is not exposed to $0.
-                                if let Some((reason, tag, brake_px)) = fv_brake_hit {
-                                    Some((reason, tag, partial_naked_cap, brake_px))
+                                // If the analytical Fair-Value Reversal Brake triggers a
+                                // salvage / de-risk exit, prioritize it over routine TP/weakening.
+                                if let Some((reason, tag, brake_shares, brake_px, mk)) =
+                                    fv_brake_hit
+                                {
+                                    Some((reason, tag, brake_shares, brake_px, mk))
                                 } else {
                                     let min_lot = self
                                         .config
@@ -657,13 +1044,29 @@ impl Core {
                                             RiskDecisionOrigin::ThesisDeathDetector => {
                                                 ("thesis_reduce_full", "thesis_reduce")
                                             }
-                                            _ => ("profit_reduce_full", "profit_reduce"),
+                                            _ => match profit_exit_kind {
+                                                ProfitExitKind::ProactiveScaleOut { .. } => {
+                                                    ("proactive_tp_full", "proactive_tp")
+                                                }
+                                                _ => ("profit_reduce_full", "profit_reduce"),
+                                            },
                                         };
                                         if reduce < min_lot || remainder < min_lot {
-                                            // Merge into a full exit to guarantee zero unsellable dust.
-                                            Some((base_reason, full_tag, partial_naked_cap, px))
+                                            Some((
+                                                base_reason,
+                                                full_tag,
+                                                partial_naked_cap,
+                                                px,
+                                                default_use_maker,
+                                            ))
                                         } else {
-                                            Some((base_reason, partial_tag, Some(reduce), px))
+                                            Some((
+                                                base_reason,
+                                                partial_tag,
+                                                Some(reduce),
+                                                px,
+                                                default_use_maker,
+                                            ))
                                         }
                                     } else {
                                         None
@@ -671,21 +1074,21 @@ impl Core {
                                 }
                             }
                             // Advisory `Hold` / non-exit: allow Layer 2 Fair-Value Reversal Brake
-                            // to catch late-round spot strike crossings and hollow-bid crashes.
-                            _ => fv_brake_hit
-                                .map(|(reason, tag, px)| (reason, tag, partial_naked_cap, px)),
+                            // to catch spot strike crossings, overpriced TP, and hollow-bid crashes.
+                            _ => fv_brake_hit,
                         }
                     }
-                    _ => fv_brake_hit.map(|(reason, tag, px)| (reason, tag, partial_naked_cap, px)),
+                    _ => fv_brake_hit,
                 };
 
-            let Some((reason, tag, close_shares, exec_price)) = action_plan else {
+            let Some((reason, tag, close_shares, exec_price, use_maker)) = action_plan else {
                 continue;
             };
 
             let (exit_origin, origin_reason_code) = match tag {
                 "thesis_death" | "thesis_reduce_full" | "thesis_reduce" | "profit_exit"
-                | "profit_reduce_full" | "profit_reduce" | "fv_overpriced_tp" => (
+                | "profit_reduce_full" | "profit_reduce" | "proactive_tp" | "proactive_tp_full"
+                | "fv_overpriced_tp" => (
                     crate::engine_split::ExitOrigin::AlphaStrategyExit,
                     format!("alpha.exit.{tag}"),
                 ),
@@ -695,7 +1098,7 @@ impl Core {
                 ),
             };
 
-            if fv_brake_hit.is_some_and(|(_, fv_tag, _)| fv_tag == tag)
+            if fv_brake_hit.is_some_and(|(_, fv_tag, _, _, _)| fv_tag == tag)
                 && let Some((est, tl_sec)) = fair_value_opt
             {
                 tracing::info!(
@@ -707,6 +1110,7 @@ impl Core {
                     fair_prob = %est.fair_prob,
                     tl_sec,
                     brake_px = %exec_price,
+                    close_shares = ?close_shares,
                     tag,
                     "sdare fair-value reversal brake triggered"
                 );
@@ -719,7 +1123,7 @@ impl Core {
                 condition_id: pos.condition_id.clone(),
                 price: exec_price,
                 reason,
-                use_maker: false,
+                use_maker,
                 exit_price: None,
                 internal_key: exit_intent_key("exit-sdare", pos, tag),
                 strategy: pos.strategy.clone(),
@@ -752,17 +1156,28 @@ impl Core {
         jobs
     }
 
-    /// Layer 2 analytical Asian TWAP Fair-Value Reversal & High-Entry Asymmetric
-    /// Brake. Catches late-round spot strike crossings before a high-entry
-    /// favorite (>= 0.70) rides to $0.00, and routes hollow-bid crashes to
-    /// opposite-leg synthetic hedge.
+    /// Layer 2 analytical Asian TWAP Fair-Value Reversal & Size-Scaled
+    /// Progressive Loss-Cut Engine.
+    ///
+    /// Solves the dual pathology simultaneously:
+    /// - Never stops out intact winners (`fair_prob >= 0.55` -> `None`).
+    /// - Locks in mathematically `+EV` overpriced bids (`OverpricedTakeProfit`)
+    ///   and `+EV` broken-thesis salvage (`net_recover >= fair_prob`).
+    /// - Scales out heavy losing positions progressively (`50%` Stage-1 de-risk
+    ///   when `fair_prob <= 0.44`, `100%` Stage-2 deep salvage when `fair_prob <= 0.30`)
+    ///   using whichever yields higher net cash: direct bid sweep or opposite-leg
+    ///   synthetic hedge.
     fn evaluate_sdare_fair_value_brake(
         &self,
         pos: &OpenPosition,
         fair_value_opt: Option<(FairValueEstimate, i64)>,
         partner_hedge_ask: Option<Decimal>,
         partial_naked_cap: Option<Decimal>,
-    ) -> Option<(ExitReason, &'static str, Decimal)> {
+        mode: SdareFvBrakeMode,
+    ) -> Option<(ExitReason, &'static str, Option<Decimal>, Decimal, bool)> {
+        if mode == SdareFvBrakeMode::Off {
+            return None;
+        }
         let (est, tl_sec) = fair_value_opt?;
         if tl_sec < EV_EXIT_MIN_TIME_LEFT_SEC {
             return None;
@@ -773,12 +1188,93 @@ impl Core {
         if eval_shares < Decimal::ONE {
             return None;
         }
+        let fees = crate::exit_policy::fee_schedule();
         let liquid_bid = self
             .books
             .get(&pos.token_id)
             .and_then(|b| b.sell_sweep_vwap(eval_shares));
+
+        // Mode V1 preserves the original SDARE 1.0 brake for direct A/B comparison.
+        if mode == SdareFvBrakeMode::V1 {
+            if let Some((bid_vwap, _)) = liquid_bid {
+                let fee = fees.fee_per_share(bid_vwap);
+                if let Some(sig) = evaluate_ev_exit_signal(
+                    pos.entry_price,
+                    est.fair_prob,
+                    est.strike_official,
+                    bid_vwap,
+                    fee,
+                    tl_sec,
+                ) {
+                    return match sig.kind {
+                        EvExitKind::OverpricedTakeProfit => Some((
+                            ExitReason::TakeProfit,
+                            "fv_overpriced_tp",
+                            partial_naked_cap,
+                            bid_vwap,
+                            true,
+                        )),
+                        EvExitKind::FairValueSalvage => Some((
+                            ExitReason::ThesisDeathExit,
+                            "fv_salvage",
+                            partial_naked_cap,
+                            bid_vwap,
+                            false,
+                        )),
+                    };
+                }
+                if est.strike_official
+                    && pos.entry_price >= SDARE_HIGH_ENTRY_BRAKE_MIN_ENTRY
+                    && est.fair_prob <= SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB
+                    && bid_vwap >= EV_EXIT_MIN_BID_FLOOR
+                    && (bid_vwap - fee) >= est.fair_prob - SDARE_HIGH_ENTRY_BRAKE_MAX_DISCOUNT
+                {
+                    return Some((
+                        ExitReason::ThesisDeathExit,
+                        "fv_high_entry_brake",
+                        partial_naked_cap,
+                        bid_vwap,
+                        false,
+                    ));
+                }
+                return None;
+            } else if est.strike_official
+                && let Some(opp_ask) = partner_hedge_ask
+                && (est.fair_prob <= EV_EXIT_SALVAGE_MAX_FAIR_PROB
+                    || (pos.entry_price >= SDARE_HIGH_ENTRY_BRAKE_MIN_ENTRY
+                        && est.fair_prob <= SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB))
+            {
+                let synthetic_px = (Decimal::ONE - opp_ask).max(EV_EXIT_MIN_BID_FLOOR);
+                return Some((
+                    ExitReason::ThesisDeathExit,
+                    "fv_hollow_hedge",
+                    partial_naked_cap,
+                    synthetic_px,
+                    false,
+                ));
+            }
+            return None;
+        }
+
+        if !est.strike_official {
+            return None;
+        }
+
+        let direct_net = liquid_bid.map(|(vwap, _)| {
+            let fee = fees.fee_per_share(vwap);
+            (vwap, (vwap - fee).max(Decimal::ZERO))
+        });
+        let hedge_net = partner_hedge_ask.map(|opp_ask| {
+            let fee = fees.fee_per_share(opp_ask);
+            let synth = (Decimal::ONE - opp_ask).max(EV_EXIT_MIN_BID_FLOOR);
+            let net = (Decimal::ONE - opp_ask - fee).max(Decimal::ZERO);
+            (synth, net)
+        });
+
+        // 1. Overpriced Take-Profit: bid strictly beats analytical Fair Value (+4c)
+        //    while locking profit above entry (+2c). Routed Maker-first.
         if let Some((bid_vwap, _)) = liquid_bid {
-            let fee = crate::exit_policy::fee_schedule().fee_per_share(bid_vwap);
+            let fee = fees.fee_per_share(bid_vwap);
             if let Some(sig) = evaluate_ev_exit_signal(
                 pos.entry_price,
                 est.fair_prob,
@@ -786,36 +1282,126 @@ impl Core {
                 bid_vwap,
                 fee,
                 tl_sec,
-            ) {
-                return match sig.kind {
-                    EvExitKind::OverpricedTakeProfit => {
-                        Some((ExitReason::TakeProfit, "fv_overpriced_tp", bid_vwap))
-                    }
-                    EvExitKind::FairValueSalvage => {
-                        Some((ExitReason::ThesisDeathExit, "fv_salvage", bid_vwap))
-                    }
-                };
-            }
-            if est.strike_official
-                && pos.entry_price >= SDARE_HIGH_ENTRY_BRAKE_MIN_ENTRY
-                && est.fair_prob <= SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB
-                && bid_vwap >= EV_EXIT_MIN_BID_FLOOR
-                && (bid_vwap - fee) >= est.fair_prob - SDARE_HIGH_ENTRY_BRAKE_MAX_DISCOUNT
+            ) && sig.kind == EvExitKind::OverpricedTakeProfit
             {
-                return Some((ExitReason::ThesisDeathExit, "fv_high_entry_brake", bid_vwap));
+                return Some((
+                    ExitReason::TakeProfit,
+                    "fv_overpriced_tp",
+                    partial_naked_cap,
+                    bid_vwap,
+                    true,
+                ));
             }
-            None
-        } else if est.strike_official
-            && let Some(opp_ask) = partner_hedge_ask
-            && (est.fair_prob <= EV_EXIT_SALVAGE_MAX_FAIR_PROB
-                || (pos.entry_price >= SDARE_HIGH_ENTRY_BRAKE_MIN_ENTRY
-                    && est.fair_prob <= SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB))
-        {
-            let synthetic_px = (Decimal::ONE - opp_ask).max(EV_EXIT_MIN_BID_FLOOR);
-            Some((ExitReason::ThesisDeathExit, "fv_hollow_hedge", synthetic_px))
-        } else {
-            None
         }
+
+        // Anti-False-Stop Shield: never cut a losing position while analytical
+        // Asian TWAP still favors settlement at `$1.00`.
+        if est.fair_prob > SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB {
+            return None;
+        }
+
+        // Select best executable recovery price (direct bid vs synthetic hedge).
+        let (exec_px, best_net, is_hollow) = match (direct_net, hedge_net) {
+            (Some((d_px, d_net)), Some((_, h_net))) if h_net > d_net => (d_px, h_net, false),
+            (Some((d_px, d_net)), _) => (d_px, d_net, false),
+            (None, Some((h_px, h_net))) => (h_px, h_net, true),
+            (None, None) => return None,
+        };
+
+        if best_net < EV_EXIT_MIN_BID_FLOOR {
+            return None;
+        }
+
+        // 2. Mathematically +EV Salvage: thesis inverted (fp <= 0.48) AND market
+        //    recovery >= fair_prob (guaranteed EV gain by exiting immediately).
+        if best_net >= est.fair_prob {
+            let tag = if is_hollow {
+                "fv_hollow_hedge"
+            } else {
+                "fv_ev_salvage"
+            };
+            return Some((
+                ExitReason::ThesisDeathExit,
+                tag,
+                partial_naked_cap,
+                exec_px,
+                false,
+            ));
+        }
+
+        // 3. Stage-2 Deep Thesis Collapse (fp <= 0.30, discount <= 4c): cut dead
+        //    losers at fair value instead of dead-holding to `$0.00`.
+        if est.fair_prob <= Decimal::new(30, 2)
+            && best_net >= est.fair_prob - Decimal::new(4, 2)
+            && best_net >= Decimal::new(6, 2)
+        {
+            let tag = if is_hollow {
+                "fv_hollow_hedge"
+            } else {
+                "fv_deep_salvage"
+            };
+            return Some((
+                ExitReason::ThesisDeathExit,
+                tag,
+                partial_naked_cap,
+                exec_px,
+                false,
+            ));
+        }
+
+        // 4. Hollow-bid synthetic hedge rescue for severe high-entry reversals.
+        if is_hollow
+            && pos.entry_price >= SDARE_HIGH_ENTRY_BRAKE_MIN_ENTRY
+            && est.fair_prob <= SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB
+            && best_net >= est.fair_prob - SDARE_HIGH_ENTRY_BRAKE_MAX_DISCOUNT
+        {
+            return Some((
+                ExitReason::ThesisDeathExit,
+                "fv_hollow_hedge",
+                partial_naked_cap,
+                exec_px,
+                false,
+            ));
+        }
+
+        // 5. Progressive Mode: Size-Scaled Heavy Stage-1 De-Risk (50% trim) so
+        //    large positions (>= 30 shares or >= $25 notional) shed half their
+        //    exposure early when thesis breaks (fp <= 0.44, discount <= 3c)
+        //    instead of dead-holding 100% into a wipeout.
+        if mode == SdareFvBrakeMode::Progressive && tl_sec >= 35 {
+            let opened = pos.flows.opened_shares.max(pos.shares);
+            let opened_notional = opened * pos.entry_price;
+            let is_heavy = opened >= Decimal::from(30) || opened_notional >= Decimal::from(25);
+            let sold_frac = if opened > Decimal::ZERO {
+                ((opened - pos.shares) / opened).max(Decimal::ZERO)
+            } else {
+                Decimal::ZERO
+            };
+            if is_heavy
+                && sold_frac < Decimal::new(35, 2)
+                && est.fair_prob <= Decimal::new(44, 2)
+                && best_net >= est.fair_prob - Decimal::new(3, 2)
+                && best_net >= Decimal::new(10, 2)
+            {
+                let min_lot = self
+                    .config
+                    .share_band_for(pos.account_id.as_str())
+                    .0
+                    .max(Decimal::from(SDARE_MIN_EXECUTABLE_SHARES));
+                let half = (eval_shares * Decimal::new(50, 2)).floor();
+                if half >= min_lot && (eval_shares - half) >= min_lot {
+                    return Some((
+                        ExitReason::ThesisDeathExit,
+                        "fv_heavy_derisk",
+                        Some(half),
+                        exec_px,
+                        false,
+                    ));
+                }
+            }
+        }
+
+        None
     }
 
     /// Directional spot lead in basis points relative to the round-open strike

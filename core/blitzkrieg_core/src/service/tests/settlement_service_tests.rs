@@ -1624,8 +1624,10 @@ fn holder_exit_path_is_unified_across_dry_and_live_modes() {
                 "{mode:?}: explicit holder_stop_pct=50 drop to $0.14 must submit StopLoss sell"
             );
             assert!(
-                sells[0].internal_key.contains("StopLoss"),
-                "{mode:?}: expected StopLoss key, got {}",
+                sells[0].internal_key.contains("StopLoss")
+                    || (sells[0].internal_key.starts_with("exit-sdare:")
+                        && sells[0].internal_key.contains("hard_floor")),
+                "{mode:?}: expected StopLoss or SDARE hard_floor key, got {}",
                 sells[0].internal_key
             );
         }

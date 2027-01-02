@@ -257,11 +257,11 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
         let mut books = HashMap::new();
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.76), dec!(0.78), ts0),
+            make_book("tok-btc-up", dec!(0.56), dec!(0.58), ts0),
         );
         books.insert(
             "tok-btc-down".into(),
-            make_book("tok-btc-down", dec!(0.22), dec!(0.24), ts0),
+            make_book("tok-btc-down", dec!(0.42), dec!(0.44), ts0),
         );
         a.on_spot("BTC:RAW", dec!(100_000), ts0);
         feed_books(&mut a, &books, ts0);
@@ -269,7 +269,7 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
             books.get(t).cloned()
         }));
 
-        // Dip to -4 bps, then reclaim to +28 bps (+32 bps 15s, +8 bps 5s) at tl=90s while UP lags at 0.77 (bs_edge >= 0.08)!
+        // Dip to -4 bps, then reclaim to +28 bps (+32 bps 15s, +8 bps 5s) at tl=90s while UP lags at 0.57 (bs_edge >= 0.12)!
         let ts1 = BASE_MS + 195_000;
         a.on_spot("BTC:RAW", dec!(99_960), ts1);
         let _ = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 105, ts1, &|t| {
@@ -284,14 +284,14 @@ fn new_four_regime_specialist_lua_strategies_fire_and_honor_thesis_death() {
         a.on_spot("BTC:RAW", dec!(100_280), ts3); // sop=+28 bps, r15=+32 bps, r5=+8 bps
         books.insert(
             "tok-btc-up".into(),
-            make_book("tok-btc-up", dec!(0.76), dec!(0.78), ts3),
+            make_book("tok-btc-up", dec!(0.56), dec!(0.58), ts3),
         );
         feed_books(&mut a, &books, ts3);
         let cands = a.find_candidates(&StrategyCtx::new(&markets, SLOT, 90, ts3, &|t| {
             books.get(t).cloned()
         }));
         assert_eq!(cands.len(), 1, "chop_reclaim_5m_maker must fire: {cands:?}");
-        assert_eq!(cands[0].price, dec!(0.77));
+        assert_eq!(cands[0].price, dec!(0.57));
     }
 
     // 3. calm_drift_anchor_5m_maker: fires in DeadCalm/CalmRange on steady drift.

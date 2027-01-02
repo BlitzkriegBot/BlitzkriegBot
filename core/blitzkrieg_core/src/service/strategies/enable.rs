@@ -1229,7 +1229,7 @@ mod auto_route_tests {
         core.tick(t0 + 3_672_000).expect("tick");
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"btc_vol_breakout_5m_taker".to_string()));
-        assert!(en3.contains(&"early_impulse_5m_taker".to_string()));
+        assert!(!en3.contains(&"early_impulse_5m_taker".to_string()));
         assert!(en3.contains(&"mid_band_impulse_5m_taker".to_string()));
         assert!(en3.contains(&"thin_book_spread_5m_maker".to_string()));
         assert!(!en3.contains(&"sol_xrp_conviction_drift".to_string()));

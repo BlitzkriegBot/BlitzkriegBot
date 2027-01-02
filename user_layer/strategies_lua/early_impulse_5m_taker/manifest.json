@@ -5,7 +5,7 @@
   "entry": "strategy.lua",
   "sha256": "27c74511a02ae6dbc512dc91f61d09a21a37ed3232f2dd3f2519829fd1852d2f",
   "author": "BlitzkriegBot",
-  "description": "Early-Impulse 5m Taker: early-window spot momentum continuation taker (px 0.80-0.90, tl 155-235s, max_tok_mad <= 0.010, BS edge >= -0.02) with strike-anchored thesis-death exit.",
+  "description": "Early-Impulse 5m Taker: early-window spot momentum continuation taker (px 0.68-0.84, tl 150-240s, min_sop 14 bps, btc_align >= 8 bps, min_snr >= 0.25, max_tok_mad <= 0.025, BS edge >= -0.02) with strike-anchored thesis-death exit.",
   "holds_to_settlement": true,
   "entry_maker": false,
   "gate_exemptions": {
@@ -20,85 +20,85 @@
     },
     "min_tl": {
       "type": "int",
-      "default": "120",
+      "default": "150",
       "min": "120",
       "max": "250"
     },
     "max_tl": {
       "type": "int",
-      "default": "255",
+      "default": "240",
       "min": "160",
       "max": "290"
     },
     "min_sop": {
       "type": "decimal",
-      "default": "9.0",
+      "default": "14.0",
       "min": "3.0",
       "max": "60.0"
     },
     "min_imp": {
       "type": "decimal",
-      "default": "2.5",
+      "default": "4.0",
       "min": "1.0",
       "max": "40.0"
     },
     "min_r30": {
       "type": "decimal",
-      "default": "1.0",
+      "default": "3.0",
       "min": "-20.0",
       "max": "30.0"
     },
     "alt_sop_scale": {
       "type": "decimal",
-      "default": "1.2",
+      "default": "2.2",
       "min": "1.0",
       "max": "4.0"
     },
     "btc_align_bps": {
       "type": "decimal",
-      "default": "-20.0",
+      "default": "8.0",
       "min": "-20.0",
       "max": "30.0"
     },
     "max_v3": {
       "type": "decimal",
-      "default": "120.0",
+      "default": "75.0",
       "min": "30.0",
       "max": "500.0"
     },
     "min_snr": {
       "type": "decimal",
-      "default": "0.0",
+      "default": "0.25",
       "min": "0.0",
       "max": "1.5"
     },
     "max_tok_mad": {
       "type": "decimal",
-      "default": "0.05",
+      "default": "0.025",
       "min": "0.005",
       "max": "0.20"
     },
     "px_min": {
       "type": "decimal",
-      "default": "0.76",
+      "default": "0.68",
       "min": "0.45",
       "max": "0.90"
     },
     "px_max": {
       "type": "decimal",
-      "default": "0.88",
+      "default": "0.84",
       "min": "0.60",
       "max": "0.95"
     },
     "max_spread": {
       "type": "decimal",
-      "default": "0.04",
+      "default": "0.02",
       "min": "0.005",
       "max": "0.12"
     },
     "min_ask_depth": {
       "type": "decimal",
-      "default": "15.0",
+      "default": "150.0",
       "min": "0.0",
       "max": "2000.0"
     },
@@ -134,7 +134,7 @@
     },
     "min_bs_edge": {
       "type": "decimal",
-      "default": "-0.03",
+      "default": "-0.02",
       "min": "-1.0",
       "max": "0.50"
     }

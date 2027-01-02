@@ -292,14 +292,15 @@ fn managed_strategies_pool_is_unique_and_consistent_across_regimes() {
         ]
     );
 
-    // Elevated regime (> 2.5% 1h move without panic drop): admits all 17 proven
-    // non-toxic strategies while Panic/Unsure remain strictly fail-closed empty.
+    // Elevated regime (> 2.5% 1h move without panic drop): admits elevated-eligible
+    // strategies while excluding Normal-only early_impulse_5m_taker; Panic/Unsure stay fail-closed.
     let t0 = 1_700_000_000_000i64;
     g.on_spot("BTC", dec!(60000), t0);
     g.on_spot("BTC", dec!(61600), t0 + 120_000);
     assert_eq!(g.level(), SpotPanicLevel::Elevated);
     let elev_pool = g.eligible_pool_for_regime();
-    assert_eq!(elev_pool.len(), managed.len());
+    assert_eq!(elev_pool.len(), managed.len() - 1);
+    assert!(!elev_pool.contains(&"early_impulse_5m_taker"));
     assert!(elev_pool.contains(&"elevated_vol_breakout_maker"));
     assert!(elev_pool.contains(&"elevated_mid_surge_5m_maker"));
     assert!(elev_pool.contains(&"mined_panic_flight_winner_g1_1"));
@@ -943,7 +944,7 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
     assert_eq!(g.micro_vol_tier(t0 + 30_000), MicroVolTier::Calm);
     assert!(!g.take_micro_vol_tier_changed());
     let calm_pool = g.smart_route_target_pool(t0 + 30_000);
-    assert!(calm_pool.contains(&"early_impulse_5m_taker"));
+    assert!(!calm_pool.contains(&"early_impulse_5m_taker"));
     assert!(calm_pool.contains(&"mid_band_impulse_5m_taker"));
     assert!(calm_pool.contains(&"thin_book_spread_5m_maker"));
     assert!(calm_pool.contains(&"mid_reversion_5m_taker"));
@@ -1003,7 +1004,7 @@ fn smart_route_micro_vol_pool_activates_elevated_and_panic_makers_without_macro_
         "Elevated -> Calm recovery after 60s hysteresis must trigger immediate rebalance"
     );
     let recovered_pool = g.smart_route_target_pool(t_recovered + 1_000);
-    assert!(recovered_pool.contains(&"early_impulse_5m_taker"));
+    assert!(!recovered_pool.contains(&"early_impulse_5m_taker"));
     assert!(recovered_pool.contains(&"thin_book_spread_5m_maker"));
     assert!(recovered_pool.contains(&"elevated_vol_breakout_maker"));
 }
@@ -1339,7 +1340,8 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     assert_eq!(g_sq.market_pattern(), MarketPattern::VolSqueeze);
     let sq_pool = g_sq.smart_route_target_pool(t_sq);
     assert!(sq_pool.contains(&"btc_vol_breakout_5m_taker"));
-    assert!(sq_pool.contains(&"early_impulse_5m_taker"));
+    assert!(sq_pool.contains(&"mid_band_impulse_5m_taker"));
+    assert!(!sq_pool.contains(&"early_impulse_5m_taker"));
 
     // 5. ThinBookStress / Per-Asset LiquidityStress: drained tokens on BTC halt
     //    ALL strategies on BTC (including thin_book_spread_5m_maker!).
@@ -1721,7 +1723,7 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
     let _ = g.take_pattern_changed();
     let calm_pool = g.smart_route_target_pool(t0 + 20_000);
     assert!(calm_pool.contains(&"btc_vol_breakout_5m_taker"));
-    assert!(calm_pool.contains(&"early_impulse_5m_taker"));
+    assert!(!calm_pool.contains(&"early_impulse_5m_taker"));
     assert!(calm_pool.contains(&"mid_band_impulse_5m_taker"));
     assert!(calm_pool.contains(&"thin_book_spread_5m_maker"));
 
@@ -1759,7 +1761,7 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
         "cooling < 24 bps must raise pattern_changed to restore calm pool"
     );
     let restored_pool = g.smart_route_target_pool(t_cool + 1_000);
-    assert!(restored_pool.contains(&"early_impulse_5m_taker"));
+    assert!(!restored_pool.contains(&"early_impulse_5m_taker"));
     assert!(restored_pool.contains(&"thin_book_spread_5m_maker"));
     assert!(restored_pool.contains(&"mid_band_impulse_5m_taker"));
 }

@@ -357,6 +357,66 @@ fn exit_maker_close_escalates_at_the_exit_clock() {
     );
 }
 
+#[test]
+fn escalated_close_sell_applies_exit_slip_ticks_and_survives_bid_drop() {
+    let mut c = fault_core(|exit| {
+        exit.strategy_exit_maker_first = true;
+        exit.exit_maker_timeout_ms = 250;
+    });
+    open_at(&mut c, dec!(0.80), dec!(10), 1_000);
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.92), dec!(100))],
+        vec![(dec!(0.94), dec!(100))],
+        2_000,
+    );
+    c.strategy_exits
+        .push(crate::strategies::StrategyExitIntent {
+            token_id: "tok".into(),
+            reason: "take_profit".into(),
+            account_id: crate::model::default_account_id().to_string(),
+            use_maker: true,
+            exit_price: None,
+        });
+    c.tick(2_000).unwrap();
+
+    // At the escalation clock the book still bids 0.92; the escalated taker SELL
+    // must carry the 2-tick exit slippage cushion (limit 0.90).
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.92), dec!(100))],
+        vec![(dec!(0.94), dec!(100))],
+        2_250,
+    );
+    c.tick(2_250).unwrap();
+    let esc = c
+        .ome()
+        .live_orders()
+        .into_iter()
+        .find(|o| o.internal_key.starts_with("exit-escalated:"))
+        .expect("escalated taker close sell must be live");
+    assert_eq!(esc.mode, FillPolicy::Taker);
+    assert_eq!(esc.price, dec!(0.90));
+
+    // Before execute_at (2_500), the bid drops 2c to 0.90 — the cushion saves the fill.
+    c.book_snapshot(
+        "tok",
+        vec![(dec!(0.90), dec!(100))],
+        vec![(dec!(0.92), dec!(100))],
+        2_350,
+    );
+    c.tick(2_500).unwrap();
+    c.tick(2_750).unwrap();
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "escalated close sell must survive a 2c bid drop instead of dying at execute_at"
+    );
+    assert_eq!(
+        c.positions().closed_positions()[0].exit_reason,
+        ExitReason::TakeProfit
+    );
+}
+
 /// The operator's off switch: a NEGATIVE exit timeout is the pure-maker
 /// posture — the close rests past even the 5 s entry default and never
 /// escalates (the same three-valued convention the entry clock spells).

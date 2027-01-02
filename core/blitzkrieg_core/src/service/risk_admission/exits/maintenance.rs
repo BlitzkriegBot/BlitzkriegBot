@@ -1003,6 +1003,13 @@ impl Core {
                 self.ome.set_escalation(&id, now_ms + timeout)?;
                 continue;
             };
+            let escalated_price = if close_leg && side == Side::Sell {
+                crate::service::marketable_exit_price(worst, self.config.exit_taker_slip_ticks)
+                    .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero)
+                    .max(cap)
+            } else {
+                worst
+            };
             // issue 568 阶段一：定时 escalation 的追单是同一入腿事实链的
             // 续段 —— 成交/死亡事实寻址回声明腿（原腿 cancel 的死亡事实已
             // 落账；续段 key 在追单 place 前登记，其 Taker 成交照旧记账）。
@@ -1027,7 +1034,7 @@ impl Core {
                 condition_id: condition,
                 side,
                 mode: FillPolicy::Taker,
-                price: worst,
+                price: escalated_price,
                 size: remaining,
                 internal_key: escalated_key,
                 strategy,
@@ -1052,12 +1059,12 @@ impl Core {
             // error aborts the whole tick. Skipping instead keeps the resting
             // maker alive and re-arms the clock — the same semantics as the
             // no-depth branch above — while saying so once per order.
-            if let Err(reason) = self.escalation_guard(&req, worst) {
+            if let Err(reason) = self.escalation_guard(&req, escalated_price) {
                 if self.escalation_skips.insert(id.clone()) {
                     tracing::info!(
                         order = %id,
                         strategy = %req.strategy,
-                        price = %worst,
+                        price = %escalated_price,
                         size = %remaining,
                         reason = %reason,
                         "escalation skipped: the chase is refused by the full risk guard; maker leg kept resting"

@@ -22,8 +22,9 @@
 //!     yields `insufficient_samples`.
 
 use blitzkrieg_core::account::{Account, AccountId, AccountLedgers, AccountStatus};
+use blitzkrieg_core::engine::{DataEvent, Engine};
 use blitzkrieg_core::model::{
-    FillPolicy, Mode, OrderRequest, OrderStatus, Side, default_account_id,
+    CryptoMarket, FillPolicy, Mode, OrderRequest, OrderStatus, Side, default_account_id,
 };
 use blitzkrieg_core::position::PositionConfig;
 use blitzkrieg_core::risk::RiskConfig;
@@ -947,4 +948,451 @@ fn case_09_counterfactual_reports_insufficient_samples_below_threshold() {
         "must NEVER claim outperformance with fewer than 20 samples per group"
     );
     assert_eq!(view.counterfactual.min_samples_per_group, 20);
+}
+
+fn five_min_core_with_engine(positions: PositionConfig) -> Core {
+    let book = AccountLedgers::new(
+        vec![account("default"), account("paper")],
+        default_account_id(),
+    );
+    let cfg = CoreConfig {
+        mode: Mode::Dry,
+        risk: RiskConfig {
+            max_order_notional: dec!(1000),
+            ..Default::default()
+        },
+        dry_seed_balance: dec!(1000),
+        round_duration_sec: 300,
+        auto_exits_enabled: true,
+        engine_enabled: true,
+        positions,
+        trade_log_path: None,
+        order_log_path: None,
+        position_log_path: None,
+        ..Default::default()
+    };
+    let mut c = Core::with_account_book(cfg, book);
+    c.set_balance(dec!(1000));
+    let eng_cfg = c.config().engine_config();
+    c.enable_engine(Engine::new(eng_cfg));
+    c
+}
+
+// ── Case 10: High-entry late-round spot reversal brake salvages liquid bid before $0 wipeout ──
+
+#[test]
+fn case_10_high_entry_spot_reversal_brake_salvages_liquid_bid_before_wipeout() {
+    let mut pcfg = PositionConfig::default();
+    pcfg.exit.exit_grace_sec = 0;
+    pcfg.exit.take_profit_pct = dec!(900);
+    pcfg.exit.stop_loss_pct = dec!(99);
+    pcfg.exit.hedge_exit_enabled = false;
+    let mut c = five_min_core_with_engine(pcfg);
+
+    let slot = 5_700_000_i64;
+    let t_open = slot * 300_000;
+    let t_entry = t_open + 180_000; // 120s left
+    let t_rev = t_open + 240_000; // 60s left
+
+    set_sdare_mode(&mut c, "default", AdaptiveControlMode::Active, t_open);
+    c.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![CryptoMarket {
+                asset: "SOL".into(),
+                condition_id: "cond-sol-5m".into(),
+                question_id: "q-sol-5m".into(),
+                up_token_id: "tok-sol-up".into(),
+                down_token_id: "tok-sol-dn".into(),
+                up_price: dec!(0.76),
+                down_price: dec!(0.24),
+                expires_at_ms: t_open + 300_000,
+                round_slot: slot,
+                round_duration_sec: 300,
+                archive_verdict: false,
+                venue: "polymarket".into(),
+                neg_risk: false,
+                question: "SOL 5m".into(),
+            }],
+            now_ms: t_open,
+        },
+        t_open,
+    );
+    // Official round-open strike K = 100.00 captured near round open.
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "SOL".into(),
+            price: dec!(100.00),
+            trade_time: Some(t_open + 1_000),
+            now_ms: t_open + 1_000,
+        },
+        t_open + 1_000,
+    );
+    // At entry (120s left), SOL spot is favorable at 100.35 (+35 bps above K).
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "SOL:RAW".into(),
+            price: dec!(100.35),
+            trade_time: Some(t_entry),
+            now_ms: t_entry,
+        },
+        t_entry,
+    );
+    c.book_snapshot(
+        "tok-sol-up",
+        vec![(dec!(0.75), dec!(200))],
+        vec![(dec!(0.76), dec!(200))],
+        t_entry,
+    );
+    let (_, status) = c
+        .place(
+            OrderRequest {
+                token_id: "tok-sol-up".into(),
+                condition_id: "cond-sol-5m".into(),
+                side: Side::Buy,
+                mode: FillPolicy::Taker,
+                price: dec!(0.76),
+                size: dec!(20),
+                internal_key: "entry:default:tok-sol-up:c10".into(),
+                strategy: "late_lockin_5m_taker".into(),
+                asset: "SOL".into(),
+                direction: "up".into(),
+                round_slot: slot,
+                account_id: AccountId::from("default"),
+            },
+            0,
+            t_entry,
+        )
+        .expect("SOL UP 0.76 entry must fill");
+    assert_eq!(status, OrderStatus::Filled);
+
+    // Verify entry thesis captured real spot lead (+35 bps) and fair-value expected edge.
+    let pos = c.positions().open_positions()[0].clone();
+    let thesis = pos
+        .entry_thesis
+        .as_ref()
+        .expect("entry_thesis must be attached");
+    assert!(
+        thesis.entry_spot_lead_bps.is_some_and(|v| v > dec!(30)),
+        "expected positive spot lead bps at entry, got {:?}",
+        thesis.entry_spot_lead_bps
+    );
+    assert!(
+        thesis.entry_expected_edge.is_some(),
+        "expected fair-value entry_expected_edge to be captured"
+    );
+
+    // Late-round spot reversal: SOL crosses below strike K=100.00 to 99.85 (-15 bps).
+    // Binary book still has balanced OBI (200 vs 200) and liquid bid at 0.47.
+    // Pure microstructure OBI/depth would stay silent, so the Fair-Value Reversal Brake must fire.
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "SOL".into(),
+            price: dec!(99.88),
+            trade_time: Some(t_rev),
+            now_ms: t_rev,
+        },
+        t_rev,
+    );
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "SOL:RAW".into(),
+            price: dec!(99.85),
+            trade_time: Some(t_rev),
+            now_ms: t_rev,
+        },
+        t_rev,
+    );
+    c.book_snapshot(
+        "tok-sol-up",
+        vec![(dec!(0.47), dec!(200))],
+        vec![(dec!(0.48), dec!(200))],
+        t_rev,
+    );
+    c.tick(t_rev).unwrap();
+
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "SDARE high-entry spot reversal brake must salvage before $0 settlement wipeout"
+    );
+    let sell = c
+        .ome()
+        .all()
+        .into_iter()
+        .find(|o| o.side == Side::Sell && o.internal_key.starts_with("exit-sdare:"))
+        .expect("exit-sdare sell order must be emitted");
+    assert!(sell.filled_size == dec!(20));
+    let closed = &c.positions().closed_positions()[0];
+    assert!(
+        closed.exit_price >= dec!(0.45),
+        "must salvage near 0.47 bid instead of riding to $0, got {}",
+        closed.exit_price
+    );
+}
+
+// ── Case 11: Hollow bid + spot reversal routes to opposite-leg synthetic hedge ──
+
+#[test]
+fn case_11_hollow_bid_spot_reversal_routes_to_synthetic_hedge_escape() {
+    let mut pcfg = PositionConfig::default();
+    pcfg.exit.exit_grace_sec = 0;
+    pcfg.exit.take_profit_pct = dec!(900);
+    pcfg.exit.stop_loss_pct = dec!(99);
+    pcfg.exit.hedge_exit_enabled = true;
+    let mut c = five_min_core_with_engine(pcfg);
+
+    let slot = 5_700_010_i64;
+    let t_open = slot * 300_000;
+    let t_entry = t_open + 120_000; // 180s left
+    let t_rev = t_open + 240_000; // 60s left
+
+    set_sdare_mode(&mut c, "default", AdaptiveControlMode::Active, t_open);
+    c.engine_on_data(
+        DataEvent::RoundMarkets {
+            markets: vec![CryptoMarket {
+                asset: "HYPE".into(),
+                condition_id: "cond-hype-5m".into(),
+                question_id: "q-hype-5m".into(),
+                up_token_id: "tok-hype-up".into(),
+                down_token_id: "tok-hype-dn".into(),
+                up_price: dec!(0.15),
+                down_price: dec!(0.85),
+                expires_at_ms: t_open + 300_000,
+                round_slot: slot,
+                round_duration_sec: 300,
+                archive_verdict: false,
+                venue: "polymarket".into(),
+                neg_risk: false,
+                question: "HYPE 5m".into(),
+            }],
+            now_ms: t_open,
+        },
+        t_open,
+    );
+    // Official strike K = 20.00.
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "HYPE".into(),
+            price: dec!(20.00),
+            trade_time: Some(t_open + 1_000),
+            now_ms: t_open + 1_000,
+        },
+        t_open + 1_000,
+    );
+    // At entry, HYPE trades down at 19.90 (-50 bps, favorable for DOWN @ 0.85).
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "HYPE:RAW".into(),
+            price: dec!(19.90),
+            trade_time: Some(t_entry),
+            now_ms: t_entry,
+        },
+        t_entry,
+    );
+    c.book_snapshot(
+        "tok-hype-dn",
+        vec![(dec!(0.84), dec!(200))],
+        vec![(dec!(0.85), dec!(200))],
+        t_entry,
+    );
+    c.book_snapshot(
+        "tok-hype-up",
+        vec![(dec!(0.14), dec!(200))],
+        vec![(dec!(0.16), dec!(200))],
+        t_entry,
+    );
+    let (_, status) = c
+        .place(
+            OrderRequest {
+                token_id: "tok-hype-dn".into(),
+                condition_id: "cond-hype-5m".into(),
+                side: Side::Buy,
+                mode: FillPolicy::Taker,
+                price: dec!(0.85),
+                size: dec!(20),
+                internal_key: "entry:default:tok-hype-dn:c11".into(),
+                strategy: "early_impulse_5m_taker".into(),
+                asset: "HYPE".into(),
+                direction: "down".into(),
+                round_slot: slot,
+                account_id: AccountId::from("default"),
+            },
+            0,
+            t_entry,
+        )
+        .expect("HYPE DOWN 0.85 entry must fill");
+    assert_eq!(status, OrderStatus::Filled);
+
+    // Spot reverses sharply above strike K=20.00 to 20.12 (+60 bps against DOWN),
+    // held DOWN bid book goes completely hollow (no bids!), while partner UP ask
+    // sits at 0.58 -> synthetic recovery = 1 - 0.58 = 0.42.
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "HYPE".into(),
+            price: dec!(20.10),
+            trade_time: Some(t_rev),
+            now_ms: t_rev,
+        },
+        t_rev,
+    );
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "HYPE:RAW".into(),
+            price: dec!(20.12),
+            trade_time: Some(t_rev),
+            now_ms: t_rev,
+        },
+        t_rev,
+    );
+    c.book_snapshot("tok-hype-dn", vec![], vec![(dec!(0.12), dec!(100))], t_rev);
+    c.book_snapshot(
+        "tok-hype-up",
+        vec![(dec!(0.56), dec!(200))],
+        vec![(dec!(0.58), dec!(200))],
+        t_rev,
+    );
+    c.tick(t_rev).unwrap();
+
+    // Must route to opposite-leg synthetic hedge BUY (`exit-hedge:`) on tok-hype-up
+    // and auto-merge into $1.00/pair collateral instead of freezing as Unknown/Hold.
+    assert!(
+        c.ome()
+            .all()
+            .into_iter()
+            .any(|o| o.token_id == "tok-hype-up"
+                && o.side == Side::Buy
+                && o.internal_key.starts_with("exit-hedge:")),
+        "hollow-bid spot reversal must route to opposite-leg exit-hedge: BUY"
+    );
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "paired synthetic hedge must auto-merge and clear open exposure"
+    );
+}
+
+// ── Case 12: SpotLeadReversed + AlphaDecayDetected feed ThesisDeathDetector live ──
+
+#[test]
+fn case_12_spot_lead_reversal_and_alpha_decay_fire_thesis_death_detector() {
+    let mut pcfg = PositionConfig::default();
+    pcfg.exit.exit_grace_sec = 0;
+    pcfg.exit.take_profit_pct = dec!(900);
+    pcfg.exit.stop_loss_pct = dec!(99);
+    pcfg.exit.hedge_exit_enabled = false;
+    let mut c = five_min_core_with_engine(pcfg);
+
+    let slot = 5_700_020_i64;
+    let t_open = slot * 300_000;
+    let t_entry = t_open + 120_000;
+    let t_shock = t_open + 150_000;
+
+    // Configure thesis death threshold so SpotLeadReversed (0.25) + AlphaDecayDetected (0.20)
+    // cleanly cross dead_threshold (0.40) even with unchanged book OBI/spread.
+    c.apply_sdare_set(
+        &SetSdareParams {
+            account_id: Some("default".into()),
+            control_mode: Some(AdaptiveControlMode::Active),
+            adaptive_profit: None,
+            thesis_death: Some(SdareThesisDeathPatch {
+                spot_reversal_bps: Some(dec!(12)),
+                weakening_threshold: Some(dec!(0.20)),
+                dead_threshold: Some(dec!(0.40)),
+                ..Default::default()
+            }),
+            reset_defaults: false,
+            reason: Some("case-12-spot-lead".into()),
+        },
+        "test",
+        t_open,
+    )
+    .unwrap();
+
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC".into(),
+            price: dec!(100_000),
+            trade_time: Some(t_open + 1_000),
+            now_ms: t_open + 1_000,
+        },
+        t_open + 1_000,
+    );
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(100_250),
+            trade_time: Some(t_entry),
+            now_ms: t_entry,
+        },
+        t_entry,
+    );
+    c.book_snapshot(
+        "tok-btc-c12",
+        vec![(dec!(0.59), dec!(200))],
+        vec![(dec!(0.60), dec!(200))],
+        t_entry,
+    );
+    let (_, status) = c
+        .place(
+            OrderRequest {
+                token_id: "tok-btc-c12".into(),
+                condition_id: "cond-btc-c12".into(),
+                side: Side::Buy,
+                mode: FillPolicy::Taker,
+                price: dec!(0.60),
+                size: dec!(10),
+                internal_key: "entry:default:tok-btc-c12:c12".into(),
+                strategy: "early_impulse_5m_taker".into(),
+                asset: "BTC".into(),
+                direction: "up".into(),
+                round_slot: slot,
+                account_id: AccountId::from("default"),
+            },
+            0,
+            t_entry,
+        )
+        .unwrap();
+    assert_eq!(status, OrderStatus::Filled);
+
+    // Sudden 2s raw CEX crash below strike: 100_250 -> 99_800 (-45 bps drop, -20 bps vs strike).
+    // Binary book stays completely flat (0.59 / 0.60, unchanged OBI/depth/spread).
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(100_250),
+            trade_time: Some(t_shock - 1_000),
+            now_ms: t_shock - 1_000,
+        },
+        t_shock - 1_000,
+    );
+    c.engine_on_data(
+        DataEvent::Spot {
+            asset: "BTC:RAW".into(),
+            price: dec!(99_800),
+            trade_time: Some(t_shock),
+            now_ms: t_shock,
+        },
+        t_shock,
+    );
+    c.book_snapshot(
+        "tok-btc-c12",
+        vec![(dec!(0.59), dec!(200))],
+        vec![(dec!(0.60), dec!(200))],
+        t_shock,
+    );
+    c.tick(t_shock).unwrap();
+
+    assert!(
+        c.positions().open_positions().is_empty(),
+        "SpotLeadReversed + AlphaDecayDetected must exit via P2 ThesisDeathDetector before binary book reprices"
+    );
+    let sell = c
+        .ome()
+        .all()
+        .into_iter()
+        .find(|o| o.side == Side::Sell && o.internal_key.starts_with("exit-sdare:"))
+        .expect("exit-sdare sell must be submitted");
+    assert!(
+        sell.internal_key.contains("thesis_death"),
+        "expected P2 thesis_death exit, got {}",
+        sell.internal_key
+    );
 }

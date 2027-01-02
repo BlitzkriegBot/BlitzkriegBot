@@ -1399,16 +1399,42 @@ impl Core {
                         };
                         let asset = p.asset.clone();
                         let entry_px = p.entry_price;
+                        let p_dir = p.direction;
+                        let p_round_slot = p.round_slot;
+                        let p_round_dur = p.round_duration_sec;
+                        let p_expires_at = p.expires_at_ms;
                         let id = self.positions.open(p, now_ms).id;
                         let spot_px = self.fair_value_engine.latest_spot_price(&asset);
+                        let spot_lead_bps = self.sdare_spot_lead_bps_for(
+                            &asset,
+                            p_dir,
+                            p_round_dur,
+                            p_round_slot,
+                            now_ms,
+                            false,
+                        );
+                        let entry_expected_edge = self
+                            .sdare_fair_value_for(
+                                &asset,
+                                p_dir,
+                                p_round_dur,
+                                p_round_slot,
+                                p_expires_at,
+                                now_ms,
+                            )
+                            .map(|(est, _)| {
+                                (est.fair_prob - entry_px)
+                                    .max(Decimal::new(2, 2))
+                                    .round_dp(4)
+                            });
                         let regime = self.spot_panic_guard.level().as_str();
                         let thesis = self.capture_entry_thesis_for_token(
                             &d.token_id,
                             entry_px,
                             spot_px,
-                            None,
+                            spot_lead_bps,
                             regime,
-                            None,
+                            entry_expected_edge,
                             now_ms,
                         );
                         self.positions.attach_entry_thesis(&id, thesis);

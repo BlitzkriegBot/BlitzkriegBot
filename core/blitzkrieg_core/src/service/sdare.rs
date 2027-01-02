@@ -6,7 +6,13 @@
 //! in-flight exit locking, integer-share dust prevention, and real
 //! counterfactual recording.
 
-use crate::model::{AccountId, CoreError, CoreErrorCode, CoreResult, ExitReason, Side};
+use crate::fair_value::{
+    DEFAULT_ROUND_SEC, EV_EXIT_MIN_BID_FLOOR, EV_EXIT_MIN_TIME_LEFT_SEC,
+    EV_EXIT_SALVAGE_MAX_FAIR_PROB, EvExitKind, FairValueEstimate, evaluate_ev_exit_signal,
+};
+use crate::model::{
+    AccountId, CoreError, CoreErrorCode, CoreResult, ExitReason, Side, SignalDirection,
+};
 use crate::position::{ClosedPosition, OpenPosition};
 use crate::risk::account_store::SDARE_CONFIG_SETTING;
 use crate::risk::adaptive_engine::{
@@ -18,19 +24,30 @@ use crate::risk::hard_kernel::{AdaptiveControlMode, HardRiskSnapshot};
 use crate::risk::thesis_death::ThesisPositionContext;
 use crate::schema::{Event, SetSdareParams, SetSdareResult};
 use crate::service::helpers::exit_intent_key;
-use crate::service::risk_admission::exit_jobs::ExitJob;
+use crate::service::risk_admission::exit_jobs::{ExitJob, HEDGE_EXIT_MIN_TIME_LEFT_MS};
 use crate::store::AccountScope;
 use blitzkrieg_market_api::risk_decision::{
     ArbitratedRiskIntent, ExitRiskState, RecommendedAction, RiskDecisionOrigin,
 };
 use blitzkrieg_market_api::thesis::MarketMicrostructureState;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::FromPrimitive;
 use std::collections::HashSet;
 
 use super::Core;
 
 /// Polymarket / binary venue minimum executable share lot for partial exits.
 const SDARE_MIN_EXECUTABLE_SHARES: i64 = 5;
+/// High-entry binary threshold (>= 0.70) where late-round spot reversal carries
+/// extreme asymmetric wipeout risk (e.g. risking 0.76-0.85 to make 0.15-0.24).
+const SDARE_HIGH_ENTRY_BRAKE_MIN_ENTRY: Decimal = Decimal::from_parts(70, 0, 0, false, 2);
+/// Fair win probability ceiling (<= 0.48) at which a high-entry thesis has
+/// crossed into negative-expectancy territory and SDARE must brake immediately.
+const SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB: Decimal = Decimal::from_parts(48, 0, 0, false, 2);
+/// Maximum acceptable liquidation discount below `fair_prob` (5c) for the
+/// high-entry reversal brake so we salvage on fair/near-fair bids without
+/// dumping into temporary micro-wicks.
+const SDARE_HIGH_ENTRY_BRAKE_MAX_DISCOUNT: Decimal = Decimal::from_parts(5, 0, 0, false, 2);
 
 impl Core {
     /// Immutable view of an account's SDARE runtime state (if initialized).
@@ -404,8 +421,15 @@ impl Core {
             let exit_cfg = self.exit_config_for(&pos.account_id);
             let max_book_age_ms = exit_cfg.max_book_age_sec.max(0).saturating_mul(1_000);
 
-            let (market, current_bid, current_price_opt, bid_depth, book_fresh) =
-                self.build_sdare_market_state(pos, max_book_age_ms, now_ms);
+            let (
+                market,
+                current_bid,
+                current_price_opt,
+                bid_depth,
+                book_fresh,
+                fair_value_opt,
+                partner_hedge_ask,
+            ) = self.build_sdare_market_state(pos, max_book_age_ms, now_ms);
 
             // Check missing-price fail-safe circuit breaker.
             let price_present = current_price_opt.is_some_and(|p| p > Decimal::ZERO) && book_fresh;
@@ -537,10 +561,6 @@ impl Core {
                 )
             };
 
-            let Some(intent) = result.dispatch_intent else {
-                continue;
-            };
-
             // Enforce single in-flight exit lock & no double-sell.
             if has_job.contains(&pos.id)
                 || self.is_already_paired_hedge_exit_position(pos)
@@ -556,106 +576,141 @@ impl Core {
                 continue;
             }
 
-            let Some(exec_price) = current_bid
-                .filter(|p| *p > Decimal::ZERO)
-                .or(current_price_opt.filter(|p| *p > Decimal::ZERO))
-            else {
+            let fv_brake_hit =
+                if self.sdare_is_governing_routine_exits(&acct_str) && past_grace && book_fresh {
+                    self.evaluate_sdare_fair_value_brake(
+                        pos,
+                        fair_value_opt,
+                        partner_hedge_ask,
+                        partial_naked_cap,
+                    )
+                } else {
+                    None
+                };
+
+            let action_plan: Option<(ExitReason, &'static str, Option<Decimal>, Decimal)> =
+                match result.dispatch_intent {
+                    Some(ArbitratedRiskIntent::HardCommand(cmd))
+                        if cmd.action.is_exposure_reducing() =>
+                    {
+                        current_bid
+                            .filter(|p| *p > Decimal::ZERO)
+                            .or_else(|| {
+                                partner_hedge_ask
+                                    .map(|a| (Decimal::ONE - a).max(EV_EXIT_MIN_BID_FLOOR))
+                            })
+                            .map(|px| (ExitReason::StopLoss, "hard_floor", partial_naked_cap, px))
+                    }
+                    Some(ArbitratedRiskIntent::AdvisoryDecision(dec)) => {
+                        let base_reason = match dec.origin {
+                            RiskDecisionOrigin::ThesisDeathDetector => ExitReason::ThesisDeathExit,
+                            RiskDecisionOrigin::AdaptiveProfitProtection => {
+                                ExitReason::TrailingStop
+                            }
+                            _ => ExitReason::StopLoss,
+                        };
+                        match dec.recommended_action {
+                            RecommendedAction::ExitPosition { .. } => {
+                                let tag = match dec.origin {
+                                    RiskDecisionOrigin::ThesisDeathDetector => "thesis_death",
+                                    RiskDecisionOrigin::AdaptiveProfitProtection => "profit_exit",
+                                    _ => "advisory_exit",
+                                };
+                                current_bid
+                                    .filter(|p| *p > Decimal::ZERO)
+                                    .or_else(|| {
+                                        partner_hedge_ask
+                                            .map(|a| (Decimal::ONE - a).max(EV_EXIT_MIN_BID_FLOOR))
+                                    })
+                                    .map(|px| (base_reason, tag, partial_naked_cap, px))
+                            }
+                            RecommendedAction::ReducePosition {
+                                target_reduce_shares,
+                                ..
+                            } => {
+                                // If the analytical Fair-Value Reversal Brake triggers a full
+                                // salvage / high-entry exit, upgrade a partial weakening reduce
+                                // to a full exit so the remaining half is not exposed to $0.
+                                if let Some((reason, tag, brake_px)) = fv_brake_hit {
+                                    Some((reason, tag, partial_naked_cap, brake_px))
+                                } else {
+                                    let min_lot = self
+                                        .config
+                                        .share_band_for(&acct_str)
+                                        .0
+                                        .max(Decimal::from(SDARE_MIN_EXECUTABLE_SHARES));
+                                    let held = partial_naked_cap
+                                        .map_or(pos.shares, |c| pos.shares.min(c))
+                                        .trunc();
+                                    let reduce = target_reduce_shares.floor();
+                                    let exec_px =
+                                        current_bid.filter(|p| *p > Decimal::ZERO).or_else(|| {
+                                            partner_hedge_ask.map(|a| {
+                                                (Decimal::ONE - a).max(EV_EXIT_MIN_BID_FLOOR)
+                                            })
+                                        });
+                                    if held < min_lot {
+                                        None
+                                    } else if let Some(px) = exec_px {
+                                        let remainder = held - reduce;
+                                        let (full_tag, partial_tag) = match dec.origin {
+                                            RiskDecisionOrigin::ThesisDeathDetector => {
+                                                ("thesis_reduce_full", "thesis_reduce")
+                                            }
+                                            _ => ("profit_reduce_full", "profit_reduce"),
+                                        };
+                                        if reduce < min_lot || remainder < min_lot {
+                                            // Merge into a full exit to guarantee zero unsellable dust.
+                                            Some((base_reason, full_tag, partial_naked_cap, px))
+                                        } else {
+                                            Some((base_reason, partial_tag, Some(reduce), px))
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                }
+                            }
+                            // Advisory `Hold` / non-exit: allow Layer 2 Fair-Value Reversal Brake
+                            // to catch late-round spot strike crossings and hollow-bid crashes.
+                            _ => fv_brake_hit
+                                .map(|(reason, tag, px)| (reason, tag, partial_naked_cap, px)),
+                        }
+                    }
+                    _ => fv_brake_hit.map(|(reason, tag, px)| (reason, tag, partial_naked_cap, px)),
+                };
+
+            let Some((reason, tag, close_shares, exec_price)) = action_plan else {
                 continue;
             };
 
-            let (reason, tag, close_shares, exit_origin, origin_reason_code) = match intent {
-                ArbitratedRiskIntent::HardCommand(cmd) => {
-                    if !cmd.action.is_exposure_reducing() {
-                        continue;
-                    }
-                    (
-                        ExitReason::StopLoss,
-                        "hard_floor",
-                        partial_naked_cap,
-                        crate::engine_split::ExitOrigin::RiskSystemicExit,
-                        "risk.exit.hard_floor".to_string(),
-                    )
-                }
-                ArbitratedRiskIntent::AdvisoryDecision(dec) => {
-                    let (base_reason, origin) = match dec.origin {
-                        RiskDecisionOrigin::ThesisDeathDetector => (
-                            ExitReason::ThesisDeathExit,
-                            crate::engine_split::ExitOrigin::AlphaStrategyExit,
-                        ),
-                        RiskDecisionOrigin::AdaptiveProfitProtection => (
-                            ExitReason::TrailingStop,
-                            crate::engine_split::ExitOrigin::AlphaStrategyExit,
-                        ),
-                        _ => (
-                            ExitReason::StopLoss,
-                            crate::engine_split::ExitOrigin::RiskSystemicExit,
-                        ),
-                    };
-                    let origin_prefix = match origin {
-                        crate::engine_split::ExitOrigin::AlphaStrategyExit => "alpha.exit",
-                        crate::engine_split::ExitOrigin::RiskSystemicExit => "risk.exit",
-                    };
-                    match dec.recommended_action {
-                        RecommendedAction::ExitPosition { .. } => {
-                            let tag = match dec.origin {
-                                RiskDecisionOrigin::ThesisDeathDetector => "thesis_death",
-                                RiskDecisionOrigin::AdaptiveProfitProtection => "profit_exit",
-                                _ => "advisory_exit",
-                            };
-                            (
-                                base_reason,
-                                tag,
-                                partial_naked_cap,
-                                origin,
-                                format!("{origin_prefix}.{tag}"),
-                            )
-                        }
-                        RecommendedAction::ReducePosition {
-                            target_reduce_shares,
-                            ..
-                        } => {
-                            let min_lot = self
-                                .config
-                                .share_band_for(&acct_str)
-                                .0
-                                .max(Decimal::from(SDARE_MIN_EXECUTABLE_SHARES));
-                            let held = partial_naked_cap
-                                .map_or(pos.shares, |c| pos.shares.min(c))
-                                .trunc();
-                            let reduce = target_reduce_shares.floor();
-                            if held < min_lot {
-                                continue;
-                            }
-                            let remainder = held - reduce;
-                            let (full_tag, partial_tag) = match dec.origin {
-                                RiskDecisionOrigin::ThesisDeathDetector => {
-                                    ("thesis_reduce_full", "thesis_reduce")
-                                }
-                                _ => ("profit_reduce_full", "profit_reduce"),
-                            };
-                            if reduce < min_lot || remainder < min_lot {
-                                // Merge into a full exit to guarantee zero unsellable dust.
-                                (
-                                    base_reason,
-                                    full_tag,
-                                    partial_naked_cap,
-                                    origin,
-                                    format!("{origin_prefix}.{full_tag}"),
-                                )
-                            } else {
-                                (
-                                    base_reason,
-                                    partial_tag,
-                                    Some(reduce),
-                                    origin,
-                                    format!("{origin_prefix}.{partial_tag}"),
-                                )
-                            }
-                        }
-                        _ => continue,
-                    }
-                }
+            let (exit_origin, origin_reason_code) = match tag {
+                "thesis_death" | "thesis_reduce_full" | "thesis_reduce" | "profit_exit"
+                | "profit_reduce_full" | "profit_reduce" | "fv_overpriced_tp" => (
+                    crate::engine_split::ExitOrigin::AlphaStrategyExit,
+                    format!("alpha.exit.{tag}"),
+                ),
+                _ => (
+                    crate::engine_split::ExitOrigin::RiskSystemicExit,
+                    format!("risk.exit.{tag}"),
+                ),
             };
+
+            if fv_brake_hit.is_some_and(|(_, fv_tag, _)| fv_tag == tag)
+                && let Some((est, tl_sec)) = fair_value_opt
+            {
+                tracing::info!(
+                    target: "risk",
+                    account = %acct_str,
+                    position_id = %pos.id,
+                    asset = %pos.asset,
+                    entry = %pos.entry_price,
+                    fair_prob = %est.fair_prob,
+                    tl_sec,
+                    brake_px = %exec_price,
+                    tag,
+                    "sdare fair-value reversal brake triggered"
+                );
+            }
 
             has_job.insert(pos.id.clone());
             jobs.push(ExitJob {
@@ -697,6 +752,178 @@ impl Core {
         jobs
     }
 
+    /// Layer 2 analytical Asian TWAP Fair-Value Reversal & High-Entry Asymmetric
+    /// Brake. Catches late-round spot strike crossings before a high-entry
+    /// favorite (>= 0.70) rides to $0.00, and routes hollow-bid crashes to
+    /// opposite-leg synthetic hedge.
+    fn evaluate_sdare_fair_value_brake(
+        &self,
+        pos: &OpenPosition,
+        fair_value_opt: Option<(FairValueEstimate, i64)>,
+        partner_hedge_ask: Option<Decimal>,
+        partial_naked_cap: Option<Decimal>,
+    ) -> Option<(ExitReason, &'static str, Decimal)> {
+        let (est, tl_sec) = fair_value_opt?;
+        if tl_sec < EV_EXIT_MIN_TIME_LEFT_SEC {
+            return None;
+        }
+        let eval_shares = partial_naked_cap
+            .map_or(pos.shares, |c| pos.shares.min(c))
+            .trunc();
+        if eval_shares < Decimal::ONE {
+            return None;
+        }
+        let liquid_bid = self
+            .books
+            .get(&pos.token_id)
+            .and_then(|b| b.sell_sweep_vwap(eval_shares));
+        if let Some((bid_vwap, _)) = liquid_bid {
+            let fee = crate::exit_policy::fee_schedule().fee_per_share(bid_vwap);
+            if let Some(sig) = evaluate_ev_exit_signal(
+                pos.entry_price,
+                est.fair_prob,
+                est.strike_official,
+                bid_vwap,
+                fee,
+                tl_sec,
+            ) {
+                return match sig.kind {
+                    EvExitKind::OverpricedTakeProfit => {
+                        Some((ExitReason::TakeProfit, "fv_overpriced_tp", bid_vwap))
+                    }
+                    EvExitKind::FairValueSalvage => {
+                        Some((ExitReason::ThesisDeathExit, "fv_salvage", bid_vwap))
+                    }
+                };
+            }
+            if est.strike_official
+                && pos.entry_price >= SDARE_HIGH_ENTRY_BRAKE_MIN_ENTRY
+                && est.fair_prob <= SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB
+                && bid_vwap >= EV_EXIT_MIN_BID_FLOOR
+                && (bid_vwap - fee) >= est.fair_prob - SDARE_HIGH_ENTRY_BRAKE_MAX_DISCOUNT
+            {
+                return Some((ExitReason::ThesisDeathExit, "fv_high_entry_brake", bid_vwap));
+            }
+            None
+        } else if est.strike_official
+            && let Some(opp_ask) = partner_hedge_ask
+            && (est.fair_prob <= EV_EXIT_SALVAGE_MAX_FAIR_PROB
+                || (pos.entry_price >= SDARE_HIGH_ENTRY_BRAKE_MIN_ENTRY
+                    && est.fair_prob <= SDARE_HIGH_ENTRY_BRAKE_MAX_FAIR_PROB))
+        {
+            let synthetic_px = (Decimal::ONE - opp_ask).max(EV_EXIT_MIN_BID_FLOOR);
+            Some((ExitReason::ThesisDeathExit, "fv_hollow_hedge", synthetic_px))
+        } else {
+            None
+        }
+    }
+
+    /// Directional spot lead in basis points relative to the round-open strike
+    /// (`+` favorable, `-` crossed against position direction). When
+    /// `include_2s_fade` is true (live evaluation), also incorporates sharp
+    /// 2-second adverse raw CEX spot shocks so `ThesisDeathDetector` reacts
+    /// before slow binary orderbooks reprice.
+    pub(crate) fn sdare_spot_lead_bps_for(
+        &self,
+        asset: &str,
+        direction: SignalDirection,
+        round_duration_sec: i64,
+        round_slot: i64,
+        now_ms: i64,
+        include_2s_fade: bool,
+    ) -> Option<Decimal> {
+        let spot = self.fair_value_engine.latest_spot_price(asset)?;
+        let is_up = direction == SignalDirection::Up;
+        let strike_lead = self
+            .fair_value_engine
+            .strike_for_round(asset, round_duration_sec, round_slot, now_ms)
+            .filter(|k| *k > Decimal::ZERO)
+            .map(|k| {
+                let raw = ((spot - k) / k) * Decimal::from(10_000);
+                let signed = if is_up { raw } else { -raw };
+                signed.round_dp(2)
+            });
+        if !include_2s_fade {
+            return strike_lead;
+        }
+        let fade_adverse = self
+            .fair_value_engine
+            .quote_fade_adverse_bps_with_threshold(asset, is_up, 1.0, now_ms)
+            .and_then(Decimal::from_f64)
+            .map(|bps| (-bps).round_dp(2));
+        match (strike_lead, fade_adverse) {
+            (Some(s), Some(f)) => Some(s.min(f)),
+            (Some(s), None) => Some(s),
+            (None, Some(f)) => Some(f),
+            (None, None) => None,
+        }
+    }
+
+    /// Analytical Asian TWAP fair win probability and remaining seconds before
+    /// binary round settlement for a position, failing closed when strike or
+    /// expiry is unavailable.
+    pub(crate) fn sdare_fair_value_for(
+        &self,
+        asset: &str,
+        direction: SignalDirection,
+        round_duration_sec: i64,
+        round_slot: i64,
+        expires_at_ms: i64,
+        now_ms: i64,
+    ) -> Option<(FairValueEstimate, i64)> {
+        if expires_at_ms <= 0 {
+            return None;
+        }
+        let tl_sec = expires_at_ms.saturating_sub(now_ms) / 1_000;
+        if tl_sec <= 0 {
+            return None;
+        }
+        let dur_sec = if round_duration_sec > 0 {
+            round_duration_sec
+        } else {
+            DEFAULT_ROUND_SEC
+        };
+        let est = self.fair_value_engine.estimate_fair_prob_for_duration(
+            asset,
+            direction == SignalDirection::Up,
+            round_slot,
+            dur_sec,
+            tl_sec,
+            now_ms,
+        )?;
+        Some((est, tl_sec))
+    }
+
+    /// Fresh opposite-leg best ask available for synthetic hedge exit when the
+    /// held leg's bid book is hollow.
+    fn sdare_partner_hedge_ask(
+        &self,
+        pos: &OpenPosition,
+        max_book_age_ms: i64,
+        now_ms: i64,
+    ) -> Option<Decimal> {
+        if !self.exit_config_for(&pos.account_id).hedge_exit_enabled {
+            return None;
+        }
+        if pos.expires_at_ms > 0
+            && pos.expires_at_ms.saturating_sub(now_ms) < HEDGE_EXIT_MIN_TIME_LEFT_MS
+        {
+            return None;
+        }
+        let partner = self.resolve_partner_token_for_position(pos)?;
+        let opp_book = self.books.get(&partner)?;
+        if max_book_age_ms > 0
+            && opp_book.received_ms > 0
+            && now_ms.saturating_sub(opp_book.received_ms) > max_book_age_ms
+        {
+            return None;
+        }
+        opp_book
+            .best_ask()
+            .filter(|p| *p > Decimal::ZERO && *p < Decimal::ONE)
+    }
+
+    #[allow(clippy::type_complexity)]
     fn build_sdare_market_state(
         &self,
         pos: &OpenPosition,
@@ -708,9 +935,30 @@ impl Core {
         Option<Decimal>,
         Decimal,
         bool,
+        Option<(FairValueEstimate, i64)>,
+        Option<Decimal>,
     ) {
         let regime = self.spot_panic_guard.level().as_str().to_string();
         let current_spot_price = self.fair_value_engine.latest_spot_price(&pos.asset);
+        let current_spot_lead_bps = self.sdare_spot_lead_bps_for(
+            &pos.asset,
+            pos.direction,
+            pos.round_duration_sec,
+            pos.round_slot,
+            now_ms,
+            true,
+        );
+        let fair_value_opt = self.sdare_fair_value_for(
+            &pos.asset,
+            pos.direction,
+            pos.round_duration_sec,
+            pos.round_slot,
+            pos.expires_at_ms,
+            now_ms,
+        );
+        let current_conditional_expectancy =
+            fair_value_opt.map(|(est, _)| (est.fair_prob - pos.entry_price).round_dp(4));
+        let partner_hedge_ask = self.sdare_partner_hedge_ask(pos, max_book_age_ms, now_ms);
 
         let Some(book) = self.books.get(&pos.token_id) else {
             let state = MarketMicrostructureState {
@@ -719,9 +967,9 @@ impl Core {
                 current_bid_depth: Decimal::ZERO,
                 current_ask_depth: Decimal::ZERO,
                 current_spot_price,
-                current_spot_lead_bps: None,
+                current_spot_lead_bps,
                 current_regime: regime,
-                current_conditional_expectancy: None,
+                current_conditional_expectancy,
                 current_price: pos.mark(),
                 realized_price_impact_bps: None,
                 expected_price_impact_bps: None,
@@ -729,7 +977,15 @@ impl Core {
                 book_ts_ms: 0,
                 data_complete: false,
             };
-            return (state, None, pos.mark(), Decimal::ZERO, false);
+            return (
+                state,
+                None,
+                pos.mark(),
+                Decimal::ZERO,
+                false,
+                fair_value_opt,
+                partner_hedge_ask,
+            );
         };
 
         let book_fresh = book.received_ms > 0
@@ -758,8 +1014,13 @@ impl Core {
         } else {
             None
         };
-        let current_price = best_bid.or(best_ask).or_else(|| pos.mark());
-        let data_complete = book_fresh && best_bid.is_some() && current_obi.is_some();
+        let current_price = best_bid
+            .or_else(|| partner_hedge_ask.map(|a| (Decimal::ONE - a).max(EV_EXIT_MIN_BID_FLOOR)))
+            .or(best_ask)
+            .or_else(|| pos.mark());
+        let data_complete = book_fresh
+            && current_obi.is_some()
+            && (best_bid.is_some() || partner_hedge_ask.is_some());
 
         let state = MarketMicrostructureState {
             current_obi,
@@ -767,9 +1028,9 @@ impl Core {
             current_bid_depth: bid_depth,
             current_ask_depth: ask_depth,
             current_spot_price,
-            current_spot_lead_bps: None,
+            current_spot_lead_bps,
             current_regime: regime,
-            current_conditional_expectancy: None,
+            current_conditional_expectancy,
             current_price,
             realized_price_impact_bps: None,
             expected_price_impact_bps: None,
@@ -777,7 +1038,15 @@ impl Core {
             book_ts_ms: book.received_ms,
             data_complete,
         };
-        (state, best_bid, current_price, bid_depth, book_fresh)
+        (
+            state,
+            best_bid,
+            current_price,
+            bid_depth,
+            book_fresh,
+            fair_value_opt,
+            partner_hedge_ask,
+        )
     }
 
     /// Note a successfully submitted SDARE exit order, clearing consecutive

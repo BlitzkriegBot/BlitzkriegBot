@@ -316,8 +316,8 @@ pub(super) fn exit_intent_key(
 /// Short retry spacing for close intents that missed a moving book (FAK/FOK
 /// no-match): a protective exit on a 5m/15m binary market must never sleep for
 /// 30s while the position collapses toward zero.
-pub(super) const CLOSE_BOOK_MISS_BACKOFF_MS: i64 = 500;
-pub(super) const CLOSE_BOOK_MISS_BACKOFF_MAX_MS: i64 = 1_000;
+pub(super) const CLOSE_BOOK_MISS_BACKOFF_MS: i64 = 200;
+pub(super) const CLOSE_BOOK_MISS_BACKOFF_MAX_MS: i64 = 400;
 
 pub(super) fn reject_backoff_ms(attempts: u32) -> i64 {
     // 2s, 4s, 8s, 16s, 30s, 30s… — quick escape for a transient refusal,

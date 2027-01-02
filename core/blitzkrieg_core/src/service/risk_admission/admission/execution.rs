@@ -394,19 +394,19 @@ impl Core {
                             // impact of our own size beyond it (identity by
                             // default → unchanged economics).
                             let book = self.books.get(&order.token_id).cloned().unwrap_or_default();
-                            let close_sell =
-                                order.side == Side::Sell && is_close_intent(&order.internal_key);
+                            let close_fak = is_close_intent(&order.internal_key);
                             let fill_slice = match book.walk_marketable(
                                 order.side,
                                 order.price,
                                 order.size,
                             ) {
                                 Some((vwap, _)) => Some((order.size, vwap, false)),
-                                // Live Polymarket sends Taker SELLs as FAK (partial-fill capable).
-                                // Mirror exact FAK semantics in LocalSimulator for closing SELLs
-                                // so Dry and Live behave identically on thin bid books instead of
-                                // rejecting an entire stop-loss when partial depth is fillable.
-                                None if close_sell => {
+                                // Live Polymarket sends Taker close orders (SELLs and
+                                // opposite-leg `exit-hedge:` BUYs) as FAK (partial-fill
+                                // capable). Mirror exact FAK semantics in LocalSimulator
+                                // so thin opposite books do not kill an entire emergency
+                                // hedge BUY on a 1-share shift.
+                                None if close_fak => {
                                     let partial_qty = blitzkrieg_market_api::unified_execution::floor_binary_shares(
                                             book.marketable_depth(order.side, order.price)
                                                 .min(order.size),
@@ -763,10 +763,10 @@ impl Core {
                     _ => continue,
                 };
                 let book = self.books.get(&order.token_id).cloned().unwrap_or_default();
-                let close_sell = order.side == Side::Sell && is_close_intent(&order.internal_key);
+                let close_fak = is_close_intent(&order.internal_key);
                 let fill_slice = match book.walk_marketable(order.side, order.price, order.size) {
                     Some((vwap, _)) => Some((order.size, vwap)),
-                    None if close_sell => {
+                    None if close_fak => {
                         let partial_qty =
                             blitzkrieg_market_api::unified_execution::floor_binary_shares(
                                 book.marketable_depth(order.side, order.price)

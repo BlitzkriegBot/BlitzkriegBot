@@ -267,6 +267,10 @@ pub struct Ome {
     /// residual backstop checks never cross-trigger between accounts holding
     /// the same token.
     filled_sell_times_by_account: HashMap<(AccountId, String), BTreeSet<i64>>,
+    /// Account-scoped completion times of FILLED SELL orders EXCLUDING passive
+    /// `exit-harvest-maker:` profit-harvesting tranches so intentional partial
+    /// take-profits never trigger the E31-b residual `ForceExit` backstop.
+    filled_non_harvest_sell_times_by_account: HashMap<(AccountId, String), BTreeSet<i64>>,
     applied: HashMap<String, AppliedFill>,
     /// Mutations of `applied`, in application order; the caller drains this and
     /// persists it. Empty on a core that never persists (the OME does no I/O).
@@ -293,6 +297,7 @@ impl Ome {
             live_by_token: HashMap::new(),
             filled_sell_times: HashMap::new(),
             filled_sell_times_by_account: HashMap::new(),
+            filled_non_harvest_sell_times_by_account: HashMap::new(),
             applied: HashMap::new(),
             applied_journal: Vec::new(),
             applied_seq: 0,
@@ -406,9 +411,15 @@ impl Ome {
                 .or_default()
                 .insert(completed_at);
             self.filled_sell_times_by_account
-                .entry((account_id, token))
+                .entry((account_id.clone(), token.clone()))
                 .or_default()
                 .insert(completed_at);
+            if !o.internal_key.starts_with("exit-harvest-maker:") {
+                self.filled_non_harvest_sell_times_by_account
+                    .entry((account_id, token))
+                    .or_default()
+                    .insert(completed_at);
+            }
         }
     }
 
@@ -437,6 +448,8 @@ impl Ome {
             let submitted_at_ms = o.submitted_at_ms;
             let order_id = o.order_id.clone();
             let sell_completed = o.side == Side::Sell && o.status == OrderStatus::Filled;
+            let non_harvest_sell =
+                sell_completed && !o.internal_key.starts_with("exit-harvest-maker:");
             let completed_at_ms = o.updated_at_ms;
             let token_id = o.token_id.clone();
             let account_id = o.account_id.clone();
@@ -453,9 +466,15 @@ impl Ome {
                     .or_default()
                     .insert(completed_at_ms);
                 self.filled_sell_times_by_account
-                    .entry((account_id, token_id))
+                    .entry((account_id.clone(), token_id.clone()))
                     .or_default()
                     .insert(completed_at_ms);
+                if non_harvest_sell {
+                    self.filled_non_harvest_sell_times_by_account
+                        .entry((account_id, token_id))
+                        .or_default()
+                        .insert(completed_at_ms);
+                }
             }
         }
     }
@@ -791,6 +810,20 @@ impl Ome {
         since_ms: i64,
     ) -> bool {
         self.filled_sell_times_by_account
+            .get(&(account_id.clone(), token_id.to_string()))
+            .is_some_and(|ts| ts.range(since_ms..).next().is_some())
+    }
+
+    /// Variant of [`Self::has_filled_sell_since_for_account`] ignoring passive
+    /// `exit-harvest-maker:` profit-harvesting tranches so intentional partial
+    /// scale-outs never trigger the E31-b residual `ForceExit` backstop.
+    pub fn has_filled_non_harvest_sell_since_for_account(
+        &self,
+        account_id: &AccountId,
+        token_id: &str,
+        since_ms: i64,
+    ) -> bool {
+        self.filled_non_harvest_sell_times_by_account
             .get(&(account_id.clone(), token_id.to_string()))
             .is_some_and(|ts| ts.range(since_ms..).next().is_some())
     }

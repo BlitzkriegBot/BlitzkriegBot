@@ -381,6 +381,23 @@ impl Core {
         for job in jobs {
             self.abort_pending_entry_batches_for_token(&job.token);
             self.cancel_resting_entry_buys_for_exit(&job.account_id, &job.token, now_ms);
+            // Retire any resting `exit-harvest-maker:` partial profit-harvesting
+            // SELLs on this token/account before an emergency exit takes over.
+            let harvest_cancel_ids: Vec<String> = self
+                .ome
+                .live_for(&job.token, Side::Sell)
+                .into_iter()
+                .filter(|o| {
+                    o.status.is_live()
+                        && !o.cancel_requested
+                        && o.account_id == job.account_id
+                        && o.internal_key.starts_with("exit-harvest-maker:")
+                })
+                .map(|o| o.order_id.clone())
+                .collect();
+            for hid in harvest_cancel_ids {
+                let _ = self.cancel(&hid, now_ms);
+            }
             let already_live = self
                 .ome
                 .live_for(&job.token, Side::Sell)
@@ -807,6 +824,24 @@ impl Core {
                     );
                     direct_sell_size = batched;
                 }
+            }
+            // Skip direct Taker SELL into a sub-penny / empty live bid book so
+            // we do not spam `no_bid_liquidity_at_limit` rejections.
+            if mode == FillPolicy::Taker
+                && self
+                    .books
+                    .get(&job.token)
+                    .and_then(|b| b.best_bid())
+                    .is_some_and(|b| b < Decimal::new(1, 2))
+            {
+                tracing::debug!(
+                    target: "exit",
+                    position_id = %job.position_id,
+                    token = %job.token,
+                    strategy = %job.strategy,
+                    "direct taker sell skipped: live best bid below $0.01 floor"
+                );
+                continue;
             }
             let exit_maker_timeout_ms = exit_cfg.exit_maker_timeout_ms;
             let audit_intent_id = job.internal_key.clone();
@@ -1957,7 +1992,11 @@ impl Core {
                 .ome
                 .live_for(&pos.token_id, Side::Sell)
                 .into_iter()
-                .any(|o| o.status.is_live() && o.account_id == pos.account_id)
+                .any(|o| {
+                    o.status.is_live()
+                        && o.account_id == pos.account_id
+                        && !o.internal_key.starts_with("exit-harvest-maker:")
+                })
                 || self
                     .ome
                     .live_for(&partner_token, Side::Buy)

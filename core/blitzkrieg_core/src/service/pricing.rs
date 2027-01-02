@@ -73,14 +73,13 @@ impl Core {
             && ask > Decimal::ZERO
             && price >= ask
         {
-            // A one-tick spread leaves no inside price: the closest legal
-            // rest would be above the bid but there is no grid point strictly
-            // between bid and ask. The band is too tight to rest honestly —
-            // the judged price stands and the venue's answer reports it.
+            // On a wide spread step one tick inside the ask; on a tight 1-tick
+            // spread join the best ask (post-only safe) instead of falling back
+            // to a potentially crossing best bid that triggers `WouldCross`.
             if ask > bid + tick {
                 price = ask - tick;
             } else {
-                return judged;
+                price = ask;
             }
         }
         price.min(Decimal::new(99, 2))

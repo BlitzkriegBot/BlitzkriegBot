@@ -1141,3 +1141,64 @@ fn ws_fill_before_bind_venue_auto_binds_venue_order_id_and_tracks_applied_trade(
     assert!(ome.has_applied_trade(Some("tr-live-11"), None));
     assert!(!ome.has_applied_trade(Some("tr-other"), None));
 }
+
+#[test]
+fn non_harvest_sell_index_ignores_maker_harvest_tranches() {
+    let mut ome = Ome::new();
+    let acct = crate::model::default_account_id();
+
+    let mut harvest_req = req("exit-harvest-maker:default:pos1:u40:1", dec!(5));
+    harvest_req.side = Side::Sell;
+    harvest_req.mode = FillPolicy::Maker;
+    submit_at(&mut ome, "h1", harvest_req, 1_000);
+    let hf = Fill {
+        order_id: "h1".into(),
+        trade_id: Some("tr-h1".into()),
+        token_id: "tok".into(),
+        side: Side::Sell,
+        price: dec!(0.90),
+        size: dec!(5),
+        status: FillStatus::Matched,
+        ts_ms: 2_000,
+        tx_hash: None,
+        maker: Some(true),
+        account_id: acct.clone(),
+        venue_fee_usd: None,
+    };
+    ome.apply_fill(hf, 2_000).unwrap().expect("harvest filled");
+
+    assert!(ome.has_filled_sell_since_for_account(&acct, "tok", 1_000));
+    assert!(
+        !ome.has_filled_non_harvest_sell_since_for_account(&acct, "tok", 1_000),
+        "passive exit-harvest-maker fill must not trigger non-harvest residual backstop"
+    );
+
+    // Restoring from snapshot must preserve the same exclusion.
+    let snapshot: Vec<_> = ome.all().into_iter().cloned().collect();
+    let mut restored = Ome::new();
+    restored.restore(snapshot);
+    assert!(restored.has_filled_sell_since_for_account(&acct, "tok", 1_000));
+    assert!(!restored.has_filled_non_harvest_sell_since_for_account(&acct, "tok", 1_000));
+
+    // A regular closing SELL must trigger the non-harvest residual backstop.
+    let mut exit_req = req("exit:default:pos1:StopLoss", dec!(5));
+    exit_req.side = Side::Sell;
+    exit_req.mode = FillPolicy::Taker;
+    submit_at(&mut ome, "e1", exit_req, 3_000);
+    let ef = Fill {
+        order_id: "e1".into(),
+        trade_id: Some("tr-e1".into()),
+        token_id: "tok".into(),
+        side: Side::Sell,
+        price: dec!(0.60),
+        size: dec!(5),
+        status: FillStatus::Matched,
+        ts_ms: 4_000,
+        tx_hash: None,
+        maker: Some(false),
+        account_id: acct.clone(),
+        venue_fee_usd: None,
+    };
+    ome.apply_fill(ef, 4_000).unwrap().expect("exit filled");
+    assert!(ome.has_filled_non_harvest_sell_since_for_account(&acct, "tok", 1_000));
+}

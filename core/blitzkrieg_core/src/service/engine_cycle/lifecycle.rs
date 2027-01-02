@@ -13,7 +13,9 @@ impl Core {
     /// pre-evolution behaviour (acceptance: "关闭进化时行为与改动前一致").
     pub(crate) fn rewire_hot_params(&mut self, now_ms: i64) {
         if let Some(e) = self.engine.as_mut() {
-            if self.shadow_evolution.is_enabled() {
+            if let Some(override_reg) = &self.hot_params_override {
+                e.set_hot_params(Some(std::sync::Arc::clone(override_reg)));
+            } else if self.shadow_evolution.is_enabled() {
                 // The whole host set, enabled or not: a declaration is read off the
                 // live instance (E2-c), and `register_strategies` removes the cell of
                 // anything ABSENT — so filtering by `enabled` here would delete a
@@ -263,6 +265,7 @@ impl Core {
         &mut self,
         registry: Option<std::sync::Arc<crate::registry::ParamRegistry>>,
     ) {
+        self.hot_params_override = registry.clone();
         if let Some(engine) = self.engine.as_mut() {
             engine.set_hot_params(registry);
         }

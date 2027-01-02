@@ -1087,6 +1087,7 @@ impl Core {
             },
             persisted_enabled_extensions: Vec::new(),
             shadow_evolution: ShadowEvolution::new_with_env_path(shadow_cfg, &[], shadow_env_path),
+            hot_params_override: None,
             trade_log: trade_log.clone(),
             order_db,
             position_db,

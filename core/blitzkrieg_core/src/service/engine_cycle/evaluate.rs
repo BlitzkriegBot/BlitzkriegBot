@@ -4556,7 +4556,7 @@ mod startup_warmup_tests {
             price: dec!(0.92),
             size: dec!(5),
             internal_key: "k_soft_floor_1".into(),
-            strategy: "mined_panic_flight_winner_g1_1".into(),
+            strategy: "elevated_vol_breakout_maker".into(),
             asset: "SOL".into(),
             direction: "up".into(),
             round_slot: slot,
@@ -4565,7 +4565,7 @@ mod startup_warmup_tests {
         assert!(
             core.apply_tiered_quant_sizing(
                 &mut req,
-                "mined_panic_flight_winner_g1_1",
+                "elevated_vol_breakout_maker",
                 239,
                 true,
                 t_now,

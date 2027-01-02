@@ -474,7 +474,7 @@ pub fn evaluate_lifecycle_gate(
 /// Returns true for autonomous strategies emitted by `strategy_miner` (`mined_*`),
 /// which must always fail-closed into `Probation` sizing until statistically promoted.
 pub fn is_mined_strategy(strategy: &str) -> bool {
-    strategy.starts_with("mined_") && strategy != "mined_panic_flight_winner_g1_1"
+    strategy.starts_with("mined_")
 }
 
 /// StoreApi `account_settings` key for persisting 48h graveyard timers and archived records.
@@ -1362,8 +1362,8 @@ mod tests {
     fn should_auto_govern_exempts_canonical_builtins_until_tracked_and_reset_clears_all() {
         let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
         assert!(!reg.should_auto_govern("btc_vol_breakout_5m_taker"));
-        assert!(!reg.should_auto_govern("early_impulse_5m_taker"));
-        assert!(!reg.should_auto_govern("thin_book_spread_5m_maker"));
+        assert!(!reg.should_auto_govern("mid_band_impulse_5m_taker"));
+        assert!(!reg.should_auto_govern("kline_structure_edge_5m_maker"));
         assert!(reg.should_auto_govern("mined_calm_late_lockin"));
         assert!(reg.should_auto_govern("custom_experimental_strat"));
 
@@ -1371,27 +1371,27 @@ mod tests {
         assert!(reg.should_auto_govern("btc_vol_breakout_5m_taker"));
 
         reg.set_operator_override(
-            "early_impulse_5m_taker",
+            "mid_band_impulse_5m_taker",
             OperatorGateOverride {
                 force_retire: true,
                 reason: Some("manual_halt".into()),
                 ..Default::default()
             },
         );
-        assert!(reg.should_auto_govern("early_impulse_5m_taker"));
-        reg.evaluate_and_apply("early_impulse_5m_taker", &[], 1_700_000_000_000);
+        assert!(reg.should_auto_govern("mid_band_impulse_5m_taker"));
+        reg.evaluate_and_apply("mid_band_impulse_5m_taker", &[], 1_700_000_000_000);
         assert_eq!(
-            reg.state_of("early_impulse_5m_taker"),
+            reg.state_of("mid_band_impulse_5m_taker"),
             LifecycleState::Retired
         );
         assert_eq!(reg.archived_records().len(), 1);
 
         reg.reset_all();
         assert!(!reg.is_tracked("btc_vol_breakout_5m_taker"));
-        assert!(!reg.is_tracked("early_impulse_5m_taker"));
+        assert!(!reg.is_tracked("mid_band_impulse_5m_taker"));
         assert!(reg.archived_records().is_empty());
         assert_eq!(
-            reg.active_size_scale("early_impulse_5m_taker"),
+            reg.active_size_scale("mid_band_impulse_5m_taker"),
             Decimal::ONE
         );
     }
@@ -1408,7 +1408,10 @@ mod tests {
             rolling_bootstrap_ci: None,
         };
         let mut degraded = BTreeMap::new();
-        degraded.insert("thin_book_spread_5m_maker".to_string(), 1_700_000_000_000);
+        degraded.insert(
+            "kline_structure_edge_5m_maker".to_string(),
+            1_700_000_000_000,
+        );
         degraded.insert("mined_stale_candidate".to_string(), 1_700_000_000_000);
         degraded.insert("custom_zombie".to_string(), 1_700_000_000_000);
         let state = LifecyclePersistenceState {
@@ -1426,7 +1429,7 @@ mod tests {
                     "rolling_ev_floor_breach: duplicate restart row",
                 ),
                 mk_archive(
-                    "early_impulse_5m_taker",
+                    "mid_band_impulse_5m_taker",
                     1_700_000_002_000,
                     "drawdown_breach: max_dd=$114.12 > limit=$100",
                 ),
@@ -1458,10 +1461,10 @@ mod tests {
             Decimal::ONE
         );
         assert_ne!(
-            reg.state_of("early_impulse_5m_taker"),
+            reg.state_of("mid_band_impulse_5m_taker"),
             LifecycleState::Retired
         );
-        assert_eq!(reg.degraded_since("thin_book_spread_5m_maker"), None);
+        assert_eq!(reg.degraded_since("kline_structure_edge_5m_maker"), None);
         assert_eq!(reg.state_of("mined_bad_candidate"), LifecycleState::Retired);
         assert_eq!(
             reg.state_of("elevated_vol_breakout_maker"),
@@ -1478,17 +1481,20 @@ mod tests {
     #[test]
     fn purge_canonical_auto_retirements_clears_accidental_canonical_probation_but_keeps_mined() {
         let mut reg = StrategyLifecycleRegistry::new(LifecycleGateConfig::default());
-        reg.admit("early_impulse_5m_taker");
-        reg.admit("thin_book_spread_5m_maker");
-        reg.admit("mined_panic_flight_winner_g1_1");
+        reg.admit("mid_band_impulse_5m_taker");
+        reg.admit("kline_structure_edge_5m_maker");
+        reg.admit("elevated_mid_surge_5m_maker");
         reg.admit("mined_probe_candidate");
-        assert_eq!(reg.active_size_scale("early_impulse_5m_taker"), dec!(0.25));
         assert_eq!(
-            reg.active_size_scale("thin_book_spread_5m_maker"),
+            reg.active_size_scale("mid_band_impulse_5m_taker"),
             dec!(0.25)
         );
         assert_eq!(
-            reg.active_size_scale("mined_panic_flight_winner_g1_1"),
+            reg.active_size_scale("kline_structure_edge_5m_maker"),
+            dec!(0.25)
+        );
+        assert_eq!(
+            reg.active_size_scale("elevated_mid_surge_5m_maker"),
             dec!(0.25)
         );
         assert_eq!(reg.active_size_scale("mined_probe_candidate"), dec!(0.25));
@@ -1496,19 +1502,19 @@ mod tests {
         let purged = reg.purge_canonical_auto_retirements();
         assert_eq!(purged, 3);
         assert_eq!(
-            reg.active_size_scale("early_impulse_5m_taker"),
+            reg.active_size_scale("mid_band_impulse_5m_taker"),
             Decimal::ONE,
             "canonical non-mined strategy must not remain stuck at 0.25x probation"
         );
         assert_eq!(
-            reg.active_size_scale("thin_book_spread_5m_maker"),
+            reg.active_size_scale("kline_structure_edge_5m_maker"),
             Decimal::ONE,
-            "canonical thin_book_spread_5m_maker must not remain stuck at 0.25x probation"
+            "canonical kline_structure_edge_5m_maker must not remain stuck at 0.25x probation"
         );
         assert_eq!(
-            reg.active_size_scale("mined_panic_flight_winner_g1_1"),
+            reg.active_size_scale("elevated_mid_surge_5m_maker"),
             Decimal::ONE,
-            "promoted canonical mined_panic_flight_winner_g1_1 must not remain stuck at 0.25x probation"
+            "canonical elevated_mid_surge_5m_maker must not remain stuck at 0.25x probation"
         );
         assert_eq!(
             reg.active_size_scale("mined_probe_candidate"),

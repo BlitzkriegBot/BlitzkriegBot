@@ -1013,7 +1013,7 @@ impl Core {
 
     /// Resolve the opposite binary token ID for an open position (preferring
     /// `pos.partner_token_id`, falling back to the engine's live market pair).
-    pub(super) fn resolve_partner_token_for_position(&self, pos: &OpenPosition) -> Option<String> {
+    pub(crate) fn resolve_partner_token_for_position(&self, pos: &OpenPosition) -> Option<String> {
         if !pos.partner_token_id.is_empty() && pos.partner_token_id != pos.token_id {
             return Some(pos.partner_token_id.clone());
         }

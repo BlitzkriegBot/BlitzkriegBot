@@ -142,7 +142,7 @@ watch(
         <span v-else class="roll-cell"><span class="roll-sizer" aria-hidden="true">0</span><span class="roll-clip"><span
             :key="gen"
             class="roll-strip"
-            :style="{ '--roll-to': `${-(cell.stack.length - 1)}em`, animationDuration: `${props.duration}ms` }"
+            :style="{ '--roll-to': `${-(cell.stack.length - 1) * 1.25}em`, animationDuration: `${props.duration}ms` }"
           ><span v-for="(g, gi) in cell.stack" :key="gi" class="roll-glyph">{{ g }}</span></span></span></span>
       </template>
     </span>
@@ -193,8 +193,9 @@ watch(
 .roll-cell {
   display: inline-block;
   position: relative;
-  height: 1em;
-  line-height: 1em;
+  vertical-align: baseline;
+  height: 1.25em;
+  line-height: 1.25em;
 }
 
 .roll-sizer {
@@ -218,8 +219,8 @@ watch(
 
 .roll-glyph {
   display: block;
-  height: 1em;
-  line-height: 1em;
+  height: 1.25em;
+  line-height: 1.25em;
   /*
    * Gradient text has to be declared here, and this is not optional.
    *

@@ -58,18 +58,14 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
     StrategyRouteProfile {
         strategy: "early_impulse_5m_taker",
         role: "taker",
-        allow_in_elevated: true,
-        allowed_spot_regimes: &[
-            AssetSpotRegime::TrendClean,
-            AssetSpotRegime::CalmRange,
-            AssetSpotRegime::VolExpansion,
-        ],
+        allow_in_elevated: false,
+        allowed_spot_regimes: &[AssetSpotRegime::TrendClean],
         allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
         allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: false,
-        max_entry_px: dec!(0.90),
-        early_tail_cap: dec!(0.90),
-        max_spread: dec!(0.045),
+        max_entry_px: dec!(0.85),
+        early_tail_cap: dec!(0.85),
+        max_spread: dec!(0.025),
     },
     StrategyRouteProfile {
         strategy: "mid_band_impulse_5m_taker",
@@ -289,17 +285,12 @@ pub const STRATEGY_ROUTE_PROFILES: &[StrategyRouteProfile] = &[
         strategy: "chop_reclaim_5m_maker",
         role: "maker",
         allow_in_elevated: true,
-        allowed_spot_regimes: &[
-            AssetSpotRegime::ChopWhipsaw,
-            AssetSpotRegime::CalmRange,
-            AssetSpotRegime::TrendClean,
-            AssetSpotRegime::VolExpansion,
-        ],
+        allowed_spot_regimes: &[AssetSpotRegime::ChopWhipsaw, AssetSpotRegime::CalmRange],
         allowed_vol_tiers: &[AssetVolTier::DeadCalm, AssetVolTier::Active],
         allowed_token_regimes: &[Regime::Range, Regime::TrendUp],
         is_contrarian: true,
-        max_entry_px: dec!(0.90),
-        early_tail_cap: dec!(0.90),
+        max_entry_px: dec!(0.70),
+        early_tail_cap: dec!(0.70),
         max_spread: dec!(0.055),
     },
     StrategyRouteProfile {
@@ -791,7 +782,6 @@ mod tests {
         }
         for s in [
             "btc_vol_breakout_5m_taker",
-            "early_impulse_5m_taker",
             "mid_band_impulse_5m_taker",
             "thin_book_spread_5m_maker",
             "calm_drift_anchor_5m_maker",
@@ -809,6 +799,23 @@ mod tests {
             assert!(!strategy_allowed_in_macro(s, SpotPanicLevel::Panic));
             assert!(!strategy_allowed_in_macro(s, SpotPanicLevel::Unsure));
         }
+        // early_impulse_5m_taker is scoped strictly to macro Normal + TrendClean.
+        assert!(strategy_allowed_in_macro(
+            "early_impulse_5m_taker",
+            SpotPanicLevel::Normal
+        ));
+        assert!(!strategy_allowed_in_macro(
+            "early_impulse_5m_taker",
+            SpotPanicLevel::Elevated
+        ));
+        assert!(!strategy_allowed_in_macro(
+            "early_impulse_5m_taker",
+            SpotPanicLevel::Panic
+        ));
+        assert!(!strategy_allowed_in_macro(
+            "early_impulse_5m_taker",
+            SpotPanicLevel::Unsure
+        ));
     }
 
     #[test]

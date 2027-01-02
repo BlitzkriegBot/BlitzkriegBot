@@ -874,14 +874,17 @@ impl PositionManager {
                     }
                 }
 
-                // 2. Position-size-scaled multi-tier smart Take-Profit (0%-fee
-                //    Maker partial profit lock + monotonic stop-floor ratchet).
-                //    Small positions stay atomic (0 partial TP tiers).
+                // 2a. Early proactive 3-tier Take-Profit (0.90 / 0.94 / 0.97 when
+                //     time_left >= 90s): covers Small positions across all profitable
+                //     bands and Medium/Heavy/SuperHeavy positions once bid reaches >= 0.90
+                //     (mid-band < 0.90 Medium/Heavy/SuperHeavy use `next_scale_tp_step`
+                //     so they retain breakeven stop-floor ratcheting).
                 if !tiered_emitted
                     && scale_enabled
                     && !matches!(trailing.copied(), Some(false))
                     && crate::exit_policy::early_proactive_tp_enabled()
-                    && eff_scale_tier == crate::exit_policy::PositionScaleTier::Small
+                    && (eff_scale_tier == crate::exit_policy::PositionScaleTier::Small
+                        || exit_price >= rust_decimal_macros::dec!(0.90))
                 {
                     let done = self.tiered_tp_done.get(&pos.id).copied().unwrap_or(0);
                     if let Some(step) = crate::exit_policy::next_early_high_tp_step(

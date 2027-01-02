@@ -537,6 +537,8 @@ impl Core {
                 && (total_rejected > 0
                     || zero_active_cycles > 0
                     || (self.stats.books > 0 && eval_cycles >= 30 && raw_candidates == 0));
+            let alpha_rejects = serde_json::to_string(&af.alpha_reject_by_code).unwrap_or_default();
+            let risk_rejects = serde_json::to_string(&af.risk_reject_by_code).unwrap_or_default();
             if escalate_warn {
                 tracing::warn!(
                     target: "funnel",
@@ -560,6 +562,8 @@ impl Core {
                     rej_s3_risk = af.rejected_stage3_risk_route,
                     rej_s3_alpha = af.rejected_stage3_alpha_route,
                     rej_s3_risk_engine = af.rejected_stage3_risk_engine,
+                    alpha_rejects = %alpha_rejects,
+                    risk_rejects = %risk_rejects,
                     rej_s4_liq = af.rejected_stage4_liquidity,
                     rej_s5_submit = af.rejected_stage5_submit,
                     entry_replayed = af.entry_replayed,
@@ -595,6 +599,8 @@ impl Core {
                     rej_s3_risk = af.rejected_stage3_risk_route,
                     rej_s3_alpha = af.rejected_stage3_alpha_route,
                     rej_s3_risk_engine = af.rejected_stage3_risk_engine,
+                    alpha_rejects = %alpha_rejects,
+                    risk_rejects = %risk_rejects,
                     rej_s4_liq = af.rejected_stage4_liquidity,
                     rej_s5_submit = af.rejected_stage5_submit,
                     entry_replayed = af.entry_replayed,

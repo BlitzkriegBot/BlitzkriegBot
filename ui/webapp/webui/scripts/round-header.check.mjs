@@ -255,9 +255,14 @@ check('the visible row is where the stack ends', () => {
       assert.ok(Math.abs(parked) <= 5, `${o}→${n} travels ${parked} lines`)
     }
   }
-  // The source form is `${-(cell.stack.length - 1)}em` — the `}` before `em`
-  // closes the JS interpolation, so the pattern has to allow it.
-  assert.match(component, /-\(cell\.stack\.length - 1\)\}\s*em/, 'travel must be derived from the stack length')
+  // The source form is `${-(cell.stack.length - 1)}em` or
+  // `${-(cell.stack.length - 1) * 1.25}em` (matching the 1.25em cell height) —
+  // the `}` before `em` closes the JS interpolation, so allow the optional scale.
+  assert.match(
+    component,
+    /-\(cell\.stack\.length - 1\)(?:\s*\*\s*[0-9.]+)?\}\s*em/,
+    'travel must be derived from the stack length',
+  )
 })
 
 check('travel does not reverse between a countdown and an increment', () => {

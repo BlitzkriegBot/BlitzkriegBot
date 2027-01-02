@@ -19,6 +19,15 @@ use super::types::{
     MAX_MESSAGES, OrderCounts, TradeLine, TradeStats, json_decimal,
 };
 
+#[derive(Debug, Clone)]
+struct EntryRegimeSnapshot {
+    token_regime: String,
+    macro_regime: String,
+    spot_regime: String,
+    vol_tier: String,
+    pattern: String,
+}
+
 /// Event-driven replay driver: a real [`Core`] on a virtual clock.
 pub struct EventBacktester {
     source: Box<dyn DataSource>,
@@ -40,6 +49,8 @@ pub struct EventBacktester {
     /// definition (300 s window, hysteresis), so a trade's regime label is the
     /// canonical classifier's verdict, never a re-implementation.
     pub(crate) regimes: HashMap<String, crate::smart_sizing::FastTokenRegime>,
+    /// First-fill entry regime snapshot keyed by `(token_id, strategy)`.
+    entry_regimes: HashMap<(String, String), EntryRegimeSnapshot>,
     risk_alerts: Vec<String>,
     errors: Vec<String>,
     /// Re-check the invariants the equivalence gate relies on.
@@ -176,6 +187,7 @@ impl EventBacktester {
             fills: 0,
             trades: Vec::new(),
             regimes: HashMap::new(),
+            entry_regimes: HashMap::new(),
             risk_alerts: Vec::new(),
             errors: Vec::new(),
             checked_events: 0,
@@ -395,6 +407,26 @@ impl EventBacktester {
                     ..
                 } => {
                     let regime = self.regime_of(&token_id);
+                    let entry = self
+                        .entry_regimes
+                        .get(&(token_id.clone(), strategy.clone()))
+                        .cloned();
+                    let (
+                        entry_regime,
+                        entry_macro_regime,
+                        entry_spot_regime,
+                        entry_vol_tier,
+                        entry_pattern,
+                    ) = match entry {
+                        Some(snap) => (
+                            Some(snap.token_regime),
+                            Some(snap.macro_regime),
+                            Some(snap.spot_regime),
+                            Some(snap.vol_tier),
+                            Some(snap.pattern),
+                        ),
+                        None => (None, None, None, None, None),
+                    };
                     self.trades.push(TradeLine {
                         id,
                         asset,
@@ -409,6 +441,11 @@ impl EventBacktester {
                         entry_time_ms,
                         exit_time_ms,
                         regime,
+                        entry_regime,
+                        entry_macro_regime,
+                        entry_spot_regime,
+                        entry_vol_tier,
+                        entry_pattern,
                     });
                 }
                 Event::OrderUpdate { order } => {
@@ -429,6 +466,39 @@ impl EventBacktester {
                     // status alone cannot say.
                     self.order_sizes
                         .insert(order.order_id.clone(), (order.size, order.filled_size));
+                    if order.side == crate::model::Side::Buy
+                        && !crate::risk::is_close_intent(&order.internal_key)
+                        && matches!(
+                            order.status,
+                            crate::model::OrderStatus::PartiallyFilled
+                                | crate::model::OrderStatus::Filled
+                        )
+                    {
+                        let key = (order.token_id.clone(), order.strategy.clone());
+                        if !self.entry_regimes.contains_key(&key) {
+                            let token_regime = self.regime_of(&order.token_id);
+                            let macro_regime =
+                                self.core.spot_panic_guard.regime_wire_name().to_string();
+                            let (spot_reg, vol_tier) =
+                                self.core.spot_panic_guard.asset_regime(&order.asset);
+                            let pattern = self
+                                .core
+                                .spot_panic_guard
+                                .market_pattern()
+                                .as_str()
+                                .to_string();
+                            self.entry_regimes.insert(
+                                key,
+                                EntryRegimeSnapshot {
+                                    token_regime,
+                                    macro_regime,
+                                    spot_regime: spot_reg.as_str().to_string(),
+                                    vol_tier: vol_tier.as_str().to_string(),
+                                    pattern,
+                                },
+                            );
+                        }
+                    }
                 }
                 Event::Fill { .. } => self.fills += 1,
                 Event::RiskAlert { code, message } => {

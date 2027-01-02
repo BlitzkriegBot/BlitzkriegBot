@@ -374,6 +374,61 @@ pub fn next_scale_tp_step(
     None
 }
 
+/// Early proactive TP only applies while at least this many seconds remain.
+pub const EARLY_PROACTIVE_TP_MIN_TIME_LEFT_SEC: i64 = 90;
+
+/// Stored-tier offset so early tiers never collide with size-scaled tiers.
+pub const EARLY_TP_TIER_BASE: u8 = 100;
+
+/// One early proactive take-profit tranche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EarlyTpStep {
+    /// Value to persist in the done-tier map (`EARLY_TP_TIER_BASE + 1..=3`).
+    pub stored_tier: u8,
+    pub close_ratio: Decimal,
+}
+
+/// Three-tier early high-price take-profit (`0.90 / 0.94 / 0.97`). Only fires
+/// with `time_left_sec >= 90`; later rounds rely on the existing ceiling TP.
+pub fn next_early_high_tp_step(
+    done_tier: u8,
+    entry_price: Decimal,
+    bid_price: Decimal,
+    time_left_sec: i64,
+) -> Option<EarlyTpStep> {
+    if time_left_sec < EARLY_PROACTIVE_TP_MIN_TIME_LEFT_SEC
+        || entry_price <= Decimal::ZERO
+        || entry_price >= Decimal::ONE
+        || bid_price <= entry_price
+    {
+        return None;
+    }
+    let gain = bid_price - entry_price;
+    let u = gain / (Decimal::ONE - entry_price);
+    let t1 =
+        (bid_price >= dec!(0.90) && gain >= dec!(0.03)) || (u >= dec!(0.35) && gain >= dec!(0.04));
+    let t2 =
+        (bid_price >= dec!(0.94) && gain >= dec!(0.05)) || (u >= dec!(0.65) && gain >= dec!(0.06));
+    let t3 = (bid_price >= dec!(0.97) && gain >= dec!(0.06)) || u >= dec!(0.85);
+    let (tier, ratio) = if t3 {
+        (3u8, Decimal::ONE)
+    } else if t2 {
+        (2, dec!(0.50))
+    } else if t1 {
+        (1, dec!(0.50))
+    } else {
+        return None;
+    };
+    let stored = EARLY_TP_TIER_BASE + tier;
+    if done_tier >= stored {
+        return None;
+    }
+    Some(EarlyTpStep {
+        stored_tier: stored,
+        close_ratio: ratio,
+    })
+}
+
 /// Compute absolute stop-floor price corresponding to `offset_pct` relative to
 /// `entry_price`, clamped to legal `[0.01, 0.99]` binary ticks.
 pub fn stop_floor_price(entry_price: Decimal, offset_pct: Decimal) -> Decimal {
@@ -603,6 +658,22 @@ mod tests {
         let normal_t1 = promoted.sl_schedule(false)[0].trigger_stop_frac;
         let stress_t1 = promoted.sl_schedule(true)[0].trigger_stop_frac;
         assert!(stress_t1 < normal_t1);
+    }
+
+    #[test]
+    fn early_high_tp_three_tier_progression_and_time_gate() {
+        let e = dec!(0.86);
+        assert!(next_early_high_tp_step(0, e, dec!(0.89), 120).is_none());
+        let s1 = next_early_high_tp_step(0, e, dec!(0.91), 120).unwrap();
+        assert_eq!(s1.stored_tier, 101);
+        assert_eq!(s1.close_ratio, dec!(0.50));
+        assert!(next_early_high_tp_step(101, e, dec!(0.91), 120).is_none());
+        let s2 = next_early_high_tp_step(101, e, dec!(0.95), 120).unwrap();
+        assert_eq!(s2.stored_tier, 102);
+        let s3 = next_early_high_tp_step(102, e, dec!(0.98), 120).unwrap();
+        assert_eq!(s3.stored_tier, 103);
+        assert_eq!(s3.close_ratio, Decimal::ONE);
+        assert!(next_early_high_tp_step(0, e, dec!(0.95), 60).is_none());
     }
 
     #[test]

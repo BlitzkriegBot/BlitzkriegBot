@@ -1141,10 +1141,11 @@ mod auto_route_tests {
                 "early_impulse_5m_taker",
                 "mid_band_impulse_5m_taker",
                 "btc_vol_breakout_5m_taker",
+                "kline_structure_edge_5m_maker",
                 "thin_book_spread_5m_maker",
                 "sol_xrp_late_confirm_taker",
                 "elevated_vol_breakout_maker",
-                "mined_panic_flight_winner_g1_1",
+                "elevated_mid_surge_5m_maker",
                 "mid_reversion_5m_taker",
                 "mined_custom_test_maker",
                 "sol_xrp_conviction_drift",
@@ -1162,21 +1163,21 @@ mod auto_route_tests {
         }
 
         let t0 = 1_700_000_000_000i64;
-        // Normal regime (Balanced fallback before spot ticks): enables calm/active
-        // canonical strategies + unlisted mined_*, keeps high-vol-only
-        // elevated_vol_breakout_maker dormant, disables excluded/twap_sniper,
+        // Normal regime (Balanced fallback before spot ticks): enables surviving
+        // canonical strategies + unlisted mined_*, excludes pruned/excluded/twap_sniper,
         // and leaves cross_venue_arb untouched.
         let r1 = core.apply_auto_strategy_routing("test", t0);
         assert!(r1.applied);
         assert_eq!(r1.regime, "normal_confidence");
         let en1 = core.enabled_strategy_names();
         assert!(en1.contains(&"btc_vol_breakout_5m_taker".to_string()));
-        assert!(en1.contains(&"early_impulse_5m_taker".to_string()));
         assert!(en1.contains(&"mid_band_impulse_5m_taker".to_string()));
-        assert!(en1.contains(&"thin_book_spread_5m_maker".to_string()));
-        assert!(en1.contains(&"mined_panic_flight_winner_g1_1".to_string()));
+        assert!(en1.contains(&"kline_structure_edge_5m_maker".to_string()));
+        assert!(en1.contains(&"elevated_vol_breakout_maker".to_string()));
+        assert!(en1.contains(&"elevated_mid_surge_5m_maker".to_string()));
         assert!(en1.contains(&"mined_custom_test_maker".to_string()));
-        assert!(!en1.contains(&"elevated_vol_breakout_maker".to_string()));
+        assert!(!en1.contains(&"early_impulse_5m_taker".to_string()));
+        assert!(!en1.contains(&"thin_book_spread_5m_maker".to_string()));
         assert!(!en1.contains(&"sol_xrp_conviction_drift".to_string()));
         assert!(!en1.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en1.contains(&"twap_sniper".to_string()));
@@ -1191,15 +1192,14 @@ mod auto_route_tests {
         assert!(!en2.contains(&"btc_vol_breakout_5m_taker".to_string()));
         assert!(!en2.contains(&"early_impulse_5m_taker".to_string()));
         assert!(!en2.contains(&"elevated_vol_breakout_maker".to_string()));
-        assert!(!en2.contains(&"mined_panic_flight_winner_g1_1".to_string()));
+        assert!(!en2.contains(&"elevated_mid_surge_5m_maker".to_string()));
         assert!(!en2.contains(&"mined_custom_test_maker".to_string()));
         assert!(!en2.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!en2.contains(&"twap_sniper".to_string()));
         assert!(en2.contains(&"cross_venue_arb".to_string()));
 
         // At +1800s (30m), feed active HighVol directional expansion ticks while the -2.5% 1h
-        // drawdown keeps macro in Elevated: genuinely narrows pool to high-vol Elevated
-        // specialists only (disabling normal directional/mid-band/thin-book strategies).
+        // drawdown keeps macro in Elevated: narrows pool to high-vol Elevated specialists.
         core.spot_panic_guard
             .on_spot("BTC", dec!(58500), t0 + 1_802_000);
         core.spot_panic_guard
@@ -1213,14 +1213,16 @@ mod auto_route_tests {
         );
         let en_elev = core.enabled_strategy_names();
         assert!(en_elev.contains(&"elevated_vol_breakout_maker".to_string()));
-        assert!(en_elev.contains(&"mined_panic_flight_winner_g1_1".to_string()));
+        assert!(en_elev.contains(&"elevated_mid_surge_5m_maker".to_string()));
         assert!(en_elev.contains(&"btc_vol_breakout_5m_taker".to_string()));
+        assert!(en_elev.contains(&"kline_structure_edge_5m_maker".to_string()));
         assert!(!en_elev.contains(&"early_impulse_5m_taker".to_string()));
         assert!(!en_elev.contains(&"thin_book_spread_5m_maker".to_string()));
         assert!(!en_elev.contains(&"mined_custom_test_maker".to_string()));
 
         // Once the 1h window cools (>3600s) and spot settles into calm active motion,
-        // macro recovers back to Normal and restores calm directional strategies!
+        // macro recovers back to Normal and restores calm-range strategies while keeping
+        // TrendClean-only mid_band_impulse and pruned strategies disabled.
         core.spot_panic_guard
             .on_spot("BTC", dec!(58680), t0 + 3_662_000);
         core.spot_panic_guard
@@ -1229,9 +1231,11 @@ mod auto_route_tests {
         core.tick(t0 + 3_672_000).expect("tick");
         let en3 = core.enabled_strategy_names();
         assert!(en3.contains(&"btc_vol_breakout_5m_taker".to_string()));
+        assert!(en3.contains(&"kline_structure_edge_5m_maker".to_string()));
+        assert!(en3.contains(&"sol_xrp_late_confirm_taker".to_string()));
+        assert!(!en3.contains(&"mid_band_impulse_5m_taker".to_string()));
         assert!(!en3.contains(&"early_impulse_5m_taker".to_string()));
-        assert!(en3.contains(&"mid_band_impulse_5m_taker".to_string()));
-        assert!(en3.contains(&"thin_book_spread_5m_maker".to_string()));
+        assert!(!en3.contains(&"thin_book_spread_5m_maker".to_string()));
         assert!(!en3.contains(&"sol_xrp_conviction_drift".to_string()));
         assert!(!en3.contains(&"twap_sniper".to_string()));
         assert!(en3.contains(&"cross_venue_arb".to_string()));
@@ -1243,7 +1247,7 @@ mod auto_route_tests {
         assert!(!en4.contains(&"btc_vol_breakout_5m_taker".to_string()));
         assert!(!en4.contains(&"early_impulse_5m_taker".to_string()));
         assert!(!en4.contains(&"elevated_vol_breakout_maker".to_string()));
-        assert!(!en4.contains(&"mined_panic_flight_winner_g1_1".to_string()));
+        assert!(!en4.contains(&"elevated_mid_surge_5m_maker".to_string()));
         assert!(!en4.contains(&"mined_custom_test_maker".to_string()));
         assert!(en4.contains(&"cross_venue_arb".to_string()));
     }
@@ -1263,10 +1267,11 @@ mod auto_route_tests {
                 "early_impulse_5m_taker",
                 "mid_band_impulse_5m_taker",
                 "btc_vol_breakout_5m_taker",
+                "kline_structure_edge_5m_maker",
                 "thin_book_spread_5m_maker",
                 "sol_xrp_late_confirm_taker",
                 "elevated_vol_breakout_maker",
-                "mined_panic_flight_winner_g1_1",
+                "elevated_mid_surge_5m_maker",
                 "mid_reversion_5m_taker",
                 "mined_custom_test_maker",
                 "sol_xrp_conviction_drift",
@@ -1285,12 +1290,13 @@ mod auto_route_tests {
         let applied_normal = core.apply_auto_strategy_routing("test", t0);
         assert_eq!(preview_normal, applied_normal.target_strategies);
         assert!(preview_normal.contains(&"btc_vol_breakout_5m_taker".to_string()));
-        assert!(preview_normal.contains(&"early_impulse_5m_taker".to_string()));
         assert!(preview_normal.contains(&"mid_band_impulse_5m_taker".to_string()));
-        assert!(preview_normal.contains(&"thin_book_spread_5m_maker".to_string()));
-        assert!(preview_normal.contains(&"mined_panic_flight_winner_g1_1".to_string()));
+        assert!(preview_normal.contains(&"kline_structure_edge_5m_maker".to_string()));
+        assert!(preview_normal.contains(&"elevated_vol_breakout_maker".to_string()));
+        assert!(preview_normal.contains(&"elevated_mid_surge_5m_maker".to_string()));
         assert!(preview_normal.contains(&"mined_custom_test_maker".to_string()));
-        assert!(!preview_normal.contains(&"elevated_vol_breakout_maker".to_string()));
+        assert!(!preview_normal.contains(&"early_impulse_5m_taker".to_string()));
+        assert!(!preview_normal.contains(&"thin_book_spread_5m_maker".to_string()));
         assert!(!preview_normal.contains(&"sol_xrp_conviction_drift".to_string()));
         assert!(!preview_normal.contains(&"pair_tight_5m_maker".to_string()));
         assert!(!preview_normal.contains(&"passive_market_maker".to_string()));
@@ -1307,8 +1313,9 @@ mod auto_route_tests {
         let applied_elev = core.apply_auto_strategy_routing("test", t0 + 6_000);
         assert_eq!(preview_elev, applied_elev.target_strategies);
         assert!(preview_elev.contains(&"elevated_vol_breakout_maker".to_string()));
-        assert!(preview_elev.contains(&"mined_panic_flight_winner_g1_1".to_string()));
+        assert!(preview_elev.contains(&"elevated_mid_surge_5m_maker".to_string()));
         assert!(preview_elev.contains(&"btc_vol_breakout_5m_taker".to_string()));
+        assert!(preview_elev.contains(&"kline_structure_edge_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"early_impulse_5m_taker".to_string()));
         assert!(!preview_elev.contains(&"thin_book_spread_5m_maker".to_string()));
         assert!(!preview_elev.contains(&"mined_custom_test_maker".to_string()));
@@ -1333,7 +1340,7 @@ mod auto_route_tests {
         let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let strategies_root = manifest_dir.join("../../user_layer/strategies_lua");
         let normal_dir = strategies_root.join("elevated_vol_breakout_maker");
-        let alt_dir = strategies_root.join("mined_panic_flight_winner_g1_1");
+        let alt_dir = strategies_root.join("elevated_mid_surge_5m_maker");
         assert!(
             normal_dir.is_dir() && alt_dir.is_dir(),
             "expected strategy packages under {}",
@@ -1366,7 +1373,7 @@ mod auto_route_tests {
         // 1. Switch to alt-only: drops `elevated_vol_breakout_maker` and rewires overrides.
         core.rebuild_account_scopes(
             &default_id,
-            &["mined_panic_flight_winner_g1_1".to_string()],
+            &["elevated_mid_surge_5m_maker".to_string()],
             &[],
         );
         // 2. Recover to `elevated_vol_breakout_maker`: re-instantiates from disk;
@@ -1456,10 +1463,7 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in [
-                "btc_vol_breakout_5m_taker",
-                "mined_panic_flight_winner_g1_1",
-            ] {
+            for name in ["btc_vol_breakout_5m_taker", "elevated_mid_surge_5m_maker"] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1471,7 +1475,7 @@ mod auto_route_tests {
             core.positions
                 .push_closed_for_test(crate::position::ClosedPosition {
                     id: format!("hft-bleed-{i}"),
-                    strategy: "mined_panic_flight_winner_g1_1".to_string(),
+                    strategy: "elevated_mid_surge_5m_maker".to_string(),
                     asset: "XRP".to_string(),
                     direction: crate::model::SignalDirection::Up,
                     token_id: format!("tok-{i}"),
@@ -1518,7 +1522,7 @@ mod auto_route_tests {
         assert!(
             preview
                 .target_strategies
-                .contains(&"mined_panic_flight_winner_g1_1".to_string())
+                .contains(&"elevated_mid_surge_5m_maker".to_string())
         );
         assert!(preview.filtered_strategies.is_empty());
     }
@@ -1594,10 +1598,7 @@ mod auto_route_tests {
         cfg.install_engine(&mut core).expect("engine install");
         {
             let engine = core.engine.as_mut().expect("engine installed");
-            for name in [
-                "btc_vol_breakout_5m_taker",
-                "mined_panic_flight_winner_g1_1",
-            ] {
+            for name in ["btc_vol_breakout_5m_taker", "elevated_mid_surge_5m_maker"] {
                 engine
                     .register_user_strategy(Box::new(DummyStrategy { name }), "test".to_string())
                     .expect("register strategy");
@@ -1615,7 +1616,7 @@ mod auto_route_tests {
         core.lifecycle_registry
             .evaluate_and_apply("btc_vol_breakout_5m_taker", &[], t0);
         core.toxic_paused_until_ms
-            .insert("mined_panic_flight_winner_g1_1".to_string(), t0 + 45_000);
+            .insert("elevated_mid_surge_5m_maker".to_string(), t0 + 45_000);
 
         let preview = core.preview_auto_route(t0);
         assert!(preview.target_strategies.is_empty());
@@ -1624,7 +1625,7 @@ mod auto_route_tests {
             f.strategy == "btc_vol_breakout_5m_taker" && f.reason == "lifecycle_retired"
         }));
         assert!(preview.filtered_strategies.iter().any(|f| {
-            f.strategy == "mined_panic_flight_winner_g1_1" && f.reason == "toxic_paused"
+            f.strategy == "elevated_mid_surge_5m_maker" && f.reason == "toxic_paused"
         }));
 
         // Clear retired + toxic states: 24h losing trades alone must NOT trigger
@@ -1637,7 +1638,7 @@ mod auto_route_tests {
             core.positions
                 .push_closed_for_test(crate::position::ClosedPosition {
                     id: format!("c-diag-{i}"),
-                    strategy: "mined_panic_flight_winner_g1_1".to_string(),
+                    strategy: "elevated_mid_surge_5m_maker".to_string(),
                     asset: "BTC".to_string(),
                     direction: crate::model::SignalDirection::Up,
                     token_id: format!("tok-d-{i}"),
@@ -1680,7 +1681,7 @@ mod auto_route_tests {
         assert!(
             preview2
                 .target_strategies
-                .contains(&"mined_panic_flight_winner_g1_1".to_string())
+                .contains(&"elevated_mid_surge_5m_maker".to_string())
         );
         assert!(preview2.filtered_strategies.is_empty());
     }

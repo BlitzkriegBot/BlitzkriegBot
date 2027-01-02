@@ -277,8 +277,8 @@ fn smart_route_active_pool_honors_registered_pool_and_defensive_mined_gate() {
         "unlisted mined_* must be blocked in defensive ChopWhipsaw"
     );
     assert!(
-        g_chop.is_strategy_allowed_in_current_pattern("mid_reversion_5m_taker"),
-        "explicitly allowlisted defensive mean-reversion strategy stays permitted in ChopWhipsaw"
+        g_chop.is_strategy_allowed_in_current_pattern("elevated_mid_surge_5m_maker"),
+        "explicitly allowlisted ChopWhipsaw specialist stays permitted in ChopWhipsaw"
     );
 }
 

@@ -879,6 +879,43 @@ impl PositionManager {
                 //    Small positions stay atomic (0 partial TP tiers).
                 if !tiered_emitted
                     && scale_enabled
+                    && !matches!(trailing.copied(), Some(false))
+                    && crate::exit_policy::early_proactive_tp_enabled()
+                    && eff_scale_tier == crate::exit_policy::PositionScaleTier::Small
+                {
+                    let done = self.tiered_tp_done.get(&pos.id).copied().unwrap_or(0);
+                    if let Some(step) = crate::exit_policy::next_early_high_tp_step(
+                        done,
+                        pos.entry_price,
+                        exit_price,
+                        time_left_sec,
+                    ) {
+                        let min_tranche = rust_decimal_macros::dec!(5).max(share_grid());
+                        let close = if step.close_ratio >= Decimal::ONE {
+                            Some(None)
+                        } else {
+                            crate::exit_policy::compute_integer_tranche(
+                                pos.shares,
+                                step.close_ratio,
+                                min_tranche,
+                            )
+                            .map(Some)
+                        };
+                        if let Some(close_shares) = close {
+                            self.tiered_tp_done.insert(pos.id.clone(), step.stored_tier);
+                            out.push(ExitRequest {
+                                position_id: pos.id.clone(),
+                                reason: ExitReason::TakeProfit,
+                                exit_price,
+                                use_maker: close_shares.is_some(),
+                                close_shares,
+                            });
+                            tiered_emitted = true;
+                        }
+                    }
+                }
+                if !tiered_emitted
+                    && scale_enabled
                     && time_left_sec > crate::exit_policy::HOLDER_BREAKEVEN_MIN_TIME_LEFT_SEC
                     && eff_scale_tier != crate::exit_policy::PositionScaleTier::Small
                 {

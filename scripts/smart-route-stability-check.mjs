@@ -22,13 +22,16 @@ const luaDir = path.join(ROOT, 'user_layer', 'strategies_lua');
 
 if (fs.existsSync(luaDir)) {
   for (const entry of fs.readdirSync(luaDir)) {
+    if (['calm_drift_anchor_5m_maker','early_impulse_5m_taker','hype_bnb_late_anchor_5m_maker','mined_panic_flight_winner_g1_1','trend_pullback_5m_maker','thin_book_spread_5m_maker'].includes(entry)) {
+      errors.push(`Pruned negative-EV strategy directory must stay deleted: ${entry}`);
+    }
     if (entry.startsWith('pair_passive')) {
       errors.push(`Forbidden negative-EV delayed-hedge strategy directory found: ${entry}`);
     }
   }
 }
 
-for (const name of ['elevated_vol_breakout_maker', 'mined_panic_flight_winner_g1_1']) {
+for (const name of ['elevated_vol_breakout_maker', 'btc_vol_breakout_5m_taker', 'kline_structure_edge_5m_maker']) {
   const stratPath = path.join(luaDir, name, 'strategy.lua');
   if (!fs.existsSync(stratPath)) {
     errors.push(`Missing canonical core strategy: user_layer/strategies_lua/${name}/strategy.lua`);

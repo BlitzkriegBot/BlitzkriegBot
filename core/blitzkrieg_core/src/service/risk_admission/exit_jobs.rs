@@ -1637,11 +1637,16 @@ impl Core {
         let cost_cap_px =
             (crate::exit_policy::DEFAULT_HEDGE_EXIT_MAX_COMBINED_COST - pos.entry_price - one_cent)
                 .min(Decimal::new(95, 2));
-        let target_px = (opp_best_ask - one_cent).min(cost_cap_px).round_dp(2);
+        let target_px = (opp_best_ask - one_cent)
+            .min(cost_cap_px)
+            .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero);
         if target_px < Decimal::new(3, 2) || target_px >= opp_best_ask {
             return None;
         }
         let required_cash = target_px * size;
+        if required_cash < Decimal::ONE {
+            return None;
+        }
         let available_cash = self.accounts.ledger_of(&job.account_id).ok()?.available();
         if available_cash < required_cash {
             return None;
@@ -1870,7 +1875,9 @@ impl Core {
                             - pos.entry_price
                             - one_cent)
                             .min(Decimal::new(95, 2));
-                        let target_px = (opp_ask - one_cent).min(cost_cap_px).round_dp(2);
+                        let target_px = (opp_ask - one_cent)
+                            .min(cost_cap_px)
+                            .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero);
                         if target_px >= Decimal::new(3, 2)
                             && target_px < opp_ask
                             && (target_px - o.price).abs() >= min_reprice_delta
@@ -2045,7 +2052,8 @@ impl Core {
             };
             let max_profit_opp =
                 (Decimal::ONE - pos.entry_price - entry_fee_per_share - one_cent).round_dp(2);
-            let post_only_cap = opp_best_ask - one_cent;
+            let post_only_cap = (opp_best_ask - one_cent)
+                .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero);
             // Calibrated two-stage 0%-fee profit-hedge Maker approach:
             // - Uninterrupted runners below `+75%` keep resting passively at
             //   `base_tp_opp` so normal low-profit breathing does not cap upside.
@@ -2071,7 +2079,10 @@ impl Core {
             } else {
                 base_tp_opp
             };
-            let target_px = dynamic_opp.min(max_profit_opp).min(post_only_cap);
+            let target_px = dynamic_opp
+                .min(max_profit_opp)
+                .min(post_only_cap)
+                .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero);
             // Skip dead far-away passive anchors (e.g. `base_tp_opp = 0.10` when
             // opposite best ask sits at 0.50–0.85) so they don't tie up cash or
             // churn cancel/replace loops before profit momentum arrives.
@@ -2096,18 +2107,18 @@ impl Core {
                     (
                         o.order_id.clone(),
                         o.price,
-                        o.size,
+                        (o.size - o.filled_size).max(Decimal::ZERO),
                         o.submitted_at_ms,
                         o.cancel_requested,
                     )
                 });
-            if let Some((oid, cur_px, cur_sz, submitted_at, cancelling)) = existing {
+            if let Some((oid, cur_px, cur_remaining, submitted_at, cancelling)) = existing {
                 if cancelling {
                     continue;
                 }
-                // Tolerate < 1 share truncation delta (integer-share venues)
-                // so a truncated resting maker never triggers a 15ms cancel loop.
-                let size_changed = (cur_sz - naked_shares).abs() >= Decimal::ONE;
+                // Compare remaining resting shares (not original order size) against
+                // naked_shares so partial fills do not trigger cancel-replace loops.
+                let size_changed = (cur_remaining - naked_shares).abs() >= Decimal::ONE;
                 let price_moved = (cur_px - target_px).abs() >= min_reprice_delta;
                 if (!size_changed && !price_moved)
                     || now_ms.saturating_sub(submitted_at) < REPRICE_DEBOUNCE_MS
@@ -2129,6 +2140,9 @@ impl Core {
                 continue;
             }
             let required_cash = target_px * hedge_size;
+            if required_cash < Decimal::ONE {
+                continue;
+            }
             let Ok(available_cash) = self
                 .accounts
                 .ledger_of(&pos.account_id)
@@ -4606,5 +4620,163 @@ mod hedge_exit_tests {
         assert_eq!(sorted[0].origin_reason_code, "risk.exit.hard_floor");
         assert_eq!(sorted[1].position_id, "pos_risk_sl");
         assert_eq!(sorted[2].position_id, "pos_alpha_tp");
+    }
+
+    #[test]
+    fn profit_hedge_maker_floors_subcent_ask_and_skips_sub_dollar_notional() {
+        let open_pos = |core: &mut Core, shares: Decimal| {
+            let pos = core.positions.open(
+                OpenParams {
+                    strategy: "trend_follow".into(),
+                    asset: "HYPE".into(),
+                    direction: SignalDirection::Up,
+                    token_id: "tok_up".into(),
+                    condition_id: "cond_hype_5m".into(),
+                    entry_price: dec!(0.76),
+                    was_maker: true,
+                    target_exit_price: None,
+                    expires_at_ms: 300_000,
+                    account_id: crate::model::default_account_id(),
+                    venue: String::new(),
+                    partner_token_id: "tok_dn".into(),
+                    round_duration_sec: 300,
+                    round_slot: 100,
+                },
+                1_000,
+            );
+            core.positions.apply_entry_fill(
+                &pos.id,
+                shares,
+                dec!(0.76),
+                Decimal::ZERO,
+                OrderRole::Maker,
+            );
+        };
+
+        // Case A: 20 sh @ 0.76, opp ask 0.077 -> floored to 0.06 ($1.20 >= $1.00).
+        let mut core_a = make_dry_core_with_balance(dec!(100), true);
+        open_pos(&mut core_a, dec!(20));
+        core_a.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.94), dec!(50))],
+            vec![(dec!(0.95), dec!(50))],
+            10_000,
+        );
+        core_a.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.05), dec!(50))],
+            vec![(dec!(0.077), dec!(50))],
+            10_000,
+        );
+        core_a.sync_hedge_exit_makers(10_000);
+        let makers_a: Vec<_> = core_a
+            .ome
+            .live_for("tok_dn", Side::Buy)
+            .into_iter()
+            .filter(|o| o.internal_key.starts_with("exit-hedge-maker:"))
+            .collect();
+        assert_eq!(makers_a.len(), 1);
+        assert_eq!(makers_a[0].price, dec!(0.06));
+        assert!(makers_a[0].price < dec!(0.077));
+
+        // Case B: 15 sh @ 0.76, opp ask 0.047 -> floored to 0.03 ($0.45 < $1.00) -> skipped.
+        let mut core_b = make_dry_core_with_balance(dec!(100), true);
+        open_pos(&mut core_b, dec!(15));
+        core_b.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.95), dec!(50))],
+            vec![(dec!(0.96), dec!(50))],
+            10_000,
+        );
+        core_b.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.02), dec!(50))],
+            vec![(dec!(0.047), dec!(50))],
+            10_000,
+        );
+        core_b.sync_hedge_exit_makers(10_000);
+        let makers_b: Vec<_> = core_b
+            .ome
+            .live_for("tok_dn", Side::Buy)
+            .into_iter()
+            .filter(|o| o.internal_key.starts_with("exit-hedge-maker:"))
+            .collect();
+        assert!(
+            makers_b.is_empty(),
+            "sub-$1.00 hedge maker order must be skipped"
+        );
+    }
+
+    #[test]
+    fn profit_hedge_maker_keeps_resting_order_after_partial_fill_matches_naked_shares() {
+        let mut core = make_dry_core_with_balance(dec!(100), true);
+        core.config.positions.exit.take_profit_pct = dec!(50);
+        let _pos_id = seed_open_up_position(&mut core, dec!(22));
+        core.book_snapshot(
+            "tok_up",
+            vec![(dec!(0.65), dec!(50))],
+            vec![(dec!(0.66), dec!(50))],
+            10_000,
+        );
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.24), dec!(50))],
+            vec![(dec!(0.36), dec!(50))],
+            10_000,
+        );
+        core.sync_hedge_exit_makers(10_000);
+        let initial: Vec<_> = core
+            .ome
+            .live_for("tok_dn", Side::Buy)
+            .into_iter()
+            .filter(|o| o.internal_key.starts_with("exit-hedge-maker:"))
+            .collect();
+        assert_eq!(initial.len(), 1);
+        let oid1 = initial[0].order_id.clone();
+        assert_eq!(initial[0].size, dec!(22));
+        assert_eq!(initial[0].price, dec!(0.25));
+
+        // Simulate a 2-share partial fill via book cross on tok_dn at 0.25.
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.24), dec!(50))],
+            vec![(dec!(0.25), dec!(2))],
+            11_000,
+        );
+        let after_fill = core.ome.get(&oid1).expect("order still tracked");
+        assert!(after_fill.status.is_live());
+        assert_eq!(after_fill.filled_size, dec!(2));
+        let up_pos = core
+            .positions
+            .open_positions()
+            .iter()
+            .find(|p| p.token_id == "tok_up")
+            .unwrap()
+            .clone();
+        assert_eq!(core.naked_shares_for_position(&up_pos), dec!(20));
+
+        // Restore ask well past REPRICE_DEBOUNCE_MS; resting order must stay put.
+        core.book_snapshot(
+            "tok_dn",
+            vec![(dec!(0.24), dec!(50))],
+            vec![(dec!(0.36), dec!(50))],
+            15_000,
+        );
+        core.sync_hedge_exit_makers(15_000);
+        assert!(
+            core.ome
+                .get(&oid1)
+                .is_some_and(|o| o.status.is_live() && !o.cancel_requested)
+        );
+        let total = core
+            .ome
+            .all()
+            .into_iter()
+            .filter(|o| o.internal_key.starts_with("exit-hedge-maker:"))
+            .count();
+        assert_eq!(
+            total, 1,
+            "partial fill must not trigger cancel-replace storm"
+        );
     }
 }

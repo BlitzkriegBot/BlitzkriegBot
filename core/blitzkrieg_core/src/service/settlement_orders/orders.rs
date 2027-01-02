@@ -484,6 +484,16 @@ impl Core {
                     })
                 };
                 if let Some((_, worst, chase_size)) = walked {
+                    let escalated_price = if close_leg && o.side == Side::Sell {
+                        crate::service::marketable_exit_price(
+                            worst,
+                            self.config.exit_taker_slip_ticks,
+                        )
+                        .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::ToZero)
+                        .max(cap)
+                    } else {
+                        worst
+                    };
                     let escalated_key = if close_leg {
                         format!("exit-escalated:{id}")
                     } else {
@@ -505,7 +515,7 @@ impl Core {
                         condition_id: o.condition_id.clone(),
                         side: o.side,
                         mode: FillPolicy::Taker,
-                        price: worst,
+                        price: escalated_price,
                         size: chase_size,
                         // #963 parity: a maker-first EXIT (`MakerThenTaker`)
                         // that hits `WouldCross` MUST keep close-intent status
@@ -530,7 +540,7 @@ impl Core {
                     // never had a chance. Falling through books the original
                     // venue rejection instead, which is the same handling as
                     // "no crossing depth".
-                    match self.escalation_guard(&req, worst) {
+                    match self.escalation_guard(&req, escalated_price) {
                         Ok(()) => match self.place_escalated(req, now_ms) {
                             Ok(_) => {
                                 return Ok(());
@@ -540,7 +550,7 @@ impl Core {
                         Err(reason) => tracing::info!(
                             order = %id,
                             strategy = %req.strategy,
-                            price = %worst,
+                            price = %escalated_price,
                             size = %req.size,
                             reason = %reason,
                             "escalation skipped after WouldCross: the chase is refused by the full risk guard"

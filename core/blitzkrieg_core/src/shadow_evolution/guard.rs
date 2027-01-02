@@ -196,6 +196,21 @@ pub fn validate_immutable(risk: &ImmutableConfig) -> Result<(), GuardError> {
     Ok(())
 }
 
+/// Lock 3b (Alpha/Risk learning isolation): Alpha shadow evolution must never
+/// modify any parameter belonging to the Risk Engine baseline, even if a
+/// strategy mistakenly declares it in its knob list.
+pub fn validate_risk_baseline_isolation(proposal: &StrategyParams) -> Result<(), GuardError> {
+    for (name, _) in proposal.iter() {
+        if crate::engine_split::is_risk_baseline_knob(name) {
+            return Err(GuardError::ImmutableViolation {
+                field: name.to_string(),
+                detail: "risk baseline parameter cannot be auto-rewritten by Alpha shadow evolution (RFC + human approval required)".into(),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Step `from` toward `to` by at most `max_gradient` per field, then clamp into
 /// the declared domains. Returns the nearest admissible parameters — this is how
 /// a large target is reached over several evolutions instead of one jump.

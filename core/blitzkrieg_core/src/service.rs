@@ -289,6 +289,9 @@ pub struct Core {
     persisted_enabled_extensions: Vec<String>,
     /// Shadow Evolution (opt-in; disabled by default).
     shadow_evolution: ShadowEvolution,
+    /// Replay counterfactual `--backtest-knob` registry override preserved across
+    /// `rewire_hot_params` calls triggered by Smart Routing transitions.
+    hot_params_override: Option<std::sync::Arc<crate::registry::ParamRegistry>>,
     /// Closed-trade log — the durable SQL carrier (schema v4), when a store is
     /// wired. `None` = no store (backtester / in-process tests): every trade
     /// write then reports `WriteOutcome::Refused`/`StoreError::Backend` instead

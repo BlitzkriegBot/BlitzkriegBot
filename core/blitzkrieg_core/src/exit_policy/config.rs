@@ -317,6 +317,40 @@ pub const DEFAULT_HEDGE_STOP_HOLLOW_TAKER_MAX_OPP_VWAP: Decimal = dec!(0.90);
 /// sell the held leg instead of paying a second taker fee on the other side.
 pub const DEFAULT_HEDGE_STOP_LOSS_PAIR_MIN_EDGE: Decimal = dec!(0.02);
 
+/// Opt-in progressive 0%-fee post-only Maker profit-harvesting mode.
+///
+/// Defaults to `Off`: 73.19h L2 replay showed passive SELL tranches reduce
+/// MaxDD by ~20% while trading EV due to adverse selection on 5m binaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MakerHarvestMode {
+    Off,
+    /// Progressive remaining-upside Maker tranches (u=0.40/0.70, final 1/3 runner to settlement).
+    Ladder,
+    /// EV-preserving Maker harvest on FV overpricing (+3c) or profit-peak pullback.
+    FvPullback,
+    /// Pure mathematically positive-EV Maker harvest on FV overpricing (+3c) only.
+    FvOnly,
+    /// 0%-fee post-only ceiling lock only (0.97).
+    CeilingOnly,
+}
+
+impl MakerHarvestMode {
+    pub fn active() -> Self {
+        match std::env::var("BK_EXIT_MAKER_HARVEST_MODE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "ladder" | "m1" => Self::Ladder,
+            "fv_pullback" | "fv-pullback" | "m2" => Self::FvPullback,
+            "fv_only" | "fv-only" | "fv" => Self::FvOnly,
+            "ceiling_only" | "ceiling-only" | "ceil" | "m3" => Self::CeilingOnly,
+            _ => Self::Off,
+        }
+    }
+}
+
 /// Minimum per-share net-proceeds advantage over liquid direct SELL required
 /// before non-emergency profit-lock exits (`TrailingStop`, `BreakevenLock`,
 /// `RatchetFloor`) route into an opposite-leg Taker hedge BUY + Merge cycle.

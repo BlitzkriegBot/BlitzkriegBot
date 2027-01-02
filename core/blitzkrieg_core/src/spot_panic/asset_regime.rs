@@ -113,9 +113,9 @@ impl AssetSpotRegime {
     /// when trading an asset in this spot regime.
     pub fn same_direction_round_cap(self) -> usize {
         match self {
-            Self::TrendClean | Self::CalmRange => 4,
-            Self::VolExpansion => 3,
-            Self::ChopWhipsaw => 2,
+            Self::TrendClean | Self::CalmRange => 2,
+            Self::VolExpansion => 2,
+            Self::ChopWhipsaw => 1,
             Self::LiquidityStress => 1,
         }
     }

@@ -1289,7 +1289,7 @@ fn market_pattern_recognition_classifies_all_microstructures_and_enforces_dwell(
     g_trend.tick(t_chop);
     assert_eq!(g_trend.market_pattern(), MarketPattern::ChopWhipsaw);
     assert_eq!(g_trend.asset_regime("BTC").0, AssetSpotRegime::ChopWhipsaw);
-    assert_eq!(g_trend.effective_same_direction_cap("BTC", 4), 2);
+    assert_eq!(g_trend.effective_same_direction_cap("BTC", 4), 1);
     assert!(
         g_trend
             .blocks_smart_route_v3_admission(
@@ -1746,7 +1746,7 @@ fn causal_high_vol_routing_gate_routes_only_volatile_native_makers_at_30bps() {
     assert!(gated_pool.contains(&"volatile_shock_fade_5m_maker"));
     assert!(!gated_pool.contains(&"late_lockin_5m_taker"));
     assert!(!gated_pool.contains(&"btc_lead_alt_catchup_5m_taker"));
-    assert_eq!(g.effective_same_direction_cap("BTC", 4), 3);
+    assert_eq!(g.effective_same_direction_cap("BTC", 4), 2);
     assert_eq!(g.effective_same_direction_cap("BTC", 2), 2);
 
     // 3. Once the 180s window ages past the 60000/60060 prints and vol cools,
@@ -1805,10 +1805,19 @@ fn per_asset_isolation_prevents_altcoin_high_vol_or_chop_from_halting_calm_btc()
     assert_eq!(g.effective_same_direction_cap("BTC", 2), 2);
     assert_eq!(g.effective_same_direction_cap("BTC", 10), 10);
 
-    // Calm BTC keeps full base_cap while choppy/high-vol DOGE tightens to cap=2,
-    // and LiquidityStress/Shock still hard-block and clamp strictly to cap=1.
-    assert_eq!(g.effective_same_direction_cap("DOGE", 4), 2);
-    assert_eq!(g.effective_same_direction_cap("DOGE", 10), 2);
+    // Calm BTC keeps full base_cap while choppy/high-vol DOGE clamps to cap=1,
+    // matching LiquidityStress/Shock defensive isolation.
+    assert_eq!(g.effective_same_direction_cap("DOGE", 4), 1);
+    assert_eq!(g.effective_same_direction_cap("DOGE", 10), 1);
+    assert_eq!(crate::position::DEFAULT_MAX_SAME_DIRECTION_PER_ROUND, 2);
+    assert_eq!(AssetSpotRegime::TrendClean.same_direction_round_cap(), 2);
+    assert_eq!(AssetSpotRegime::CalmRange.same_direction_round_cap(), 2);
+    assert_eq!(AssetSpotRegime::VolExpansion.same_direction_round_cap(), 2);
+    assert_eq!(AssetSpotRegime::ChopWhipsaw.same_direction_round_cap(), 1);
+    assert_eq!(
+        AssetSpotRegime::LiquidityStress.same_direction_round_cap(),
+        1
+    );
     assert!(
         g.blocks_smart_route_v3_admission(
             "BTC",

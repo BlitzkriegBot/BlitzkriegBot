@@ -1455,10 +1455,10 @@ impl SpotPanicGuard {
     }
 
     /// Effective correlated same-direction per-round position cap for `asset`
-    /// under Smart Routing v3: honors `base_cap` (factory default `4`) in
-    /// `Normal + TrendClean/CalmRange`, tightens to at most `3` in
-    /// `VolExpansion`/`HighVol`/`Elevated`, tightens to at most `2` in
-    /// `ChopWhipsaw`, and clamps strictly to `1` in `Shock` or `LiquidityStress`.
+    /// under Smart Routing v3: honors explicit operator `base_cap` (factory
+    /// default `2`) in `Normal + TrendClean/CalmRange`, clamps to at most `2`
+    /// in `VolExpansion`/`HighVol`/`Elevated`, and clamps strictly to `1` in
+    /// `ChopWhipsaw`, `Shock`, or `LiquidityStress`.
     pub fn effective_same_direction_cap(&self, asset: &str, base_cap: usize) -> usize {
         if base_cap <= 1 || !self.cfg.enabled || !self.auto_route {
             return base_cap;
@@ -1470,13 +1470,13 @@ impl SpotPanicGuard {
             return 1;
         }
         if matches!(spot_regime, AssetSpotRegime::ChopWhipsaw) {
-            return base_cap.min(spot_regime.same_direction_round_cap()).min(2);
+            return base_cap.min(spot_regime.same_direction_round_cap()).min(1);
         }
         if self.is_elevated()
             || matches!(vol_tier, AssetVolTier::HighVol)
             || matches!(spot_regime, AssetSpotRegime::VolExpansion)
         {
-            return base_cap.min(spot_regime.same_direction_round_cap()).min(3);
+            return base_cap.min(spot_regime.same_direction_round_cap()).min(2);
         }
         base_cap
     }

@@ -31,6 +31,13 @@ pub trait SubscriptionControl: Send + Sync {
     fn set_poll_urgency(&self, urgency: PollUrgency) {
         let _ = urgency;
     }
+    /// High-priority tokens currently backed by live open positions.
+    /// Feeds with on-demand WebSocket streams (`WsMode::Auto`) keep the
+    /// socket connected and subscribe these tokens ahead of candidate markets
+    /// so protective exits and stop-loss triggers never fall back to slow REST.
+    fn set_priority_tokens(&self, tokens: Vec<TokenId>) {
+        let _ = tokens;
+    }
 }
 
 /// The host's need for fresh books, published to polled feeds so they can

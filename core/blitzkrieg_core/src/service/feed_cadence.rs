@@ -83,11 +83,31 @@ impl Core {
         )
     }
 
-    /// Publish every feed's urgency. Synchronous and cheap: each feed
-    /// deduplicates an unchanged value.
+    /// Unique open-position token IDs belonging to `venue`, sorted for
+    /// deterministic change detection on on-demand WebSocket feeds.
+    pub fn feed_priority_tokens(&self, venue: &str) -> Vec<String> {
+        let mut tokens: Vec<String> = self
+            .positions
+            .open_positions()
+            .iter()
+            .filter(|pos| {
+                pos.shares > rust_decimal::Decimal::ZERO
+                    && !pos.token_id.is_empty()
+                    && (pos.venue == venue || (pos.venue.is_empty() && venue == "polymarket"))
+            })
+            .map(|pos| pos.token_id.clone())
+            .collect();
+        tokens.sort();
+        tokens.dedup();
+        tokens
+    }
+
+    /// Publish every feed's urgency and priority open-position tokens.
+    /// Synchronous and cheap: each feed deduplicates an unchanged value.
     pub fn publish_feed_poll_urgency(&self, now_ms: i64) {
         for (venue, feed) in &self.feeds {
             feed.set_poll_urgency(self.feed_poll_urgency(venue, now_ms));
+            feed.set_priority_tokens(self.feed_priority_tokens(venue));
         }
     }
 }
@@ -154,5 +174,80 @@ mod tests {
             core.feed_poll_urgency("polymarket", 1_000),
             PollUrgency::Active
         );
+        assert!(core.feed_priority_tokens("polymarket").is_empty());
+    }
+
+    #[test]
+    fn feed_priority_tokens_filters_by_venue_and_deduplicates_sorted() {
+        let mut core = Core::new(crate::service::CoreConfig::default());
+        let open_with_fill =
+            |c: &mut Core, tok: &str, venue: &str, shares: rust_decimal::Decimal| {
+                let pos = c.positions.open(
+                    crate::position::OpenParams {
+                        strategy: "test_strat".into(),
+                        asset: "ETH".into(),
+                        direction: crate::model::SignalDirection::Up,
+                        token_id: tok.into(),
+                        condition_id: format!("cond_{tok}_{venue}"),
+                        entry_price: rust_decimal_macros::dec!(0.75),
+                        expires_at_ms: 300_000,
+                        was_maker: true,
+                        target_exit_price: None,
+                        account_id: crate::model::default_account_id(),
+                        venue: venue.into(),
+                        partner_token_id: String::new(),
+                        round_duration_sec: 300,
+                        round_slot: 1,
+                    },
+                    1_000,
+                );
+                if shares > rust_decimal::Decimal::ZERO {
+                    c.positions
+                        .apply_entry_fill(
+                            &pos.id,
+                            shares,
+                            rust_decimal_macros::dec!(0.75),
+                            rust_decimal::Decimal::ZERO,
+                            crate::model::OrderRole::Maker,
+                        )
+                        .unwrap();
+                }
+            };
+
+        open_with_fill(
+            &mut core,
+            "tok_b",
+            "polymarket",
+            rust_decimal_macros::dec!(10),
+        );
+        open_with_fill(&mut core, "tok_a", "", rust_decimal_macros::dec!(5));
+        open_with_fill(
+            &mut core,
+            "tok_b",
+            "polymarket",
+            rust_decimal_macros::dec!(4),
+        );
+        open_with_fill(
+            &mut core,
+            "tok_zero",
+            "polymarket",
+            rust_decimal::Decimal::ZERO,
+        );
+        open_with_fill(
+            &mut core,
+            "tok_kalshi",
+            "kalshi",
+            rust_decimal_macros::dec!(8),
+        );
+
+        assert_eq!(
+            core.feed_priority_tokens("polymarket"),
+            vec!["tok_a".to_string(), "tok_b".to_string()]
+        );
+        assert_eq!(
+            core.feed_priority_tokens("kalshi"),
+            vec!["tok_kalshi".to_string()]
+        );
+        assert!(core.feed_priority_tokens("predictfun").is_empty());
     }
 }

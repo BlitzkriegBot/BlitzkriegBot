@@ -519,41 +519,49 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
     };
     let (urgency_tx, urgency_rx) = tokio::sync::watch::channel(PollUrgency::default());
 
-    let (ws_tx, ws_healthy_rx, hot_tokens_tx) = if ws_mode != crate::ws_book::WsMode::Off {
-        let (ws_ctl_tx, ws_ctl_rx) = mpsc::channel::<Vec<String>>(16);
-        let (ws_healthy_tx, ws_healthy_rx) = tokio::sync::watch::channel(false);
-        let (hot_tx, hot_rx) = if ws_mode == crate::ws_book::WsMode::Auto {
-            let (tx, rx) = tokio::sync::watch::channel(Vec::new());
-            (Some(tx), Some(rx))
+    let (ws_tx, ws_healthy_rx, hot_tokens_tx, priority_tokens_tx) =
+        if ws_mode != crate::ws_book::WsMode::Off {
+            let (ws_ctl_tx, ws_ctl_rx) = mpsc::channel::<Vec<String>>(16);
+            let (ws_healthy_tx, ws_healthy_rx) = tokio::sync::watch::channel(false);
+            let (hot_tx, hot_rx) = if ws_mode == crate::ws_book::WsMode::Auto {
+                let (tx, rx) = tokio::sync::watch::channel(Vec::new());
+                (Some(tx), Some(rx))
+            } else {
+                (None, None)
+            };
+            let (priority_tx, priority_rx) = if ws_mode == crate::ws_book::WsMode::Auto {
+                let (tx, rx) = tokio::sync::watch::channel(Vec::new());
+                (Some(Arc::new(tx)), Some(rx))
+            } else {
+                (None, None)
+            };
+            let ev_tx_ws = ev_tx.clone();
+            let tokens_ws = token_ids.clone();
+            let ws_url_task = ws_url.clone();
+            let urgency_rx_ws = urgency_rx.clone();
+            tokio::spawn(async move {
+                crate::ws_book::poly_ws_loop(
+                    tokens_ws,
+                    ev_tx_ws,
+                    ws_ctl_rx,
+                    ws_url_task,
+                    ws_mode,
+                    urgency_rx_ws,
+                    ws_healthy_tx,
+                    hot_rx,
+                    priority_rx,
+                )
+                .await;
+            });
+            let rest_ws_rx = if ws_mode == crate::ws_book::WsMode::Always {
+                Some(ws_healthy_rx)
+            } else {
+                None
+            };
+            (Some(ws_ctl_tx), rest_ws_rx, hot_tx, priority_tx)
         } else {
-            (None, None)
+            (None, None, None, None)
         };
-        let ev_tx_ws = ev_tx.clone();
-        let tokens_ws = token_ids.clone();
-        let ws_url_task = ws_url.clone();
-        let urgency_rx_ws = urgency_rx.clone();
-        tokio::spawn(async move {
-            crate::ws_book::poly_ws_loop(
-                tokens_ws,
-                ev_tx_ws,
-                ws_ctl_rx,
-                ws_url_task,
-                ws_mode,
-                urgency_rx_ws,
-                ws_healthy_tx,
-                hot_rx,
-            )
-            .await;
-        });
-        let rest_ws_rx = if ws_mode == crate::ws_book::WsMode::Always {
-            Some(ws_healthy_rx)
-        } else {
-            None
-        };
-        (Some(ws_ctl_tx), rest_ws_rx, hot_tx)
-    } else {
-        (None, None, None)
-    };
 
     {
         let ev_tx = ev_tx.clone();
@@ -611,6 +619,7 @@ pub async fn spawn_feed(host: Arc<dyn MarketHost>, token_ids: Vec<String>) -> Fe
         ws_tx,
         placeholder_tx: ph_tx,
         urgency_tx: Arc::new(urgency_tx),
+        priority_tokens_tx,
         last_live: std::sync::Arc::new(std::sync::Mutex::new(LastDelivered::default())),
         last_placeholder: std::sync::Arc::new(std::sync::Mutex::new(LastDelivered::default())),
         _ev: ev_tx,
@@ -633,6 +642,7 @@ pub struct FeedHandle {
     ws_tx: Option<mpsc::Sender<Vec<String>>>,
     placeholder_tx: mpsc::Sender<Vec<String>>,
     urgency_tx: Arc<tokio::sync::watch::Sender<PollUrgency>>,
+    priority_tokens_tx: Option<Arc<tokio::sync::watch::Sender<Vec<String>>>>,
     last_live: std::sync::Arc<std::sync::Mutex<LastDelivered>>,
     last_placeholder: std::sync::Arc<std::sync::Mutex<LastDelivered>>,
     _ev: mpsc::Sender<FeedEvent>,
@@ -707,6 +717,17 @@ impl blitzkrieg_bk_contract::SubscriptionControl for FeedHandle {
             *current = urgency;
             true
         });
+    }
+    fn set_priority_tokens(&self, tokens: Vec<String>) {
+        if let Some(tx) = &self.priority_tokens_tx {
+            tx.send_if_modified(|current| {
+                if same_token_set(current, &tokens) {
+                    return false;
+                }
+                *current = tokens;
+                true
+            });
+        }
     }
 }
 

@@ -44,6 +44,11 @@ const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 /// market: Up + Down). Caps peak WS bandwidth to ~1/4 of an 8-token flood.
 pub const AUTO_MAX_TOKENS: usize = 2;
 
+/// Maximum open-position priority tokens subscribed concurrently in
+/// [`WsMode::Auto`] so protective exits keep live L2 quotes without blowing up
+/// bandwidth on low-spec hosts.
+pub const AUTO_MAX_PRIORITY_TOKENS: usize = 4;
+
 /// Cooldown duration after the auto circuit breaker trips (10 minutes).
 pub const WS_AUTO_COOLDOWN_MS: i64 = 10 * 60 * 1_000;
 
@@ -150,10 +155,21 @@ impl WsMode {
         }
     }
 
+    #[cfg(test)]
     pub fn should_connect(self, urgency: blitzkrieg_bk_contract::PollUrgency) -> bool {
+        self.should_connect_with_priority(urgency, false)
+    }
+
+    pub fn should_connect_with_priority(
+        self,
+        urgency: blitzkrieg_bk_contract::PollUrgency,
+        has_priority_tokens: bool,
+    ) -> bool {
         match self {
             Self::Off => false,
-            Self::Auto => urgency == blitzkrieg_bk_contract::PollUrgency::Critical,
+            Self::Auto => {
+                urgency == blitzkrieg_bk_contract::PollUrgency::Critical || has_priority_tokens
+            }
             Self::Always => true,
         }
     }
@@ -407,6 +423,50 @@ async fn hot_tokens_changed(rx: &mut Option<watch::Receiver<Vec<String>>>) -> bo
     }
 }
 
+async fn priority_tokens_changed(rx: &mut Option<watch::Receiver<Vec<String>>>) -> bool {
+    match rx {
+        Some(rx) => rx.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+fn select_auto_active_tokens(
+    priority: &[String],
+    hot: &[String],
+    fallback: &[String],
+) -> Vec<String> {
+    if !priority.is_empty() {
+        priority
+            .iter()
+            .take(AUTO_MAX_PRIORITY_TOKENS)
+            .cloned()
+            .collect()
+    } else if !hot.is_empty() {
+        hot.iter().take(AUTO_MAX_TOKENS).cloned().collect()
+    } else {
+        fallback.iter().take(AUTO_MAX_TOKENS).cloned().collect()
+    }
+}
+
+fn compute_auto_active_tokens(
+    priority_rx: &Option<watch::Receiver<Vec<String>>>,
+    hot_rx: &Option<watch::Receiver<Vec<String>>>,
+    fallback: &[String],
+) -> (Vec<String>, bool) {
+    let priority: Vec<String> = priority_rx
+        .as_ref()
+        .map(|rx| rx.borrow().clone())
+        .unwrap_or_default();
+    let has_priority = !priority.is_empty();
+    let hot: Vec<String> = hot_rx
+        .as_ref()
+        .map(|rx| rx.borrow().clone())
+        .unwrap_or_default();
+    let fallback_slice = if hot_rx.is_some() { &[][..] } else { fallback };
+    let active = select_auto_active_tokens(&priority, &hot, fallback_slice);
+    (active, has_priority)
+}
+
 /// Persistent Polymarket CLOB market WebSocket loop backed by
 /// `polymarket_client_sdk_v2::clob::ws::Client`.
 #[allow(clippy::too_many_arguments)]
@@ -419,6 +479,7 @@ pub async fn poly_ws_loop(
     mut urgency_rx: watch::Receiver<blitzkrieg_bk_contract::PollUrgency>,
     ws_healthy_tx: watch::Sender<bool>,
     mut hot_tokens_rx: Option<watch::Receiver<Vec<String>>>,
+    mut priority_tokens_rx: Option<watch::Receiver<Vec<String>>>,
 ) {
     let mut backoff = WS_BACKOFF_INIT;
     let mut store = LocalBookStore::new();
@@ -441,16 +502,16 @@ pub async fn poly_ws_loop(
         } else {
             0
         };
-        let active_tokens: Vec<String> = if mode == WsMode::Auto {
-            match &hot_tokens_rx {
-                Some(rx) => rx.borrow().iter().take(AUTO_MAX_TOKENS).cloned().collect(),
-                None => tokens.iter().take(AUTO_MAX_TOKENS).cloned().collect(),
-            }
+        let (active_tokens, has_priority): (Vec<String>, bool) = if mode == WsMode::Auto {
+            compute_auto_active_tokens(&priority_tokens_rx, &hot_tokens_rx, &tokens)
         } else {
-            tokens.clone()
+            (tokens.clone(), false)
         };
         let asset_ids = parse_asset_ids(&active_tokens);
-        if cooldown_ms > 0 || asset_ids.is_empty() || !mode.should_connect(*urgency_rx.borrow()) {
+        if cooldown_ms > 0
+            || asset_ids.is_empty()
+            || !mode.should_connect_with_priority(*urgency_rx.borrow(), has_priority)
+        {
             set_health(&ws_healthy_tx, false);
             store.clear();
             backoff = WS_BACKOFF_INIT;
@@ -479,6 +540,12 @@ pub async fn poly_ws_loop(
                 alive = hot_tokens_changed(&mut hot_tokens_rx) => {
                     if !alive {
                         hot_tokens_rx = None;
+                    }
+                    continue;
+                },
+                alive = priority_tokens_changed(&mut priority_tokens_rx) => {
+                    if !alive {
+                        priority_tokens_rx = None;
                     }
                     continue;
                 }
@@ -623,7 +690,11 @@ pub async fn poly_ws_loop(
                         set_health(&ws_healthy_tx, false);
                         return;
                     }
-                    if !mode.should_connect(*urgency_rx.borrow()) {
+                    let current_has_priority = mode == WsMode::Auto
+                        && priority_tokens_rx
+                            .as_ref()
+                            .is_some_and(|rx| !rx.borrow().is_empty());
+                    if !mode.should_connect_with_priority(*urgency_rx.borrow(), current_has_priority) {
                         if sess.events_in > 0 {
                             emit_info(
                                 &ev_tx,
@@ -643,21 +714,38 @@ pub async fn poly_ws_loop(
                         break true;
                     }
                 }
+                alive = priority_tokens_changed(&mut priority_tokens_rx) => {
+                    if !alive {
+                        priority_tokens_rx = None;
+                    } else if mode == WsMode::Auto {
+                        let (next_active, next_has_priority) =
+                            compute_auto_active_tokens(&priority_tokens_rx, &hot_tokens_rx, &tokens);
+                        if !mode.should_connect_with_priority(*urgency_rx.borrow(), next_has_priority)
+                            || !same_token_set(&active_tokens, &next_active)
+                        {
+                            let _ = ws_client.unsubscribe_orderbook(&asset_ids);
+                            break true;
+                        }
+                    }
+                }
                 alive = hot_tokens_changed(&mut hot_tokens_rx) => {
                     if !alive {
                         hot_tokens_rx = None;
-                    } else if mode == WsMode::Auto
-                        && let Some(rx) = &hot_tokens_rx
-                    {
-                        let next_hot: Vec<String> = rx
-                            .borrow()
-                            .iter()
-                            .take(AUTO_MAX_TOKENS)
-                            .cloned()
-                            .collect();
-                        if !same_token_set(&active_tokens, &next_hot) {
-                            let _ = ws_client.unsubscribe_orderbook(&asset_ids);
-                            break true;
+                    } else if mode == WsMode::Auto {
+                        let current_has_priority = priority_tokens_rx
+                            .as_ref()
+                            .is_some_and(|rx| !rx.borrow().is_empty());
+                        if !current_has_priority && let Some(rx) = &hot_tokens_rx {
+                            let next_hot: Vec<String> = rx
+                                .borrow()
+                                .iter()
+                                .take(AUTO_MAX_TOKENS)
+                                .cloned()
+                                .collect();
+                            if !same_token_set(&active_tokens, &next_hot) {
+                                let _ = ws_client.unsubscribe_orderbook(&asset_ids);
+                                break true;
+                            }
                         }
                     }
                 }
@@ -812,8 +900,39 @@ mod tests {
         assert!(!WsMode::Auto.should_connect(PollUrgency::Relaxed));
         assert!(!WsMode::Auto.should_connect(PollUrgency::Active));
         assert!(WsMode::Auto.should_connect(PollUrgency::Critical));
+        assert!(WsMode::Auto.should_connect_with_priority(PollUrgency::Relaxed, true));
+        assert!(WsMode::Auto.should_connect_with_priority(PollUrgency::Active, true));
+        assert!(WsMode::Auto.should_connect_with_priority(PollUrgency::Critical, true));
         assert!(WsMode::Always.should_connect(PollUrgency::Relaxed));
         assert!(!WsMode::Off.should_connect(PollUrgency::Critical));
+        assert!(!WsMode::Off.should_connect_with_priority(PollUrgency::Critical, true));
+    }
+
+    #[test]
+    fn select_auto_active_tokens_prefers_priority_and_caps_at_four() {
+        let priority = vec![
+            "p1".to_string(),
+            "p2".to_string(),
+            "p3".to_string(),
+            "p4".to_string(),
+            "p5".to_string(),
+        ];
+        let hot = vec!["h1".to_string(), "h2".to_string()];
+        let fallback = vec!["f1".to_string(), "f2".to_string(), "f3".to_string()];
+
+        assert_eq!(
+            select_auto_active_tokens(&priority, &hot, &fallback),
+            vec!["p1", "p2", "p3", "p4"]
+        );
+        assert_eq!(
+            select_auto_active_tokens(&[], &hot, &fallback),
+            vec!["h1", "h2"]
+        );
+        assert_eq!(
+            select_auto_active_tokens(&[], &[], &fallback),
+            vec!["f1", "f2"]
+        );
+        assert!(select_auto_active_tokens(&[], &[], &[]).is_empty());
     }
 
     #[test]

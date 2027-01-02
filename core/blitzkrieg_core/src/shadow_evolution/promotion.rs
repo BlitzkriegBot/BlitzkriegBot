@@ -53,8 +53,12 @@ impl ShadowEvolution {
                 // Which lock refused is part of what an operator reads, so the
                 // chain names it instead of collapsing four locks into one
                 // "guards failed" (#251).
-                let checked = guard::validate_declared(&proposal.to_params, &u.specs)
-                    .map_err(|e| ("declared", e))
+                let checked = guard::validate_risk_baseline_isolation(&proposal.to_params)
+                    .map_err(|e| ("risk_baseline", e))
+                    .and_then(|_| {
+                        guard::validate_declared(&proposal.to_params, &u.specs)
+                            .map_err(|e| ("declared", e))
+                    })
                     .and_then(|_| {
                         guard::validate_domain(&proposal.to_params, &u.specs)
                             .map_err(|e| ("domain", e))

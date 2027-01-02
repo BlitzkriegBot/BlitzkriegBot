@@ -49,7 +49,8 @@ pub struct EventBacktester {
     /// definition (300 s window, hysteresis), so a trade's regime label is the
     /// canonical classifier's verdict, never a re-implementation.
     pub(crate) regimes: HashMap<String, crate::smart_sizing::FastTokenRegime>,
-    /// First-fill entry regime snapshot keyed by `(token_id, strategy)`.
+    /// First-fill entry regime snapshot keyed by `(condition_id_or_token_id, strategy)`
+    /// so opposite-leg `Merge` closes inherit the opening leg's entry regime.
     entry_regimes: HashMap<(String, String), EntryRegimeSnapshot>,
     risk_alerts: Vec<String>,
     errors: Vec<String>,
@@ -407,9 +408,14 @@ impl EventBacktester {
                     ..
                 } => {
                     let regime = self.regime_of(&token_id);
+                    let entry_scope = if !condition_id.is_empty() {
+                        condition_id.clone()
+                    } else {
+                        token_id.clone()
+                    };
                     let entry = self
                         .entry_regimes
-                        .get(&(token_id.clone(), strategy.clone()))
+                        .get(&(entry_scope, strategy.clone()))
                         .cloned();
                     let (
                         entry_regime,
@@ -474,7 +480,12 @@ impl EventBacktester {
                                 | crate::model::OrderStatus::Filled
                         )
                     {
-                        let key = (order.token_id.clone(), order.strategy.clone());
+                        let entry_scope = if !order.condition_id.is_empty() {
+                            order.condition_id.clone()
+                        } else {
+                            order.token_id.clone()
+                        };
+                        let key = (entry_scope, order.strategy.clone());
                         if !self.entry_regimes.contains_key(&key) {
                             let token_regime = self.regime_of(&order.token_id);
                             let macro_regime =

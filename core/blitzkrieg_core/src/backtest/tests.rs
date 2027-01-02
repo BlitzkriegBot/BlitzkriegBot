@@ -901,6 +901,30 @@ fn trade_lines_carry_the_canonical_regime_label() {
             line.regime, "none",
             "the scenario fed books for the traded token; `none` would mean the sampler missed them"
         );
+        assert!(
+            line.entry_regime
+                .as_deref()
+                .is_some_and(|r| KNOWN.contains(&r)),
+            "trade {} must carry a canonical entry_regime, got {:?}",
+            line.id,
+            line.entry_regime
+        );
+        assert!(
+            line.entry_macro_regime
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert!(
+            line.entry_spot_regime
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert!(
+            line.entry_vol_tier
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert!(line.entry_pattern.as_deref().is_some_and(|s| !s.is_empty()));
     }
 }
 
@@ -1329,6 +1353,11 @@ fn trade_stats_drawdown_uses_initial_equity_and_decouples_usd_from_pct() {
         entry_time_ms: 0,
         exit_time_ms: 0,
         regime: "range".into(),
+        entry_regime: None,
+        entry_macro_regime: None,
+        entry_spot_regime: None,
+        entry_vol_tier: None,
+        entry_pattern: None,
     };
 
     // Case 1: $1000 seed, first trade -$100 -> 10% drawdown (was 0%).

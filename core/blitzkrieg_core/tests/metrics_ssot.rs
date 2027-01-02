@@ -235,6 +235,11 @@ fn three_exits_report_the_same_win_rate_bit_for_bit() {
             entry_time_ms: 0,
             exit_time_ms: 0,
             regime: "none".into(),
+            entry_regime: None,
+            entry_macro_regime: None,
+            entry_spot_regime: None,
+            entry_vol_tier: None,
+            entry_pattern: None,
         })
         .collect();
     let stats = TradeStats::of_trades(&lines, Decimal::ZERO);
@@ -356,6 +361,11 @@ fn all_flat_corpus_is_unknown_zero_on_every_exit_not_a_loss_rate() {
             entry_time_ms: 0,
             exit_time_ms: 0,
             regime: "none".into(),
+            entry_regime: None,
+            entry_macro_regime: None,
+            entry_spot_regime: None,
+            entry_vol_tier: None,
+            entry_pattern: None,
         })
         .collect();
     let stats = TradeStats::of_trades(&lines, Decimal::ZERO);

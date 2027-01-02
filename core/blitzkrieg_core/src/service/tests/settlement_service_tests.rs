@@ -1470,6 +1470,9 @@ impl crate::strategies::EngineStrategy for DummySettlementHolder {
     fn holds_to_settlement(&self) -> bool {
         true
     }
+    fn wants_trailing_exit(&self) -> Option<bool> {
+        Some(false)
+    }
     fn find_candidates(
         &mut self,
         _ctx: &crate::strategies::StrategyCtx<'_>,

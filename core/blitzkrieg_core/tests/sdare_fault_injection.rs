@@ -123,7 +123,7 @@ fn sample_advisory(action: RecommendedAction, valid_until_ms: i64) -> RiskDecisi
         audit_correlation_id: "corr-adv-001".into(),
         account_id: "acct-1".into(),
         position_id: "pos-71".into(),
-        strategy_id: "early_impulse_5m_taker".into(),
+        strategy_id: "mid_band_impulse_5m_taker".into(),
         instrument_id: "tok-up".into(),
         origin: RiskDecisionOrigin::ThesisDeathDetector,
         market_state: MarketStateRef {

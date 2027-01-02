@@ -974,6 +974,22 @@ pub fn spot_confirmed_panic_max_spread(stop_max_spread: Decimal) -> Decimal {
     (stop_max_spread * dec!(3)).max(SPOT_CONFIRMED_PANIC_MAX_SPREAD_FLOOR)
 }
 
+/// Early proactive 3-tier take-profit switch (default ON). Set
+/// `BK_EARLY_PROACTIVE_TP_MODE=off|0|false` to disable.
+pub fn early_proactive_tp_enabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        !matches!(
+            std::env::var("BK_EARLY_PROACTIVE_TP_MODE")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "off" | "0" | "false"
+        )
+    })
+}
+
 #[cfg(test)]
 mod risk_symmetry_and_equity_anchor_tests {
     use super::*;

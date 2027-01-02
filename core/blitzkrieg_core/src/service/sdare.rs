@@ -82,6 +82,7 @@ enum SdareFvBrakeMode {
 #[derive(Debug, Clone, Copy)]
 struct SdareV2Policy {
     govern_holders: bool,
+    holder_fv_shield: bool,
     proactive_tp: SdareProactiveTpMode,
     proactive_min_tl_sec: i64,
     ratchet_enabled: bool,
@@ -168,6 +169,7 @@ impl SdareV2Policy {
         };
         Self {
             govern_holders: env_bool("BK_SDARE_GOVERN_HOLDERS", false),
+            holder_fv_shield: env_bool("BK_SDARE_HOLDER_FV_SHIELD", true),
             proactive_tp,
             proactive_min_tl_sec: env_i64("BK_SDARE_PROACTIVE_MIN_TL", 75),
             ratchet_enabled: env_bool("BK_SDARE_RATCHET", true),
@@ -259,6 +261,37 @@ impl Core {
             && !pos.strategy.starts_with("pair_")
             && !atomic_batch
             && !holder_excluded
+    }
+
+    /// True iff `pos` is a `holds_to_settlement` directional position excluded
+    /// from routine SDARE profit/OBI governance (`govern_holders = false`), yet
+    /// eligible for the systemic Fair-Value Tail-Loss Shield (`fp <= 0.48` +EV
+    /// salvage / deep-collapse / heavy stage-1 de-risk).
+    ///
+    /// Pure-settlement holders (`holder_stop_pct <= 0`), hedge legs, `pair_*`
+    /// strategies, and atomic batches remain strictly excluded.
+    pub fn sdare_holder_fv_shield_eligible(&self, pos: &OpenPosition) -> bool {
+        let policy = SdareV2Policy::active();
+        if !policy.holder_fv_shield || policy.govern_holders {
+            return false;
+        }
+        let atomic_batch = self
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.strategy_atomic_batch(&pos.strategy));
+        let holds_settlement = self
+            .engine
+            .as_ref()
+            .is_some_and(|e| e.strategy_holds_to_settlement(&pos.strategy));
+        let pure_settlement_holder = holds_settlement
+            && self.exit_config_for(&pos.account_id).holder_stop_pct <= Decimal::ZERO;
+        holds_settlement
+            && !pure_settlement_holder
+            && pos.shares > Decimal::ZERO
+            && pos.entry_price > Decimal::ZERO
+            && !crate::position::is_hedge_strategy(&pos.strategy)
+            && !pos.strategy.starts_with("pair_")
+            && !atomic_batch
     }
 
     /// True iff SDARE is actively governing routine exits for this specific
@@ -622,7 +655,10 @@ impl Core {
         }
 
         for pos in &open_snapshot {
-            if !self.sdare_position_eligible(pos) {
+            let full_sdare_eligible = self.sdare_position_eligible(pos);
+            let holder_fv_shield_only =
+                !full_sdare_eligible && self.sdare_holder_fv_shield_eligible(pos);
+            if !full_sdare_eligible && !holder_fv_shield_only {
                 continue;
             }
             if pos.expires_at_ms > 0 && now_ms >= pos.expires_at_ms {
@@ -630,9 +666,100 @@ impl Core {
             }
 
             let acct_str = pos.account_id.as_str().to_string();
-            touched_accounts.insert(acct_str.clone());
             let exit_cfg = self.exit_config_for(&pos.account_id);
             let max_book_age_ms = exit_cfg.max_book_age_sec.max(0).saturating_mul(1_000);
+
+            if holder_fv_shield_only {
+                if !self.config.auto_exits_enabled
+                    || !self.sdare_is_governing_routine_exits(&acct_str)
+                {
+                    continue;
+                }
+                let has_non_harvest_live_sell = self
+                    .ome
+                    .live_for(&pos.token_id, Side::Sell)
+                    .into_iter()
+                    .any(|o| {
+                        o.status.is_live()
+                            && o.account_id == pos.account_id
+                            && !o.internal_key.starts_with("exit-harvest-maker:")
+                    });
+                if has_job.contains(&pos.id)
+                    || self.is_already_paired_hedge_exit_position(pos)
+                    || has_non_harvest_live_sell
+                {
+                    continue;
+                }
+                let partial_naked_cap = self.partial_naked_close_shares(pos);
+                if partial_naked_cap.is_some_and(|n| n < Decimal::ONE) {
+                    continue;
+                }
+                let hold_sec = (now_ms.saturating_sub(pos.entered_at_ms)) / 1_000;
+                if hold_sec < exit_cfg.exit_grace_sec {
+                    continue;
+                }
+                let (
+                    _market,
+                    _current_bid,
+                    _current_price_opt,
+                    _bid_depth,
+                    book_fresh,
+                    fair_value_opt,
+                    partner_hedge_ask,
+                ) = self.build_sdare_market_state(pos, max_book_age_ms, now_ms);
+                if !book_fresh {
+                    continue;
+                }
+                let Some((reason, tag, close_shares, exec_price, use_maker)) = self
+                    .evaluate_sdare_fair_value_brake(
+                        pos,
+                        fair_value_opt,
+                        partner_hedge_ask,
+                        partial_naked_cap,
+                        policy.fv_brake,
+                    )
+                    .filter(|(r, _, _, _, _)| *r == ExitReason::ThesisDeathExit)
+                else {
+                    continue;
+                };
+                if let Some((est, tl_sec)) = fair_value_opt {
+                    tracing::info!(
+                        target: "risk",
+                        account = %acct_str,
+                        position_id = %pos.id,
+                        asset = %pos.asset,
+                        strategy = %pos.strategy,
+                        entry = %pos.entry_price,
+                        fair_prob = %est.fair_prob,
+                        tl_sec,
+                        brake_px = %exec_price,
+                        close_shares = ?close_shares,
+                        tag,
+                        "sdare holder fair-value tail-loss shield triggered"
+                    );
+                }
+                has_job.insert(pos.id.clone());
+                jobs.push(ExitJob {
+                    position_id: pos.id.clone(),
+                    token: pos.token_id.clone(),
+                    condition_id: pos.condition_id.clone(),
+                    price: exec_price,
+                    reason,
+                    use_maker,
+                    exit_price: None,
+                    internal_key: exit_intent_key("exit-sdare", pos, tag),
+                    strategy: pos.strategy.clone(),
+                    asset: pos.asset.clone(),
+                    direction: pos.direction.as_str().to_string(),
+                    account_id: pos.account_id.clone(),
+                    close_shares,
+                    exit_origin: crate::engine_split::ExitOrigin::RiskSystemicExit,
+                    origin_reason_code: format!("risk.exit.holder_{tag}"),
+                });
+                continue;
+            }
+
+            touched_accounts.insert(acct_str.clone());
 
             let (
                 market,

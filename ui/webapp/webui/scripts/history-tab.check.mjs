@@ -357,6 +357,32 @@ check('collapsePairTrades folds partial opposite-leg merge micro-fills back into
   assert.ok(Math.abs(out[0].netPnlUsd - 37.242) < 1e-4, `got ${out[0].netPnlUsd}`)
 })
 
+check('collapsePairTrades folds same-side multi-leg exits on the same conditionId into 1 round_split row matching Strategies', () => {
+  const rows = [
+    {
+      id: 'hft-301', strategy: 'late_lockin_5m_taker', asset: 'BTC', direction: 'up',
+      conditionId: 'cond-btc-split-1', accountId: 'default',
+      entryPrice: 0.80, exitPrice: 0.92, shares: 20, feesUsd: 0.10,
+      netPnlUsd: 2.30, exitReason: 'take_profit', entryTime: 1000, exitTime: 3000,
+    },
+    {
+      id: 'hft-302', strategy: 'late_lockin_5m_taker', asset: 'BTC', direction: 'up',
+      conditionId: 'cond-btc-split-1', accountId: 'default',
+      entryPrice: 0.80, exitPrice: 0.70, shares: 10, feesUsd: 0.05,
+      netPnlUsd: -1.05, exitReason: 'stop_loss', entryTime: 1000, exitTime: 5000,
+    },
+  ]
+  const out = collapsePairTrades(rows)
+  assert.equal(out.length, 1, 'same-side partial TP + SL on same conditionId must collapse into 1 round')
+  assert.equal(out[0].direction, 'up')
+  assert.equal(out[0].pairKind, 'round_split')
+  assert.equal(out[0].pairLegCount, 2)
+  assert.equal(out[0].shares, 30)
+  assert.ok(Math.abs(out[0].netPnlUsd - 1.25) < 1e-6, `combined round PnL = +1.25 (1 win), got ${out[0].netPnlUsd}`)
+  assert.ok(Math.abs((out[0].feesUsd ?? 0) - 0.15) < 1e-6)
+  assert.ok(out[0].pairBreakdown && out[0].pairBreakdown.includes('2笔分批'))
+})
+
 check('collapsePairPositions collapses open UP+DOWN hedge-exit legs into one locked PAIR row', () => {
   const pos = [
     {

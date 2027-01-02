@@ -501,7 +501,7 @@ export interface TradeRow {
   /** Frontend-derived per-leg cost breakdown tooltip for collapsed PAIR rows. */
   pairBreakdown?: string
   /** Whether a collapsed PAIR row came from a pair strategy merge or an ordinary strategy hedge-exit. */
-  pairKind?: 'pair_merge' | 'hedge_exit'
+  pairKind?: 'pair_merge' | 'hedge_exit' | 'round_split'
   /**
    * 挂单页签的终态死单分流进历史页签时（面板合成行，从未成交、无对应
    * trades 行）由前端写入的来源标记：原内核订单的 status（REJECTED/

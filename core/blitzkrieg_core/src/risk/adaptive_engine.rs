@@ -10,7 +10,8 @@
 //! that powers the Two-World Risk API & UI ("Safety Kernel" + "Adaptive Intelligence").
 
 use crate::risk::adaptive_profit::{
-    AdaptiveProfitConfig, AdaptiveProfitProtection, ProfitProtectionInput,
+    AdaptiveProfitConfig, AdaptiveProfitProtection, BinaryProfitContext, ProfitExitKind,
+    ProfitProtectionInput,
 };
 use crate::risk::counterfactual::{CounterfactualExitEvaluator, CounterfactualReport};
 use crate::risk::hard_kernel::{
@@ -174,6 +175,7 @@ pub struct AccountSdareState {
     pub consecutive_exit_rejects: u32,
     pub eval_total_count: u64,
     pub eval_missing_price_count: u64,
+    pub consecutive_missing_price_count: u32,
     pub freeze_reason: Option<String>,
 }
 
@@ -202,6 +204,7 @@ impl AccountSdareState {
             consecutive_exit_rejects: 0,
             eval_total_count: 0,
             eval_missing_price_count: 0,
+            consecutive_missing_price_count: 0,
             freeze_reason: None,
         }
     }
@@ -217,6 +220,7 @@ impl AccountSdareState {
             consecutive_exit_rejects: 0,
             eval_total_count: 0,
             eval_missing_price_count: 0,
+            consecutive_missing_price_count: 0,
             freeze_reason: None,
         }
     }
@@ -260,23 +264,29 @@ impl AccountSdareState {
     }
 
     /// Record one evaluation observation's price availability. Trips the
-    /// circuit breaker into `Frozen` if missing-price rate exceeds 50% over
-    /// at least 6 evaluations while `Active`.
+    /// circuit breaker into `Frozen` only on sustained consecutive missing-price
+    /// observations (>= 30 consecutive evaluations), preventing brief thin-book
+    /// flickers from permanently disabling SDARE for the session.
     pub fn note_eval_observation(&mut self, now_ms: i64, price_present: bool) -> bool {
         self.last_evaluated_at_ms = Some(now_ms);
         self.eval_total_count = self.eval_total_count.saturating_add(1);
-        if !price_present {
-            self.eval_missing_price_count = self.eval_missing_price_count.saturating_add(1);
+        if price_present {
+            self.consecutive_missing_price_count = 0;
+            return false;
         }
-        if self.eval_total_count >= 6
-            && self.eval_missing_price_count * 2 > self.eval_total_count
+        self.eval_missing_price_count = self.eval_missing_price_count.saturating_add(1);
+        self.consecutive_missing_price_count =
+            self.consecutive_missing_price_count.saturating_add(1);
+        if self.consecutive_missing_price_count >= 30
             && self.kernel.mode() == AdaptiveControlMode::Active
         {
             self.kernel.set_mode(AdaptiveControlMode::Frozen);
             self.mode_source = SdareModeSource::CircuitBreaker;
             self.freeze_reason = Some(format!(
-                "missing_price_rate({}/{})",
-                self.eval_missing_price_count, self.eval_total_count
+                "consecutive_missing_price({}; total={}/{})",
+                self.consecutive_missing_price_count,
+                self.eval_missing_price_count,
+                self.eval_total_count
             ));
             return true;
         }
@@ -357,14 +367,50 @@ impl AdaptiveRiskEngine {
         current_market: &MarketMicrostructureState,
         profit_input: Option<&ProfitProtectionInput>,
     ) -> KernelArbitrationResult {
+        self.evaluate_position_binary(
+            kernel,
+            hard_snapshot,
+            ctx,
+            entry_thesis,
+            current_market,
+            profit_input,
+            None,
+        )
+        .0
+    }
+
+    /// Binary-contract-aware Layer 2 evaluation returning both the Layer 1
+    /// arbitration verdict and the P3 [`ProfitExitKind`] so Layer 3 execution
+    /// can route proactive profit tranches via 0%-fee Maker-first orders.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_position_binary(
+        &mut self,
+        kernel: &mut HardRiskKernel,
+        hard_snapshot: &HardRiskSnapshot,
+        ctx: &ThesisPositionContext,
+        entry_thesis: Option<&EntryThesisSnapshot>,
+        current_market: &MarketMicrostructureState,
+        profit_input: Option<&ProfitProtectionInput>,
+        binary_ctx: Option<&BinaryProfitContext>,
+    ) -> (KernelArbitrationResult, ProfitExitKind) {
         let now_ms = current_market.observed_at_ms;
+        let tl_sec = profit_input.and_then(|pi| pi.time_to_expiry_sec);
+        let (fair_prob, strike_official) = binary_ctx
+            .map(|b| (b.fair_prob, b.strike_official))
+            .unwrap_or((None, false));
 
         // 1. Evaluate Thesis Death (P2) when an EntryThesisSnapshot is present.
         let thesis_eval = entry_thesis.map(|entry| {
             let mut td_ctx = ctx.clone();
             td_ctx.decision_id = format!("{}:td", ctx.decision_id);
-            self.thesis_detector
-                .evaluate(&td_ctx, entry, current_market)
+            self.thesis_detector.evaluate_with_context(
+                &td_ctx,
+                entry,
+                current_market,
+                tl_sec,
+                fair_prob,
+                strike_official,
+            )
         });
 
         // 2. Evaluate Adaptive Profit Protection (P3) when excursion input is provided.
@@ -375,8 +421,13 @@ impl AdaptiveRiskEngine {
             if let Some(te) = &thesis_eval {
                 enriched.thesis_state = te.thesis_state;
             }
-            self.profit_protector.evaluate(&pp_ctx, &enriched)
+            self.profit_protector
+                .evaluate_with_binary(&pp_ctx, &enriched, binary_ctx)
         });
+        let profit_exit_kind = profit_eval
+            .as_ref()
+            .map(|e| e.exit_kind)
+            .unwrap_or(ProfitExitKind::None);
 
         // 3. Intra-Layer-2 arbitration: lower priority rank wins (`P2 < P3 < P5`).
         let selected_advisory: Option<RiskDecision> = match (
@@ -453,7 +504,7 @@ impl AdaptiveRiskEngine {
             },
         );
 
-        result
+        (result, profit_exit_kind)
     }
 
     /// Removes telemetry for a closed position.

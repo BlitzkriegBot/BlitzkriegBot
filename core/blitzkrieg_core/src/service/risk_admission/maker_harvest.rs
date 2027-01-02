@@ -48,6 +48,7 @@ impl Core {
                     && !o.cancel_requested
                     && o.side == Side::Sell
                     && o.internal_key.starts_with("exit-harvest-maker:")
+                    && !o.internal_key.starts_with("exit-harvest-maker:sdare:")
             })
             .filter_map(|o| {
                 let Some(pos) = open_snapshot.iter().find(|p| {
@@ -94,6 +95,9 @@ impl Core {
 
         // Pass 2: track live profit peaks and rest dust-free post-only Maker SELLs.
         for pos in open_snapshot {
+            if self.sdare_governs_position(&pos) {
+                continue;
+            }
             if pos.shares < Decimal::from(5)
                 || pos.entry_price <= Decimal::ZERO
                 || pos.entry_price >= max_px

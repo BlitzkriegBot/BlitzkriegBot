@@ -341,6 +341,40 @@ pub fn infer_exit_origin_from_key(internal_key: &str) -> ExitOrigin {
     infer_exit_origin_from_reason(internal_key)
 }
 
+/// Returns true when a parameter/knob name belongs to the Risk Engine baseline
+/// (`RiskBaseline`). Alpha shadow evolution MUST NOT auto-rewrite these knobs;
+/// changes require an independent risk baseline RFC and human approval.
+pub fn is_risk_baseline_knob(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let normalized = lower.replace('-', "_");
+    [
+        "hard_stop",
+        "stop_loss",
+        "loss_breaker",
+        "lossbreaker",
+        "max_consecutive_loss",
+        "max_daily_loss",
+        "daily_loss",
+        "max_order_notional",
+        "max_position",
+        "portfolio_cap",
+        "exposure_cap",
+        "beta_exposure",
+        "ab_cost",
+        "a_plus_b",
+        "cold_start",
+        "heavy_tier",
+        "toxic_flow",
+        "kill_switch",
+        "global_kill",
+        "account_freeze",
+        "risk_baseline",
+        "drawdown_limit",
+    ]
+    .iter()
+    .any(|pattern| normalized.contains(pattern))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

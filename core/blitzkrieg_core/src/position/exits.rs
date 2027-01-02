@@ -343,6 +343,17 @@ impl PositionManager {
         if let Some(cap) = crate::exit_policy::strategy_holder_stop_cap_pct(&pos.strategy) {
             tightened_cap = Some(tightened_cap.map_or(cap, |prev| prev.min(cap)));
         }
+        if self.holder_stop_overrides.contains_key(&pos.strategy)
+            && let Some(cap) = crate::exit_policy::high_price_entry_stop_cap(pos.entry_price)
+        {
+            tightened_cap = Some(tightened_cap.map_or(cap, |prev| prev.min(cap)));
+        }
+        if self.holder_stop_overrides.contains_key(&pos.strategy)
+            && let Some(cap) = crate::exit_policy::WhipsawExitMode::active()
+                .stop_cap_pct(pos.state.whipsaw_rebounds)
+        {
+            tightened_cap = Some(tightened_cap.map_or(cap, |prev| prev.min(cap)));
+        }
         if let Some(cap) = tightened_cap {
             if cfg.holder_stop_pct > Decimal::ZERO {
                 cfg.holder_stop_pct = cfg.holder_stop_pct.min(cap);

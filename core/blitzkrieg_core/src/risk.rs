@@ -54,6 +54,7 @@ pub fn is_close_intent(internal_key: &str) -> bool {
         || internal_key.starts_with("exit-hedge:")
         || internal_key.starts_with("exit-hedge-maker:")
         || internal_key.starts_with("exit-hedge-escape:")
+        || internal_key.starts_with("exit-harvest-maker:")
         || internal_key.starts_with("exit-ev:")
         || internal_key.starts_with("exit-sdare:")
 }

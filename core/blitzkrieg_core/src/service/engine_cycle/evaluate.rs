@@ -931,23 +931,10 @@ impl Core {
                 );
                 continue;
             }
-            // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
-            // lifecycle probation, and Fractional Kelly edge sizing runs against
-            // the operator's true configured budget BEFORE Smart-Route execution
-            // upgrade and authoritative post-sizing `per_order_cap` clamping.
-            if req.side == crate::model::Side::Buy
-                && !crate::risk::is_close_intent(&req.internal_key)
-                && !req_is_hedge
-                && !self.apply_tiered_quant_sizing(&mut req, &name, time_left_sec, true, now_ms)
-            {
-                self.stats.note_place_rejected(req.account_id.as_str());
-                continue;
-            }
-            // Smart Routing anti-adverse-selection execution upgrade:
-            // on high-probability (>= 0.80) tight-spread (<= 0.02) directional
-            // favorites, Polymarket taker fee is 0.08-0.40c while passive Maker
-            // adverse selection costs 4-8c (-4.6% WR) and misses the strongest
-            // winners. Cross immediately at live best_ask (bounded by spread & tail cap).
+            // Smart Routing anti-adverse-selection execution upgrade & crossing
+            // MakerThenTaker fast path run BEFORE `apply_tiered_quant_sizing`
+            // so upgraded Takers enter Kelly/VWAP sizing and ask-depth caps as
+            // honest Takers.
             if self.spot_panic_guard.auto_route_enabled()
                 && req.side == crate::model::Side::Buy
                 && !crate::risk::is_close_intent(&req.internal_key)
@@ -957,6 +944,18 @@ impl Core {
             }
             if !req_is_hedge {
                 self.upgrade_crossing_maker_then_taker_entry(&mut req, now_ms);
+            }
+            // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
+            // lifecycle probation, and Fractional Kelly edge sizing runs against
+            // the operator's true configured budget and final execution mode
+            // BEFORE authoritative post-sizing `per_order_cap` clamping.
+            if req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && !req_is_hedge
+                && !self.apply_tiered_quant_sizing(&mut req, &name, time_left_sec, true, now_ms)
+            {
+                self.stats.note_place_rejected(req.account_id.as_str());
+                continue;
             }
             if !is_hedge_taker_rescue
                 && !req_is_hedge
@@ -1673,6 +1672,16 @@ impl Core {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
             }
+            if self.spot_panic_guard.auto_route_enabled()
+                && req.side == crate::model::Side::Buy
+                && !crate::risk::is_close_intent(&req.internal_key)
+                && !req_is_hedge
+            {
+                self.apply_smart_route_execution_upgrade(&mut req, policy_time_left_sec);
+            }
+            if !req_is_hedge {
+                self.upgrade_crossing_maker_then_taker_entry(&mut req, now_ms);
+            }
             // Tiered early-entry, payoff-asymmetry, regime, total-equity drawdown,
             // lifecycle probation, and Fractional Kelly edge sizing (event-driven parity).
             if req.side == crate::model::Side::Buy
@@ -1688,16 +1697,6 @@ impl Core {
             {
                 self.stats.note_place_rejected(req.account_id.as_str());
                 continue;
-            }
-            if self.spot_panic_guard.auto_route_enabled()
-                && req.side == crate::model::Side::Buy
-                && !crate::risk::is_close_intent(&req.internal_key)
-                && !req_is_hedge
-            {
-                self.apply_smart_route_execution_upgrade(&mut req, policy_time_left_sec);
-            }
-            if !req_is_hedge {
-                self.upgrade_crossing_maker_then_taker_entry(&mut req, now_ms);
             }
             if !is_hedge_taker_rescue
                 && !req_is_hedge

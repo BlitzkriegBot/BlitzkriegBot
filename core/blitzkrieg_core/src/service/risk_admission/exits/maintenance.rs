@@ -2062,7 +2062,7 @@ impl Core {
                 if has_live_sell {
                     continue;
                 }
-                let closed_here = self.ome.has_filled_sell_since_for_account(
+                let closed_here = self.ome.has_filled_non_harvest_sell_since_for_account(
                     &pos.account_id,
                     &pos.token_id,
                     pos.entered_at_ms,
@@ -2106,6 +2106,7 @@ impl Core {
         if self.config.auto_exits_enabled {
             self.auto_merge_hedge_exit_pairs(now_ms);
             self.sync_hedge_exit_makers(now_ms);
+            self.sync_maker_profit_harvest_orders(now_ms);
         }
         Ok(())
     }

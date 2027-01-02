@@ -394,15 +394,16 @@ impl AdaptiveProfitProtection {
                     let binary_armed = tl_sec >= 45
                         && ((peak >= Decimal::new(90, 2) && peak_gain >= Decimal::new(3, 2))
                             || (u_peak >= Decimal::new(45, 2) && peak_gain >= Decimal::new(5, 2)));
-                    let sharp_giveback = giveback_ratio >= bctx.ratchet_giveback_cap
-                        || input.current_price <= input.entry_price + Decimal::new(1, 2);
+                    let sharp_giveback = input.current_price > input.entry_price
+                        && (giveback_ratio >= bctx.ratchet_giveback_cap
+                            || input.current_price <= input.entry_price + Decimal::new(1, 2));
                     let fv_confirmed = if bctx.strike_official {
                         bctx.fair_prob.is_some_and(|fp| {
                             fp <= bctx.ratchet_max_fair_prob
                                 || fp <= input.entry_price - Decimal::new(2, 2)
                         })
                     } else {
-                        input.current_price <= input.entry_price
+                        giveback_ratio >= bctx.ratchet_giveback_cap
                     };
                     if binary_armed && sharp_giveback && fv_confirmed {
                         triggered = true;

@@ -167,7 +167,7 @@ impl SdareV2Policy {
             _ => SdareFvBrakeMode::Progressive,
         };
         Self {
-            govern_holders: env_bool("BK_SDARE_GOVERN_HOLDERS", true),
+            govern_holders: env_bool("BK_SDARE_GOVERN_HOLDERS", false),
             proactive_tp,
             proactive_min_tl_sec: env_i64("BK_SDARE_PROACTIVE_MIN_TL", 75),
             ratchet_enabled: env_bool("BK_SDARE_RATCHET", true),

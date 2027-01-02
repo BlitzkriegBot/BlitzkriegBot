@@ -32,19 +32,22 @@ const el = ref<HTMLDivElement | null>(null)
 	const series = computed<number[]>(() => {
 	  let cum = 0
 	  let broke = false
-	  // 未知盈亏不折叠为 0：首个未知行写 NaN 并置 broke，其后所有累计点均为 NaN，
-	  // 因为再无基准可追溯，绝不续出不可核对的数（如 [+10, 未知, +5]
-	  // 画成 [10, NaN, 15]）。broke 持续到系列结束——逐行账本基准不可得，
-	  // 只能在末点用账本口径 total 覆写（见下文），且末点若已是 NaN 则
-	  // 保持断线，绝不把总计盖在未知点上制造虚假涨跌。
 	  const pts = props.rows.map((t) => {
 	    if (!isKnownPnl(t)) broke = true
 	    if (broke) return NaN
 	    return (cum += Number(t.netPnlUsd))
 	  })
-	  // #282: 曲线全程保持成交折叠口径（逐笔净额累计），不再用账本口径 props.total
-	  // 强行覆写最后一个点，避免末段出现与前面点不同源的虚假斜率跳变。
-	  return [0, ...pts]
+	  // 单一账本口径对齐：当提供了账本口径 total 且逐笔序列全部有效时，将起点平移
+	  // offset = total - cum，使每笔增量斜率保持真实成交盈亏，同时末点严格等于
+	  // 卡片标题的账本累计净 PnL，彻底消除标题与曲线分叉。
+	  const offset =
+	    !broke && pts.length > 0 && props.total != null && Number.isFinite(props.total)
+	      ? props.total - cum
+	      : 0
+	  if (Math.abs(offset) < 1e-9) {
+	    return [0, ...pts]
+	  }
+	  return [offset, ...pts.map((v) => (Number.isFinite(v) ? v + offset : NaN))]
 	})
 
 	/** 读数口径：props.total（账本口径）优先；否则取曲线最后一个有限读数，缺失则 0。 */

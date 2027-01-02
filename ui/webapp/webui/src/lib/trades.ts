@@ -174,7 +174,7 @@ interface PairCollapsibleRow {
   orderStatus?: string
   pairLegCount?: number
   pairBreakdown?: string
-  pairKind?: 'pair_merge' | 'hedge_exit'
+  pairKind?: 'pair_merge' | 'hedge_exit' | 'round_split'
 }
 
 function isPairOrHedgeStrategyName(strategy?: string): boolean {
@@ -207,39 +207,33 @@ export function pairMergeKey(r: PairCollapsibleRow): string {
 }
 
 /**
- * Auto-merge `merge` legs belonging to the same pair condition — as well as
- * opposite-direction (`UP` + `DOWN`) hedge-exit legs closed on the same
- * `(accountId, strategy, conditionId)` via `merge`, `settlement`, or
- * `unverifiable_expiry` — into a single `PAIR` display row so operators
- * immediately see the combined pair cost (`UP + DOWN`), `$1.000` collateral
- * redemption, total fees, true order count, and true combined win rate instead
- * of artificial per-leg wins/losses.
+ * Auto-collapse all closed legs belonging to the same `(accountId, strategy, conditionId)`
+ * into a single round-level display row — strictly matching the kernel's
+ * `StrategyAccounting::record_round_pnl` and `trades.export` round-level tally:
  *
- * Pure and non-mutating. Unpaired rows pass through untouched; merged rows sit
- * at the chronological position of their latest leg.
+ * - `merge` legs (and opposite-direction `UP` + `DOWN` hedge-exit legs) collapse
+ *   into a `PAIR` row showing combined cost (`UP + DOWN`), `$1.000` redemption,
+ *   total fees, and true combined PnL.
+ * - Same-side multi-leg exits on the same `(accountId, strategy, conditionId)`
+ *   (e.g. partial `take_profit` followed by `settlement` or `stop_loss`) collapse
+ *   into a single `round_split` row with VWAP entry/exit price, total shares,
+ *   and combined net PnL so Orders, Overview, Equity Curve, and Strategies
+ *   always agree 1:1 on win/loss counts and win rate.
+ * - Legacy rows lacking `conditionId` keep the `merge`-only 5-minute bucket fallback.
+ *
+ * Pure and non-mutating. Single-leg rows pass through untouched; collapsed rows
+ * sit at the chronological position of their latest leg.
  */
 export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly T[]): T[] {
-  const mergeKeys = new Set<string>()
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i]
-    if (r.orderStatus !== undefined) continue
-    if ((r.exitReason ?? '').toLowerCase() === 'merge') {
-      mergeKeys.add(pairMergeKey(r))
-    }
-  }
-
   const groups = new Map<string, { indices: number[]; legs: T[] }>()
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i]
     if (r.orderStatus !== undefined) continue
     const reason = (r.exitReason ?? '').toLowerCase()
     const isMerge = reason === 'merge'
+    const hasCond = Boolean(r.conditionId)
+    if (!hasCond && !isMerge) continue
     const key = pairMergeKey(r)
-    const isMergePartnerParent = Boolean(r.conditionId) && mergeKeys.has(key)
-    const isSettledHedgeCandidate =
-      Boolean(r.conditionId) &&
-      (reason === 'settlement' || reason === 'unverifiable_expiry')
-    if (!isMerge && !isMergePartnerParent && !isSettledHedgeCandidate) continue
     const entry = groups.get(key)
     if (entry) {
       entry.indices.push(i)
@@ -258,10 +252,9 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
     const hasMerge = legs.some((l) => (l.exitReason ?? '').toLowerCase() === 'merge')
     const hasUp = legs.some((l) => (l.direction ?? '').toLowerCase() === 'up')
     const hasDown = legs.some((l) => (l.direction ?? '').toLowerCase() === 'down')
-    // Non-merge settlement rows ONLY collapse when BOTH opposite legs (UP + DOWN)
-    // exist on the same (accountId, strategy, conditionId) — i.e., a genuine
-    // hedge-exit pair, never two same-side entries.
-    if (!allMerge && !(hasUp && hasDown)) continue
+    const isPairOrHedge = hasMerge || (hasUp && hasDown)
+    // Legacy rows without conditionId only collapse when every leg is a merge.
+    if (!legs[0].conditionId && !allMerge) continue
 
     const lastIdx = indices[indices.length - 1]
     for (let k = 0; k < indices.length - 1; k++) {
@@ -273,6 +266,7 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
     let downShares = 0
     let downCost = 0
     let totalCost = 0
+    let totalExitValue = 0
     let totalShares = 0
     let totalFees = 0
     let totalNetPnl = 0
@@ -283,9 +277,11 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
     for (const leg of legs) {
       const sh = Number(leg.shares) || 0
       const px = Number(leg.entryPrice) || 0
+      const ex = Number(leg.exitPrice) || 0
       const cost = px * sh
       totalShares += sh
       totalCost += cost
+      totalExitValue += ex * sh
       totalFees += Number(leg.feesUsd) || 0
       if (isKnownPnl(leg)) {
         totalNetPnl += Number(leg.netPnlUsd)
@@ -307,6 +303,40 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
     }
 
     const base = legs[legs.length - 1]
+    const netPnlPct = totalCost > 0 ? (totalNetPnl / totalCost) * 100 : 0
+    const entryTime = Number.isFinite(minEntry) ? minEntry : legs[0].entryTime
+    const exitTime = maxExit > 0 ? maxExit : legs[legs.length - 1].exitTime
+    const holdTimeSec =
+      entryTime && exitTime && exitTime >= entryTime
+        ? Math.round((exitTime - entryTime) / 1000)
+        : legs[legs.length - 1].holdTimeSec
+
+    if (!isPairOrHedge) {
+      const vwapEntry = totalShares > 0 ? totalCost / totalShares : Number(base.entryPrice) || 0
+      const vwapExit = totalShares > 0 ? totalExitValue / totalShares : Number(base.exitPrice) || 0
+      const dirLabel = (base.direction ?? '').toUpperCase() || 'LEG'
+      const reasons = [...new Set(legs.map((l) => l.exitReason).filter(Boolean))].join(' + ')
+      const breakdown = `${dirLabel} ${vwapEntry.toFixed(3)} → ${vwapExit.toFixed(3)} × ${totalShares.toFixed(1)}（${legs.length}笔分批${reasons ? `：${reasons}` : ''}）`
+
+      collapsedByLastIndex.set(lastIdx, {
+        ...base,
+        id: legs[0].id,
+        entryPrice: Number(vwapEntry.toFixed(6)),
+        exitPrice: Number(vwapExit.toFixed(6)),
+        shares: Number(totalShares.toFixed(4)),
+        feesUsd: Number(totalFees.toFixed(6)),
+        netPnlUsd: allKnownPnl ? Number(totalNetPnl.toFixed(6)) : Number.NaN,
+        netPnlPct: Number(netPnlPct.toFixed(4)),
+        entryTime,
+        exitTime,
+        holdTimeSec,
+        pairLegCount: legs.length,
+        pairBreakdown: breakdown,
+        pairKind: 'round_split',
+      })
+      continue
+    }
+
     const pairKind: 'pair_merge' | 'hedge_exit' = isPairOrHedgeStrategyName(base.strategy)
       ? 'pair_merge'
       : 'hedge_exit'
@@ -324,13 +354,6 @@ export function collapsePairTrades<T extends PairCollapsibleRow>(rows: readonly 
           ? (pairedShares > 0 ? totalCost / pairedShares : 0)
           : upVwap + downVwap)
       : (pairedShares > 0 ? totalCost / pairedShares : 0)
-    const netPnlPct = totalCost > 0 ? (totalNetPnl / totalCost) * 100 : 0
-    const entryTime = Number.isFinite(minEntry) ? minEntry : legs[0].entryTime
-    const exitTime = maxExit > 0 ? maxExit : legs[legs.length - 1].exitTime
-    const holdTimeSec =
-      entryTime && exitTime && exitTime >= entryTime
-        ? Math.round((exitTime - entryTime) / 1000)
-        : legs[legs.length - 1].holdTimeSec
     const breakdown = hasBothSides
       ? `UP ${upVwap.toFixed(3)} × ${upShares.toFixed(1)} + DOWN ${downVwap.toFixed(3)} × ${downShares.toFixed(1)} = ${(upVwap + downVwap).toFixed(3)}（${legs.length}${labelTag}）`
       : `${legs.length} ${labelTag}，合计成本 ${combinedEntryPrice.toFixed(3)}`

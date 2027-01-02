@@ -359,7 +359,7 @@ const activePositions = computed(() => props.positions)
                 v-else-if="t.exitReason"
                 :variant="exitReasonTone(t.exitReason, Number(t.netPnlUsd))"
                 :title="t.pairBreakdown || undefined"
-              >{{ t.exitReason === 'merge' && t.pairLegCount ? `${t.pairKind === 'hedge_exit' ? '对冲合并' : '配对合并'} (${t.pairLegCount}腿)` : t.exitReason }}</Badge>
+              >{{ t.pairLegCount ? (t.pairKind === 'round_split' ? `分批合并 (${t.pairLegCount}笔)` : `${t.pairKind === 'hedge_exit' ? '对冲合并' : '配对合并'} (${t.pairLegCount}腿)`) : t.exitReason }}</Badge>
               <span v-else class="text-faint-fg">—</span>
             </td>
           </tr>
